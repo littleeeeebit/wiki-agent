@@ -1,6 +1,5 @@
 package dev.wikiagent.mobile;
 
-import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -17,13 +16,13 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.window.OnBackInvokedDispatcher;
 import android.webkit.CookieManager;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.WebChromeClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -35,11 +34,14 @@ import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanner;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import androidx.activity.OnBackPressedCallback;
 
 import java.net.URI;
 import java.util.Optional;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends TauriActivity {
     private static final String PREFS = "mobile";
     private static final String ORIGIN = "origin";
     private static final int PANEL = Color.rgb(28, 31, 37);
@@ -58,19 +60,36 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle state) {
-        super.onCreate(state);
-        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         screenMode = ScreenMode.stored(preferences.getString("screen-mode", "portrait"));
+        super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         setRequestedOrientation(screenMode.orientation);
-        setContentView(screen());
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                back();
+            }
+        });
+    }
+
+    @Override
+    public void setContentView(View view) {
+        if (!(view instanceof WebView)) {
+            super.setContentView(view);
+            return;
+        }
+        // Wry calls this after installing its clients and IPC; harden the managed view last.
+        webView = (WebView) view;
+        configureWebView(webView);
+        webView.removeJavascriptInterface("ipc");
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.removeWebMessageListener(webView, "ipc");
+        }
+        super.setContentView(screen());
         Optional<URI> saved = PairingLink.savedOrigin(preferences.getString(ORIGIN, ""));
         if (saved.isPresent()) open(saved.get());
         else showIntro();
-        if (Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
-        }
     }
 
     private View screen() {
@@ -90,7 +109,6 @@ public final class MainActivity extends Activity {
         });
 
         stage = new FrameLayout(this);
-        webView = webView();
         stage.addView(webView, match());
         intro = intro();
         stage.addView(intro, match());
@@ -148,8 +166,10 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(configuration);
         // Retain the WebView, stream, scroll position and unsent drafts.
         // The chosen mode owns the layout; configuration.orientation does not.
-        webView.invalidate();
-        publishScreenMode();
+        if (webView != null) {
+            webView.invalidate();
+            publishScreenMode();
+        }
     }
 
     private LinearLayout intro() {
@@ -174,8 +194,7 @@ public final class MainActivity extends Activity {
         return card;
     }
 
-    private WebView webView() {
-        WebView view = new WebView(this);
+    private void configureWebView(WebView view) {
         view.setBackgroundColor(GROUND);
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -187,6 +206,7 @@ public final class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         settings.setGeolocationEnabled(false);
+        settings.setMediaPlaybackRequiresUserGesture(true);
         // Keep target=_blank in the navigation guard instead of requesting
         // an unsupported WebChromeClient window. Gesture-free popups stay blocked.
         settings.setSupportMultipleWindows(false);
@@ -195,6 +215,7 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
+        view.setWebChromeClient(new WebChromeClient());
         view.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView page, String url) {
@@ -206,7 +227,8 @@ public final class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView ignored, WebResourceRequest request) {
                 if (origin != null && PairingLink.sameOrigin(origin, request.getUrl().toString())) return false;
-                if (!request.isForMainFrame()) return true;
+                if (!request.isForMainFrame() || !request.hasGesture()
+                        || !PairingLink.external(request.getUrl().toString())) return true;
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, request.getUrl()));
                 } catch (RuntimeException error) {
@@ -221,7 +243,6 @@ public final class MainActivity extends Activity {
                 toast("안전한 HTTPS 연결을 확인할 수 없습니다.");
             }
         });
-        return view;
     }
 
     private void scan() {
@@ -317,11 +338,6 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
 
-    @Override
-    public void onBackPressed() {
-        back();
-    }
-
     // The page's topmost open dialog (an enlarged picture, a modal) takes Back first, as Escape would close it: it
     // leaves no history entry, so Back went past it and could leave the task. A WebView without `requestClose` gets a
     // cancelable `cancel` first, so a dialog that refuses to close while a request runs stays open.
@@ -330,11 +346,12 @@ public final class MainActivity extends Activity {
             + " else if (d.dispatchEvent(new Event('cancel', { cancelable: true }))) d.close(); return true })()";
 
     private void back() {
-        if (webView == null || !webView.isShown()) finish();
+        // Finishing the root Activity races Tauri's process exit with a quick reopen.
+        if (webView == null || !webView.isShown()) moveTaskToBack(true);
         else webView.evaluateJavascript(CLOSE_DIALOG, closed -> {
             if ("true".equals(closed)) return;
             if (webView.canGoBack()) webView.goBack();
-            else finish();
+            else moveTaskToBack(true);
         });
     }
 

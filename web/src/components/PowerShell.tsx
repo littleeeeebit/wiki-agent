@@ -1,3 +1,4 @@
+import { desktopHost } from '@/lib/host'
 import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import * as api from '@/lib/api'
@@ -17,7 +18,7 @@ export function PowerShell({ status, read, disabled }: {
   }, [status?.install.running, read])
 
   function download(url: string) {
-    if ('__TAURI_INTERNALS__' in window) void openWebLink(url).catch((err) => setFault(String(err)))
+    if (desktopHost) void openWebLink(url).catch((err) => setFault(String(err)))
     else window.open(url, '_blank', 'noopener,noreferrer')
   }
 

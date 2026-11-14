@@ -1,3 +1,4 @@
+import { desktopHost } from '@/lib/host'
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -15,7 +16,7 @@ const applyUpdate = () => post('/api/update').then((r) => json<UpdateState>(r, '
 const putLater = (remote: string) => post('/api/update/later', { remote }).then((r) => json<UpdateState>(r, '나중에'))
 
 /** In the app window the card restarts it; a browser tab can only say how. */
-const WINDOW = '__TAURI_INTERNALS__' in window
+const WINDOW = desktopHost
 const RESTART = navigator.userAgent.includes('Windows') ? 'tool\\app.cmd' : 'tool/app.command'
 
 /** Orca's update card: quiet until there is something, never a dialog, and

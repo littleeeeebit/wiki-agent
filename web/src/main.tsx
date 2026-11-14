@@ -1,3 +1,4 @@
+import { desktopHost } from '@/lib/host'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
@@ -25,7 +26,7 @@ window.addEventListener('unhandledrejection', (event) => logError(event.reason))
 // In the window, the WebView's own menu — save as, print — is a web page's,
 // not this program's. It stays where it does something: a text box, selected
 // text, the terminal. The browser keeps its menu everywhere.
-if ('__TAURI_INTERNALS__' in window) {
+if (desktopHost) {
   const open = (e: MouseEvent) => {
     const link = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>('a[href]') : null
     if (!link || !/^https?:\/\//i.test(link.getAttribute('href') ?? '') || e.button > 1) return
@@ -43,7 +44,7 @@ if ('__TAURI_INTERNALS__' in window) {
 
 // The worker keeps only a connection-help screen. Conversations and API
 // responses remain on the desktop and are never put in browser caches.
-if (!('__TAURI_INTERNALS__' in window) && 'serviceWorker' in navigator) {
+if (!desktopHost && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/sw.js').catch(() => {})
 }
 
@@ -70,7 +71,7 @@ function Screen() {
   }, [])
   const page = new URLSearchParams(location.search).get('page')
   useEffect(() => {
-    if (!page || !('__TAURI_INTERNALS__' in window)) return
+    if (!page || !desktopHost) return
     let generation = true
     let unlisten: (() => void) | undefined
     void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {

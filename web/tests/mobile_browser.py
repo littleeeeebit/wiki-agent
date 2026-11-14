@@ -551,6 +551,23 @@ def main():
                 print("PASS: offline shell without cached conversations")
                 inspect_modes(mock_phone)
                 mock_phone.close()
+                # Tauri injects its marker into remote pages too; Android must never invoke desktop commands.
+                with browser.new_context(user_agent="wiki-agent-android/0.1.5", viewport={"width": 400, "height": 800}) as android:
+                    android.add_init_script("""Object.defineProperty(window, '__TAURI_INTERNALS__', {
+                      value: { invoke() { throw new Error('Android called a desktop command') } }
+                    })""")
+                    companion = android.new_page()
+                    companion.on("pageerror", lambda error: errors.append(str(error)))
+                    companion.route("https://fonts.googleapis.com/**", lambda route: route.abort())
+                    companion.route("https://fonts.gstatic.com/**", lambda route: route.abort())
+                    companion.route("**/api/mobile/status", lambda route: route.fulfill(json={"local": False, "paired": True}))
+                    companion.route_web_socket("**/api/mobile/request", bridge)
+                    companion.goto(base)
+                    inspect_phone(companion, 400, 800)
+                    inspect_modes(companion)
+                    companion.get_by_role("button", name="설정", exact=True).click()
+                    companion.get_by_role("button", name="닫기", exact=True).wait_for()
+                    print("PASS: Tauri Android marker retains remote layout, drafts and in-page settings without desktop commands")
                 if opts.live_tunnel:
                     page.set_viewport_size({"width": 1440, "height": 900})
                     with page.expect_popup() as preferences:

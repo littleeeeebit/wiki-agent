@@ -1,3 +1,4 @@
+import { desktopHost } from '@/lib/host'
 import { useEffect, useRef, useState } from 'react'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -7,7 +8,7 @@ import '@xterm/xterm/css/xterm.css'
 import { useParagraphOverlay } from '@/lib/overlay'
 
 /** The Tauri shell holds the terminals; a browser tab has none to offer. */
-const shell = '__TAURI_INTERNALS__' in window
+const shell = desktopHost
 
 /** Every close started in a folder, until its shell has exited. Removing a
  *  worktree waits on all of them — the one just deselected among them — as

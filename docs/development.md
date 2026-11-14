@@ -17,13 +17,17 @@ python tool/debt.py check
 npm --prefix web ci
 npm --prefix web run lint
 npm --prefix web run build
-powershell -ExecutionPolicy Bypass -File tool/build_android.ps1
+pwsh -File tool/build_android.ps1
 python tool/graph.py
 python tool/omm_scan.py
 ```
 
 Inside a virtual environment, run with that environment's Python.
 `graph.json` is generated from the shared rules and excluded from git.
+Android also needs Rust Android targets and NDK 27.2.12479018; see
+[mobile build and acceptance](mobile.md#android-apk). The Android build requires
+the original release key and verifies its pinned certificate before delivery.
+
 Building the map against real projects can pull in those projects' paths and
 state, so the result is not added to the public copy. Regenerate the map file
 with the `python tool/graph.py` command above.

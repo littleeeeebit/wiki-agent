@@ -28,6 +28,13 @@ android/.gradle/
 android/app/build/
 android/build/
 android/local.properties
+android/tauri/target/
+android/tauri/gen/
+android/tauri.settings.gradle
+android/app/tauri.build.gradle.kts
+android/app/proguard-tauri.pro
+android/app/src/main/java/dev/wikiagent/mobile/generated/
+android/app/src/main/jniLibs/
 laya/data/
 laya/notes/
 laya/checkpoints/

@@ -105,13 +105,21 @@ for an app that survives desktop restarts.
 
 ## Android APK
 
-The native shell under `android/` produces a directly installable APK. It scans
+The Tauri Android companion under `android/` produces a directly installable APK.
+Its separate Rust crate in `android/tauri/` creates the managed WebView; it does
+not include the desktop Python server, PTY or desktop plugins. The existing
+Android connection and orientation controls surround that view. It scans
 the same one-use QR without requesting camera permission, validates that the
 result is a root HTTPS pairing link, and loads only that origin in an isolated
 WebView. External links leave the app; mixed content, file access, third-party
 cookies, gesture-free popups and invalid TLS are refused. New-window link
 clicks use the existing navigation guard, which sends external destinations
-to the browser instead of creating another WebView. There is no JavaScript bridge.
+to the browser instead of creating another WebView. Only user-initiated
+HTTP(S), mail and telephone links may leave the app. The app grants no Tauri
+capabilities, registers no application commands or plugins, and disables Wry
+IPC (`ipc` JavaScript interface, plus the Web message listener transport if
+present) before loading the saved HTTPS origin. The Android client
+marker prevents the shared interface from treating Tauri as the desktop host.
 The WebView keeps the pairing cookie but disables its HTTP response cache;
 conversation and API responses remain on the PC.
 
@@ -122,23 +130,27 @@ The QR scanner is the Google Play services code scanner. It may download its
 scanner module on first use. A Clipboard link (`클립보드 링크 연결`) fallback
 is available when Play services is unavailable.
 
-Install JDK 17 or newer and Android SDK platform 36 with build-tools 36.0.0,
+Install Rust with the `aarch64-linux-android`, `armv7-linux-androideabi`,
+`x86_64-linux-android` and `i686-linux-android` targets, JDK 17 or newer,
+Android SDK platform 36, build-tools 36.0.0 and NDK 27.2.12479018,
 then set `JAVA_HOME` and either `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Build and
 run the parser tests with:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tool/build_android.ps1
+pwsh -File tool/build_android.ps1
 ```
 
 The outputs are the ignored local release files `raw/android/wiki-agent.apk`
 and `raw/android/wiki-agent.aab`. They are runtime data, not scratch: on
 2026-10-09 the after-merge cleanup of `artifacts/` (`scratch_dirs`) deleted the
-served APK, so the installation QR vanished and its page returned 404. Version 0.1.4 targets API 36, retains the
+served APK, so the installation QR vanished and its page returned 404. Version 0.1.5 targets API 36, retains the
 Android 8 minimum, disables debugging and signs the APK with v2 and v3 schemes.
 Android 15 on Galaxy S21 meets these requirements; a higher target API does
 not require the phone to run that newer OS. The build runs release parser
 tests and Android lint, verifies the APK signature/alignment and rejects
-debuggable builds or permissions beyond internet and network-state access.
+debuggable builds or permissions beyond internet, network-state access and
+AndroidX's app-private receiver guard. The latter must be declared with
+signature-only protection; it adds no camera, storage or notification permission.
 
 When that file exists and the external connection is ready, the desktop's
 Mobile settings displays an installation QR. The QR opens `/mobile-install`
@@ -164,26 +176,38 @@ not part of this update. The saved connection and cookies are not deliberately
 cleared by the update. An older APK does not gain screen-rotation controls
 merely by reloading the web screen: install the new APK in place.
 
+Version 0.1.5 replaces the Activity's standalone WebView with Tauri while
+retaining `dev.wikiagent.mobile`, the release certificate, `mobile` shared
+preferences (`origin` and `screen-mode`) and the default WebView data directory.
+Version code increases from 5 to 6. No storage conversion or cookie clearing
+runs at startup; only explicitly pairing a new connection clears cookies, as
+before. The build preserves the predecessor at `raw/android/pre-tauri-0.1.4.apk`
+before replacing the served APK. Certificate compatibility alone does not prove
+cookie continuity: the in-place upgrade and real-phone checklist below remain
+required acceptance.
+
 USB installation remains an alternative:
 
 ```powershell
 adb install -r raw/android/wiki-agent.apk
 ```
 
-The build script creates and reuses a local RSA-3072 signing key under
+The build script requires the existing local RSA-3072 signing key under
 `raw/android-signing/release.p12`. Its random password is protected with
 Windows DPAPI in `password.dpapi`, readable by the same Windows user on the
-same PC. Both stay outside Git and HTTP downloads. Do not delete the signing
+same PC. Both stay outside Git and HTTP downloads. Missing keys or password
+files stop the build; the script never generates a replacement. The public
+certificate SHA-256 in `android/release-signing.sha256` pins the production
+identity, including when an external key is supplied. Do not delete the signing
 directory: updates need the same key. Preserve a protected backup before
 moving machines. To use an existing private signing key instead, set
 `WIKI_ANDROID_KEYSTORE` and `WIKI_ANDROID_KEY_PASSWORD`; the alias must be
 `wiki-agent`. The script restores these process variables after building.
 
 The former debug-signed APK and this release have different certificates.
-If a debug build was successfully installed, Android will refuse an in-place
-update with the release key. Export anything needed before deliberately
-uninstalling the debug copy. A failed installation alone is not evidence of
-a certificate conflict.
+If Android refuses an update, record the installed certificate and the exact
+error before diagnosing it. Stop for an owner decision if continuity cannot
+be preserved; do not uninstall, clear storage or substitute a signing key.
 
 ### Galaxy S21 and installation protection
 
@@ -273,6 +297,11 @@ recreation, retaining its WebView and active requests. Android
 WebView has the remaining usable height; older phones retain resize handling.
 These native changes still require a real-phone rotation and keyboard check.
 
+Back navigates the WebView's history when available. At the root it sends the
+task to the background, retaining the view and drafts for reopening; it does
+not finish the Activity and race Tauri's process shutdown. This follows the
+[Android root-task convention](https://developer.android.com/about/versions/12/behavior-changes-all#back-press).
+
 The requested orientation is for a full-screen phone such as Galaxy S21.
 Android can override orientation requests in multi-window or on large-screen
 devices; this is not a guarantee for tablets or managed displays.
@@ -352,7 +381,7 @@ python web/tests/mobile_browser.py
 python web/tests/mobile_sync.py
 python web/tests/mobile_browser.py --live-tunnel
 python web/tests/mobile_connection.py
-powershell -ExecutionPolicy Bypass -File tool/build_android.ps1
+pwsh -File tool/build_android.ps1
 ```
 
 On 2026-10-07, `mobile_connection.py` passed with an empty runtime cache, no
@@ -409,3 +438,82 @@ cutouts and gesture areas. Open the browser alternative on iOS Safari and
 Android Chrome; add the PWA to the home screen; then
 change between Wi-Fi and mobile data and reconnect. Browser emulation and an
 APK signature check do not verify those platform behaviors.
+
+
+## Tauri migration acceptance
+
+The migration is not accepted by compilation alone. Record the phone model, OS,
+WebView version, old/new APK SHA-256, package version codes, signing certificate,
+PC build revision and each observation. Keep pairing fragments and cookies out
+of committed evidence. A disposable emulator does not replace the physical
+phone. If no phone is connected, request owner participation and leave
+acceptance pending.
+
+1. On the existing signed installation, record its version and confirm a saved connection works
+   and select Landscape. Keep the PC's HTTPS hostname and device authorization
+   unchanged throughout the upgrade.
+2. Install 0.1.5 over it with the installation QR or `adb -s <serial> install -r raw/android/wiki-agent.apk`.
+   Never uninstall or clear storage. Reopen it and
+   verify that the saved origin, cookie authorization and selected mode survive
+   without scanning a new pairing QR. Stop for an owner decision if this fails.
+3. Use a second phone or a clean Android test user for a fresh installation; do
+   not erase the upgraded installation to obtain fresh-install evidence. Scan a
+   one-use connection QR, then check clipboard fallback with a newly issued link.
+4. Watch a PC-owned task update live, submit one approval, change networks and
+   reconnect. Confirm one approval/write only and an unsent draft still present.
+5. Open PR/citation links in the external browser and return to the same task
+   and draft. Confirm that gesture-free popups and invalid TLS are refused.
+6. With system auto-rotate off and on, explicitly choose both modes. Reopen to
+   check the saved choice. Type, scroll and submit with the keyboard visible;
+   inspect status/navigation bars, cutouts and the landscape menu.
+7. Revoke devices from PC Settings and confirm the app loses access. Record
+   results separately from browser fixtures, which cannot prove phone behavior.
+
+The build runs all four Android Rust targets, Java parser/mode unit tests and
+release lint, then verifies v2/v3 signatures against the pinned certificate,
+16 KB ELF segment and ZIP library alignment, package/version/target SDK, non-debuggability and the
+INTERNET/ACCESS_NETWORK_STATE and signature-only private receiver permission
+allowlist. `tool/test_android_shell.py`
+checks the source boundary; `web/tests/mobile_browser.py` also exercises a Tauri
+Android marker with no working native commands. The existing pairing API and
+loopback TLS sync fixtures remain the companion protocol checks.
+
+### Migration implementation evidence, 2026-11-14
+
+The write session built 0.1.5 with `pwsh -File tool/build_android.ps1`:
+all four Rust targets, five parser/mode tests and release lint passed.
+Lint reported zero errors, nine warnings and one hint. The script verified
+the pinned v2/v3 signer, 16 KB ELF/ZIP alignment, version code 6, API 36,
+non-debuggability and the permission allowlist against the built files.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Tauri APK | `00424b6044979d973a6b1aab99c28314692485724ff1eb152dfc9f7a429981d8` |
+| Tauri AAB | `db5cf02151b19c52173b302d242cd640d74c433cd6b74b85be495b7ed9ffac1a` |
+| Retained 0.1.4 APK | `6bb98440092d07a0683df7c1295f693b2dd2cbf89e39aa31033d6d96655988a1` |
+
+`python -m pytest -q tool/test_android_shell.py tool/test_mobile.py tool/test_mobile_transport.py`
+passed 19 tests. Focused Ruff and Cargo formatting passed. Web lint/build and
+the `mobile_browser.py`, `mobile_sync.py` and `preferences_browser.py` fixtures
+passed, including a simulated Tauri marker, drafts, explicit layout selection,
+authenticated loopback WSS updates and reconnect without duplicate writes.
+Browser scripts ran after loading `tool/conftest.py`'s isolated environment.
+Their servers used synthetic records, not the running owner's app.
+
+An attempt-owned Android 14 Google APIs x86_64 emulator accepted an in-place
+0.1.4-to-0.1.5 installation without uninstalling. An initial candidate then
+crashed on a 16-bit desktop PNG; disabling the unused desktop window icon
+fixed startup while retaining Android's manifest drawable. The final APK above
+was installed with `adb -s emulator-5586 install -r raw/android/wiki-agent.apk`;
+its native connection screen was visually checked. Finishing the root Activity
+also exposed a process-exit race on immediate reopen. Backgrounding the root
+task fixed that path: immediate and delayed UI hierarchy checks both retained
+the connection heading and QR/clipboard buttons, and the final screenshot was
+visually checked. The predecessor was unpaired: this does not prove saved
+authenticated connections, cookie continuity or physical-phone behavior.
+
+Logs, failed candidate and emulator screenshots stay ignored under
+`raw/android/`. The test cleanup audit retained the parser/mode unit tests,
+shell policy tests and mobile/preferences browser checks; no obsolete tests,
+superseded assertions or stale skips were found. Real-phone acceptance above,
+the repository gate, independent review and final verification remain pending.

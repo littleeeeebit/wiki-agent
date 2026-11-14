@@ -15,7 +15,7 @@ final class PairingLink {
         try {
             URI uri = new URI(raw == null ? "" : raw.trim());
             String path = uri.getPath();
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || !validPort(uri)
                     || uri.getUserInfo() != null || uri.getQuery() != null
                     || !(path == null || path.isEmpty() || "/".equals(path))
                     || uri.getRawFragment() == null || !SECRET.matcher(uri.getRawFragment()).matches()) {
@@ -30,7 +30,7 @@ final class PairingLink {
     static Optional<URI> savedOrigin(String raw) {
         try {
             URI uri = new URI(raw == null ? "" : raw.trim());
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || !validPort(uri)
                     || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null
                     || !"/".equals(uri.getPath())) {
                 return Optional.empty();
@@ -54,11 +54,27 @@ final class PairingLink {
         try {
             URI uri = new URI(candidate);
             return "https".equalsIgnoreCase(uri.getScheme())
+                    && uri.getUserInfo() == null && validPort(uri)
                     && origin.getHost().equalsIgnoreCase(uri.getHost())
                     && effectivePort(origin) == effectivePort(uri);
         } catch (URISyntaxException | IllegalArgumentException ignored) {
             return false;
         }
+    }
+
+    static boolean external(String candidate) {
+        try {
+            URI uri = new URI(candidate);
+            String scheme = uri.getScheme();
+            return scheme != null && ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)
+                    || "mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme));
+        } catch (URISyntaxException | IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean validPort(URI uri) {
+        return uri.getPort() == -1 || (uri.getPort() > 0 && uri.getPort() <= 65535);
     }
 
     private static int effectivePort(URI uri) {
