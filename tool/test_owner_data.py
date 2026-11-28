@@ -138,6 +138,11 @@ def test_a_path_is_matched_as_win32_reads_it_and_a_share_only_at_its_start():
     for line, found in (('+{"roots":["//fileserver/profiles/localdata/Budget"]}', share),
                         (f'+APP_DIR = r"{share}"', share), ('+{"roots":["/c/fixture/AppData/Local/Budget"]}', root)):
         assert owner_data.named(line, [found]) == [found], line
+    owners = Path(r"C:\fixture\AppData\Local\Owner's Budget")   # PowerShell doubles a quoted apostrophe
+    assert owner_data.named(r"Get-ChildItem -LiteralPath 'C:\fixture\AppData\Local\Owner''s Budget'",
+                            [owners]) == [owners]
+    assert owner_data.named(r"D:\work\Writers'\c\fixture\AppData\Local\Budget\x.json", [root]) == []
+    assert owner_data.named('cat "/c/fixture/AppData/Local/Budget/x.json"', [root]) == [root]
     assert owner_data.named('mkdir -p "$PWD/.scratch/$$APPDATA/Budget"', [root]) == []   # Bash's PID, then text
     assert owner_data.named('mkdir -p "$$$APPDATA/Budget"', [root]) == [root]   # the PID, then the variable
     dotted = Path(r"C:\fixture\RedirectedData.\Budget")

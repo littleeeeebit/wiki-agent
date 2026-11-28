@@ -146,10 +146,14 @@ _VARIABLE = (r"(?:%(?:local)?appdata%|(?<!\$)(?:\$\$)*\$(?:\{(?:env:)?(?:local)?
 
 
 def _bare(text: str) -> str:
-    """`text` with each quote a space, forward slashes and lower case: the one change made to a command or a
-    root alike. A quote becomes a space so a quoted path starts a path (`["//server/...`, `r"\\server`)."""
+    """`text` with its quotes read, forward slashes and lower case: the one change made to a command or a root
+    alike. A run of quotes inside a word is dropped, so `Owner's` and PowerShell's `Owner''s` are `owners` and
+    `Writers'\\c\\` makes no path start; any other run, a string prefix's (`r"`, `f'`) included, is one space,
+    so a quoted path starts a path (`["//server/...`, `r"\\\\server`)."""
 
-    return re.sub(r"[\"'`]", " ", text).replace("\\", "/").casefold()
+    text = re.sub(r"(?i)(?<!\w)([rbfu]{1,2})[\"'`]+", r"\1 ", text)
+    text = re.sub(r"[\"'`]+", " ", re.sub(r"(?<=\w)[\"'`]+", "", text))
+    return text.replace("\\", "/").casefold()
 
 
 def _word(name: str) -> str:
