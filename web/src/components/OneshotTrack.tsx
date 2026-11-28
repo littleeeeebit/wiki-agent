@@ -137,8 +137,9 @@ function Now({ inflight, kinds }: { inflight: Inflight; kinds: readonly string[]
         // Only the status is announced; the ticking age beside it is not.
         <p className="text-[12.5px] text-muted-foreground">
           <span aria-live="polite">
-            {inflight.doing && <span className="font-mono">{inflight.doing}</span>}
-            {inflight.doing && ' · '}
+            {inflight.waiting && `${inflight.waiting} · `}
+            {!inflight.waiting && inflight.doing && <span className="font-mono">{inflight.doing}</span>}
+            {!inflight.waiting && inflight.doing && ' · '}
             {inflight.wrote ? `답 ${inflight.wrote.toLocaleString()}자 · ` : ''}
             {inflight.moved ? '' : '아직 모델의 첫 움직임이 없다 · '}
           </span>

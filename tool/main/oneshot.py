@@ -236,9 +236,9 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     try:
         for ev in chat.say(text, runtime.stopping, images):
             if (ev.meta or {}).get("tool") == "busy":   # the host waits on the provider: shown, not movement
-                live["doing"] = ev.text[:120]
+                live["waiting"] = ev.text[:120]
                 continue
-            live["moved"] = time.time()
+            live["moved"], live["waiting"] = time.time(), ""   # the model moves: the wait, saved or not, is over
             if ev.kind == "delta":
                 live["wrote"] = live.get("wrote", 0) + len(ev.text)
             elif ev.kind == "tool" and (ev.meta or {}).get("tool") != "tool_result":   # what it does, not what it got
