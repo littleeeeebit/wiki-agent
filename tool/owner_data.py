@@ -137,10 +137,21 @@ def roots(tree: Path) -> list[Path]:
 
 
 def _plain(text: str) -> str:
-    """One spelling of a path: forward slashes, no doubled ones, Git Bash's `/c/` as `c:/`, lower case."""
+    """One spelling of the paths in `text`, applied alike to a command and to a protected root: quotes dropped,
+    forward slashes, lower case, Git Bash's `/c/` as `c:/`, `.` components gone and `x/..` folded, and each
+    component without the trailing dots and spaces Win32 drops. A doubled slash after a component is one; a
+    leading one stays, so a UNC `//server/share` is never found inside a local `d:/work/server/share`."""
 
-    text = re.sub(r"/+", "/", text.replace("\\", "/")).casefold()
-    return re.sub(r"(?<![\w:])/([a-z])/", r"\1:/", text)
+    text = re.sub(r"[\"'`]", "", text).replace("\\", "/").casefold()
+    text = re.sub(r"(?m)(?<=[^\s/=(,;|&<>])(?<!^[+-])/+", "/", text)   # a patch line's `+` is no component
+    text = re.sub(r"(?<![\w:/])/([a-z])/", r"\1:/", text)
+    text = re.sub(r"(?<=/)(\./)+", "", text)
+    while True:
+        folded = re.sub(r"(?<=/)(?!\.\.?/)[^/\n]+/\.\./", "", text, count=1)
+        if folded == text:
+            break
+        text = folded
+    return re.sub(r"(?<=[^/.\s])[. ]+(?=/)", "", text)
 
 
 def named(text: str, found: list[Path]) -> list[Path]:
@@ -152,10 +163,10 @@ def named(text: str, found: list[Path]) -> list[Path]:
     comma list and an argv list are caught, and a sibling such as `Budget Notes` or `Budget&Notes`, or a
     patch whose text only mentions a root, is refused too: a build has no business in AppData."""
 
-    plain = _plain(re.sub(r"[\"'`]", "", text))
+    plain = _plain(text)
     out = []
     for root in found:
-        tail = re.escape(_alias(root.name)) + r"(?![\w-])"   # its Win32 spelling: no trailing dots or spaces
+        tail = re.escape(_plain(_alias(root.name))) + r"(?![\w-])"   # its Win32 spelling, quotes dropped as well
         # The parent without its own trailing separator, so a drive or share root is not doubled.
         absolute = re.escape(_plain(str(root.parent)).rstrip("/")) + "/" + tail
         # Either variable, whatever the base is called: a redirected Local folder keeps its refusal, and a
@@ -314,7 +325,8 @@ class Watch:
         go: `incomplete`."""
 
         stem, _, ext = root.name.rstrip(". ").partition(".")   # as Win32 stores it: `BUDGET~1 ` is `BUDGET~1`
-        if re.fullmatch(r"[^~]{1,6}~\d+", stem) and len(stem) <= 8 and len(ext) <= 3 and "." not in ext:
+        # A short name holds no space: `My App~1` is a long one.
+        if re.fullmatch(r"[^~ ]{1,6}~\d+", stem) and len(stem) <= 8 and len(ext) <= 3 and "." not in ext:
             self._fail(f"`{root}` 는 짧은 이름 꼴이라, 그 폴더가 생기고 지워지는 것을 볼 수 없다")
         with self.lock:
             self.absent.append((root, file))

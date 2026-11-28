@@ -100,6 +100,18 @@ def test_a_base_at_a_drive_or_share_root_is_matched_by_its_absolute_path():
         assert owner_data.named(f"cat {base / 'budgetary' / 'x'}", found) == []
 
 
+def test_a_path_is_matched_as_win32_reads_it_and_a_share_only_at_its_start():
+    for root in (Path(r"C:\fixture\AppData\Local\Owner's Budget"), Path(r"C:\fixture\O'Connor\AppData\Local\Budget")):
+        assert owner_data.named(str(root / "settings.json"), [root]) == [root]   # an apostrophe in the root
+    root = Path(r"C:\fixture\AppData\Local\Budget")
+    for spelling in (r"\.\Budget\x", r"\Other\..\Budget\x", r"\.\.\Budget.\x", r"\\Budget\x"):
+        assert owner_data.named(str(root.parent) + spelling, [root]) == [root], spelling
+    share = Path(r"\\fileserver\profiles\localdata\Budget")
+    assert owner_data.named(str(share / "fixture.json"), [share]) == [share]
+    assert owner_data.named(f"+see {share}", [share]) == [share]   # a patch line
+    assert owner_data.named(r"D:\work\fileserver\profiles\localdata\Budget\fixture.json", [share]) == []
+
+
 @pytest.mark.parametrize("host", ["claude", "codex"])
 def test_a_redirected_local_folder_keeps_its_variable_refusal(tree, tmp_path, monkeypatch, host):
     redirected = tmp_path / "RedirectedData"   # the known Local folder and the variable both point here
@@ -145,6 +157,12 @@ def test_a_name_in_short_form_is_incomplete(tree, name):
     watch = owner_data.Watch(owner_data.roots(tree), tree)
     result = watch.close()
     assert result["state"] == "incomplete" and "짧은 이름 꼴" in owner_data.reason(result)
+
+
+def test_a_long_name_that_looks_short_stays_clean(tree):
+    conf = tree / "src-tauri" / "tauri.conf.json"
+    conf.write_text(json.dumps({"productName": "My App~1"}), encoding="utf-8")   # a space: never 8.3
+    assert owner_data.Watch(owner_data.roots(tree), tree).close()["state"] == "clean"
 
 
 def test_a_name_win32_stores_under_another_spelling_is_still_watched(tree, tmp_path):
