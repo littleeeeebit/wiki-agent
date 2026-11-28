@@ -136,43 +136,54 @@ def roots(tree: Path) -> list[Path]:
     return [base / name for name in product_names(Path(tree)) for base in bases()]
 
 
-def _plain(text: str) -> str:
-    """One spelling of the paths in `text`, applied alike to a command and to a protected root: quotes dropped,
-    forward slashes, lower case, Git Bash's `/c/` as `c:/`, `.` components gone and `x/..` folded, and each
-    component without the trailing dots and spaces Win32 drops. A doubled slash after a component is one; a
-    leading one stays, so a UNC `//server/share` is never found inside a local `d:/work/server/share`."""
+_LEAD = r"(?<![^\s=:(,])"   # a path's start: the text's, or after a space, `=`, `:`, `(` or `,`
+_STEP = r"[. ]*/+(?:\.[. ]*/+)*"   # a separator run, with `.` components and the trailing dots Win32 drops
+_VARIABLE = r"(?:%(?:local)?appdata%|\$\{?(?:env:)?(?:local)?appdata\}?)"
 
-    text = re.sub(r"[\"'`]", "", text).replace("\\", "/").casefold()
-    text = re.sub(r"(?m)(?<=[^\s/=(,;|&<>])(?<!^[+-])/+", "/", text)   # a patch line's `+` is no component
-    text = re.sub(r"(?<![\w:/])/([a-z])/", r"\1:/", text)
-    text = re.sub(r"(?<=/)(\./)+", "", text)
-    while True:
-        folded = re.sub(r"(?<=/)(?!\.\.?/)[^/\n]+/\.\./", "", text, count=1)
-        if folded == text:
-            break
-        text = folded
-    return re.sub(r"(?<=[^/.\s])[. ]+(?=/)", "", text)
+
+def _bare(text: str) -> str:
+    """`text` with its quotes dropped, forward slashes and lower case: the one change made to a command."""
+
+    return re.sub(r"[\"'`]", "", text).replace("\\", "/").casefold()
+
+
+def _head(parent: str) -> str:
+    """A pattern for `parent` as the head of a path: a drive at any point (no folder name holds `:`), or Git
+    Bash's `/c/`, or a share's `//server`, at a path's start, so `d:/work/server/share` is never the share."""
+
+    text = re.sub(r"^//\?/(unc/)?", lambda m: "//" if m.group(1) else "", _bare(parent))
+    share = text.startswith("//")
+    drive = re.match(r"([a-z]):", text)
+    parts = [p for p in (text[2:] if share or drive else text).split("/") if p]
+    if share:
+        head, parts = _LEAD + "/{2,}" + re.escape(parts[0]), parts[1:]
+    elif drive:
+        head = rf"(?:(?<!\w){drive[1]}:|{_LEAD}/{drive[1]}(?=/))"
+    else:
+        head = _LEAD
+    return head + "".join(_STEP + re.escape(part) for part in parts) + _STEP
 
 
 def named(text: str, found: list[Path]) -> list[Path]:
     """The roots `text` names: by absolute path or through `%APPDATA%`, `$LOCALAPPDATA`, `$env:LOCALAPPDATA`
     or `${env:APPDATA}`, either slash, any case. A variable alone names none.
 
-    Wide by the owner's choice (2026-11-29): no shell grammar is followed. Quotes are dropped, the whole text
-    is read, and the name ends at anything but a letter, digit, `_` or `-`. So `"$LOCALAPPDATA"/budget`, a
-    comma list and an argv list are caught, and a sibling such as `Budget Notes` or `Budget&Notes`, or a
-    patch whose text only mentions a root, is refused too: a build has no business in AppData."""
+    Wide by the owner's choice (2026-11-29): no shell grammar is followed and nothing is folded. Quotes are
+    dropped and each line is read whole: a line that names a root's base folder (its own spelling or either
+    variable) and, anywhere after it, the root's name as a path component, names the root. The name ends at
+    anything but a letter, digit, `_` or `-`. So `.` and `..` components, doubled separators and the trailing
+    dots Win32 drops are all caught, and a sibling such as `Budget Notes`, a patch whose text only mentions a
+    root, or a line that names a base and a folder of the root's name elsewhere is refused too: a build has
+    no business in AppData."""
 
-    plain = _plain(text)
+    bare = _bare(text)
     out = []
     for root in found:
-        tail = re.escape(_plain(_alias(root.name))) + r"(?![\w-])"   # its Win32 spelling, quotes dropped as well
-        # The parent without its own trailing separator, so a drive or share root is not doubled.
-        absolute = re.escape(_plain(str(root.parent)).rstrip("/")) + "/" + tail
+        # Anywhere after the base on the same line, as a whole component in its Win32 spelling.
+        tail = r"[^\n]*?(?<=/)" + re.escape(_bare(_alias(root.name))) + r"(?![\w-])"
         # Either variable, whatever the base is called: a redirected Local folder keeps its refusal, and a
         # Roaming name spelled through the Local variable is the same product's, refused as well.
-        spelled = rf"(%(local)?appdata%|\$\{{?(env:)?(local)?appdata\}}?)/{tail}"
-        if re.search(absolute, plain) or re.search(spelled, plain):
+        if re.search(_head(str(root.parent)) + tail, bare) or re.search(_VARIABLE + _STEP + tail, bare):
             out.append(root)
     return out
 
@@ -325,8 +336,8 @@ class Watch:
         go: `incomplete`."""
 
         stem, _, ext = root.name.rstrip(". ").partition(".")   # as Win32 stores it: `BUDGET~1 ` is `BUDGET~1`
-        # A short name holds no space: `My App~1` is a long one.
-        if re.fullmatch(r"[^~ ]{1,6}~\d+", stem) and len(stem) <= 8 and len(ext) <= 3 and "." not in ext:
+        # A short name holds no space: `My App~1` and `Budget~1.a b` are long ones.
+        if " " not in stem + ext and re.fullmatch(r"[^~]{1,6}~\d+", stem) and len(stem) <= 8 and len(ext) <= 3 and "." not in ext:
             self._fail(f"`{root}` 는 짧은 이름 꼴이라, 그 폴더가 생기고 지워지는 것을 볼 수 없다")
         with self.lock:
             self.absent.append((root, file))

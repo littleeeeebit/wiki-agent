@@ -110,6 +110,15 @@ def test_a_path_is_matched_as_win32_reads_it_and_a_share_only_at_its_start():
     assert owner_data.named(str(share / "fixture.json"), [share]) == [share]
     assert owner_data.named(f"+see {share}", [share]) == [share]   # a patch line
     assert owner_data.named(r"D:\work\fileserver\profiles\localdata\Budget\fixture.json", [share]) == []
+    assert owner_data.named(f'Get-Item -LiteralPath:"{share}"', [share]) == [share]
+    # Two paths on one line: folding one never hides the other.
+    assert owner_data.named(fr"+See {root} and work\..\notes.md", [root]) == [root]
+    assert owner_data.named(fr'Get-ChildItem -Path "{root}","work\..\notes.md"', [root]) == [root]
+    # Git Bash's `/c/` only at a path's start; a dot before a one-letter folder is a `.` component.
+    assert owner_data.named(r"D:\work\Reports (draft)\c\fixture\AppData\Local\Budget\x.json", [root]) == []
+    assert owner_data.named("cat /c/fixture/AppData/Local/Budget/x.json", [root]) == [root]
+    one = Path(r"C:\fixture\AppData\L\Budget")
+    assert owner_data.named(r"C:\fixture\AppData\.\L\Budget\fixture.json", [one]) == [one]
 
 
 @pytest.mark.parametrize("host", ["claude", "codex"])
@@ -159,9 +168,10 @@ def test_a_name_in_short_form_is_incomplete(tree, name):
     assert result["state"] == "incomplete" and "짧은 이름 꼴" in owner_data.reason(result)
 
 
-def test_a_long_name_that_looks_short_stays_clean(tree):
+@pytest.mark.parametrize("name", ["My App~1", "Budget~1.a b"])
+def test_a_long_name_that_looks_short_stays_clean(tree, name):
     conf = tree / "src-tauri" / "tauri.conf.json"
-    conf.write_text(json.dumps({"productName": "My App~1"}), encoding="utf-8")   # a space: never 8.3
+    conf.write_text(json.dumps({"productName": name}), encoding="utf-8")   # a space: never 8.3
     assert owner_data.Watch(owner_data.roots(tree), tree).close()["state"] == "clean"
 
 

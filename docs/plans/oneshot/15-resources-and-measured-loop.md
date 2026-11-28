@@ -478,11 +478,16 @@ elsewhere is not covered until its kind names the place.
    folder at the start that has one at a verdict, under whatever spelling
    Win32 stored, is `changed`. The command refusal accepts either AppData
    variable for every root, whatever its base folder is called. It is wide
-   by the owner's choice: no shell grammar is followed, quotes are dropped
-   and the whole text is read, and a name ends at anything but a letter,
-   digit, `_` or `-`. A sibling such as `Budget Notes`, or a patch whose
-   text only mentions a root, is refused too, since a build has no business
-   in AppData. A program holding a base open
+   by the owner's choice: no shell grammar is followed and nothing is folded.
+   Quotes are dropped and each line is read whole. A line that names a
+   root's base folder (its own spelling or either variable) and, anywhere
+   after it, the root's name as a path component is refused, and a name ends
+   at anything but a letter, digit, `_` or `-`. A share's `\\server` counts
+   only at a path's start (the line's, or after a space, `=`, `:`, `(` or
+   `,`), and so does Git Bash's `/c/`. A sibling such as `Budget Notes`, a
+   patch whose text only mentions a root, and a line that names a base and
+   a folder of the root's name elsewhere are refused too, since a build has
+   no business in AppData. A program holding a base open
    with delete access makes the watch fail to start, which is `incomplete`.
    A promotion whose answer was lost never reads as a confirmed draft, and
    an undone draft is read back off GitHub. Each read first reads every change already delivered, so a
