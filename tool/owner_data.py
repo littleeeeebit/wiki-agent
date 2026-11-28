@@ -138,7 +138,9 @@ def roots(tree: Path) -> list[Path]:
 
 # A path's start: the line's, or after a space, `=`, `:`, `(` or `,`, or after a patch line's `+` or `-`.
 _LEAD = r"(?:(?<![^\s=:(,])|(?<=^[+-]))"
-_VARIABLE = r"(?:%(?:local)?appdata%|\$\{?(?:env:)?(?:local)?appdata\}?)(?!\w)"
+# A braced variable ends at its brace, so `${env:APPDATA-BACKUP}` is another; an unbraced one ends where its
+# name does, so `$env:APPDATA-x` is `$env:APPDATA` and then `-x`.
+_VARIABLE = r"(?:%(?:local)?appdata%|\$\{(?:env:)?(?:local)?appdata\}|\$(?:env:)?(?:local)?appdata(?!\w))"
 
 
 def _bare(text: str) -> str:
@@ -166,9 +168,10 @@ def _base(parent: str) -> list[re.Pattern]:
     drive = re.match(r"([a-z]):", text)
     parts = [p for p in (text[2:] if share or drive else text).split("/") if p]
     if share:
-        head, parts = _LEAD + r"/{2,}(?:\?/+unc/+)?" + _word(parts[0]), parts[1:]
+        # The whole server component: `fileserver.backup` is another host.
+        head, parts = _LEAD + r"/{2,}(?:\?/+unc/+)?" + re.escape(parts[0]) + "(?=/)", parts[1:]
     elif drive:
-        head = rf"(?:(?<!\w){drive[1]}:/|{_LEAD}/{drive[1]}/)"
+        head = rf"(?:{drive[1]}:/|{_LEAD}/{drive[1]}/)"   # `c:/` anywhere, even after a string's `r` prefix
     else:
         head = _LEAD
     return [re.compile(head, re.M)] + [re.compile(_word(part)) for part in parts]

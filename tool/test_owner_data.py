@@ -130,6 +130,10 @@ def test_a_path_is_matched_as_win32_reads_it_and_a_share_only_at_its_start():
     for path in (f"+{share}", str(extended / "fixture.json")):
         assert owner_data.named(path, [share]) == [share], path
     assert owner_data.named(str(extended / "fixture.json"), [extended]) == [extended]
+    assert owner_data.named(r"\\fileserver.backup.example\profiles\localdata\Budget\x.json", [share]) == []
+    assert owner_data.named(f'+APP_DIR = r"{root}"', [root]) == [root]   # a raw string's prefix
+    assert owner_data.named("Get-ChildItem ${env:APPDATA-BACKUP}/Budget", [root]) == []   # another variable
+    assert owner_data.named("Get-ChildItem ${env:LOCALAPPDATA}/Budget", [root]) == [root]
     dotted = Path(r"C:\fixture\RedirectedData.\Budget")
     assert owner_data.named(r"C:\fixture\RedirectedData\Budget\x.json", [dotted]) == [dotted]
 
