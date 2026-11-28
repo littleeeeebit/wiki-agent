@@ -143,26 +143,25 @@ def _plain(text: str) -> str:
     return re.sub(r"(?<![\w:])/([a-z])/", r"\1:/", text)
 
 
-_TOKEN = re.compile(r""""[^"]*"|'[^']*'|[^\s"']+""")   # a quoted string is one token, spaces and all
-
-
-def named(text: str, found: list[Path], shell: bool = True) -> list[Path]:
+def named(text: str, found: list[Path]) -> list[Path]:
     """The roots `text` names: by absolute path or through `%APPDATA%`, `$LOCALAPPDATA`, `$env:LOCALAPPDATA`
-    or `${env:APPDATA}`, either slash, any case. A variable alone names none. A shell command is read as its
-    tokens, quotes dropped; other text (a file path, a patch) line by line."""
+    or `${env:APPDATA}`, either slash, any case. A variable alone names none.
 
-    pieces = [_plain(t.strip("\"'")) for t in (_TOKEN.findall(text) if shell else text.splitlines())]
+    Wide by the owner's choice (2026-11-29): no shell grammar is followed. Quotes are dropped, the whole text
+    is read, and the name ends at anything but a letter, digit, `_` or `-`. So `"$LOCALAPPDATA"/budget`, a
+    comma list and an argv list are caught, and a sibling such as `Budget Notes` or `Budget&Notes`, or a
+    patch whose text only mentions a root, is refused too: a build has no business in AppData."""
+
+    plain = _plain(re.sub(r"[\"'`]", "", text))
     out = []
     for root in found:
-        # The name, or the name with the trailing dots and spaces Win32 drops, as a whole component: it ends at
-        # a separator, a shell operator or the token's end, so `Budget Notes` and `Budget. Notes` are others.
-        tail = re.escape(_alias(root.name)) + r"[. ]*(?=[/;|&<>]|$)"
+        tail = re.escape(_alias(root.name)) + r"(?![\w-])"   # its Win32 spelling: no trailing dots or spaces
         # The parent without its own trailing separator, so a drive or share root is not doubled.
         absolute = re.escape(_plain(str(root.parent)).rstrip("/")) + "/" + tail
         # Either variable, whatever the base is called: a redirected Local folder keeps its refusal, and a
         # Roaming name spelled through the Local variable is the same product's, refused as well.
         spelled = rf"(%(local)?appdata%|\$\{{?(env:)?(local)?appdata\}}?)/{tail}"
-        if any(re.search(absolute, p) or re.search(spelled, p) for p in pieces):
+        if re.search(absolute, plain) or re.search(spelled, plain):
             out.append(root)
     return out
 
@@ -186,7 +185,7 @@ def verdict(payload: dict) -> dict | None:
     else:
         return None
     tree = Path(str(payload.get("cwd") or os.getcwd()))
-    hit = named(text, roots(tree), shell=tool in SHELLS)
+    hit = named(text, roots(tree))
     if not hit:
         return None
     reason = REFUSED.format(roots=", ".join(f"`{r}`" for r in hit), agent=agent_folder(tree) or "measure-app\\agent")
@@ -314,7 +313,7 @@ class Watch:
         (`BUDGET~1`) may stand for a folder whose notices carry its long name, so its base cannot see it come and
         go: `incomplete`."""
 
-        stem, _, ext = root.name.partition(".")
+        stem, _, ext = root.name.rstrip(". ").partition(".")   # as Win32 stores it: `BUDGET~1 ` is `BUDGET~1`
         if re.fullmatch(r"[^~]{1,6}~\d+", stem) and len(stem) <= 8 and len(ext) <= 3 and "." not in ext:
             self._fail(f"`{root}` 는 짧은 이름 꼴이라, 그 폴더가 생기고 지워지는 것을 볼 수 없다")
         with self.lock:

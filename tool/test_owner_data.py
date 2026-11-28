@@ -70,11 +70,27 @@ def test_each_spelling_of_a_root_is_refused_and_a_variable_alone_is_not(tree, tm
         reason = denied(shell(tree, command, host))
         assert "주인의 실제 데이터 폴더" in reason, command
     for command in ("echo $APPDATA", "ls %LOCALAPPDATA%", f"cat {roaming}\\budgetary\\x", "cat budget/x",
-                    f"cat '{roaming}\\Budget. Notes\\x'", f'type "{roaming}\\Budget Notes\\x"'):   # siblings
+                    f"cat {roaming}\\budget-tools\\x", f"cat {roaming}\\budget_2\\x"):   # other names
         assert not denied(shell(tree, command, host)), command
-    for command in (f"cat '{roaming}\\Budget.\\x'", f'type "{roaming}\\budget. "',   # Win32 drops the trailing run
-                    f"dir {roaming}\\Budget. /s", f"cd {roaming}\\budget&&dir"):
+    # Wide, by the owner's choice: quotes dropped, no shell grammar, so these are all refused, a sibling whose
+    # name goes on after punctuation included.
+    for command in (f"cat '{roaming}\\Budget.\\x'", f'type "{roaming}\\budget. "', f"dir {roaming}\\Budget. /s",
+                    f"cd {roaming}\\budget&&dir", 'cat "$LOCALAPPDATA"/budget/x',
+                    f"Get-ChildItem -Path {roaming}\\budget,C:\\work", f'type "{roaming}\\Budget Notes\\x"',
+                    f"cat '{roaming}\\Budget&Notes\\x'"):
         assert "주인의 실제 데이터 폴더" in denied(shell(tree, command, host)), command
+
+
+def test_an_argv_list_and_a_patchs_text_naming_a_root_are_refused(tree, tmp_path, monkeypatch):
+    spaced = tmp_path / "App Data"   # a base whose name has a space
+    spaced.mkdir()
+    monkeypatch.setattr(owner_data, "bases", lambda: [spaced])
+    argv = {"tool_name": "Bash", "tool_input": {"command": ["cat", str(spaced / "budget" / "db.sqlite")]},
+            "cwd": str(tree)}
+    assert "주인의 실제 데이터 폴더" in denied(owner_data.verdict(argv))
+    patch = f"*** Begin Patch\n*** Add File: {tree / 'notes.md'}\n+see {spaced / 'budget'}\n*** End Patch"
+    assert "주인의 실제 데이터 폴더" in denied(codex_pretool.verdict(
+        {"tool_name": "apply_patch", "tool_input": {"input": patch}, "cwd": str(tree)}))
 
 
 def test_a_base_at_a_drive_or_share_root_is_matched_by_its_absolute_path():
@@ -122,9 +138,10 @@ def test_a_long_name_with_a_tilde_is_not_taken_for_a_short_one(tmp_path, monkeyp
     assert watch.close()["state"] == "clean"
 
 
-def test_a_name_in_short_form_is_incomplete(tree):
+@pytest.mark.parametrize("name", ["BUDGET~1", "BUDGET~1 ", "BUDGET~1."])   # Win32 drops the trailing run
+def test_a_name_in_short_form_is_incomplete(tree, name):
     conf = tree / "src-tauri" / "tauri.conf.json"
-    conf.write_text(json.dumps({"identifier": "BUDGET~1"}), encoding="utf-8")   # may stand for a long name
+    conf.write_text(json.dumps({"identifier": name}), encoding="utf-8")   # may stand for a long name
     watch = owner_data.Watch(owner_data.roots(tree), tree)
     result = watch.close()
     assert result["state"] == "incomplete" and "짧은 이름 꼴" in owner_data.reason(result)

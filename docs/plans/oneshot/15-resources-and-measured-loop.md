@@ -477,7 +477,12 @@ elsewhere is not covered until its kind names the place.
    moved, or a path that cannot be opened, is `incomplete`. A root with no
    folder at the start that has one at a verdict, under whatever spelling
    Win32 stored, is `changed`. The command refusal accepts either AppData
-   variable for every root, whatever its base folder is called. A program holding a base open
+   variable for every root, whatever its base folder is called. It is wide
+   by the owner's choice: no shell grammar is followed, quotes are dropped
+   and the whole text is read, and a name ends at anything but a letter,
+   digit, `_` or `-`. A sibling such as `Budget Notes`, or a patch whose
+   text only mentions a root, is refused too, since a build has no business
+   in AppData. A program holding a base open
    with delete access makes the watch fail to start, which is `incomplete`.
    A promotion whose answer was lost never reads as a confirmed draft, and
    an undone draft is read back off GitHub. Each read first reads every change already delivered, so a
