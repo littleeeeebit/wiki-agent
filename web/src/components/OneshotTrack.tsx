@@ -134,15 +134,15 @@ function Now({ inflight, kinds }: { inflight: Inflight; kinds: readonly string[]
       </p>
       {!work && (
         // What the model does meanwhile, from its own events (`oneshot.ask`), written every heartbeat.
-        <p aria-live="polite" className="text-[12.5px] text-muted-foreground">
-          {inflight.moved
-            ? <>
-                {inflight.doing && <span className="font-mono">{inflight.doing}</span>}
-                {inflight.doing && ' · '}
-                {inflight.wrote ? `답 ${inflight.wrote.toLocaleString()}자 · ` : ''}
-                마지막 움직임 {clock(still)} 전
-              </>
-            : `아직 모델의 첫 움직임이 없다 (${clock(still)})`}
+        // Only the status is announced; the ticking age beside it is not.
+        <p className="text-[12.5px] text-muted-foreground">
+          <span aria-live="polite">
+            {inflight.doing && <span className="font-mono">{inflight.doing}</span>}
+            {inflight.doing && ' · '}
+            {inflight.wrote ? `답 ${inflight.wrote.toLocaleString()}자 · ` : ''}
+            {inflight.moved ? '' : '아직 모델의 첫 움직임이 없다 · '}
+          </span>
+          {inflight.moved ? `마지막 움직임 ${clock(still)} 전` : `${clock(still)}째`}
         </p>
       )}
     </section>

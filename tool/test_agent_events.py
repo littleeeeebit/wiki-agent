@@ -460,6 +460,7 @@ def test_a_turn_refused_at_capacity_is_sent_again_until_it_is_taken(monkeypatch)
     assert sent == ["review"] * 4
     # A `tool` step: `context` on record would cut the conversation's resume.
     assert [e.kind for e in events] == ["tool", "tool", "tool", "done"]
+    assert [e.meta.get("tool") for e in events[:3]] == ["busy"] * 3   # the host's wait, not the model's step
     from main import query
     assert query.line("c", events[0]) is None   # nothing remembered as a conversation break
     rows = [{"role": "assistant", "session_id": "saved-thread", "provider": "claude"},

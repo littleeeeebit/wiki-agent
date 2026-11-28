@@ -212,8 +212,8 @@ def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) ->
     answer it wrote say the model works, and the screen shows them."""
 
     while not ended.wait(HEARTBEAT):
-        with _lock:
-            if inflight := store.get().get("inflight"):
+        with _lock:   # a beat woken as its call ended never writes into the next call's record
+            if not ended.is_set() and (inflight := store.get().get("inflight")):
                 store.put(inflight={**inflight, **(live or {}), "seen": time.time()})
 
 
@@ -235,6 +235,9 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                      name=f"oneshot-beat-{store.key}").start()
     try:
         for ev in chat.say(text, runtime.stopping, images):
+            if (ev.meta or {}).get("tool") == "busy":   # the host waits on the provider: shown, not movement
+                live["doing"] = ev.text[:120]
+                continue
             live["moved"] = time.time()
             if ev.kind == "delta":
                 live["wrote"] = live.get("wrote", 0) + len(ev.text)

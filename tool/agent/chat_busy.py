@@ -94,8 +94,8 @@ def patiently(once, over, mark):
         delay = WAITS[min(attempt, len(WAITS) - 1)]
         what = "이어서 하라고" if again else "같은 요청을"
         # A `tool` step, not `context`: `context` on record means the CLI's
-        # conversation could not be resumed, and this one still can.
-        yield mark(Event("tool", f"모델 용량 초과 — {delay}초 뒤 {what} 다시 보낸다: {busy.text}"[:300]))
+        # conversation could not be resumed, and this one still can. `busy`: the host waits, the model does not move.
+        yield mark(Event("tool", f"모델 용량 초과 — {delay}초 뒤 {what} 다시 보낸다: {busy.text}"[:300], {"tool": "busy"}))
         ends = time.monotonic() + delay
         # ponytail: polls a quarter second; one Event per stop if that ever costs.
         while not over() and time.monotonic() < ends:
