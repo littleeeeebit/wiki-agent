@@ -119,6 +119,19 @@ def test_a_path_is_matched_as_win32_reads_it_and_a_share_only_at_its_start():
     assert owner_data.named("cat /c/fixture/AppData/Local/Budget/x.json", [root]) == [root]
     one = Path(r"C:\fixture\AppData\L\Budget")
     assert owner_data.named(r"C:\fixture\AppData\.\L\Budget\fixture.json", [one]) == [one]
+    # The base's own folders may be spelled any way Win32 reads them: `..` inside it, a patch line's marker,
+    # the extended share prefix, a trailing dot on the configured base, a `cd` into it and then a relative name.
+    for spelling in (r"C:\fixture\scratch\..\AppData\Local\Budget\x.json", "+/c/fixture/AppData/Local/Budget",
+                     fr'Set-Location "{root.parent}"; Get-ChildItem .\Budget',
+                     r"Set-Location $env:LOCALAPPDATA; Get-ChildItem .\Budget"):
+        assert owner_data.named(spelling, [root]) == [root], spelling
+    assert owner_data.named(r"C:.\fixture\AppData\Local\Budget\x.json", [root]) == []   # relative to C:'s folder
+    extended = Path(r"\\?\UNC\fileserver\profiles\localdata\Budget")
+    for path in (f"+{share}", str(extended / "fixture.json")):
+        assert owner_data.named(path, [share]) == [share], path
+    assert owner_data.named(str(extended / "fixture.json"), [extended]) == [extended]
+    dotted = Path(r"C:\fixture\RedirectedData.\Budget")
+    assert owner_data.named(r"C:\fixture\RedirectedData\Budget\x.json", [dotted]) == [dotted]
 
 
 @pytest.mark.parametrize("host", ["claude", "codex"])

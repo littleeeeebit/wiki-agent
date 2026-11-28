@@ -479,15 +479,19 @@ elsewhere is not covered until its kind names the place.
    Win32 stored, is `changed`. The command refusal accepts either AppData
    variable for every root, whatever its base folder is called. It is wide
    by the owner's choice: no shell grammar is followed and nothing is folded.
-   Quotes are dropped and each line is read whole. A line that names a
-   root's base folder (its own spelling or either variable) and, anywhere
-   after it, the root's name as a path component is refused, and a name ends
-   at anything but a letter, digit, `_` or `-`. A share's `\\server` counts
-   only at a path's start (the line's, or after a space, `=`, `:`, `(` or
-   `,`), and so does Git Bash's `/c/`. A sibling such as `Budget Notes`, a
-   patch whose text only mentions a root, and a line that names a base and
-   a folder of the root's name elsewhere are refused too, since a build has
-   no business in AppData. A program holding a base open
+   Quotes are dropped and each line is read whole. A line is refused when,
+   in this order anywhere on it, it names a root's base (its head, then each
+   of its folders as a whole word, or either variable) and then the root's
+   name as a whole word; a word ends at anything but a letter, digit, `_` or
+   `-`. The head is a drive's `C:\` anywhere, or a share's `\\server` (also
+   `\\?\UNC\server`) or Git Bash's `/c/` at a path's start: the line's, after
+   a space, `=`, `:`, `(` or `,`, or after a patch line's `+` or `-`. So `..`
+   and `.` components, doubled separators and dropped trailing dots anywhere
+   in the path, and a `cd` into the base followed by a relative name, are
+   caught. A sibling such as `Budget Notes`, a patch whose text only
+   mentions a root, and a line that spells the base's folders and then the
+   root's name across other paths are refused too, since a build has no
+   business in AppData. A program holding a base open
    with delete access makes the watch fail to start, which is `incomplete`.
    A promotion whose answer was lost never reads as a confirmed draft, and
    an undone draft is read back off GitHub. Each read first reads every change already delivered, so a

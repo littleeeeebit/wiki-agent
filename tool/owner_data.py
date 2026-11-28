@@ -136,9 +136,9 @@ def roots(tree: Path) -> list[Path]:
     return [base / name for name in product_names(Path(tree)) for base in bases()]
 
 
-_LEAD = r"(?<![^\s=:(,])"   # a path's start: the text's, or after a space, `=`, `:`, `(` or `,`
-_STEP = r"[. ]*/+(?:\.[. ]*/+)*"   # a separator run, with `.` components and the trailing dots Win32 drops
-_VARIABLE = r"(?:%(?:local)?appdata%|\$\{?(?:env:)?(?:local)?appdata\}?)"
+# A path's start: the line's, or after a space, `=`, `:`, `(` or `,`, or after a patch line's `+` or `-`.
+_LEAD = r"(?:(?<![^\s=:(,])|(?<=^[+-]))"
+_VARIABLE = r"(?:%(?:local)?appdata%|\$\{?(?:env:)?(?:local)?appdata\}?)(?!\w)"
 
 
 def _bare(text: str) -> str:
@@ -147,21 +147,44 @@ def _bare(text: str) -> str:
     return re.sub(r"[\"'`]", "", text).replace("\\", "/").casefold()
 
 
-def _head(parent: str) -> str:
-    """A pattern for `parent` as the head of a path: a drive at any point (no folder name holds `:`), or Git
-    Bash's `/c/`, or a share's `//server`, at a path's start, so `d:/work/server/share` is never the share."""
+def _word(name: str) -> str:
+    """`name` as a whole word in its Win32 spelling: neither side touches a letter, digit, `_` or `-`."""
+
+    return r"(?<![\w-])" + re.escape(_bare(_alias(name))) + r"(?![\w-])"
+
+
+def _base(parent: str) -> list[re.Pattern]:
+    """`parent` as patterns to find in order on one line: its head, then each component as a whole word.
+
+    The head is a drive's `c:/` at any point (no folder name holds `:`, and `c:.` is relative), or Git Bash's
+    `/c/`, a share's `//server` or its extended `//?/unc/server`, at a path's start, so a local
+    `d:/work/server/share` is never the share. The components may be any distance apart, so `..`, `.`, doubled
+    separators and the trailing dots Win32 drops, anywhere in the path, cannot hide the base."""
 
     text = re.sub(r"^//\?/(unc/)?", lambda m: "//" if m.group(1) else "", _bare(parent))
     share = text.startswith("//")
     drive = re.match(r"([a-z]):", text)
     parts = [p for p in (text[2:] if share or drive else text).split("/") if p]
     if share:
-        head, parts = _LEAD + "/{2,}" + re.escape(parts[0]), parts[1:]
+        head, parts = _LEAD + r"/{2,}(?:\?/+unc/+)?" + _word(parts[0]), parts[1:]
     elif drive:
-        head = rf"(?:(?<!\w){drive[1]}:|{_LEAD}/{drive[1]}(?=/))"
+        head = rf"(?:(?<!\w){drive[1]}:/|{_LEAD}/{drive[1]}/)"
     else:
         head = _LEAD
-    return head + "".join(_STEP + re.escape(part) for part in parts) + _STEP
+    return [re.compile(head, re.M)] + [re.compile(_word(part)) for part in parts]
+
+
+def _in_order(line: str, patterns: list[re.Pattern]) -> bool:
+    """Whether each pattern matches `line` after the previous one ends: the earliest match each time, so one
+    pass decides it and a long line costs no backtracking."""
+
+    at = 0
+    for pattern in patterns:
+        found = pattern.search(line, at)
+        if not found:
+            return False
+        at = found.end()
+    return True
 
 
 def named(text: str, found: list[Path]) -> list[Path]:
@@ -169,21 +192,21 @@ def named(text: str, found: list[Path]) -> list[Path]:
     or `${env:APPDATA}`, either slash, any case. A variable alone names none.
 
     Wide by the owner's choice (2026-11-29): no shell grammar is followed and nothing is folded. Quotes are
-    dropped and each line is read whole: a line that names a root's base folder (its own spelling or either
-    variable) and, anywhere after it, the root's name as a path component, names the root. The name ends at
-    anything but a letter, digit, `_` or `-`. So `.` and `..` components, doubled separators and the trailing
-    dots Win32 drops are all caught, and a sibling such as `Budget Notes`, a patch whose text only mentions a
-    root, or a line that names a base and a folder of the root's name elsewhere is refused too: a build has
-    no business in AppData."""
+    dropped and each line is read whole. A line names a root when, in this order anywhere on it, it names the
+    root's base (its head and then each of its folders as a whole word, see `_base`, or either variable) and
+    then the root's name as a whole word, which ends at anything but a letter, digit, `_` or `-`. So a `cd`
+    into the base followed by a relative name is caught, and a sibling such as `Budget Notes`, a patch whose
+    text only mentions a root, or a line that spells the base's folders and then the root's name across other
+    paths is refused too: a build has no business in AppData."""
 
-    bare = _bare(text)
+    lines = _bare(text).splitlines()
     out = []
     for root in found:
-        # Anywhere after the base on the same line, as a whole component in its Win32 spelling.
-        tail = r"[^\n]*?(?<=/)" + re.escape(_bare(_alias(root.name))) + r"(?![\w-])"
+        name = re.compile(_word(root.name))
         # Either variable, whatever the base is called: a redirected Local folder keeps its refusal, and a
         # Roaming name spelled through the Local variable is the same product's, refused as well.
-        if re.search(_head(str(root.parent)) + tail, bare) or re.search(_VARIABLE + _STEP + tail, bare):
+        spellings = (_base(str(root.parent)) + [name], [re.compile(_VARIABLE), name])
+        if any(_in_order(line, spelling) for line in lines for spelling in spellings):
             out.append(root)
     return out
 
