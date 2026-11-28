@@ -206,13 +206,15 @@ class Failed(RuntimeError):
         self.meta = meta
 
 
-def heartbeat(store: Store, ended: threading.Event) -> None:
-    """While a turn runs, `inflight.seen` moves on: how long it lived, should the server die inside it."""
+def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) -> None:
+    """While a turn runs, `inflight.seen` moves on: how long it lived, should the server die inside it. `live`
+    rides along: the timer only says the server waits; when the call last moved, what it last did and how much
+    answer it wrote say the model works, and the screen shows them."""
 
     while not ended.wait(HEARTBEAT):
         with _lock:
             if inflight := store.get().get("inflight"):
-                store.put(inflight={**inflight, "seen": time.time()})
+                store.put(inflight={**inflight, **(live or {}), "seen": time.time()})
 
 
 def ask(store: Store, role: str, system: str, text: str, where: Path | None = None, images: tuple = (),
@@ -227,12 +229,18 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     # session already drops shell and connectors and carries `pr_diff`/`repo_*`; isolated it is tool-less `exec`.
     chat = ChatSession(where, tools=tools, system=system, model=cfg["model"], effort=cfg["effort"],
                        isolated=not tools or not str(cfg["model"] or "").startswith("codex:"))
-    final, meta, failed = "", {}, ""
+    final, meta, failed, live = "", {}, "", {}
     ended = threading.Event()
-    threading.Thread(target=heartbeat, args=(store, ended), daemon=True, name=f"oneshot-beat-{store.key}").start()
+    threading.Thread(target=heartbeat, args=(store, ended, live), daemon=True,
+                     name=f"oneshot-beat-{store.key}").start()
     try:
         for ev in chat.say(text, runtime.stopping, images):
-            if ev.kind == "done":
+            live["moved"] = time.time()
+            if ev.kind == "delta":
+                live["wrote"] = live.get("wrote", 0) + len(ev.text)
+            elif ev.kind == "tool" and (ev.meta or {}).get("tool") != "tool_result":   # what it does, not what it got
+                live["doing"] = (ev.text.splitlines() or [""])[0][:120]
+            elif ev.kind == "done":
                 final, meta = ev.text, dict(ev.meta or {})
                 if meta.pop("error", False):
                     failed = final or "완료된 답이 없다"

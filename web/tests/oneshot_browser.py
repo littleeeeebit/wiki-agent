@@ -150,9 +150,11 @@ def main():
                     again["oneshot"]["r1"] = {"round": 2, "decisions": {i: {"approve": True} for i in ITEMS if i != "R2"},
                                               "marks": {"R2": "edited", "T1": "changed"}}
                     views[repo] = again
-                if act == "resume":   # the critic's model call, sent 75 seconds ago
+                if act == "resume":   # the critic's model call, sent 75 seconds ago, reading a file 5 seconds ago
                     views[repo] = {**views[repo], "stopped": None, "working": "critique", "oneshot": {
-                        **views[repo]["oneshot"], "inflight": {"role": "critic", "codex": False, "sent": time.time() - 75}}}
+                        **views[repo]["oneshot"], "inflight": {
+                            "role": "critic", "codex": False, "sent": time.time() - 75, "moved": time.time() - 5,
+                            "doing": "Read · docs/design/core.md", "wrote": 1234}}}
             return views[repo]
         if path == "mobile/status":
             return {"local": True}
@@ -437,6 +439,8 @@ def main():
         now = page.get_by_role("region", name="지금")
         expect(now).to_contain_text("화면 비평 모델 호출")
         expect(now.get_by_role("timer")).to_contain_text("1분")
+        # A model call shows that it moves, not only how long the server has waited on it.
+        expect(now).to_contain_text(re.compile(r"Read · docs/design/core\.md · 답 1,234자 · 마지막 움직임 \d+초 전"))
         tree_turns.append({"role": "assistant", "text": "Fixed the button contrast.", "steps": []})
         page.evaluate(f"window.dispatchEvent(new CustomEvent('work-turn', {{ detail: {{ path: {TREE!r} }} }}))")
         expect(trail.get_by_text("Fixed the button contrast.")).to_be_visible()

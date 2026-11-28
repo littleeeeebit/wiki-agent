@@ -884,6 +884,31 @@ def test_a_running_turn_writes_heartbeats(world):
     assert oneshot.load(rid)["inflight"]["seen"] > 1.0
 
 
+def test_a_model_call_shows_what_it_reads_and_how_much_it_wrote(world):
+    rid = made(world, inflight={"role": "design", "codex": False, "sent": 1.0})
+    def ev(kind, text, meta=None):
+        return SimpleNamespace(kind=kind, text=text, meta=meta)
+
+    class Chat:
+        is_codex = False
+
+        def __init__(self, *a, **k): pass
+
+        def say(self, *a):
+            yield ev("tool", "Read · docs/design/core.md\nmore", {"tool": "Read"})
+            yield ev("tool", "the file's text", {"tool": "tool_result"})   # a result is not what it does
+            yield ev("delta", "가나다")
+            time.sleep(0.3)   # the heartbeat writes it while the call still runs
+            yield ev("done", "답", {})
+
+        def close(self): pass
+
+    with patch.object(oneshot, "HEARTBEAT", 0.05), patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.ask(oneshot.run_store(rid), "design", "", "")[0] == "답"
+    shown = oneshot.load(rid)["inflight"]
+    assert shown["doing"] == "Read · docs/design/core.md" and shown["wrote"] == 3 and shown["moved"] > 1.0
+
+
 def test_a_launch_refused_at_shutdown_leaves_the_run_where_it_was(world):
     with patch.object(oneshot, "ask", lambda *a: (fenced("oneshot-intent", INTENT), {}, False)):
         rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]

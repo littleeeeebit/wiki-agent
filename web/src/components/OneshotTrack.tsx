@@ -118,6 +118,7 @@ function useSince(from: number) {
 /** What runs now. A work turn streams below; a model call answers once, into the record beside. */
 function Now({ inflight, kinds }: { inflight: Inflight; kinds: readonly string[] }) {
   const s = useSince(inflight.sent * 1000)
+  const still = useSince((inflight.moved ?? inflight.sent) * 1000)
   const work = !!inflight.turn
   return (
     <section aria-label="지금" className="flex flex-col gap-1 rounded-lg border border-border bg-card px-4 py-3">
@@ -131,6 +132,19 @@ function Now({ inflight, kinds }: { inflight: Inflight; kinds: readonly string[]
         {work ? '에이전트가 작업트리에서 하는 일이 아래 작업 기록에 그대로 흐른다.'
           : '답이 한 번에 온다. 오면 그 결과가 기록에 남고 다음 단계가 열린다.'}
       </p>
+      {!work && (
+        // What the model does meanwhile, from its own events (`oneshot.ask`), written every heartbeat.
+        <p aria-live="polite" className="text-[12.5px] text-muted-foreground">
+          {inflight.moved
+            ? <>
+                {inflight.doing && <span className="font-mono">{inflight.doing}</span>}
+                {inflight.doing && ' · '}
+                {inflight.wrote ? `답 ${inflight.wrote.toLocaleString()}자 · ` : ''}
+                마지막 움직임 {clock(still)} 전
+              </>
+            : `아직 모델의 첫 움직임이 없다 (${clock(still)})`}
+        </p>
+      )}
     </section>
   )
 }
