@@ -139,14 +139,17 @@ def roots(tree: Path) -> list[Path]:
 # A path's start: the line's, or after a space, `=`, `:`, `(` or `,`, or after a patch line's `+` or `-`.
 _LEAD = r"(?:(?<![^\s=:(,])|(?<=^[+-]))"
 # A braced variable ends at its brace, so `${env:APPDATA-BACKUP}` is another; an unbraced one ends where its
-# name does, so `$env:APPDATA-x` is `$env:APPDATA` and then `-x`.
-_VARIABLE = r"(?:%(?:local)?appdata%|\$\{(?:env:)?(?:local)?appdata\}|\$(?:env:)?(?:local)?appdata(?!\w))"
+# name does, so `$env:APPDATA-x` is `$env:APPDATA` and then `-x`. Bash's `$$` (the shell's PID) is no
+# variable's start, so `$$APPDATA` is the PID and then text.
+_VARIABLE = (r"(?:%(?:local)?appdata%|(?<!\$)(?:\$\$)*\$(?:\{(?:env:)?(?:local)?appdata\}"
+             r"|(?:env:)?(?:local)?appdata(?!\w)))")
 
 
 def _bare(text: str) -> str:
-    """`text` with its quotes dropped, forward slashes and lower case: the one change made to a command."""
+    """`text` with each quote a space, forward slashes and lower case: the one change made to a command or a
+    root alike. A quote becomes a space so a quoted path starts a path (`["//server/...`, `r"\\server`)."""
 
-    return re.sub(r"[\"'`]", "", text).replace("\\", "/").casefold()
+    return re.sub(r"[\"'`]", " ", text).replace("\\", "/").casefold()
 
 
 def _word(name: str) -> str:

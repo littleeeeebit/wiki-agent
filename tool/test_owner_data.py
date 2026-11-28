@@ -134,6 +134,12 @@ def test_a_path_is_matched_as_win32_reads_it_and_a_share_only_at_its_start():
     assert owner_data.named(f'+APP_DIR = r"{root}"', [root]) == [root]   # a raw string's prefix
     assert owner_data.named("Get-ChildItem ${env:APPDATA-BACKUP}/Budget", [root]) == []   # another variable
     assert owner_data.named("Get-ChildItem ${env:LOCALAPPDATA}/Budget", [root]) == [root]
+    # A quoted value starts a path, inside a JSON array or after a raw string's prefix.
+    for line, found in (('+{"roots":["//fileserver/profiles/localdata/Budget"]}', share),
+                        (f'+APP_DIR = r"{share}"', share), ('+{"roots":["/c/fixture/AppData/Local/Budget"]}', root)):
+        assert owner_data.named(line, [found]) == [found], line
+    assert owner_data.named('mkdir -p "$PWD/.scratch/$$APPDATA/Budget"', [root]) == []   # Bash's PID, then text
+    assert owner_data.named('mkdir -p "$$$APPDATA/Budget"', [root]) == [root]   # the PID, then the variable
     dotted = Path(r"C:\fixture\RedirectedData.\Budget")
     assert owner_data.named(r"C:\fixture\RedirectedData\Budget\x.json", [dotted]) == [dotted]
 

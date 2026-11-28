@@ -479,7 +479,7 @@ elsewhere is not covered until its kind names the place.
    Win32 stored, is `changed`. The command refusal accepts either AppData
    variable for every root, whatever its base folder is called. It is wide
    by the owner's choice: no shell grammar is followed and nothing is folded.
-   Quotes are dropped and each line is read whole. A line is refused when,
+   Each quote is read as a space and each line is read whole. A line is refused when,
    in this order anywhere on it, it names a root's base (its head, then each
    of its folders as a whole word, or either variable) and then the root's
    name as a whole word; a word ends at anything but a letter, digit, `_` or
