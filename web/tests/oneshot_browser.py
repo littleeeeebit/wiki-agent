@@ -12,6 +12,7 @@ import copy
 import json
 import re
 import sys
+import threading
 import time
 from contextlib import contextmanager
 
@@ -1048,7 +1049,8 @@ def measurement():
     view["secrets_kept"] = ["OLD_KEY"]   # a secret an earlier design held, the plan does not list
     views = {"measure-demo": view}
     posted: list = []
-    slow: list = []   # seconds the next read of the run waits before answering with what it read when asked
+    # The next read of the run: what it read when asked, held until released (`taken` once it has it), marked late.
+    slow: list[tuple[threading.Event, threading.Event]] = []
     fake = FastAPI()
 
     @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
@@ -1058,9 +1060,10 @@ def measurement():
         if path.startswith("oneshot/spec/measure-demo/measure/1/clips/"):
             return Response(b"RIFF", media_type="audio/wav")
         if path == "oneshot/spec/measure-demo" and request.method == "GET" and slow:
-            read, wait = copy.deepcopy(views["measure-demo"]), slow.pop()
-            await asyncio.sleep(wait)
-            return read
+            (taken, release), read = slow.pop(), copy.deepcopy(views["measure-demo"])
+            taken.set()
+            await asyncio.to_thread(release.wait, 10)
+            return JSONResponse(read, headers={"x-late": "1"})
         if path.startswith("oneshot/spec/measure-demo"):
             v = views["measure-demo"]
             if request.method in ("POST", "DELETE"):
@@ -1113,16 +1116,19 @@ def measurement():
         # The server starts a measurement of its own while this screen polls nothing (it last read an idle run):
         # the feed's announcement alone takes the start button away, and gives it back when that run ends. A read
         # of the idle run sent just before, answering late, never brings the button back over the newer one.
-        slow.append(1.0)
+        taken, release = threading.Event(), threading.Event()
+        slow.append((taken, release))
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
-        page.wait_for_timeout(100)   # that read has the idle run in hand
+        assert taken.wait(10)   # that read has the idle run in hand
         views["measure-demo"]["working"] = "measure"
         views["measure-demo"]["measure"]["running"] = {"n": 1, "mode": "auto", "ts": time.time() - 20,
                                                        "cut": time.time() + 900, "ended": False}
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
-        page.wait_for_timeout(1300)   # the late idle answer has come and gone
+        with page.expect_response(lambda r: r.headers.get("x-late") == "1"):
+            release.set()   # only now, with the running run on screen, does the idle answer arrive
+        page.wait_for_timeout(300)   # and the screen has had it
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
         views["measure-demo"]["working"] = None
