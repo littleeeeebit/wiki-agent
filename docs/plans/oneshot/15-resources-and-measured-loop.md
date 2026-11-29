@@ -327,8 +327,12 @@ One protocol serves the runners and the server alike, in
   but their exit never clears it. Only the lease's owner ever writes or
   clears the note. An unproven end's note is written before the lease is
   released; while the write fails, the holder keeps the lease and tries
-  again, so the next holder never reads the start's note in its place. A
-  proof whose own reading raised counts as covering nothing. Every
+  again, so the next holder never reads the start's note in its place
+  while that holder lives. A holder ended while it retries (the build
+  boundary ending its session's job, or any kill) is a crash: the start's
+  note is what the next holder reads, as for any holder that ends without
+  cleaning up. A proof whose own reading raised counts as covering nothing.
+  Every
   acquisition, abandoned or not, reads the note right after it owns the
   lease. Windows may have destroyed the mutex with its last handle, so a
   fresh acquisition can follow a crash, and the note is what tells. A note
@@ -556,8 +560,13 @@ elsewhere is not covered until its kind names the place.
      then fails still reports it, and the watch's hold is settled on every
      path. An unforeseen error's saved stop carries it too, and so does the
      stop S8 saves when its publication raises or fails, the spec's fault
-     included. S8's text asked again is judged before it is sent: a change
-     stops the stage, and a resume asks for the text anew.
+     included. S8's publication reads the watch right before each outcome
+     it saves (`specs.watched`): a failure's fault carries it from its first
+     save; a change before the text is asked again saves nothing and stops
+     the stage, and a resume asks for the text anew; a change by the time a
+     draft is published keeps only the draft's number, never the spec's
+     `PR #n` state or its notice. Each check gathers its last server
+     command's result (a head, a diff) before its last watch read.
    - A build turn's `escalation` (not a person's turn) is read before its
      author is asked and again once the author has answered or failed,
      before any ruling is saved or a next turn scheduled: a change found

@@ -364,6 +364,8 @@ def test_a_change_made_while_s8_publishes_keeps_the_draft_and_never_finishes(fin
         return
     made = [c for c in remote.calls if c[:3] == ["gh", "pr", publication]]
     assert made and (measured or "--draft" in made[0])   # a pull request opened here opens as a draft
+    if publication != "ready":   # a change at the publication itself: the draft kept, the spec's state never moved
+        assert spec()["pr"]["number"] and not spec()["state"].startswith("PR #")
     readied = [c for c in remote.calls if c[:3] == ["gh", "pr", "ready"]]
     # The draft stays a draft: never made ready, or made a draft again right after, read back off GitHub.
     assert not readied if publication != "ready" else (readied[-1][-1] == "--undo") != lost
@@ -603,6 +605,7 @@ def test_a_change_before_the_text_is_asked_again_stops_s8_and_sends_nothing(fini
     monkeypatch.setattr(specs, "written", lambda *a, **k: during.append(1) or written(*a, **k))
     monkeypatch.setattr(oneshot_owner_data, "read", lambda repo: "주인의 실제 데이터 폴더가 바뀌었다 — x" if during else "")
     assert check(tree, answer()) is None and during   # no `pr-summary`, and the watch saw a change meanwhile
+    assert spec()["writing"]["asked"] == 1   # nothing about the retry was saved
     assert len(sent) == asked and o()["stage"] == "pr" and "주인의 실제 데이터 폴더가 바뀌었다" in o()["stopped"]["detail"]
 
 

@@ -1609,9 +1609,12 @@ def _opened(repo: Path, path: Path, run, spec: dict):
     plan = spec["source"].get("plan")
     with _files:
         spec = load(spec["repo"], sid)
-        save(moved(spec, f"PR #{n}", fault=None, plan_commit="asked" if plan else None,
-                   pr={"number": n, "url": url, "base": base.stdout.strip(), "head": spec["gate"].get("head", ""),
-                       "branch": branch}))
+        pr = {"number": n, "url": url, "base": base.stdout.strip(), "head": spec["gate"].get("head", ""),
+              "branch": branch}
+        if watched(run):   # the draft is GitHub's now: kept for the caller's check, the spec's outcome left unsaid
+            save({**spec, "pr": pr, "fault": None})
+            return None
+        save(moved(spec, f"PR #{n}", fault=None, plan_commit="asked" if plan else None, pr=pr))
     note(run, f"PR #{n} · {url}")
     told(repo, spec, f"PR #{n} — {spec['goal']}. 완료 조건 {len(spec['done'])}개 통과")
     if not plan:
@@ -1629,7 +1632,17 @@ def reviewed(spec: dict) -> None:
     work.notice("PR 준비 완료 · 리뷰 시작을 기다린다", f"{spec['repo']} · {spec['id']}")
 
 
+def watched(run) -> str:
+    """What the run's data watch has seen so far (`run.watch`, which a oneshot's S8 hand-over sets), read right
+    before a publication outcome is saved: "" when clean or when nothing watches the run."""
+
+    watch = vars(run).get("watch") if hasattr(run, "__dict__") else None
+    return watch() if watch else ""
+
+
 def failed(run, spec: dict, reason: str) -> None:
+    if (seen := watched(run)) and seen not in reason:   # the fault says what the watch saw, from its first save
+        reason = f"{reason}\n\n{seen}"
     reason = masked(reason, getattr(getattr(run, "chat", None), "hide", None))   # a push's own words can quote one
     errorlog.record("task-failure", reason, repo=spec["repo"], spec=spec["id"], turn=getattr(run, "turn", None))
     note(run, reason)
@@ -1899,6 +1912,8 @@ def written(repo: Path, path: Path, run, spec: dict, final: str, ask=None):
         return failed(run, spec, "PR 글을 쓰는 턴에 코드가 바뀌었다 — 게이트를 다시 거쳐야 하니 완료 보고를 다시 받아라")
     told = pr_text.summary(next((b.get("value") for b in blocks(final)[1] if b["name"] == "pr-summary"), None))
     unfit = pr_text.problems(told, sh(["git", "diff", spec.get("start_head") or "HEAD", "HEAD"], path).stdout)
+    if watched(run):   # a change during these reads: nothing is saved or asked, and the caller stops
+        return None
     if unfit and asked["asked"] < 2 and not run.halt.is_set():
         spec = update(spec["repo"], spec["id"], writing={**asked, "asked": 2})
         note(run, "PR 요약(`pr-summary`)이 검사를 통과하지 못했다 — " + " · ".join(unfit[:3]))

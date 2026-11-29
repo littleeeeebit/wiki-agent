@@ -898,9 +898,9 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
             raise ValueError(f"계약 테스트를 커밋하지 못했다 — {(done.stderr or done.stdout).strip()[-300:]}")
     if left := specs.sh(["git", "status", "--porcelain", "--", *names], path).stdout.strip():
         raise ValueError(f"계약 테스트 커밋 뒤에도 바뀐 파일이 남았다 — {left[:300]}")
-    if seen := oneshot_owner_data.read(spec["repo"]):   # after the last server command, the commit: before the save
+    tests_head, pins = head(path), cases(spec, found)   # the last server command, before the watch is read
+    if seen := oneshot_owner_data.read(spec["repo"]):   # after every server command: before the save
         return seen   # a retold turn finds the commit made and keeps it as the tests' commit
-    tests_head, pins = head(path), cases(spec, found)
     scenarios = [f"{r['id']}: {r['text']}" for r in spec.get("requirements") or [] if r.get("postconditions")]
     oneshot_spec.saved(spec["repo"], done=spec.get("done") if o.get("retell_to") == "build-front" else [gate, *scenarios],   # R2's screens stay
                        # the record is version 2's now, whatever version the run started at
@@ -933,11 +933,14 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     if not verdict["ok"]:
         return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path)) \
-            or oneshot_measure.serve_check(path, run, spec) or oneshot_owner_data.read(spec["repo"]):
+            or oneshot_measure.serve_check(path, run, spec):
+        return why
+    recorded = sent.passed(path, o, answers)   # its own Git read too: every server command before the watch's
+    if why := oneshot_owner_data.read(spec["repo"]):
         return why   # the gate and the health check ran: the watch is judged before the stage is saved
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
-                                              "working": "publish", "fix": None, **sent.passed(path, o, answers)})
+                                              "working": "publish", "fix": None, **recorded})
     specs.note(run, f"백엔드 빌드 통과 · {verdict['head'][:12]}" + (f" · 답한 발견 {len(answers)}개" if answers else ""))
     return ""
 
