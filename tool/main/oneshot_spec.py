@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from common import is_junction
 
-from . import oneshot, oneshot_brief as brief, oneshot_sheet as sheet, specs, work
+from . import oneshot, oneshot_brief as brief, oneshot_kept, oneshot_sheet as sheet, specs, work
 from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, off_host, stacked, tooled,
                               turn_stage, unsettled)
 
@@ -679,7 +679,7 @@ work.READABLE.append(recorded)
 
 
 def view(spec: dict) -> dict:
-    o = spec["oneshot"]
+    o = oneshot_kept.public(spec["oneshot"])
     # `worktree`: where the run's work turns go, so the screen follows them live as maintenance does.
     out = {"repo": spec["repo"], "oneshot": o, "requirements": spec.get("requirements") or [],
            "worktree": spec.get("worktree") or "", **summary(spec)}

@@ -107,7 +107,9 @@ def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict
             env[x["env"]] = value
     # A value the server holds under a credential's name is masked as well, though no input names it: a script
     # that prints its environment shows none of them on the card.
-    named = {k: v for k, v in env.items() if CREDENTIAL.search(k) and len(v) >= 8 and k not in secrets}
+    # The plan's own `text` inputs are the owner's ordinary words, whatever their name spells.
+    texts = {x["env"] for x in plan["inputs"] if x["kind"] == "text"}
+    named = {k: v for k, v in env.items() if CREDENTIAL.search(k) and len(v) >= 8 and k not in secrets.keys() | texts}
     return env, spelled(oneshot_needs.hidden(spec, env, {**named, **secrets}))   # every reader of the run's text masks the JSON-escaped spellings too
 
 
@@ -590,7 +592,10 @@ def start(repo: str, body: Start) -> dict:
 
 
 def kept_input(o: dict, last: dict) -> bool:   # `last` called an input wrong, and none changed since it
-    return last["status"] == "input" and int(o.get("input_since") or 0) < last["n"]
+    # A text dispute recorded before `given` existed is measured once more, so the repair can quote the owner.
+    bad = last.get("input_error") or {}
+    return last["status"] == "input" and int(o.get("input_since") or 0) < last["n"] \
+        and not (bad.get("kind") == "text" and "given" not in bad)
 
 
 def launch(repo: str, spec: dict, plan: dict) -> None:

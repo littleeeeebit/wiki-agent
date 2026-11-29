@@ -230,9 +230,41 @@ def test_a_sentence_the_owner_keeps_in_a_text_input_reaches_the_build_in_their_w
     # A repair stopped on the way, the text changed meanwhile: `[재개]` quotes the words that were measured.
     oneshot_spec.saved("budget", oneshot={"working": None, "stopped": {"reason": "restart", "detail": "x", "state": "measure"}})
     measure.give("budget", "M1", measure.Value(value="나중에 바꾼 문장", head=o()["built_head"], env="BUDGET_URL", kind="text"))
+    turns = len(sent)
     with patch.object(measure.oneshot_build, "send", lambda *a: sent.append(a)):
         oneshot_spec.resume("budget")
-    assert f"> {words}" in sent[-1][2] and "나중에 바꾼 문장" not in sent[-1][2]
+    assert len(sent) == turns + 1 and f"> {words}" in sent[-1][2] and "나중에 바꾼 문장" not in sent[-1][2]
+
+
+def test_a_text_dispute_saved_before_its_words_were_kept_is_measured_once_more(at_measure):
+    _, sent = at_measure
+    words = "주소는 프로그램이 스스로 찾아야 한다."
+    given(url=words)
+    measure.measure("budget", "owner")
+    runs = o()["measures"]
+    old = {k: v for k, v in runs[-1]["input_error"].items() if k != "given"}   # what an earlier version saved
+    oneshot_spec.saved("budget", oneshot={"measures": [*runs[:-1], {**runs[-1], "input_error": old}]})
+    turns = len(sent)
+    with patch.object(measure, "launch", lambda *a: oneshot_spec.saved("budget", oneshot={"measured": True}) and None):
+        measure.start("budget", measure.Start(head=o()["built_head"], n=runs[-1]["n"]))
+    assert o().get("measured") and len(sent) == turns and o()["working"] != "build", "measured, not sent quoteless"
+
+
+def test_the_kept_words_never_leave_in_a_status_response(at_measure):
+    given(url="주소는 프로그램이 스스로 찾아야 한다.")
+    measure.measure("budget", "owner")
+    assert "given" in o()["measures"][-1]["input_error"]
+    shown = oneshot_spec.view(spec())
+    assert "given" not in shown["oneshot"]["measures"][-1]["input_error"]
+    assert "given" not in shown["measure"]["runs"][-1]["input_error"]
+
+
+def test_a_text_input_whose_name_looks_like_a_credential_is_not_masked_as_one(at_measure):
+    words = "작성자는 프로그램이 스스로 찾아야 한다"
+    oneshot_spec.saved("budget", oneshot={"measure_given": {"AUTHOR_NAME": {"value": words, "what": "작성자"}}})
+    plan = {"inputs": [{"id": "M1", "what": "작성자", "kind": "text", "env": "AUTHOR_NAME"}]}
+    env, hide = measure.env_of(spec(), plan, {"OTHER_TOKEN": "t" * 12})
+    assert env["AUTHOR_NAME"] == words and words not in hide and "t" * 12 in hide
 
 
 def test_a_secret_inside_the_owners_sentence_stays_masked_on_its_way_to_the_build(at_measure):
