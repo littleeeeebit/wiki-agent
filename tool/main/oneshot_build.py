@@ -933,11 +933,9 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     if not verdict["ok"]:
         return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path)) \
-            or oneshot_measure.serve_check(path, run, spec):
-        return why
-    recorded = sent.passed(path, o, answers)   # its own Git read too: every server command before the watch's
-    if why := oneshot_owner_data.read(spec["repo"]):
-        return why   # the gate and the health check ran: the watch is judged before the stage is saved
+            or oneshot_measure.serve_check(path, run, spec) or (recorded := sent.passed(path, o, answers)) \
+            and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check and `passed`'s Git read ran
+        return why   # the watch is judged last, before the stage is saved
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
                                               "working": "publish", "fix": None, **recorded})
