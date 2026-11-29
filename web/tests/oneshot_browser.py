@@ -12,6 +12,7 @@ import copy
 import json
 import re
 import sys
+import threading
 import time
 from contextlib import contextmanager
 
@@ -150,9 +151,11 @@ def main():
                     again["oneshot"]["r1"] = {"round": 2, "decisions": {i: {"approve": True} for i in ITEMS if i != "R2"},
                                               "marks": {"R2": "edited", "T1": "changed"}}
                     views[repo] = again
-                if act == "resume":   # the critic's model call, sent 75 seconds ago
+                if act == "resume":   # the critic's model call, sent 75 seconds ago, reading a file 5 seconds ago
                     views[repo] = {**views[repo], "stopped": None, "working": "critique", "oneshot": {
-                        **views[repo]["oneshot"], "inflight": {"role": "critic", "codex": False, "sent": time.time() - 75}}}
+                        **views[repo]["oneshot"], "inflight": {
+                            "role": "critic", "codex": False, "sent": time.time() - 75, "moved": time.time() - 5,
+                            "doing": "Read · docs/design/core.md", "wrote": 1234}}}
             return views[repo]
         if path == "mobile/status":
             return {"local": True}
@@ -437,6 +440,8 @@ def main():
         now = page.get_by_role("region", name="지금")
         expect(now).to_contain_text("화면 비평 모델 호출")
         expect(now.get_by_role("timer")).to_contain_text("1분")
+        # A model call shows that it moves, not only how long the server has waited on it.
+        expect(now).to_contain_text(re.compile(r"Read · docs/design/core\.md · 답 1,234자 · 마지막 움직임 \d+초 전"))
         tree_turns.append({"role": "assistant", "text": "Fixed the button contrast.", "steps": []})
         page.evaluate(f"window.dispatchEvent(new CustomEvent('work-turn', {{ detail: {{ path: {TREE!r} }} }}))")
         expect(trail.get_by_text("Fixed the button contrast.")).to_be_visible()
@@ -1044,6 +1049,8 @@ def measurement():
     view["secrets_kept"] = ["OLD_KEY"]   # a secret an earlier design held, the plan does not list
     views = {"measure-demo": view}
     posted: list = []
+    # The next read of the run: what it read when asked, held until released (`taken` once it has it), marked late.
+    slow: list[tuple[threading.Event, threading.Event]] = []
     fake = FastAPI()
 
     @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
@@ -1052,6 +1059,11 @@ def measurement():
             return {"specs": [{k: v.get(k) for k in ("repo", "stage", "working", "stopped", "waits")} for v in views.values()]}
         if path.startswith("oneshot/spec/measure-demo/measure/1/clips/"):
             return Response(b"RIFF", media_type="audio/wav")
+        if path == "oneshot/spec/measure-demo" and request.method == "GET" and slow:
+            (taken, release), read = slow.pop(), copy.deepcopy(views["measure-demo"])
+            taken.set()
+            await asyncio.to_thread(release.wait, 10)
+            return JSONResponse(read, headers={"x-late": "1"})
         if path.startswith("oneshot/spec/measure-demo"):
             v = views["measure-demo"]
             if request.method in ("POST", "DELETE"):
@@ -1101,6 +1113,38 @@ def measurement():
         assert posted[-1] == ("measure/inputs/M1", {"value": "123.apps.googleusercontent.com", "head": head,
                                                     "env": "GOOGLE_CLIENT_ID", "kind": "secret"}), posted
         expect(box).to_have_value("")
+        # The server starts a measurement of its own while this screen polls nothing (it last read an idle run):
+        # the feed's announcement alone takes the start button away, and gives it back when that run ends. A read
+        # of the idle run sent just before, answering late, never brings the button back over the newer one.
+        taken, release = threading.Event(), threading.Event()
+        slow.append((taken, release))
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        assert taken.wait(10)   # that read has the idle run in hand
+        views["measure-demo"]["working"] = "measure"
+        views["measure-demo"]["measure"]["running"] = {"n": 1, "mode": "auto", "ts": time.time() - 20,
+                                                       "cut": time.time() + 900, "ended": False}
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(page.get_by_role("region", name="실측 중")).to_be_visible()
+        expect(start).to_have_count(0)
+        # The screen has had the idle answer once its body is read and the app's handler after it has run: marked
+        # a task after the parse (the handler is a microtask on it), then two frames for React to commit.
+        page.evaluate("""() => {
+            const json = Response.prototype.json
+            window.lateRead = false
+            Response.prototype.json = function () {
+                const late = this.headers.get('x-late') === '1'
+                return json.call(this).then((v) => { if (late) setTimeout(() => { window.lateRead = true }); return v })
+            }
+        }""")
+        release.set()   # only now, with the running run on screen, does the idle answer arrive
+        page.wait_for_function("window.lateRead === true")
+        page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        expect(page.get_by_role("region", name="실측 중")).to_be_visible()
+        expect(start).to_have_count(0)
+        views["measure-demo"]["working"] = None
+        views["measure-demo"]["measure"].pop("running")
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(start).to_be_enabled()
         with posting(page):
             start.click()
         assert posted[-1] == ("measure/start", {"head": head, "n": 0}), posted   # no result shown yet

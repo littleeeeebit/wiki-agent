@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Choices } from '@/components/Blocks'
@@ -95,19 +95,37 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const [fault, setFault] = useState('')
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => { api.view(repo).then(setView).catch((err) => setFault(error(err))) }, [repo])
+  const acted = useRef(0)   // a read sent before the owner's last action finished never replaces what it returned
+  // Reads sent, and the latest whose answer is shown: an answer older than the one shown never replaces it, and a
+  // slow server still shows each newer answer as it comes, even with the next poll already sent.
+  const asked = useRef(0), shown = useRef(0)
+  const read = useCallback((loud: boolean) => {
+    const mine = ++asked.current, at = acted.current
+    api.view(repo).then((v) => {
+      if (mine > shown.current && acted.current === at) {
+        shown.current = mine
+        setView(v)
+      }
+    }).catch((err) => { if (loud) setFault(error(err)) })
+  }, [repo])
+  useEffect(() => { read(true) }, [read])
   useEffect(() => { if (view) onView?.(view) }, [view, onView])
   // An answer to the agent's question can wait for its turn to let go before the rewrite starts (`answered`).
   const working = !!view?.working || (view?.stopped?.reason === 'asked' && !!view.oneshot.tell_pending?.some((w) => w.answers))
-  const acted = useRef(0)   // a poll read before the owner's last action finished never replaces what it returned
   useEffect(() => {
     if (!working) return
-    const timer = window.setInterval(() => {
-      const at = acted.current
-      api.view(repo).then((v) => { if (acted.current === at) setView(v) }).catch((err) => setFault(error(err)))
-    }, 1500)
+    const timer = window.setInterval(() => read(true), 1500)
     return () => window.clearInterval(timer)
-  }, [repo, working])
+  }, [read, working])
+  // The poll above stops at a read that caught the run between two steps; the server goes on (a failed automatic
+  // measurement, its repair, the next measurement) and the feed announces each save. Read again on those, so the
+  // screen never sits on a start button for a step the server already runs.
+  useEffect(() => {
+    const again = () => read(false)
+    const on = ['spec-changed', 'focus', 'server-resync']
+    on.forEach((name) => window.addEventListener(name, again))
+    return () => on.forEach((name) => window.removeEventListener(name, again))
+  }, [read])
 
   /** Whether the server took it: a refused answer stays in its box to be sent again. */
   async function act(fn: () => Promise<SpecView>) {
