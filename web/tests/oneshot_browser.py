@@ -1126,9 +1126,19 @@ def measurement():
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
-        with page.expect_response(lambda r: r.headers.get("x-late") == "1"):
-            release.set()   # only now, with the running run on screen, does the idle answer arrive
-        page.wait_for_timeout(300)   # and the screen has had it
+        # The screen has had the idle answer once its body is read and the app's handler after it has run: marked
+        # a task after the parse (the handler is a microtask on it), then two frames for React to commit.
+        page.evaluate("""() => {
+            const json = Response.prototype.json
+            window.lateRead = false
+            Response.prototype.json = function () {
+                const late = this.headers.get('x-late') === '1'
+                return json.call(this).then((v) => { if (late) setTimeout(() => { window.lateRead = true }); return v })
+            }
+        }""")
+        release.set()   # only now, with the running run on screen, does the idle answer arrive
+        page.wait_for_function("window.lateRead === true")
+        page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
         views["measure-demo"]["working"] = None
