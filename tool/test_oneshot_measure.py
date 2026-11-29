@@ -250,13 +250,26 @@ def test_a_text_dispute_saved_before_its_words_were_kept_is_measured_once_more(a
     assert o().get("measured") and len(sent) == turns and o()["working"] != "build", "measured, not sent quoteless"
 
 
-def test_the_kept_words_never_leave_in_a_status_response(at_measure):
+def test_a_repair_an_earlier_version_sent_quoteless_goes_back_to_the_owners_question_at_start_up(at_measure):
+    _, sent = at_measure
     given(url="주소는 프로그램이 스스로 찾아야 한다.")
     measure.measure("budget", "owner")
-    assert "given" in o()["measures"][-1]["input_error"]
-    shown = oneshot_spec.view(spec())
-    assert "given" not in shown["oneshot"]["measures"][-1]["input_error"]
-    assert "given" not in shown["measure"]["runs"][-1]["input_error"]
+    runs = o()["measures"]
+    old = {k: v for k, v in runs[-1]["input_error"].items() if k != "given"}
+    oneshot_spec.saved("budget", oneshot={"measures": [*runs[:-1], {**runs[-1], "input_error": old}], "fix": "measure",
+                                          "stopped": {"reason": "restart", "detail": "x", "state": "measure"}})
+    measure.earlier_text_dispute("budget", o())
+    assert o()["fix"] is None and o()["stopped"]["reason"] == "measure-input" and o()["stopped"]["detail"] == old["asked"]
+
+
+def test_the_kept_words_live_beside_the_measurement_never_in_its_record(at_measure):
+    words = "주소는 프로그램이 스스로 찾아야 한다."
+    given(url=words)
+    measure.measure("budget", "owner")
+    last = o()["measures"][-1]
+    assert last["input_error"]["given"] is True and words not in json.dumps(last, ensure_ascii=False)
+    folder = oneshot_spec.store("budget").folder / "measure" / last["folder"]
+    assert (folder / measure.GIVEN).read_text(encoding="utf-8") == words
 
 
 def test_a_text_input_whose_name_looks_like_a_credential_is_not_masked_as_one(at_measure):
@@ -265,6 +278,9 @@ def test_a_text_input_whose_name_looks_like_a_credential_is_not_masked_as_one(at
     plan = {"inputs": [{"id": "M1", "what": "작성자", "kind": "text", "env": "AUTHOR_NAME"}]}
     env, hide = measure.env_of(spec(), plan, {"OTHER_TOKEN": "t" * 12})
     assert env["AUTHOR_NAME"] == words and words not in hide and "t" * 12 in hide
+    # A text input the owner has not given leaves what the name held a credential, masked as before.
+    unsupplied = {"inputs": [*plan["inputs"], {"id": "M2", "what": "토큰", "kind": "text", "env": "OTHER_TOKEN"}]}
+    assert "t" * 12 in measure.env_of(spec(), unsupplied, {"OTHER_TOKEN": "t" * 12})[1]
 
 
 def test_a_secret_inside_the_owners_sentence_stays_masked_on_its_way_to_the_build(at_measure):

@@ -297,15 +297,20 @@ def input_report(bad, plan: dict, hide: dict[str, str], limit: int, env: dict | 
                                if x["kind"] == "text" else {})}}
 
 
-def shown_run(m: dict) -> dict:
-    """A measurement record as a status response carries it: never the input text it kept for the repair turn."""
+def keep_given(record: dict, out: Path) -> None:
+    """The text `input_report` read moves from the record into the measurement's folder (`given.txt`), which only
+    the repair turn reads: the record, which every status response carries, keeps `given` as whether it was kept."""
 
-    bad = m.get("input_error")
-    return {**m, "input_error": {k: v for k, v in bad.items() if k != "given"}} if isinstance(bad, dict) else m
+    bad = record.get("input_error")
+    if isinstance(bad, dict) and isinstance(text := bad.get("given"), str):
+        try:
+            written(out / GIVEN, text)
+            bad["given"] = True
+        except OSError:   # the repair goes without the quote; the record still tells it from an earlier version's
+            bad["given"] = False
 
 
-def public(o: dict) -> dict:   # a run's `oneshot` record as a status response carries it
-    return {**o, "measures": [shown_run(m) for m in o["measures"]]} if o.get("measures") else o
+GIVEN = "given.txt"
 
 
 # -- The screen -------------------------------------------------------------------------------------------
@@ -329,7 +334,7 @@ def shown(spec: dict) -> dict:
         except ValueError as exc:
             error = str(exc)
     inputs = [{**x, "given": has(spec, x)} for x in (plan or {}).get("inputs") or []]
-    runs = [{k: v for k, v in shown_run(m).items() if k != "folder"} for m in o.get("measures") or []]
+    runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
     # Only the worker running now: a retry's fresh `halt` sets an earlier attempt's aside, and so does a saved run.
     r = RUNNING.get(spec["repo"]) or {}
     live = (o.get("working") == "measure" and r.get("halt") is not None and r.get("halt") is HALTS.get(spec["repo"])

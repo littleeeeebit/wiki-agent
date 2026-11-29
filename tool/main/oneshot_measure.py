@@ -37,7 +37,8 @@ from common import masked
 from . import (oneshot, oneshot_build, oneshot_measure_app as product, oneshot_needs, oneshot_publish,
                oneshot_spec, release, runtime, specs, work)
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
-                           RUNNING, input_report, kept_from, label_of, launched, plain, shown, spelled, strict, tail)
+                           GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
+                           spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    checked, planned, step_problem)
 from .oneshot_publish import commented
@@ -92,7 +93,7 @@ def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict
         base = oneshot_needs.gate_env(spec, oneshot_build.oneshot_android.build_env() if android else None, True)
     env = dict(os.environ if base is None else base)   # an empty filtered one stays empty: never the server's again
     design = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
-    secrets = {}
+    secrets, texts = {}, {}
     for x in plan["inputs"]:
         if x["kind"] == "secret":
             try:
@@ -104,11 +105,10 @@ def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict
             if value:
                 env[x["env"]] = secrets[x["env"]] = value
         elif value := (kept(spec).get(x["env"]) or {}).get("value"):
-            env[x["env"]] = value
+            env[x["env"]] = texts[x["env"]] = value
     # A value the server holds under a credential's name is masked as well, though no input names it: a script
     # that prints its environment shows none of them on the card.
-    # The plan's own `text` inputs are the owner's ordinary words, whatever their name spells.
-    texts = {x["env"] for x in plan["inputs"] if x["kind"] == "text"}
+    # The owner's own text, put in place of what the name held, is ordinary words, whatever the name spells.
     named = {k: v for k, v in env.items() if CREDENTIAL.search(k) and len(v) >= 8 and k not in secrets.keys() | texts}
     return env, spelled(oneshot_needs.hidden(spec, env, {**named, **secrets}))   # every reader of the run's text masks the JSON-escaped spellings too
 
@@ -289,6 +289,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
         if "input_error" in found:
             record["status"] = "input"
+            keep_given(record, out)
         elif found.get("error") or code or not all(m["ok"] for m in judged) or plan["clips"] and not record["clips"]:
             record["status"] = "failed"
             if not found.get("error") and plan["clips"] and not record["clips"]:
@@ -417,9 +418,13 @@ def fixing(spec: dict) -> str:
         return ""
     if last["status"] in ("failed", "input"):
         auto, bad = last.get("mode") == "auto", last.get("input_error")
-        # The text this measurement gave the script, masked when recorded: a sentence where a value was asked is
-        # the owner saying what they mean.
-        typed = (bad or {}).get("given")
+        # The text this measurement gave the script, masked when kept (`keep_given`): a sentence where a value was
+        # asked is the owner saying what they mean.
+        kept_text = oneshot_spec.store(spec["repo"]).folder / "measure" / last.get("folder", "") / GIVEN
+        try:
+            typed = kept_text.read_text(encoding="utf-8") if (bad or {}).get("given") is True and plain(kept_text) else ""
+        except OSError:
+            typed = ""
         why = (f"The {'server' + chr(39) + 's own ' if auto else ''}real measurement of HEAD `{last['head']}` failed: "
                + (f"the measuring script reported the owner's input `{bad['input']}` as wrong: {bad['why']}\n\nThe owner "
                   "was shown this and kept the input as it is: it stands. Check it against the real service outside "
@@ -704,6 +709,21 @@ def clip(repo: str, n: int, name: str) -> FileResponse:
 
 
 oneshot_spec.VIEWS.append(shown)   # the screen's fields, in `oneshot_kept`
+
+
+def earlier_text_dispute(repo: str, o: dict) -> None:
+    """A repair an earlier version sent for a `text` dispute it kept no words of goes back to the owner's question:
+    `[실측 시작]` then measures again (`kept_input`), and the repair that follows quotes them."""
+
+    last = (o.get("measures") or [None])[-1]
+    bad = (last or {}).get("input_error") or {}
+    if last and o.get("fix") == "measure" and last["head"] == o.get("built_head") and last["status"] == "input" \
+            and bad.get("kind") == "text" and "given" not in bad:
+        oneshot_spec.saved(repo, oneshot={"fix": None, "working": None, "stopped": {
+            "reason": "measure-input", "detail": bad.get("asked", ""), "state": "measure"}})
+
+
+oneshot_spec.RECOVERS.append(earlier_text_dispute)
 
 
 def secret_changed(repo: str, env: str):   # the fields to put back if the store refuses
