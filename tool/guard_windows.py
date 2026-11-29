@@ -318,9 +318,7 @@ def ps_statement(words: list, ctx) -> tuple[list, set]:
         if target.lower().startswith("$env:"):
             out |= envs([Word(target[5:] + "=" + value, why)], ctx)
         # A quoted value is a string; a bare one runs as its own command.
-        # `$x=@{…}` / `$x=@(…)`: the `@` before the group opens a hashtable or array literal, which runs nothing.
-        literal = value == "@" and len(words) > 1 and words[1].text in ("{...}", "(...)") and words[1].why == "group"
-        bare = value and source[:1] not in ("'", '"') and not literal
+        bare = value and source[:1] not in ("'", '"')
         words = ([Word(value, why)] if bare else []) + words[1:]
     else:
         # `(expr).Member = …` spans several words before the operator.
@@ -329,10 +327,17 @@ def ps_statement(words: list, ctx) -> tuple[list, set]:
                 return [], member_assign
             if words[j].why or not re.fullmatch(r"[.\w:$\[\]()'\"-]*", words[j].text):
                 break
-    # An expression statement: a variable, a type, a literal, or a unary operator (`-not (...)`, `!$x`).
-    if words and (words[0].text.startswith(("$", "[", "-", "!")) or words[0].quoted or re.match(r"^\d", words[0].text)):
+    # An expression statement: a variable, a type, a literal, or a unary operator (`-not (...)`, `!$x`, `,$x`).
+    if words and (words[0].text.startswith(("$", "[", "-", "!", ",")) or words[0].quoted
+                  or re.match(r"^\d", words[0].text) or literal(words)):
         return [], out
     return words, out
+
+
+def literal(words: list) -> bool:
+    """`@{…}` / `@(…)` the scanner split into a bare `@` and its group: a hashtable or array, which runs nothing."""
+    return words[0].text == "@" and not words[0].why and len(words) > 1 and words[1].why == "group" \
+        and words[1].text in ("{...}", "(...)")
 
 
 # cmd.exe builtins that only read or print, whatever their switches; `cd` is the location (`guard.run`).

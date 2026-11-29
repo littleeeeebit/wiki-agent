@@ -107,6 +107,7 @@ def test_both_kinds_and_a_cpu_torch(repo, tmp_path, monkeypatch):
     # A hashtable or array literal runs nothing, at the top level and in a PowerShell child of Bash.
     ("PowerShell", "$map=@{powershell='value'}; Write-Output $map", [["Write-Output", "$map"]]),
     ("PowerShell", "$a=@(1,2); Write-Output $a", [["Write-Output", "$a"]]),
+    ("PowerShell", "$a=,@(1,2); $b = ,@(3); $c=,(4); Write-Output $a", [["Write-Output", "$a"]]),   # a unary comma
     ("Bash", "pwsh -Command '$map=@{a=1}; Write-Output $map'",
      [["pwsh", "-Command", "$map=@{a=1}; Write-Output $map"], ["Write-Output", "$map"]]),
     # A program named `@` is still a program, in either shell and under PowerShell's call operator.
