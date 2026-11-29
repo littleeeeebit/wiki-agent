@@ -156,7 +156,12 @@ export type Conflict = {
 }
 export type Keep = 'review' | 'build' | 'owner'
 /** The turn running now (`oneshot.turned`, `oneshot_build.send`): a work turn carries `turn`. */
-export type Inflight = { role: string; codex: boolean; sent: number; seen?: number; turn?: string }
+/** A model call's progress (`oneshot.ask`): when it last moved, what it last did, how much answer it wrote, and
+ * the provider's capacity wait while the host holds the call ("" once the model moves again). */
+export type Inflight = {
+  role: string; codex: boolean; sent: number; seen?: number; turn?: string
+  moved?: number; doing?: string; wrote?: number; waiting?: string
+}
 export type SpecView = SpecSummary & {
   /** Where the run's work turns go: the screen follows them as maintenance does. */
   worktree?: string

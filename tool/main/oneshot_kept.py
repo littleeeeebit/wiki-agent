@@ -275,11 +275,12 @@ def account(checked) -> str:
 ACCOUNT = 600   # the longest `why`, `how` or `answer` the owner is shown; a longer one is not shown
 
 
-def input_report(bad, plan: dict, hide: dict[str, str], limit: int) -> dict:
+def input_report(bad, plan: dict, hide: dict[str, str], limit: int, env: dict | None = None) -> dict:
     """A report's `input_error`, read against the plan: `error` when it names no input the plan declares or no
     reason, else the input's identity, the script's reason for the build, and the question the owner is asked on
     the measurement screen (plan 13), written by the server and masked whole: the reason and the build's check
-    when said in Korean, and what each answer does."""
+    when said in Korean, and what each answer does. A `text` input also keeps the value this measurement gave
+    the script (`given`, from `env`), masked: the build reads the owner's words as measured, never a later edit."""
 
     x = next((x for x in plan["inputs"] if isinstance(bad, dict) and x["id"] == bad.get("input")), None)
     if x is None or not (isinstance(why := bad.get("why"), str) and why.strip()):   # nothing the script wrote is repeated
@@ -289,8 +290,27 @@ def input_report(bad, plan: dict, hide: dict[str, str], limit: int) -> dict:
     asked = (f"실측 스크립트가 주인이 넣은 입력 {x['id']}({x['what']})이 틀렸다고 했다 — {said}"
              + (f" — 빌드가 확인한 것: {checked}" if checked else "")
              + " — 새 값을 넣으면 바로 다시 잰다. 이 값이 맞으면 그대로 [실측 시작]을 누른다: 빌드가 프로그램을 고친다")
+    given = (env or {}).get(x["env"]) if x["kind"] == "text" else None
     return {"input_error": {"input": x["id"], "env": x["env"], "what": x["what"], "kind": x["kind"],
-                            "why": masked(why, hide)[:limit], "asked": masked(asked, hide)}}
+                            "why": masked(why, hide)[:limit], "asked": masked(asked, hide),
+                            **({"given": masked(given if isinstance(given, str) else "", hide)[:limit]}
+                               if x["kind"] == "text" else {})}}
+
+
+def keep_given(record: dict, out: Path) -> None:
+    """The text `input_report` read moves from the record into the measurement's folder (`given.txt`), which only
+    the repair turn reads: the record, which every status response carries, keeps `given` as whether it was kept."""
+
+    bad = record.get("input_error")
+    if isinstance(bad, dict) and isinstance(text := bad.get("given"), str):
+        try:
+            written(out / GIVEN, text)
+            bad["given"] = True
+        except OSError:   # the repair goes without the quote; the record still tells it from an earlier version's
+            bad["given"] = False
+
+
+GIVEN = "given.txt"
 
 
 # -- The screen -------------------------------------------------------------------------------------------

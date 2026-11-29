@@ -884,6 +884,54 @@ def test_a_running_turn_writes_heartbeats(world):
     assert oneshot.load(rid)["inflight"]["seen"] > 1.0
 
 
+def test_a_model_call_shows_what_it_reads_and_how_much_it_wrote(world):
+    rid = made(world, inflight={"role": "design", "codex": False, "sent": 1.0})
+    def ev(kind, text, meta=None):
+        return SimpleNamespace(kind=kind, text=text, meta=meta)
+
+    class Chat:
+        is_codex = False
+
+        def __init__(self, *a, **k): pass
+
+        def say(self, *a):
+            yield ev("tool", "모델 용량 초과 — 60초 뒤 같은 요청을 다시 보낸다", {"tool": "busy"})
+            time.sleep(0.3)
+            seen.append(oneshot.load(rid)["inflight"])   # the host's wait is shown, and it is not movement
+            yield ev("delta", "가나다")   # taken again: the answer streams with no tool first
+            time.sleep(0.3)   # the heartbeat writes it while the call still runs
+            seen.append(oneshot.load(rid)["inflight"])
+            yield ev("tool", "Read · docs/design/core.md\nmore", {"tool": "Read"})
+            yield ev("tool", "the file's text", {"tool": "tool_result"})   # a result is not what it does
+            time.sleep(0.3)
+            yield ev("done", "답", {})
+
+        def close(self): pass
+
+    seen = []
+    with patch.object(oneshot, "HEARTBEAT", 0.05), patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.ask(oneshot.run_store(rid), "design", "", "")[0] == "답"
+    assert seen[0]["waiting"].startswith("모델 용량 초과") and "moved" not in seen[0]
+    assert seen[1]["waiting"] == "" and seen[1]["wrote"] == 3 and seen[1]["moved"] > 1.0   # the wait no longer shown
+    shown = oneshot.load(rid)["inflight"]
+    assert shown["doing"] == "Read · docs/design/core.md" and shown["wrote"] == 3
+
+
+def test_a_beat_woken_as_its_call_ended_leaves_the_next_calls_record_alone(world):
+    rid = made(world, inflight={"role": "design", "codex": False, "sent": 2.0})   # the next call's
+
+    class Ended:   # the wait timed out, then the call ended before the beat took the lock
+        def wait(self, _):
+            self.waits = getattr(self, "waits", 0) + 1
+            return self.waits > 1
+
+        def is_set(self):
+            return True
+
+    oneshot.heartbeat(oneshot.run_store(rid), Ended(), {"moved": 9.0, "doing": "Read · a.md", "wrote": 5})
+    assert oneshot.load(rid)["inflight"] == {"role": "design", "codex": False, "sent": 2.0}
+
+
 def test_a_launch_refused_at_shutdown_leaves_the_run_where_it_was(world):
     with patch.object(oneshot, "ask", lambda *a: (fenced("oneshot-intent", INTENT), {}, False)):
         rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
