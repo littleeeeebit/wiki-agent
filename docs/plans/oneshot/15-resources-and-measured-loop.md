@@ -576,8 +576,10 @@ elsewhere is not covered until its kind names the place.
      count) before its last watch read. S8 saves its `PR #n` and `done` in
      one save, before its result row; a failed save makes the pull request
      a draft again on GitHub, reads it back and the watch after, and stops
-     the stage, resumable, with only the draft kept; a lost row is only
-     logged. A refusal's attempt-count read that fails counts the attempt
+     the stage, resumable. A draft GitHub refused to restore, or whose state
+     could not be read, is named in the stop as possibly still ready. A stop
+     that cannot be saved either leaves the turn's own end to stop it, with
+     its charge. A lost row is only logged. A refusal's attempt-count read that fails counts the attempt
      and keeps the refusal.
    - Stated limit (the owner's call, 2026-11-29: rare, so stated rather
      than built): the watch closes when the stage check returns. The

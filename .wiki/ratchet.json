@@ -133,8 +133,8 @@
     },
     "tool/main/oneshot_pr.py": {
       "dup": 0,
-      "lines": 807,
-      "reason": "Oneshot 15a review rounds 28-35: S8 reads the owner-data watch before each outcome it saves, says `PR #n` and `done` in one save only after the watch is clean past the ready, makes an unrecorded ready a draft again with the watch read after, and logs a lost result row (seven lines past the 800-line cap for a file without an entry)."
+      "lines": 811,
+      "reason": "Oneshot 15a review rounds 28-36: S8 reads the owner-data watch before each outcome it saves, says `PR #n` and `done` in one save only after the watch is clean past the ready, makes an unrecorded ready a draft again with the watch read after, leaves the turn's end to stop a run whose own stop could not be saved, and logs a lost result row (eleven lines past the 800-line cap for a file without an entry)."
     },
     "tool/main/oneshot_build.py": {
       "dup": 0,

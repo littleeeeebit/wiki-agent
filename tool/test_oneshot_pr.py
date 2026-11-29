@@ -305,6 +305,28 @@ def test_s8s_publication_is_saved_before_its_result_row_and_a_failed_save_stops_
         assert not spec()["state"].startswith("PR #") and spec()["pr"]["number"] == 7   # the draft kept
 
 
+def test_an_unrecorded_publication_whose_stop_fails_too_leaves_the_turns_end_to_stop_it(finished):
+    tree, sent = finished
+    readme(tree)
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    save, stop, turn = specs.save, oneshot.Store.stop, Run()
+
+    def broken(*a, **k):   # the one save of `PR #n` and `done`
+        if str(a[0].get("state", "")).startswith("PR #"):
+            raise OSError("disk")
+        return save(*a, **k)
+
+    def unstoppable(self, reason, detail, **more):   # S8's own stop is lost as well
+        if reason == oneshot_pr.STAGE:
+            raise OSError("disk")
+        return stop(self, reason, detail, **more)
+    with patch.object(specs, "sh", Remote()), patch.object(specs, "save", broken), \
+            patch.object(oneshot.Store, "stop", unstoppable), pytest.raises(OSError):
+        oneshot_build.checked(tree, turn, spec(), SUMMARIZED)
+    assert turn.checked is False   # the turn's end (`Turn.finish`) saves its stop with its charge
+
+
 def test_the_backends_draft_pr_left_a_draft_stops_s8_instead_of_finishing(finished):
     tree, sent = finished
     readme(tree)

@@ -758,8 +758,12 @@ def handed(path: Path, run, spec: dict, final: str):
                     kept = f"초안으로 되돌리지 못했다 ({type(again).__name__})"
                 said = [f"PR #{n} 의 게시를 기록하지 못했다 — {type(exc).__name__}: {exc}",
                         kept and f"{kept}, 준비 완료일 수 있다", oneshot_owner_data.read(repo)]
-                oneshot_spec.store(repo).stop(STAGE, masked("\n\n".join(s for s in said if s),
-                                                            getattr(run.chat, "hide", None)))
+                try:
+                    oneshot_spec.store(repo).stop(STAGE, masked("\n\n".join(s for s in said if s),
+                                                                getattr(run.chat, "hide", None)))
+                except Exception:
+                    run.checked = False   # unrecorded too: the turn's end saves its own stop with its charge
+                    raise
                 return None
             try:
                 specs.announced(specs.channels.repo_for(repo), done)
