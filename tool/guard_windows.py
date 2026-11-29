@@ -318,7 +318,9 @@ def ps_statement(words: list, ctx) -> tuple[list, set]:
         if target.lower().startswith("$env:"):
             out |= envs([Word(target[5:] + "=" + value, why)], ctx)
         # A quoted value is a string; a bare one runs as its own command.
-        bare = value and source[:1] not in ("'", '"')
+        # `$x=@{…}` / `$x=@(…)`: the `@` before the group opens a hashtable or array literal, which runs nothing.
+        literal = value == "@" and len(words) > 1 and words[1].text in ("{...}", "(...)") and words[1].why == "group"
+        bare = value and source[:1] not in ("'", '"') and not literal
         words = ([Word(value, why)] if bare else []) + words[1:]
     else:
         # `(expr).Member = …` spans several words before the operator.

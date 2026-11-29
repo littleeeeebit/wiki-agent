@@ -232,9 +232,7 @@ def programs(payload: dict, host: str) -> tuple[list[tuple[list[str], str]], str
     ctx = guard.Ctx(dialect, frozenset({cwd}), guard.posix(Path.home()), Path(tempfile.gettempdir()).as_posix(),
                     os.name == "nt", programs=found)
     guard.derive(command, dialect, ctx)
-    # PowerShell never runs `@` as a command: it opens a `@{...}` or `@(...)` literal the parser listed.
-    return [(words, sorted(dirs) or [cwd or os.getcwd()]) for words, dirs in found
-            if words and not (dialect == "ps" and words[0] == "@")], dialect
+    return [(words, sorted(dirs) or [cwd or os.getcwd()]) for words, dirs in found if words], dialect
 
 
 RANK = {"inspect": 0, "builtin": 0, "program": 1, "gpu": 2}

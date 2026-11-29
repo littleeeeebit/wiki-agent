@@ -103,14 +103,20 @@ def test_both_kinds_and_a_cpu_torch(repo, tmp_path, monkeypatch):
         assert gpu_job.kind(words, cwd, roots) in ("inspect", "builtin"), words
 
 
-def test_a_powershell_literal_is_no_program_whatever_shares_its_name(tmp_path, monkeypatch):
-    (tmp_path / "@.exe").write_bytes(b"")   # a file named like the literal's opening, on the path
-    (tmp_path / "@").write_bytes(b"")
-    monkeypatch.setenv("PATH", str(tmp_path))
-    payload = {"tool_name": "PowerShell", "tool_input": {"command": "$map=@{powershell='value'}; Write-Output $map"},
-               "cwd": str(tmp_path)}
-    found, dialect = gpu_job.programs(payload, "claude")
-    assert dialect == "ps" and [w for w, _ in found] == [["Write-Output", "$map"]]
+@pytest.mark.parametrize("tool, command, ran", [
+    # A hashtable or array literal runs nothing, at the top level and in a PowerShell child of Bash.
+    ("PowerShell", "$map=@{powershell='value'}; Write-Output $map", [["Write-Output", "$map"]]),
+    ("PowerShell", "$a=@(1,2); Write-Output $a", [["Write-Output", "$a"]]),
+    ("Bash", "pwsh -Command '$map=@{a=1}; Write-Output $map'",
+     [["pwsh", "-Command", "$map=@{a=1}; Write-Output $map"], ["Write-Output", "$map"]]),
+    # A program named `@` is still a program, in either shell and under PowerShell's call operator.
+    ("PowerShell", "& '@' x", [["@", "x"]]),
+    ("Bash", "@ x", [["@", "x"]]),
+    ("PowerShell", "bash -c '@ x'", [["bash", "-c", "@ x"], ["@", "x"]]),
+])
+def test_a_powershell_literal_is_no_program_and_a_program_named_like_it_is(tool, command, ran):
+    payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": "."}
+    assert [w for w, _ in gpu_job.programs(payload, "claude")[0]] == ran
 
 
 def test_a_program_in_a_worktree_is_a_gpu_job(tmp_path, monkeypatch):
