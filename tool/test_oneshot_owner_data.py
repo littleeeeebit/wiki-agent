@@ -268,6 +268,8 @@ def test_a_build_watch_verdict_is_masked_with_its_sessions_mask_before_it_is_sav
     watched.also("budget", {"hunter2secretXYZ": "<M2>"})   # a launch's longer value holding the session's
     (data / "hunter2secretXYZ.txt").write_text("x", encoding="utf-8")
     assert "<M2>.txt" in watched.read("budget") and "XYZ" not in watched.read("budget")
+    watched.also("budget", {"KEY>": "<M3>"})   # a launch's value the session's label `<KEY>` spells
+    assert "KEY>" not in watched.read("budget").replace("<M3>", "")
 
 
 def test_a_late_stop_of_a_measurement_says_its_own_attempts_verdict(measured):

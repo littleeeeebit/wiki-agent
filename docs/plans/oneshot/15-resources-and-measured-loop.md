@@ -630,7 +630,13 @@ elsewhere is not covered until its kind names the place.
      included. A build session's verdict is masked with that session's
      mask and the mask of a launch inside its window that holds a
      measurement's secrets (`serve_check`), matched together, the longest
-     value first, before it is saved, sent or stopped on.
+     value first, and masked again until no label one mask chose spells
+     another's value, before it is saved, sent or stopped on.
+   - Stated limit (by the owner's frequency rule of 2026-11-29): a
+     measurement's stop that never reaches `halted` (the worktree recheck
+     after it raising, or a shutdown between the hand-over and the rewrite
+     worker's start) says its own error without the attempt's verdict. The
+     verdict still reaches the next build turn through `owner_note`.
    - Stated limit (the owner's call, 2026-11-29, by frequency): the note is
      cleared as the next build turn is recorded, before `work.begin` takes
      it. A send refused in between (the server going down at that moment)

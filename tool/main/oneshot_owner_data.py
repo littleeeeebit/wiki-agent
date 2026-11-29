@@ -41,7 +41,12 @@ def said(entry: tuple, result: dict) -> str:
     every = {}   # the session's and each launch's inside the window, matched together, the longest value first
     for hide in (*entry[4], getattr(entry[3], "hide", None)):
         every |= hide or {}
-    return masked(owner_data.reason(result), every)
+    text = owner_data.reason(result)
+    for _ in range(4):   # a label one mask chose can spell another's value: masked again until nothing changes
+        if (again := masked(text, every)) == text:
+            break
+        text = again
+    return text
 
 
 def also(repo: str, hide: dict[str, str] | None) -> None:
