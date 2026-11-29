@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import ntpath
 import os
 import re
 import subprocess
@@ -147,12 +148,13 @@ _VARIABLE = (r"(?:%(?:local)?appdata%|(?<!\$)(?:\$\$)*\$(?:\{(?:env:)?(?:local)?
 
 def _bare(text: str) -> str:
     """`text` with its quotes read, forward slashes and lower case: the one change made to a command or a root
-    alike. A run of quotes inside a word is dropped, so `Owner's` and PowerShell's `Owner''s` are `owners` and
-    `Writers'\\c\\` makes no path start; any other run, a string prefix's (`r"`, `f'`) included, is one space,
-    so a quoted path starts a path (`["//server/...`, `r"\\\\server`)."""
+    alike. A run of quotes inside a word or after a drive's colon is dropped, so `Owner's` and PowerShell's
+    `Owner''s` are `owners`, `Writers'\\c\\` makes no path start and `C:"/x"` is `c:/x`; any other run, a
+    string prefix's (`r"`, `f'`) included, is one space, so a quoted path starts a path (`["//server/...`,
+    `r"\\\\server`)."""
 
     text = re.sub(r"(?i)(?<!\w)([rbfu]{1,2})[\"'`]+", r"\1 ", text)
-    text = re.sub(r"[\"'`]+", " ", re.sub(r"(?<=\w)[\"'`]+", "", text))
+    text = re.sub(r"[\"'`]+", " ", re.sub(r"(?<=[\w:])[\"'`]+", "", text))
     return text.replace("\\", "/").casefold()
 
 
@@ -234,18 +236,47 @@ def verdict(payload: dict) -> dict | None:
         text = given.get("command", given.get("cmd", ""))
         text = " ".join(map(str, text)) if isinstance(text, list) else str(text)
     elif tool in EDITS:
-        text = str(given.get("file_path") or given.get("notebook_path") or "")
+        tree = Path(str(payload.get("cwd") or os.getcwd()))
+        hit = within(str(given.get("file_path") or given.get("notebook_path") or ""), roots(tree), tree)
+        return _refusal(hit, tree) if hit else None
     elif tool == "apply_patch":
         text = str(given.get("input") or given.get("patch") or given.get("command") or "")
     else:
         return None
     tree = Path(str(payload.get("cwd") or os.getcwd()))
     hit = named(text, roots(tree))
-    if not hit:
-        return None
+    return _refusal(hit, tree) if hit else None
+
+
+def _refusal(hit: list[Path], tree: Path) -> dict:
     reason = REFUSED.format(roots=", ".join(f"`{r}`" for r in hit), agent=agent_folder(tree) or "measure-app\\agent")
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": reason}}
+
+
+def _win32(path: str) -> str:
+    """`path` as Win32 opens it, for comparing: no extended prefix, `.` and `..` folded, each component without
+    its trailing dots and spaces, any case."""
+
+    path = re.sub(r"^\\\\\?\\(UNC\\)?", lambda m: "\\\\" if m.group(1) else "", path.replace("/", "\\"))
+    parts = ntpath.normpath(path).split("\\")
+    return "\\".join(part.rstrip(". ") or part for part in parts).rstrip("\\").casefold()
+
+
+def within(path: str, found: list[Path], tree: Path) -> list[Path]:
+    """The roots a file tool's `path` lies in. It is one literal path, so it is read exactly, not as text:
+    relative to the session's folder, Git Bash's leading `/c/` as `c:`, as Win32 opens it, and through links
+    (a local path only: a share is never resolved, so the hook never waits on the network)."""
+
+    path = re.sub(r"^/([a-zA-Z])(?=/|$)", r"\1:", path.replace("\\", "/"))
+    full = ntpath.join(str(tree), path)
+    spellings = {_win32(full)} | ({_win32(os.path.realpath(full))} if not full.startswith(("\\\\", "//")) else set())
+    out = []
+    for root in found:
+        bases = {_win32(str(root))} | ({_win32(os.path.realpath(root))} if not str(root).startswith("\\\\") else set())
+        if any(s == b or s.startswith(b + "\\") for s in spellings for b in bases):
+            out.append(root)
+    return out
 
 
 def agent_folder(tree: Path) -> str:

@@ -143,6 +143,9 @@ def test_a_path_is_matched_as_win32_reads_it_and_a_share_only_at_its_start():
                             [owners]) == [owners]
     assert owner_data.named(r"D:\work\Writers'\c\fixture\AppData\Local\Budget\x.json", [root]) == []
     assert owner_data.named('cat "/c/fixture/AppData/Local/Budget/x.json"', [root]) == [root]
+    my = Path(r"C:\fixture\AppData\Local\My Budget")   # a quoted suffix joined to the drive
+    assert owner_data.named('cat C:"/fixture/AppData/Local/My Budget/x.json"', [my]) == [my]
+    assert owner_data.named('cat C:".\\fixture\\AppData\\Local\\My Budget\\x.json"', [my]) == []
     assert owner_data.named('mkdir -p "$PWD/.scratch/$$APPDATA/Budget"', [root]) == []   # Bash's PID, then text
     assert owner_data.named('mkdir -p "$$$APPDATA/Budget"', [root]) == [root]   # the PID, then the variable
     dotted = Path(r"C:\fixture\RedirectedData.\Budget")
@@ -226,6 +229,24 @@ def test_an_edit_inside_a_root_is_refused_only_in_a_build_session(tree, tmp_path
         {"tool_name": "apply_patch", "tool_input": {"input": patch}, "cwd": str(tree)}))
     monkeypatch.delenv("WIKI_AGENT_ROLE")
     assert owner_data.verdict(payload) is None   # the owner's own sessions are never refused this
+
+
+def test_a_file_tools_path_is_read_exactly_as_one_windows_path(tree, tmp_path):
+    local = tmp_path / "AppData" / "Local"
+
+    def write(path):
+        return owner_data.verdict({"tool_name": "Edit", "tool_input": {"file_path": str(path)}, "cwd": str(tree)})
+
+    for path in (local / "Budget" / "x.json", f"{local}\\Other\\..\\Budget.\\x.json", f"{local}\\.\\BUDGET\\x",
+                 "\\\\?\\" + str(local / "Budget" / "x")):
+        assert "주인의 실제 데이터 폴더" in denied(write(path)), path
+    relative = os.path.relpath(local / "Budget" / "x.json", tree)   # relative to the session's folder
+    assert "주인의 실제 데이터 폴더" in denied(write(relative)), relative
+    # Literal folder names never start a second path, and a sibling is another folder.
+    for path in (f"D:\\work\\Reports for R'\\c\\{str(local)[3:]}\\Budget\\x.json",
+                 f"D:\\work\\Reports (draft)'\\c\\{str(local)[3:]}\\Budget\\x.json",
+                 local / "Budget Notes" / "x", local / "Budgetary" / "x"):
+        assert write(path) is None, path
 
 
 def test_the_watch_says_clean_changed_or_incomplete(tree, tmp_path):

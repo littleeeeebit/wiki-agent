@@ -479,8 +479,12 @@ elsewhere is not covered until its kind names the place.
    Win32 stored, is `changed`. The command refusal accepts either AppData
    variable for every root, whatever its base folder is called. It is wide
    by the owner's choice: no shell grammar is followed and nothing is folded.
-   A run of quotes inside a word is dropped (`Owner''s` is `owners`), any
-   other is read as a space, and each line is read whole. A line is refused when,
+   A file tool's path (Edit, Write and the like) is one literal path and is
+   read exactly: relative to the session's folder, as Win32 opens it and
+   through links, and refused only inside a root. A command or a patch is
+   text. A run of quotes inside a word or after a drive's colon is dropped
+   (`Owner''s` is `owners`), any other is read as a space, and each line is
+   read whole. A line is refused when,
    in this order anywhere on it, it names a root's base (its head, then each
    of its folders as a whole word, or either variable) and then the root's
    name as a whole word; a word ends at anything but a letter, digit, `_` or
