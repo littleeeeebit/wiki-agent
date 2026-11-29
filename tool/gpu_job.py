@@ -200,8 +200,8 @@ def kind(words: list[str], cwd: str, roots: dict) -> str:
         pass   # a program named by its path is that file, whatever its name: resolved below, never exempted by name
     elif first in INSPECT or first == "sed" and "-n" in words[1:]:
         return "inspect"
-    elif first in NOT_PROGRAMS or first in SHELLS:
-        return "builtin"
+    elif first in NOT_PROGRAMS or first in SHELLS or not re.search(r"\w", words[0]):
+        return "builtin"   # a word with no name in it (`@` of `@{...}`, a hash or array literal) starts nothing
     elif "." not in words[0] and re.match(r"^[a-z]+-[a-z]", words[0], re.I):
         return "builtin"   # a PowerShell cmdlet, which starts no program
     if stop_call(words, cwd):

@@ -41,6 +41,7 @@ INCONCLUSIVE = "GPU 작업의 끝을 증명하지 못했다 — 확인 후 지�
 # The proof a holder is given when reading its job's end raised: it covers nothing, so the note stays inconclusive.
 UNREAD = {"clean": False, "total": None, "joined": 0, "members": [], "reasons": ["the job's end could not be read"]}
 UNJOINABLE = "this account cannot join the GPU queue"
+ADMINS = "S-1-5-32-544"   # BUILTIN\Administrators: the owner of what an elevated administrator creates
 SHARING, MISSING, NO_PATH = 32, 2, 3
 WAIT_TIMEOUT, WAIT_FAILED = 0x102, 0xFFFFFFFF
 INFINITE = 0xFFFFFFFF
@@ -134,7 +135,9 @@ def joinable() -> str:
         mine, owner = user_sid(), owner_sid()
     except OSError as error:
         return f"{UNJOINABLE}: the hub checkout's owner cannot be read ({error})"
-    return "" if mine == owner else f"{UNJOINABLE}: it runs as {mine}, the hub checkout belongs to {owner}"
+    if mine == owner or owner == ADMINS and ctypes.windll.shell32.IsUserAnAdmin():
+        return ""   # an elevated administrator's files are owned by the Administrators group, which it holds
+    return f"{UNJOINABLE}: it runs as {mine}, the hub checkout belongs to {owner}"
 
 
 def _local_appdata() -> Path:
