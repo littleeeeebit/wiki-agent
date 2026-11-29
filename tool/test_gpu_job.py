@@ -122,6 +122,10 @@ def test_a_program_in_a_worktree_is_a_gpu_job(tmp_path, monkeypatch):
     (top / "bin" / "timeout.exe").write_bytes(b"")   # named like a wrapper: never stripped as one
     assert gpu_job.kind(["./bin/timeout.exe"], str(top), {}) == "gpu"
     assert gpu_job.kind(["env", "A=1", "./bin/timeout.exe", "5"], str(top), {}) == "gpu"
+    assert gpu_job.kind(["@", "{...}"], str(top), {}) == "builtin"   # a PowerShell `@{...}` literal
+    (top / "@.exe").write_bytes(b"")   # a program named `@`: judged by where it resolves, never exempted
+    monkeypatch.setenv("PATH", str(top))
+    assert gpu_job.kind(["@", "{...}"], str(top), {}) == "gpu"
 
 
 def test_a_program_is_a_gpu_job_when_any_directory_it_may_run_in_makes_it_one(tmp_path, monkeypatch):

@@ -444,6 +444,7 @@ def test_one_folder_whatever_temp_says(monkeypatch, tmp_path):
 def test_a_checkout_the_administrators_group_owns_is_refused_to_every_account(monkeypatch):
     monkeypatch.setattr(gpu_queue, "owner_sid", lambda folder=gpu_queue.HUB: "S-1-5-32-544")   # BUILTIN\Administrators
     monkeypatch.setattr(gpu_queue, "user_sid", lambda: "S-1-5-21-0-0-0-500")
+    monkeypatch.setattr(gpu_queue.ctypes.windll.shell32, "IsUserAnAdmin", lambda: 1)   # elevated, whatever pytest is
     assert gpu_queue.UNJOINABLE in gpu_queue.joinable()
 
 
