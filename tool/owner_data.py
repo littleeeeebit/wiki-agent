@@ -254,26 +254,49 @@ def _refusal(hit: list[Path], tree: Path) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
+def _unprefixed(path: str) -> str:
+    """`path` with backslashes and without the extended prefix, in any case: `\\\\?\\C:\\x` is `C:\\x` and
+    `\\\\?\\unc\\server\\share` is `\\\\server\\share`."""
+
+    return re.sub(r"(?i)^\\\\\?\\(unc\\)?", lambda m: "\\\\" if m.group(1) else "", path.replace("/", "\\"))
+
+
 def _win32(path: str) -> str:
     """`path` as Win32 opens it, for comparing: no extended prefix, `.` and `..` folded, each component without
     its trailing dots and spaces, any case."""
 
-    path = re.sub(r"^\\\\\?\\(UNC\\)?", lambda m: "\\\\" if m.group(1) else "", path.replace("/", "\\"))
-    parts = ntpath.normpath(path).split("\\")
+    parts = ntpath.normpath(_unprefixed(path)).split("\\")
     return "\\".join(part.rstrip(". ") or part for part in parts).rstrip("\\").casefold()
+
+
+def _drive_type(root: str) -> int:
+    """Windows' kind of drive for `C:\\` (3 fixed, 2 removable, 6 RAM disk, 4 network). It reads the mapping
+    and never opens the share."""
+
+    return ctypes.windll.kernel32.GetDriveTypeW(root)
+
+
+def _resolved(path: str) -> set[str]:
+    """`path` through its links, when it is on a local drive; nothing for a share or a mapped network drive, so
+    the hook never waits on the network."""
+
+    drive = ntpath.splitdrive(path)[0]
+    if re.fullmatch(r"[a-zA-Z]:", drive) and _drive_type(drive + "\\") in (2, 3, 6):
+        return {_win32(os.path.realpath(path))}
+    return set()
 
 
 def within(path: str, found: list[Path], tree: Path) -> list[Path]:
     """The roots a file tool's `path` lies in. It is one literal path, so it is read exactly, not as text:
-    relative to the session's folder, Git Bash's leading `/c/` as `c:`, as Win32 opens it, and through links
-    (a local path only: a share is never resolved, so the hook never waits on the network)."""
+    Git Bash's leading `/c/` (forward slashes only, so a native `\\c\\` stays on the session's drive) as `c:`,
+    relative to the session's folder, as Win32 opens it, and through links on a local drive."""
 
-    path = re.sub(r"^/([a-zA-Z])(?=/|$)", r"\1:", path.replace("\\", "/"))
-    full = ntpath.join(str(tree), path)
-    spellings = {_win32(full)} | ({_win32(os.path.realpath(full))} if not full.startswith(("\\\\", "//")) else set())
+    path = _unprefixed(re.sub(r"^/([a-zA-Z])(?=/|$)", r"\1:", path))
+    full = _unprefixed(ntpath.join(str(tree), path))
+    spellings = {_win32(full)} | _resolved(full)
     out = []
     for root in found:
-        bases = {_win32(str(root))} | ({_win32(os.path.realpath(root))} if not str(root).startswith("\\\\") else set())
+        bases = {_win32(str(root))} | _resolved(_unprefixed(str(root)))
         if any(s == b or s.startswith(b + "\\") for s in spellings for b in bases):
             out.append(root)
     return out
