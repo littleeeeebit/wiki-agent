@@ -813,6 +813,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         if hide:   # the caller logs and notes what it catches: it gets the masked reason, never the values
             raise RuntimeError(why) from None
         raise
+    now = head(path) if stage == "build" else None   # the attempt count's Git read, inside the watch's window
     why = oneshot_owner_data.joined(repo, run, why)   # judged before the outcome is written: a failed gate says it too
     why = why and type(why)(masked(why, hide))   # a check's reason can quote what the turn wrote; an `Again` stays one
     if not why:
@@ -821,7 +822,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         return None if held else unless_stopped(run, repo, lambda: after(repo))
     specs.note(run, why)
     was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
-    attempts = int(was.get("attempts") or 0) + (type(why) is str and (stage != "build" or was.get("turn_head") != head(path)))
+    attempts = int(was.get("attempts") or 0) + (type(why) is str and (stage != "build" or was.get("turn_head") != now))
     store.put(attempts=attempts)   # `working` stays until the turn goes: a restart in between is recovered
     if attempts >= MAX_ATTEMPTS or run.halt.is_set():
         store.stop(stop, why)

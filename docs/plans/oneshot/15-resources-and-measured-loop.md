@@ -426,8 +426,10 @@ One protocol serves the runners and the server alike, in
   members are ended and the lease is abandoned or destroyed, with the note
   left standing. The next holder acts on the note as above. ponytail: a
   descendant of the noted root is ended by the same job close but is not
-  waited on one by one; the floor is what keeps the next job off memory it
-  still holds.
+  waited on one by one. The lease gives the next job only the permission
+  to run; the floor, on the launches that use it, is a capacity check
+  against its thresholds, not a proof that such a descendant has let its
+  memory go. The owner's round skips it.
 - In the app the session is also inside `ChatSession`'s job, which ends
   everything in it when the CLI is closed. A finished turn does not close
   it by itself; a build turn's runners are ended at its boundary (above).
@@ -564,9 +566,12 @@ elsewhere is not covered until its kind names the place.
      it saves (`specs.watched`): a failure's fault carries it from its first
      save; a change before the text is asked again saves nothing and stops
      the stage, and a resume asks for the text anew; a change by the time a
-     draft is published keeps only the draft's number, never the spec's
-     `PR #n` state or its notice. Each check gathers its last server
-     command's result (a head, a diff) before its last watch read.
+     draft is published keeps only the draft's number. The spec's `PR #n`
+     state and its result row are said by S8 only after its watch is clean
+     past the ready, its last command; a stop after a restored draft reads
+     the watch again after the restoration's commands. Each check gathers
+     its last server command's result (a head, a diff, a refusal's attempt
+     count) before its last watch read.
    - A build turn's `escalation` (not a person's turn) is read before its
      author is asked and again once the author has answered or failed,
      before any ruling is saved or a next turn scheduled: a change found

@@ -74,8 +74,12 @@ def test_the_servers_last_command_before_the_tests_are_pinned_is_inside_the_wind
     write(tree, "test_budget.py", TESTS)
     real = specs.sh
 
-    def sh(argv, cwd, *a, **k):   # after every commit-side command, the head read: the last before the save
-        if argv[:3] == ["git", "rev-parse", "HEAD"] and (tree / "test_budget.py").exists():
+    last = []
+
+    def sh(argv, cwd, *a, **k):   # the head read after the commit's status check: the last before the save
+        if argv[:3] == ["git", "status", "--porcelain"] and "--" in argv:
+            last.append(True)
+        elif argv[:3] == ["git", "rev-parse", "HEAD"] and last:
             (data / "after.bin").write_text("x", encoding="utf-8")
         return real(argv, cwd, *a, **k)
     with patch.object(specs, "sh", sh):

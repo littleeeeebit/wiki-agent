@@ -735,14 +735,18 @@ def handed(path: Path, run, spec: dict, final: str):
             # lost): the window is judged again, and a change makes the pull request a draft, confirmed off GitHub.
             # A ready with no answer may still land after any read, so its draft is never taken as confirmed.
             unsure = why and f"초안을 푼 결과를 모른다 ({why})"
-            if seen := oneshot_owner_data.read(repo):
+            if oneshot_owner_data.read(repo):
                 kept = "; ".join(c for c in (oneshot_publish.drafted(path, fresh["pr"]["number"]), unsure) if c)
+                seen = oneshot_owner_data.read(repo)   # after the draft's own GitHub commands too
                 oneshot_spec.store(repo).stop(STAGE, f"{seen} — {kept}, 준비 완료일 수 있다" if kept else seen)
                 return None
             if why:
                 oneshot_spec.store(repo).stop(STAGE, f"PR #{fresh['pr']['number']} 의 초안을 풀지 못했다 — {unsure}, 준비 완료일 수 있다")
                 return None
+            # Clean after its last command: only now the spec's `PR #n` and its result row are said.
+            specs.published(specs.channels.repo_for(repo), repo, spec["id"], fresh["pr"])
             oneshot_spec.saved(repo, oneshot={"stage": "done", "working": None, "pr": fresh["pr"]})
+            then = lambda: specs.reviewed(fresh)   # noqa: E731 — the publication's notice, as `specs.opened` gives it
     elif not fresh.get("writing"):   # neither open nor asked again: the spec's fault, and the watch's verdict
         why = oneshot_owner_data.joined(repo, run, fresh.get("fault") or "PR 을 만들지 못했다")   # `specs.failed`
         oneshot_spec.store(repo).stop(STAGE, masked(why, getattr(run.chat, "hide", None)))   # put the watch in

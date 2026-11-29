@@ -338,6 +338,8 @@ def test_a_change_made_while_s8_publishes_keeps_the_draft_and_never_finishes(fin
     def publishing(args, cwd, timeout=60):
         if args[:3] == ["gh", "pr", "ready"]:   # GitHub's draft flag, as each read sees it
             undo = "--undo" in args
+            if undo:   # a write while the draft is restored: in the saved stop too
+                (roaming / tree.name / "undo.bin").write_text("x", encoding="utf-8")
             remote.draft = how not in ("kept", "unread") if undo else lost and how != "quiet"
             remote.calls.append(args)
             if not undo and how != "quiet":
@@ -364,13 +366,14 @@ def test_a_change_made_while_s8_publishes_keeps_the_draft_and_never_finishes(fin
         return
     made = [c for c in remote.calls if c[:3] == ["gh", "pr", publication]]
     assert made and (measured or "--draft" in made[0])   # a pull request opened here opens as a draft
-    if publication != "ready":   # a change at the publication itself: the draft kept, the spec's state never moved
-        assert spec()["pr"]["number"] and not spec()["state"].startswith("PR #")
+    # A change at the publication or at its ready: the draft kept, the spec's state and result row never said.
+    assert spec()["pr"]["number"] and not spec()["state"].startswith("PR #")
     readied = [c for c in remote.calls if c[:3] == ["gh", "pr", "ready"]]
     # The draft stays a draft: never made ready, or made a draft again right after, read back off GitHub.
     assert not readied if publication != "ready" else (readied[-1][-1] == "--undo") != lost
     # Only a draft GitHub confirmed after an answered ready reads as kept, and every cause is told.
     detail = o()["stopped"]["detail"]
+    assert any("--undo" in c for c in readied) == ("undo.bin" in detail)
     assert bool(how) == ("준비 완료일 수 있다" in detail) and lost == ("초안을 푼 결과를 모른다" in detail)
     assert (how == "blind") <= ("초안인지 확인하지 못했다" in detail)
     assert o()["stage"] == "pr" and (how == "quiet") != ("주인의 실제 데이터 폴더가 바뀌었다" in detail)
