@@ -789,7 +789,8 @@ def checked(path: Path, run, spec: dict, final: str):
     try:
         return judged_turn(path, run, spec, final, stage, hide, why)
     finally:   # a way out that did not judge the watch (a hand-over, a question, a raise): closed and told
-        oneshot_owner_data.joined(repo, run)
+        if not getattr(run, "passed", False):   # a pass's stays open through the turn's end scan (`settle`)
+            oneshot_owner_data.joined(repo, run)
 
 
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
@@ -813,8 +814,8 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         if hide:   # the caller logs and notes what it catches: it gets the masked reason, never the values
             raise RuntimeError(why) from None
         raise
-    now = head(path) if stage == "build" else None   # the attempt count's Git read, inside the watch's window
-    why = oneshot_owner_data.joined(repo, run, why)   # judged before the outcome is written: a failed gate says it too
+    now = why and stage == "build" and head(path)   # a refusal's attempt-count read, inside the watch's window
+    why = why and oneshot_owner_data.joined(repo, run, why)   # a refusal says what the watch saw too
     why = why and type(why)(masked(why, hide))   # a check's reason can quote what the turn wrote; an `Again` stays one
     if not why:
         run.passed = True   # what follows moves the run on: the turn's end scan (`oneshot_needs.settle`) gates it

@@ -309,8 +309,9 @@ One protocol serves the runners and the server alike, in
   queue. The two mutexes below are created in the `Local\` namespace of the
   owner's logon session with the owner account's default security.
 - The lease is a named mutex, `Local\wiki-agent-gpu`. Holding it is the
-  only permission to run a GPU job, so two jobs never run at once, whatever
-  the queue's state. It is owned by the thread that runs the job: a runner's
+  only permission to run a GPU job, so two holders never hold it at once,
+  whatever the queue's state. After a crash, an unnamed descendant of the
+  last job may still be exiting when the next holder starts (below). It is owned by the thread that runs the job: a runner's
   main thread, or the server's measurement worker thread, which takes and
   releases it itself.
 - The holder note, `gpu\holder`, is what survives a holder that ends
@@ -337,8 +338,9 @@ One protocol serves the runners and the server alike, in
   lease. Windows may have destroyed the mutex with its last handle, so a
   fresh acquisition can follow a crash, and the note is what tells. A note
   left standing means the last holder did not finish: the new holder waits
-  until every process the note names has exited, then for the floor, then
-  clears the note and runs. While it waits, the head's line names those
+  until every process the note names has exited, clears the note, then
+  waits for the floor if its launch uses one (the owner's round does not),
+  and runs. While it waits, the head's line names those
   processes. An `inconclusive` note is never cleared by a holder: the queue
   stops, as for an unreadable place, the line says
   `GPU 작업의 끝을 증명하지 못했다 — 확인 후 지우기` with the note's
@@ -571,7 +573,12 @@ elsewhere is not covered until its kind names the place.
      past the ready, its last command; a stop after a restored draft reads
      the watch again after the restoration's commands. Each check gathers
      its last server command's result (a head, a diff, a refusal's attempt
-     count) before its last watch read.
+     count) before its last watch read. A passing build turn's watch stays
+     open through the turn's end scan and is closed after it
+     (`oneshot_owner_data.settle`): a change seen there stops the run and
+     its next step never starts. S8 saves its `PR #n` and `done` before its
+     result row; a failed save stops the stage, resumable, and a lost row is
+     only logged.
    - A build turn's `escalation` (not a person's turn) is read before its
      author is asked and again once the author has answered or failed,
      before any ruling is saved or a next turn scheduled: a change found

@@ -282,6 +282,21 @@ def test_the_gate_green_asks_for_the_text_then_opens_the_pull_request_attached_b
     assert shown["gates"][0]["edited"] == ["P1"] and shown["gates"][0]["reading"][0]["seconds"] == 80.0
 
 
+@pytest.mark.parametrize("lost", ["row", "save"])
+def test_s8s_publication_is_saved_before_its_result_row_and_a_failed_save_stops_resumably(finished, lost):
+    tree, sent = finished
+    readme(tree)
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    broken = lambda *a: (_ for _ in ()).throw(OSError("disk"))   # noqa: E731
+    with patch.object(specs, "sh", Remote()), patch.object(specs, "announced" if lost == "row" else "published", broken):
+        then = check(tree, SUMMARIZED)
+    if lost == "row":   # the row is lost, the publication stands and its notice still follows
+        assert o()["stage"] == "done" and spec()["state"] == "PR #7" and then is not None
+    else:   # not recorded: stopped, resumable, nothing follows
+        assert then is None and o()["stage"] == "pr" and "게시를 기록하지 못했다" in o()["stopped"]["detail"]
+
+
 def test_the_backends_draft_pr_left_a_draft_stops_s8_instead_of_finishing(finished):
     tree, sent = finished
     readme(tree)

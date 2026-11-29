@@ -1614,9 +1614,9 @@ def _opened(repo: Path, path: Path, run, spec: dict):
         if hasattr(run, "__dict__") and "watch" in vars(run):   # S8: its draft is kept, its success its own to say
             save({**spec, "pr": pr, "fault": None})
             return None
+    spec = published(spec["repo"], sid, pr, plan_commit="asked" if plan else None)
     note(run, f"PR #{n} · {url}")
-    published(repo, spec["repo"], sid, pr, plan_commit="asked" if plan else None)
-    spec = load(spec["repo"], sid)
+    announced(repo, {**spec, "pr": pr})
     if not plan:
         return lambda: reviewed(spec)
     # The row says the pull request's number, and that exists only now. This
@@ -1632,13 +1632,18 @@ def reviewed(spec: dict) -> None:
     work.notice("PR 준비 완료 · 리뷰 시작을 기다린다", f"{spec['repo']} · {spec['id']}")
 
 
-def published(repo: Path | None, owner: str, sid: str, pr: dict, plan_commit=None) -> None:
-    """A publication's outcome: the spec's `PR #n` state and the result row (S8 says it once its watch is clean)."""
+def published(owner: str, sid: str, pr: dict, plan_commit=None) -> dict:
+    """A publication's saved outcome, the spec's `PR #n` state (S8 saves it once its watch is clean); `announced`
+    then writes its result row."""
 
     with _files:
         spec = load(owner, sid)
         save(moved(spec, f"PR #{pr['number']}", fault=None, plan_commit=plan_commit, pr=pr))
-    told(repo, spec, f"PR #{pr['number']} — {spec['goal']}. 완료 조건 {len(spec['done'])}개 통과")
+    return spec
+
+
+def announced(repo: Path | None, spec: dict) -> None:
+    told(repo, spec, f"PR #{spec['pr']['number']} — {spec['goal']}. 완료 조건 {len(spec['done'])}개 통과")
 
 
 def watched(run) -> str:   # what `run.watch` (set by S8's hand-over) saw, read right before an outcome is saved
