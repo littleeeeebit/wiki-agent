@@ -15,7 +15,7 @@ import owner_data
 from main import oneshot, oneshot_build, oneshot_measure as measure, oneshot_owner_data as watched, oneshot_spec, \
     specs, work
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_oneshot_build import SEND, TESTS, Turn, built_world, check, o, spec, told, to_build, write  # noqa: F401
+from test_oneshot_build import SEND, TESTS, Turn, built_world, check, o, to_build, write  # noqa: F401
 from test_oneshot_measure import at_measure, given  # noqa: F401
 from test_oneshot_spec import fenced, world  # noqa: F401 — `world` is a fixture
 
@@ -40,21 +40,6 @@ def begun(tree) -> None:
     """The watch `send` starts before the turn, for the fixture's turn (`Turn.token`)."""
 
     watched.begin("budget", tree, oneshot_spec.store("budget"), "turn", "x", None)
-
-
-@pytest.mark.parametrize("changed", [False, True])
-def test_a_passing_turns_watch_stays_open_through_its_end_scan_and_a_change_there_stops_the_run(owner, changed):
-    tree, sent, data = owner
-    begun(tree)
-    write(tree, "test_budget.py", TESTS)
-    turn = Turn()
-    turn.repo = "budget"
-    then = oneshot_build.checked(tree, turn, spec(), told())
-    assert then is not None and o()["stage"] == "build" and "budget" in watched._watches   # open past the save
-    if changed:   # written while the turn's end scan runs its commands
-        (data / "scan.bin").write_text("x", encoding="utf-8")
-    assert watched.settle(turn, tree) is not changed and "budget" not in watched._watches
-    assert bool(o().get("stopped")) == changed and (not changed or "scan.bin" in o()["stopped"]["detail"])
 
 
 def test_a_change_refuses_the_turn_before_any_stage_is_saved_and_a_clean_retry_passes(owner):

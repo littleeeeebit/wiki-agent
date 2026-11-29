@@ -745,9 +745,11 @@ def handed(path: Path, run, spec: dict, final: str):
                 return None
             # Clean after its last command: only now the spec's `PR #n` is saved, with the run's `done`; a save that
             # fails stops the stage, resumable. The result row and the notice follow, neither able to undo them.
-            try:
-                done = specs.published(repo, spec["id"], fresh["pr"])
-                oneshot_spec.saved(repo, oneshot={"stage": "done", "working": None, "pr": fresh["pr"]})
+            try:   # the spec's `PR #n` and the run's `done` in one save: never one without the other
+                was = oneshot_spec.spec_of(repo)
+                state = specs.moved({**was, "history": list(was["history"])}, f"PR #{fresh['pr']['number']}")
+                done = oneshot_spec.saved(repo, state=state["state"], history=state["history"], fault=None,
+                                          pr=fresh["pr"], oneshot={"stage": "done", "working": None, "pr": fresh["pr"]})
             except Exception as exc:  # noqa: BLE001
                 oneshot_spec.store(repo).stop(STAGE, f"PR #{fresh['pr']['number']} 의 게시를 기록하지 못했다 — "
                                                      f"{type(exc).__name__}: {exc}")

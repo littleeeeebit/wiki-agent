@@ -123,27 +123,22 @@ def after_author(path: Path, run, spec: dict, final: str) -> list:
     return [oneshot_build.checked(path, run, spec, final)]
 
 
-def settle(run, path: Path) -> bool:
-    """At a turn's finalization (`work.run_turn`), after its end scan: a oneshot build turn's watch still open is
-    closed. A pass's (left open through the scan) that saw a change stops the run with it and returns `False`, so
-    nothing that was to follow starts; any other turn's goes into the next build turn's note (`owner_note`)."""
+def settle(run, path: Path) -> None:
+    """At a turn's finalization (`work.run_turn`): a oneshot build turn's watch its check never closed is closed,
+    and what it saw goes into the next build turn's note (`owner_note`). Any other turn has none."""
 
     if not ((token := getattr(run, "token", None)) and (repo := getattr(run, "repo", None))):
-        return True
+        return
     try:
         gpu_boundary(getattr(run, "chat", None))   # a turn that left before its check: its GPU jobs end with it too
     except Exception as exc:  # noqa: BLE001 -- the watch below is settled whatever this did
         errorlog.record("gpu-boundary", exc, turn=getattr(run, "turn", None), path=str(path))
     try:
         store = oneshot_spec.store(repo)
-        if (why := close(repo, store, token)) and getattr(run, "passed", False):
-            store.stop("block", why)   # after the saved pass: resumed by the owner, the change in view
-            return False
-        if why:
+        if why := close(repo, store, token):
             store.put(owner_note=why)
     except Exception as exc:  # noqa: BLE001 -- the turn's end goes on; the hold left stops the next send
         errorlog.record("owner-watch", exc, turn=getattr(run, "turn", None), path=str(path))
-    return True
 
 
 def cleared(repo: str) -> None:

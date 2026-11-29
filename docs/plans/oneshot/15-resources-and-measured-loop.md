@@ -573,12 +573,18 @@ elsewhere is not covered until its kind names the place.
      past the ready, its last command; a stop after a restored draft reads
      the watch again after the restoration's commands. Each check gathers
      its last server command's result (a head, a diff, a refusal's attempt
-     count) before its last watch read. A passing build turn's watch stays
-     open through the turn's end scan and is closed after it
-     (`oneshot_owner_data.settle`): a change seen there stops the run and
-     its next step never starts. S8 saves its `PR #n` and `done` before its
-     result row; a failed save stops the stage, resumable, and a lost row is
-     only logged.
+     count) before its last watch read. S8 saves its `PR #n` and `done` in
+     one save, before its result row; a failed save stops the stage,
+     resumable, with only the draft kept, and a lost row is only logged.
+   - Stated limit (the owner's call, 2026-11-29: rare, so stated rather
+     than built): the watch closes when the stage check returns. The
+     turn's end scan for a session's secrets (`oneshot_needs.settle`) and
+     a follow-up the check returned (S8's review notice, a refusal's retry
+     send) run after it, a few seconds of Git commands. A write to the
+     owner's folders that starts in exactly those seconds, and not before,
+     is not seen: the next turn's watch starts from the folders as they are
+     then. A writer that was already running is seen by the check's own
+     read, which covers the whole turn.
    - A build turn's `escalation` (not a person's turn) is read before its
      author is asked and again once the author has answered or failed,
      before any ruling is saved or a next turn scheduled: a change found

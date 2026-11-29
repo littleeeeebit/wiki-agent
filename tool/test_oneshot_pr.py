@@ -288,13 +288,19 @@ def test_s8s_publication_is_saved_before_its_result_row_and_a_failed_save_stops_
     readme(tree)
     with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
         check(tree, answer(report()))()
-    broken = lambda *a: (_ for _ in ()).throw(OSError("disk"))   # noqa: E731
-    with patch.object(specs, "sh", Remote()), patch.object(specs, "announced" if lost == "row" else "published", broken):
+    save = specs.save
+
+    def broken(*a, **k):   # the result row, or the one save of `PR #n` and `done`
+        if lost == "row" or str(a[0].get("state", "")).startswith("PR #"):
+            raise OSError("disk")
+        return save(*a, **k)
+    with patch.object(specs, "sh", Remote()), patch.object(specs, "announced" if lost == "row" else "save", broken):
         then = check(tree, SUMMARIZED)
     if lost == "row":   # the row is lost, the publication stands and its notice still follows
         assert o()["stage"] == "done" and spec()["state"] == "PR #7" and then is not None
-    else:   # not recorded: stopped, resumable, nothing follows
+    else:   # not recorded: stopped, resumable, nothing follows, and the card never says `PR #n`
         assert then is None and o()["stage"] == "pr" and "게시를 기록하지 못했다" in o()["stopped"]["detail"]
+        assert not spec()["state"].startswith("PR #") and spec()["pr"]["number"] == 7   # the draft kept
 
 
 def test_the_backends_draft_pr_left_a_draft_stops_s8_instead_of_finishing(finished):

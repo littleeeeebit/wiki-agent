@@ -902,8 +902,8 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         finally:
             from . import oneshot_needs   # a failed, stopped or person's turn: its history checked while it holds the tree
             then = then if oneshot_needs.settle(path, run, final, moving=bool(then)) else None   # refused: stops
-            from . import oneshot_owner_data   # a pass's data watch, open through the scan, or one never closed
-            then = then if oneshot_owner_data.settle(run, path) else None   # a change seen: stops, nothing follows
+            from . import oneshot_owner_data   # a build turn that never reached its check: its data watch read here
+            oneshot_owner_data.settle(run, path)
             # Released before the end is told, so a screen that sees the end
             # can send the next instruction at once.
             release()
