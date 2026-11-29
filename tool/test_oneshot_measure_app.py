@@ -10,11 +10,13 @@ import json
 import os
 import shutil
 import sys
+import threading
 import time
 import types
 from pathlib import Path
 from unittest.mock import patch
 
+import gpu_queue
 import owned_job
 import pytest
 from fastapi import HTTPException
@@ -175,11 +177,11 @@ def session(tmp_path: Path, job: Job, seen: dict):
 
     class Look:
         def __init__(self, root, name, disposable):
-            self.folder, self.jobs = Path(root) / name, {}
+            self.folder, self.jobs, self.record = Path(root) / name, {}, {"jobs": {}}
             (self.folder / "evidence").mkdir(parents=True)
             seen.update(disposable=disposable)
 
-        def start(self, key, argv, cwd, extra, halt=None, output=None):
+        def start(self, key, argv, cwd, extra, halt=None, output=None, gate=None, ready=None):
             if seen.get("refuse"):
                 raise (owned_job.Unrunnable if seen["refuse"] == "program" else refused)("refused")
             output.write(seen.get("log", "app started").encode())   # what the program prints, to its pipe
@@ -306,6 +308,37 @@ def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_pa
             pass
 
 
+def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at_measure, tmp_path):  # noqa: F811
+    tree, _ = at_measure
+    s, plan = spec(), {"app": program(tree), "inputs": []}
+    stand_in, member = session(tmp_path, Job(), {}), {"pid": 4242, "created": 1, "exe": "app.exe"}
+    opened = stand_in.look
+
+    @contextlib.contextmanager
+    def look(root, name, disposable=False):   # its record write fails as the cleanup observes it
+        with opened(root, name, disposable) as inner:
+            inner.record = {"jobs": {"app": {"root": member, "members": [member], "proof": None}}}
+            inner.observe = lambda: (_ for _ in ()).throw(OSError("record not written"))
+            yield inner
+    stand_in.look, proofs = look, []
+    holder = types.SimpleNamespace(proof=None, root=lambda identity: None,
+                                   ended=lambda proof, members=None: proofs.append((proof, members)))
+    answers = iter([None, 200])   # nothing on the port before the start, then the program
+    with patch.dict(sys.modules, desktop_session=stand_in), patch.object(product, "answers", lambda url: next(answers)), \
+            patch.object(product, "vouched", lambda pids, url, status=False: True):
+        with pytest.raises(OSError, match="record not written"), \
+                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "o.log", {}, "auto", holder=holder):
+            pass
+    assert proofs == [({"total": None, "joined": 0, "clean": False}, [member])]
+    proofs.clear()   # a desktop refused before any job was made: nothing to account for, nothing noted
+    with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"refuse": "host"})), \
+            patch.object(product, "answers", lambda url: None):
+        with pytest.raises(RuntimeError, match="데스크톱"), \
+                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "r.log", {}, "auto", holder=holder):
+            pass
+    assert proofs == []
+
+
 def test_the_status_and_the_process_answering_it_are_read_on_one_connection():
     import http.server
     import threading
@@ -425,7 +458,8 @@ def test_the_builds_health_check_runs_the_program_on_the_owners_screen_too(at_me
         yield None
     with patch.object(product, "started", started):
         assert measure.serve_check(tree, run, spec()) == ""
-    assert asked == [{}]   # nothing asks for the program out of sight: no run of it is hidden (plan 13f)
+    # Nothing asks for the program out of sight: no run of it is hidden (plan 13f). Only the GPU lease's holder.
+    assert [set(k) for k in asked] == [{"holder"}]
     job, looked = Job(), {}
     answers = iter([None, 200])
     with patch.dict(sys.modules, desktop_session=session(tmp_path, job, looked)), \
@@ -556,3 +590,150 @@ def test_a_value_half_written_in_json_escapes_is_never_shown():
     assert "\\u0044" not in captured.text()   # five of its letters, each written as six characters
     captured.writer.write(f'{escaped[30:]}"}}'.encode())
     assert captured.text(5) == '{"key": "[M7]"}'
+
+
+class Backend:
+    """An `owned_job.Job` stand-in for the Windows backend: its start calls both callbacks before the resume, as
+    the real one does under its gate."""
+
+    def __init__(self, clean: bool = True, paused: threading.Event | None = None,
+                 release: threading.Event | None = None):
+        self.clean, self.resumed, self.paused, self.release = clean, False, paused, release
+        self.roots, self.stray, self.refuse = [], [], False
+
+    def start(self, argv, cwd, env, desktop, log, before_resume=None, last=None, gate=None):
+        if self.refuse:   # created, its identity unread, rolled back with its exit unconfirmed
+            self.stray.append({"pid": 1, "handle": None})
+            raise owned_job.Refused("cannot read the identity of serve before it runs")
+        root = {"pid": 1, "created": 1, "exe": "serve.exe"}
+        self.roots.append({"pid": 1, "identity": root, "handle": None})
+        before_resume(root)
+        with gate if gate is not None else contextlib.nullcontext():
+            last()
+            if self.paused is not None:   # between the last look at the stop and the resume
+                self.paused.set()
+                self.release.wait(10)
+            self.resumed = True
+        return root
+
+    def code(self, root):
+        return None
+
+    def members(self):
+        return []
+
+    def end(self, seconds):
+        return {"clean": self.clean, "reasons": ["a process outlived the job"], "members": []}
+
+    def close(self):
+        pass
+
+
+def backend(tmp_path: Path, job: Backend, halt, holder) -> None:
+    with patch.object(owned_job, "Job", lambda: job), patch.object(product, "answers", lambda health: 200), \
+            patch.object(product, "vouched", lambda *a, **k: True), \
+            contextlib.contextmanager(product.owned_backend)(["serve"], tmp_path, {}, "http://127.0.0.1:9/h", 5,
+                                                             halt, tmp_path / "serve.log", {}, holder):
+        pass
+
+
+def test_a_start_rolled_back_unconfirmed_still_gives_the_holder_its_end_proof(tmp_path):
+    job, proofs = Backend(clean=False), []
+    job.refuse = True
+    holder = types.SimpleNamespace(root=lambda identity: None, ended=proofs.append)
+    with pytest.raises(ValueError, match="묶어 둘 수 없었다"):
+        backend(tmp_path, job, measure.Halted(), holder)
+    assert len(proofs) == 1 and not proofs[0]["clean"]   # the next holder waits on it, never takes the lease over it
+    job, proofs, closed = Backend(clean=False), [], []
+    job.refuse, job.close = True, lambda: closed.append(True)
+    job.end = lambda seconds: (_ for _ in ()).throw(KeyboardInterrupt())   # interrupted while its end is read
+    with pytest.raises(KeyboardInterrupt):
+        backend(tmp_path, job, measure.Halted(),
+                types.SimpleNamespace(root=lambda identity: None, ended=proofs.append))
+    assert proofs == [gpu_queue.UNREAD] and closed == [True]
+
+
+def test_a_stop_accepted_while_the_backend_is_prepared_never_resumes_it(tmp_path):
+    halt, job = measure.Halted(), Backend()
+    holder = types.SimpleNamespace(root=lambda identity: halt.set(), ended=lambda proof: None)
+    with pytest.raises(ValueError, match="사람이 멈췄다"):
+        backend(tmp_path, job, halt, holder)
+    assert not job.resumed
+
+
+@pytest.mark.parametrize("stop", ["measurement", "build"])   # the measurement's stop, and a build turn's (`serve_check`)
+def test_a_stop_pressed_between_the_last_look_and_the_resume_returns_after_the_resume(tmp_path, stop):
+    from common import process
+    from main import work
+
+    halt = measure.Halted() if stop == "measurement" else work.Run(types.SimpleNamespace(id="c")).halt
+    assert stop == "measurement" or isinstance(halt, process.Halt)
+    paused, release = threading.Event(), threading.Event()
+    job, raised = Backend(paused=paused, release=release), []
+    holder = types.SimpleNamespace(root=lambda identity: None, ended=lambda proof: None)
+
+    def launch():
+        try:
+            backend(tmp_path, job, halt, holder)
+        except ValueError as error:
+            raised.append(str(error))
+    launcher = threading.Thread(target=launch)
+    launcher.start()
+    try:
+        assert paused.wait(10)
+        stopper = threading.Thread(target=halt.set)   # the stop endpoint, accepting the owner's stop now
+        stopper.start()
+        stopper.join(0.5)
+        assert stopper.is_alive()   # it returns only after the resume: never while the launch may still go on
+    finally:
+        release.set()   # the launch holds this module's patches until it ends
+        launcher.join(10)
+    stopper.join(10)
+    assert not stopper.is_alive() and job.resumed and raised == ["사람이 멈췄다"]   # the launch's own wait saw it
+
+
+def test_a_stop_waits_on_a_resuming_launch_outside_the_shared_lock(monkeypatch):
+    halt = measure.Halted()
+    monkeypatch.setitem(measure.HALTS, "budget", halt)
+    monkeypatch.setattr(measure.oneshot_spec, "spec_of", lambda repo: {})
+    monkeypatch.setattr(measure.oneshot_spec, "view", lambda spec: {})
+    with halt.gate:   # a launch between its last look at the stop and its resume
+        stopper = threading.Thread(target=measure.stop, args=("budget",))
+        stopper.start()
+        deadline = time.monotonic() + 10
+        while not halt.is_set():
+            assert time.monotonic() < deadline, "the stop was never taken"
+            time.sleep(0.01)
+        assert measure.oneshot._lock.acquire(timeout=5)   # every other oneshot call goes on meanwhile
+        measure.oneshot._lock.release()
+        assert stopper.is_alive()   # the stop itself returns only after the resume
+    stopper.join(10)
+    assert not stopper.is_alive()
+
+
+def test_a_launch_resuming_in_one_turn_holds_up_no_other_turns_shutdown(monkeypatch):
+    from main import work
+
+    stopped = []
+    runs = [work.Run(types.SimpleNamespace(id=str(i), stop=lambda halt, i=i: stopped.append(i))) for i in range(2)]
+    monkeypatch.setattr(work, "_turns", {threading.Thread(): run for run in runs})
+    monkeypatch.setattr(work, "_sessions", {})
+    monkeypatch.setattr(work, "_queued", {})
+    with runs[0].halt.gate:   # the first turn's health launch, between its last look and its resume
+        closer = threading.Thread(target=work.close_all, kwargs={"wait": False})
+        closer.start()
+        closer.join(10)   # nothing waits on the launch: its turn's thread is what the shutdown joins after
+        assert not closer.is_alive() and stopped == [0, 1] and all(run.halt.is_set() for run in runs)
+
+
+def test_a_backend_that_did_not_end_fails_its_caller_after_the_holder_is_told(tmp_path, monkeypatch):
+    told = []
+    holder = types.SimpleNamespace(root=lambda identity: None, ended=told.append)
+    with pytest.raises(RuntimeError, match="백엔드를 끝내지 못했다"):
+        backend(tmp_path, Backend(clean=False), measure.Halted(), holder)
+    assert [proof["clean"] for proof in told] == [False]
+    told.clear()   # a launch that failed already: the unended backend is still what the caller hears, with its cause
+    monkeypatch.setattr(product, "answering", lambda *a: (_ for _ in ()).throw(ValueError("백엔드가 답하지 않았다")))
+    with pytest.raises(RuntimeError, match="백엔드를 끝내지 못했다") as stopped:
+        backend(tmp_path, Backend(clean=False), measure.Halted(), holder)
+    assert [proof["clean"] for proof in told] == [False] and "답하지 않았다" in str(stopped.value.__context__)

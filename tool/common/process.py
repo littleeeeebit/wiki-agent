@@ -11,6 +11,29 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+
+
+class Halt(threading.Event):
+    """A stop that a launch is ordered with: a start holds `gate` from its last look at the stop through its
+    program's resume (`owned_job.Job.start`), and `set` waits on it, so a set that returned was either seen by
+    that look or comes after the resume, where the launch's own waits see it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Lock()
+
+    def flag(self) -> None:   # the stop itself, never waiting: for a caller stopping many in turn
+        super().set()
+
+    def settled(self) -> None:
+        with self.gate:
+            pass
+
+    def set(self) -> None:
+        self.flag()
+        self.settled()
+
 
 if os.name == "nt":
     import ctypes
@@ -84,7 +107,7 @@ def resumed(proc: subprocess.Popen) -> None:
         raise OSError(f"could not resume process {proc.pid}")
 
 
-def contained(proc: subprocess.Popen):
+def contained(proc: subprocess.Popen, name: str | None = None):
     """A Windows job holding `proc` and all it starts; closing it, or this
     process dying, kills them all. `taskkill /T` cannot find a descendant
     whose parent already exited; the job can. None on failure.
@@ -101,7 +124,7 @@ def contained(proc: subprocess.Popen):
             return proc.pid if os.getpgid(proc.pid) == proc.pid else None
         except OSError:
             return None
-    job = _k32.CreateJobObjectW(None, None)
+    job = _k32.CreateJobObjectW(None, name)   # `name`: a hook inside it opens it to read its members
     limits = _Limits(flags=0x2000)   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     if job and _k32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) \
             and _k32.AssignProcessToJobObject(job, int(proc._handle)):

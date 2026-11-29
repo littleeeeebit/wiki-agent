@@ -24,7 +24,6 @@ import re
 import shutil
 import stat
 import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -33,9 +32,13 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from common import masked
+from common.process import Halt
 
-from . import (oneshot, oneshot_build, oneshot_measure_app as product, oneshot_needs, oneshot_publish,
-               oneshot_spec, release, runtime, specs, work)
+import gpu_queue
+import owner_data
+
+from . import (oneshot, oneshot_build, oneshot_measure_app as product, oneshot_needs, oneshot_owner_data,
+               oneshot_publish, oneshot_spec, release, runtime, specs, work)
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
@@ -49,18 +52,13 @@ MAX_TEXT = 2_000   # an input's typed value, and the owner's note
 CREDENTIAL = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION", re.I)
 
 
-class Halted:
+class Halted(Halt):
     """A measurement's stop: the owner's, or the server going down. Made before its worker starts (`start`), so
-    a stop pressed in between is never lost."""
-
-    def __init__(self) -> None:
-        self.own = threading.Event()
-
-    def set(self) -> None:
-        self.own.set()
+    a stop pressed in between is never lost. `flag` is the stop itself, taken under any lock; `settled` returns
+    once no launch is between its last look at it and its resume, and is waited on outside every lock."""
 
     def is_set(self) -> bool:
-        return self.own.is_set() or runtime.stopping.is_set()
+        return super().is_set() or runtime.stopping.is_set()
 
 
 HALTS: dict[str, Halted] = {}   # the measurement running now, by repository: `stop` sets it
@@ -121,9 +119,12 @@ def serve_check(path: Path, run, spec: dict) -> str:
     try:
         plan = planned(path, spec, "HEAD")   # the plan the commit holds, as the measurement reads it
         env, hide = env_of(spec, plan)
+        oneshot_owner_data.also(spec["repo"], hide)   # a measurement's secret it launches with: the watch masks it
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
-        try:
-            with product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto"):
+        try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
+            with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
+                    product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
+                                    holder=holder):
                 pass   # only its health address is read, with the program on the owner's screen as always
         finally:
             error = None
@@ -242,12 +243,15 @@ def measure(repo: str, mode: str | None = None) -> None:
             store.stop("measure", why)
             return None
         record, failed = {"n": n, "head": o["built_head"], "ts": time.time(), "folder": out.name, "mode": how}, None
+        watch = oneshot_owner_data.measured(tree)   # the owner's real folders, over the whole measurement
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
                          "halt": halt}
-        try:
-            with product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
-                                 (passed or {}).get("build")) as build:
+        try:   # the GPU lease before the launch and the script's deadline; the owner's round skips the floor
+            with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner",
+                                    ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
+                    product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
+                                    (passed or {}).get("build"), holder=holder) as build:
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
                     record["build"] = build
                 limit = plan["measure"]["minutes"] * 60 + 300
@@ -263,27 +267,37 @@ def measure(repo: str, mode: str | None = None) -> None:
         except Exception as exc:   # unforeseen: a masked owner stop once the folder is dealt with
             failed = exc
         finally:
+            seen = masked(owner_data.reason(watch.close()), hide)   # a change fails it as a metric does; masked
             try:
                 found = report_of(raw, plan, hide, env)
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
+        halt.seen = seen   # this attempt's (`halt` is fresh per start): every later stop of it says it (`halted`)
+        if seen:   # whatever ends this measurement (a stop, a hand-over, a moved tree), the next build turn is told,
+            was = store.get().get("owner_note")   # after what an earlier retry's watch saw
+            store.put(owner_note=was if was and seen in was else "; ".join(filter(None, [was, seen])))
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
-            store.stop("measure", left)
+            store.stop("measure", "; ".join(filter(None, [left, seen])))   # a change it saw is said too
             return None
         if failed:   # unforeseen, a launch error naming an input included: its text masked like every other reason
-            store.stop("measure", f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}")
+            store.stop("measure", "; ".join(filter(None, [
+                f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}", seen])))
             return None
         if found.get("io"):   # the report could not be read off the disk: the owner's, the build is not charged
-            store.stop("measure", found["io"])
+            store.stop("measure", "; ".join(filter(None, [found["io"], seen])))
             return None
         record["tail"] = (text or "").strip()[-3000:]
         if halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set():
             return lambda: decided(repo, store, record, since, hide)   # the owner spoke: the words are taken in
         if halt.is_set():
-            store.stop("measure", masked("사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
-                                         else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
+            store.stop("measure", "; ".join(filter(None, [masked(
+                "사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
+                else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), seen])))
             return None
         found = found if not cut else {"error": cut}
+        if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
+            found = {k: v for k, v in found.items() if k != "input_error"} \
+                | {"error": "; ".join(filter(None, [found.get("error"), seen])), "watch": seen}
         record |= found | {"clips": clips_of(out, hide), "code": code}
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
@@ -317,8 +331,9 @@ def halted(repo: str, store, hide: dict[str, str] | None = None) -> bool:
 
     if (halt := HALTS.get(repo)) is None or not halt.is_set():
         return False
-    store.stop("measure", masked("사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
-                                 else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
+    store.stop("measure", "; ".join(filter(None, [masked(   # the watch's verdict this attempt saw, said too
+        "사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
+        else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), getattr(halt, "seen", "")])))
     return True
 
 
@@ -345,7 +360,8 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
         if halted(repo, store, hide):
             return None
         if changes(repo, since[0]) != since[1]:   # every sentence the owner reads masked whole (13e)
-            record = {**record, "status": "stale", "error": masked("실측하는 동안 비밀 값이 바뀌었다 — [실측 시작]으로 다시 잰다", hide)}
+            record = {**record, "status": "stale", "error": masked("; ".join(filter(None, [   # a watch's verdict kept
+                "실측하는 동안 비밀 값이 바뀌었다 — [실측 시작]으로 다시 잰다", record.get("watch")])), hide)}
         return result(repo, store, record, hide)
 
 
@@ -619,7 +635,9 @@ def launch(repo: str, spec: dict, plan: dict) -> None:
 def stop(repo: str) -> dict:
     with oneshot._lock:   # a stop accepted here is seen by `decided`, which saves the outcome under it
         if halt := HALTS.get(repo):
-            halt.set()
+            halt.flag()
+    if halt:   # a launch between its last look and its resume is waited for outside the shared lock
+        halt.settled()
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 

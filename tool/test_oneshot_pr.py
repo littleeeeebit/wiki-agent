@@ -282,13 +282,59 @@ def test_the_gate_green_asks_for_the_text_then_opens_the_pull_request_attached_b
     assert shown["gates"][0]["edited"] == ["P1"] and shown["gates"][0]["reading"][0]["seconds"] == 80.0
 
 
+@pytest.mark.parametrize("lost", ["row", "save"])
+def test_s8s_publication_is_saved_before_its_result_row_and_a_failed_save_stops_resumably(finished, lost):
+    tree, sent = finished
+    readme(tree)
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    save = specs.save
+
+    def broken(*a, **k):   # the result row, or the one save of `PR #n` and `done`
+        if lost == "row" or str(a[0].get("state", "")).startswith("PR #"):
+            raise OSError("disk")
+        return save(*a, **k)
+    remote = Remote()
+    with patch.object(specs, "sh", remote), patch.object(specs, "announced" if lost == "row" else "save", broken):
+        then = check(tree, SUMMARIZED)
+    assert remote.draft == (lost == "save")   # an unrecorded ready is made a draft again on GitHub
+    if lost == "row":   # the row is lost, the publication stands and its notice still follows
+        assert o()["stage"] == "done" and spec()["state"] == "PR #7" and then is not None
+    else:   # not recorded: stopped, resumable, nothing follows, and the card never says `PR #n`
+        assert then is None and o()["stage"] == "pr" and "게시를 기록하지 못했다" in o()["stopped"]["detail"]
+        assert not spec()["state"].startswith("PR #") and spec()["pr"]["number"] == 7   # the draft kept
+
+
+def test_an_unrecorded_publication_whose_stop_fails_too_leaves_the_turns_end_to_stop_it(finished):
+    tree, sent = finished
+    readme(tree)
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    save, stop, turn = specs.save, oneshot.Store.stop, Run()
+
+    def broken(*a, **k):   # the one save of `PR #n` and `done`
+        if str(a[0].get("state", "")).startswith("PR #"):
+            raise OSError("disk")
+        return save(*a, **k)
+
+    def unstoppable(self, reason, detail, **more):   # S8's own stop is lost as well
+        if reason == oneshot_pr.STAGE:
+            raise OSError("disk")
+        return stop(self, reason, detail, **more)
+    with patch.object(specs, "sh", Remote()), patch.object(specs, "save", broken), \
+            patch.object(oneshot.Store, "stop", unstoppable), pytest.raises(OSError):
+        oneshot_build.checked(tree, turn, spec(), SUMMARIZED)
+    assert turn.checked is False   # the turn's end (`Turn.finish`) saves its stop with its charge, and its detail
+    assert "게시를 기록하지 못했다" in turn.stop_detail and "준비 완료일 수 있다" not in turn.stop_detail
+
+
 def test_the_backends_draft_pr_left_a_draft_stops_s8_instead_of_finishing(finished):
     tree, sent = finished
     readme(tree)
     oneshot_spec.saved("budget", oneshot={"pr1": {"number": 7, "url": "https://github.com/o/proj/pull/7"}})
     with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
         check(tree, answer(report()))()
-    remote = Remote()   # answers `gh pr ready` as a logged-out gh does
+    remote = Remote(ready=False)   # answers `gh pr ready` as a logged-out gh does
     with patch.object(specs, "sh", listing(remote, 7)):   # the draft, open: its text is edited, then ready asked
         assert check(tree, SUMMARIZED) is None
     assert any(c[:3] == ["gh", "pr", "ready"] for c in remote.calls) and not remote.created()
@@ -305,6 +351,184 @@ def test_the_backends_draft_pr_left_a_draft_stops_s8_instead_of_finishing(finish
         assert check(tree, SUMMARIZED) is None
     assert not any(c[:3] == ["gh", "pr", "ready"] for c in remote.calls)
     assert o()["stage"] == "pr" and o()["stopped"]["reason"] == "pr" and "push 실패" in o()["stopped"]["detail"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the watch is Windows'")
+# The write lands while the measured draft is edited, while the first one is created here, or while it is made
+# ready, the window's last server command: answered; its answer lost, GitHub applying it only after the read;
+# lost, and the draft's state unreadable after it; its undo refused; or its undo answered while GitHub still says
+# ready. `quiet`: its answer lost with no change at all.
+@pytest.mark.parametrize("publication", ["edit", "create", "ready", "ready-lost", "ready-blind", "ready-kept",
+                                         "ready-unread", "ready-quiet", "push"])
+def test_a_change_made_while_s8_publishes_keeps_the_draft_and_never_finishes(finished, tmp_path, monkeypatch,
+                                                                            publication):
+    measured, publication, how = publication != "create", *(publication.split("-") + [""])[:2]
+    lost = how in ("lost", "blind", "quiet")
+    import owner_data
+    from main import oneshot_owner_data
+
+    tree, sent = finished
+    roaming, local = tmp_path / "AppData" / "Roaming", tmp_path / "AppData" / "Local"
+    (roaming / tree.name).mkdir(parents=True)   # the owner's real folder, by the repository's name
+    local.mkdir(parents=True)
+    monkeypatch.setattr(owner_data, "bases", lambda: [roaming, local])
+    readme(tree)
+    if measured:
+        oneshot_spec.saved("budget", oneshot={"pr1": {"number": 7, "url": "https://github.com/o/proj/pull/7"}})
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    oneshot_owner_data.begin("budget", tree, oneshot_spec.store("budget"), "turn", "x", None)
+    remote = Remote()
+    answering = listing(remote, 7) if measured else remote
+
+    def publishing(args, cwd, timeout=60):
+        if args[:3] == ["gh", "pr", "ready"]:   # GitHub's draft flag, as each read sees it
+            undo = "--undo" in args
+            if undo:   # a write while the draft is restored: in the saved stop too
+                (roaming / tree.name / "undo.bin").write_text("x", encoding="utf-8")
+            remote.draft = how not in ("kept", "unread") if undo else lost and how != "quiet"
+            remote.calls.append(args)
+            if not undo and how != "quiet":
+                (roaming / tree.name / "cache.bin").write_text("x", encoding="utf-8")
+            if not undo and lost:
+                raise subprocess.TimeoutExpired(args, timeout)
+            return subprocess.CompletedProcess(args, int(undo and how == "kept"), "", "GitHub refused\n")
+        if how == "blind" and args[:3] == ["gh", "pr", "view"] and any(c[:3] == ["gh", "pr", "ready"] for c in remote.calls):
+            return subprocess.CompletedProcess(args, 1, "", "GitHub unreachable\n")
+        if args[:3] == ["gh", "pr", publication]:   # a publication command
+            (roaming / tree.name / "cache.bin").write_text("x", encoding="utf-8")
+        if publication == "push" and args[:2] == ["git", "push"]:   # a pre-push hook wrote, then the push failed
+            (roaming / tree.name / "cache.bin").write_text("x", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 1, "", "hook refused\n")
+        return answering(args, cwd, timeout)
+    try:
+        with patch.object(specs, "sh", publishing):
+            assert check(tree, SUMMARIZED) is None
+    finally:
+        oneshot_owner_data.cleared("budget")
+    if publication == "push":   # the push's own fault is saved with what the watch saw, on the stop and the spec
+        assert o()["stage"] == "pr" and "주인의 실제 데이터 폴더가 바뀌었다" in o()["stopped"]["detail"]
+        assert "주인의 실제 데이터 폴더가 바뀌었다" in spec()["fault"]
+        return
+    made = [c for c in remote.calls if c[:3] == ["gh", "pr", publication]]
+    assert made and (measured or "--draft" in made[0])   # a pull request opened here opens as a draft
+    # A change at the publication or at its ready: the draft kept, the spec's state and result row never said.
+    assert spec()["pr"]["number"] and not spec()["state"].startswith("PR #")
+    readied = [c for c in remote.calls if c[:3] == ["gh", "pr", "ready"]]
+    # The draft stays a draft: never made ready, or made a draft again right after, read back off GitHub.
+    assert not readied if publication != "ready" else (readied[-1][-1] == "--undo") != lost
+    # Only a draft GitHub confirmed after an answered ready reads as kept, and every cause is told.
+    detail = o()["stopped"]["detail"]
+    assert any("--undo" in c for c in readied) == ("undo.bin" in detail)
+    assert bool(how) == ("준비 완료일 수 있다" in detail) and lost == ("초안을 푼 결과를 모른다" in detail)
+    assert (how == "blind") <= ("초안인지 확인하지 못했다" in detail)
+    assert o()["stage"] == "pr" and (how == "quiet") != ("주인의 실제 데이터 폴더가 바뀌었다" in detail)
+
+
+def test_a_ready_pull_request_is_made_a_draft_before_any_head_goes_up(finished):
+    tree, sent = finished
+    readme(tree)
+    oneshot_spec.saved("budget", oneshot={"pr1": {"number": 7, "url": "https://github.com/o/proj/pull/7"}})
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    remote = Remote(draft=False)   # made ready by the owner, or by a run whose `done` was lost
+    with patch.object(specs, "sh", listing(remote, 7)):
+        check(tree, SUMMARIZED)
+    undo = next(i for i, c in enumerate(remote.calls) if c[:3] == ["gh", "pr", "ready"] and "--undo" in c)
+    assert undo < next(i for i, c in enumerate(remote.calls) if c[:2] == ["git", "push"])
+    assert o()["stage"] == "done"   # the head checked clean, it leaves draft again
+    # A draft that cannot be made again stops before anything is pushed.
+    oneshot_spec.saved("budget", oneshot={"stage": "pr", "working": "pr"})
+    remote = Remote(draft=False, ready=False)
+    with patch.object(specs, "sh", listing(remote, 7)):
+        assert oneshot_publish.unready(spec(), tree).startswith("PR #7 을 초안으로 되돌리지 못했다")
+    assert not remote.pushes()
+
+
+def test_a_stop_during_the_push_preflight_is_never_followed_by_a_push(finished, monkeypatch):
+    tree, sent = finished
+    readme(tree)
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    run, remote = Run(), Remote()
+    monkeypatch.setattr(oneshot_publish, "unready", lambda spec, path, halt: run.halt.set() or "")   # Stop meanwhile
+    with patch.object(specs, "sh", remote):
+        oneshot_build.checked(tree, run, spec(), SUMMARIZED)
+    assert not remote.pushes() and not remote.created()
+
+
+# While: the draft's state is read, the push's own scans run, the diff after the push runs, or the pull request
+# is looked up right before it is edited (the measured draft) or created (none recorded).
+@pytest.mark.parametrize("when", ["view", "scan", "diff", "lookup", "lookup-new"])
+def test_a_stop_during_publication_changes_nothing_on_github_after_it(finished, monkeypatch, when):
+    from main import prerequisite_review
+
+    tree, sent = finished
+    readme(tree)
+    if when != "lookup-new":
+        oneshot_spec.saved("budget", oneshot={"pr1": {"number": 7, "url": "https://github.com/o/proj/pull/7"}})
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    run, remote = Run(), Remote(draft=False)
+    answering, stops = (remote if when == "lookup-new" else listing(remote, 7)), []
+
+    def stopping(args, cwd, timeout=60):
+        diffed = any(c[:3] == ["git", "diff", "--numstat"] for c in remote.calls)
+        if (when == "view" and args[:3] == ["gh", "pr", "view"]) or (when == "diff" and args[:3] == ["git", "diff", "--numstat"]) \
+                or (when.startswith("lookup") and diffed and args[:3] == ["gh", "pr", "list"]):
+            run.halt.set()   # the owner's Stop, while this command runs
+            stops.append(len(remote.calls))
+        return answering(args, cwd, timeout)
+    scan = prerequisite_review.oneshot
+    if when == "scan":
+        monkeypatch.setattr(prerequisite_review, "oneshot", lambda *a: run.halt.set() or stops.append(len(remote.calls))
+                            or scan(*a))
+    with patch.object(specs, "sh", stopping):
+        oneshot_build.checked(tree, run, spec(), SUMMARIZED)
+    after = [c for c in remote.calls[stops[0]:] if c[:2] == ["git", "push"]
+             or c[:3] in (["gh", "pr", "ready"], ["gh", "pr", "edit"], ["gh", "pr", "create"])]
+    assert not after and (when not in ("view", "scan") or not remote.pushes())
+
+
+def test_a_stop_after_a_lost_create_names_the_pull_request_it_found(finished):
+    tree, sent = finished
+    readme(tree)
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    run, remote = Run(), Remote()
+    rows = json.dumps([{"number": 7, "url": "https://github.com/o/proj/pull/7", "headRefName": specs.branch_of(spec()),
+                        "baseRefName": "main", "isCrossRepository": False}])
+
+    def lost(args, cwd, timeout=60):
+        if args[:3] == ["gh", "pr", "create"]:   # GitHub opened it, and its answer was lost
+            remote(args, cwd, timeout)
+            raise subprocess.TimeoutExpired(args, timeout)
+        if args[:3] == ["gh", "pr", "list"] and remote.created():   # the lookup finds it, as the owner's Stop lands
+            run.halt.set()
+            return subprocess.CompletedProcess(args, 0, rows, "")
+        return remote(args, cwd, timeout)
+    with patch.object(specs, "sh", lost):
+        oneshot_build.checked(tree, run, spec(), SUMMARIZED)
+    assert not any(c[:3] == ["gh", "pr", "edit"] for c in remote.calls)
+    assert "PR #7 이 있으며 고치지 않았다" in o()["stopped"]["detail"]
+
+
+def test_a_stop_while_s8_reads_its_watch_keeps_the_draft(finished, monkeypatch):
+    from main import oneshot_owner_data
+
+    tree, sent = finished
+    readme(tree)
+    oneshot_spec.saved("budget", oneshot={"pr1": {"number": 7, "url": "https://github.com/o/proj/pull/7"}})
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    run, remote = Run(), Remote()
+    published = lambda: any(c[:3] == ["gh", "pr", "edit"] for c in remote.calls)   # noqa: E731
+    # The read after the publication: a Stop pressed while it runs, then a clean answer.
+    monkeypatch.setattr(oneshot_owner_data, "read", lambda repo: (published() and run.halt.set()) or "")
+    with patch.object(specs, "sh", listing(remote, 7)):
+        assert oneshot_build.checked(tree, run, spec(), SUMMARIZED) is None
+    assert not any(c[:3] == ["gh", "pr", "ready"] for c in remote.calls)
+    assert o()["stage"] == "pr" and "초안으로 두었다" in o()["stopped"]["detail"]
 
 
 def listing(remote, *numbers):
@@ -416,6 +640,22 @@ def test_a_pull_request_text_asked_again_is_the_runs_own_turn(finished):
     then()
     assert len(sent) == asked + 1 and sent[-1][1] == "pr" and "pr-summary" in sent[-1][2]
     assert spec()["writing"]["asked"] == 2   # still asked: the next answer is handed over again
+
+
+def test_a_change_before_the_text_is_asked_again_stops_s8_and_sends_nothing(finished, monkeypatch):
+    from main import oneshot_owner_data
+
+    tree, sent = finished
+    readme(tree)
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    asked = len(sent)
+    written, during = specs.written, []   # clean until the text's own checks have run, changed after
+    monkeypatch.setattr(specs, "written", lambda *a, **k: during.append(1) or written(*a, **k))
+    monkeypatch.setattr(oneshot_owner_data, "read", lambda repo: "주인의 실제 데이터 폴더가 바뀌었다 — x" if during else "")
+    assert check(tree, answer()) is None and during   # no `pr-summary`, and the watch saw a change meanwhile
+    assert spec()["writing"]["asked"] == 1   # nothing about the retry was saved
+    assert len(sent) == asked and o()["stage"] == "pr" and "주인의 실제 데이터 폴더가 바뀌었다" in o()["stopped"]["detail"]
 
 
 def test_a_restart_before_the_text_is_asked_again_leaves_the_run_resumable(finished):

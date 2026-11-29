@@ -1523,10 +1523,16 @@ def existing_pr(path: Path, branch: str, base: str, only: int | None = None) -> 
     return (int(rows[0]["number"]), rows[0]["url"]) if rows else None
 
 
-def pull_request(path: Path, branch: str, base: str, title: str, body: str, only=None) -> tuple[int, str]:
-    """Return an existing or new PR's `(number, url)`; refresh reused metadata.
-    Never retry a failed/timed-out create: re-list because its reply may be lost.
+def pull_request(path: Path, branch: str, base: str, title: str, body: str, only=None, draft=False,
+                 halt=None) -> tuple[int, str]:
+    """Return an existing or new PR's `(number, url)`; refresh reused metadata. `draft`: a new one is a draft.
+    Never retry a failed/timed-out create: re-list because its reply may be lost. `halt`: checked right before
+    each write, so none starts once it is set.
     Raise `RuntimeError` when publication cannot complete."""
+
+    def unstopped(n=None):   # `n`: the pull request found, a lost create's included
+        if halt is not None and halt.is_set():
+            raise RuntimeError(f"사람이 멈춤 — push 는 했고 {f'PR #{n} 이 있으며 고치지' if n else 'PR 은 만들지'} 않았다")
 
     # GitHub refuses a title over 256 characters; a spec's goal can run longer, and the body carries it whole.
     title = title if len(title) <= 256 else title[:255] + "…"
@@ -1535,9 +1541,10 @@ def pull_request(path: Path, branch: str, base: str, title: str, body: str, only
         fh.write(body)
     try:
         if not found:
+            unstopped()
             try:
                 made = sh(["gh", "pr", "create", "--base", base, "--head", branch,
-                           "--title", title, "--body-file", fh.name], path, 120)
+                           "--title", title, "--body-file", fh.name, *(["--draft"] if draft else [])], path, 120)
                 why = said(made)
             except subprocess.TimeoutExpired:
                 made, why = None, "시간 초과"
@@ -1549,6 +1556,7 @@ def pull_request(path: Path, branch: str, base: str, title: str, body: str, only
                 raise RuntimeError(f"PR 을 만들지 못했다 — {why}")
         # The agent may have opened it early, or GitHub accepted a timed-out
         # create. In both cases publish the current requirements and evidence.
+        unstopped(found[0])
         try:
             edited = sh(["gh", "pr", "edit", str(found[0]), "--title", title, "--body-file", fh.name], path, 120)
         except subprocess.TimeoutExpired as exc:
@@ -1563,35 +1571,52 @@ def pull_request(path: Path, branch: str, base: str, title: str, body: str, only
 def opened(repo: Path, path: Path, run, spec: dict):
     """Push and open a PR as the person's `gh`; find the next completed plan row.
     Check cancellation immediately before push and PR publication: an earlier
-    passing gate never authorizes publication after a person stops the turn."""
+    passing gate never authorizes publication after a person stops the turn.
+    All of it under `run.saving`, as `work.stop` orders with it: a Stop past a
+    check waits for the publication, and none starts once the Stop returned."""
+
+    with getattr(run, "saving", threading.Lock()):
+        return _opened(repo, path, run, spec)
+
+
+def _opened(repo: Path, path: Path, run, spec: dict):
 
     sid, branch = spec["id"], branch_of(spec)
     if run.halt.is_set():
         return failed(run, spec, "사람이 멈춤 — push 하지 않았다")
+    from . import oneshot_publish   # it imports this module
+    if spec.get("oneshot") and (why := oneshot_publish.unready(spec, path, run.halt)):   # its draft, never a ready one
+        return failed(run, spec, why)
+    if run.halt.is_set():   # again: the preflight above talks to GitHub, and a Stop may have come meanwhile
+        return failed(run, spec, "사람이 멈춤 — push 하지 않았다")
     note(run, f"push · origin {branch}")
-    pushed = prerequisite_review.push(path, spec, ["git", "push", "-u", "origin", branch])
+    pushed = prerequisite_review.push(path, spec, ["git", "push", "-u", "origin", branch], run.halt)
     if pushed.returncode:
         return failed(run, spec, f"push 실패 — {said(pushed)}")
     base = base_of(spec, path)
     if base.returncode or not base.stdout.strip():
         return failed(run, spec, f"기본 브랜치를 모른다 — {said(base)}")
-    if run.halt.is_set():
-        return failed(run, spec, "사람이 멈춤 — push 는 했고 PR 은 만들지 않았다")
     try:
         files = sh(["git", "diff", "--numstat", f"origin/{base.stdout.strip()}...HEAD"], path)
+        if run.halt.is_set():   # right before the pull request is written: nothing on GitHub changes after a Stop
+            return failed(run, spec, "사람이 멈춤 — push 는 했고 PR 은 만들지 않았다")
+        o = spec.get("oneshot") or {}   # a oneshot's opens as a draft: it leaves draft after its watch's read
         n, url = pull_request(path, branch, base.stdout.strip(), pr_text.title_of(spec),
-                              body_of(spec, "" if files.returncode else files.stdout),
-                              ((spec.get("oneshot") or {}).get("pr1") or {}).get("number"))
+                              body_of(spec, "" if files.returncode else files.stdout), (o.get("pr1") or {}).get("number"),
+                              draft=bool(o), halt=run.halt)
     except RuntimeError as exc:
         return failed(run, spec, str(exc))
     plan = spec["source"].get("plan")
     with _files:
         spec = load(spec["repo"], sid)
-        save(moved(spec, f"PR #{n}", fault=None, plan_commit="asked" if plan else None,
-                   pr={"number": n, "url": url, "base": base.stdout.strip(), "head": spec["gate"].get("head", ""),
-                       "branch": branch}))
+        pr = {"number": n, "url": url, "base": base.stdout.strip(), "head": spec["gate"].get("head", ""),
+              "branch": branch}
+        if hasattr(run, "__dict__") and "watch" in vars(run):   # S8: its draft is kept, its success its own to say
+            save({**spec, "pr": pr, "fault": None})
+            return None
+    spec = published(spec["repo"], sid, pr, plan_commit="asked" if plan else None)
     note(run, f"PR #{n} · {url}")
-    told(repo, spec, f"PR #{n} — {spec['goal']}. 완료 조건 {len(spec['done'])}개 통과")
+    announced(repo, {**spec, "pr": pr})
     if not plan:
         return lambda: reviewed(spec)
     # The row says the pull request's number, and that exists only now. This
@@ -1607,7 +1632,27 @@ def reviewed(spec: dict) -> None:
     work.notice("PR 준비 완료 · 리뷰 시작을 기다린다", f"{spec['repo']} · {spec['id']}")
 
 
+def published(owner: str, sid: str, pr: dict, plan_commit=None) -> dict:
+    """A publication's saved outcome, the spec's `PR #n` state (S8 saves it once its watch is clean); `announced`
+    then writes its result row."""
+
+    with _files:
+        spec = load(owner, sid)
+        save(moved(spec, f"PR #{pr['number']}", fault=None, plan_commit=plan_commit, pr=pr))
+    return spec
+
+
+def announced(repo: Path | None, spec: dict) -> None:
+    told(repo, spec, f"PR #{spec['pr']['number']} — {spec['goal']}. 완료 조건 {len(spec['done'])}개 통과")
+
+
+def watched(run) -> str:   # what `run.watch` (set by S8's hand-over) saw, read right before an outcome is saved
+    return vars(run).get("watch", str)() if hasattr(run, "__dict__") else ""
+
+
 def failed(run, spec: dict, reason: str) -> None:
+    if (seen := watched(run)) and seen not in reason:   # the fault says what the watch saw, from its first save
+        reason = f"{reason}\n\n{seen}"
     reason = masked(reason, getattr(getattr(run, "chat", None), "hide", None))   # a push's own words can quote one
     errorlog.record("task-failure", reason, repo=spec["repo"], spec=spec["id"], turn=getattr(run, "turn", None))
     note(run, reason)
@@ -1705,13 +1750,13 @@ def _check(path: Path, run, final: str):
     if spec.get("planning") and spec["planning"].get("phase") != "handoff" and spec["state"] == "작업 중":
         # A plan goes up through `planning` only; a done report here publishes nothing.
         return None
-    from . import oneshot_build, oneshot_needs, refactor_run   # they import this module
+    from . import oneshot_build, oneshot_needs, oneshot_owner_data, refactor_run   # they import this module
     owns, found, hide = oneshot_build.owns(spec), handoff.found(blocks(final)[1]), getattr(run.chat, "hide", None)
     # Scanned before any block sends or saves: carried secrets, published or not, or an unfinished oneshot's holds.
     if spec.get("oneshot") and (hide or owns) and (found or not owns) and (why := oneshot_needs.leaked(path, spec, hide, final)):
         return oneshot_build.checked(path, run, spec, final) if owns else failed(run, spec, why)
-    if found:   # a stop condition: the spec's author decides, not the implementer
-        return handoff.escalated(repo, path, run, spec, final)
+    if found:   # a stop condition: the spec's author decides, not the implementer; a build's GPU and data watch first
+        return (oneshot_owner_data.escalated if owns else handoff.escalated)(repo, path, run, spec, final)
     if owns:   # its own checks, and nothing general: no revision, no gate, no pull request
         return oneshot_build.checked(path, run, spec, final)
     changes = [b for b in blocks(final)[1] if b["name"] == "spec-update"]
@@ -1873,10 +1918,14 @@ def written(repo: Path, path: Path, run, spec: dict, final: str, ask=None):
 
     asked = spec["writing"]
     if sh(["git", "rev-parse", "HEAD"], path).stdout.strip() != asked["head"] or dirty(path):
+        if watched(run):   # a change during these reads: the request stands, and the caller stops
+            return None
         update(spec["repo"], spec["id"], writing=None)
         return failed(run, spec, "PR 글을 쓰는 턴에 코드가 바뀌었다 — 게이트를 다시 거쳐야 하니 완료 보고를 다시 받아라")
     told = pr_text.summary(next((b.get("value") for b in blocks(final)[1] if b["name"] == "pr-summary"), None))
     unfit = pr_text.problems(told, sh(["git", "diff", spec.get("start_head") or "HEAD", "HEAD"], path).stdout)
+    if watched(run):   # a change during these reads: nothing is saved or asked, and the caller stops
+        return None
     if unfit and asked["asked"] < 2 and not run.halt.is_set():
         spec = update(spec["repo"], spec["id"], writing={**asked, "asked": 2})
         note(run, "PR 요약(`pr-summary`)이 검사를 통과하지 못했다 — " + " · ".join(unfit[:3]))

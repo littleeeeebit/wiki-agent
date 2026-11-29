@@ -312,6 +312,22 @@ def test_a_root_whose_rollback_wait_ran_out_proves_its_join_by_its_own_handle_on
     assert proof["clean"], proof["reasons"]
 
 
+def test_a_rollback_interrupted_while_it_waits_leaves_the_root_for_the_end(job, tmp_path, monkeypatch):
+    def failing(identity):
+        raise OSError("the record could not be written")
+
+    wait = job.k.WaitForSingleObject
+    with monkeypatch.context() as patch:
+        patch.setattr(job.k, "TerminateProcess", lambda *_: 0)   # still running when the wait is interrupted
+        patch.setattr(job.k, "WaitForSingleObject",
+                      lambda handle, ms: (_ for _ in ()).throw(KeyboardInterrupt()) if ms == 5000 else wait(handle, ms))
+        with pytest.raises(KeyboardInterrupt):
+            started(job, tmp_path, SLEEP, before_resume=failing)
+
+    assert len(job.stray) == 1   # recorded before the wait, so the end below still proves it
+    assert job.end()["clean"]
+
+
 def test_a_root_still_alive_after_the_proof_wait_is_named(job, monkeypatch):
     job.stray.append({"pid": 0, "handle": owned_job.w.HANDLE(1)})
     monkeypatch.setattr(job.k, "WaitForSingleObject", lambda *_: 258)   # WAIT_TIMEOUT

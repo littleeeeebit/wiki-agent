@@ -28,7 +28,8 @@ from common import errorlog, masked
 from common.powershell_syntax import syntax
 from fastapi import HTTPException
 
-from . import connect, oneshot, oneshot_android, oneshot_calls, oneshot_needs, oneshot_spec, refactor_run, runtime, specs, work
+from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_needs, oneshot_owner_data, oneshot_spec,
+               refactor_run, runtime, specs, work)
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -93,7 +94,8 @@ class Turn(work.Run):
             current = store.get()
             mine = (current.get("inflight") or {}).get("turn") == self.token
             stop = {"working": None, "stopped": {   # in the same save as its charge: never one without the other
-                "reason": "restart" if runtime.stopping.is_set() else "block", "detail": f"작업 턴이 멈췄다 — {error}",
+                "reason": "restart" if runtime.stopping.is_set() else "block",
+                "detail": getattr(self, "stop_detail", None) or f"작업 턴이 멈췄다 — {error}",   # a check's own
                 "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
             store.put(**({"inflight": None} if mine else {}), **stop,
                       spend=charged(current.get("spend"), self.stage, self.codex,
@@ -247,6 +249,11 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         if o.get("working") == "retell" or owner().due(o):
             owner().start(store, held)   # the hold goes on to the rewrite, or back when one already runs
             return
+        if oneshot_owner_data.leftover(repo, o):   # a server stopped mid-turn: that window was never watched
+            held()
+            store.stop("block", oneshot_owner_data.LEFTOVER)
+            return
+        note = o.get("owner_note")
 
     def release() -> None:   # the grant and the closing block go before the tree does: the next turn there,
         try:   # a person's included, never finds them set (`work.run_turn` lets go first)
@@ -264,20 +271,22 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
     try:
         due = getattr(text, "refusal", None)   # bound to this turn alone
         cfg = oneshot.role_config("build", store)
-        chat = work.session(path, cfg["model"], cfg["effort"])
+        chat = work.session(path, cfg["model"], cfg["effort"], False, "build")   # a build session, marked (plan 15a)
         turn = Turn(chat, repo, stage, codex)
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
                       inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
-                      sent_refusal=due and {**due, "turn": turn.token})
+                      sent_refusal=due and {**due, "turn": turn.token}, owner_note=None)
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
+        text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat)   # watched from the send on
         work.begin(path, chat, text, release, turn)
     except BaseException as exc:
         try:
             if turn is not None:
                 turn.unsent()
+                oneshot_owner_data.close(repo, store, turn.token)   # nothing ran in that window
         finally:
             release()
         store.stop("restart" if runtime.stopping.is_set() else "block",
@@ -457,7 +466,7 @@ def tests_text(spec: dict) -> str:
         .replace("{profile}", environment(spec["oneshot"])).replace("{tools}", tools_text(spec["oneshot"])) \
         .replace("{needs}", oneshot_needs.told(spec))
     return owner().tests_told(spec["oneshot"], text.replace("{toolchain}", toolchain_text(spec)) if kind == "android"
-                              else text)
+                              else text) + oneshot_owner_data.resources_text(spec)
 
 
 # Every build turn ends on the real measurement it must be ready for (`oneshot_measure`).
@@ -471,7 +480,7 @@ def build_text(spec: dict) -> str:
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
     return owner().told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android" else text) \
-        + "\n" + MEASURE_CONTRACT
+        + "\n" + MEASURE_CONTRACT + oneshot_owner_data.resources_text(spec)
 
 
 def begin(repo: str) -> None:
@@ -484,7 +493,8 @@ def begin(repo: str) -> None:
 def resume(repo: str) -> None:
     if stopped_for_kind(repo):
         return
-    spec = oneshot_spec.saved(repo, oneshot={"attempts": 0})   # the owner's resume starts the attempts afresh
+    oneshot_owner_data.cleared(repo)   # an unwatched window is the owner's to judge: their resume clears it
+    spec = oneshot_spec.saved(repo, oneshot={"attempts": 0, "owner_watch": None})   # the attempts start afresh
     stage = turn_stage(spec["oneshot"])
     send(repo, stage, STAGES[stage][2](spec))
 
@@ -773,8 +783,21 @@ def checked(path: Path, run, spec: dict, final: str):
     repo, stage = spec["repo"], turn_stage(spec["oneshot"])
     if getattr(run, "person", False) or stage not in STAGES:   # scanned at the turn's end (`oneshot_needs.settle`)
         return None
+    oneshot_owner_data.gpu_boundary(run.chat)   # before any check runs a server command
     hide = getattr(run.chat, "hide", None)
     why = oneshot_needs.leaked(path, spec, hide, final)   # before any check reads it; again at the turn's end
+    why = why or oneshot_owner_data.read(repo)   # the build session's own window, before any check runs or saves
+    try:
+        return judged_turn(path, run, spec, final, stage, hide, why)
+    except BaseException:   # an outcome write that raised: the turn's end saves its stop (`stop_detail`, if any)
+        run.checked = False
+        raise
+    finally:   # a way out that did not judge the watch (a hand-over, a question, a raise): closed and told
+        oneshot_owner_data.joined(repo, run)
+
+
+def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
+    repo = spec["repo"]
     if not why and (hand := HANDOVERS.get(stage)) and hand[0](spec):
         return hand[1](path, run, spec, final)
     if not why and stage in owner().OPEN and specs.asks(final):   # the owner answers it in the work log (`oneshot_tell`)
@@ -789,18 +812,25 @@ def checked(path: Path, run, spec: dict, final: str):
     except (ValueError, OSError) as exc:
         why = str(exc)
     except Exception as exc:   # an unforeseen failure still stops with a reason, never leaves the stage running
-        oneshot_spec.store(repo).stop("block", why := masked(f"{type(exc).__name__}: {exc}", hide))
+        why = masked(oneshot_owner_data.joined(repo, run, f"{type(exc).__name__}: {exc}"), hide)   # the watch's too
+        oneshot_spec.store(repo).stop("block", why)
         if hide:   # the caller logs and notes what it catches: it gets the masked reason, never the values
             raise RuntimeError(why) from None
         raise
+    try:   # a countable refusal's head, read inside the watch's window; unread, it is counted and the refusal stands
+        now = type(why) is str and why and stage == "build" and head(path)
+    except Exception:  # noqa: BLE001
+        now = "unread"
+    why = oneshot_owner_data.joined(repo, run, why)   # a refusal says it too; a pass is told it in the log
     why = why and type(why)(masked(why, hide))   # a check's reason can quote what the turn wrote; an `Again` stays one
     if not why:
         run.passed = True   # what follows moves the run on: the turn's end scan (`oneshot_needs.settle`) gates it
         held = kind_held(oneshot_spec.spec_of(repo)["oneshot"])   # the pass left the run at its kind's stop: no next
         return None if held else unless_stopped(run, repo, lambda: after(repo))
     specs.note(run, why)
+    run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
     was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
-    attempts = int(was.get("attempts") or 0) + (type(why) is str and (stage != "build" or was.get("turn_head") != head(path)))
+    attempts = int(was.get("attempts") or 0) + (type(why) is str and (stage != "build" or was.get("turn_head") != now))
     store.put(attempts=attempts)   # `working` stays until the turn goes: a restart in between is recovered
     if attempts >= MAX_ATTEMPTS or run.halt.is_set():
         store.stop(stop, why)
@@ -857,7 +887,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return "계획 테스트 사례가 `contract` 에 없는 파일에서 나왔다 — " + ", ".join(outside[:10])
     if (snapshot(path, moved), head(path), changed(path, o["design_head"])) != before:
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
-    gate = " && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
+    gate =" && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
     adapter = path / ".wiki" / "adapter.toml"
     try:   # every table but `[slots]` is kept as written; one that is there but unreadable is never replaced
         old = adapter.read_bytes().decode("utf-8") if adapter.exists() else ""   # its line endings as they are
@@ -877,7 +907,9 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
             raise ValueError(f"계약 테스트를 커밋하지 못했다 — {(done.stderr or done.stdout).strip()[-300:]}")
     if left := specs.sh(["git", "status", "--porcelain", "--", *names], path).stdout.strip():
         raise ValueError(f"계약 테스트 커밋 뒤에도 바뀐 파일이 남았다 — {left[:300]}")
-    tests_head, pins = head(path), cases(spec, found)
+    tests_head, pins = head(path), cases(spec, found)   # the last server command, before the watch is read
+    if seen := oneshot_owner_data.read(spec["repo"]):   # after every server command: before the save
+        return seen   # a retold turn finds the commit made and keeps it as the tests' commit
     scenarios = [f"{r['id']}: {r['text']}" for r in spec.get("requirements") or [] if r.get("postconditions")]
     oneshot_spec.saved(spec["repo"], done=spec.get("done") if o.get("retell_to") == "build-front" else [gate, *scenarios],   # R2's screens stay
                        # the record is version 2's now, whatever version the run started at
@@ -910,11 +942,12 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     if not verdict["ok"]:
         return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path)) \
-            or oneshot_measure.serve_check(path, run, spec):
-        return why
+            or oneshot_measure.serve_check(path, run, spec) or (recorded := sent.passed(path, o, answers)) \
+            and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check and `passed`'s Git read ran
+        return why   # the watch is judged last, before the stage is saved
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
-                                              "working": "publish", "fix": None, **sent.passed(path, o, answers)})
+                                              "working": "publish", "fix": None, **recorded})
     specs.note(run, f"백엔드 빌드 통과 · {verdict['head'][:12]}" + (f" · 답한 발견 {len(answers)}개" if answers else ""))
     return ""
 

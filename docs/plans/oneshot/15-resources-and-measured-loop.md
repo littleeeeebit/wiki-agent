@@ -68,7 +68,8 @@ The same file reads the load now:
 
 A sample takes about 0.2 s and is kept for 2 s, inside the pretool deadline
 (`hook_deadline`). A part that fails or runs out of time shows as `읽지
-못함`; a sample older than 10 s is never shown.
+못함`; a sample older than 10 s is never shown. A process list that is not
+read while VRAM is shows as unread, never as an empty list.
 
 What Windows shows, pinned on this PC on 2026-11-26 (RTX 3080, WDDM):
 `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv`
@@ -260,7 +261,10 @@ npm `node.exe` shim above the native Codex, for one), and the server knows
 the name it gave its CLI, so both name the same session without looking at
 processes. A session without the variable, outside the app, writes no mark,
 and nothing would read one. The command cannot start before the hook
-returns, so a runner never exists without its mark. If the mark cannot be
+returns, so a runner never exists without its mark. The hook first opens
+the session's own named job: a CLI whose containment failed has the name
+and no job, so its mark would read as a closed session's, and the call is
+refused. If the mark cannot be
 written, the hook refuses the call with that reason; nothing after a call
 is judged a GPU job falls back to letting the original through, whatever
 fails (an exception there is a refusal, not the hooks' usual open
@@ -273,15 +277,19 @@ the mark. This is the crash path on purpose, as for a trial: each runner's
 holder note stays, and the gate waits on it until those processes have
 exited, or stops for the owner on an `inconclusive` one as any holder does.
 A session that wrapped nothing keeps its CLI. Outside build sessions nothing
-reads the marks; `ChatSession` removes its own session's mark when it closes
-its CLI. The next turn starts the CLI
+reads the marks. A mark whose named job no longer exists (its CLI closed or
+crashed) has no reader, and each new mark removes those. The next turn starts the CLI
 again with `--resume`. This is the app's turn boundary and is separate from
-the Codex transcript check above.
+the Codex transcript check above. A build turn's `escalation` passes the
+same boundary before its author is asked, and a turn that ends without
+reaching `checked` passes it at `work.run_turn`'s finalization.
 
-Each place also has a readable `gpu\queue\<counter>.who`, written right
-after the place and removed with it, naming the session process its runner
-watches. It is what `--stop` checks and what the queue's line shows; no
-decision about running reads it.
+Each place also has a readable `gpu\queue\<counter>.who`, naming the session
+process its runner watches, and its stop event. Both are created under the
+queue mutex before the place file, and removed with it, so any place that
+can be seen can be stopped and checked. `--stop` refuses a live place whose
+`.who` cannot be read. It is what `--stop` checks and what the queue's line
+shows; no decision about running reads it.
 
 ### The queue's order and the lease
 
@@ -295,6 +303,10 @@ One protocol serves the runners and the server alike, in
   Codex sandbox's separate Windows account, or one that cannot read the
   owner, runs nothing and says that this account cannot join the GPU queue.
   So no other account ever creates the mutexes or a folder of its own.
+  A checkout a group owns (the Administrators group owns what an elevated
+  administrator creates) is joinable by no account. The hosted Windows
+  runner makes its checkout the running account's (`takeown`) before the
+  suite, as an owner's own clone is.
 - Where it lives. Every participant uses one folder, `wiki-agent-data\gpu`
   under the owner's `FOLDERID_LocalAppData`, read with
   `SHGetKnownFolderPath`, never from `TEMP` or `LOCALAPPDATA`. So the
@@ -302,8 +314,9 @@ One protocol serves the runners and the server alike, in
   queue. The two mutexes below are created in the `Local\` namespace of the
   owner's logon session with the owner account's default security.
 - The lease is a named mutex, `Local\wiki-agent-gpu`. Holding it is the
-  only permission to run a GPU job, so two jobs never run at once, whatever
-  the queue's state. It is owned by the thread that runs the job: a runner's
+  only permission to run a GPU job, so two holders never hold it at once,
+  whatever the queue's state. After a crash, an unnamed descendant of the
+  last job may still be exiting when the next holder starts (below). It is owned by the thread that runs the job: a runner's
   main thread, or the server's measurement worker thread, which takes and
   releases it itself.
 - The holder note, `gpu\holder`, is what survives a holder that ends
@@ -318,13 +331,21 @@ One protocol serves the runners and the server alike, in
   rolled back before its identity was taken). That holds even when the same
   proof also names known processes; they stay in the note for diagnosis,
   but their exit never clears it. Only the lease's owner ever writes or
-  clears the note. Every
+  clears the note. An unproven end's note is written before the lease is
+  released; while the write fails, the holder keeps the lease and tries
+  again, so the next holder never reads the start's note in its place
+  while that holder lives. A holder ended while it retries (the build
+  boundary ending its session's job, or any kill) is a crash: the start's
+  note is what the next holder reads, as for any holder that ends without
+  cleaning up. A proof whose own reading raised counts as covering nothing.
+  Every
   acquisition, abandoned or not, reads the note right after it owns the
   lease. Windows may have destroyed the mutex with its last handle, so a
   fresh acquisition can follow a crash, and the note is what tells. A note
   left standing means the last holder did not finish: the new holder waits
-  until every process the note names has exited, then for the floor, then
-  clears the note and runs. While it waits, the head's line names those
+  until every process the note names has exited, clears the note, then
+  waits for the floor if its launch uses one (the owner's round does not),
+  and runs. While it waits, the head's line names those
   processes. An `inconclusive` note is never cleared by a holder: the queue
   stops, as for an unreadable place, the line says
   `GPU 작업의 끝을 증명하지 못했다 — 확인 후 지우기` with the note's
@@ -355,7 +376,8 @@ One protocol serves the runners and the server alike, in
   (15b). The owner's round takes the lease and a place too but skips the
   floor: the owner is there and decides. Their wait comes before their
   launch and script deadlines start. The measurement card shows `GPU 대기 중
-  — 앞에 N개`.
+  — 앞에 N개`, and at the head what it still waits for (the lease, the last
+  holder's processes, free memory) until the launch may go.
 
 ### The runner leaves nothing behind
 
@@ -381,9 +403,11 @@ One protocol serves the runners and the server alike, in
   exit. So a stop set while the runner waits prevents the command's first
   instruction, and the runner writes `stopped after start` only for one set
   after the check. On a server launch, an accepted stop
-  and the resume are serialized by the existing launch gate
-  (`desktop_session`), so an accepted stop either comes before the resume
-  and nothing runs, or after it and ends the job.
+  and the resume are serialized by the launch gate (`owned_job.Job.start`'s
+  `gate`), so an accepted stop either comes before the resume and nothing
+  runs, or after it and ends the job. The gate is the stop's own: a
+  measurement's (`Halted.gate`) and a build turn's (`common.process.Halt`,
+  for `serve_check`). A stop waits on it outside every shared lock.
 - The normal end, whether the command finished, was cancelled, or its shell
   or session ended: the runner ends its job with `owned_job`'s proof, not a
   zero count, since Windows can report no active process while one is still
@@ -409,8 +433,10 @@ One protocol serves the runners and the server alike, in
   members are ended and the lease is abandoned or destroyed, with the note
   left standing. The next holder acts on the note as above. ponytail: a
   descendant of the noted root is ended by the same job close but is not
-  waited on one by one; the floor is what keeps the next job off memory it
-  still holds.
+  waited on one by one. The lease gives the next job only the permission
+  to run; the floor, on the launches that use it, is a capacity check
+  against its thresholds, not a proof that such a descendant has let its
+  memory go. The owner's round skips it.
 - In the app the session is also inside `ChatSession`'s job, which ends
   everything in it when the CLI is closed. A finished turn does not close
   it by itself; a build turn's runners are ended at its boundary (above).
@@ -442,7 +468,68 @@ elsewhere is not covered until its kind names the place.
    watches the root's subtree with `ReadDirectoryChangesW` (names, sizes,
    writes), and the root's parent, not recursively, for the root itself
    being renamed, removed or replaced. For a root that does not exist, it
-   watches the parent for its creation. Nothing is walked: the vtuber root
+   watches the parent for its creation. The parent watch keeps every name
+   it sees, and each read takes the roots as they are then: a root the turn
+   named (a new `tauri.conf.json` identifier) is a change when its folder
+   came or went in the window, and `incomplete` when it already existed,
+   unwatched. Every name a product is given in the window counts, one used
+   only between two reads included: all of the worktree is watched, a
+   `tauri.conf.json` is read again on each change to it (a new one in a new
+   folder included), and each name it gives is a root from then on. A root
+   whose folder does not exist is the base watch's, since a program makes
+   that folder before it writes in it. A root whose folder exists had no
+   watch of its own, and nothing orders a product's run after the read, so
+   the window is `incomplete`. So is a change no read saw: a config read back
+   as it was although its write time moved (a name given and taken back
+   before the read), one made and removed before it, and one changed while
+   the worktree's notices were lost. What is protected is the folders of the
+   names this worktree is seen to give during the window, and the owner
+   decided (2026-11-26) that this is the scope. Left outside it, as limits:
+   a program built earlier under a name the window never shows; a name given
+   and then replaced by another, both before one read; and a config whose
+   whole life (its folder moved in and out included) falls inside lost
+   notices. A config's names are taken from the bytes the read kept. A base
+   folder is held without delete sharing for the window, so Windows refuses
+   to move or remove it or its parent, and no other folder takes its path
+   while its handle watches the old one. Every base and root watcher, at each
+   answer and at its end, compares the file identity (volume and file ID)
+   of the folder its handle holds with that of the folder its path opens
+   then, never a spelling: a junction naming another folder, a root's folder
+   moved, or a path that cannot be opened, is `incomplete`. A root with no
+   folder at the start that has one at a verdict, under whatever spelling
+   Win32 stored, is `changed`. The command refusal accepts either AppData
+   variable for every root, whatever its base folder is called. It is wide
+   by the owner's choice: no shell grammar is followed and nothing is folded.
+   A file tool's path (Edit, Write and the like) is one literal path and is
+   read exactly: relative to the session's folder and as Win32 opens it,
+   by its spelling alone with no file system call, and refused only inside
+   a root. A `\\?\` path is taken as written (`Budget.` there is another
+   folder), a `\\.\` path is normalized like any other, and case is ignored
+   as Windows compares names, each character by itself. A link in the
+   worktree that leads into a root is not followed here, and in a folder
+   with case sensitivity turned on a name differing from a root only in
+   case is taken for the root; a write through such a link is the watch's
+   to see. A command or a patch is
+   text. A run of quotes inside a word or after a drive's colon is dropped
+   (`Owner''s` is `owners`), any other is read as a space, and each line is
+   read whole. A line is refused when,
+   in this order anywhere on it, it names a root's base (its head, then each
+   of its folders as a whole word, or either variable) and then the root's
+   name as a whole word; a word ends at anything but a letter, digit, `_` or
+   `-`. The head is a drive's `C:\` anywhere, or a share's `\\server` (also
+   `\\?\UNC\server`) or Git Bash's `/c/` at a path's start: the line's, after
+   a space, `=`, `:`, `(` or `,`, or after a patch line's `+` or `-`. So `..`
+   and `.` components, doubled separators and dropped trailing dots anywhere
+   in the path, and a `cd` into the base followed by a relative name, are
+   caught. A sibling such as `Budget Notes`, a patch whose text only
+   mentions a root, and a line that spells the base's folders and then the
+   root's name across other paths are refused too, since a build has no
+   business in AppData. A program holding a base open
+   with delete access makes the watch fail to start, which is `incomplete`.
+   A promotion whose answer was lost never reads as a confirmed draft, and
+   an undone draft is read back off GitHub. Each read first reads every change already delivered, so a
+   write that finished before the check is never read after it. Off Windows
+   nothing is watched. Nothing is walked: the vtuber root
    holds 200,024 files now, and one metadata walk of it took 20 s. Junctions
    inside a root are not followed.
 4. What the watch can say. `clean`; `changed` with up to five paths, or with
@@ -462,7 +549,16 @@ elsewhere is not covered until its kind names the place.
      `HEAD`. So a gate test that writes there and exits is still seen.
      `checked`'s two returns that run no check, the hand-over
      (`HANDOVERS`, S8's PR text) and the stop for a question, read it before
-     they save; a change refuses the turn in their place. `changed` or `incomplete` at either read refuses the turn
+     they save; a change refuses the turn in their place. S8's PR text is read
+     again after its publication commands: its pull request is a draft until
+     then (the measured draft, or one opened as a draft; one found ready is
+     made a draft again before anything is pushed), and leaves draft only on
+     a clean read and with no stop set, under the turn's save lock. Making it
+     ready is the window's last server command, so the watch is read once
+     more after it, whatever its reply (an answer can be lost after GitHub
+     applied it): a change makes the pull request a draft again, read back
+     off GitHub, and stops the stage before `done`, saying so when the draft
+     could not be confirmed. `changed` or `incomplete` at either read refuses the turn
      with the folder and the paths, before any stage is saved, and that is
      the next build turn's note.
    - Every other way a check ends counts too: a failed or stopped gate, a
@@ -471,7 +567,50 @@ elsewhere is not covered until its kind names the place.
      before it writes the outcome or schedules the next turn. A change found
      there is added to that outcome's note, so a gate that writes there and
      then fails still reports it, and the watch's hold is settled on every
-     path.
+     path. An unforeseen error's saved stop carries it too, and so does the
+     stop S8 saves when its publication raises or fails, the spec's fault
+     included. S8's publication reads the watch right before each outcome
+     it saves (`specs.watched`): a failure's fault carries it from its first
+     save; a change before the text is asked again saves nothing and stops
+     the stage, and a resume asks for the text anew; a change by the time a
+     draft is published keeps only the draft's number. The spec's `PR #n`
+     state and its result row are said by S8 only after its watch is clean
+     past the ready, its last command; a stop after a restored draft reads
+     the watch again after the restoration's commands. Each check gathers
+     its last server command's result (a head, a diff, a refusal's attempt
+     count) before its last watch read. S8 saves its `PR #n` and `done` in
+     one save, before its result row; a failed save makes the pull request
+     a draft again on GitHub, reads it back and the watch after, and stops
+     the stage, resumable. A draft GitHub refused to restore, or whose state
+     could not be read, is named in the stop as possibly still ready. Any
+     outcome write that raises out of a stage check or a hand-over (a
+     refusal's count or stop, S8's stops) leaves the turn's own end to stop
+     the run, with its charge and the detail the check composed. A lost row
+     is only logged. A refusal's attempt-count read that fails counts the attempt
+     and keeps the refusal.
+   - Stated limit (the owner's call, 2026-11-29: rare, so stated rather
+     than built): the watch closes when the stage check returns. The
+     turn's end scan for a session's secrets (`oneshot_needs.settle`) and
+     a follow-up the check returned (S8's review notice, a refusal's retry
+     send) run after it, a few seconds of Git commands. A write to the
+     owner's folders that starts in exactly those seconds, and not before,
+     is not seen: the next turn's watch starts from the folders as they are
+     then. A writer that was already running is seen by the check's own
+     read, which covers the whole turn.
+   - Stated limit (the owner's call, 2026-11-29, by the same rule): a local
+     record write (the spec or the run record) that raises during a check's
+     outcome, its watch settlement or a hand-over is not fully recovered.
+     The turn's end saves a fallback stop where the stage is still working,
+     with the detail the check set aside when it set one. A run whose
+     `working` moved on before the write failed, or whose callback never
+     started, can be left working with no token for `[재개]`, and a fallback
+     stop can carry the generic text instead of the check's reason. A local
+     write that fails and then succeeds seconds later is rare enough that
+     the owner fixes such a record by hand.
+   - A build turn's `escalation` (not a person's turn) is read before its
+     author is asked and again once the author has answered or failed,
+     before any ruling is saved or a next turn scheduled: a change found
+     refuses the turn as its check would, and the answer goes unused.
    - A turn that ends without reaching `checked`, failed or stopped, is
      read at `work.run_turn`'s finalization, beside `oneshot_needs.settle`.
      Its result goes into the next build turn's note.
@@ -483,7 +622,30 @@ elsewhere is not covered until its kind names the place.
      resume clears it.
    - The server's measurements of the product, the PC measurement and the
      trial, watch the same roots over their run. A change fails that
-     measurement with the folder and the paths, as a failed metric does.
+     measurement with the folder and the paths, as a failed metric does,
+     even when the script's report also names a wrong input. Its verdict is
+     masked like the script's output, and is kept beside a teardown error,
+     an unreadable folder copy, an unreadable report, the owner's stop or a
+     secret changed meanwhile, whose own stop still stands; whatever ends
+     the measurement (a hand-over to the owner's words, a moved worktree
+     included), the next build turn is told it (`owner_note`), after what
+     an earlier retry's watch saw, while each stop says only its own
+     attempt's, a late stop through the moved-tree or hand-over callback
+     included. A build session's verdict is masked with that session's
+     mask and the mask of a launch inside its window that holds a
+     measurement's secrets (`serve_check`), matched together, the longest
+     value first, in one pass; a label one mask chose that meets any value
+     of the others is chosen again against them all (`oneshot_needs.label`),
+     before it is saved, sent or stopped on.
+   - Stated limit (by the owner's frequency rule of 2026-11-29): a
+     measurement's stop that never reaches `halted` (the worktree recheck
+     after it raising, or a shutdown between the hand-over and the rewrite
+     worker's start) says its own error without the attempt's verdict. The
+     verdict still reaches the next build turn through `owner_note`.
+   - Stated limit (the owner's call, 2026-11-29, by frequency): the note is
+     cleared as the next build turn is recorded, before `work.begin` takes
+     it. A send refused in between (the server going down at that moment)
+     loses that note; the folders are watched again from the next turn.
 6. Whose change. A change in a build session's window is taken as the
    build's. The product is under construction and its installer is this
    run's own output, so no other writer is expected. A change shows only
@@ -572,7 +734,7 @@ Tests show:
   writing there, a hand-over and a question stop after a change, the turn
   refused before any stage is saved, the first clean retry passing, a
   leftover hold stopping the run for the owner, and a server measurement
-  failed by a change.
+  failed by a change, a wrong-input report included.
 
 The full gate passes once after the reviewer allows the merge.
 

@@ -290,9 +290,13 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     from common import masked
 
     hide = getattr(getattr(run, "chat", None), "hide", None)   # a oneshot's secrets: never saved or sent on
+    from . import oneshot_owner_data   # a build turn's data watch, read again once the author is done
+
     try:
         answer = ask(path, author, PROMPT, question(spec, value), run)
     except Exception as exc:   # an unanswered round trip is the person's to settle, never a silent retry
+        if refused := oneshot_owner_data.after_author(path, run, spec, final):
+            return refused[0]
         if run.halt.is_set():
             return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
         error = masked(str(exc), hide)
@@ -300,6 +304,8 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
                       f"상위 모델 왕복이 실패했다 — {error}")
     from . import oneshot_needs
 
+    if refused := oneshot_owner_data.after_author(path, run, spec, final):
+        return refused[0]
     if hide and oneshot_needs.held_in(answer, hide):   # nothing of it is used, nor named
         return person(spec, run, [*past, {**entry, "answer": {"kind": "refused"}}],
                       "상위 모델의 답에 이 세션의 비밀 값이 있어 쓰지 않는다")

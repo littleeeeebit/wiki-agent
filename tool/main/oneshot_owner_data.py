@@ -1,0 +1,205 @@
+"""A build session on a shared machine (plan 15a): the owner's real data folders watched over its turns, its GPU
+jobs ended at its boundary, and the prompt section that explains both.
+
+`begin` writes the run's hold, `owner_watch: {turn, started}`, and starts watching before the turn is sent, as
+`oneshot_needs.owe` writes its hold. `read` judges the window so far, right before a check saves anything;
+`joined` ends it and settles the hold, on every exit of the check, or `settle` at `work.run_turn`'s finalization
+for a turn that never reached it. A hold with no live watch was left by a server that stopped mid-turn: an
+unwatched window is never taken for a clean one, so the run stops for the owner, whose resume clears it.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from pathlib import Path
+
+import owner_data
+from common import errorlog, masked, overlaps
+
+from . import oneshot_spec, specs
+from .query import ROOT
+
+LEFTOVER = "주인 데이터 폴더를 감시하지 못한 구간이 있다 — 확인 후 재개"
+RESOURCES = (ROOT / "tool/prompts/oneshot-resources.md").read_text(encoding="utf-8")
+_watches: dict[str, tuple] = {}   # repo -> (turn token, watch, worktree, session, launches' masks)
+_lock = threading.Lock()
+
+
+def leftover(repo: str, o: dict) -> bool:
+    """A hold this server has no watch for: a window nobody watched."""
+
+    with _lock:
+        return bool(o.get("owner_watch")) and repo not in _watches
+
+
+def said(entry: tuple, result: dict) -> str:
+    """A watch's verdict masked with its session's mask (`chat.hide`, set as the turn is sent): its paths can spell
+    a credential the turn held, and the text is saved and sent on."""
+
+    from . import oneshot_needs   # it imports this module's neighbours
+
+    every = {}   # the session's and each launch's inside the window, matched together, the longest value first
+    for hide in (*entry[4], getattr(entry[3], "hide", None)):
+        every |= hide or {}
+    # Each mask chose its labels against its own values only: one that meets any value is chosen again against all.
+    values = list(every)
+    return masked(owner_data.reason(result), {
+        v: every[v] if not any(overlaps(x, [every[v]]) for x in values)
+        else oneshot_needs.label(str(every[v]).strip("[]⟦⟧‹›«»"), values, i) for i, v in enumerate(values)})
+
+
+def also(repo: str, hide: dict[str, str] | None) -> None:
+    """A launch inside the build's window (`serve_check`) with secrets of its own: its mask masks the verdict too."""
+
+    with _lock:
+        if hide and (entry := _watches.get(repo)):
+            entry[4].append(hide)
+
+
+def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None, chat=None) -> str:
+    """The hold, then the watch, whose first reads are issued before this returns; `text` as sent, told first what
+    the last build turn's watch saw (`note`, and an earlier turn's watch still open, closed now)."""
+
+    found = owner_data.roots(tree)
+    store.put(owner_watch={"turn": token, "started": time.time()})
+    watch = owner_data.Watch(found, tree)
+    with _lock:
+        old = _watches.pop(repo, None)
+        _watches[repo] = (token, watch, tree, chat, [])
+    stale = said(old, old[1].close()) if old else ""
+    note = None if note and note in text else note   # a measurement's repair already quotes it
+    if seen := "; ".join(filter(None, [note, stale])):   # `send` read the refusal `text` is bound to already
+        return f"The server's watch of the owner's data folders, from the last build turn: {seen}\n\n{text}"
+    return text
+
+
+def read(repo: str) -> str:
+    """The window so far, every change already delivered read and the roots taken as they are now: "" when
+    clean, else the refusal's text."""
+
+    with _lock:
+        entry = _watches.get(repo)
+    return said(entry, entry[1].settled()) if entry else ""
+
+
+def close(repo: str, store, token: str | None = None) -> str:
+    """End the watch (only `token`'s, when given) and settle the hold: "" when clean, else the refusal's text."""
+
+    with _lock:
+        entry = _watches.get(repo)
+        if entry is None or token is not None and entry[0] != token:
+            return ""
+        _watches.pop(repo)
+    why = said(entry, entry[1].close())
+    store.put(owner_watch=None)
+    return why
+
+
+def joined(repo: str, run, why=""):
+    """The check's outcome with the closed watch's: a refusal says what the watch saw too, a pass is told it in
+    the turn's log. Every check read it right before it saved, so a pass that stands is only told what came after."""
+
+    if not (seen := close(repo, oneshot_spec.store(repo), getattr(run, "token", None))):
+        return why
+    if not why:
+        specs.note(run, seen)
+        return why
+    return why if seen in why else type(why)(f"{why}\n\n{seen}")
+
+
+def escalated(repo, path: Path, run, spec: dict, final: str):
+    """A build turn's `escalation` (`specs._check`): its GPU jobs end and its watch is read before the author
+    sees anything. A turn that wrote the owner's data is refused as its check refuses it, never handed up; a
+    clean one goes up, and its watch closes on every way out, a later change told in the turn's log."""
+
+    from . import handoff, oneshot_build   # they import this module
+
+    if not building(run, spec):   # a person's turn, or one at an owner gate: its session and marks are its own
+        return handoff.escalated(repo, path, run, spec, final)
+    gpu_boundary(run.chat)
+    if read(spec["repo"]):
+        return oneshot_build.checked(path, run, spec, final)
+    try:
+        return handoff.escalated(repo, path, run, spec, final)
+    finally:
+        joined(spec["repo"], run)
+
+
+def building(run, spec: dict) -> bool:
+    """A build turn its stage's check owns: not a person's, nor one at an owner gate."""
+
+    from . import oneshot_build
+
+    return oneshot_build.owns(spec) and not getattr(run, "person", False) \
+        and oneshot_build.turn_stage(spec["oneshot"]) in oneshot_build.STAGES
+
+
+def after_author(path: Path, run, spec: dict, final: str) -> list:
+    """Once the author has answered or failed (`handoff.escalated`), before any outcome is saved: a build turn
+    whose watch saw a change since is refused as its check refuses it and the answer goes unused, `[outcome]`;
+    `[]` when the watch is clean or this is no build turn."""
+
+    from . import oneshot_build
+
+    if not building(run, spec) or not read(spec["repo"]):
+        return []
+    return [oneshot_build.checked(path, run, spec, final)]
+
+
+def settle(run, path: Path) -> None:
+    """At a turn's finalization (`work.run_turn`): a oneshot build turn's watch its check never closed is closed,
+    and what it saw goes into the next build turn's note (`owner_note`). Any other turn has none."""
+
+    if not ((token := getattr(run, "token", None)) and (repo := getattr(run, "repo", None))):
+        return
+    try:
+        gpu_boundary(getattr(run, "chat", None))   # a turn that left before its check: its GPU jobs end with it too
+    except Exception as exc:  # noqa: BLE001 -- the watch below is settled whatever this did
+        errorlog.record("gpu-boundary", exc, turn=getattr(run, "turn", None), path=str(path))
+    try:
+        store = oneshot_spec.store(repo)
+        if why := close(repo, store, token):
+            store.put(owner_note=why)
+    except Exception as exc:  # noqa: BLE001 -- the turn's end goes on; the hold left stops the next send
+        errorlog.record("owner-watch", exc, turn=getattr(run, "turn", None), path=str(path))
+
+
+def cleared(repo: str) -> None:
+    """The owner's resume: the hold and any watch go, the window is the owner's call."""
+
+    with _lock:
+        entry = _watches.pop(repo, None)
+    if entry:
+        entry[1].close()
+
+
+def measured(tree: Path) -> owner_data.Watch:
+    """A server measurement's own watch over the same roots; `owner_data.reason` of its `close()` fails the
+    measurement."""
+
+    return owner_data.Watch(owner_data.roots(tree), tree)
+
+
+def gpu_boundary(chat) -> None:
+    """A build turn's GPU jobs end with it: when its CLI queued one (`gpu_job.mark`), the cached CLI is closed,
+    which ends its job and every runner in it, started or starting, and the mark goes. Each runner's holder note
+    stays for the next holder to wait on. The next turn starts the CLI again with `--resume`."""
+
+    import gpu_queue
+
+    if os.name == "nt" and (job := getattr(chat, "job_uuid", "")) and (mark := gpu_queue.wrapped(job)).exists():
+        chat.close()
+        mark.unlink(missing_ok=True)
+
+
+def resources_text(spec: dict) -> str:
+    """The shared machine's section of every build-session prompt (plan 15a, "What the build is told")."""
+
+    import machine
+
+    found = owner_data.roots(Path(spec["worktree"])) if spec.get("worktree") else []
+    agent = oneshot_spec.store(spec["repo"]).folder / "measure-app" / "agent" if spec.get("repo") else "measure-app\\agent"
+    return "\n" + RESOURCES.replace("{machine}", machine.size_line() or "The machine's size could not be read.") \
+        .replace("{roots}", "\n".join(f"  - `{r}`" for r in found) or "  - (none found)").replace("{agent}", str(agent))

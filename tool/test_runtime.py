@@ -62,8 +62,8 @@ def test_shutdown_keeps_server_ownership_until_its_review_driver_stops(tmp_path,
     driver = loop.Loop("fixture", "review")
     original_stop = driver.stop
 
-    def stop():
-        original_stop()
+    def stop(*args, **kwargs):   # `close_all` passes `settle=False`
+        original_stop(*args, **kwargs)
         stopping.set()
 
     monkeypatch.setattr(driver, "stop", stop)

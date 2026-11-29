@@ -28,8 +28,8 @@ import android_owned
 from common import errorlog, masked, shell
 from wiki import slots_for
 
-from . import github_release, oneshot_build, oneshot_calls, oneshot_ci, oneshot_device, oneshot_needs, oneshot_publish, oneshot_spec
-from . import pr_text, release, release_desktop, specs
+from . import github_release, oneshot_build, oneshot_calls, oneshot_ci, oneshot_device, oneshot_needs, oneshot_spec
+from . import oneshot_owner_data, oneshot_publish, pr_text, release, release_desktop, specs
 from .oneshot_profile import kinds_of
 from .query import ROOT
 
@@ -289,7 +289,8 @@ def readied(path: Path, run, spec: dict, final: str) -> str:
     why = "raised"   # until the later checks answer: a raise keeps it, and the copies go with it
     try:
         why = oneshot_build.held(path, run, spec, verdict) or bool(
-            {"android", "desktop"} & set(kinds_of(o))) and release_checked(path, spec, head, run.halt, frozen, hide)
+            {"android", "desktop"} & set(kinds_of(o))) and release_checked(path, spec, head, run.halt, frozen, hide) \
+            or oneshot_owner_data.read(spec["repo"])   # the final gate and the release build ran: before any save
     finally:
         for copy in frozen.values() if why else ():   # failed or raised: no copy is ever kept
             if copy.get("path"):
@@ -699,35 +700,80 @@ def handed(path: Path, run, spec: dict, final: str):
 
     repo = spec["repo"]
     run.checked = True
+    run.watch = lambda: oneshot_owner_data.read(repo)   # `specs` reads it before each publication outcome it saves
     # The text asked again is the run's own turn: charged, and stopping the stage if it fails.
     ask = lambda text: oneshot_build.send(repo, STAGE, text) or True   # noqa: E731 — sent stops itself on a refusal
-    if why := oneshot_publish.unready(spec, path):   # before `specs.opened` pushes: the draft, or nothing
-        oneshot_spec.store(repo).stop(STAGE, why)
-        return None
-    try:
+    try:   # `specs.opened` asks `oneshot_publish.unready` before it pushes: the draft, or nothing
         then = specs.written(specs.channels.repo_for(repo), path, run, spec, final, ask)
-    except Exception as exc:   # a push that timed out: stopped with its reason, resumed from the README turn
-        oneshot_spec.store(repo).stop(STAGE, masked(f"PR 을 만들지 못했다 — {type(exc).__name__}: {exc}",
-                                                    getattr(run.chat, "hide", None)))
+    except Exception as exc:   # a push that timed out: stopped with its reason and the watch's, resumed from README
+        why = oneshot_owner_data.joined(repo, run, f"PR 을 만들지 못했다 — {type(exc).__name__}: {exc}")
+        oneshot_spec.store(repo).stop(STAGE, masked(why, getattr(run.chat, "hide", None)))
         raise
     fresh = specs.load(repo, spec["id"])
     # Published by this hand-over only when no fault and no text asked again stands: an earlier publication's
     # record, left by a push that failed since or a text turn that moved HEAD, never finishes the run.
     if fresh.get("pr") and not fresh.get("fault") and not fresh.get("writing"):
-        if spec["oneshot"].get("pr1"):
-            # `specs.opened` published only to the draft the backend opened (`oneshot_publish.published`), never a
-            # replacement: the final text is in, so it leaves draft. A draft left stops, and `[재개]` asks again.
+        # The publication's commands ran: the watch is judged before the draft leaves draft or the run is done.
+        # A change stops the stage with the draft kept, and `[재개]` asks again.
+        if seen := oneshot_owner_data.read(repo):
+            oneshot_spec.store(repo).stop(STAGE, seen)
+            return None
+        # `specs.opened` published only to the draft the backend opened (`oneshot_publish.published`), never a
+        # replacement, or opened one as a draft: the final text is in, so it leaves draft. A draft left stops, and
+        # `[재개]` asks again. Under `run.saving`, as `work.stop` orders with it: a Stop before this check
+        # keeps the draft, and one after it answers once the run is done.
+        with run.saving:
+            if run.halt.is_set():
+                oneshot_spec.store(repo).stop(STAGE, "사람이 멈췄다 — 초안 PR 은 초안으로 두었다")
+                return None
             try:
                 ready = specs.sh(["gh", "pr", "ready", str(fresh["pr"]["number"])], path, 60)
                 why = specs.said(ready) if ready.returncode else ""
             except (OSError, subprocess.TimeoutExpired) as exc:
                 why = f"{type(exc).__name__}: {exc}"
-            if why:
-                oneshot_spec.store(repo).stop(STAGE, f"PR #{fresh['pr']['number']} 의 초안을 풀지 못했다 — {why}")
+            # Its last server command ran, whatever its reply (GitHub may have applied a ready whose answer was
+            # lost): the window is judged again, and a change makes the pull request a draft, confirmed off GitHub.
+            # A ready with no answer may still land after any read, so its draft is never taken as confirmed.
+            unsure = why and f"초안을 푼 결과를 모른다 ({why})"
+            if oneshot_owner_data.read(repo):
+                kept = "; ".join(c for c in (oneshot_publish.drafted(path, fresh["pr"]["number"]), unsure) if c)
+                seen = oneshot_owner_data.read(repo)   # after the draft's own GitHub commands too
+                run.stop_detail = f"{seen} — {kept}, 준비 완료일 수 있다" if kept else seen   # unsaved: the turn's end's
+                oneshot_spec.store(repo).stop(STAGE, run.stop_detail)
                 return None
-        oneshot_spec.saved(repo, oneshot={"stage": "done", "working": None, "pr": fresh["pr"]})
-    elif not fresh.get("writing"):   # neither open nor asked again: the reason is the spec's fault
-        oneshot_spec.store(repo).stop(STAGE, fresh.get("fault") or "PR 을 만들지 못했다")
+            if why:
+                run.stop_detail = f"PR #{fresh['pr']['number']} 의 초안을 풀지 못했다 — {unsure}, 준비 완료일 수 있다"
+                oneshot_spec.store(repo).stop(STAGE, run.stop_detail)
+                return None
+            # Clean after its last command: only now the spec's `PR #n` is saved, with the run's `done`; a save that
+            # fails stops the stage, resumable. The result row and the notice follow, neither able to undo them.
+            try:   # the spec's `PR #n` and the run's `done` in one save: never one without the other
+                was = oneshot_spec.spec_of(repo)
+                state = specs.moved({**was, "history": list(was["history"])}, f"PR #{fresh['pr']['number']}")
+                done = oneshot_spec.saved(repo, state=state["state"], history=state["history"], fault=None,
+                                          pr=fresh["pr"], oneshot={"stage": "done", "working": None, "pr": fresh["pr"]})
+            except Exception as exc:  # noqa: BLE001 -- unrecorded: GitHub's ready undone, read back, and the watch read
+                n = fresh["pr"]["number"]
+                try:
+                    kept = oneshot_publish.drafted(path, n)
+                except Exception as again:  # noqa: BLE001
+                    kept = f"초안으로 되돌리지 못했다 ({type(again).__name__})"
+                said = [f"PR #{n} 의 게시를 기록하지 못했다 — {type(exc).__name__}: {exc}",
+                        kept and f"{kept}, 준비 완료일 수 있다", oneshot_owner_data.read(repo)]
+                run.stop_detail = masked("\n\n".join(s for s in said if s), getattr(run.chat, "hide", None))
+                oneshot_spec.store(repo).stop(STAGE, run.stop_detail)   # unsaved, the turn's end saves it
+                return None
+            try:
+                specs.announced(specs.channels.repo_for(repo), done)
+            except Exception as exc:  # noqa: BLE001 -- a lost result row never undoes the publication
+                errorlog.record("oneshot-result-row", exc, repo=repo)
+            then = lambda: specs.reviewed(done)   # noqa: E731 — the publication's notice, as `specs.opened` gives it
+    elif not fresh.get("writing"):   # neither open nor asked again: the spec's fault, and the watch's verdict
+        why = oneshot_owner_data.joined(repo, run, fresh.get("fault") or "PR 을 만들지 못했다")   # `specs.failed`
+        oneshot_spec.store(repo).stop(STAGE, masked(why, getattr(run.chat, "hide", None)))   # put the watch in
+    elif seen := oneshot_owner_data.read(repo):   # a change during the text's checks: nothing asked; a resume asks anew
+        oneshot_spec.store(repo).stop(STAGE, seen)
+        return None
     elif then:   # `working` stays until the turn goes: a restart in between is recovered as any running stage
         return oneshot_build.unless_stopped(run, repo, then)
     return then
