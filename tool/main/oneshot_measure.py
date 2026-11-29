@@ -286,8 +286,9 @@ def measure(repo: str, mode: str | None = None) -> None:
                                          else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
             return None
         found = found if not cut else {"error": cut}
-        if seen:
-            found = {**found, "error": "; ".join(filter(None, [found.get("error"), seen]))}
+        if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
+            found = {k: v for k, v in found.items() if k != "input_error"} \
+                | {"error": "; ".join(filter(None, [found.get("error"), seen]))}
         record |= found | {"clips": clips_of(out, hide), "code": code}
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]

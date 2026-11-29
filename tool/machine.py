@@ -279,10 +279,12 @@ def load_line(found: dict, own: list[dict] | None) -> str:
     for i, gpu in enumerate(gpus or []):
         bits.append(f"GPU {i} VRAM {gpu['used'] / 1024:.1f}/{gpu['total'] / 1024:.1f} GB used")
     holders = found.get("holders")
+    if gpus is not None and holders is None:   # VRAM read, the process list not: never shown as an empty list
+        bits.append(f"GPU processes {UNREAD} (no own-holder check)")
     if holders:
         names = ", ".join(f"{h['name'] or '?'} {h['pid']}" for h in holders)
         bits.append(f"on the GPU ({len(holders)}, graphics users included): {names}")
-    if gpus is not None:
+    if gpus is not None and holders is not None:
         if own is None:
             bits.append(UNOWNED)
         elif own:

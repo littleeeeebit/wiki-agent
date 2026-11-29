@@ -33,6 +33,8 @@ def test_load_line_says_what_it_could_not_read():
     assert f"CPU {machine.UNREAD}" in blind and f"RAM {machine.UNREAD} (no RAM floor)" in blind
     assert "nvidia-smi gave nothing" in blind and machine.UNOWNED not in blind   # no GPU: no owner to tell
     assert machine.load_line({**two, "at": now - machine.STALE - 1}, []) == ""
+    listless = machine.load_line({**two, "holders": None}, [])   # VRAM read, the process list timed out
+    assert "GPU 0 VRAM 9.0/10.0 GB used" in listless and f"GPU processes {machine.UNREAD}" in listless
 
 
 def test_floor_holds_on_either_adapter_or_ram_and_not_on_what_was_not_read():

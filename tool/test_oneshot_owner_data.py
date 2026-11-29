@@ -340,9 +340,11 @@ def measured(at_measure, tmp_path, monkeypatch):  # noqa: F811 — the imported 
     return (*at_measure, roaming / "tree")
 
 
-def test_a_change_to_the_owners_folder_fails_the_servers_measurement(measured):
+@pytest.mark.parametrize("wrong_input", [False, True])
+def test_a_change_to_the_owners_folder_fails_the_servers_measurement(measured, wrong_input):
     tree, sent, data = measured
-    real = measure.product.started
+    real, read = measure.product.started, measure.report_of
+    wrong = (lambda *a: {**read(*a), "input_error": {"input": "audio", "prompt": "x"}}) if wrong_input else read
 
     @contextmanager
     def writing(*a, **k):   # the program, once it runs, writes into the owner's real folder
@@ -350,10 +352,12 @@ def test_a_change_to_the_owners_folder_fails_the_servers_measurement(measured):
             (data / "state.db").write_text("x", encoding="utf-8")
             yield build
 
-    with patch.object(measure.product, "started", writing):
+    # the script may also say an input was wrong: the change still fails it, never the owner's input stop
+    with patch.object(measure.product, "started", writing), patch.object(measure, "report_of", wrong):
         measure.measure("budget", "owner")
     record = o()["measures"][-1]
     assert record["status"] == "failed" and "주인의 실제 데이터 폴더가 바뀌었다" in record["error"]
+    assert "input_error" not in record
     assert "state.db" in record["error"] and sent[-1][1] == "build"
 
 

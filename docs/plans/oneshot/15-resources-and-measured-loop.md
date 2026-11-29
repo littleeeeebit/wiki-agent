@@ -68,7 +68,8 @@ The same file reads the load now:
 
 A sample takes about 0.2 s and is kept for 2 s, inside the pretool deadline
 (`hook_deadline`). A part that fails or runs out of time shows as `읽지
-못함`; a sample older than 10 s is never shown.
+못함`; a sample older than 10 s is never shown. A process list that is not
+read while VRAM is shows as unread, never as an empty list.
 
 What Windows shows, pinned on this PC on 2026-11-26 (RTX 3080, WDDM):
 `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv`
@@ -617,7 +618,8 @@ elsewhere is not covered until its kind names the place.
      resume clears it.
    - The server's measurements of the product, the PC measurement and the
      trial, watch the same roots over their run. A change fails that
-     measurement with the folder and the paths, as a failed metric does.
+     measurement with the folder and the paths, as a failed metric does,
+     even when the script's report also names a wrong input.
 6. Whose change. A change in a build session's window is taken as the
    build's. The product is under construction and its installer is this
    run's own output, so no other writer is expected. A change shows only
@@ -706,7 +708,7 @@ Tests show:
   writing there, a hand-over and a question stop after a change, the turn
   refused before any stage is saved, the first clean retry passing, a
   leftover hold stopping the run for the owner, and a server measurement
-  failed by a change.
+  failed by a change, a wrong-input report included.
 
 The full gate passes once after the reviewer allows the merge.
 
