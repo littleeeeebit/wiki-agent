@@ -813,7 +813,10 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         if hide:   # the caller logs and notes what it catches: it gets the masked reason, never the values
             raise RuntimeError(why) from None
         raise
-    now = type(why) is str and why and stage == "build" and head(path)   # a countable refusal's read, watched
+    try:   # a countable refusal's head, read inside the watch's window; unread, it is counted and the refusal stands
+        now = type(why) is str and why and stage == "build" and head(path)
+    except Exception:  # noqa: BLE001
+        now = "unread"
     why = oneshot_owner_data.joined(repo, run, why)   # a refusal says it too; a pass is told it in the log
     why = why and type(why)(masked(why, hide))   # a check's reason can quote what the turn wrote; an `Again` stays one
     if not why:

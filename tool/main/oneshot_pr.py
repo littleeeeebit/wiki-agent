@@ -750,9 +750,16 @@ def handed(path: Path, run, spec: dict, final: str):
                 state = specs.moved({**was, "history": list(was["history"])}, f"PR #{fresh['pr']['number']}")
                 done = oneshot_spec.saved(repo, state=state["state"], history=state["history"], fault=None,
                                           pr=fresh["pr"], oneshot={"stage": "done", "working": None, "pr": fresh["pr"]})
-            except Exception as exc:  # noqa: BLE001
-                oneshot_spec.store(repo).stop(STAGE, f"PR #{fresh['pr']['number']} 의 게시를 기록하지 못했다 — "
-                                                     f"{type(exc).__name__}: {exc}")
+            except Exception as exc:  # noqa: BLE001 -- unrecorded: GitHub's ready undone, read back, and the watch read
+                n = fresh["pr"]["number"]
+                try:
+                    kept = oneshot_publish.drafted(path, n)
+                except Exception as again:  # noqa: BLE001
+                    kept = f"초안으로 되돌리지 못했다 ({type(again).__name__})"
+                said = [f"PR #{n} 의 게시를 기록하지 못했다 — {type(exc).__name__}: {exc}",
+                        kept and f"{kept}, 준비 완료일 수 있다", oneshot_owner_data.read(repo)]
+                oneshot_spec.store(repo).stop(STAGE, masked("\n\n".join(s for s in said if s),
+                                                            getattr(run.chat, "hide", None)))
                 return None
             try:
                 specs.announced(specs.channels.repo_for(repo), done)

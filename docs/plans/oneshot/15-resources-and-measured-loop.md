@@ -574,8 +574,11 @@ elsewhere is not covered until its kind names the place.
      the watch again after the restoration's commands. Each check gathers
      its last server command's result (a head, a diff, a refusal's attempt
      count) before its last watch read. S8 saves its `PR #n` and `done` in
-     one save, before its result row; a failed save stops the stage,
-     resumable, with only the draft kept, and a lost row is only logged.
+     one save, before its result row; a failed save makes the pull request
+     a draft again on GitHub, reads it back and the watch after, and stops
+     the stage, resumable, with only the draft kept; a lost row is only
+     logged. A refusal's attempt-count read that fails counts the attempt
+     and keeps the refusal.
    - Stated limit (the owner's call, 2026-11-29: rare, so stated rather
      than built): the watch closes when the stage check returns. The
      turn's end scan for a session's secrets (`oneshot_needs.settle`) and

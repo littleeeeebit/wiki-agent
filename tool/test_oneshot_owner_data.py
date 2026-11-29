@@ -202,6 +202,23 @@ def test_an_unforeseen_check_failure_saves_its_stop_with_what_the_watch_saw(owne
     assert "임시 폴더를 지우지 못했다" in detail and "during.bin" in detail
 
 
+def test_a_refusals_attempt_count_read_that_fails_still_sends_the_watched_refusal(owner):
+    tree, sent, data = owner
+    to_build(tree, sent)
+    begun(tree)
+    stage, was = oneshot_build.turn_stage(o()), o().get("attempts") or 0
+
+    def head(path):   # the count's Git read: written there, then it failed
+        (data / "count.bin").write_text("x", encoding="utf-8")
+        raise OSError("git did not start")
+    with patch.dict(oneshot_build.STAGES, {stage: (lambda *a: "게이트 실패 — x", *oneshot_build.STAGES[stage][1:])}), \
+            patch.object(oneshot_build, "head", head):
+        then = check(tree)
+    assert then is not None and o()["attempts"] == was + 1   # counted, and the retry is still sent
+    then()
+    assert "게이트 실패" in sent[-1][2] and "count.bin" in sent[-1][2]
+
+
 def test_a_turn_that_never_reached_its_check_tells_the_next_build_turn(owner):
     tree, _, data = owner
     begun(tree)

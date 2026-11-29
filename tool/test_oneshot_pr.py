@@ -294,8 +294,10 @@ def test_s8s_publication_is_saved_before_its_result_row_and_a_failed_save_stops_
         if lost == "row" or str(a[0].get("state", "")).startswith("PR #"):
             raise OSError("disk")
         return save(*a, **k)
-    with patch.object(specs, "sh", Remote()), patch.object(specs, "announced" if lost == "row" else "save", broken):
+    remote = Remote()
+    with patch.object(specs, "sh", remote), patch.object(specs, "announced" if lost == "row" else "save", broken):
         then = check(tree, SUMMARIZED)
+    assert remote.draft == (lost == "save")   # an unrecorded ready is made a draft again on GitHub
     if lost == "row":   # the row is lost, the publication stands and its notice still follows
         assert o()["stage"] == "done" and spec()["state"] == "PR #7" and then is not None
     else:   # not recorded: stopped, resumable, nothing follows, and the card never says `PR #n`
