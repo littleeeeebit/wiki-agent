@@ -303,6 +303,10 @@ One protocol serves the runners and the server alike, in
   Codex sandbox's separate Windows account, or one that cannot read the
   owner, runs nothing and says that this account cannot join the GPU queue.
   So no other account ever creates the mutexes or a folder of its own.
+  A checkout a group owns (the Administrators group owns what an elevated
+  administrator creates) is joinable by no account. The hosted Windows
+  runner makes its checkout the running account's (`takeown`) before the
+  suite, as an owner's own clone is.
 - Where it lives. Every participant uses one folder, `wiki-agent-data\gpu`
   under the owner's `FOLDERID_LocalAppData`, read with
   `SHGetKnownFolderPath`, never from `TEMP` or `LOCALAPPDATA`. So the

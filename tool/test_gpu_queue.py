@@ -441,12 +441,10 @@ def test_one_folder_whatever_temp_says(monkeypatch, tmp_path):
     assert gpu_queue.names(first)[0] == "Local\\wiki-agent-gpu"
 
 
-@pytest.mark.parametrize("elevated", [True, False])
-def test_a_checkout_the_administrators_group_owns_is_joinable_only_by_an_elevated_administrator(monkeypatch, elevated):
-    monkeypatch.setattr(gpu_queue, "owner_sid", lambda folder=gpu_queue.HUB: gpu_queue.ADMINS)
+def test_a_checkout_the_administrators_group_owns_is_refused_to_every_account(monkeypatch):
+    monkeypatch.setattr(gpu_queue, "owner_sid", lambda folder=gpu_queue.HUB: "S-1-5-32-544")   # BUILTIN\Administrators
     monkeypatch.setattr(gpu_queue, "user_sid", lambda: "S-1-5-21-0-0-0-500")
-    monkeypatch.setattr(gpu_queue.ctypes.windll.shell32, "IsUserAnAdmin", lambda: int(elevated))
-    assert (gpu_queue.joinable() == "") is elevated
+    assert gpu_queue.UNJOINABLE in gpu_queue.joinable()
 
 
 def test_another_account_runs_nothing_and_creates_nothing(queue, monkeypatch, capsys):
