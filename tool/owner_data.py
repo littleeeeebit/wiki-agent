@@ -269,35 +269,18 @@ def _win32(path: str) -> str:
     return "\\".join(part.rstrip(". ") or part for part in parts).rstrip("\\").casefold()
 
 
-def _drive_type(root: str) -> int:
-    """Windows' kind of drive for `C:\\` (3 fixed, 2 removable, 6 RAM disk, 4 network). It reads the mapping
-    and never opens the share."""
-
-    return ctypes.windll.kernel32.GetDriveTypeW(root)
-
-
-def _resolved(path: str) -> set[str]:
-    """`path` through its links, when it is on a local drive; nothing for a share or a mapped network drive, so
-    the hook never waits on the network."""
-
-    drive = ntpath.splitdrive(path)[0]
-    if re.fullmatch(r"[a-zA-Z]:", drive) and _drive_type(drive + "\\") in (2, 3, 6):
-        return {_win32(os.path.realpath(path))}
-    return set()
-
-
 def within(path: str, found: list[Path], tree: Path) -> list[Path]:
     """The roots a file tool's `path` lies in. It is one literal path, so it is read exactly, not as text:
     Git Bash's leading `/c/` (forward slashes only, so a native `\\c\\` stays on the session's drive) as `c:`,
-    relative to the session's folder, as Win32 opens it, and through links on a local drive."""
+    relative to the session's folder, and as Win32 opens it. Its spelling alone decides, with no file system
+    call: a link that leads into a root is the watch's to see, as it was before this check."""
 
     path = _unprefixed(re.sub(r"^/([a-zA-Z])(?=/|$)", r"\1:", path))
-    full = _unprefixed(ntpath.join(str(tree), path))
-    spellings = {_win32(full)} | _resolved(full)
+    spelled = _win32(ntpath.join(str(tree), path))
     out = []
     for root in found:
-        bases = {_win32(str(root))} | _resolved(_unprefixed(str(root)))
-        if any(s == b or s.startswith(b + "\\") for s in spellings for b in bases):
+        base = _win32(str(root))
+        if spelled == base or spelled.startswith(base + "\\"):
             out.append(root)
     return out
 

@@ -480,8 +480,10 @@ elsewhere is not covered until its kind names the place.
    variable for every root, whatever its base folder is called. It is wide
    by the owner's choice: no shell grammar is followed and nothing is folded.
    A file tool's path (Edit, Write and the like) is one literal path and is
-   read exactly: relative to the session's folder, as Win32 opens it and
-   through links, and refused only inside a root. A command or a patch is
+   read exactly: relative to the session's folder and as Win32 opens it,
+   by its spelling alone with no file system call, and refused only inside
+   a root. A link in the worktree that leads into a root is not followed
+   here; a write through it is the watch's to see. A command or a patch is
    text. A run of quotes inside a word or after a drive's colon is dropped
    (`Owner''s` is `owners`), any other is read as a space, and each line is
    read whole. A line is refused when,

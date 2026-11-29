@@ -249,28 +249,15 @@ def test_a_file_tools_path_is_read_exactly_as_one_windows_path(tree, tmp_path):
         assert write(path) is None, path
 
 
-def test_a_file_path_is_resolved_only_on_a_local_drive_and_read_by_its_own_spelling(monkeypatch):
+def test_a_file_path_is_decided_by_its_own_spelling_alone(monkeypatch):
     root, work = Path(r"C:\fixture\AppData\Local\Budget"), Path(r"C:\work")
-    alias = r"C:\work\linked\fixture.json"   # a junction into the root
-
-    def resolve(path):
-        calls.append(str(path))
-        return str(root / "fixture.json") if str(path) == alias else str(path)
-
-    calls = []
-    monkeypatch.setattr(owner_data.os.path, "realpath", resolve)
-    monkeypatch.setattr(owner_data, "_drive_type", lambda drive: 3)
-    for path in (alias, "\\\\?\\" + alias):   # the extended spelling follows the link too
-        assert owner_data.within(path, [root], work) == [root], path
+    monkeypatch.setattr(owner_data.os.path, "realpath", None)   # no file system call is made
+    assert owner_data.within("\\\\?\\" + str(root / "x.json"), [root], work) == [root]
     assert owner_data.within(r"\c\fixture\AppData\Local\Budget\x.json", [root], Path(r"D:\work")) == []   # D:\c
     assert owner_data.within("/c/fixture/AppData/Local/Budget/x.json", [root], Path(r"D:\work")) == [root]
     share = Path(r"\\fileserver\profiles\localdata\Budget")
     for prefix in ("\\\\?\\UNC\\", "\\\\?\\unc\\"):
         assert owner_data.within(prefix + r"fileserver\profiles\localdata\Budget\x", [share], work) == [share]
-    calls.clear()
-    monkeypatch.setattr(owner_data, "_drive_type", lambda drive: 4)   # a mapped network drive
-    assert owner_data.within(r"Z:\work\x.json", [Path(r"Z:\profiles\Budget")], Path(r"Z:\work")) == []
-    assert calls == []
 
 
 def test_the_watch_says_clean_changed_or_incomplete(tree, tmp_path):
