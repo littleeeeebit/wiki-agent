@@ -165,7 +165,7 @@ def next_mode(o: dict) -> str:
 
 # -- One measurement ---------------------------------------------------------------------------------------
 
-def report_of(out: Path, plan: dict, hide: dict[str, str]) -> dict:
+def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = None) -> dict:
     """`report.json` the script wrote, read against the plan: each metric's value and whether it passed, the input
     the script says was wrong, and its notes, none of them showing a secret."""
 
@@ -180,7 +180,7 @@ def report_of(out: Path, plan: dict, hide: dict[str, str]) -> dict:
     if not isinstance(value, dict):
         return {"error": "`report.json` 은 metrics 를 담은 객체다"}
     if "input_error" in value:   # in any shape: one that is not an input's is a failed report
-        return input_report(value["input_error"], plan, hide, MAX_TEXT)
+        return input_report(value["input_error"], plan, hide, MAX_TEXT, env)
     got = value.get("metrics") if isinstance(value.get("metrics"), dict) else {}
     rows = []
     for m in plan["metrics"]:
@@ -262,7 +262,7 @@ def measure(repo: str, mode: str | None = None) -> None:
             failed = exc
         finally:
             try:
-                found = report_of(raw, plan, hide)
+                found = report_of(raw, plan, hide, env)
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
@@ -415,8 +415,9 @@ def fixing(spec: dict) -> str:
         return ""
     if last["status"] in ("failed", "input"):
         auto, bad = last.get("mode") == "auto", last.get("input_error")
-        # A text the owner kept is their own words: a sentence where a value was asked is them saying what they mean.
-        typed = (kept(spec).get(bad.get("env")) or {}).get("value") if bad and bad.get("kind") == "text" else None
+        # The text this measurement gave the script, masked when recorded: a sentence where a value was asked is
+        # the owner saying what they mean.
+        typed = (bad or {}).get("given")
         why = (f"The {'server' + chr(39) + 's own ' if auto else ''}real measurement of HEAD `{last['head']}` failed: "
                + (f"the measuring script reported the owner's input `{bad['input']}` as wrong: {bad['why']}\n\nThe owner "
                   "was shown this and kept the input as it is: it stands. Check it against the real service outside "

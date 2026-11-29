@@ -227,6 +227,22 @@ def test_a_sentence_the_owner_keeps_in_a_text_input_reaches_the_build_in_their_w
     assert o()["stopped"]["reason"] == "measure-input" and last["input_error"]["input"] == "M1"
     measure.start("budget", measure.Start(head=o()["built_head"], n=last["n"]))
     assert o()["working"] == "build" and f"> {words}" in sent[-1][2], "the owner's sentence, not only the script's why"
+    # A repair stopped on the way, the text changed meanwhile: `[재개]` quotes the words that were measured.
+    oneshot_spec.saved("budget", oneshot={"working": None, "stopped": {"reason": "restart", "detail": "x", "state": "measure"}})
+    measure.give("budget", "M1", measure.Value(value="나중에 바꾼 문장", head=o()["built_head"], env="BUDGET_URL", kind="text"))
+    with patch.object(measure.oneshot_build, "send", lambda *a: sent.append(a)):
+        oneshot_spec.resume("budget")
+    assert f"> {words}" in sent[-1][2] and "나중에 바꾼 문장" not in sent[-1][2]
+
+
+def test_a_secret_inside_the_owners_sentence_stays_masked_on_its_way_to_the_build(at_measure):
+    _, sent = at_measure
+    given(url=f"키는 {KEY} 이다")
+    measure.measure("budget", "owner")
+    measure.start("budget", measure.Start(head=o()["built_head"], n=o()["measures"][-1]["n"]))
+    turn = sent[-1][2]
+    assert KEY not in turn, turn[turn.find(KEY) - 300:turn.find(KEY) + 50]
+    assert f"> 키는 [{ENV}] 이다" in turn and KEY not in json.dumps(o()["measures"], ensure_ascii=False)
 
 
 def test_an_input_the_script_calls_wrong_stops_for_the_owner_and_a_new_value_measures_again_at_once(at_measure):
