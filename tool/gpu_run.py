@@ -162,7 +162,8 @@ def hold(args) -> int:
     finally:
         try:
             if job is not None:
-                if job.roots and holder.proof is None:   # ended by something unforeseen: still proven, never left
+                # Ended by something unforeseen, or a start rolled back with its root unconfirmed: proven, never left.
+                if (job.roots or job.stray) and holder.proof is None:
                     holder.ended(job.end(30))
                 job.close()
         finally:

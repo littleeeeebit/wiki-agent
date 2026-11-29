@@ -276,7 +276,9 @@ A session that wrapped nothing keeps its CLI. Outside build sessions nothing
 reads the marks. A mark whose named job no longer exists (its CLI closed or
 crashed) has no reader, and each new mark removes those. The next turn starts the CLI
 again with `--resume`. This is the app's turn boundary and is separate from
-the Codex transcript check above.
+the Codex transcript check above. A build turn's `escalation` passes the
+same boundary before its author is asked, and a turn that ends without
+reaching `checked` passes it at `work.run_turn`'s finalization.
 
 Each place also has a readable `gpu\queue\<counter>.who`, naming the session
 process its runner watches, and its stop event. Both are created under the
@@ -482,8 +484,13 @@ elsewhere is not covered until its kind names the place.
    A file tool's path (Edit, Write and the like) is one literal path and is
    read exactly: relative to the session's folder and as Win32 opens it,
    by its spelling alone with no file system call, and refused only inside
-   a root. A link in the worktree that leads into a root is not followed
-   here; a write through it is the watch's to see. A command or a patch is
+   a root. A `\\?\` path is taken as written (`Budget.` there is another
+   folder), a `\\.\` path is normalized like any other, and case is ignored
+   as Windows compares names, each character by itself. A link in the
+   worktree that leads into a root is not followed here, and in a folder
+   with case sensitivity turned on a name differing from a root only in
+   case is taken for the root; a write through such a link is the watch's
+   to see. A command or a patch is
    text. A run of quotes inside a word or after a drive's colon is dropped
    (`Owner''s` is `owners`), any other is read as a space, and each line is
    read whole. A line is refused when,
@@ -541,7 +548,11 @@ elsewhere is not covered until its kind names the place.
      before it writes the outcome or schedules the next turn. A change found
      there is added to that outcome's note, so a gate that writes there and
      then fails still reports it, and the watch's hold is settled on every
-     path.
+     path. An unforeseen error's saved stop carries it too.
+   - A build turn's `escalation` is read before its author is asked: a
+     change found refuses the turn as its check would, and is never handed
+     up. A clean one goes up, and its watch is closed after, a later change
+     told in the turn's log.
    - A turn that ends without reaching `checked`, failed or stopped, is
      read at `work.run_turn`'s finalization, beside `oneshot_needs.settle`.
      Its result goes into the next build turn's note.

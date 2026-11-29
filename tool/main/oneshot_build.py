@@ -808,7 +808,8 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     except (ValueError, OSError) as exc:
         why = str(exc)
     except Exception as exc:   # an unforeseen failure still stops with a reason, never leaves the stage running
-        oneshot_spec.store(repo).stop("block", why := masked(f"{type(exc).__name__}: {exc}", hide))
+        why = masked(oneshot_owner_data.joined(repo, run, f"{type(exc).__name__}: {exc}"), hide)   # the watch's too
+        oneshot_spec.store(repo).stop("block", why)
         if hide:   # the caller logs and notes what it catches: it gets the masked reason, never the values
             raise RuntimeError(why) from None
         raise

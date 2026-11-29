@@ -461,10 +461,12 @@ class Holder:
 
         try:
             if self.lease is not None and self.noted:   # stopped before its own note: an earlier one stays
-                if self.root_identity is None or (self.proof or {}).get("clean"):
+                # Nothing started (no root, no proof), or a clean end: cleared. A proof that is not clean stays,
+                # a root rolled back before its identity was read included.
+                if (self.root_identity is None and self.proof is None) or (self.proof or {}).get("clean"):
                     (self.folder / "holder").unlink(missing_ok=True)
                 else:
-                    members = self.members or [self.root_identity]
+                    members = self.members or [m for m in [self.root_identity] if m]
                     left, blind = unproven(self.proof, members)
                     self._write_note(left, blind)
                     if left or blind:

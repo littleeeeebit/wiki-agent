@@ -84,6 +84,22 @@ def joined(repo: str, run, why=""):
     return why if seen in why else type(why)(f"{why}\n\n{seen}")
 
 
+def escalated(repo, path: Path, run, spec: dict, final: str):
+    """A build turn's `escalation` (`specs._check`): its GPU jobs end and its watch is read before the author
+    sees anything. A turn that wrote the owner's data is refused as its check refuses it, never handed up; a
+    clean one goes up, and its watch closes on every way out, a later change told in the turn's log."""
+
+    from . import handoff, oneshot_build   # they import this module
+
+    gpu_boundary(run.chat)
+    if read(spec["repo"]):
+        return oneshot_build.checked(path, run, spec, final)
+    try:
+        return handoff.escalated(repo, path, run, spec, final)
+    finally:
+        joined(spec["repo"], run)
+
+
 def settle(run, path: Path) -> None:
     """At a turn's finalization (`work.run_turn`): a oneshot build turn's watch its check never closed is closed,
     and what it saw goes into the next build turn's note (`owner_note`). Any other turn has none."""
@@ -91,6 +107,7 @@ def settle(run, path: Path) -> None:
     if not ((token := getattr(run, "token", None)) and (repo := getattr(run, "repo", None))):
         return
     try:
+        gpu_boundary(getattr(run, "chat", None))   # a turn that left before its check: its GPU jobs end with it too
         store = oneshot_spec.store(repo)
         if why := close(repo, store, token):
             store.put(owner_note=why)

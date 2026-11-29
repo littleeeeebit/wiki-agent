@@ -254,29 +254,32 @@ def _refusal(hit: list[Path], tree: Path) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
-def _unprefixed(path: str) -> str:
-    """`path` with backslashes and without the extended prefix, in any case: `\\\\?\\C:\\x` is `C:\\x` and
-    `\\\\?\\unc\\server\\share` is `\\\\server\\share`."""
-
-    return re.sub(r"(?i)^\\\\\?\\(unc\\)?", lambda m: "\\\\" if m.group(1) else "", path.replace("/", "\\"))
-
-
 def _win32(path: str) -> str:
-    """`path` as Win32 opens it, for comparing: no extended prefix, `.` and `..` folded, each component without
-    its trailing dots and spaces, any case."""
+    """`path` as Win32 opens it, for comparing. A `\\\\?\\` path (any case, `UNC` too) is taken as written: only
+    its prefix goes, and `.`, `..` and trailing dots stay names, so `\\\\?\\…\\Budget.` is another folder than
+    `Budget`. Any other path, the `\\\\.\\` device form included, is normalized: `.` and `..` folded, each
+    component without its trailing dots and spaces. Case is ignored as Windows compares names, each character
+    upper-cased by itself, so `Straße` and `Strasse` stay two."""
 
-    parts = ntpath.normpath(_unprefixed(path)).split("\\")
-    return "\\".join(part.rstrip(". ") or part for part in parts).rstrip("\\").casefold()
+    path = path.replace("/", "\\")
+    literal = re.match(r"(?i)\\\\\?\\(unc\\)?", path)
+    if prefix := literal or re.match(r"(?i)\\\\\.\\(unc\\)?", path):
+        path = ("\\\\" if prefix.group(1) else "") + path[prefix.end():]
+    if not literal:
+        path = "\\".join(part.rstrip(". ") or part for part in ntpath.normpath(path).split("\\"))
+    return "".join(c.upper() if len(c.upper()) == 1 else c for c in path.rstrip("\\"))
 
 
 def within(path: str, found: list[Path], tree: Path) -> list[Path]:
     """The roots a file tool's `path` lies in. It is one literal path, so it is read exactly, not as text:
     Git Bash's leading `/c/` (forward slashes only, so a native `\\c\\` stays on the session's drive) as `c:`,
     relative to the session's folder, and as Win32 opens it. Its spelling alone decides, with no file system
-    call: a link that leads into a root is the watch's to see, as it was before this check."""
+    call: a link that leads into a root is the watch's to see, as it was before this check. A folder with case
+    sensitivity turned on is not known by spelling, so a name there that differs from a root only in case is
+    taken for the root."""
 
-    path = _unprefixed(re.sub(r"^/([a-zA-Z])(?=/|$)", r"\1:", path))
-    spelled = _win32(ntpath.join(str(tree), path))
+    path = re.sub(r"^/([a-zA-Z])(?=/|$)", r"\1:", path).replace("/", "\\")
+    spelled = _win32(path if re.match(r"\\\\[?.]\\", path) else ntpath.join(str(tree), path))
     out = []
     for root in found:
         base = _win32(str(root))

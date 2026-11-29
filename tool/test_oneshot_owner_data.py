@@ -97,6 +97,57 @@ def test_a_question_after_a_change_is_refused_rather_than_asked(owner):
     assert sent[-1][1] == "build" and "주인의 실제 데이터 폴더가 바뀌었다" in sent[-1][2]
 
 
+ESCALATION = fenced("escalation", {"conflict": "명세가 서로 맞지 않는다", "where": "S3", "question": "어느 쪽인가?"})
+
+
+def test_an_escalation_after_a_change_is_refused_rather_than_handed_up(owner):
+    tree, sent, data = owner
+    to_build(tree, sent)
+    begun(tree)
+    (data / "x").write_text("x", encoding="utf-8")
+    from main import handoff
+    with patch.object(handoff, "ask", side_effect=AssertionError("the author was asked")):
+        then = check(tree, "막혔다.\n\n" + ESCALATION)
+    assert then is not None and not o().get("escalations")
+    then()
+    assert sent[-1][1] == "build" and "주인의 실제 데이터 폴더가 바뀌었다" in sent[-1][2]
+    assert o()["owner_watch"] is None and "budget" not in watched._watches
+
+
+def test_an_escalation_ends_the_turns_gpu_jobs_and_closes_its_watch_before_and_after_the_author(owner, tmp_path,
+                                                                                                  monkeypatch):
+    tree, sent, _ = owner
+    to_build(tree, sent)
+    begun(tree)
+    monkeypatch.setenv("WIKI_AGENT_GPU_HOME", str(tmp_path / "gpu"))
+    closed, seen = [], []
+    turn = Turn()
+    turn.chat = SimpleNamespace(id="c", parent_id=None, job_uuid="ab" * 16, close=lambda: closed.append(True))
+    gpu_queue.wrapped("ab" * 16).parent.mkdir(parents=True)
+    gpu_queue.wrapped("ab" * 16).write_text("", encoding="utf-8")
+    from main import handoff
+    with patch.object(handoff, "escalated", lambda *a: seen.append(list(closed))):
+        watched.escalated("budget", tree, turn, specs.load("budget", oneshot.BRANCH), ESCALATION)
+    assert seen == [[True]] and not gpu_queue.wrapped("ab" * 16).exists()   # its CLI closed before the author
+    assert "budget" not in watched._watches   # and its watch closed after
+
+
+def test_an_unforeseen_check_failure_saves_its_stop_with_what_the_watch_saw(owner):
+    tree, sent, data = owner
+    to_build(tree, sent)
+    begun(tree)
+    stage = oneshot_build.turn_stage(o())
+
+    def broken(*a):
+        (data / "during.bin").write_text("x", encoding="utf-8")   # the check's own command wrote there, then failed
+        raise RuntimeError("임시 폴더를 지우지 못했다")
+    with patch.dict(oneshot_build.STAGES, {stage: (broken, *oneshot_build.STAGES[stage][1:])}), \
+            pytest.raises(RuntimeError):
+        check(tree)
+    detail = o()["stopped"]["detail"]
+    assert "임시 폴더를 지우지 못했다" in detail and "during.bin" in detail
+
+
 def test_a_turn_that_never_reached_its_check_tells_the_next_build_turn(owner):
     tree, _, data = owner
     begun(tree)

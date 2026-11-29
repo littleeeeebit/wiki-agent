@@ -256,8 +256,14 @@ def test_a_file_path_is_decided_by_its_own_spelling_alone(monkeypatch):
     assert owner_data.within(r"\c\fixture\AppData\Local\Budget\x.json", [root], Path(r"D:\work")) == []   # D:\c
     assert owner_data.within("/c/fixture/AppData/Local/Budget/x.json", [root], Path(r"D:\work")) == [root]
     share = Path(r"\\fileserver\profiles\localdata\Budget")
-    for prefix in ("\\\\?\\UNC\\", "\\\\?\\unc\\"):
+    for prefix in ("\\\\?\\UNC\\", "\\\\?\\unc\\", "\\\\.\\UNC\\"):
         assert owner_data.within(prefix + r"fileserver\profiles\localdata\Budget\x", [share], work) == [share]
+    assert owner_data.within("\\\\.\\" + str(root / "x.json"), [root], work) == [root]   # the device form
+    assert owner_data.within("\\\\?\\" + str(root) + ".\\x.json", [root], work) == []   # `Budget.` as written
+    assert owner_data.within(str(root) + ".\\x.json", [root], work) == [root]   # Win32 drops its dot
+    strasse = Path(r"C:\fixture\AppData\Local\Strasse")
+    assert owner_data.within(r"C:\fixture\AppData\Local\Straße\x", [strasse], work) == []   # two names to Windows
+    assert owner_data.within(r"C:\FIXTURE\appdata\LOCAL\strasse\x", [strasse], work) == [strasse]
 
 
 def test_the_watch_says_clean_changed_or_incomplete(tree, tmp_path):

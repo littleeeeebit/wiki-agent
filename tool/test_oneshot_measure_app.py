@@ -567,9 +567,14 @@ class Backend:
     def __init__(self, clean: bool = True, paused: threading.Event | None = None,
                  release: threading.Event | None = None):
         self.clean, self.resumed, self.paused, self.release = clean, False, paused, release
+        self.roots, self.stray, self.refuse = [], [], False
 
     def start(self, argv, cwd, env, desktop, log, before_resume=None, last=None, gate=None):
+        if self.refuse:   # created, its identity unread, rolled back with its exit unconfirmed
+            self.stray.append({"pid": 1, "handle": None})
+            raise owned_job.Refused("cannot read the identity of serve before it runs")
         root = {"pid": 1, "created": 1, "exe": "serve.exe"}
+        self.roots.append({"pid": 1, "identity": root, "handle": None})
         before_resume(root)
         with gate if gate is not None else contextlib.nullcontext():
             last()
@@ -598,6 +603,15 @@ def backend(tmp_path: Path, job: Backend, halt, holder) -> None:
             contextlib.contextmanager(product.owned_backend)(["serve"], tmp_path, {}, "http://127.0.0.1:9/h", 5,
                                                              halt, tmp_path / "serve.log", {}, holder):
         pass
+
+
+def test_a_start_rolled_back_unconfirmed_still_gives_the_holder_its_end_proof(tmp_path):
+    job, proofs = Backend(clean=False), []
+    job.refuse = True
+    holder = types.SimpleNamespace(root=lambda identity: None, ended=proofs.append)
+    with pytest.raises(ValueError, match="묶어 둘 수 없었다"):
+        backend(tmp_path, job, measure.Halted(), holder)
+    assert len(proofs) == 1 and not proofs[0]["clean"]   # the next holder waits on it, never takes the lease over it
 
 
 def test_a_stop_accepted_while_the_backend_is_prepared_never_resumes_it(tmp_path):

@@ -138,7 +138,7 @@ def owned_backend(argv: list[str], path: Path, env: dict, health: str, seconds: 
         import psutil  # noqa: F401  (`vouched` reads the listeners with it)
     except ImportError:
         raise ValueError("psutil 이 설치되지 않았다 — `pip install -r requirements-chat.txt` 로 다시 설치한다") from None
-    job = owned_job.Job()
+    job, proven = owned_job.Job(), False
 
     def last() -> None:   # under the start's gate, through the resume: a stop accepted by now never runs it
         if halt.is_set():
@@ -156,12 +156,16 @@ def owned_backend(argv: list[str], path: Path, env: dict, health: str, seconds: 
                       health, seconds, halt, log, hide)
             yield
         finally:   # judged here, as the PC program's: a failed launch never hides an unended backend
-            proof = job.end(END_SECONDS)
+            proof, proven = job.end(END_SECONDS), True
             if holder is not None:
                 holder.ended(proof)
             if not proof["clean"]:   # the owner's stop; the launch's own failure stays as its context
                 raise RuntimeError(f"백엔드를 끝내지 못했다 — {'; '.join(proof.get('reasons') or [])}")
     finally:
+        # A start that failed after its process existed (rolled back, perhaps unconfirmed): its end is proven for
+        # the holder too, so the next job never takes the lease over an exit nobody saw.
+        if holder is not None and not proven and (job.roots or job.stray):
+            holder.ended(job.end(END_SECONDS))
         job.close()
 
 
