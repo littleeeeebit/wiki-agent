@@ -202,6 +202,23 @@ def test_an_unforeseen_check_failure_saves_its_stop_with_what_the_watch_saw(owne
     assert "임시 폴더를 지우지 못했다" in detail and "during.bin" in detail
 
 
+def test_a_refusal_whose_count_cannot_be_saved_leaves_the_turns_end_its_stop_and_reason(owner):
+    tree, sent, data = owner
+    to_build(tree, sent)
+    begun(tree)
+    stage, real, turn = oneshot_build.turn_stage(o()), oneshot_spec.store, Turn()
+
+    def unsaved(repo):   # the attempt count's save fails
+        store = real(repo)
+        put = store.put
+        store.put = lambda **fields: (_ for _ in ()).throw(OSError("disk")) if "attempts" in fields else put(**fields)
+        return store
+    with patch.dict(oneshot_build.STAGES, {stage: (lambda *a: "게이트 실패 — x", *oneshot_build.STAGES[stage][1:])}), \
+            patch.object(oneshot_spec, "store", unsaved), pytest.raises(OSError):
+        oneshot_build.checked(tree, turn, specs.load("budget", oneshot.BRANCH), "끝")
+    assert turn.checked is False and "게이트 실패" in turn.stop_detail
+
+
 def test_a_refusals_attempt_count_read_that_fails_still_sends_the_watched_refusal(owner):
     tree, sent, data = owner
     to_build(tree, sent)

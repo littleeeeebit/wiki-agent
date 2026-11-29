@@ -324,7 +324,8 @@ def test_an_unrecorded_publication_whose_stop_fails_too_leaves_the_turns_end_to_
     with patch.object(specs, "sh", Remote()), patch.object(specs, "save", broken), \
             patch.object(oneshot.Store, "stop", unstoppable), pytest.raises(OSError):
         oneshot_build.checked(tree, turn, spec(), SUMMARIZED)
-    assert turn.checked is False   # the turn's end (`Turn.finish`) saves its stop with its charge
+    assert turn.checked is False   # the turn's end (`Turn.finish`) saves its stop with its charge, and its detail
+    assert "게시를 기록하지 못했다" in turn.stop_detail and "준비 완료일 수 있다" not in turn.stop_detail
 
 
 def test_the_backends_draft_pr_left_a_draft_stops_s8_instead_of_finishing(finished):

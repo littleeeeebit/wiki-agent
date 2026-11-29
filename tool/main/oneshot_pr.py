@@ -738,10 +738,12 @@ def handed(path: Path, run, spec: dict, final: str):
             if oneshot_owner_data.read(repo):
                 kept = "; ".join(c for c in (oneshot_publish.drafted(path, fresh["pr"]["number"]), unsure) if c)
                 seen = oneshot_owner_data.read(repo)   # after the draft's own GitHub commands too
-                oneshot_spec.store(repo).stop(STAGE, f"{seen} — {kept}, 준비 완료일 수 있다" if kept else seen)
+                run.stop_detail = f"{seen} — {kept}, 준비 완료일 수 있다" if kept else seen   # unsaved: the turn's end's
+                oneshot_spec.store(repo).stop(STAGE, run.stop_detail)
                 return None
             if why:
-                oneshot_spec.store(repo).stop(STAGE, f"PR #{fresh['pr']['number']} 의 초안을 풀지 못했다 — {unsure}, 준비 완료일 수 있다")
+                run.stop_detail = f"PR #{fresh['pr']['number']} 의 초안을 풀지 못했다 — {unsure}, 준비 완료일 수 있다"
+                oneshot_spec.store(repo).stop(STAGE, run.stop_detail)
                 return None
             # Clean after its last command: only now the spec's `PR #n` is saved, with the run's `done`; a save that
             # fails stops the stage, resumable. The result row and the notice follow, neither able to undo them.
@@ -758,12 +760,8 @@ def handed(path: Path, run, spec: dict, final: str):
                     kept = f"초안으로 되돌리지 못했다 ({type(again).__name__})"
                 said = [f"PR #{n} 의 게시를 기록하지 못했다 — {type(exc).__name__}: {exc}",
                         kept and f"{kept}, 준비 완료일 수 있다", oneshot_owner_data.read(repo)]
-                try:
-                    oneshot_spec.store(repo).stop(STAGE, masked("\n\n".join(s for s in said if s),
-                                                                getattr(run.chat, "hide", None)))
-                except Exception:
-                    run.checked = False   # unrecorded too: the turn's end saves its own stop with its charge
-                    raise
+                run.stop_detail = masked("\n\n".join(s for s in said if s), getattr(run.chat, "hide", None))
+                oneshot_spec.store(repo).stop(STAGE, run.stop_detail)   # unsaved, the turn's end saves it
                 return None
             try:
                 specs.announced(specs.channels.repo_for(repo), done)

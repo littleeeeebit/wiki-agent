@@ -94,7 +94,8 @@ class Turn(work.Run):
             current = store.get()
             mine = (current.get("inflight") or {}).get("turn") == self.token
             stop = {"working": None, "stopped": {   # in the same save as its charge: never one without the other
-                "reason": "restart" if runtime.stopping.is_set() else "block", "detail": f"작업 턴이 멈췄다 — {error}",
+                "reason": "restart" if runtime.stopping.is_set() else "block",
+                "detail": getattr(self, "stop_detail", None) or f"작업 턴이 멈췄다 — {error}",   # a check's own
                 "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
             store.put(**({"inflight": None} if mine else {}), **stop,
                       spend=charged(current.get("spend"), self.stage, self.codex,
@@ -788,6 +789,9 @@ def checked(path: Path, run, spec: dict, final: str):
     why = why or oneshot_owner_data.read(repo)   # the build session's own window, before any check runs or saves
     try:
         return judged_turn(path, run, spec, final, stage, hide, why)
+    except BaseException:   # an outcome write that raised: the turn's end saves its stop (`stop_detail`, if any)
+        run.checked = False
+        raise
     finally:   # a way out that did not judge the watch (a hand-over, a question, a raise): closed and told
         oneshot_owner_data.joined(repo, run)
 
@@ -824,6 +828,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         held = kind_held(oneshot_spec.spec_of(repo)["oneshot"])   # the pass left the run at its kind's stop: no next
         return None if held else unless_stopped(run, repo, lambda: after(repo))
     specs.note(run, why)
+    run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
     was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
     attempts = int(was.get("attempts") or 0) + (type(why) is str and (stage != "build" or was.get("turn_head") != now))
     store.put(attempts=attempts)   # `working` stays until the turn goes: a restart in between is recovered
