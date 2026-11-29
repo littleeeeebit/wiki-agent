@@ -258,8 +258,24 @@ def test_a_repair_an_earlier_version_sent_quoteless_goes_back_to_the_owners_ques
     old = {k: v for k, v in runs[-1]["input_error"].items() if k != "given"}
     oneshot_spec.saved("budget", oneshot={"measures": [*runs[:-1], {**runs[-1], "input_error": old}], "fix": "measure",
                                           "stopped": {"reason": "restart", "detail": "x", "state": "measure"}})
+    question = {"reason": "asked", "detail": "어느 쪽인가?", "state": "measure", "turn": "t1"}
+    oneshot_spec.saved("budget", oneshot={"stopped": question})
+    measure.earlier_text_dispute("budget", o())   # a question the build put to the owner stays theirs to answer
+    assert o()["fix"] == "measure" and o()["stopped"] == question
+    oneshot_spec.saved("budget", oneshot={"stopped": {"reason": "restart", "detail": "x", "state": "measure"}})
     measure.earlier_text_dispute("budget", o())
     assert o()["fix"] is None and o()["stopped"]["reason"] == "measure-input" and o()["stopped"]["detail"] == old["asked"]
+
+
+def test_a_kept_words_file_that_is_not_utf8_sends_the_repair_without_the_quote(at_measure):
+    _, sent = at_measure
+    given(url="주소는 프로그램이 스스로 찾아야 한다.")
+    measure.measure("budget", "owner")
+    last = o()["measures"][-1]
+    (oneshot_spec.store("budget").folder / "measure" / last["folder"] / measure.GIVEN).write_bytes(b"\xff\xfe\xfa")
+    turns = len(sent)
+    measure.start("budget", measure.Start(head=o()["built_head"], n=last["n"]))
+    assert o()["working"] == "build" and len(sent) == turns + 1 and "kept the input as it is" in sent[-1][2]
 
 
 def test_the_kept_words_live_beside_the_measurement_never_in_its_record(at_measure):

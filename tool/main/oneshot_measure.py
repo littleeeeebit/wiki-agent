@@ -423,7 +423,7 @@ def fixing(spec: dict) -> str:
         kept_text = oneshot_spec.store(spec["repo"]).folder / "measure" / last.get("folder", "") / GIVEN
         try:
             typed = kept_text.read_text(encoding="utf-8") if (bad or {}).get("given") is True and plain(kept_text) else ""
-        except OSError:
+        except (OSError, ValueError):   # unreadable, or not UTF-8: the turn goes without the quote, never stuck
             typed = ""
         why = (f"The {'server' + chr(39) + 's own ' if auto else ''}real measurement of HEAD `{last['head']}` failed: "
                + (f"the measuring script reported the owner's input `{bad['input']}` as wrong: {bad['why']}\n\nThe owner "
@@ -713,10 +713,13 @@ oneshot_spec.VIEWS.append(shown)   # the screen's fields, in `oneshot_kept`
 
 def earlier_text_dispute(repo: str, o: dict) -> None:
     """A repair an earlier version sent for a `text` dispute it kept no words of goes back to the owner's question:
-    `[실측 시작]` then measures again (`kept_input`), and the repair that follows quotes them."""
+    `[실측 시작]` then measures again (`kept_input`), and the repair that follows quotes them. Only a repair the
+    restart cut, or one with no stop: a question the build put to the owner is theirs to answer first."""
 
     last = (o.get("measures") or [None])[-1]
     bad = (last or {}).get("input_error") or {}
+    if (o.get("stopped") or {}).get("reason", "restart") != "restart":
+        return
     if last and o.get("fix") == "measure" and last["head"] == o.get("built_head") and last["status"] == "input" \
             and bad.get("kind") == "text" and "given" not in bad:
         oneshot_spec.saved(repo, oneshot={"fix": None, "working": None, "stopped": {
