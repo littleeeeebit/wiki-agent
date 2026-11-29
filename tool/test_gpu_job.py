@@ -103,6 +103,16 @@ def test_both_kinds_and_a_cpu_torch(repo, tmp_path, monkeypatch):
         assert gpu_job.kind(words, cwd, roots) in ("inspect", "builtin"), words
 
 
+def test_a_powershell_literal_is_no_program_whatever_shares_its_name(tmp_path, monkeypatch):
+    (tmp_path / "@.exe").write_bytes(b"")   # a file named like the literal's opening, on the path
+    (tmp_path / "@").write_bytes(b"")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    payload = {"tool_name": "PowerShell", "tool_input": {"command": "$map=@{powershell='value'}; Write-Output $map"},
+               "cwd": str(tmp_path)}
+    found, dialect = gpu_job.programs(payload, "claude")
+    assert dialect == "ps" and [w for w, _ in found] == [["Write-Output", "$map"]]
+
+
 def test_a_program_in_a_worktree_is_a_gpu_job(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "elsewhere"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
@@ -122,10 +132,6 @@ def test_a_program_in_a_worktree_is_a_gpu_job(tmp_path, monkeypatch):
     (top / "bin" / "timeout.exe").write_bytes(b"")   # named like a wrapper: never stripped as one
     assert gpu_job.kind(["./bin/timeout.exe"], str(top), {}) == "gpu"
     assert gpu_job.kind(["env", "A=1", "./bin/timeout.exe", "5"], str(top), {}) == "gpu"
-    assert gpu_job.kind(["@", "{...}"], str(top), {}) == "builtin"   # a PowerShell `@{...}` literal
-    (top / "@.exe").write_bytes(b"")   # a program named `@`: judged by where it resolves, never exempted
-    monkeypatch.setenv("PATH", str(top))
-    assert gpu_job.kind(["@", "{...}"], str(top), {}) == "gpu"
 
 
 def test_a_program_is_a_gpu_job_when_any_directory_it_may_run_in_makes_it_one(tmp_path, monkeypatch):
