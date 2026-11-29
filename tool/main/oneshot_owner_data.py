@@ -38,10 +38,10 @@ def said(entry: tuple, result: dict) -> str:
     """A watch's verdict masked with its session's mask (`chat.hide`, set as the turn is sent): its paths can spell
     a credential the turn held, and the text is saved and sent on."""
 
-    text = owner_data.reason(result)
-    for hide in (getattr(entry[3], "hide", None), *entry[4]):   # the session's, then each launch's inside the window
-        text = masked(text, hide)
-    return text
+    every = {}   # the session's and each launch's inside the window, matched together, the longest value first
+    for hide in (*entry[4], getattr(entry[3], "hide", None)):
+        every |= hide or {}
+    return masked(owner_data.reason(result), every)
 
 
 def also(repo: str, hide: dict[str, str] | None) -> None:

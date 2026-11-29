@@ -265,6 +265,18 @@ def test_a_build_watch_verdict_is_masked_with_its_sessions_mask_before_it_is_sav
     watched.also("budget", {launched: "<M1>"})
     (data / f"{launched}.txt").write_text("x", encoding="utf-8")
     assert "<M1>.txt" in watched.read("budget") and launched not in watched.read("budget")
+    watched.also("budget", {"hunter2secretXYZ": "<M2>"})   # a launch's longer value holding the session's
+    (data / "hunter2secretXYZ.txt").write_text("x", encoding="utf-8")
+    assert "<M2>.txt" in watched.read("budget") and "XYZ" not in watched.read("budget")
+
+
+def test_a_late_stop_of_a_measurement_says_its_own_attempts_verdict(measured):
+    halt = measure.Halted()
+    halt.seen, store = "이 턴 동안 주인의 실제 데이터 폴더가 바뀌었다 — `x`", oneshot_spec.store("budget")
+    halt.set()
+    with patch.dict(measure.HALTS, {"budget": halt}):
+        assert measure.moved_repair("budget", store, "작업트리가 바뀌었다") is None   # the tree-moved callback
+    assert "주인의 실제 데이터 폴더가 바뀌었다" in o()["stopped"]["detail"]
 
 
 def stubbed(told: list):

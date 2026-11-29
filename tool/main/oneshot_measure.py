@@ -270,6 +270,7 @@ def measure(repo: str, mode: str | None = None) -> None:
                 found = report_of(raw, plan, hide)
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
+        halt.seen = seen   # this attempt's (`halt` is fresh per start): every later stop of it says it (`halted`)
         if seen:   # whatever ends this measurement (a stop, a hand-over, a moved tree), the next build turn is told,
             was = store.get().get("owner_note")   # after what an earlier retry's watch saw
             store.put(owner_note=was if was and seen in was else "; ".join(filter(None, [was, seen])))
@@ -321,7 +322,7 @@ def moved_repair(repo: str, store, why: str, _build: str = "build"):   # `holdin
         return repair(repo, {"moved": why}, "moved")
 
 
-def halted(repo: str, store, hide: dict[str, str] | None = None, seen: str = "") -> bool:
+def halted(repo: str, store, hide: dict[str, str] | None = None) -> bool:
     """A stop the owner pressed, or the server going down, saved as the measurement's; read under `oneshot._lock`,
     which `stop` sets it under too."""
 
@@ -329,7 +330,7 @@ def halted(repo: str, store, hide: dict[str, str] | None = None, seen: str = "")
         return False
     store.stop("measure", "; ".join(filter(None, [masked(   # the watch's verdict this attempt saw, said too
         "사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
-        else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), seen])))
+        else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), getattr(halt, "seen", "")])))
     return True
 
 
@@ -353,7 +354,7 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
                 and not runtime.stopping.is_set():   # the owner spoke: their words are taken in, then built
             from . import oneshot_tell   # it imports this module's neighbours
             return lambda: oneshot_tell.handoff(store)   # run once `holding` lets the tree go
-        if halted(repo, store, hide, record.get("watch", "")):
+        if halted(repo, store, hide):
             return None
         if changes(repo, since[0]) != since[1]:   # every sentence the owner reads masked whole (13e)
             record = {**record, "status": "stale", "error": masked("; ".join(filter(None, [   # a watch's verdict kept

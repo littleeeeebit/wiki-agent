@@ -626,10 +626,11 @@ elsewhere is not covered until its kind names the place.
      the measurement (a hand-over to the owner's words, a moved worktree
      included), the next build turn is told it (`owner_note`), after what
      an earlier retry's watch saw, while each stop says only its own
-     attempt's. A build session's verdict is masked with that session's
-     mask, and with the mask of a launch inside its window that holds a
-     measurement's secrets (`serve_check`), before it is saved, sent or
-     stopped on.
+     attempt's, a late stop through the moved-tree or hand-over callback
+     included. A build session's verdict is masked with that session's
+     mask and the mask of a launch inside its window that holds a
+     measurement's secrets (`serve_check`), matched together, the longest
+     value first, before it is saved, sent or stopped on.
    - Stated limit (the owner's call, 2026-11-29, by frequency): the note is
      cleared as the next build turn is recorded, before `work.begin` takes
      it. A send refused in between (the server going down at that moment)
