@@ -619,7 +619,10 @@ elsewhere is not covered until its kind names the place.
    - The server's measurements of the product, the PC measurement and the
      trial, watch the same roots over their run. A change fails that
      measurement with the folder and the paths, as a failed metric does,
-     even when the script's report also names a wrong input.
+     even when the script's report also names a wrong input. Its verdict is
+     masked like the script's output, and is kept beside a teardown error,
+     an unreadable folder copy or a secret changed meanwhile, whose own
+     stop still stands.
 6. Whose change. A change in a build session's window is taken as the
    build's. The product is under construction and its installer is this
    run's own output, so no other writer is expected. A change shows only

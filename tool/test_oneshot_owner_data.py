@@ -4,6 +4,7 @@ GPU jobs ended at its check (plan 15a)."""
 import os
 import threading
 import time
+import json
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -359,6 +360,29 @@ def test_a_change_to_the_owners_folder_fails_the_servers_measurement(measured, w
     assert record["status"] == "failed" and "주인의 실제 데이터 폴더가 바뀌었다" in record["error"]
     assert "input_error" not in record
     assert "state.db" in record["error"] and sent[-1][1] == "build"
+
+
+@pytest.mark.parametrize("then", ["teardown", "stale"])
+def test_a_measurements_watch_verdict_is_masked_and_kept_past_a_teardown_error_or_a_stale_result(measured, then):
+    tree, sent, data = measured
+    real, env = measure.product.started, measure.env_of
+    secret = "hunter2secret"   # held in the measurement's mask, and part of a path the program writes
+
+    @contextmanager
+    def writing(*a, **k):
+        with real(*a, **k) as build:
+            (data / f"{secret}.db").write_text("x", encoding="utf-8")
+            yield build
+        if then == "teardown":   # the program's exit is not proven
+            raise RuntimeError("exit unproven")
+
+    with patch.object(measure.product, "started", writing), \
+            patch.object(measure, "env_of", lambda *a: (env(*a)[0], {**env(*a)[1], secret: "<KEY>"})), \
+            patch.object(measure, "changes", (lambda r, e: object()) if then == "stale" else measure.changes):
+        measure.measure("budget", "owner")
+    detail = o()["stopped"]["detail"]
+    assert "주인의 실제 데이터 폴더가 바뀌었다" in detail and "<KEY>.db" in detail and secret not in detail
+    assert secret not in json.dumps(o().get("measures") or [], ensure_ascii=False)
 
 
 def test_a_measurement_behind_another_gpu_job_shows_its_place_and_starts_after_it(measured):

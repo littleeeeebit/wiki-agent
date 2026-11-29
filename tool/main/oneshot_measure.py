@@ -264,16 +264,17 @@ def measure(repo: str, mode: str | None = None) -> None:
         except Exception as exc:   # unforeseen: a masked owner stop once the folder is dealt with
             failed = exc
         finally:
-            seen = owner_data.reason(watch.close())   # a change fails this measurement as a metric does
+            seen = masked(owner_data.reason(watch.close()), hide)   # a change fails it as a metric does; masked
             try:
                 found = report_of(raw, plan, hide)
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
-            store.stop("measure", left)
+            store.stop("measure", "; ".join(filter(None, [left, seen])))   # a change it saw is said too
             return None
         if failed:   # unforeseen, a launch error naming an input included: its text masked like every other reason
-            store.stop("measure", f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}")
+            store.stop("measure", "; ".join(filter(None, [
+                f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}", seen])))
             return None
         if found.get("io"):   # the report could not be read off the disk: the owner's, the build is not charged
             store.stop("measure", found["io"])
@@ -288,7 +289,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         found = found if not cut else {"error": cut}
         if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
             found = {k: v for k, v in found.items() if k != "input_error"} \
-                | {"error": "; ".join(filter(None, [found.get("error"), seen]))}
+                | {"error": "; ".join(filter(None, [found.get("error"), seen])), "watch": seen}
         record |= found | {"clips": clips_of(out, hide), "code": code}
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
@@ -349,7 +350,8 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
         if halted(repo, store, hide):
             return None
         if changes(repo, since[0]) != since[1]:   # every sentence the owner reads masked whole (13e)
-            record = {**record, "status": "stale", "error": masked("실측하는 동안 비밀 값이 바뀌었다 — [실측 시작]으로 다시 잰다", hide)}
+            record = {**record, "status": "stale", "error": masked("; ".join(filter(None, [   # a watch's verdict kept
+                "실측하는 동안 비밀 값이 바뀌었다 — [실측 시작]으로 다시 잰다", record.get("watch")])), hide)}
         return result(repo, store, record, hide)
 
 
