@@ -1105,6 +1105,18 @@ def measurement():
         assert posted[-1] == ("measure/inputs/M1", {"value": "123.apps.googleusercontent.com", "head": head,
                                                     "env": "GOOGLE_CLIENT_ID", "kind": "secret"}), posted
         expect(box).to_have_value("")
+        # The server starts a measurement of its own while this screen polls nothing (it last read an idle run):
+        # the feed's announcement alone takes the start button away, and gives it back when that run ends.
+        views["measure-demo"]["working"] = "measure"
+        views["measure-demo"]["measure"]["running"] = {"n": 1, "mode": "auto", "ts": time.time() - 20,
+                                                       "cut": time.time() + 900, "ended": False}
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(page.get_by_role("region", name="실측 중")).to_be_visible()
+        expect(start).to_have_count(0)
+        views["measure-demo"]["working"] = None
+        views["measure-demo"]["measure"].pop("running")
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(start).to_be_enabled()
         with posting(page):
             start.click()
         assert posted[-1] == ("measure/start", {"head": head, "n": 0}), posted   # no result shown yet

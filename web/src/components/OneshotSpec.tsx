@@ -108,6 +108,18 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     }, 1500)
     return () => window.clearInterval(timer)
   }, [repo, working])
+  // The poll above stops at a read that caught the run between two steps; the server goes on (a failed automatic
+  // measurement, its repair, the next measurement) and the feed announces each save. Read again on those, so the
+  // screen never sits on a start button for a step the server already runs.
+  useEffect(() => {
+    const again = () => {
+      const at = acted.current
+      api.view(repo).then((v) => { if (acted.current === at) setView(v) }).catch(() => {})
+    }
+    const on = ['spec-changed', 'focus', 'server-resync']
+    on.forEach((name) => window.addEventListener(name, again))
+    return () => on.forEach((name) => window.removeEventListener(name, again))
+  }, [repo])
 
   /** Whether the server took it: a refused answer stays in its box to be sent again. */
   async function act(fn: () => Promise<SpecView>) {
