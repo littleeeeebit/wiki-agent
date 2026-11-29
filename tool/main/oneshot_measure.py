@@ -415,10 +415,15 @@ def fixing(spec: dict) -> str:
         return ""
     if last["status"] in ("failed", "input"):
         auto, bad = last.get("mode") == "auto", last.get("input_error")
+        # A text the owner kept is their own words: a sentence where a value was asked is them saying what they mean.
+        typed = (kept(spec).get(bad.get("env")) or {}).get("value") if bad and bad.get("kind") == "text" else None
         why = (f"The {'server' + chr(39) + 's own ' if auto else ''}real measurement of HEAD `{last['head']}` failed: "
                + (f"the measuring script reported the owner's input `{bad['input']}` as wrong: {bad['why']}\n\nThe owner "
                   "was shown this and kept the input as it is: it stands. Check it against the real service outside "
                   "the code that refused it and fix the program, or name that check in `checked` (contract below).\n\n"
+                  + (f"What the owner put in that box, in their own words:\n\n> {typed}\n\nWhere it is not the value "
+                     "the input asks for, it is the owner telling you what they mean: read it against the requirements "
+                     "and the contract below before you change anything.\n\n" if typed else "")
                   if bad else f"{failure(last)}.\n\n")
                + ("Only the metrics that failed are below; those that need a person were not judged in this "
                   "measurement.\n\n" if auto else "")

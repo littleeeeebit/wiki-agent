@@ -28,7 +28,9 @@ SCRIPT = '''import json, os, pathlib, sys
 
 out = pathlib.Path(sys.argv[1])
 key = os.environ.get("ENV", "")'''.replace("ENV", ENV) + '''
-if key.startswith("wrong"):
+if not os.environ.get("BUDGET_URL", "").startswith("https://"):
+    report = {"input_error": {"input": "M1", "why": "주소가 아니다"}}
+elif key.startswith("wrong"):
     report = {"input_error": {"input": "M2", "why": "the service refused key " + key}}
     if pathlib.Path(__file__).with_name("checked.txt").exists():   # what a build turn adds once a check shows it
         report["input_error"]["checked"] = {"how": "서비스에 직접 물었다", "answer": "키 " + key + " 를 모른다고 했다"}
@@ -214,6 +216,17 @@ def test_a_failed_measurement_or_a_refusal_is_repaired_by_the_build_agent_inside
         oneshot_spec.resume("budget")
     assert len(sent) == turns + 1, "[재개] sends the repair's build turn again, never only clears the stop"
     assert o()["stage"] == "measure" and sent[-1][1] == "build" and "목소리가 끊긴다" in sent[-1][2]
+
+
+def test_a_sentence_the_owner_keeps_in_a_text_input_reaches_the_build_in_their_words(at_measure):
+    _, sent = at_measure
+    words = "주소는 프로그램이 스스로 찾아야 한다."
+    given(url=words)
+    measure.measure("budget", "owner")
+    last = o()["measures"][-1]
+    assert o()["stopped"]["reason"] == "measure-input" and last["input_error"]["input"] == "M1"
+    measure.start("budget", measure.Start(head=o()["built_head"], n=last["n"]))
+    assert o()["working"] == "build" and f"> {words}" in sent[-1][2], "the owner's sentence, not only the script's why"
 
 
 def test_an_input_the_script_calls_wrong_stops_for_the_owner_and_a_new_value_measures_again_at_once(at_measure):
