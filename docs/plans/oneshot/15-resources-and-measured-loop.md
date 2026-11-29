@@ -260,7 +260,10 @@ npm `node.exe` shim above the native Codex, for one), and the server knows
 the name it gave its CLI, so both name the same session without looking at
 processes. A session without the variable, outside the app, writes no mark,
 and nothing would read one. The command cannot start before the hook
-returns, so a runner never exists without its mark. If the mark cannot be
+returns, so a runner never exists without its mark. The hook first opens
+the session's own named job: a CLI whose containment failed has the name
+and no job, so its mark would read as a closed session's, and the call is
+refused. If the mark cannot be
 written, the hook refuses the call with that reason; nothing after a call
 is judged a GPU job falls back to letting the original through, whatever
 fails (an exception there is a refusal, not the hooks' usual open
@@ -322,7 +325,10 @@ One protocol serves the runners and the server alike, in
   rolled back before its identity was taken). That holds even when the same
   proof also names known processes; they stay in the note for diagnosis,
   but their exit never clears it. Only the lease's owner ever writes or
-  clears the note. Every
+  clears the note. An unproven end's note is written before the lease is
+  released; while the write fails, the holder keeps the lease and tries
+  again, so the next holder never reads the start's note in its place. A
+  proof whose own reading raised counts as covering nothing. Every
   acquisition, abandoned or not, reads the note right after it owns the
   lease. Windows may have destroyed the mutex with its last handle, so a
   fresh acquisition can follow a crash, and the note is what tells. A note
