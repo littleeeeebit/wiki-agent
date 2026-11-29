@@ -28,7 +28,9 @@ SCRIPT = '''import json, os, pathlib, sys
 
 out = pathlib.Path(sys.argv[1])
 key = os.environ.get("ENV", "")'''.replace("ENV", ENV) + '''
-if key.startswith("wrong"):
+if not os.environ.get("BUDGET_URL", "").startswith("https://"):
+    report = {"input_error": {"input": "M1", "why": "주소가 아니다"}}
+elif key.startswith("wrong"):
     report = {"input_error": {"input": "M2", "why": "the service refused key " + key}}
     if pathlib.Path(__file__).with_name("checked.txt").exists():   # what a build turn adds once a check shows it
         report["input_error"]["checked"] = {"how": "서비스에 직접 물었다", "answer": "키 " + key + " 를 모른다고 했다"}
@@ -214,6 +216,97 @@ def test_a_failed_measurement_or_a_refusal_is_repaired_by_the_build_agent_inside
         oneshot_spec.resume("budget")
     assert len(sent) == turns + 1, "[재개] sends the repair's build turn again, never only clears the stop"
     assert o()["stage"] == "measure" and sent[-1][1] == "build" and "목소리가 끊긴다" in sent[-1][2]
+
+
+def test_a_sentence_the_owner_keeps_in_a_text_input_reaches_the_build_in_their_words(at_measure):
+    _, sent = at_measure
+    words = "주소는 프로그램이 스스로 찾아야 한다."
+    given(url=words)
+    measure.measure("budget", "owner")
+    last = o()["measures"][-1]
+    assert o()["stopped"]["reason"] == "measure-input" and last["input_error"]["input"] == "M1"
+    measure.start("budget", measure.Start(head=o()["built_head"], n=last["n"]))
+    assert o()["working"] == "build" and f"> {words}" in sent[-1][2], "the owner's sentence, not only the script's why"
+    # A repair stopped on the way, the text changed meanwhile: `[재개]` quotes the words that were measured.
+    oneshot_spec.saved("budget", oneshot={"working": None, "stopped": {"reason": "restart", "detail": "x", "state": "measure"}})
+    measure.give("budget", "M1", measure.Value(value="나중에 바꾼 문장", head=o()["built_head"], env="BUDGET_URL", kind="text"))
+    turns = len(sent)
+    with patch.object(measure.oneshot_build, "send", lambda *a: sent.append(a)):
+        oneshot_spec.resume("budget")
+    assert len(sent) == turns + 1 and f"> {words}" in sent[-1][2] and "나중에 바꾼 문장" not in sent[-1][2]
+
+
+def test_a_text_dispute_saved_before_its_words_were_kept_is_measured_once_more(at_measure):
+    _, sent = at_measure
+    words = "주소는 프로그램이 스스로 찾아야 한다."
+    given(url=words)
+    measure.measure("budget", "owner")
+    runs = o()["measures"]
+    old = {k: v for k, v in runs[-1]["input_error"].items() if k != "given"}   # what an earlier version saved
+    oneshot_spec.saved("budget", oneshot={"measures": [*runs[:-1], {**runs[-1], "input_error": old}]})
+    turns = len(sent)
+    with patch.object(measure, "launch", lambda *a: oneshot_spec.saved("budget", oneshot={"measured": True}) and None):
+        measure.start("budget", measure.Start(head=o()["built_head"], n=runs[-1]["n"]))
+    assert o().get("measured") and len(sent) == turns and o()["working"] != "build", "measured, not sent quoteless"
+
+
+def test_a_repair_an_earlier_version_sent_quoteless_goes_back_to_the_owners_question_at_start_up(at_measure):
+    _, sent = at_measure
+    given(url="주소는 프로그램이 스스로 찾아야 한다.")
+    measure.measure("budget", "owner")
+    runs = o()["measures"]
+    old = {k: v for k, v in runs[-1]["input_error"].items() if k != "given"}
+    oneshot_spec.saved("budget", oneshot={"measures": [*runs[:-1], {**runs[-1], "input_error": old}], "fix": "measure",
+                                          "stopped": {"reason": "restart", "detail": "x", "state": "measure"}})
+    question = {"reason": "asked", "detail": "어느 쪽인가?", "state": "measure", "turn": "t1"}
+    oneshot_spec.saved("budget", oneshot={"stopped": question})
+    measure.earlier_text_dispute("budget", o())   # a question the build put to the owner stays theirs to answer
+    assert o()["fix"] == "measure" and o()["stopped"] == question
+    oneshot_spec.saved("budget", oneshot={"stopped": {"reason": "restart", "detail": "x", "state": "measure"}})
+    measure.earlier_text_dispute("budget", o())
+    assert o()["fix"] is None and o()["stopped"]["reason"] == "measure-input" and o()["stopped"]["detail"] == old["asked"]
+
+
+def test_a_kept_words_file_that_is_not_utf8_sends_the_repair_without_the_quote(at_measure):
+    _, sent = at_measure
+    given(url="주소는 프로그램이 스스로 찾아야 한다.")
+    measure.measure("budget", "owner")
+    last = o()["measures"][-1]
+    (oneshot_spec.store("budget").folder / "measure" / last["folder"] / measure.GIVEN).write_bytes(b"\xff\xfe\xfa")
+    turns = len(sent)
+    measure.start("budget", measure.Start(head=o()["built_head"], n=last["n"]))
+    assert o()["working"] == "build" and len(sent) == turns + 1 and "kept the input as it is" in sent[-1][2]
+
+
+def test_the_kept_words_live_beside_the_measurement_never_in_its_record(at_measure):
+    words = "주소는 프로그램이 스스로 찾아야 한다."
+    given(url=words)
+    measure.measure("budget", "owner")
+    last = o()["measures"][-1]
+    assert last["input_error"]["given"] is True and words not in json.dumps(last, ensure_ascii=False)
+    folder = oneshot_spec.store("budget").folder / "measure" / last["folder"]
+    assert (folder / measure.GIVEN).read_text(encoding="utf-8") == words
+
+
+def test_a_text_input_whose_name_looks_like_a_credential_is_not_masked_as_one(at_measure):
+    words = "작성자는 프로그램이 스스로 찾아야 한다"
+    oneshot_spec.saved("budget", oneshot={"measure_given": {"AUTHOR_NAME": {"value": words, "what": "작성자"}}})
+    plan = {"inputs": [{"id": "M1", "what": "작성자", "kind": "text", "env": "AUTHOR_NAME"}]}
+    env, hide = measure.env_of(spec(), plan, {"OTHER_TOKEN": "t" * 12})
+    assert env["AUTHOR_NAME"] == words and words not in hide and "t" * 12 in hide
+    # A text input the owner has not given leaves what the name held a credential, masked as before.
+    unsupplied = {"inputs": [*plan["inputs"], {"id": "M2", "what": "토큰", "kind": "text", "env": "OTHER_TOKEN"}]}
+    assert "t" * 12 in measure.env_of(spec(), unsupplied, {"OTHER_TOKEN": "t" * 12})[1]
+
+
+def test_a_secret_inside_the_owners_sentence_stays_masked_on_its_way_to_the_build(at_measure):
+    _, sent = at_measure
+    given(url=f"키는 {KEY} 이다")
+    measure.measure("budget", "owner")
+    measure.start("budget", measure.Start(head=o()["built_head"], n=o()["measures"][-1]["n"]))
+    turn = sent[-1][2]
+    assert KEY not in turn, turn[turn.find(KEY) - 300:turn.find(KEY) + 50]
+    assert f"> 키는 [{ENV}] 이다" in turn and KEY not in json.dumps(o()["measures"], ensure_ascii=False)
 
 
 def test_an_input_the_script_calls_wrong_stops_for_the_owner_and_a_new_value_measures_again_at_once(at_measure):

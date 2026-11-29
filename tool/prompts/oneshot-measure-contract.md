@@ -85,6 +85,17 @@ script drives, so the window shows what the script does.
    "guide": [steps]}`. A secret goes to Windows Credential Manager. A `text`
    is an ordinary value, such as a live broadcast's address. An input whose
    `env` is one of the design's needs shares that need's stored value.
+   An input is something only the owner has: an account, a key, an address.
+   What the product must find by itself, such as how many people speak,
+   where two speak at once, or what was said, is never an input, not even as
+   an answer key that grades the product: the owner who has to listen and
+   mark it is doing the product's job. The script builds its own answer key,
+   for example a clip it mixes from passages where one person speaks alone,
+   so it knows by construction who speaks where. Such a metric measures that
+   clip, and its `what` says so: a number about the real recording needs
+   evidence about that recording the script gets without the owner marking
+   it, or it is not a metric. The owner's listening judges the real video.
+   An input's `what` says what the product does with the value.
 4. `during`: the steps the owner takes while the script runs, such as
    choosing a Google account in the browser window it opens. Use the same
    step shape, and name in each step's `metrics` the metrics that step is
