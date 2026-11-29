@@ -2,6 +2,7 @@
 (plan 15a)."""
 
 import base64
+import contextlib
 import json
 import os
 import subprocess
@@ -178,12 +179,35 @@ def test_a_new_mark_removes_the_marks_whose_jobs_are_gone(tmp_path, monkeypatch)
         closed = gpu_queue.wrapped("closed" + live)   # an owner's session that queued a job and closed
         closed.parent.mkdir(parents=True)
         closed.write_text("", encoding="utf-8")
-        gpu_queue.wrapped(live).write_text("", encoding="utf-8")
-        monkeypatch.setenv("WIKI_AGENT_JOB", f"Local\\wiki-agent-session-mine{live}")
+        gpu_queue.wrapped("other" + live).write_text("", encoding="utf-8")
+        monkeypatch.setenv("WIKI_AGENT_JOB", f"Local\\wiki-agent-session-{live}")
         gpu_job.mark()
-        assert sorted(p.name for p in closed.parent.iterdir()) == sorted([live, "mine" + live])
+        assert sorted(p.name for p in closed.parent.iterdir()) == [live]
     finally:
         process.terminated(job)
+
+
+@contextlib.contextmanager
+def session_job(monkeypatch, own: str):
+    """A live job named as the app names a session's, told to the hook by `WIKI_AGENT_JOB`."""
+
+    name = f"Local\\wiki-agent-session-{own}"
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], creationflags=process.SUSPENDED)
+    job = process.contained(proc, name)
+    monkeypatch.setenv("WIKI_AGENT_JOB", name)
+    try:
+        yield
+    finally:
+        process.terminated(job)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows jobs")
+def test_a_session_whose_job_does_not_exist_is_refused_and_leaves_no_mark(repo, tmp_path, monkeypatch):
+    cuda = env(tmp_path / "cuda", "cuda").as_posix()
+    monkeypatch.setenv("WIKI_AGENT_JOB", "Local\\wiki-agent-session-" + "ef" * 16)   # its containment failed
+    answer = out(call(repo, f"{cuda} train.py"))
+    assert answer["permissionDecision"] == "deny" and "does not exist" in answer["permissionDecisionReason"]
+    assert not gpu_queue.wrapped("ef" * 16).exists()
 
 
 def test_inspection_gets_nothing_and_a_program_gets_the_load_line(repo):
@@ -194,8 +218,9 @@ def test_inspection_gets_nothing_and_a_program_gets_the_load_line(repo):
 
 def test_a_gpu_job_is_wrapped_in_the_background_on_claude(repo, tmp_path, monkeypatch):
     cuda = env(tmp_path / "cuda", "cuda").as_posix()
-    monkeypatch.setenv("WIKI_AGENT_JOB", "Local\\wiki-agent-session-" + "ab" * 16)
-    answer = out(call(repo, f"{cuda} train.py --epochs 1"))
+    with session_job(monkeypatch, "ab" * 16):
+        answer = out(call(repo, f"{cuda} train.py --epochs 1"))
+        ps = out(call(repo, f"& '{cuda}' train.py", tool="PowerShell"))["updatedInput"]["command"]
     given = answer["updatedInput"]
     assert given["run_in_background"] is True and "gpu_run.py --hold" in given["command"]
     assert "--shell \"$(cat /proc/$$/winpid)\"" in given["command"] and "--dialect posix" in given["command"]
@@ -203,7 +228,6 @@ def test_a_gpu_job_is_wrapped_in_the_background_on_claude(repo, tmp_path, monkey
     assert base64.b64decode(encoded).decode() == f"{cuda} train.py --epochs 1"
     assert gpu_queue.wrapped("ab" * 16).exists()   # the server ends this turn's runners at its boundary
     assert "GPU queue" in answer["additionalContext"] and "Load now:" in answer["additionalContext"]
-    ps = out(call(repo, f"& '{cuda}' train.py", tool="PowerShell"))["updatedInput"]["command"]
     assert ps.startswith("& '") and "--shell $PID" in ps and "--dialect ps" in ps
 
 

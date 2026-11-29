@@ -246,6 +246,7 @@ class Holder:
         self.counter = self.place = self.lease = self.stop_handle = None
         self.noted = False   # this holder wrote the note: until then the note is an earlier holder's, left alone
         self.root_identity, self.proof, self.members = None, None, []
+        self.unwritten = False   # an unproven end whose note is not yet written: the lease is not released
         self.me = native_process.identity(os.getpid())
 
     # The waits. `_wait` returns the index of the first of `handles` signalled, abandoned counted as signalled,
@@ -470,7 +471,7 @@ class Holder:
                 else:
                     members = self.members or [m for m in [self.root_identity] if m]
                     left, blind = unproven(self.proof, members)
-                    self._write_note(left, blind)
+                    self._end_note(left, blind)
                     if left or blind:
                         self.say("GPU job's end not proven" + (" (inconclusive)" if blind else "") + ": "
                                  + ", ".join(f"{Path(p.get('exe') or '?').name} {p['pid']}" for p in left))
@@ -478,12 +479,30 @@ class Holder:
                         (self.folder / "holder").unlink(missing_ok=True)
         finally:
             try:
-                if self.lease is not None:
+                if self.lease is not None and not self.unwritten:
                     K.ReleaseMutex(self.lease)
                     K.CloseHandle(self.lease)
                     self.lease = None
             finally:
                 self.drop()
+
+    def _end_note(self, processes: list[dict], inconclusive: bool) -> None:
+        """The note an unproven end leaves, written before the lease goes: until it is, the lease stays held
+        (`unwritten`), retried every `POLL`, so the next holder never reads the start's note in its place. An
+        exit before it is written leaves the lease to Windows, as a crash does."""
+
+        self.unwritten = True
+        said = False
+        while True:
+            try:
+                self._write_note(processes, inconclusive)
+                self.unwritten = False
+                return
+            except OSError as error:
+                if not said:
+                    self.say(f"GPU job's end note could not be written ({error}); the lease stays held until it is")
+                    said = True
+                time.sleep(POLL)
 
     def drop(self) -> None:
         if self.stop_handle is not None:

@@ -742,8 +742,9 @@ def handed(path: Path, run, spec: dict, final: str):
                 oneshot_spec.store(repo).stop(STAGE, f"PR #{fresh['pr']['number']} 의 초안을 풀지 못했다 — {unsure}, 준비 완료일 수 있다")
                 return None
             oneshot_spec.saved(repo, oneshot={"stage": "done", "working": None, "pr": fresh["pr"]})
-    elif not fresh.get("writing"):   # neither open nor asked again: the reason is the spec's fault
-        oneshot_spec.store(repo).stop(STAGE, fresh.get("fault") or "PR 을 만들지 못했다")
+    elif not fresh.get("writing"):   # neither open nor asked again: the spec's fault, and the watch's verdict
+        why = oneshot_owner_data.joined(repo, run, fresh.get("fault") or "PR 을 만들지 못했다")
+        oneshot_spec.store(repo).stop(STAGE, masked(why, getattr(run.chat, "hide", None)))
     elif then:   # `working` stays until the turn goes: a restart in between is recovered as any running stage
         return oneshot_build.unless_stopped(run, repo, then)
     return then

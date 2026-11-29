@@ -206,12 +206,13 @@ class Job:
         lost; one that is not keeps it, with its pid, in `stray`, which `end` waits on and reports, so the
         failure is never lost."""
 
+        entry = {"pid": pid, "handle": process}
+        self.stray.append(entry)   # before the wait: an exit that interrupts it still leaves the process for `end`
         self.k.TerminateProcess(process, 1)
         self.k.CloseHandle(thread)
         if self.k.WaitForSingleObject(process, 5000) == 0:
+            self.stray.remove(entry)
             self.roots.append({"pid": pid, "identity": None, "handle": process})
-        else:
-            self.stray.append({"pid": pid, "handle": process})
 
     def _messages(self, wait_ms: int, most: int = 64):
         """Up to `most` messages the port holds now, waiting up to `wait_ms` for the first: (message, pid).

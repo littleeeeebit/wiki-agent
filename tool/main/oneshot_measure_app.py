@@ -370,7 +370,13 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     extra = environment(spec, plan, {k: v.replace(oneshot_desktop.DATA, str(data)) for k, v in launch["env"].items()},
                         env, mode)
     (root / "looks").mkdir(exist_ok=True)
-    output = Captured(hide)   # the program's output stays in memory until it is masked
+    output, look = Captured(hide), None   # the program's output stays in memory until it is masked
+
+    def unended() -> None:   # the holder's proof was never given: what the look learned stays noted, unclean
+        if holder is not None and holder.proof is None and look is not None:
+            jobs = look.record["jobs"]
+            holder.ended({**((jobs.get("app") or {}).get("proof") or {"total": None, "joined": 0}), "clean": False},
+                         [m for entry in jobs.values() for m in entry["members"]])
     try:
         with desktop_session.look(root / "looks", f"measure-{mode}-{uuid.uuid4().hex[:12]}", disposable=True) as look:
             try:
@@ -423,11 +429,12 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     except desktop_session.Halted:   # stopped before the program ran: never started
         raise ValueError("사람이 멈췄다") from None
     except desktop_session.Refused as exc:   # the desktop, never the build: opening it or cleaning it up
-        if holder is not None and holder.proof is None and "look" in locals():   # never ended: its members stay noted
-            jobs = look.record["jobs"]
-            holder.ended({**((jobs.get("app") or {}).get("proof") or {"total": None, "joined": 0}), "clean": False},
-                         [m for entry in jobs.values() for m in entry["members"]])
+        unended()
         raise RuntimeError(f"PC 프로그램의 데스크톱을 열거나 치우지 못했다 — {masked(str(exc), hide)}. 남은 것은 "
                            f"`{root / 'looks'}` 에 있다 — 손으로 지운 뒤 다시 시작한다") from exc
+    except BaseException:   # any other exit, its cleanup's own I/O included: a started job's end stays unproven
+        if holder is not None and look is not None and look.record["jobs"]:
+            unended()
+        raise
     finally:
         output.writer.close()   # a desktop refused before the start: the reader still ends

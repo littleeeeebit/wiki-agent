@@ -107,10 +107,13 @@ def escalate(tree, turn=None, answer=None):
 
     from main import handoff
     specs.update("budget", oneshot.BRANCH, author={"model": "m", "cli": "claude"})
-    ask = answer or (lambda *a: (_ for _ in ()).throw(AssertionError("the author was asked")))
+    asked = []
+    ask = answer or (lambda *a: asked.append(a) or "")   # the handoff catches a raise: each request is counted
     with patch.object(handoff, "ask", ask), patch.object(specs.channels, "repo_for", lambda r: tree), \
             patch.object(specs, "owner", lambda path: specs.load("budget", oneshot.BRANCH)):
-        return specs._check(tree, turn or Turn(), ESCALATION)
+        then = specs._check(tree, turn or Turn(), ESCALATION)
+    assert not asked, "the author was asked"
+    return then
 
 
 def test_an_escalation_after_a_change_is_refused_rather_than_handed_up(owner):

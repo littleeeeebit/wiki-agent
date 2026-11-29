@@ -308,6 +308,32 @@ def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_pa
             pass
 
 
+def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at_measure, tmp_path):  # noqa: F811
+    tree, _ = at_measure
+    s, plan = spec(), {"app": program(tree), "inputs": []}
+    stand_in, member = session(tmp_path, Job(), {}), {"pid": 4242, "created": 1, "exe": "app.exe"}
+    opened = stand_in.look
+
+    @contextlib.contextmanager
+    def look(root, name, disposable=False):   # its record write fails as the cleanup observes it
+        with opened(root, name, disposable) as inner:
+            inner.record = {"jobs": {"app": {"root": member, "members": [member], "proof": None}}}
+            inner.observe = lambda: (_ for _ in ()).throw(OSError("record not written"))
+            start = inner.start
+            inner.start = lambda *a, ready=None, **k: start(*a, **k)
+            yield inner
+    stand_in.look, proofs = look, []
+    holder = types.SimpleNamespace(proof=None, root=lambda identity: None,
+                                   ended=lambda proof, members=None: proofs.append((proof, members)))
+    answers = iter([None, 200])   # nothing on the port before the start, then the program
+    with patch.dict(sys.modules, desktop_session=stand_in), patch.object(product, "answers", lambda url: next(answers)), \
+            patch.object(product, "vouched", lambda pids, url, status=False: True):
+        with pytest.raises(OSError, match="record not written"), \
+                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "o.log", {}, "auto", holder=holder):
+            pass
+    assert proofs == [({"total": None, "joined": 0, "clean": False}, [member])]
+
+
 def test_the_status_and_the_process_answering_it_are_read_on_one_connection():
     import http.server
     import threading

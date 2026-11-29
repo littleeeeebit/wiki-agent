@@ -313,7 +313,7 @@ def test_the_backends_draft_pr_left_a_draft_stops_s8_instead_of_finishing(finish
 # lost, and the draft's state unreadable after it; its undo refused; or its undo answered while GitHub still says
 # ready. `quiet`: its answer lost with no change at all.
 @pytest.mark.parametrize("publication", ["edit", "create", "ready", "ready-lost", "ready-blind", "ready-kept",
-                                         "ready-unread", "ready-quiet"])
+                                         "ready-unread", "ready-quiet", "push"])
 def test_a_change_made_while_s8_publishes_keeps_the_draft_and_never_finishes(finished, tmp_path, monkeypatch,
                                                                             publication):
     measured, publication, how = publication != "create", *(publication.split("-") + [""])[:2]
@@ -349,12 +349,18 @@ def test_a_change_made_while_s8_publishes_keeps_the_draft_and_never_finishes(fin
             return subprocess.CompletedProcess(args, 1, "", "GitHub unreachable\n")
         if args[:3] == ["gh", "pr", publication]:   # a publication command
             (roaming / tree.name / "cache.bin").write_text("x", encoding="utf-8")
+        if publication == "push" and args[:2] == ["git", "push"]:   # a pre-push hook wrote, then the push failed
+            (roaming / tree.name / "cache.bin").write_text("x", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 1, "", "hook refused\n")
         return answering(args, cwd, timeout)
     try:
         with patch.object(specs, "sh", publishing):
             assert check(tree, SUMMARIZED) is None
     finally:
         oneshot_owner_data.cleared("budget")
+    if publication == "push":   # the push's own fault is saved with what the watch saw
+        assert o()["stage"] == "pr" and "주인의 실제 데이터 폴더가 바뀌었다" in o()["stopped"]["detail"]
+        return
     made = [c for c in remote.calls if c[:3] == ["gh", "pr", publication]]
     assert made and (measured or "--draft" in made[0])   # a pull request opened here opens as a draft
     readied = [c for c in remote.calls if c[:3] == ["gh", "pr", "ready"]]

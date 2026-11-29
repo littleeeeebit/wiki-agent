@@ -390,14 +390,19 @@ def mark() -> None:
     if not job_name:
         return
     prefix, own = job_name.rsplit("-", 1)
-    found = gpu_queue.wrapped(own)
-    found.parent.mkdir(parents=True, exist_ok=True)
-    found.write_text("", encoding="utf-8")
     import ctypes
     from ctypes import wintypes as w
 
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.OpenJobObjectW.argtypes, k.OpenJobObjectW.restype = (w.DWORD, w.BOOL, w.LPCWSTR), w.HANDLE
+    # The session's own job, the one its boundary ends: a CLI whose containment failed has a name and no job, so
+    # its mark would be read as a closed session's and removed while its runner lives. Its GPU job is refused.
+    if not (job := k.OpenJobObjectW(0x0004, False, job_name)):   # JOB_OBJECT_QUERY
+        raise OSError(f"this session's job `{job_name}` does not exist (error {ctypes.get_last_error()})")
+    k.CloseHandle(job)
+    found = gpu_queue.wrapped(own)
+    found.parent.mkdir(parents=True, exist_ok=True)
+    found.write_text("", encoding="utf-8")
     for other in found.parent.iterdir():
         if other.name == own:
             continue
