@@ -630,8 +630,9 @@ elsewhere is not covered until its kind names the place.
      included. A build session's verdict is masked with that session's
      mask and the mask of a launch inside its window that holds a
      measurement's secrets (`serve_check`), matched together, the longest
-     value first, and masked again until no label one mask chose spells
-     another's value, before it is saved, sent or stopped on.
+     value first, in one pass; a label one mask chose that meets any value
+     of the others is chosen again against them all (`oneshot_needs.label`),
+     before it is saved, sent or stopped on.
    - Stated limit (by the owner's frequency rule of 2026-11-29): a
      measurement's stop that never reaches `halted` (the worktree recheck
      after it raising, or a shutdown between the hand-over and the rewrite

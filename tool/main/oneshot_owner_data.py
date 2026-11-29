@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import owner_data
-from common import errorlog, masked
+from common import errorlog, masked, overlaps
 
 from . import oneshot_spec, specs
 from .query import ROOT
@@ -38,15 +38,16 @@ def said(entry: tuple, result: dict) -> str:
     """A watch's verdict masked with its session's mask (`chat.hide`, set as the turn is sent): its paths can spell
     a credential the turn held, and the text is saved and sent on."""
 
+    from . import oneshot_needs   # it imports this module's neighbours
+
     every = {}   # the session's and each launch's inside the window, matched together, the longest value first
     for hide in (*entry[4], getattr(entry[3], "hide", None)):
         every |= hide or {}
-    text = owner_data.reason(result)
-    for _ in range(4):   # a label one mask chose can spell another's value: masked again until nothing changes
-        if (again := masked(text, every)) == text:
-            break
-        text = again
-    return text
+    # Each mask chose its labels against its own values only: one that meets any value is chosen again against all.
+    values = list(every)
+    return masked(owner_data.reason(result), {
+        v: every[v] if not any(overlaps(x, [every[v]]) for x in values)
+        else oneshot_needs.label(str(every[v]).strip("[]⟦⟧‹›«»"), values, i) for i, v in enumerate(values)})
 
 
 def also(repo: str, hide: dict[str, str] | None) -> None:

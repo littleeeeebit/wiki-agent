@@ -268,8 +268,13 @@ def test_a_build_watch_verdict_is_masked_with_its_sessions_mask_before_it_is_sav
     watched.also("budget", {"hunter2secretXYZ": "<M2>"})   # a launch's longer value holding the session's
     (data / "hunter2secretXYZ.txt").write_text("x", encoding="utf-8")
     assert "<M2>.txt" in watched.read("budget") and "XYZ" not in watched.read("budget")
-    watched.also("budget", {"KEY>": "<M3>"})   # a launch's value the session's label `<KEY>` spells
-    assert "KEY>" not in watched.read("budget").replace("<M3>", "")
+    # In one window, the session's value changed in a path, and a launch's value its label `<KEY>` spells, while
+    # the session's value is the launch's label: relabelled against both, neither shows, whatever the passes.
+    watched.begin("budget", tree, oneshot_spec.store("budget"), "turn", "x", None, chat)
+    watched.also("budget", {"KEY": secret})
+    (data / f"{secret}-again.txt").write_text("x", encoding="utf-8")
+    seen = watched.read("budget")
+    assert "-again.txt" in seen and secret not in seen and "key" not in seen.lower()
 
 
 def test_a_late_stop_of_a_measurement_says_its_own_attempts_verdict(measured):
