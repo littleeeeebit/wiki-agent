@@ -177,11 +177,11 @@ def session(tmp_path: Path, job: Job, seen: dict):
 
     class Look:
         def __init__(self, root, name, disposable):
-            self.folder, self.jobs = Path(root) / name, {}
+            self.folder, self.jobs, self.record = Path(root) / name, {}, {"jobs": {}}
             (self.folder / "evidence").mkdir(parents=True)
             seen.update(disposable=disposable)
 
-        def start(self, key, argv, cwd, extra, halt=None, output=None, gate=None):
+        def start(self, key, argv, cwd, extra, halt=None, output=None, gate=None, ready=None):
             if seen.get("refuse"):
                 raise (owned_job.Unrunnable if seen["refuse"] == "program" else refused)("refused")
             output.write(seen.get("log", "app started").encode())   # what the program prints, to its pipe
@@ -319,8 +319,6 @@ def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at
         with opened(root, name, disposable) as inner:
             inner.record = {"jobs": {"app": {"root": member, "members": [member], "proof": None}}}
             inner.observe = lambda: (_ for _ in ()).throw(OSError("record not written"))
-            start = inner.start
-            inner.start = lambda *a, ready=None, **k: start(*a, **k)
             yield inner
     stand_in.look, proofs = look, []
     holder = types.SimpleNamespace(proof=None, root=lambda identity: None,
@@ -332,6 +330,13 @@ def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at
                 product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "o.log", {}, "auto", holder=holder):
             pass
     assert proofs == [({"total": None, "joined": 0, "clean": False}, [member])]
+    proofs.clear()   # a desktop refused before any job was made: nothing to account for, nothing noted
+    with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"refuse": "host"})), \
+            patch.object(product, "answers", lambda url: None):
+        with pytest.raises(RuntimeError, match="데스크톱"), \
+                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "r.log", {}, "auto", holder=holder):
+            pass
+    assert proofs == []
 
 
 def test_the_status_and_the_process_answering_it_are_read_on_one_connection():

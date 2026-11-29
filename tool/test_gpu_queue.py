@@ -369,16 +369,29 @@ def test_an_inconclusive_end_stops_the_queue_until_the_owner_deletes_the_note(qu
     write, failed, lines = gpu_queue.Holder._write_note, [], Lines()
 
     def flaky(self, processes, inconclusive=False):   # the end note's first write fails, the next goes through
-        if inconclusive and not failed:
-            failed.append(self.lease is not None and gpu_queue.K.WaitForSingleObject(self.lease, 0) == 0)
+        if inconclusive and not failed:   # another thread cannot take the lease at the failure
+            other = threading.Thread(target=lambda: failed.append(gpu_queue.K.WaitForSingleObject(self.lease, 0)))
+            other.start()
+            other.join()
             raise OSError("disk busy")
         write(self, processes, inconclusive)
     with patch.object(gpu_queue.Holder, "_write_note", flaky):
         with gpu_queue.held("unwritten", say=lines) as holder:
             holder.root({"pid": 999997, "created": 1, "exe": "x.exe"})
             holder.ended(gpu_queue.UNREAD)
-    assert failed == [True] and any("lease stays held" in line for line in lines)   # still held at the failure
+    assert failed == [258] and any("lease stays held" in line for line in lines)   # WAIT_TIMEOUT: still held
     assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
+    (queue / "holder").unlink()
+    failed.clear()
+
+    def closed(line):   # the session's output is gone: telling the failure raises
+        if "could not be written" in line:
+            raise BrokenPipeError()
+    with patch.object(gpu_queue.Holder, "_write_note", flaky):
+        with gpu_queue.held("unwritten, unheard", say=closed) as holder:
+            holder.root({"pid": 999996, "created": 1, "exe": "x.exe"})
+            holder.ended(gpu_queue.UNREAD)
+    assert failed == [258] and json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
 
 
 CRASH = """

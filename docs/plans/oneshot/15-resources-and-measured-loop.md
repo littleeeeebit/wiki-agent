@@ -555,7 +555,9 @@ elsewhere is not covered until its kind names the place.
      there is added to that outcome's note, so a gate that writes there and
      then fails still reports it, and the watch's hold is settled on every
      path. An unforeseen error's saved stop carries it too, and so does the
-     stop S8 saves when its publication raises.
+     stop S8 saves when its publication raises or fails, the spec's fault
+     included. S8's text asked again is judged before it is sent: a change
+     stops the stage, and a resume asks for the text anew.
    - A build turn's `escalation` (not a person's turn) is read before its
      author is asked and again once the author has answered or failed,
      before any ruling is saved or a next turn scheduled: a change found

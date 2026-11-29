@@ -500,8 +500,11 @@ class Holder:
                 return
             except OSError as error:
                 if not said:
-                    self.say(f"GPU job's end note could not be written ({error}); the lease stays held until it is")
                     said = True
+                    try:   # a closed output (a session gone) never ends the retry
+                        self.say(f"GPU job's end note could not be written ({error}); the lease stays held until it is")
+                    except Exception:  # noqa: BLE001
+                        pass
                 time.sleep(POLL)
 
     def drop(self) -> None:

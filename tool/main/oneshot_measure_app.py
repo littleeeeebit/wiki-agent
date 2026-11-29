@@ -372,8 +372,8 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     (root / "looks").mkdir(exist_ok=True)
     output, look = Captured(hide), None   # the program's output stays in memory until it is masked
 
-    def unended() -> None:   # the holder's proof was never given: what the look learned stays noted, unclean
-        if holder is not None and holder.proof is None and look is not None:
+    def unended() -> None:   # a started job whose proof the holder never got: what the look learned stays noted
+        if holder is not None and holder.proof is None and look is not None and look.record["jobs"]:
             jobs = look.record["jobs"]
             holder.ended({**((jobs.get("app") or {}).get("proof") or {"total": None, "joined": 0}), "clean": False},
                          [m for entry in jobs.values() for m in entry["members"]])
@@ -433,8 +433,7 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
         raise RuntimeError(f"PC 프로그램의 데스크톱을 열거나 치우지 못했다 — {masked(str(exc), hide)}. 남은 것은 "
                            f"`{root / 'looks'}` 에 있다 — 손으로 지운 뒤 다시 시작한다") from exc
     except BaseException:   # any other exit, its cleanup's own I/O included: a started job's end stays unproven
-        if holder is not None and look is not None and look.record["jobs"]:
-            unended()
+        unended()
         raise
     finally:
         output.writer.close()   # a desktop refused before the start: the reader still ends

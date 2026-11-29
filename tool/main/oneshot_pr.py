@@ -743,8 +743,14 @@ def handed(path: Path, run, spec: dict, final: str):
                 return None
             oneshot_spec.saved(repo, oneshot={"stage": "done", "working": None, "pr": fresh["pr"]})
     elif not fresh.get("writing"):   # neither open nor asked again: the spec's fault, and the watch's verdict
-        why = oneshot_owner_data.joined(repo, run, fresh.get("fault") or "PR 을 만들지 못했다")
-        oneshot_spec.store(repo).stop(STAGE, masked(why, getattr(run.chat, "hide", None)))
+        why = masked(oneshot_owner_data.joined(repo, run, fresh.get("fault") or "PR 을 만들지 못했다"),
+                     getattr(run.chat, "hide", None))
+        if fresh.get("fault"):   # the spec's own record carries what the watch saw too
+            specs.update(repo, spec["id"], fault=why)
+        oneshot_spec.store(repo).stop(STAGE, why)
+    elif seen := oneshot_owner_data.read(repo):   # the text asked again: judged before it is sent; a resume asks anew
+        oneshot_spec.store(repo).stop(STAGE, seen)
+        return None
     elif then:   # `working` stays until the turn goes: a restart in between is recovered as any running stage
         return oneshot_build.unless_stopped(run, repo, then)
     return then

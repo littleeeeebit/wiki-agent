@@ -358,8 +358,9 @@ def test_a_change_made_while_s8_publishes_keeps_the_draft_and_never_finishes(fin
             assert check(tree, SUMMARIZED) is None
     finally:
         oneshot_owner_data.cleared("budget")
-    if publication == "push":   # the push's own fault is saved with what the watch saw
+    if publication == "push":   # the push's own fault is saved with what the watch saw, on the stop and the spec
         assert o()["stage"] == "pr" and "주인의 실제 데이터 폴더가 바뀌었다" in o()["stopped"]["detail"]
+        assert "주인의 실제 데이터 폴더가 바뀌었다" in spec()["fault"]
         return
     made = [c for c in remote.calls if c[:3] == ["gh", "pr", publication]]
     assert made and (measured or "--draft" in made[0])   # a pull request opened here opens as a draft
@@ -588,6 +589,21 @@ def test_a_pull_request_text_asked_again_is_the_runs_own_turn(finished):
     then()
     assert len(sent) == asked + 1 and sent[-1][1] == "pr" and "pr-summary" in sent[-1][2]
     assert spec()["writing"]["asked"] == 2   # still asked: the next answer is handed over again
+
+
+def test_a_change_before_the_text_is_asked_again_stops_s8_and_sends_nothing(finished, monkeypatch):
+    from main import oneshot_owner_data
+
+    tree, sent = finished
+    readme(tree)
+    with patch.object(pr_text, "writing", lambda *a: "Write the pull request's text."):
+        check(tree, answer(report()))()
+    asked = len(sent)
+    written, during = specs.written, []   # clean until the text's own checks have run, changed after
+    monkeypatch.setattr(specs, "written", lambda *a, **k: during.append(1) or written(*a, **k))
+    monkeypatch.setattr(oneshot_owner_data, "read", lambda repo: "주인의 실제 데이터 폴더가 바뀌었다 — x" if during else "")
+    assert check(tree, answer()) is None and during   # no `pr-summary`, and the watch saw a change meanwhile
+    assert len(sent) == asked and o()["stage"] == "pr" and "주인의 실제 데이터 폴더가 바뀌었다" in o()["stopped"]["detail"]
 
 
 def test_a_restart_before_the_text_is_asked_again_leaves_the_run_resumable(finished):
