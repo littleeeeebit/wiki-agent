@@ -1048,6 +1048,7 @@ def measurement():
     view["secrets_kept"] = ["OLD_KEY"]   # a secret an earlier design held, the plan does not list
     views = {"measure-demo": view}
     posted: list = []
+    slow: list = []   # seconds the next read of the run waits before answering with what it read when asked
     fake = FastAPI()
 
     @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
@@ -1056,6 +1057,10 @@ def measurement():
             return {"specs": [{k: v.get(k) for k in ("repo", "stage", "working", "stopped", "waits")} for v in views.values()]}
         if path.startswith("oneshot/spec/measure-demo/measure/1/clips/"):
             return Response(b"RIFF", media_type="audio/wav")
+        if path == "oneshot/spec/measure-demo" and request.method == "GET" and slow:
+            read, wait = copy.deepcopy(views["measure-demo"]), slow.pop()
+            await asyncio.sleep(wait)
+            return read
         if path.startswith("oneshot/spec/measure-demo"):
             v = views["measure-demo"]
             if request.method in ("POST", "DELETE"):
@@ -1106,11 +1111,18 @@ def measurement():
                                                     "env": "GOOGLE_CLIENT_ID", "kind": "secret"}), posted
         expect(box).to_have_value("")
         # The server starts a measurement of its own while this screen polls nothing (it last read an idle run):
-        # the feed's announcement alone takes the start button away, and gives it back when that run ends.
+        # the feed's announcement alone takes the start button away, and gives it back when that run ends. A read
+        # of the idle run sent just before, answering late, never brings the button back over the newer one.
+        slow.append(1.0)
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        page.wait_for_timeout(100)   # that read has the idle run in hand
         views["measure-demo"]["working"] = "measure"
         views["measure-demo"]["measure"]["running"] = {"n": 1, "mode": "auto", "ts": time.time() - 20,
                                                        "cut": time.time() + 900, "ended": False}
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(page.get_by_role("region", name="실측 중")).to_be_visible()
+        expect(start).to_have_count(0)
+        page.wait_for_timeout(1300)   # the late idle answer has come and gone
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
         views["measure-demo"]["working"] = None
