@@ -16,6 +16,7 @@ import types
 from pathlib import Path
 from unittest.mock import patch
 
+import gpu_queue
 import owned_job
 import pytest
 from fastapi import HTTPException
@@ -612,6 +613,13 @@ def test_a_start_rolled_back_unconfirmed_still_gives_the_holder_its_end_proof(tm
     with pytest.raises(ValueError, match="묶어 둘 수 없었다"):
         backend(tmp_path, job, measure.Halted(), holder)
     assert len(proofs) == 1 and not proofs[0]["clean"]   # the next holder waits on it, never takes the lease over it
+    job, proofs, closed = Backend(clean=False), [], []
+    job.refuse, job.close = True, lambda: closed.append(True)
+    job.end = lambda seconds: (_ for _ in ()).throw(KeyboardInterrupt())   # interrupted while its end is read
+    with pytest.raises(KeyboardInterrupt):
+        backend(tmp_path, job, measure.Halted(),
+                types.SimpleNamespace(root=lambda identity: None, ended=proofs.append))
+    assert proofs == [gpu_queue.UNREAD] and closed == [True]
 
 
 def test_a_stop_accepted_while_the_backend_is_prepared_never_resumes_it(tmp_path):

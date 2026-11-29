@@ -704,9 +704,9 @@ def handed(path: Path, run, spec: dict, final: str):
     ask = lambda text: oneshot_build.send(repo, STAGE, text) or True   # noqa: E731 — sent stops itself on a refusal
     try:   # `specs.opened` asks `oneshot_publish.unready` before it pushes: the draft, or nothing
         then = specs.written(specs.channels.repo_for(repo), path, run, spec, final, ask)
-    except Exception as exc:   # a push that timed out: stopped with its reason, resumed from the README turn
-        oneshot_spec.store(repo).stop(STAGE, masked(f"PR 을 만들지 못했다 — {type(exc).__name__}: {exc}",
-                                                    getattr(run.chat, "hide", None)))
+    except Exception as exc:   # a push that timed out: stopped with its reason and the watch's, resumed from README
+        why = oneshot_owner_data.joined(repo, run, f"PR 을 만들지 못했다 — {type(exc).__name__}: {exc}")
+        oneshot_spec.store(repo).stop(STAGE, masked(why, getattr(run.chat, "hide", None)))
         raise
     fresh = specs.load(repo, spec["id"])
     # Published by this hand-over only when no fault and no text asked again stands: an earlier publication's

@@ -91,6 +91,8 @@ def escalated(repo, path: Path, run, spec: dict, final: str):
 
     from . import handoff, oneshot_build   # they import this module
 
+    if not building(run, spec):   # a person's turn, or one at an owner gate: its session and marks are its own
+        return handoff.escalated(repo, path, run, spec, final)
     gpu_boundary(run.chat)
     if read(spec["repo"]):
         return oneshot_build.checked(path, run, spec, final)
@@ -98,6 +100,27 @@ def escalated(repo, path: Path, run, spec: dict, final: str):
         return handoff.escalated(repo, path, run, spec, final)
     finally:
         joined(spec["repo"], run)
+
+
+def building(run, spec: dict) -> bool:
+    """A build turn its stage's check owns: not a person's, nor one at an owner gate."""
+
+    from . import oneshot_build
+
+    return oneshot_build.owns(spec) and not getattr(run, "person", False) \
+        and oneshot_build.turn_stage(spec["oneshot"]) in oneshot_build.STAGES
+
+
+def after_author(path: Path, run, spec: dict, final: str) -> list:
+    """Once the author has answered or failed (`handoff.escalated`), before any outcome is saved: a build turn
+    whose watch saw a change since is refused as its check refuses it and the answer goes unused, `[outcome]`;
+    `[]` when the watch is clean or this is no build turn."""
+
+    from . import oneshot_build
+
+    if not building(run, spec) or not read(spec["repo"]):
+        return []
+    return [oneshot_build.checked(path, run, spec, final)]
 
 
 def settle(run, path: Path) -> None:
@@ -108,6 +131,9 @@ def settle(run, path: Path) -> None:
         return
     try:
         gpu_boundary(getattr(run, "chat", None))   # a turn that left before its check: its GPU jobs end with it too
+    except Exception as exc:  # noqa: BLE001 -- the watch below is settled whatever this did
+        errorlog.record("gpu-boundary", exc, turn=getattr(run, "turn", None), path=str(path))
+    try:
         store = oneshot_spec.store(repo)
         if why := close(repo, store, token):
             store.put(owner_note=why)

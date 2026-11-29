@@ -164,9 +164,16 @@ def owned_backend(argv: list[str], path: Path, env: dict, health: str, seconds: 
     finally:
         # A start that failed after its process existed (rolled back, perhaps unconfirmed): its end is proven for
         # the holder too, so the next job never takes the lease over an exit nobody saw.
-        if holder is not None and not proven and (job.roots or job.stray):
-            holder.ended(job.end(END_SECONDS))
-        job.close()
+        try:
+            if holder is not None and not proven and (job.roots or job.stray):
+                holder.ended(job.end(END_SECONDS))
+        except BaseException:
+            if holder is not None:   # an end that could not be read leaves the note inconclusive
+                import gpu_queue
+                holder.ended(gpu_queue.UNREAD)
+            raise
+        finally:
+            job.close()
 
 
 def answers(health: str) -> int | None:

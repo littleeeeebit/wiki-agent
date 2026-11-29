@@ -358,10 +358,12 @@ def test_an_inconclusive_end_stops_the_queue_until_the_owner_deletes_the_note(qu
         holder.ended({"clean": False, "total": 1, "joined": 1, "members": []}, [])
     assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
     (queue / "holder").unlink()
-    with gpu_queue.held("identity unread", say=Lines()) as holder:   # rolled back before `root`, exit unconfirmed
-        holder.ended({"clean": False, "total": 1, "joined": 0, "members": [],
-                      "reasons": ["1 root(s) refused at start not proven ended"]})
-    assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
+    for proof in ({"clean": False, "total": 1, "joined": 0, "members": [],   # rolled back before `root`, unconfirmed
+                   "reasons": ["1 root(s) refused at start not proven ended"]}, gpu_queue.UNREAD):   # or end unread
+        (queue / "holder").unlink(missing_ok=True)
+        with gpu_queue.held("identity unread", say=Lines()) as holder:
+            holder.ended(proof)
+        assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
 
 
 CRASH = """

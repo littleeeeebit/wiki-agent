@@ -264,6 +264,8 @@ def test_a_file_path_is_decided_by_its_own_spelling_alone(monkeypatch):
     strasse = Path(r"C:\fixture\AppData\Local\Strasse")
     assert owner_data.within(r"C:\fixture\AppData\Local\Straße\x", [strasse], work) == []   # two names to Windows
     assert owner_data.within(r"C:\FIXTURE\appdata\LOCAL\strasse\x", [strasse], work) == [strasse]
+    index = Path(r"C:\fixture\AppData\Local\Index")
+    assert owner_data.within(r"C:\fixture\AppData\Local\ındex\x", [index], work) == []   # dotless ı is its own
 
 
 def test_the_watch_says_clean_changed_or_incomplete(tree, tmp_path):

@@ -548,11 +548,12 @@ elsewhere is not covered until its kind names the place.
      before it writes the outcome or schedules the next turn. A change found
      there is added to that outcome's note, so a gate that writes there and
      then fails still reports it, and the watch's hold is settled on every
-     path. An unforeseen error's saved stop carries it too.
-   - A build turn's `escalation` is read before its author is asked: a
-     change found refuses the turn as its check would, and is never handed
-     up. A clean one goes up, and its watch is closed after, a later change
-     told in the turn's log.
+     path. An unforeseen error's saved stop carries it too, and so does the
+     stop S8 saves when its publication raises.
+   - A build turn's `escalation` (not a person's turn) is read before its
+     author is asked and again once the author has answered or failed,
+     before any ruling is saved or a next turn scheduled: a change found
+     refuses the turn as its check would, and the answer goes unused.
    - A turn that ends without reaching `checked`, failed or stopped, is
      read at `work.run_turn`'s finalization, beside `oneshot_needs.settle`.
      Its result goes into the next build turn's note.

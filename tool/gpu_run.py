@@ -162,10 +162,14 @@ def hold(args) -> int:
     finally:
         try:
             if job is not None:
-                # Ended by something unforeseen, or a start rolled back with its root unconfirmed: proven, never left.
-                if (job.roots or job.stray) and holder.proof is None:
-                    holder.ended(job.end(30))
-                job.close()
+                try:   # ended by something unforeseen, or a start rolled back unconfirmed: proven, never left
+                    if (job.roots or job.stray) and holder.proof is None:
+                        holder.ended(job.end(30))
+                except BaseException:
+                    holder.ended(gpu_queue.UNREAD)   # an end that could not be read leaves the note inconclusive
+                    raise
+                finally:
+                    job.close()
         finally:
             holder.finish()
     if stopped:

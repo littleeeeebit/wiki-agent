@@ -38,6 +38,8 @@ HUB = Path(__file__).resolve().parent.parent
 POLL = 0.5   # seconds between looks at the queue and at a note's processes: a pace, never a limit
 FLOOR_EVERY = 2.0
 INCONCLUSIVE = "GPU 작업의 끝을 증명하지 못했다 — 확인 후 지우기"
+# The proof a holder is given when reading its job's end raised: it covers nothing, so the note stays inconclusive.
+UNREAD = {"clean": False, "total": None, "joined": 0, "members": [], "reasons": ["the job's end could not be read"]}
 UNJOINABLE = "this account cannot join the GPU queue"
 SHARING, MISSING, NO_PATH = 32, 2, 3
 WAIT_TIMEOUT, WAIT_FAILED = 0x102, 0xFFFFFFFF

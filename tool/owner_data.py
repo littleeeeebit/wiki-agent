@@ -19,6 +19,7 @@ import json
 import ntpath
 import os
 import re
+import struct
 import subprocess
 import threading
 from ctypes import wintypes as w
@@ -254,12 +255,30 @@ def _refusal(hit: list[Path], tree: Path) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
+def upper(text: str) -> str:
+    """`text` as Windows compares file names and registry keys: each UTF-16 unit through the system's own
+    uppercase table (`RtlUpcaseUnicodeChar`, what `CompareStringOrdinal` ignores case with), so `ß`, `ı` and `ſ`
+    stay as they are. Off Windows, Python's one-to-one uppercase stands in."""
+
+    if os.name != "nt":
+        return "".join(c.upper() if len(c.upper()) == 1 else c for c in text)
+    if not _UPCASE:
+        call = ctypes.WinDLL("ntdll").RtlUpcaseUnicodeChar
+        call.argtypes, call.restype = [ctypes.c_ushort], ctypes.c_ushort
+        _UPCASE.append(call)
+    units = struct.iter_unpack("<H", text.encode("utf-16-le", "surrogatepass"))
+    return b"".join(struct.pack("<H", _UPCASE[0](u)) for (u,) in units).decode("utf-16-le", "surrogatepass")
+
+
+_UPCASE: list = []   # `RtlUpcaseUnicodeChar`, loaded on first use
+
+
 def _win32(path: str) -> str:
     """`path` as Win32 opens it, for comparing. A `\\\\?\\` path (any case, `UNC` too) is taken as written: only
     its prefix goes, and `.`, `..` and trailing dots stay names, so `\\\\?\\…\\Budget.` is another folder than
     `Budget`. Any other path, the `\\\\.\\` device form included, is normalized: `.` and `..` folded, each
-    component without its trailing dots and spaces. Case is ignored as Windows compares names, each character
-    upper-cased by itself, so `Straße` and `Strasse` stay two."""
+    component without its trailing dots and spaces. Case is ignored as Windows compares names (`upper`), so
+    `Straße` and `Strasse`, or `Index` and `ındex`, stay two."""
 
     path = path.replace("/", "\\")
     literal = re.match(r"(?i)\\\\\?\\(unc\\)?", path)
@@ -267,7 +286,7 @@ def _win32(path: str) -> str:
         path = ("\\\\" if prefix.group(1) else "") + path[prefix.end():]
     if not literal:
         path = "\\".join(part.rstrip(". ") or part for part in ntpath.normpath(path).split("\\"))
-    return "".join(c.upper() if len(c.upper()) == 1 else c for c in path.rstrip("\\"))
+    return upper(path.rstrip("\\"))
 
 
 def within(path: str, found: list[Path], tree: Path) -> list[Path]:
