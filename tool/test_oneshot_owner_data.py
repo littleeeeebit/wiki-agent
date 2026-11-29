@@ -260,6 +260,11 @@ def test_a_build_watch_verdict_is_masked_with_its_sessions_mask_before_it_is_sav
     assert "<KEY>.txt" in watched.read("budget") and secret not in watched.read("budget")
     watched.settle(SimpleNamespace(token="turn", repo="budget", turn="t1", chat=chat), tree)
     assert "<KEY>.txt" in o()["owner_note"] and secret not in o()["owner_note"]
+    launched = "launch2secret"   # a measurement's secret a launch inside the window (`serve_check`) holds
+    watched.begin("budget", tree, oneshot_spec.store("budget"), "turn", "x", None, chat)
+    watched.also("budget", {launched: "<M1>"})
+    (data / f"{launched}.txt").write_text("x", encoding="utf-8")
+    assert "<M1>.txt" in watched.read("budget") and launched not in watched.read("budget")
 
 
 def stubbed(told: list):
@@ -398,6 +403,14 @@ def test_a_measurements_watch_verdict_is_masked_and_kept_past_a_teardown_error_o
     assert "주인의 실제 데이터 폴더가 바뀌었다" in detail and "<KEY>.db" in detail and secret not in detail
     assert secret not in json.dumps(o().get("measures") or [], ensure_ascii=False)
     assert "<KEY>.db" in o()["owner_note"]   # whatever ended it, the next build turn is told
+    if then == "halt":   # a retry, no build between, sees another path: both are kept; its stop says only its own
+        (data / f"{secret}.db").unlink()
+        with patch.object(measure.product, "started", writing), \
+                patch.dict(measure.HALTS, {"budget": measure.Halted()}):
+            secret, first = "other", o()["owner_note"]
+            measure.measure("budget", "owner")
+        assert first in o()["owner_note"] and "other.db" in o()["owner_note"]
+        assert "other.db" in o()["stopped"]["detail"] and "<KEY>.db" not in o()["stopped"]["detail"]
 
 
 def test_a_measurement_behind_another_gpu_job_shows_its_place_and_starts_after_it(measured):

@@ -624,9 +624,16 @@ elsewhere is not covered until its kind names the place.
      an unreadable folder copy, an unreadable report, the owner's stop or a
      secret changed meanwhile, whose own stop still stands; whatever ends
      the measurement (a hand-over to the owner's words, a moved worktree
-     included), the next build turn is told it (`owner_note`). A build
-     session's verdict is masked with that session's mask before it is
-     saved, sent or stopped on.
+     included), the next build turn is told it (`owner_note`), after what
+     an earlier retry's watch saw, while each stop says only its own
+     attempt's. A build session's verdict is masked with that session's
+     mask, and with the mask of a launch inside its window that holds a
+     measurement's secrets (`serve_check`), before it is saved, sent or
+     stopped on.
+   - Stated limit (the owner's call, 2026-11-29, by frequency): the note is
+     cleared as the next build turn is recorded, before `work.begin` takes
+     it. A send refused in between (the server going down at that moment)
+     loses that note; the folders are watched again from the next turn.
 6. Whose change. A change in a build session's window is taken as the
    build's. The product is under construction and its installer is this
    run's own output, so no other writer is expected. A change shows only

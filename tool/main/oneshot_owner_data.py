@@ -23,7 +23,7 @@ from .query import ROOT
 
 LEFTOVER = "주인 데이터 폴더를 감시하지 못한 구간이 있다 — 확인 후 재개"
 RESOURCES = (ROOT / "tool/prompts/oneshot-resources.md").read_text(encoding="utf-8")
-_watches: dict[str, tuple] = {}   # repo -> (turn token, watch, worktree, session)
+_watches: dict[str, tuple] = {}   # repo -> (turn token, watch, worktree, session, launches' masks)
 _lock = threading.Lock()
 
 
@@ -38,7 +38,18 @@ def said(entry: tuple, result: dict) -> str:
     """A watch's verdict masked with its session's mask (`chat.hide`, set as the turn is sent): its paths can spell
     a credential the turn held, and the text is saved and sent on."""
 
-    return masked(owner_data.reason(result), getattr(entry[3], "hide", None))
+    text = owner_data.reason(result)
+    for hide in (getattr(entry[3], "hide", None), *entry[4]):   # the session's, then each launch's inside the window
+        text = masked(text, hide)
+    return text
+
+
+def also(repo: str, hide: dict[str, str] | None) -> None:
+    """A launch inside the build's window (`serve_check`) with secrets of its own: its mask masks the verdict too."""
+
+    with _lock:
+        if hide and (entry := _watches.get(repo)):
+            entry[4].append(hide)
 
 
 def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None, chat=None) -> str:
@@ -50,7 +61,7 @@ def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None,
     watch = owner_data.Watch(found, tree)
     with _lock:
         old = _watches.pop(repo, None)
-        _watches[repo] = (token, watch, tree, chat)
+        _watches[repo] = (token, watch, tree, chat, [])
     stale = said(old, old[1].close()) if old else ""
     note = None if note and note in text else note   # a measurement's repair already quotes it
     if seen := "; ".join(filter(None, [note, stale])):   # `send` read the refusal `text` is bound to already

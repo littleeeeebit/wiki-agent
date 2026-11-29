@@ -117,6 +117,7 @@ def serve_check(path: Path, run, spec: dict) -> str:
     try:
         plan = planned(path, spec, "HEAD")   # the plan the commit holds, as the measurement reads it
         env, hide = env_of(spec, plan)
+        oneshot_owner_data.also(spec["repo"], hide)   # a measurement's secret it launches with: the watch masks it
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
@@ -269,8 +270,9 @@ def measure(repo: str, mode: str | None = None) -> None:
                 found = report_of(raw, plan, hide)
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
-        if seen:   # whatever ends this measurement (a stop, a hand-over, a moved tree), the next build turn is told
-            store.put(owner_note=seen)
+        if seen:   # whatever ends this measurement (a stop, a hand-over, a moved tree), the next build turn is told,
+            was = store.get().get("owner_note")   # after what an earlier retry's watch saw
+            store.put(owner_note=was if was and seen in was else "; ".join(filter(None, [was, seen])))
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
             store.stop("measure", "; ".join(filter(None, [left, seen])))   # a change it saw is said too
             return None
@@ -319,15 +321,15 @@ def moved_repair(repo: str, store, why: str, _build: str = "build"):   # `holdin
         return repair(repo, {"moved": why}, "moved")
 
 
-def halted(repo: str, store, hide: dict[str, str] | None = None) -> bool:
+def halted(repo: str, store, hide: dict[str, str] | None = None, seen: str = "") -> bool:
     """A stop the owner pressed, or the server going down, saved as the measurement's; read under `oneshot._lock`,
     which `stop` sets it under too."""
 
     if (halt := HALTS.get(repo)) is None or not halt.is_set():
         return False
-    store.stop("measure", "; ".join(filter(None, [masked(   # a watch's verdict this measurement saw, said too
+    store.stop("measure", "; ".join(filter(None, [masked(   # the watch's verdict this attempt saw, said too
         "사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
-        else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), store.get().get("owner_note")])))
+        else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), seen])))
     return True
 
 
@@ -351,7 +353,7 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
                 and not runtime.stopping.is_set():   # the owner spoke: their words are taken in, then built
             from . import oneshot_tell   # it imports this module's neighbours
             return lambda: oneshot_tell.handoff(store)   # run once `holding` lets the tree go
-        if halted(repo, store, hide):
+        if halted(repo, store, hide, record.get("watch", "")):
             return None
         if changes(repo, since[0]) != since[1]:   # every sentence the owner reads masked whole (13e)
             record = {**record, "status": "stale", "error": masked("; ".join(filter(None, [   # a watch's verdict kept
