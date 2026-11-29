@@ -621,8 +621,12 @@ elsewhere is not covered until its kind names the place.
      measurement with the folder and the paths, as a failed metric does,
      even when the script's report also names a wrong input. Its verdict is
      masked like the script's output, and is kept beside a teardown error,
-     an unreadable folder copy or a secret changed meanwhile, whose own
-     stop still stands.
+     an unreadable folder copy, an unreadable report, the owner's stop or a
+     secret changed meanwhile, whose own stop still stands; whatever ends
+     the measurement (a hand-over to the owner's words, a moved worktree
+     included), the next build turn is told it (`owner_note`). A build
+     session's verdict is masked with that session's mask before it is
+     saved, sent or stopped on.
 6. Whose change. A change in a build session's window is taken as the
    build's. The product is under construction and its installer is this
    run's own output, so no other writer is expected. A change shows only

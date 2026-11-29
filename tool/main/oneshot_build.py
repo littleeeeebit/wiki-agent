@@ -280,7 +280,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
-        text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note)   # watched from before the send
+        text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat)   # watched from the send on
         work.begin(path, chat, text, release, turn)
     except BaseException as exc:
         try:

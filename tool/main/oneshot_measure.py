@@ -269,6 +269,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                 found = report_of(raw, plan, hide)
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
+        if seen:   # whatever ends this measurement (a stop, a hand-over, a moved tree), the next build turn is told
+            store.put(owner_note=seen)
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
             store.stop("measure", "; ".join(filter(None, [left, seen])))   # a change it saw is said too
             return None
@@ -277,14 +279,15 @@ def measure(repo: str, mode: str | None = None) -> None:
                 f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}", seen])))
             return None
         if found.get("io"):   # the report could not be read off the disk: the owner's, the build is not charged
-            store.stop("measure", found["io"])
+            store.stop("measure", "; ".join(filter(None, [found["io"], seen])))
             return None
         record["tail"] = (text or "").strip()[-3000:]
         if halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set():
             return lambda: decided(repo, store, record, since, hide)   # the owner spoke: the words are taken in
         if halt.is_set():
-            store.stop("measure", masked("사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
-                                         else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
+            store.stop("measure", "; ".join(filter(None, [masked(
+                "사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
+                else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), seen])))
             return None
         found = found if not cut else {"error": cut}
         if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
@@ -322,8 +325,9 @@ def halted(repo: str, store, hide: dict[str, str] | None = None) -> bool:
 
     if (halt := HALTS.get(repo)) is None or not halt.is_set():
         return False
-    store.stop("measure", masked("사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
-                                 else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
+    store.stop("measure", "; ".join(filter(None, [masked(   # a watch's verdict this measurement saw, said too
+        "사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
+        else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), store.get().get("owner_note")])))
     return True
 
 

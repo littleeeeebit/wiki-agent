@@ -251,6 +251,17 @@ def test_a_turn_that_never_reached_its_check_tells_the_next_build_turn(owner):
     assert told[0].endswith("x") and o()["owner_note"] is None
 
 
+def test_a_build_watch_verdict_is_masked_with_its_sessions_mask_before_it_is_saved(owner):
+    tree, _, data = owner
+    secret = "hunter2secret"   # a credential the turn held, spelled in a path it wrote
+    chat = SimpleNamespace(hide={secret: "<KEY>"})
+    watched.begin("budget", tree, oneshot_spec.store("budget"), "turn", "x", None, chat)
+    (data / f"{secret}.txt").write_text("x", encoding="utf-8")
+    assert "<KEY>.txt" in watched.read("budget") and secret not in watched.read("budget")
+    watched.settle(SimpleNamespace(token="turn", repo="budget", turn="t1", chat=chat), tree)
+    assert "<KEY>.txt" in o()["owner_note"] and secret not in o()["owner_note"]
+
+
 def stubbed(told: list):
     """`send`'s outside calls stubbed, the turn's text kept as `work.begin` got it, which then refuses it."""
 
@@ -362,7 +373,7 @@ def test_a_change_to_the_owners_folder_fails_the_servers_measurement(measured, w
     assert "state.db" in record["error"] and sent[-1][1] == "build"
 
 
-@pytest.mark.parametrize("then", ["teardown", "stale"])
+@pytest.mark.parametrize("then", ["teardown", "stale", "halt"])
 def test_a_measurements_watch_verdict_is_masked_and_kept_past_a_teardown_error_or_a_stale_result(measured, then):
     tree, sent, data = measured
     real, env = measure.product.started, measure.env_of
@@ -372,17 +383,21 @@ def test_a_measurements_watch_verdict_is_masked_and_kept_past_a_teardown_error_o
     def writing(*a, **k):
         with real(*a, **k) as build:
             (data / f"{secret}.db").write_text("x", encoding="utf-8")
+            if then == "halt":   # the owner stops the measurement
+                a[4].set()
             yield build
         if then == "teardown":   # the program's exit is not proven
             raise RuntimeError("exit unproven")
 
     with patch.object(measure.product, "started", writing), \
             patch.object(measure, "env_of", lambda *a: (env(*a)[0], {**env(*a)[1], secret: "<KEY>"})), \
-            patch.object(measure, "changes", (lambda r, e: object()) if then == "stale" else measure.changes):
+            patch.object(measure, "changes", (lambda r, e: object()) if then == "stale" else measure.changes), \
+            patch.dict(measure.HALTS, {"budget": measure.Halted()}):   # as `start` makes it; never left set
         measure.measure("budget", "owner")
     detail = o()["stopped"]["detail"]
     assert "주인의 실제 데이터 폴더가 바뀌었다" in detail and "<KEY>.db" in detail and secret not in detail
     assert secret not in json.dumps(o().get("measures") or [], ensure_ascii=False)
+    assert "<KEY>.db" in o()["owner_note"]   # whatever ended it, the next build turn is told
 
 
 def test_a_measurement_behind_another_gpu_job_shows_its_place_and_starts_after_it(measured):

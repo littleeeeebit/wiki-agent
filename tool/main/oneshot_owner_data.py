@@ -16,14 +16,14 @@ import time
 from pathlib import Path
 
 import owner_data
-from common import errorlog
+from common import errorlog, masked
 
 from . import oneshot_spec, specs
 from .query import ROOT
 
 LEFTOVER = "주인 데이터 폴더를 감시하지 못한 구간이 있다 — 확인 후 재개"
 RESOURCES = (ROOT / "tool/prompts/oneshot-resources.md").read_text(encoding="utf-8")
-_watches: dict[str, tuple[str, owner_data.Watch, Path]] = {}   # repo -> (turn token, watch, worktree)
+_watches: dict[str, tuple] = {}   # repo -> (turn token, watch, worktree, session)
 _lock = threading.Lock()
 
 
@@ -34,7 +34,14 @@ def leftover(repo: str, o: dict) -> bool:
         return bool(o.get("owner_watch")) and repo not in _watches
 
 
-def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None) -> str:
+def said(entry: tuple, result: dict) -> str:
+    """A watch's verdict masked with its session's mask (`chat.hide`, set as the turn is sent): its paths can spell
+    a credential the turn held, and the text is saved and sent on."""
+
+    return masked(owner_data.reason(result), getattr(entry[3], "hide", None))
+
+
+def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None, chat=None) -> str:
     """The hold, then the watch, whose first reads are issued before this returns; `text` as sent, told first what
     the last build turn's watch saw (`note`, and an earlier turn's watch still open, closed now)."""
 
@@ -43,8 +50,9 @@ def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None)
     watch = owner_data.Watch(found, tree)
     with _lock:
         old = _watches.pop(repo, None)
-        _watches[repo] = (token, watch, tree)
-    stale = owner_data.reason(old[1].close()) if old else ""
+        _watches[repo] = (token, watch, tree, chat)
+    stale = said(old, old[1].close()) if old else ""
+    note = None if note and note in text else note   # a measurement's repair already quotes it
     if seen := "; ".join(filter(None, [note, stale])):   # `send` read the refusal `text` is bound to already
         return f"The server's watch of the owner's data folders, from the last build turn: {seen}\n\n{text}"
     return text
@@ -56,7 +64,7 @@ def read(repo: str) -> str:
 
     with _lock:
         entry = _watches.get(repo)
-    return owner_data.reason(entry[1].settled()) if entry else ""
+    return said(entry, entry[1].settled()) if entry else ""
 
 
 def close(repo: str, store, token: str | None = None) -> str:
@@ -67,7 +75,7 @@ def close(repo: str, store, token: str | None = None) -> str:
         if entry is None or token is not None and entry[0] != token:
             return ""
         _watches.pop(repo)
-    why = owner_data.reason(entry[1].close())
+    why = said(entry, entry[1].close())
     store.put(owner_watch=None)
     return why
 
