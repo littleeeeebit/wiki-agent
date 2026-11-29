@@ -592,6 +592,16 @@ elsewhere is not covered until its kind names the place.
      is not seen: the next turn's watch starts from the folders as they are
      then. A writer that was already running is seen by the check's own
      read, which covers the whole turn.
+   - Stated limit (the owner's call, 2026-11-29, by the same rule): a local
+     record write (the spec or the run record) that raises during a check's
+     outcome, its watch settlement or a hand-over is not fully recovered.
+     The turn's end saves a fallback stop where the stage is still working,
+     with the detail the check set aside when it set one. A run whose
+     `working` moved on before the write failed, or whose callback never
+     started, can be left working with no token for `[재개]`, and a fallback
+     stop can carry the generic text instead of the check's reason. A local
+     write that fails and then succeeds seconds later is rare enough that
+     the owner fixes such a record by hand.
    - A build turn's `escalation` (not a person's turn) is read before its
      author is asked and again once the author has answered or failed,
      before any ruling is saved or a next turn scheduled: a change found
