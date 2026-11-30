@@ -916,7 +916,7 @@ class ChatSession:
             if halt is not None and halt.is_set():
                 # From here on `_proc` is set, so a later stop reaches it.
                 self.close()
-                yield Event("error", "멈췄다.")
+                yield Event("error", "멈췄다.", {} if again else {"unsent": True})   # nothing went to the model
                 return
             if again and self._lost:   # a fresh thread holds neither the task nor its steering: never guessed back
                 yield Event("context", f"Codex 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
