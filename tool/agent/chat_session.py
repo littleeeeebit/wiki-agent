@@ -1291,11 +1291,12 @@ class ChatSession:
                         self._unread -= 1
 
             elif kind == "user":
-                if ev.get("isSynthetic") and any(str(b.get("text") or "").startswith(LIMIT_HIT)
-                                                 for b in _blocks(ev.get("message") or {})):
+                top = not ev.get("parent_tool_use_id")   # a child's messages never touch the parent's answer
+                if top and ev.get("isSynthetic") and any(str(b.get("text") or "").startswith(LIMIT_HIT)
+                                                         for b in _blocks(ev.get("message") or {})):
                     head, said = head + said, ""
                     continue
-                said = ""   # the answer is what follows the last tool
+                said = "" if top else said   # the answer is what follows the last tool
                 for block in _blocks(ev.get("message") or {}):
                     if block.get("type") == "tool_result":
                         content = block.get("content") or ""

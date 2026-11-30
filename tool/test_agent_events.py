@@ -152,6 +152,12 @@ def test_a_continued_reply_is_settled_whole_and_its_pieces_stay_with_it(tree):
     events = drained([started, part("old prefix | "), limit, first, finished,
                       {"type": "result", "origin": {"kind": "task-notification"}, "result": "follow-up answer"}])
     assert [e.text for e in events if e.kind == "done"] == ["follow-up answer"]
+    # R2: a child's tool result, or its own cut, between the parent's pieces leaves them alone.
+    child = {"type": "user", "parent_tool_use_id": "bg-1", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "child-read", "content": "read complete"}]}}
+    events = drained([part("parent prefix | "), child, {**limit, "parent_tool_use_id": "bg-1"}, limit,
+                      {"type": "result", "result": "parent tail"}])
+    assert [e.text for e in events if e.kind == "done"] == ["parent prefix | parent tail"]
     # The settle check reads the whole reply: a done-report begun before the cut closes the turn.
     prefix, seen = '```done-report\n{"checks": ', []
     events = drained([started, part(prefix), limit, {"type": "result", "origin": {"kind": "human"}, "result": '[]}\n```'},
