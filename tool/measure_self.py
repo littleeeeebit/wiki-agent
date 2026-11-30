@@ -81,15 +81,17 @@ def targets(words: list[str]) -> tuple[list[str], str]:
     return (named or positional[:1]), name
 
 
-def writes_drive(words: list[str], lists: bool = True) -> bool:
+def writes_drive(words: list[str], literals: frozenset[str] = frozenset()) -> bool:
     """An item cmdlet's words write `env:ONESHOT_MEASURE`: as its path, or as `-Name` under the `env:` drive.
-    `lists`: the command has a comma outside quotes, so a bound value may be a list; a comma only inside a quoted
-    literal is part of one name."""
+    A bound value is a list (`a, env:X`) split at its commas, unless the whole value is one quoted literal of the
+    call (`literals`, read per argument), whose commas belong to one name."""
+
+    def items(value: str) -> list[str]:
+        return [value] if value in literals else value.split(",")
 
     found, name = targets(words)
-    # A path parameter binds a list too (`a, env:X`): each item is a path.
-    paths = [p.strip() for value in found for p in (value.split(",") if lists else [value])]
-    names = [n.strip().upper() for n in (name.split(",") if lists else [name])]
+    paths = [p.strip() for value in found for p in items(value)]
+    names = [n.strip().upper() for n in items(name)]
     return any(DRIVE.fullmatch(p) for p in paths) or (
         "ONESHOT_MEASURE" in names and any(ROOT.fullmatch(p) for p in paths))
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
@@ -150,11 +152,13 @@ def sets(text: str, found: list[list[str]]) -> bool:
 
     if assigns(text):
         return True
+    # Each quoted literal's text, as the lexer hands it on: such an argument is one value, whatever commas it holds.
+    literals = frozenset(m.group(2)[1:-1] for m in TOKENS.finditer(text) if m.group(2))
     for words in found:
         name = gpu_job.name(words[0])
         if name in SETS and any(NAMED.match(w) for w in words[1:]):
             return True
-        if name in ITEMS and writes_drive(words[1:], "," in code(text)):
+        if name in ITEMS and writes_drive(words[1:], literals):
             return True
         if name in SHELLS and any(assigns(w) for w in words[1:]):
             return True

@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -350,6 +351,9 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
     except OSError as exc:
         return {"status": "failed", "error": f"시험 실측의 런타임을 복사하지 못했다 — {exc}"}
     code, text, cut, failed, build, isolated = None, "", None, None, None, ""
+    # The app's log is written, teardown included, in a folder of the server's own the script is never given; it
+    # joins the report only once the report folder has checked again after teardown.
+    log = Path(tempfile.mkdtemp(prefix="oneshot-trial-serve-")) / "serve.log"
     try:
         with gpu_queue.launched(f"trial {record['n']}", halt, floor=True,
                                 ahead=lambda wait: RUNNING.get(repo, {}).update(gpu=wait)) as holder:
@@ -361,7 +365,7 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
                 isolated = f"시험 실측 폴더를 다시 살피지 못했다 — {exc}"
             if isolated:
                 raise ValueError(isolated)
-            with product.started(spec, plan, tree, env, halt, raw / "serve.log", hide, "auto", holder=holder,
+            with product.started(spec, plan, tree, env, halt, log, hide, "auto", holder=holder,
                                  root=folder(spec)) as build:
                 limit = plan["measure"]["minutes"] * 60 + 300
                 RUNNING.get(repo, {}).update(cut=time.time() + limit)
@@ -379,6 +383,14 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
             isolated = isolated or apart(spec, store.folder, out)
         except OSError as exc:
             isolated = f"시험 실측 보고 폴더를 다시 살피지 못했다 — {exc}"
+        try:
+            if not isolated and log.is_file():
+                raw.mkdir(parents=True, exist_ok=True)
+                shutil.move(log, raw / "serve.log")
+        except OSError as exc:
+            isolated = f"앱 로그를 시험 실측 보고 폴더에 옮기지 못했다 — {exc}"
+        finally:
+            shutil.rmtree(log.parent, ignore_errors=True)
         found = {} if isolated else measured.report_of(raw, plan, hide, env)
         left = "" if isolated else measured.kept_from(raw, out, hide)
     if isolated:
