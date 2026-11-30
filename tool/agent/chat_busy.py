@@ -63,7 +63,12 @@ def patiently(once, over, mark):
     through as it came. `mark` stamps each event with the session."""
 
     again, carried, cost = False, {}, 0.0   # each None once a refused attempt's spend is unknown
-    reported = False   # a refused attempt said its cost, zero included
+    # What refused attempts reported (zero included), kept apart from `cost`: a stop charges it, plus an estimate
+    # (`cost_partial`) for an attempt that went out and never said its cost.
+    paid, reported = 0.0, False
+
+    def spent(partial: bool) -> dict:
+        return {"cost_usd": paid, **({"cost_partial": True} if partial or cost is None else {})} if reported else {}
     for attempt in itertools.count():
         turn, worked, busy = once(again), False, None
         try:
@@ -77,9 +82,7 @@ def patiently(once, over, mark):
                     event.meta = charged(event.meta, carried, cost)
                 elif event.kind == "error" and attempt:   # the attempts before it went out: never unsent, spend kept
                     sent = not (event.meta or {}).get("unsent")   # this attempt went out too: its own cost never came
-                    event.meta = {k: v for k, v in (event.meta or {}).items() if k != "unsent"} | (
-                        {"cost_usd": cost, **({"cost_partial": True} if sent else {})}
-                        if reported and cost is not None else {})
+                    event.meta = {k: v for k, v in (event.meta or {}).items() if k != "unsent"} | spent(sent)
                 yield event
         finally:
             turn.close()
@@ -92,8 +95,9 @@ def patiently(once, over, mark):
                     carried[key] = None if n is None or carried.get(key, 0) is None else carried.get(key, 0) + n
         elif worked:
             carried = None
-        if cost is not None and isinstance(price, (int, float)):
-            cost, reported = cost + price, True
+        if isinstance(price, (int, float)):
+            paid, reported = paid + price, True
+            cost = None if cost is None else cost + price
         elif worked:
             cost = None
         again = again or worked
@@ -107,5 +111,5 @@ def patiently(once, over, mark):
         while not over() and time.monotonic() < ends:
             time.sleep(0.25)
         if over():   # what the refused attempts reported is spent: it goes with the stop, never re-estimated
-            yield mark(Event("error", "멈췄다.", {"cost_usd": cost} if reported and cost is not None else {}))
+            yield mark(Event("error", "멈췄다.", spent(False)))
             return

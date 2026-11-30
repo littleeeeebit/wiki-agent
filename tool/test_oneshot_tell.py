@@ -254,29 +254,53 @@ def test_a_retry_cut_while_it_works_keeps_the_reported_cost_and_its_own_unknown(
     assert got is oneshot.CUT and spend["usd"] == 0.26 and spend["unknown"] == 1
 
 
-@pytest.mark.parametrize("price", [0.0, 0.25])
-@pytest.mark.parametrize("where", ["wait", "next attempt"])
-def test_a_cut_capacity_wait_charges_a_reported_cost_zero_included(tmp_path, price, where):
+def capacity_cut(tmp_path, attempts, cut_on_busy):
+    """A design turn through the capacity retry: `attempts[n](halt)` yields attempt n's events, and
+    `cut_on_busy(n)` cuts during the wait after attempt n. Estimates are 0.01."""
     from agent import chat_busy
-    from agent.chat_events import Event
     from main import oneshot_profile
     halt, tries = threading.Event(), []
 
     def attempt(_):
         tries.append(1)
-        if len(tries) > 1:   # cut as the next attempt starts, after the first one went out
-            halt.set()
-            yield Event("error", "멈췄다.", {"unsent": True})
-            return
-        yield Event("done", "at capacity", {"error": True, "cost_usd": price})
+        yield from attempts[len(tries) - 1](halt)
 
     def say():
         for event in chat_busy.patiently(attempt, halt.is_set, lambda event: event):
-            if event.meta.get("tool") == "busy" and where == "wait":
-                halt.set()   # cut during the wait
+            if event.meta.get("tool") == "busy" and cut_on_busy(len(tries)):
+                halt.set()
             yield event
-    with patch.object(oneshot_profile, "estimate", return_value=0.01), patch.object(chat_busy, "WAITS", [0]):
-        got, spend = cut_turn(tmp_path, session(say), halt=halt)
+    with patch.object(chat_busy, "WAITS", (0,)), patch.object(oneshot_profile, "estimate", return_value=0.01):
+        return cut_turn(tmp_path, session(say), halt=halt)
+
+
+def full(price):
+    from agent.chat_events import Event
+
+    def attempt(_):
+        yield Event("done", "at capacity", {"error": True, "cost_usd": price})
+    return attempt
+
+
+def test_a_cut_after_an_unpriced_capacity_refusal_keeps_what_earlier_attempts_reported(tmp_path):
+    from agent.chat_events import Event
+
+    def unpriced(_):
+        yield Event("delta", "partial design from retry")
+        yield Event("error", "process closed: overloaded")   # refused as full, its cost never said
+    got, spend = capacity_cut(tmp_path, [full(0.25), unpriced], lambda n: n == 2)   # cut in the second wait
+    assert got is oneshot.CUT and spend["usd"] == 0.26 and spend["unknown"] == 1
+
+
+@pytest.mark.parametrize("price", [0.0, 0.25])
+@pytest.mark.parametrize("where", ["wait", "next attempt"])
+def test_a_cut_capacity_wait_charges_a_reported_cost_zero_included(tmp_path, price, where):
+    from agent.chat_events import Event
+
+    def unsent(halt):   # cut as the next attempt starts, after the first one went out
+        halt.set()
+        yield Event("error", "멈췄다.", {"unsent": True})
+    got, spend = capacity_cut(tmp_path, [full(price), unsent], lambda n: where == "wait")
     assert got is oneshot.CUT and spend["usd"] == price and not spend.get("unknown") and spend["calls"] == 1
 
 
