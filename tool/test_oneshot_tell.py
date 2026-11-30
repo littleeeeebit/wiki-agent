@@ -183,6 +183,28 @@ def test_an_answer_a_word_meets_while_its_session_closes_stands(tmp_path):
     assert got == "valid design" and spend["usd"] == 0.25   # kept: the word waits for the next rewrite
 
 
+def test_what_a_cut_turn_wrote_is_kept_yet_the_restart_writes_afresh_with_the_new_words(tmp_path):
+    # Merged with #467/#470: the cut copy is listed, so `adopted` never has the model continue the old words' answer.
+    halt, asked = threading.Event(), []
+    state = {"stage": "build", "working": "retell"}
+    store = oneshot.Store("fixture", lambda: state, lambda **v: state.update(v), "stage", tmp_path, lambda _: True)
+
+    def ask(store, role, system, text, *a, **k):
+        asked.append(text)
+        if len(asked) == 1:
+            halt.set()   # the owner speaks while the first answer streams
+            raise oneshot.Failed("멈췄다", {"streamed": "```oneshot-modules\n[half of the old answer"})
+        return "new design", {"cost_usd": 0.1}, False
+    with patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": ""}), \
+         patch.object(oneshot.runtime, "stopping", threading.Event()), patch.object(oneshot, "ask", ask):
+        assert oneshot.turned(store, "design", "", "old words", "a,b", lambda v, _: v, halt=halt) is oneshot.CUT
+        assert oneshot.turned(store, "design", "", "old and new words", "a,b", lambda v, _: v) == "new design"
+    assert asked == ["old words", "old and new words"]   # written afresh, never "continue from" the old one
+    saved = state["answers_saved"]
+    assert [s["reason"] for s in saved] == ["cut by the owner's new words"] and not state.get("pending_answer")
+    assert "half of the old answer" in Path(saved[0]["streamed"]).read_text(encoding="utf-8")   # kept on disk
+
+
 def test_a_turn_cut_before_it_is_sent_starts_nothing_and_charges_nothing(tmp_path):
     halt, calls = threading.Event(), []
 
