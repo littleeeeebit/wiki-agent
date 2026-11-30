@@ -248,6 +248,70 @@ def test_blocks_written_before_the_last_message_are_received(world):
     assert copy.read_text(encoding="utf-8") == modules + "\n" + rest
 
 
+MODULES = "```oneshot-modules\n{\"m\": 1}\n```\n"
+
+
+def two_blocks(answer, attempt):
+    return oneshot.block(answer, "oneshot-modules"), oneshot.block(answer, "oneshot-api")
+
+
+@pytest.mark.parametrize("rest", [
+    "{\"a\": 2}\n```\n",                            # the model finishes the cut block
+    "```oneshot-api\n{\"a\": 2}\n```\n",            # the model writes the cut block again, whole
+])
+def test_a_design_turn_cut_by_a_usage_limit_is_continued_on_resume_never_written_again(world, rest):
+    """2026-11-30 23:51: the vtuber-ko-dub design turn hit the 5-hour limit after 185,876 bytes. What it wrote is kept
+    as a partial answer; `[재개]` has the model write only the rest after it, and the two are read as one answer."""
+
+    cut = MODULES + "```oneshot-api\n"
+    asked = []
+
+    def script(text):
+        asked.append(text)
+        if len(asked) == 1:
+            yield SimpleNamespace(kind="delta", text=cut, meta={})
+            yield SimpleNamespace(kind="error", text="You've hit your 5-hour limit", meta={})
+        else:
+            yield SimpleNamespace(kind="delta", text=rest, meta={})
+            yield SimpleNamespace(kind="done", text=rest, meta={"cost_usd": 1.0})
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", two_blocks) is None
+        stop = oneshot.load(rid)["stopped"]["detail"]
+        [saved] = oneshot.load(rid)["answers_saved"]
+        assert "5-hour limit" in stop and "이어 쓰게" in stop and saved["partial"] and len(asked) == 1
+        assert Path(saved["streamed"]).read_text(encoding="utf-8") == cut
+        got = oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", two_blocks)
+    assert got == ({"m": 1}, {"a": 2}) and len(asked) == 2
+    assert "Do not start over" in asked[1] and cut in asked[1]   # only the rest is asked for, after what was written
+    assert Path(saved["streamed"]).exists() and not oneshot.load(rid).get("pending_answer")
+
+
+def test_a_cut_copy_the_earlier_build_left_unlisted_is_adopted_once_and_continued(world):
+    """The 2026-11-30 build kept the cut answer as `refused-design-1-<time>-streamed.txt` without listing it: the next
+    design turn continues from it, and lists it, so it is never taken twice."""
+
+    asked = []
+
+    def script(text):
+        asked.append(text)
+        yield SimpleNamespace(kind="delta", text="{\"a\": 2}\n```\n", meta={})
+        yield SimpleNamespace(kind="done", text="{\"a\": 2}\n```\n", meta={"cost_usd": 1.0})
+
+    Chat, rid, store = scripted(script)
+    store.folder.mkdir(parents=True, exist_ok=True)
+    (store.folder / "answer-design-20261130-232913-080296600.txt").write_text("old", encoding="utf-8")
+    left = store.folder / "refused-design-1-20261130-235134-433257200-streamed.txt"
+    left.write_text(MODULES + "```oneshot-api\n", encoding="utf-8")
+    os.utime(left, (time.time() + 5, time.time() + 5))   # written after the journal closed, as it was
+    with patch.object(oneshot, "ChatSession", Chat):
+        got = oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", two_blocks)
+    assert got == ({"m": 1}, {"a": 2}) and len(asked) == 1 and "Do not start over" in asked[0]
+    assert [k["streamed"] for k in oneshot.load(rid)["answers_saved"]] == [str(left)]
+    assert oneshot.adopted(store, "design", "oneshot-modules,oneshot-api", "q") == {}   # never adopted twice
+
+
 def test_a_refused_design_answer_is_never_asked_for_again_and_resume_checks_the_saved_one(world):
     """The owner's ruling (2026-11-30): a refused spec or design answer is never thrown away and never bought again
     on its own. It is saved and the stage stops; `[재개]` checks the saved answer again with no model call."""

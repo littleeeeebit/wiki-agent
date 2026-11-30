@@ -305,12 +305,14 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
     no `hide` value. With one block `name`, `check` gets that block's value; with several (`"a,b"`), the whole answer."""
 
     store = rid if isinstance(rid, Store) else run_store(rid)
-    reason, where_kept = "", ""
+    reason, where_kept, before = "", "", ""
     if role in KEPT_ROLES:   # a refused spec or design answer is never thrown away: checked again first, with no call
-        kept = store.get().get("pending_answer") or {}
+        kept = store.get().get("pending_answer") or adopted(store, role, name, text)
         if kept.get("role") == role and kept.get("name") == name:
             again = saved_again(store, kept, text, name, check, hide)
-            if again is not FRESH:
+            if isinstance(again, Partial):   # cut short: the model writes only the rest, never the whole again
+                before = str(again)
+            elif again is not FRESH:
                 return again
     for attempt in range(2):
         if runtime.stopping.is_set():
@@ -321,17 +323,27 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             # Recorded before the turn is sent: a server that dies inside it leaves this for `recover` to charge.
             store.put(inflight={"role": role, "codex": codex, "sent": time.time()})
         started = time.monotonic()
+        asked = (f"{text}\n\nYour last answer was refused: {reason}. Return it again." if reason else
+                 f"{text}\n\nYour earlier answer to this was cut off before it ended; what it wrote is below. Do not "
+                 "start over and do not repeat any of it: continue from its very last character, writing only the "
+                 f"rest, and close every block it left open.\n\n<written-so-far>\n{before}\n</written-so-far>"
+                 if before else text)
         try:
-            final, meta, codex = ask(store, role, system, text if not reason else
-                                     f"{text}\n\nYour last answer was refused: {reason}. Return it again.", where, images,
+            final, meta, codex = ask(store, role, system, asked, where, images,
                                      **({"hide": hide} if hide else {}))   # stand-ins in tests take no `hide`
+            # The saved part and its continuation, one answer; and, should the model have written the cut block
+            # again whole rather than finish it, the saved part's whole blocks before what came now.
+            also = f"{whole(before)}\n\n{meta.get('streamed', '')}" if before else ""
+            meta["streamed"] = before + meta.get("streamed", "")
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
-            where_kept, _ = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", "",
-                                     (getattr(exc, "meta", None) or {}).get("streamed", ""), hide)
+            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", "",
+                                            before + (getattr(exc, "meta", None) or {}).get("streamed", ""), hide)
             with _lock:
                 cost = (getattr(exc, "meta", None) or {}).get("cost_usd")
                 store.put(inflight=None, spend=charged(store.get().get("spend"), role, codex, cost,
                                                        time.monotonic() - started))
+            if role in KEPT_ROLES and files:   # what it wrote before it broke is kept, and `[재개]` goes on from there
+                return cut_short(store, role, name, text, files["streamed"], exc, hide)
             if runtime.stopping.is_set():
                 store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
             else:
@@ -344,7 +356,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         # a cut answer, were lost (2026-11-30), so every block the whole turn wrote is read too.
         # A spec or design is checked as a last attempt at once: what a retry would only warn about (translationese)
         # is shown as a warning beside the answer it came with, never thrown away for another.
-        ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check, 1 if role in KEPT_ROLES else attempt)
+        ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check, 1 if role in KEPT_ROLES else attempt,
+                                         also)
         if not ok:
             where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", final,
                                             meta.get("streamed", ""), hide)
@@ -371,11 +384,53 @@ KEPT_ROLES = ("spec", "design")   # the turns that write the spec and the design
 FRESH = object()   # `saved_again`'s word that the model is to be asked anew
 
 
-def checked_answer(final: str, streamed: str, name: str, check, attempt: int) -> tuple[bool, object, str]:
-    """`(passed, value, reason)`: the last message alone, then every block the whole turn wrote (`whole`)."""
+class Partial(str):
+    """`saved_again`'s word that a saved answer was cut short: the text to continue from."""
+
+
+def cut_short(store: Store, role: str, name: str, text: str, path: str, exc: Exception, hide) -> None:
+    """A spec or design turn that broke partway (a usage limit, a server going down): what it wrote is listed for
+    good as a partial answer, and `[재개]` has the model write only the rest after it, never the whole again."""
+
+    kept = {"role": role, "name": name, "asked": hashlib.sha256(text.encode()).hexdigest(), "at": time.time(),
+            "final": path, "streamed": path, "partial": True, "reason": str(exc)}
+    with _lock:
+        store.put(pending_answer=kept, answers_saved=[*(store.get().get("answers_saved") or []), kept])
+    said = (f"받던 답은 버리지 않고 `{path}` 에 저장했다. [재개]하면 처음부터 다시 쓰지 않고 저장된 답의 뒤를 "
+            "이어 쓰게 한다")
+    if runtime.stopping.is_set():
+        store.stop("restart", f"서버가 꺼지는 중이라 멈췄다 — {said}")
+    else:
+        store.stop("block", masked(f"모델 턴이 실패했다 — {exc}. {said}", hide))
+    return None
+
+
+def adopted(store: Store, role: str, name: str, text: str) -> dict:
+    """A broken turn's copy the 2026-11-30 build kept without listing it.
+    That build wrote `refused-<role>-<n>-<time>-streamed.txt` and stopped.
+    The copy is taken as a partial answer when it is the newest one for the role,
+    when no later turn of the role started (its journal would be newer),
+    and when `answers_saved` does not already hold it. Otherwise nothing."""
+
+    copies = sorted(store.folder.glob(f"refused-{role}-*-*-*-streamed.txt"), key=lambda p: p.stat().st_mtime)
+    if not copies or str(copies[-1]) in {k.get("streamed") for k in store.get().get("answers_saved") or []}:
+        return {}
+    last = copies[-1].stat().st_mtime
+    if any(p.stat().st_mtime > last for p in store.folder.glob(f"answer-{role}-*.txt")):
+        return {}
+    kept = {"role": role, "name": name, "asked": hashlib.sha256(text.encode()).hexdigest(), "at": last,
+            "final": str(copies[-1]), "streamed": str(copies[-1]), "partial": True, "reason": "adopted"}
+    with _lock:   # listed for good, and so never adopted twice
+        store.put(answers_saved=[*(store.get().get("answers_saved") or []), kept])
+    return kept
+
+
+def checked_answer(final: str, streamed: str, name: str, check, attempt: int, also: str = "") -> tuple[bool, object, str]:
+    """`(passed, value, reason)`: the last message alone, then every block the whole turn wrote (`whole`), then
+    `also`'s (a continuation read after the saved part's whole blocks)."""
 
     reason = ""
-    for answer in dict.fromkeys(a for a in (final, whole(streamed)) if a) or ("",):
+    for answer in dict.fromkeys(a for a in (final, whole(streamed), whole(also)) if a) or ("",):
         try:
             return True, check(answer, attempt) if "," in name else check(block(answer, name)), ""
         except (ValueError, TypeError, KeyError, AttributeError) as exc:   # the answer's shape, refused
@@ -422,6 +477,9 @@ def saved_again(store: Store, kept: dict, text: str, name: str, check, hide):
                 store.put(pending_answer=None,
                           answering={**(store.get().get("answering") or {}), kept["role"]: kept.get("answering")})
             return got
+        if kept.get("partial"):   # cut short, so not whole yet: the rest is asked for after it, never the whole again
+            store.put(pending_answer=None)
+            return Partial(streamed)
     store.put(pending_answer={**kept, "rechecked": True})
     store.stop("block", masked(f"저장된 `{name}` 답을 모델 호출 없이 다시 검사했다 — {why}. 답은 `{kept['streamed']}` "
                                "에 그대로 있다. 다시 [재개]하면 그때 모델에 새로 묻는다", hide))
