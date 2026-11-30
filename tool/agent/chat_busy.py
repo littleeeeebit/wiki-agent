@@ -100,6 +100,6 @@ def patiently(once, over, mark):
         # ponytail: polls a quarter second; one Event per stop if that ever costs.
         while not over() and time.monotonic() < ends:
             time.sleep(0.25)
-        if over():
-            yield mark(Event("error", "멈췄다."))
+        if over():   # what the refused attempts reported is spent: it goes with the stop, never re-estimated
+            yield mark(Event("error", "멈췄다.", {"cost_usd": cost} if cost else {}))
             return

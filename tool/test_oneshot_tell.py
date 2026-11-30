@@ -156,6 +156,80 @@ def test_a_cut_turn_answers_cut_and_stops_nothing_and_the_server_stopping_still_
     assert halt.is_set() and chat.stop.call_args[0][0] is halt
 
 
+def cut_turn(tmp_path, chat=None, check=lambda value, _: value, halt=None, **config):
+    """`turned` on a stand-in store and session, the way a rewrite runs it: `(answer, spend)`."""
+
+    state = {"stage": "build", "working": "retell"}
+    store = oneshot.Store("fixture", lambda: state, lambda **v: state.update(v), "stage", tmp_path, lambda _: True)
+    with patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": "", **config}), \
+         patch.object(oneshot.runtime, "stopping", threading.Event()), \
+         patch.object(oneshot, "ChatSession", chat) if chat else patch.object(oneshot, "CUT", oneshot.CUT):
+        got = oneshot.turned(store, "design", "", "rewrite", "a,b", check, halt=halt)
+    return got, state.get("spend") or {}
+
+
+def test_an_answer_a_word_meets_while_its_session_closes_stands(tmp_path):
+    from agent.chat_events import Event
+    halt = threading.Event()
+
+    class Chat:   # the answer came; the owner speaks while the session closes
+        is_codex = False
+
+        def __init__(self, *a, **k):
+            pass
+
+        def say(self, *a):
+            yield Event("done", "valid design", {"cost_usd": 0.25})
+
+        def close(self):
+            halt.set()
+    got, spend = cut_turn(tmp_path, Chat, halt=halt)
+    assert got == "valid design" and spend["usd"] == 0.25   # kept: the word waits for the next rewrite
+
+
+def test_a_turn_cut_before_it_is_sent_starts_nothing_and_charges_nothing(tmp_path):
+    halt, calls = threading.Event(), []
+
+    def ask(*a, **k):
+        calls.append(a)
+        return "refused design", {"cost_usd": 0.1}, False
+
+    def check(*a):   # the owner speaks as the first answer is refused
+        halt.set()
+        raise ValueError("refused design")
+    with patch.object(oneshot, "ask", ask):
+        got, spend = cut_turn(tmp_path, check=check, halt=halt)
+    assert got is oneshot.CUT and len(calls) == 1 and spend["calls"] == 1   # the retry never went out
+
+
+def test_a_cut_during_a_capacity_wait_charges_what_the_provider_reported(tmp_path):
+    from agent import chat_busy
+    from agent.chat_events import Event
+    from main import oneshot_profile
+    halt = threading.Event()
+
+    class Chat:
+        is_codex = False
+
+        def __init__(self, *a, **k):
+            pass
+
+        def say(self, *a):
+            def attempt(_):
+                yield Event("delta", "partial design")
+                yield Event("done", "at capacity", {"error": True, "cost_usd": 0.25})
+            for event in chat_busy.patiently(attempt, halt.is_set, lambda event: event):
+                if event.meta.get("tool") == "busy":
+                    halt.set()   # the owner speaks during the wait
+                yield event
+
+        def close(self):
+            pass
+    with patch.object(oneshot_profile, "estimate", return_value=0.01):
+        got, spend = cut_turn(tmp_path, Chat, halt=halt)
+    assert got is oneshot.CUT and spend["usd"] == 0.25 and not spend.get("unknown")
+
+
 def test_a_design_that_could_not_be_committed_leaves_the_record_as_the_files_are(world):  # noqa: F811 — the imported fixture, requested by name
     sent, recorded, _ = retold(sheet.parsed(DESIGN), changed_reqs(), committed=None)
     assert recorded and not sent and specs.load("budget", oneshot.BRANCH)["requirements"] == REQS

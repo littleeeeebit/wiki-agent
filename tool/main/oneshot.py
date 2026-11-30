@@ -241,7 +241,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     # session already drops shell and connectors and carries `pr_diff`/`repo_*`; isolated it is tool-less `exec`.
     chat = ChatSession(where, tools=tools, system=system, model=cfg["model"], effort=cfg["effort"],
                        isolated=not tools or not str(cfg["model"] or "").startswith("codex:"))
-    final, meta, failed, live = "", {}, "", {}
+    final, meta, failed, live, answered = "", {}, "", {}, False
     ended = threading.Event()
     threading.Thread(target=heartbeat, args=(store, ended, live), daemon=True,
                      name=f"oneshot-beat-{store.key}").start()
@@ -261,12 +261,15 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                 final, meta = ev.text, dict(ev.meta or {})
                 if meta.pop("error", False):
                     failed = final or "완료된 답이 없다"
+                answered = not failed
             elif ev.kind == "error":
                 failed = ev.text
+                if "cost_usd" in (ev.meta or {}):   # spent before the stop (`chat_busy`): charged as reported
+                    meta.setdefault("cost_usd", ev.meta["cost_usd"])
     finally:
         ended.set()
         chat.close()
-    if halt is not None and halt.is_set():   # whatever the cut process left, it is no answer
+    if halt is not None and halt.is_set() and not answered:   # cut before its answer: whatever it left is none
         raise Failed("멈췄다", meta)
     if failed:
         raise Failed(failed, meta)
@@ -306,6 +309,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         if runtime.stopping.is_set():
             store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
             return None
+        if halt is not None and halt.is_set():   # cut before it was sent: no call made, none charged
+            return CUT
         codex = codex_role(role, store)
         with _lock:
             # Recorded before the turn is sent: a server that dies inside it leaves this for `recover` to charge.
