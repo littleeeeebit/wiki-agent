@@ -343,3 +343,21 @@ def shown(spec: dict) -> dict:
                         "pr": o.get("pr1"), "head": o["built_head"], "next": next_mode(o),
                         "running": {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
                                     **({"gpu": r["gpu"]} if r.get("gpu") is not None else {})} if live else None}}
+
+
+def answer_kept(folder: Path, name: str, final: str, streamed: str, hide: dict[str, str] | None) -> str:
+    """A refused or failed model answer saved whole and masked as `refused-<name>-final.txt` and, when it differs,
+    `-streamed.txt` (every character streamed): an isolated turn keeps no transcript, so without it the stop cannot be
+    told apart and what the model wrote is gone (2026-11-30, a design rewrite of about 100,000 characters refused
+    twice). Returns the words that name the copies for the stop, or nothing when none could be written."""
+
+    saved = []
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for label, text in (("final", final), ("streamed", streamed if streamed != final else "")):
+            if text:
+                (path := folder / f"refused-{name}-{label}.txt").write_text(masked(text, hide), encoding="utf-8")
+                saved.append(f"`{path}`")
+    except OSError:
+        pass   # the stop still says why; only a copy is missing
+    return f" (답: {', '.join(saved)})" if saved else ""

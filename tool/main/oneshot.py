@@ -35,6 +35,7 @@ from workspace import TASK, create
 
 from . import channels, connect, oneshot_android, prerequisite_review, runtime, specs
 from .oneshot_files import as_planned, git, planned, tracked  # noqa: F401 — `tracked` is read by tests
+from .oneshot_kept import answer_kept
 from .oneshot_profile import (DEVICES, SUPPORTED_KINDS, charged, cut, kinds_of, ledger, problems, proposal,
                               schema, current, off_host, unavailable)
 from .query import ROOT
@@ -229,7 +230,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     # session already drops shell and connectors and carries `pr_diff`/`repo_*`; isolated it is tool-less `exec`.
     chat = ChatSession(where, tools=tools, system=system, model=cfg["model"], effort=cfg["effort"],
                        isolated=not tools or not str(cfg["model"] or "").startswith("codex:"))
-    final, meta, failed, live = "", {}, "", {}
+    final, meta, failed, live, streamed = "", {}, "", {}, []
     ended = threading.Event()
     threading.Thread(target=heartbeat, args=(store, ended, live), daemon=True,
                      name=f"oneshot-beat-{store.key}").start()
@@ -241,6 +242,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
             live["moved"], live["waiting"] = time.time(), ""   # the model moves: the wait, saved or not, is over
             if ev.kind == "delta":
                 live["wrote"] = live.get("wrote", 0) + len(ev.text)
+                streamed.append(ev.text)
             elif ev.kind == "tool" and (ev.meta or {}).get("tool") != "tool_result":   # what it does, not what it got
                 live["doing"] = (ev.text.splitlines() or [""])[0][:120]
             elif ev.kind == "done":
@@ -252,6 +254,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     finally:
         ended.set()
         chat.close()
+    meta["streamed"] = "".join(streamed)   # every character, kept by `turned` when the final is refused or only a notice
     if failed:
         raise Failed(failed, meta)
     return final, {**meta, "asked": {"model": cfg["model"], "effort": cfg["effort"]}}, chat.is_codex
@@ -280,7 +283,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
     no `hide` value. With one block `name`, `check` gets that block's value; with several (`"a,b"`), the whole answer."""
 
     store = rid if isinstance(rid, Store) else run_store(rid)
-    reason = ""
+    reason, where_kept = "", ""
     for attempt in range(2):
         if runtime.stopping.is_set():
             store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
@@ -294,6 +297,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             final, meta, codex = ask(store, role, system, text if not reason else
                                      f"{text}\n\nYour last answer was refused: {reason}. Return it again.", where, images)
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
+            where_kept = answer_kept(store.folder, f"{role}-{attempt + 1}", "",
+                                     (getattr(exc, "meta", None) or {}).get("streamed", ""), hide)
             with _lock:
                 cost = (getattr(exc, "meta", None) or {}).get("cost_usd")
                 store.put(inflight=None, spend=charged(store.get().get("spend"), role, codex, cost,
@@ -301,7 +306,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             if runtime.stopping.is_set():
                 store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
             else:
-                store.stop("block", masked(f"모델 턴이 실패했다 — {exc}", hide))
+                store.stop("block", masked(f"모델 턴이 실패했다 — {exc}", hide) + where_kept)
             return None
         with _lock:
             store.put(inflight=None, spend=charged(store.get().get("spend"), role, codex, meta.get("cost_usd"),
@@ -310,6 +315,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             got = check(final, attempt) if "," in name else check(block(final, name))
         except (ValueError, TypeError, KeyError, AttributeError) as exc:   # the answer's shape, refused
             reason = str(exc)
+            where_kept = answer_kept(store.folder, f"{role}-{attempt + 1}", final, meta.get("streamed", ""), hide)
             continue
         # Who gave the accepted answer, on the setting that turn ran with (`ask` reports it) or as the provider named
         # a CLI default: the caller saves it with what the answer made, `design_author` beside the design.
@@ -318,7 +324,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             store.put(answering={**(store.get().get("answering") or {}),
                                  role: {"model": cfg["model"] or str(meta.get("model") or ""), "effort": cfg["effort"]}})
         return got
-    store.stop("block", masked(f"`{name}` 블록이 두 번 거부됐다 — {reason}", hide))
+    store.stop("block", masked(f"`{name}` 블록이 두 번 거부됐다 — {reason}", hide) + where_kept)
     return None
 
 

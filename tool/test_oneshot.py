@@ -187,6 +187,46 @@ def test_two_refused_blocks_stop_with_block(world):
     assert oneshot.load(rid)["stopped"]["reason"] == "block"
 
 
+def test_a_refused_or_failed_answer_is_kept_whole_and_masked_beside_the_run(world):
+    """Through the real `ask`: what the model streamed is kept even when the final is only the CLI's notice."""
+
+    written = "```oneshot-intent\n{\"restated\": \"가계부 — secret-77\", \"name\":"   # cut inside the block
+    notice = "Claude's response exceeded the 64000 output token maximum."
+    turns = [("done", notice), ("done", notice), ("error", "You've hit your limit")]
+
+    class Chat:
+        is_codex = False
+
+        def __init__(self, *a, **k):
+            pass
+
+        def say(self, text, halt, images):
+            kind, text = turns.pop(0)
+            yield SimpleNamespace(kind="delta", text=written[:20], meta={})
+            yield SimpleNamespace(kind="delta", text=written[20:], meta={})
+            yield SimpleNamespace(kind=kind, text=text, meta={"cost_usd": 0.1})
+
+        def close(self):
+            pass
+
+    with patch.object(oneshot, "launch", lambda *a, **f: None):
+        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
+    store = oneshot.run_store(rid)
+    with patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.turned(store, "intake", "", "q", "oneshot-intent", dict, hide={"secret-77": "[KEY]"}) is None
+    stop = oneshot.load(rid)["stopped"]["detail"]
+    for n in (1, 2):
+        assert (store.folder / f"refused-intake-{n}-final.txt").read_text(encoding="utf-8") == notice
+        streamed = (store.folder / f"refused-intake-{n}-streamed.txt").read_text(encoding="utf-8")
+        assert streamed == written.replace("secret-77", "[KEY]") and "secret-77" not in stop, streamed
+    assert "refused-intake-2-streamed.txt" in stop and "두 번 거부됐다" in stop
+
+    with patch.object(oneshot, "ChatSession", Chat):   # a failed turn: what it streamed is kept too
+        assert oneshot.turned(store, "intake", "", "q", "oneshot-intent", dict) is None
+    assert (store.folder / "refused-intake-1-streamed.txt").read_text(encoding="utf-8") == written
+    assert "refused-intake-1-streamed.txt" in oneshot.load(rid)["stopped"]["detail"]
+
+
 def test_a_picked_folder_must_be_empty(world):
     full = world["tmp"] / "picked"
     full.mkdir()
