@@ -873,6 +873,10 @@ export const getResearchSettings = () =>
   get('/api/recovery/settings').then((r) => json<ResearchSettings>(r, '반복 발견 리서치 한도'))
 export const setResearchSettings = (body: ResearchSettings) =>
   post('/api/recovery/settings', body).then((r) => json<ResearchSettings>(r, '반복 발견 리서치 한도'))
+export type NetSettings = { download_mbps: number }
+export const getNetSettings = () => get('/api/net/settings').then((r) => json<NetSettings>(r, '내려받기 속도 상한'))
+export const setNetSettings = (body: NetSettings) =>
+  post('/api/net/settings', body).then((r) => json<NetSettings>(r, '내려받기 속도 상한'))
 
 /** What the server changed on its own: a spec moved, it started a turn, or a
  *  repository's connection changed. */

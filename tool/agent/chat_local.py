@@ -18,6 +18,7 @@ import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
+from common.host import unproxied
 from common.process import background_options
 from common.paths import DATA
 
@@ -78,7 +79,7 @@ class CodexServer:
             self.proc = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                env={**os.environ, **(env or {})}, cwd=cwd, **background_options(),
+                env=unproxied({**os.environ, **(env or {})}), cwd=cwd, **background_options(),  # plan 17
             )
             _servers.add(self)
         self.replies = queue.Queue()

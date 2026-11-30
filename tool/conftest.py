@@ -42,6 +42,10 @@ os.environ["WIKI_AGENT_GPU_HOME"] = tempfile.mkdtemp(prefix="wiki-gpu-")
 _load = Path(tempfile.mkdtemp(prefix="wiki-load-")) / "load.json"
 _load.write_text('{"cpu": 1.0, "ram": [1, 32], "gpus": [], "holders": []}', encoding="utf-8")
 os.environ["WIKI_AGENT_LOAD_FILE"] = str(_load)
+# The download ceiling's proxy (`netcap`, plan 17): a folder of the tests' own and none started, so a hooked call or
+# a gate in a test never leaves a proxy running; `test_netcap` starts its own. The owner's variables go too.
+os.environ["WIKI_AGENT_NET_HOME"] = tempfile.mkdtemp(prefix="wiki-net-")
+os.environ["WIKI_AGENT_NETCAP"] = "off"
 for _name in ("WIKI_AGENT_JOB", "WIKI_AGENT_ROLE"):
     os.environ.pop(_name, None)
 

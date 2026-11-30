@@ -49,6 +49,17 @@ PROTECTED = (".git", ".claude", ".codex", ".wiki/adapter.toml", ".wiki/verificat
 WIKI_OWN = ("adapter.toml", "verification.toml")   # the names protected inside a `.wiki` folder
 
 
+def ours() -> str:
+    """The machine's own download-ceiling proxy (plan 17), which forwards to the host asked and nowhere else; "" when
+    none answers or it cannot be read, so every proxy then counts."""
+
+    try:
+        import netcap
+        return netcap.running()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def temps() -> list[Path]:
     """The temporary directories, Git Bash's `/tmp` (`TEMP`) first; Python's own may differ (`TMPDIR`)."""
     found = [os.environ.get(k) for k in ("TEMP", "TMP")] + [tempfile.gettempdir()]
@@ -116,7 +127,8 @@ def remote_hosts(common: Path) -> tuple:
     rewritten = re.search(r"(?im)insteadof|\[\s*include|worktreeconfig|followredirects|" + others, text) \
         is not None or any(re.search(r"(?im)insteadof|followredirects|\[\s*(include|remote|branch)|" + others, t)
                            for t in git_configs()) \
-        or any(os.environ.get(k) for k in ("http_proxy", "https_proxy", "all_proxy", "HTTPS_PROXY", "ALL_PROXY"))
+        or any(os.environ.get(k) not in (None, "", ours()) for k in ("http_proxy", "https_proxy", "all_proxy",
+                                                                     "HTTPS_PROXY", "ALL_PROXY"))
     # A promisor remote lets any read fetch, and a Trace2 target lets any call append to a file; a file this
     # reader does not open may hold either, and so may a submodule's own configuration, which a read that
     # recurses (by `submodule.recurse`, with no flag) uses for its objects.
