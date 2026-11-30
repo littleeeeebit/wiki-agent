@@ -15,6 +15,7 @@ is the build's diagnosis: it never passes or fails the run, and the run's measur
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -31,10 +32,11 @@ import gpu_queue
 import owner_data
 
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_measure as measured, oneshot_spec, runtime, specs, work
-from . import oneshot_fence, oneshot_kept, oneshot_measure_app as product, oneshot_needs, oneshot_owner_data
+from . import oneshot_kept, oneshot_measure_app as product, oneshot_needs, oneshot_owner_data
 
 router = APIRouter()
 BLOCK = "measure-request"
+REQUEST = re.compile(rf"^```{BLOCK}[ \t]*\r?\n(?:.*?\n)?```[ \t]*\r?$", re.M | re.S)
 RUNNING: dict[str, dict] = {}   # repo -> the running trial's card fields, `halt` included
 ENDS = ("passed", "failed", "input", "superseded", "stopped", "interrupted", "gate")
 
@@ -47,9 +49,9 @@ class Quiet(SimpleNamespace):
 
 
 def requested(final: str) -> bool:
-    """The turn's final answer has a top-level `measure-request` block (one quoted in another fence is text)."""
+    """The turn's final answer closes with a `measure-request` block."""
 
-    return oneshot_fence.closed(final, BLOCK)
+    return bool(REQUEST.search(final or ""))
 
 
 def refused(path: Path, spec: dict, stage: str) -> str:

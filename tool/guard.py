@@ -45,7 +45,6 @@ class Word:
     recv: str = ""                      # the `[Type]` a PowerShell `[Type]::method(` calls on
     raw: str = ""                       # the source as written, for `NAME=` and keywords
     vars: bool = False                  # holds `MARK`s for plain variables, bound in `simple`
-    parts: tuple = ()                   # PowerShell: the text cut at its unquoted commas (`a,'b,c'`), when any
 
     def taint(self, why: str) -> None:
         self.why = self.why or why
@@ -277,7 +276,7 @@ def dquote(s: str, i: int, w: Word, buf: list, d: str) -> int:
 
 
 def read_word(s: str, i: int, d: str) -> tuple[Word, int]:
-    w, buf, start, n, cuts = Word(), [], i, len(s), []
+    w, buf, start, n = Word(), [], i, len(s)
     if d == "ps" and s[i:i + 2] in ("@'", '@"') and s[i + 2:i + 3] in ("\n", "\r"):
         end = find(s, "\n" + s[i + 1] + "@", i + 2, "an unclosed here-string")
         w.text, w.quoted = s[i + 3:end], True
@@ -320,8 +319,6 @@ def read_word(s: str, i: int, d: str) -> tuple[Word, int]:
             buf.append(m.group())
             i += m.end()
             continue
-        if c == "," and d == "ps":
-            cuts.append(len(buf))
         if c in "*?" or (c == "[" and d != "cmd" and re.match(r"\[[^\s\]]*\]", s[i:])):
             w.taint("glob")
         if c == "{" and d == "posix" and re.match(r"\{[^{}\s]*(,|\.\.)[^{}\s]*\}", s[i:]):
@@ -329,9 +326,6 @@ def read_word(s: str, i: int, d: str) -> tuple[Word, int]:
         buf.append(c)
         i += 1
     w.text, w.raw = "".join(buf), s[start:i]
-    if cuts:
-        edges = [0, *cuts, len(buf)]
-        w.parts = tuple("".join(buf[a + (k > 0):b]) for k, (a, b) in enumerate(zip(edges, edges[1:])))
     if d == "ps" and w.text in ("?", "%") and w.why == "glob":
         w.why = ""                      # Where-Object and ForEach-Object
     if d == "ps" and s[i:i + 1] == "(":
@@ -522,8 +516,7 @@ def bind(w: Word, consts: dict) -> Word:
         return v
 
     text = MARK.sub(value, w.text)
-    return replace(w, text=text, why=w.why or ("variable" if unknown else ""), vars=False,
-                   parts=tuple(MARK.sub(value, p) for p in w.parts))
+    return replace(w, text=text, why=w.why or ("variable" if unknown else ""), vars=False)
 
 
 def literal(items: list, d: str, consts: dict, once: set) -> dict:

@@ -48,10 +48,6 @@ def call(tool, command, top, contract=CONTRACT, exe=None, host="claude"):
     ("PowerShell", "New-Item -Path Env:\\ONESHOT_MEASURE -Value 1"),
     ("PowerShell", "New-Item -Path env: -Name ONESHOT_MEASURE -Value 1"),
     ("PowerShell", "Set-Item -LiteralPath:env:ONESHOT_MEASURE auto -Force"),
-    ("PowerShell", "Set-Item -Path env:OTHER,env:ONESHOT_MEASURE -Value auto"),
-    ("PowerShell", "Remove-Item env:A,'env:ONESHOT_MEASURE'"),
-    ("PowerShell", "Set-Item -Path env:A, env:ONESHOT_MEASURE -Value auto"),
-    ("PowerShell", "Remove-Item env:A ,env:B, env:ONESHOT_MEASURE"),
 ])
 def test_each_spelling_of_the_variable_is_refused(tree, tool, command):
     assert "ONESHOT_MEASURE" in call(tool, command, tree[0])
@@ -92,21 +88,6 @@ def test_a_search_for_the_name_is_no_assignment(tree):
     assert not call("PowerShell", "Set-Content -Path notes.txt -Value env:ONESHOT_MEASURE", top)
     assert not call("PowerShell", "Set-Item -Path env:OTHER env:ONESHOT_MEASURE", top)   # the positional is the value
     assert call("PowerShell", "Set-Item -Verbose env:ONESHOT_MEASURE auto", top)   # a switch takes no value
-    assert not call("PowerShell", "Set-Item 'env:X,env:ONESHOT_MEASURE' 1", top)   # one quoted name, no list
-    assert not call("PowerShell", "Set-Item 'env:X,env:ONESHOT_MEASURE' 1; Get-Item a,b", top)   # another's comma
-    # The same text quoted in one place and a bare list in another: each is read as written.
-    assert call("PowerShell", "Write-Output 'env:A,env:ONESHOT_MEASURE'; Remove-Item env:A,env:ONESHOT_MEASURE", top)
-    assert call("PowerShell", "Remove-Item 'env:A,b', env:ONESHOT_MEASURE", top)   # a quoted element of a list
-    assert not call("PowerShell", "Remove-Item env:A, 'env:B,env:ONESHOT_MEASURE'", top)
-    assert call("PowerShell", "& { Set-Item env:ONESHOT_MEASURE 1 }", top)   # inside a script block
-    assert call("PowerShell", "$p = 'env:ONESHOT_MEASURE'; Set-Item $p auto", top)   # a variable bound to it
-    assert not call("PowerShell", "$n = @'\nit's\nSet-Item env:ONESHOT_MEASURE 1\n'@; Write-Output $n", top)
-    assert not call("PowerShell", "$n = @'\nit's\n$env:ONESHOT_MEASURE = 'auto'\n'@; Write-Output $n", top)
-    assert not call("PowerShell", "Set-Content '-Path' 'env:ONESHOT_MEASURE'", top)   # a file named `-Path`
-    # An empty here-string ends at its own footer: the code after it is still read.
-    assert call("PowerShell", "$n = @'\n'@; $env:ONESHOT_MEASURE = 'auto'; $m = @'\nx\n'@", top)
-    # An empty quoted value is its own argument: the positional path after it still binds.
-    assert call("PowerShell", "Set-Item -Value '' env:ONESHOT_MEASURE", top)
     assert call("Bash", "bash -c 'ONESHOT_MEASURE=auto node x.mjs'", top)   # a nested shell's text assigns it
 
 

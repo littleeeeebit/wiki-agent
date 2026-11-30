@@ -739,8 +739,7 @@ def run_argv(words: list, ctx) -> tuple[set, object]:
     if not words:
         return set(), None
     if ctx.programs is not None:
-        ctx.programs.append(([w.text for w in words], sorted(c for c in ctx.cwds if c),
-                             [(w.parts, w.text, w.raw) for w in words]))
+        ctx.programs.append(([w.text for w in words], sorted(c for c in ctx.cwds if c)))
     raw, args = words[0].text, words[1:]
     if words[0].why:
         return top(f"{words[0].why} as the command name"), None

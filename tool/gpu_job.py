@@ -221,14 +221,6 @@ def kind(words: list[str], cwd: str, roots: dict) -> str:
 def programs(payload: dict, host: str) -> tuple[list[tuple[list[str], str]], str]:
     """Each program the call runs with the directory it runs in, read as `guard` reads them; and the dialect."""
 
-    found, dialect = parsed(payload, host)
-    return [(words, dirs) for words, dirs, _ in found], dialect
-
-
-def parsed(payload: dict, host: str) -> tuple[list[tuple[list[str], list, list[tuple]]], str]:
-    """`programs`, each with its words' pieces too: a PowerShell word cut at its unquoted commas, each piece
-    bound as the word is (empty for a word with no comma), with its text and its source as written."""
-
     import guard
 
     tool, command, dialect = guard.shell_command(payload, host)
@@ -240,7 +232,7 @@ def parsed(payload: dict, host: str) -> tuple[list[tuple[list[str], list, list[t
     ctx = guard.Ctx(dialect, frozenset({cwd}), guard.posix(Path.home()), Path(tempfile.gettempdir()).as_posix(),
                     os.name == "nt", programs=found)
     guard.derive(command, dialect, ctx)
-    return [(words, sorted(dirs) or [cwd or os.getcwd()], parts) for words, dirs, parts in found if words], dialect
+    return [(words, sorted(dirs) or [cwd or os.getcwd()]) for words, dirs in found if words], dialect
 
 
 RANK = {"inspect": 0, "builtin": 0, "program": 1, "gpu": 2}

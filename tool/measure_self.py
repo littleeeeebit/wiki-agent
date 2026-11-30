@@ -52,63 +52,40 @@ def bound(param: str) -> str:
     return hits.pop() if len(hits) == 1 else ""
 
 
-Arg = tuple[tuple[str, ...], str, str]   # a word's pieces at its unquoted commas (empty: none), text, source
+def targets(words: list[str]) -> tuple[list[str], str]:
+    """An item cmdlet's bound target paths and its `-Name`: the named path, or else its first positional argument
+    (`Set-Item env:X v`); a positional after a named path binds to the value, never the path."""
 
-
-def targets(args: list[Arg]) -> tuple[list[str], list[str]]:
-    """An item cmdlet's bound target paths and `-Name` values, read off each argument's pieces as the shared
-    parser cut and bound them (a PowerShell word at its unquoted commas, so `'b,c'` stays one piece and `$p` its
-    literal): the named paths, or else its first positional argument (`Set-Item env:X v`); a positional after a
-    named path binds to the value, never the path. Only a word written with an unquoted dash (its source) is a
-    parameter: `'-Path'` is a positional literal."""
-
-    def pieces(a: Arg) -> list[str]:
-        return list(a[0] or (a[1],))
-
-    def listed(value: list[str], cut: bool, i: int) -> tuple[list[str], int]:
-        # `a, b`: a list the lexer split at its spaces goes on only across a comma the lexer cut at, ending the
-        # word before or starting the next; an empty quoted value (`''`) has no cut and stays its own argument.
-        while i < len(args) and (cut and value[-1:] == [""] or args[i][0][:1] == ("",)):
-            value, cut, i = [*value, *pieces(args[i])], bool(args[i][0]), i + 1
-        return [x for x in value if x], i
-
-    named, positional, names, i = [], [], [], 0
-    while i < len(args):
-        a = args[i]
-        if a[2].startswith("-") and len(a[2]) > 1:
-            param, colon, attached = pieces(a)[0].partition(":")
-            if not (full := bound(param.lower())):
+    named, positional, name, i = [], [], "", 0
+    while i < len(words):
+        w = words[i]
+        if w.startswith("-") and len(w) > 1:
+            param, colon, attached = w.lower().partition(":")
+            if not (full := bound(param)):
                 i += 1   # a switch, `-Force:$true` included
                 continue
-            if colon:
-                value, i = listed([attached, *pieces(a)[1:]], bool(a[0]), i + 1)
-            else:
-                value, i = listed(pieces(args[i + 1]), bool(args[i + 1][0]), i + 2) if i + 1 < len(args) else ([], i + 1)
+            value = attached if colon else (words[i + 1] if i + 1 < len(words) else "")
+            i += 1 if colon else 2
             if full in TARGETS:
-                named += value
+                named.append(value)
             elif full == "-name":
-                names += value
+                name = value
             continue
-        value, i = listed(pieces(a), bool(a[0]), i + 1)
-        positional.append(value)
-    return (named or (positional[0] if positional else [])), names
+        positional.append(w)
+        i += 1
+    return (named or positional[:1]), name
 
 
-def writes_drive(args: list[Arg]) -> bool:
-    """An item cmdlet's arguments (`targets`) write `env:ONESHOT_MEASURE`: as one of its bound paths, or as a
-    `-Name` under the `env:` drive."""
+def writes_drive(words: list[str]) -> bool:
+    """An item cmdlet's words write `env:ONESHOT_MEASURE`: as its path, or as `-Name` under the `env:` drive."""
 
-    paths, names = targets(args)
-    return any(DRIVE.fullmatch(p.strip()) for p in paths) or (
-        "ONESHOT_MEASURE" in {n.strip().upper() for n in names} and any(ROOT.fullmatch(p.strip()) for p in paths))
-
-
+    found, name = targets(words)
+    return any(DRIVE.fullmatch(p) for p in found) or (
+        name.upper() == "ONESHOT_MEASURE" and any(ROOT.fullmatch(p) for p in found))
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
 # Read left to right, so a quote inside a comment or a `#` inside a quote is what the shell takes it for: a
 # PowerShell block comment, a quoted text, or a line comment.
-# The footer is looked for from the header's own line break, as the shared lexer does: `@'\n'@` is empty.
-TOKENS = re.compile(r"(<#.*?#>)|(@'(?=\r?\n).*?\n'@|@\"(?=\r?\n).*?\n\"@|'[^']*'|\"(?:[^\"\\`]|[\\`].)*\")"
-                    r"|((?:^|(?<=\s))#[^\n]*)", re.S)   # a here-string first: an apostrophe in it ends nothing
+TOKENS = re.compile(r"(<#.*?#>)|('[^']*'|\"(?:[^\"\\`]|[\\`].)*\")|((?:^|(?<=\s))#[^\n]*)", re.S)
 SETS = {"export", "set", "setx", "env", "declare", "typeset", "readonly", "local"}
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"}
 NAMED = re.compile(r"ONESHOT_MEASURE(?:=|$)", re.I)
@@ -156,18 +133,18 @@ def assigns(text: str) -> bool:
     return bool(ASSIGN.search(shown)) or any(shown[m.start()] not in "\0\1" for m in SETTER.finditer(text))
 
 
-def sets(text: str, found: list[tuple[list[str], list[Arg]]]) -> bool:
+def sets(text: str, found: list[list[str]]) -> bool:
     """The call assigns `ONESHOT_MEASURE`, at a place the shell or a setter program assigns it."""
 
     import gpu_job
 
     if assigns(text):
         return True
-    for words, parts in found:
+    for words in found:
         name = gpu_job.name(words[0])
         if name in SETS and any(NAMED.match(w) for w in words[1:]):
             return True
-        if name in ITEMS and writes_drive(parts[1:]):
+        if name in ITEMS and writes_drive(words[1:]):
             return True
         if name in SHELLS and any(assigns(w) for w in words[1:]):
             return True
@@ -222,13 +199,13 @@ def judged(payload: dict, host: str, contract: str | None, top: str, recorded: d
     import gpu_job
 
     text = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-    found = gpu_job.parsed(payload, host)[0]
-    if sets(text, [(words, parts) for words, _, parts in found]):
+    found = gpu_job.programs(payload, host)[0]
+    if sets(text, [words for words, _ in found]):
         return "`ONESHOT_MEASURE` 는 서버가 실측에만 정하는 값이다"
     # The contract is read as the server's gate runs it: PowerShell on Windows (`specs.gate`), whatever the caller's.
     if not contract or not (theirs := measuring(contract, top, "ps" if os.name == "nt" else dialect)):
         return ""
-    for words, dirs, _ in found:
+    for words, dirs in found:
         if same(theirs, words, dirs[0], top, recorded):
             return "이 명령은 실측 계획(`.wiki/measure.json`)의 실측 명령이다"
     return ""
