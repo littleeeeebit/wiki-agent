@@ -17,11 +17,11 @@ def test_setup_clones_the_running_commit_beside_main(tmp_path):
     main = tmp_path / "wiki-agent"
     main.mkdir()
     git(main, "init", "-q", "-b", "main")
-    (main / "README.md").write_text("x", encoding="utf-8")
+    (main / ".wiki/decisions").mkdir(parents=True)
+    (main / ".wiki/decisions/d.md").write_text("tracked, so the clone has `.wiki/` already", encoding="utf-8")
     git(main, "add", ".")
     git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
     git(main, "remote", "add", "origin", "https://example.invalid/wiki-agent.git")
-    (main / ".wiki").mkdir()
     (main / ".wiki/adapter.toml").write_text("agents=[]", encoding="utf-8")
     (main / "raw/connect").mkdir(parents=True)
     (main / "raw/connect/wiki-agent.json").write_text("{}", encoding="utf-8")

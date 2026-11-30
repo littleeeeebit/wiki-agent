@@ -49,7 +49,7 @@ def setup(main: Path, build: bool = True) -> Path:
     for rel in (".wiki", "graph.json", f"raw/connect/{main.name}.json"):
         source = main / rel
         if source.is_dir():
-            shutil.copytree(source, dest / rel)
+            shutil.copytree(source, dest / rel, dirs_exist_ok=True)   # `.wiki/decisions/` is tracked
         elif source.is_file():
             (dest / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest / rel)
