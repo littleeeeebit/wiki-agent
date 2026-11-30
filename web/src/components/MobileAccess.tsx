@@ -137,21 +137,21 @@ export function MobileSettings() {
     catch (error) { setFault(String(error instanceof Error ? error.message : error)) }
     finally { setWorking(false) }
   }
+  const apkLink = info?.apk_url || (info?.apk_available && info.enabled && info.origin ? `${info.origin}/mobile-install` : '')
   return <section aria-label="휴대폰 연결" className="space-y-3">
     <h3 className="font-heading text-[14px] font-semibold">휴대폰</h3>
     {info?.local ? <>
       <p role="status" className="text-[14px]">{info.starting ? info.progress || '외부 연결을 여는 중…' : info.enabled ? '외부 연결 켜짐' : '외부 연결 꺼짐'}</p>
       <div className="space-y-2 rounded-md border border-border bg-background p-3">
         <h4 className="font-heading text-[14px] font-semibold">Android 앱 설치 (선택)</h4>
-        {!info.apk_available ? <p className="text-[14px] leading-relaxed text-muted-foreground">Android 설치 파일이 없습니다. 아래 연결 QR로 브라우저에서 바로 사용할 수 있습니다.</p>
-          : info.enabled && info.origin ? <>
+        {apkLink ? <>
             <figure className="space-y-2 text-[14px]">
-              <QRCodeSVG value={`${info.origin}/mobile-install`} size={232} marginSize={4} level="M" role="img"
+              <QRCodeSVG value={apkLink} size={232} marginSize={4} level="M" role="img"
                 aria-label="Android 앱 설치 QR 코드" title="Android 앱 설치 QR 코드" className="max-w-full h-auto" />
-              <figcaption className="leading-relaxed">휴대폰 카메라로 스캔 → APK 다운로드 → 설치를 누르세요. Android 8 이상에서 설치할 수 있습니다.</figcaption>
+              <figcaption className="leading-relaxed">{info.apk_url ? '휴대폰 카메라로 스캔한 뒤 릴리스의 wiki-agent APK를 내려받으세요.' : '휴대폰 카메라로 스캔 → APK 다운로드 → 설치를 누르세요.'} Android 8 이상에서 설치할 수 있습니다.</figcaption>
             </figure>
-            <Btn onClick={() => void act(() => navigator.clipboard.writeText(`${info.origin}/mobile-install`))}>설치 링크 복사</Btn>
-          </> : <p className="text-[14px] leading-relaxed text-muted-foreground">외부 연결을 켜면 휴대폰 카메라로 스캔할 설치 QR이 표시됩니다.</p>}
+            <Btn onClick={() => void act(() => navigator.clipboard.writeText(apkLink))}>설치 링크 복사</Btn>
+          </> : <p className="text-[14px] leading-relaxed text-muted-foreground">{info.apk_available ? '외부 연결을 켜면 휴대폰 카메라로 스캔할 설치 QR이 표시됩니다.' : 'Android 설치 파일이 없습니다. 아래 연결 QR로 브라우저에서 바로 사용할 수 있습니다.'}</p>}
       </div>
       <h4 className="font-heading text-[14px] font-semibold">PC 연결</h4>
       <div className="flex flex-wrap gap-3">

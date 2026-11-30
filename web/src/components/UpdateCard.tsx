@@ -102,6 +102,8 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [progress, setProgress] = useState('')
+  const [prepared, setPrepared] = useState('')
+  const [recovery, setRecovery] = useState<string | null>(null)
   const generation = useRef(0)
   const checking = useRef(0)
   useEffect(() => {
@@ -112,10 +114,13 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
       try {
         const value = await invoke<PackageUpdate>('package_update')
         if (mine === generation.current && ticket === checking.current) { setUpdate(value); setError('') }
-      } catch (err) { if (mine === generation.current && ticket === checking.current) setError(`업데이트 확인 실패: ${String(err)}. 다시 확인하세요.`) }
+      } catch (err) { if (mine === generation.current && ticket === checking.current) { setUpdate(null); setError(`업데이트 확인 실패: ${String(err)}. 다시 확인하세요.`) } }
       finally { if (mine === generation.current) timer = setTimeout(load, 3_600_000) }
     }
     void load()
+    void invoke<string | null>('package_recovery').then((value) => {
+      if (mine === generation.current) setRecovery(value)
+    }).catch(() => undefined)
     const listening = listen<{ received: number; total?: number }>('package-download', ({ payload }) => {
       if (mine === generation.current) setProgress(payload.total ? `${Math.round(payload.received / payload.total * 100)}%` : `${Math.round(payload.received / 1024 / 1024)} MB`)
     })
@@ -126,33 +131,53 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
     setBusy(true); setError('')
     const ticket = ++checking.current
     try { const value = await invoke<PackageUpdate>('package_update'); if (mine === generation.current && ticket === checking.current) setUpdate(value) }
-    catch (err) { if (mine === generation.current && ticket === checking.current) setError(String(err)) }
+    catch (err) { if (mine === generation.current && ticket === checking.current) { setUpdate(null); setError(`업데이트 확인 실패: ${String(err)}. 다시 확인하세요.`) } }
     finally { if (mine === generation.current && ticket === checking.current) setBusy(false) }
+  }
+  async function download() {
+    const mine = generation.current
+    if (!update?.available || !update.version) return
+    setBusy(true); setError(''); setProgress('다운로드 시작…')
+    try {
+      await invoke('package_prepare', { version: update.version })
+      if (mine === generation.current) { setPrepared(update.version); setProgress('다운로드와 서명 확인을 마쳤습니다.') }
+    } catch (err) {
+      if (mine === generation.current) { setProgress(''); setError(`다운로드 실패: ${String(err)}. 다시 받아 보세요.`) }
+    } finally { if (mine === generation.current) setBusy(false) }
   }
   async function install() {
     const mine = generation.current
-    if (!update?.available || !update.version || !await leave()) return
-    if (mine !== generation.current) return
-    setBusy(true); setError(''); setProgress('다운로드 시작…')
-    try { await invoke('package_install', { version: update.version }) }
-    catch (err) { if (mine === generation.current) setError(`업데이트 실패: ${String(err)}. 앱과 기록을 유지했다. 다시 시도하세요.`) }
+    setBusy(true); setError('')
+    try {
+      const terminals = await invoke<number>('package_terminals')
+      if (mine !== generation.current || !await leave(false, { version: prepared, terminals }) || mine !== generation.current) return
+      setPrepared(''); setProgress('Windows 설치 프로그램을 여는 중…')
+      await invoke('package_install', { version: prepared })
+    } catch (err) {
+      if (mine === generation.current) { setProgress(''); setError(`설치를 시작하지 못했습니다: ${String(err)}. 다시 다운로드하거나 앱을 다시 여세요.`) }
+    }
     finally { if (mine === generation.current) setBusy(false) }
   }
   if (!windowed) return <section aria-label="설치 업데이트" className="border-t border-sidebar-border p-3 text-[12.5px]">
     <Btn onClick={() => void openPreferences('updates').catch((e) => setError(String(e)))}>{update?.available ? `새 버전 ${update.version}` : '업데이트 확인'}</Btn>
+    {recovery && <p role="status" className="text-destructive">{recovery}</p>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </section>
   const history = Array.isArray(update?.releases) ? update.releases.filter((r) => r && typeof r.version === 'string' && typeof r.notes === 'string').slice(0, 100) : []
   const releases = history.length ? history : update?.version ? [{ version: update.version, notes: update.notes || '이 버전의 변경 기록이 제공되지 않았다.' }] : []
   return <main className="preferences-window" aria-label="앱 업데이트">
     <header className="preferences-header"><div><h1>앱 업데이트</h1><p>설치 버전 {update?.current ?? '확인 중…'} · 게시 버전 {update?.version ?? '확인 중…'}</p></div>
-      <Btn disabled={busy} onClick={() => void check()}>{busy ? '확인 중…' : '업데이트 확인'}</Btn></header>
+      <Btn disabled={busy} onClick={() => void check()}>업데이트 확인</Btn></header>
     <div className="preferences-content">
       <section className="space-y-3 border-b border-border pb-4"><h2 className="font-heading text-[14px] font-semibold" role="status">
-        {!update ? '업데이트를 확인하는 중…' : !update.packaged ? '개발 실행에서는 소스 업데이트를 사용하세요' : update.available ? `새 버전 ${update.version}을 설치할 수 있다` : '최신 버전을 사용하고 있다'}</h2>
-        <p className="text-muted-foreground">업데이트 서명을 확인한 뒤 모든 창을 닫고 설치한다. 설정과 개인 기록은 유지한다.</p>
-        {update?.available && <Btn tone="primary" disabled={busy} onClick={() => void install()}>{busy ? '업데이트 중…' : '업데이트 설치'}</Btn>}
+        {!update ? (error ? '릴리스 정보를 확인할 수 없습니다' : '업데이트를 확인하는 중…') : !update.packaged ? '개발 실행에서는 소스 업데이트를 사용하세요'
+          : update.available ? `새 버전 ${update.version}을 설치할 수 있다` : update.current === update.version ? '최신 버전을 사용하고 있다' : '게시된 새 업데이트가 없습니다'}</h2>
+        <p className="text-muted-foreground">다운로드한 뒤 설치 시점을 선택하세요. 설치하면 모든 창이 닫힙니다. 저장한 설정과 기록은 유지됩니다.</p>
+        {update?.available && (prepared === update.version
+          ? <Btn tone="primary" disabled={busy} onClick={() => void install()}>업데이트 설치</Btn>
+          : <Btn tone="primary" disabled={busy} onClick={() => void download()}>업데이트 다운로드</Btn>)}
         {progress && <p role="status" className="tabular-nums">{progress}</p>}
+        {recovery && <p role="status" className="text-destructive">{recovery}</p>}
         {error && <p role="alert" className="break-all text-destructive">{error}</p>}
       </section>
       <section aria-label="버전별 변경 기록">{releases.map((release) => <article className="release-entry" key={release.version}>

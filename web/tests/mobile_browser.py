@@ -505,6 +505,17 @@ def main():
                 installer.close()
                 print("PASS: installation QR, clipboard link, responsive install page and APK download")
                 mobile.companion.origin = ""
+                with patch.object(mobile, "PACKAGED", True), patch.object(mobile, "APK", Path(scratch) / "absent.apk"):
+                    with page.expect_popup() as preferences:
+                        page.get_by_role("button", name="설정", exact=True).click()
+                    packaged_settings = preferences.value
+                    packaged_settings.get_by_role("button", name="휴대폰 연결", exact=True).click()
+                    packaged_settings.get_by_text("외부 연결 꺼짐", exact=True).wait_for()
+                    packaged_settings.get_by_role("img", name="Android 앱 설치 QR 코드", exact=True).wait_for()
+                    packaged_settings.get_by_role("button", name="설치 링크 복사", exact=True).click()
+                    assert packaged_settings.evaluate("navigator.clipboard.readText()") == mobile.PUBLIC_ANDROID_RELEASE
+                    packaged_settings.close()
+                    print("PASS: packaged install QR and link use public releases without a local APK or tunnel")
 
                 # Exercise remote UI locally, without publishing data or needing DNS.
                 mock_phone = browser.new_page(viewport={"width": 400, "height": 800})
@@ -533,7 +544,7 @@ def main():
                     icon["sizes"] for icon in manifest["icons"]
                 } >= {"192x192", "512x512"}, manifest
                 assert any(icon["purpose"] == "maskable" for icon in manifest["icons"]), manifest
-                mock_phone.evaluate("navigator.serviceWorker.ready")
+                mock_phone.wait_for_function("navigator.serviceWorker.controller !== null")
                 cached = mock_phone.evaluate("""async () => {
                   const keys = await caches.keys()
                   return (await Promise.all(keys.map(async key => (await caches.open(key)).keys())))

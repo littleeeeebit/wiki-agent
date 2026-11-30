@@ -1,6 +1,32 @@
+param(
+    [string]$ReleaseVersion,
+    [int]$VersionCode,
+    [string]$OutputDirectory,
+    [string]$UpdateFeed
+)
+
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
+$versioned = $PSBoundParameters.Count -ne 0
+if ($versioned) {
+    if ($ReleaseVersion -cnotmatch '^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$' `
+            -or $VersionCode -le 6 -or $VersionCode -gt 2100000000 -or !$OutputDirectory) {
+        throw 'ReleaseVersion, an increasing VersionCode, and a new OutputDirectory are required together.'
+    }
+    if ($UpdateFeed) {
+        $uri = [Uri]$UpdateFeed
+        if (!$uri.IsAbsoluteUri -or $uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment `
+                -or $UpdateFeed -match '[\s"\\]' -or $uri.AbsolutePath -notmatch '/android-update\.json$') {
+            throw 'Use an absolute HTTPS android-update.json URL without credentials, query parameters or a fragment.'
+        }
+    }
+    New-Item -Path $OutputDirectory -ItemType Directory -ErrorAction Stop | Out-Null
+} else {
+    $config = Get-Content (Join-Path $repo 'android/tauri/tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $ReleaseVersion = $config.version
+    $VersionCode = $config.bundle.android.versionCode
+}
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) {
     $env:ANDROID_SDK_ROOT
 } else { Join-Path $repo 'raw/android-sdk' }
@@ -27,7 +53,13 @@ $env:ANDROID_HOME = $sdk
 $env:JAVA_HOME = $jdk
 $previousKeystore = $env:WIKI_ANDROID_KEYSTORE
 $previousPassword = $env:WIKI_ANDROID_KEY_PASSWORD
+$previousReleaseVersion = $env:WIKI_ANDROID_RELEASE_VERSION
+$previousVersionCode = $env:WIKI_ANDROID_RELEASE_CODE
+$previousFeed = $env:WIKI_ANDROID_UPDATE_FEED
 try {
+    $env:WIKI_ANDROID_RELEASE_VERSION = $ReleaseVersion
+    $env:WIKI_ANDROID_RELEASE_CODE = $VersionCode
+    $env:WIKI_ANDROID_UPDATE_FEED = $UpdateFeed
     if (-not $env:WIKI_ANDROID_KEYSTORE) {
         $signing = Join-Path $repo 'raw/android-signing'
         $keystore = Join-Path $signing 'release.p12'
@@ -52,17 +84,19 @@ try {
     $buildTools = Join-Path $sdk 'build-tools/36.0.0'
     $signature = (& (Join-Path $buildTools 'apksigner.bat') verify --verbose --print-certs $built) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'APK 서명 검증이 실패했습니다.' }
-    $expectedSigner = (Get-Content (Join-Path $repo 'android/release-signing.sha256') -Raw).Trim()
-    if ($signature -notmatch ('certificate SHA-256 digest: ' + [regex]::Escape($expectedSigner)) `
+    $expectedSigner = (Get-Content (Join-Path $repo 'android/release-signing.sha256') -Raw -Encoding UTF8).Trim()
+    $signers = [regex]::Matches($signature, '(?m)^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})\s*$')
+    if ($signers.Count -ne 1 -or $signers[0].Groups[1].Value -ne $expectedSigner `
             -or $signature -notmatch 'Verified using v2 scheme.*true' -or $signature -notmatch 'Verified using v3 scheme.*true') {
         throw 'The APK must retain the production signing certificate and v2/v3 signatures.'
     }
     & (Join-Path $buildTools 'zipalign.exe') -c -P 16 4 $built
     if ($LASTEXITCODE -ne 0) { throw 'APK 정렬 검증이 실패했습니다.' }
     $badging = (& (Join-Path $buildTools 'aapt.exe') dump badging $built) -join "`n"
+    $package = "package: name='dev.wikiagent.mobile' versionCode='$VersionCode' versionName='$ReleaseVersion'"
     if ($LASTEXITCODE -ne 0 -or $badging -match 'application-debuggable' -or $badging -notmatch "targetSdkVersion:'36'" `
-            -or $badging -notmatch "package: name='dev.wikiagent.mobile' versionCode='6' versionName='0.1.5'") {
-        throw '배포 APK는 디버그가 꺼져 있고 API 36을 대상으로 해야 합니다.'
+            -or $badging -notmatch [regex]::Escape($package)) {
+        throw 'The release APK must match the requested version and application ID, target API 36, and have debugging disabled.'
     }
     $permissions = (& (Join-Path $buildTools 'aapt.exe') dump permissions $built) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'APK 권한을 확인하지 못했습니다.' }
@@ -76,11 +110,18 @@ try {
     }
     if (-not $receiverGuard) { throw 'The AndroidX private receiver permission must be signature-only.' }
     foreach ($match in [regex]::Matches($permissions, "uses-permission: name='([^']+)'")) {
-        if ($match.Groups[1].Value -notin @('android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE', $receiverPermission)) {
+        if ($match.Groups[1].Value -notin @('android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE', `
+                'android.permission.REQUEST_INSTALL_PACKAGES', $receiverPermission)) {
             throw "APK에 예상하지 않은 권한이 있습니다: $($match.Groups[1].Value)"
         }
     }
 
+    if ($versioned) {
+        $artifact = Join-Path $OutputDirectory "wiki-agent-$ReleaseVersion.apk"
+        Copy-Item $built $artifact
+        Write-Host "APK: $artifact"
+        return
+    }
     # Runtime data, not scratch: after-merge clears artifacts/ and the server serves this file.
     $artifact = Join-Path $repo 'raw/android/wiki-agent.apk'
     $bundle = Join-Path $repo 'raw/android/wiki-agent.aab'
@@ -101,4 +142,7 @@ try {
 } finally {
     $env:WIKI_ANDROID_KEYSTORE = $previousKeystore
     $env:WIKI_ANDROID_KEY_PASSWORD = $previousPassword
+    $env:WIKI_ANDROID_RELEASE_VERSION = $previousReleaseVersion
+    $env:WIKI_ANDROID_RELEASE_CODE = $previousVersionCode
+    $env:WIKI_ANDROID_UPDATE_FEED = $previousFeed
 }

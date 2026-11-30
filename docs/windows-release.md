@@ -1,12 +1,12 @@
 # Windows desktop release
 
-This procedure builds the Windows x64 setup executable. It does not publish a
-release, start review, or authorize metered acceptance. The normal development
-launcher remains `tool/app.cmd`; packaged builds never use its checkout path.
+This procedure covers the Windows x64 setup build and acceptance. Follow the
+[combined release procedure](public-release.md) to prepare and publish both
+platforms. The normal development launcher is `tool/app.cmd`.
 
 ## Build inputs
 
-Use Windows with Python, Node, Rust and the Visual C++ build tools. Install
+Use Windows with Python, Node, Rust, PowerShell 7 and the Visual C++ build tools. Install
 `requirements-dev.txt` and run `npm --prefix web ci`. The locked Tauri CLI is a
 development dependency. Python 3.14.10's embeddable x64 archive is downloaded
 from Python.org and checked against the digest pinned in `tool/build_desktop.py`.
@@ -37,14 +37,17 @@ Run the `tool/build_desktop.py` Python script with these arguments:
 
 | Argument | Example value | Meaning |
 | --- | --- | --- |
-| `--version` | `0.1.0` | The release version with matching release notes |
+| `--version` | `0.1.18` | The release version with matching release notes |
 | `--updater-public-key` | `"C:/private/wiki-agent-update.key.pub"` | The generated public-key file; quote paths that contain spaces |
+| `--revision` | Full Git commit SHA | Required for a production build |
+| `--windows-signing` | `"C:/private/windows-signing.json"` | Required Windows signing configuration for production |
+| `--publisher` | Certificate display name | Expected publisher on the application and setup |
 
 Each version gets a new directory under `raw/desktop/releases/<version>/`.
 Add that version's user-facing notes to `docs/windows-releases.json` before
 building. Missing or duplicate versions are refused. The generated `latest.json`
 includes current and older entries for the separate Updates window. A successful
-check explicitly reports a current installation; a newer payload enables Install.
+check explicitly reports a current installation. A newer version enables Download.
 An incomplete build remains there for diagnosis; use a new version for another
 attempt. Successful output includes the NSIS `*-setup.exe`, `.exe.sig`,
 `latest.json`, the staged payload and `payload-sha256.json`. The setup installs
@@ -76,23 +79,27 @@ on the owner's isolated Windows environment. `onboarding_browser.py` checks
 screen wiring and layout against synthetic responses; it does not install tools
 or log in to providers.
 
-## Publication and automatic updates
+## Update discovery and installation
 
-After release authorization, publish the setup, its signature and `latest.json`
-together under the matching `v<version>` GitHub release. The configured feed is
+The Windows update feed is
 `https://github.com/littleeeeebit/wiki-agent/releases/latest/download/latest.json`.
 The manifest's platform key is `windows-x86_64`; its asset URL and signature
 must name the exact installer from this build. Keep the update private key
 separate from the release assets. Never turn off signature verification to
 repair a broken release.
 
-Tauri checks the feed in the installed window. Before installing, it checks the
-offered version again and downloads and verifies the payload. Only its
-pre-install exit callback closes terminals and the backend. A download or
-signature failure keeps the running app open. If launching the Windows installer
-fails after shutdown, the shell attempts to restore the backend on the same port.
-If Windows installation itself fails after process exit, reopen the app or
-run a verified setup; user records remain outside the installer-owned directory.
+Tauri checks the feed in the installed window. Download rechecks the offered
+version and verifies that the updater signature covers both the payload and
+that version. Install is a separate click and confirmation after verification.
+It reports active turns, loops, answers and terminals across windows before
+closing them. The pre-install callback drains the Python backend and terminals.
+Downloads and signature failures leave the running app usable. If launching
+the installer fails after shutdown, the shell attempts to restore the backend
+on the same port. If Windows installation itself fails after process exit,
+reopen the app or run a verified setup. Check the installed version and records
+after restart before recording success. The app reports an unfinished install
+when it reopens below the attempted version. If the program and packaged backend
+have different versions, the startup screen asks you to rerun the signed setup.
 
 ## Required acceptance
 
@@ -118,9 +125,10 @@ not authorize the implementation agent to start metered sessions.
    shutdown of backend and child processes.
 5. Produce records, restart and confirm persistence. Import a stopped source
    fixture and compare backup hashes and original bytes; test interrupted import.
-6. Upgrade from one signed-update payload to another version. Test an unavailable
-   download and a wrong signature, then retry a valid update. Do not publish test
-   update metadata to the production feed.
+6. Upgrade between two publisher-signed installers with version-bound Tauri
+   signatures. Test unavailable and interrupted downloads, malformed metadata
+   and a wrong signature, then retry and confirm a valid installation. Keep
+   test update metadata on an isolated feed.
 7. Uninstall through Windows and verify that conversations, task state, settings,
    project `.wiki/` and CLI credentials remain. Reinstall and confirm the records.
 8. Reopen Settings in its separate window and add the other agent. Check compact
@@ -137,13 +145,13 @@ checks do not establish this isolated desktop acceptance.
 For a browser-only hosting procedure, starter files and the ordered failure
 cases, follow [Hosting the Windows update test feed](windows-update-test-feed.md).
 
-The owner selected a separate HTTPS feed for update acceptance. Supply its
-absolute `latest.json` URL before building the two test versions. The builder's
-`--update-feed <https-url>` embeds that endpoint and makes the generated
-manifest reference the setup beside that JSON file. It rejects HTTP, credentials,
-query parameters and fragments. Production builds omit this argument and keep
-the GitHub release feed above. Test-feed builds must never be distributed as
-production installers.
+The owner selected a separate HTTPS feed for update acceptance. Supply both
+test-feed options to the [combined release builder](public-release.md) before
+building the two test versions. The Windows-only development builder uses
+`--update-feed <https-url>` to embed the isolated endpoint and reference the
+setup beside that JSON file. It rejects HTTP, credentials, query parameters
+and fragments. Production builds keep the GitHub release feed above. Keep
+test-feed builds on the isolated test host.
 
 Build two increasing numeric versions from the same candidate commit and with
 the same update key. Install the older test build, then place the newer build's

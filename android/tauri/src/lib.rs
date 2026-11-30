@@ -11,7 +11,6 @@ pub fn run() {
                 "companion",
                 tauri::WebviewUrl::External("about:blank".parse()?),
             )
-            .user_agent("wiki-agent-android/0.1.5")
             .build()?;
             Ok(())
         })

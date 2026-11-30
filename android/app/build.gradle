@@ -3,6 +3,8 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+def mobile = new groovy.json.JsonSlurper().parse(file('../tauri/tauri.conf.json'))
+
 android {
     namespace 'dev.wikiagent.mobile'
     compileSdk 36
@@ -12,8 +14,10 @@ android {
         applicationId 'dev.wikiagent.mobile'
         minSdk 26
         targetSdk 36
-        versionCode 6
-        versionName '0.1.5'
+        versionCode ((System.getenv('WIKI_ANDROID_RELEASE_CODE') ?: mobile.bundle.android.versionCode).toInteger())
+        versionName (System.getenv('WIKI_ANDROID_RELEASE_VERSION') ?: mobile.version)
+        def feed = System.getenv('WIKI_ANDROID_UPDATE_FEED') ?: 'https://github.com/littleeeeebit/wiki-agent/releases/latest/download/android-update.json'
+        buildConfigField 'String', 'UPDATE_FEED', groovy.json.JsonOutput.toJson(feed)
     }
 
     signingConfigs {

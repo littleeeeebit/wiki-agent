@@ -113,7 +113,8 @@ locally with the test receipts; do not upload the receipts.
 | Successful retry | Restore the exact original newer manifest and setup | Update succeeds, the newer version opens, and the original records and CLI login remain |
 
 For each case, redeploy the complete upload folder to the same hostname. In the
-older app choose App update / Check again, then Install update. Record the exact
+older app choose App update / Check again, then Download. Use Install after
+verification and confirm the restart. Record the exact
 displayed error or success, version, timestamp and a backend request before and
 after the action. Do not test a successful upgrade first: after upgrading, that
 same version is no longer an offered update for the remaining failure cases.

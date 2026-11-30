@@ -11,7 +11,7 @@ const within = <T,>(promise: Promise<T>) => Promise.race([promise,
  *  turns, review loops and answers being generated (`/api/loops`). Closing one of several
  *  windows takes nothing down and asks nothing; closing the last one and the update card's
  *  restart ask the same question. */
-export async function leave(closing = false): Promise<boolean> {
+export async function leave(closing = false, install?: { version: string; terminals: number }): Promise<boolean> {
   if (closing) {
     try {
       const { getAllWindows } = await import('@tauri-apps/api/window')
@@ -25,11 +25,12 @@ export async function leave(closing = false): Promise<boolean> {
     const { loops, turns, answers } = await within(getLoops())
     const looping = loops.filter((l) => LOOPING.test(l.state)).length
     what = [turns.length && `도는 작업 ${turns.length}개`, looping && `리뷰 루프 ${looping}개`,
-      answers && `만드는 답 ${answers}개`].filter(Boolean).join(', ')
-    if (!what) return true
-    what += '가 멈춘다'
+      answers && `만드는 답 ${answers}개`, install?.terminals && `터미널 ${install.terminals}개`].filter(Boolean).join(', ')
+    if (what) what += '가 멈춘다'
+    else if (!install) return true
   } catch {
     // Unread is asked about: a turn may still be running.
   }
+  if (install) return window.confirm(`${what ? `${what}.\n` : ''}모든 창이 닫힙니다. 입력과 설정을 저장한 뒤 ${install.version} 버전을 설치하고 다시 시작할까요?`)
   return window.confirm(`${what}. 다시 띄우면 루프는 [계속] 으로 잇는다. 닫을까?`)
 }

@@ -121,13 +121,24 @@ print('PASS: bundled review evidence policy')
                 assert Path(status["python"]) == installed / "payload/python/python.exe"
                 assert Path(status["resources"]) == installed / "payload/app"
             observed["backend"] = status
+            page.evaluate("window.__TAURI_INTERNALS__.invoke('preferences_window', {page:'updates'})")
+            deadline = time.monotonic() + 20
+            while not any('page=updates' in p.url for c in browser.contexts for p in c.pages) and time.monotonic() < deadline:
+                page.wait_for_timeout(100)
+            updates = next(p for c in browser.contexts for p in c.pages if 'page=updates' in p.url)
             for _ in range(2):
-                failed = page.evaluate("""async () => {
+                refused = updates.evaluate("""async () => {
+                  try { await window.__TAURI_INTERNALS__.invoke('package_prepare', {version:'0.0.0'}); return '' }
+                  catch (error) { return String(error) }
+                }""")
+                assert '설치된 버전보다 새 버전을 선택하세요' in refused, refused
+                failed = updates.evaluate("""async () => {
                   try { await window.__TAURI_INTERNALS__.invoke('package_install', {version:'0.0.0'}); return '' }
                   catch (error) { return String(error) }
                 }""")
-                assert failed and '다른 창에서' not in failed, failed
+                assert '검증된 다운로드가 없다' in failed, failed
                 assert page.evaluate("fetch('/api/onboarding').then(r => r.ok)")
+            updates.evaluate("window.__TAURI_INTERNALS__.invoke('plugin:window|destroy')")
             observed["update_failure_retry"] = True
             assert not page.get_by_role("button", name="폴더 찾기").count()
             page.get_by_label("Claude Code 사용").check()

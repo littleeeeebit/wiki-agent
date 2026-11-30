@@ -13,7 +13,8 @@ address, the APK build and verification stay in this document only.
 
 ## Connect a phone
 
-1. Update the app dependencies and build the screen, then restart wiki-agent.
+1. Open the installed Windows app. If running from source, update the
+   dependencies and build the screen, then restart wiki-agent.
 
    ```powershell
    python -m pip install -r requirements-chat.txt
@@ -33,9 +34,11 @@ address, the APK build and verification stay in this document only.
 3. Scan the connection QR with the phone camera and open it in the browser.
    A phone app is optional. The browser can connect even when this PC has no APK.
 4. For the optional Android app, scan the installation QR in Android app installation
-   (`Android 앱 설치 (선택)`) with the phone camera. On the opened page, press
-   Download APK (`APK 다운로드`), open the downloaded file and confirm
-   installation. If prompted, allow installation from the current browser.
+   (`Android 앱 설치 (선택)`) with the phone camera. In a packaged PC app, the QR
+   opens the public release page. Download the versioned APK there. In a source
+   app serving a local build, choose Download APK (`APK 다운로드`) on the PC's
+   install page. Open the APK and confirm installation in Android. If prompted,
+   allow installation from the browser you used.
 5. Use the automatically created pairing QR, or press Create pairing link
    (`연결 링크 만들기`) for another. In the Android APK, press
    Scan connection QR (`연결 QR 스캔`) and scan it. For the browser companion,
@@ -147,12 +150,13 @@ served APK, so the installation QR vanished and its page returned 404. Version 0
 Android 8 minimum, disables debugging and signs the APK with v2 and v3 schemes.
 Android 15 on Galaxy S21 meets these requirements; a higher target API does
 not require the phone to run that newer OS. The build runs release parser
-tests and Android lint, verifies the APK signature/alignment and rejects
-debuggable builds or permissions beyond internet, network-state access and
-AndroidX's app-private receiver guard. The latter must be declared with
-signature-only protection; it adds no camera, storage or notification permission.
+tests and Android lint, verifies the APK signature and alignment, and checks
+permissions. Internet and network-state permissions support the companion and
+downloads. AndroidX's private receiver permission is signature-only. The
+update action requests package installation through the system installer, with
+explicit confirmation by the user.
 
-When that file exists and the external connection is ready, the desktop's
+In source development, when that file exists and the connection is ready, the desktop's
 Mobile settings displays an installation QR. The QR opens `/mobile-install`
 at the current public HTTPS origin. Its download button serves only that
 fixed APK at `/mobile-install.apk`, with the Android package MIME type and
@@ -170,11 +174,15 @@ Version 0.1.3 added explicit screen modes to the overflow menu introduced in
 navigation guard instead of leaving them inert. Multiple windows are disabled
 and gesture-free JavaScript window requests stay blocked, following
 [Android's WebSettings contract](https://developer.android.com/reference/android/webkit/WebSettings#setSupportMultipleWindows(boolean)).
-Update the installed release from the same installation QR;
-the application ID and release certificate are unchanged, so uninstalling is
-not part of this update. The saved connection and cookies are not deliberately
-cleared by the update. An older APK does not gain screen-rotation controls
-merely by reloading the web screen: install the new APK in place.
+On a new public Android release, open ⋮ → Check for updates (`업데이트 확인`).
+Read the notes and choose Download. The app checks the version, APK hash,
+package and signing identity. When ready, choose Install and confirm in Android. The first time,
+Android may ask you to allow installation from wiki-agent. Return to the app
+and check again after granting permission. If the download stops, check again
+and retry. If Android declines the APK, check the version and signer and keep
+the installed app and its data. Older signed APKs can take their first update
+by opening the public APK manually. Install over the existing app to retain
+its saved origin, cookie and screen mode. [Public release compatibility and acceptance](public-release.md).
 
 Version 0.1.5 replaces the Activity's standalone WebView with Tauri while
 retaining `dev.wikiagent.mobile`, the release certificate, `mobile` shared
@@ -472,8 +480,8 @@ acceptance pending.
 The build runs all four Android Rust targets, Java parser/mode unit tests and
 release lint, then verifies v2/v3 signatures against the pinned certificate,
 16 KB ELF segment and ZIP library alignment, package/version/target SDK, non-debuggability and the
-INTERNET/ACCESS_NETWORK_STATE and signature-only private receiver permission
-allowlist. `tool/test_android_shell.py`
+INTERNET/ACCESS_NETWORK_STATE/REQUEST_INSTALL_PACKAGES and signature-only private
+receiver permission allowlist. `tool/test_android_shell.py`
 checks the source boundary; `web/tests/mobile_browser.py` also exercises a Tauri
 Android marker with no working native commands. The existing pairing API and
 loopback TLS sync fixtures remain the companion protocol checks.

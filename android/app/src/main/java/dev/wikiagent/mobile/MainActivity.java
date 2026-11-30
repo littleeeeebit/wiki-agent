@@ -57,6 +57,7 @@ public final class MainActivity extends TauriActivity {
     private Button connectionMenu;
     private URI origin;
     private ScreenMode screenMode;
+    private final AndroidUpdate updates = new AndroidUpdate(this);
 
     @Override
     protected void onCreate(Bundle state) {
@@ -131,11 +132,13 @@ public final class MainActivity extends TauriActivity {
         menu.getMenu().add(0, 3, 2, "다시 불러오기");
         menu.getMenu().add(1, 4, 3, "세로 모드").setCheckable(true).setChecked(screenMode == ScreenMode.PORTRAIT);
         menu.getMenu().add(1, 5, 4, "가로 모드").setCheckable(true).setChecked(screenMode == ScreenMode.LANDSCAPE);
+        menu.getMenu().add(0, 6, 5, "업데이트 확인");
         menu.getMenu().setGroupCheckable(1, true, true);
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 1) scan();
             else if (item.getItemId() == 2) paste();
             else if (item.getItemId() == 3) webView.reload();
+            else if (item.getItemId() == 6) updates.check();
             else selectMode(item.getItemId() == 5 ? ScreenMode.LANDSCAPE : ScreenMode.PORTRAIT);
             return true;
         });
@@ -197,6 +200,7 @@ public final class MainActivity extends TauriActivity {
     private void configureWebView(WebView view) {
         view.setBackgroundColor(GROUND);
         WebSettings settings = view.getSettings();
+        settings.setUserAgentString("wiki-agent-android/" + BuildConfig.VERSION_NAME);
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
@@ -357,6 +361,7 @@ public final class MainActivity extends TauriActivity {
 
     @Override
     protected void onDestroy() {
+        updates.close();
         if (webView != null) {
             stage.removeView(webView);
             webView.destroy();

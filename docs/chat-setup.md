@@ -13,9 +13,9 @@ here changes that page in the same pull request.
    [releases](https://github.com/littleeeeebit/wiki-agent/releases). Run it as
    your ordinary Windows user. Python, backend packages, the built screen,
    and the desktop shell are included; cloning or building the app is unnecessary.
-2. The first release has no Windows publisher signature. Windows may show
-   an unknown-publisher or SmartScreen warning. Check the release source and
-   checksum before choosing whether to continue; do not disable Windows protection.
+2. Verify the publisher in Windows file properties and the SHA-256 against
+   the release's `release.json`. Stop if Windows reports an unknown publisher
+   or the hash differs. Leave Windows protection enabled.
 3. Open wiki-agent from the Start menu. Select Codex, Claude Code, or both and use
    the preparation screen to check existing installations. Install only missing
    tools. Installation output remains visible; cancel or retry a failed step.
@@ -63,13 +63,13 @@ the running app's log handles.
 
 ### Packaged updates and troubleshooting
 
-The app checks the published Windows update feed automatically. Its update
-control shows a new version, download progress, failures and retry. Installation
-asks about running work across all windows, verifies the update signature, and
-closes the backend and terminals before replacement. Personal data stays outside
-the installation directory. No Git pull, pip, Node or Rust build runs on the
-user's machine. A Windows publisher signature and the update payload signature
-are different: the first installer is unsigned, but update verification is required.
+The app checks the published Windows update feed automatically. In App Updates,
+read the release notes and choose Download. The app verifies the installer
+before enabling Install. Save work in every window, then choose Install and
+confirm the restart. The app reports active work and closes the backend and
+terminals before replacement. Personal data stays outside the application
+directory. The installed app updates from a signed installer. Source builds
+continue to use the Git-based development tools below.
 
 If download or signature verification fails, the running version remains usable.
 Retry after checking internet access and the release feed. If an installer fails

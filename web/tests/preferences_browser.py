@@ -55,6 +55,8 @@ def main():
             return {"research_seconds": 600, "research_calls": 40, "research_tokens": 200000}
         if path == "loop/settings":
             return loop
+        if path == "loops":
+            return {"turns": [{"repo": "other-window"}], "loops": [], "answers": 0}
         if path == "jev":
             return {"mode": "off", "mode_source": "default", "file_mode": "off", "canary": False,
                     "active_projects": [], "model": "Jev", "key": False, "key_source": "none", "health": "disabled",
@@ -118,21 +120,45 @@ def main():
         page.get_by_role("button", name="폴더 찾기", exact=True).wait_for()
         blank = False
         page.set_viewport_size({"width": 1040, "height": 760})
-        page.add_init_script("""window.__fixtureAvailable = false; window.__fixtureError = false;
+        page.add_init_script("""window.__fixtureAvailable = false; window.__fixtureError = false; window.__fixtureDownloadError = true;
           window.__TAURI_INTERNALS__ = {metadata:{currentWindow:{label:'updates'},currentWebview:{label:'updates'}},
             transformCallback:()=>1, unregisterCallback:()=>{}, invoke:async command=> {
               if(command==='package_update') {
                 if(window.__fixtureError) throw Error('fixture network failure');
-                return {packaged:true,current:'0.1.6',version:'0.1.7',available:window.__fixtureAvailable,
+                return {packaged:true,current:'0.1.6',version:window.__fixtureAvailable?'0.1.7':'0.1.6',available:window.__fixtureAvailable,
                   releases:[null,{version:{},notes:'invalid'}, {version:'0.1.7',notes:'계정 상태와 새 창 개선',date:{}},{version:'0.1.6',notes:'설정과 온보딩 개선'}]};
-              } return 1;
+              }
+              if(command==='package_prepare' || command==='package_install') {
+                if(command==='package_prepare' && window.__fixtureDownloadError) throw Error('fixture signature failure');
+                (window.__updateActions ??= []).push(command);
+                return null;
+              }
+              if(command==='package_terminals') return 2;
+              if(command==='package_recovery') return null;
+              return 1;
             }};""")
         page.goto(origin + "/?page=updates")
         page.get_by_role("status").filter(has_text="최신 버전을 사용하고 있다").wait_for()
         page.get_by_role("heading", name="v0.1.6", exact=True).wait_for()
         page.evaluate("window.__fixtureAvailable = true")
         page.get_by_role("button", name="업데이트 확인", exact=True).click()
-        page.get_by_role("button", name="업데이트 설치", exact=True).wait_for()
+        download = page.get_by_role("button", name="업데이트 다운로드", exact=True)
+        download.click()
+        page.get_by_role("alert").filter(has_text="fixture signature failure").wait_for()
+        page.evaluate("window.__fixtureDownloadError = false")
+        download.click()
+        install = page.get_by_role("button", name="업데이트 설치", exact=True)
+        install.wait_for()
+        assert page.evaluate("window.__updateActions") == ["package_prepare"]
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        with page.expect_event("dialog") as prompt:
+            install.click()
+        message = prompt.value.message
+        assert "도는 작업 1개" in message and "터미널 2개" in message and "모든 창" in message
+        assert page.evaluate("window.__updateActions") == ["package_prepare"]
+        page.once("dialog", lambda dialog: dialog.accept())
+        install.click()
+        page.wait_for_function("window.__updateActions.includes('package_install')")
         page.screenshot(path=str(OUT / "updates-1040.png"))
         page.evaluate("window.__fixtureError = true")
         page.get_by_role("button", name="업데이트 확인", exact=True).click()
@@ -143,7 +169,7 @@ def main():
         assert not errors, errors
         browser.close()
     (OUT / "measurements.json").write_text(json.dumps(measurements, indent=2) + "\n", encoding="utf-8")
-    print("PASS: standalone settings, additive accounts, retained drafts, real save requests, latest/update/error/retry, version history and five viewport sizes")
+    print("PASS: settings, version history, verified-download handoff, all-window confirmation, cancel, install request and retry")
 
 
 if __name__ == "__main__":
