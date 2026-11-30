@@ -5,25 +5,25 @@ draft. Then it runs the product on the owner's PC against the real services,
 with the real accounts and addresses the owner gives. The review reads that
 measurement. A smoke test, a fake service or a recorded answer is not a
 measurement; nothing stands in for a real call. Commit `.wiki/measure.json`
-with these five parts, and the code each part names.
+with these six parts, and the code each part names.
 
-The server measures by itself first, as many times as it takes. Every metric
-that needs no person must pass in its own measurement, the live broadcast
-included; only the metrics that failed come back to you. Then the owner
-measures once, on their own screen, watching and listening. `ONESHOT_MEASURE`
-tells the script and the product whose measurement it is: `auto` for the
-server's, `owner` for the owner's.
+The measurement is the real product on the real input, whole: the whole
+video the owner's address names, never its first minutes, and a live
+broadcast for as long as the requirements say. It runs in episodes, in the
+order `episodes` gives. The server measures by itself first, as many times
+as it takes: an episode that fails stops the measurement there, and only
+that episode's failed metrics come back to you, with the program's logs.
+After your fix the next measurement starts again from that episode; once
+every episode from there passes, the server runs every episode once more
+from the first. Every metric that needs no person must pass, the live
+broadcast included. Then the owner measures once, on their own screen,
+watching and listening. `ONESHOT_MEASURE` tells the script and the product
+whose measurement it is: `auto` for the server's, `owner` for the owner's.
 
 You never run the measurement yourself. A shell call that sets
-`ONESHOT_MEASURE`, or runs the plan's measuring command, is refused. To see
-how the product does against the real services while you build, commit what
-you want measured, diagnostic logging included, and close the turn with an
-empty fenced block named `measure-request`, in the answer you give after
-your background work has settled. The server then builds that commit with
-the gate into a copy of its own, runs the whole script in `auto` mode, and
-sends the result, the failed metrics and the script's output back as your
-next turn. A trial decides nothing about the run; the server's own
-measurement still runs after the build's checks pass.
+`ONESHOT_MEASURE`, or runs the plan's measuring command, is refused. Commit
+what you want measured, diagnostic logging included, and finish the build:
+the server measures the HEAD the build check passed.
 
 In a run that builds a PC app (`desktop`), the measurement runs the program
 the owner will install, never a headless server. So this turn also writes the
@@ -47,15 +47,12 @@ script drives, so the window shows what the script does.
      settings, a sign-in, and any runtime or model it downloads. The server
      keeps that folder from one build to the next, so a download or a sign-in
      is done once. The server freezes the folder and starts the program in a
-     job of its own. In `auto`, the server's own measurement, a trial and
-     the build check, it runs on a desktop of its own, every sound session
-     of its job muted from before it starts: it plays as it would for the
-     owner, but nothing reaches their screen or speakers, so what it says is
-     heard only in the clips. The owner can watch its window with [보기].
-     In `owner` it runs on the owner's desktop and they hear it. The program
-     opens its windows and sound as any program does; it never looks for
-     the desktop it is on, never mutes itself and never needs the
-     speakers to be heard. The server starts the script without a console
+     job of its own, always on the owner's desktop, where they see its
+     window. In `auto`, the server's own measurement and the build check,
+     its sound is muted only while the owner's setting says so; in `owner`
+     they always hear it. The program opens its windows and sound as any
+     program does; it never looks for the desktop it is on, never mutes
+     itself and never needs the speakers to be heard. The server starts the script without a console
      window; the script starts each console helper of its own the same way
      (`CREATE_NO_WINDOW`, or PowerShell's hidden window style), never in a
      window of its own. In the owner's measurement, the windows they see are
@@ -68,12 +65,17 @@ script drives, so the window shows what the script does.
    Either starts even when the owner has not given the inputs yet, and
    `health` answers 200 once it can take requests. The server starts it at
    the end of every build check. One that does not come up fails the check.
-2. `measure`: `{"command": "… {out} …", "minutes": 15}`. The one command
+2. `measure`: `{"command": "… {out} …"}`. The one command
    that receives `{out}` is the measurement itself, and it is the chain's last;
    the commands before it only prepare. A script, committed
    here, that drives the running backend through the requirements as a person
    would, against the real services. It reads the inputs from their
-   environment variables. It writes `{out}/report.json`:
+   environment variables. The server runs it once per episode, the program
+   left running between them, with `ONESHOT_EPISODE` naming the episode: the
+   script measures that episode only, picking up what the program kept from
+   the episodes before it (a key saved, a video received), and starts from
+   that state when an earlier episode ran in an earlier measurement. Each run
+   writes `{out}/report.json` with that episode's metrics:
    `{"metrics": {"<id>": <number or true/false>}, "notes": "<Korean>"}`. A
    metric is read from what the product actually put out, never from the
    product's account of what it did: the sound it played or recorded, the
@@ -153,7 +155,18 @@ script drives, so the window shows what the script does.
    call of the design
    (`calls`), so a real Google sign-in or a real live broadcast is in the
    measurement, not beside it. Set `"clips": true` whenever the product makes
-   something a person hears or sees.
+   something a person hears or sees. A bound on time is a metric only where
+   a requirement states that time; never invent one. A metric measures the
+   whole output, never a sample of its first minutes.
+6. `episodes`: the measurement in the order it runs, each
+   `{"id": "video", "what": "<Korean>", "metrics": ["video_korean_ratio"],
+   "minutes": 120}`. Every metric is in exactly one episode, and an episode
+   holds the metrics it can measure once the episodes before it have run:
+   preparing the program, a sign-in, receiving and preparing a video,
+   converting and playing it to the end, judging the output, a live
+   broadcast. `minutes` only tells a hung episode from a slow one: set it
+   well above the longest the episode can take on this PC, the whole video
+   or the broadcast included. It is never a pass bound.
 
 ## The guides the owner follows
 

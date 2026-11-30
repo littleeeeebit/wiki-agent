@@ -94,7 +94,8 @@ def measure_plan(port: int) -> dict:
     step = {"window": "브라우저", "do": "「키 만들기」를 누른다", "see": "키가 보인다"}
     return {"serve": {"command": f'"{sys.executable}" serve.py {port}', "health": f"http://127.0.0.1:{port}/health",
                       "seconds": 20},
-            "measure": {"command": f'"{sys.executable}" measure.py {{out}}', "minutes": 1},
+            "measure": {"command": f'"{sys.executable}" measure.py {{out}}'},
+            "episodes": [{"id": "total", "what": "합계를 받아 맞는지 본다", "metrics": ["total_ok"], "minutes": 1}],
             "inputs": [{"id": "M1", "what": "합계를 받을 주소", "kind": "text", "env": "BUDGET_URL",
                         "guide": [step, step, {**step, "copy": "주소"}]}],
             "metrics": [{"id": "total_ok", "what": "합계가 맞다", "requirements": ["R1"], "pass": {"op": "==", "value": True}}]}
