@@ -56,6 +56,12 @@ def targets(words: list[str]) -> tuple[list[str], str]:
     """An item cmdlet's bound target paths and its `-Name`: the named path, or else its first positional argument
     (`Set-Item env:X v`); a positional after a named path binds to the value, never the path."""
 
+    def listed(value: str, i: int) -> tuple[str, int]:
+        # `a, b`: a list the lexer split at its spaces goes on while a comma joins one word to the next.
+        while i < len(words) and (value.endswith(",") or words[i].startswith(",")):
+            value, i = value + words[i], i + 1
+        return value, i
+
     named, positional, name, i = [], [], "", 0
     while i < len(words):
         w = words[i]
@@ -64,25 +70,26 @@ def targets(words: list[str]) -> tuple[list[str], str]:
             if not (full := bound(param)):
                 i += 1   # a switch, `-Force:$true` included
                 continue
-            value = attached if colon else (words[i + 1] if i + 1 < len(words) else "")
-            i += 1 if colon else 2
+            value, i = listed(attached, i + 1) if colon else listed(words[i + 1] if i + 1 < len(words) else "", i + 2)
             if full in TARGETS:
                 named.append(value)
             elif full == "-name":
                 name = value
             continue
+        w, i = listed(w, i + 1)
         positional.append(w)
-        i += 1
     return (named or positional[:1]), name
 
 
-def writes_drive(words: list[str]) -> bool:
-    """An item cmdlet's words write `env:ONESHOT_MEASURE`: as its path, or as `-Name` under the `env:` drive."""
+def writes_drive(words: list[str], lists: bool = True) -> bool:
+    """An item cmdlet's words write `env:ONESHOT_MEASURE`: as its path, or as `-Name` under the `env:` drive.
+    `lists`: the command has a comma outside quotes, so a bound value may be a list; a comma only inside a quoted
+    literal is part of one name."""
 
     found, name = targets(words)
-    # A path parameter binds a list too (`a,env:X`): each item is a path.
-    paths = [p.strip().strip("'\"") for value in found for p in value.split(",")]
-    names = [n.strip().strip("'\"").upper() for n in name.split(",")]
+    # A path parameter binds a list too (`a, env:X`): each item is a path.
+    paths = [p.strip() for value in found for p in (value.split(",") if lists else [value])]
+    names = [n.strip().upper() for n in (name.split(",") if lists else [name])]
     return any(DRIVE.fullmatch(p) for p in paths) or (
         "ONESHOT_MEASURE" in names and any(ROOT.fullmatch(p) for p in paths))
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
@@ -147,7 +154,7 @@ def sets(text: str, found: list[list[str]]) -> bool:
         name = gpu_job.name(words[0])
         if name in SETS and any(NAMED.match(w) for w in words[1:]):
             return True
-        if name in ITEMS and writes_drive(words[1:]):
+        if name in ITEMS and writes_drive(words[1:], "," in code(text)):
             return True
         if name in SHELLS and any(assigns(w) for w in words[1:]):
             return True

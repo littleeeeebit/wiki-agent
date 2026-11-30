@@ -355,7 +355,11 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
                                 ahead=lambda wait: RUNNING.get(repo, {}).update(gpu=wait)) as holder:
             # The wait for the GPU can be long: the folders are checked again with the lease held, right before
             # the copy is refreshed and the data opened (a `ValueError` ends the trial with its reason).
-            if isolated := apart(spec, store.folder, out) or linked(folder(spec) / "data", "시험 실측 데이터", hard=True):
+            try:
+                isolated = apart(spec, store.folder, out) or linked(folder(spec) / "data", "시험 실측 데이터", hard=True)
+            except OSError as exc:   # a check that could not finish refuses as a failed one does
+                isolated = f"시험 실측 폴더를 다시 살피지 못했다 — {exc}"
+            if isolated:
                 raise ValueError(isolated)
             with product.started(spec, plan, tree, env, halt, raw / "serve.log", hide, "auto", holder=holder,
                                  root=folder(spec)) as build:
@@ -368,7 +372,13 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
         cut = masked(str(exc), hide)
     except Exception as exc:  # noqa: BLE001 -- a trial decides nothing: its failure goes back to the build
         failed = masked(f"{type(exc).__name__}: {exc}", hide)
-    finally:   # never through a path the recheck refused: nothing is read, kept or cleared there
+    finally:
+        # Checked once more after the script and the app's teardown, before any report is read, kept or cleared:
+        # a path that changed meanwhile, or a check that could not finish, leaves every report path untouched.
+        try:
+            isolated = isolated or apart(spec, store.folder, out)
+        except OSError as exc:
+            isolated = f"시험 실측 보고 폴더를 다시 살피지 못했다 — {exc}"
         found = {} if isolated else measured.report_of(raw, plan, hide, env)
         left = "" if isolated else measured.kept_from(raw, out, hide)
     if isolated:
