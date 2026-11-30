@@ -17,6 +17,7 @@ are English.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -268,7 +269,6 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
         chat.close()
         journal.close()
     meta["streamed"] = "".join(streamed)   # every character, kept by `turned` when the final is refused or only a notice
-    journal.drop()
     if failed:
         raise Failed(failed, meta)
     return final, {**meta, "asked": {"model": cfg["model"], "effort": cfg["effort"]}}, chat.is_codex
@@ -306,6 +306,12 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
 
     store = rid if isinstance(rid, Store) else run_store(rid)
     reason, where_kept = "", ""
+    if role in KEPT_ROLES:   # a refused spec or design answer is never thrown away: checked again first, with no call
+        kept = store.get().get("pending_answer") or {}
+        if kept.get("role") == role and kept.get("name") == name:
+            again = saved_again(store, kept, text, name, check, hide)
+            if again is not FRESH:
+                return again
     for attempt in range(2):
         if runtime.stopping.is_set():
             store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
@@ -320,7 +326,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                                      f"{text}\n\nYour last answer was refused: {reason}. Return it again.", where, images,
                                      **({"hide": hide} if hide else {}))   # stand-ins in tests take no `hide`
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
-            where_kept = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", "",
+            where_kept, _ = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", "",
                                      (getattr(exc, "meta", None) or {}).get("streamed", ""), hide)
             with _lock:
                 cost = (getattr(exc, "meta", None) or {}).get("cost_usd")
@@ -334,20 +340,19 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         with _lock:
             store.put(inflight=None, spend=charged(store.get().get("spend"), role, codex, meta.get("cost_usd"),
                                                    time.monotonic() - started))
-        reason = ""
-        # The last message alone, then every block the whole turn wrote: a provider's final is only its last message,
-        # and blocks written before a tool call or before the CLI continued a cut answer were lost (2026-11-30).
-        for answer in dict.fromkeys(a for a in (final, whole(meta.get("streamed", ""))) if a) or ("",):
-            try:
-                got = check(answer, attempt) if "," in name else check(block(answer, name))
-                break
-            except (ValueError, TypeError, KeyError, AttributeError) as exc:   # the answer's shape, refused
-                reason = str(exc)   # the whole turn's, when it wrote blocks: what is still wrong with all of it
-        else:
-            where_kept = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", final, meta.get("streamed", ""), hide)
+        # A provider's final is only its last message: blocks written before a tool call, or before the CLI continued
+        # a cut answer, were lost (2026-11-30), so every block the whole turn wrote is read too.
+        # A spec or design is checked as a last attempt at once: what a retry would only warn about (translationese)
+        # is shown as a warning beside the answer it came with, never thrown away for another.
+        ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check, 1 if role in KEPT_ROLES else attempt)
+        if not ok:
+            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", final,
+                                            meta.get("streamed", ""), hide)
+            if role in KEPT_ROLES:
+                return pending(store, role, name, text, files, meta, reason, hide)
             continue
         if meta.get("cut"):   # accepted, yet a message stopped at the output limit and was continued: kept and named
-            copy = answer_kept(store.folder, f"cut-{role}-{attempt + 1}", final, meta.get("streamed", ""), hide)
+            copy, _ = answer_kept(store.folder, f"cut-{role}-{attempt + 1}", final, meta.get("streamed", ""), hide)
             with _lock:
                 store.put(answers_cut=[*(store.get().get("answers_cut") or []),
                                        {"role": role, "at": time.time(), "copy": copy.strip(" ()")}])
@@ -359,6 +364,67 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                                  role: {"model": cfg["model"] or str(meta.get("model") or ""), "effort": cfg["effort"]}})
         return got
     store.stop("block", masked(f"`{name}` 블록이 두 번 거부됐다 — {reason}", hide) + where_kept)
+    return None
+
+
+KEPT_ROLES = ("spec", "design")   # the turns that write the spec and the design: a refused answer is never thrown away
+FRESH = object()   # `saved_again`'s word that the model is to be asked anew
+
+
+def checked_answer(final: str, streamed: str, name: str, check, attempt: int) -> tuple[bool, object, str]:
+    """`(passed, value, reason)`: the last message alone, then every block the whole turn wrote (`whole`)."""
+
+    reason = ""
+    for answer in dict.fromkeys(a for a in (final, whole(streamed)) if a) or ("",):
+        try:
+            return True, check(answer, attempt) if "," in name else check(block(answer, name)), ""
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:   # the answer's shape, refused
+            reason = str(exc)   # the whole turn's, when it wrote blocks: what is still wrong with all of it
+    return False, None, reason
+
+
+def pending(store: Store, role: str, name: str, text: str, files: dict[str, str], meta: dict, reason: str,
+            hide) -> None:
+    """A refused spec or design answer, already saved (`files`, by `answer_kept`), listed for good in `answers_saved`
+    and the stage stopped: `[재개]` checks it again with no model call (`saved_again`), never asks anew on its own."""
+
+    if "final" not in files:
+        store.stop("block", masked(f"`{name}` 답이 거부됐고 저장하지도 못했다 — {reason}", hide))
+        return None
+    kept = {"role": role, "name": name, "asked": hashlib.sha256(text.encode()).hexdigest(), "at": time.time(),
+            "final": files["final"], "streamed": files.get("streamed", files["final"]), "reason": reason,
+            "answering": meta.get("asked") or {"model": str(meta.get("model") or ""), "effort": ""}}
+    with _lock:
+        store.put(pending_answer=kept, answers_saved=[*(store.get().get("answers_saved") or []), kept])
+    store.stop("block", masked(f"`{name}` 답이 거부됐다 — {reason}. 답은 버리지 않고 `{kept['streamed']}` 에 "
+                               "저장했다. [재개]하면 모델을 다시 부르지 않고 저장된 답을 다시 검사한다", hide))
+    return None
+
+
+def saved_again(store: Store, kept: dict, text: str, name: str, check, hide):
+    """The saved refused answer checked again, with no model call: its value when it passes now; a stop with the
+    reason when it does not (a second `[재개]` then asks anew, as the stop says); `FRESH` on that second resume. The
+    saved copies stay on disk and in `answers_saved` whatever happens here."""
+
+    if kept.get("rechecked") or kept.get("asked") != hashlib.sha256(text.encode()).hexdigest():
+        # The owner resumed again after being told it would ask anew, or asked a new question since (new words or a
+        # changed spec): the saved answer answers neither, and stays where it was saved.
+        store.put(pending_answer=None)
+        return FRESH
+    try:
+        final, streamed = (Path(kept[k]).read_text(encoding="utf-8") for k in ("final", "streamed"))
+    except OSError as exc:
+        why = f"저장된 답을 읽지 못했다 ({exc})"
+    else:
+        ok, got, why = checked_answer(final, streamed, name, check, 1)
+        if ok:
+            with _lock:
+                store.put(pending_answer=None,
+                          answering={**(store.get().get("answering") or {}), kept["role"]: kept.get("answering")})
+            return got
+    store.put(pending_answer={**kept, "rechecked": True})
+    store.stop("block", masked(f"저장된 `{name}` 답을 모델 호출 없이 다시 검사했다 — {why}. 답은 `{kept['streamed']}` "
+                               "에 그대로 있다. 다시 [재개]하면 그때 모델에 새로 묻는다", hide))
     return None
 
 

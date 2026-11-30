@@ -349,17 +349,16 @@ def shown(spec: dict) -> dict:
 class Journal:
     """A turn's answer on disk as it streams, `answer-<role>-<time>.txt` in `folder`, named in `live` (the turn's
     `inflight`): a server that dies, is cut or restarts mid-turn leaves every character it got, and the restart's stop
-    names it. `drop` removes it once the turn ended and holds the text itself. A turn with `hide` keeps no live copy,
-    since its secrets are masked only once the whole text is in (`answer_kept`)."""
+    names it. It is never removed: a paid answer is never thrown away, whatever became of the turn. A turn with `hide`
+    keeps no live copy, since its secrets are masked only once the whole text is in (`answer_kept`)."""
 
     SYNC = 5.0   # seconds between syncs: a dying server keeps everything flushed, a power cut what was synced
 
     def __init__(self, folder: Path, role: str, hide: dict[str, str] | None, live: dict) -> None:
-        self.path = None if hide else folder / f"answer-{role}-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        self.path = None if hide else stamped(folder, f"answer-{role}", "")
         self.file, self.synced = None, time.monotonic()
         if self.path:
-            folder.mkdir(parents=True, exist_ok=True)
-            self.file, live["journal"] = self.path.open("a", encoding="utf-8", newline=""), str(self.path)
+            self.file, live["journal"] = self.path.open("x", encoding="utf-8", newline=""), str(self.path)
 
     def write(self, text: str) -> None:
         if self.file:
@@ -373,25 +372,33 @@ class Journal:
         if self.file:
             self.file.close()
 
-    def drop(self) -> None:
-        if self.path:
-            self.path.unlink(missing_ok=True)
+
+def stamped(folder: Path, stem: str, label: str) -> Path:
+    """A path no earlier copy has, `<stem>-<time>[-<label>].txt`: a later answer never overwrites an earlier one."""
+
+    folder.mkdir(parents=True, exist_ok=True)
+    while True:
+        path = folder / f"{stem}-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}{label and '-' + label}.txt"
+        if not path.exists():
+            return path
 
 
-def answer_kept(folder: Path, name: str, final: str, streamed: str, hide: dict[str, str] | None) -> str:
-    """A model answer saved whole and masked as `<name>-final.txt` and, when it differs, `<name>-streamed.txt` (every
+def answer_kept(folder: Path, name: str, final: str, streamed: str,
+                hide: dict[str, str] | None) -> tuple[str, dict[str, str]]:
+    """A model answer saved whole and masked as `<name>-<time>-final.txt` and, when it differs, `-streamed.txt` (every
     character streamed): `refused-…` for a refused or failed one, `cut-…` for one a provider stopped at its output limit
-    and continued. An isolated turn keeps no transcript, so without it the stop cannot be told apart and what the model
-    wrote is gone (2026-11-30, a design rewrite of about 100,000 characters refused twice). Returns the words that name
-    the copies, or nothing when none could be written."""
+    and continued. Each copy has its own name and is never removed or overwritten: an isolated turn keeps no
+    transcript, so without it what the model wrote is gone (2026-11-30, a design rewrite of about 100,000 characters
+    refused twice, and again after). Returns the words that name the copies, or nothing when none could be written,
+    and the copies by label."""
 
-    saved = []
+    saved = {}
     try:
-        folder.mkdir(parents=True, exist_ok=True)
         for label, text in (("final", final), ("streamed", streamed if streamed != final else "")):
             if text:
-                (path := folder / f"{name}-{label}.txt").write_text(masked(text, hide), encoding="utf-8")
-                saved.append(f"`{path}`")
+                with (path := stamped(folder, name, label)).open("x", encoding="utf-8", newline="") as file:
+                    file.write(masked(text, hide))
+                saved[label] = str(path)
     except OSError:
         pass   # the stop still says why; only a copy is missing
-    return f" (답: {', '.join(saved)})" if saved else ""
+    return (f" (답: {', '.join(f'`{p}`' for p in saved.values())})" if saved else ""), saved

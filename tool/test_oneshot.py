@@ -243,8 +243,38 @@ def test_blocks_written_before_the_last_message_are_received(world):
     assert {env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] for _, env in made} == {"128000"}
     # The cut is never silent: the continued answer is accepted, kept as it streamed and named on the run.
     [cut] = oneshot.load(rid)["answers_cut"]
-    assert cut["role"] == "design" and "cut-design-1-streamed.txt" in cut["copy"]
-    assert (store.folder / "cut-design-1-streamed.txt").read_text(encoding="utf-8") == modules + "\n" + rest
+    [copy] = store.folder.glob("cut-design-1-*-streamed.txt")
+    assert cut["role"] == "design" and copy.name in cut["copy"]
+    assert copy.read_text(encoding="utf-8") == modules + "\n" + rest
+
+
+def test_a_refused_design_answer_is_never_asked_for_again_and_resume_checks_the_saved_one(world):
+    """The owner's ruling (2026-11-30): a refused spec or design answer is never thrown away and never bought again
+    on its own. It is saved and the stage stops; `[재개]` checks the saved answer again with no model call."""
+
+    asked = []
+
+    def script(text):
+        asked.append(text)
+        yield SimpleNamespace(kind="delta", text="```oneshot-modules\n{\"m\": 1}\n```\n", meta={})
+        yield SimpleNamespace(kind="done", text="```oneshot-modules\n{\"m\": 1}\n```\n", meta={"cost_usd": 300.0})
+
+    def strict(answer, attempt):   # the check as it stood: refuses what the model wrote
+        raise ValueError("`oneshot-modules` 블록이 하나 있어야 한다")
+
+    def fixed(answer, attempt):   # the check after the fix: the same saved answer passes
+        return oneshot.block(answer, "oneshot-modules")
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", strict) is None
+        assert len(asked) == 1   # refused, yet never asked again
+        stop = oneshot.load(rid)["stopped"]["detail"]
+        [saved] = oneshot.load(rid)["answers_saved"]
+        assert "버리지 않고" in stop and Path(saved["streamed"]).name in stop
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", fixed) == {"m": 1}
+    assert len(asked) == 1   # [재개] took the saved answer: no model call
+    assert Path(saved["streamed"]).exists() and oneshot.load(rid)["answers_saved"] == [saved]   # still kept
 
 
 def test_a_refused_or_failed_answer_is_kept_whole_and_masked_beside_the_run(world):
@@ -265,20 +295,23 @@ def test_a_refused_or_failed_answer_is_kept_whole_and_masked_beside_the_run(worl
         assert oneshot.turned(store, "intake", "", "q", "oneshot-intent", dict, hide={"secret-77": "[KEY]"}) is None
     stop = oneshot.load(rid)["stopped"]["detail"]
     for n in (1, 2):
-        assert (store.folder / f"refused-intake-{n}-final.txt").read_text(encoding="utf-8") == notice
-        streamed = (store.folder / f"refused-intake-{n}-streamed.txt").read_text(encoding="utf-8")
-        assert streamed == written.replace("secret-77", "[KEY]") and "secret-77" not in stop, streamed
-    assert "refused-intake-2-streamed.txt" in stop and "두 번 거부됐다" in stop
+        [final] = store.folder.glob(f"refused-intake-{n}-*-final.txt")
+        [streamed] = store.folder.glob(f"refused-intake-{n}-*-streamed.txt")
+        assert final.read_text(encoding="utf-8") == notice
+        assert streamed.read_text(encoding="utf-8") == written.replace("secret-77", "[KEY]") and "secret-77" not in stop
+    assert streamed.name in stop and "두 번 거부됐다" in stop
 
     with patch.object(oneshot, "ChatSession", Chat):   # a failed turn: what it streamed is kept too
         assert oneshot.turned(store, "intake", "", "q", "oneshot-intent", dict) is None
-    assert (store.folder / "refused-intake-1-streamed.txt").read_text(encoding="utf-8") == written
-    assert "refused-intake-1-streamed.txt" in oneshot.load(rid)["stopped"]["detail"]
+    # A later copy never overwrites an earlier one: the first turn's masked copy is still there beside the new one.
+    first, later = sorted(store.folder.glob("refused-intake-1-*-streamed.txt"))
+    assert first.read_text(encoding="utf-8") == written.replace("secret-77", "[KEY]")
+    assert later.read_text(encoding="utf-8") == written and later.name in oneshot.load(rid)["stopped"]["detail"]
 
 
 def test_an_answer_is_on_disk_as_it_streams_and_a_cut_server_leaves_every_character(world):
     """A server that dies mid-turn must not lose what the model already wrote: the live copy stays and the
-    restart's stop names it; a turn that ends removes it, its text then being in `meta["streamed"]`."""
+    restart's stop names it; a turn that ends keeps it too, since a paid answer is never thrown away."""
 
     seen = []
 
@@ -295,10 +328,11 @@ def test_an_answer_is_on_disk_as_it_streams_and_a_cut_server_leaves_every_charac
     with patch.object(oneshot, "ChatSession", Chat):
         final, meta, _ = oneshot.ask(store, "intake", "", "whole")
         assert seen == ["```oneshot-intent\n{\"restated\": \"가"], seen   # on disk before the next event came
-        assert meta["streamed"].endswith("가계부\r\n  ") and not list(store.folder.glob("answer-*.txt"))
+        [ended] = store.folder.glob("answer-intake-*.txt")
+        assert meta["streamed"].endswith("가계부\r\n  ") and ended.read_bytes().decode("utf-8") == meta["streamed"]
         with pytest.raises(KeyboardInterrupt):
             oneshot.ask(store, "intake", "", "cut")
-    [left] = store.folder.glob("answer-intake-*.txt")
+    [left] = set(store.folder.glob("answer-intake-*.txt")) - {ended}
     assert left.read_bytes().decode("utf-8") == "```oneshot-intent\n{\"restated\": \"가계부\r\n  "   # byte for byte
     store.put(working="intake", inflight={"role": "intake", "codex": False, "sent": time.time(), "journal": str(left)})
     oneshot.restarted(store)
