@@ -145,8 +145,10 @@ def projects() -> list[dict]:
 
     from . import connect  # `connect` imports this module
 
-    names = sorted({path.name for path in (WORKSPACE.iterdir() if WORKSPACE.is_dir() else [])
-                    if path.name != WIKI.name and (path / ".git").exists()} | set(connect.added_names()))
+    # The maintenance clone (`tool/maintenance_app.py`) works on wiki-agent alone.
+    names = [] if (WIKI / "maintenance.json").is_file() else sorted(
+        {path.name for path in (WORKSPACE.iterdir() if WORKSPACE.is_dir() else [])
+         if path.name != WIKI.name and (path / ".git").exists()} | set(connect.added_names()))
     wired = connect.users()
     found = []
     for path in filter(None, map(repo_for, [WIKI.name, *names])):

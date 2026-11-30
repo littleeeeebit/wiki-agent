@@ -40,7 +40,7 @@ Decided on 2026-11-30.
 | Required verification | A problem fix cannot reach merge-ready without a `[해결됨]` verdict; a feature may skip it |
 | The maintenance app's own code | It moves to a newer `main` only after the main app has passed verification on it |
 | The half-finished task | `signed-public-releases-and-in-app-updates` moves to the maintenance app with its spec and work log; main's copy is marked moved and kept |
-| Delivery | This plan first, then one pull request per step |
+| Delivery | Exactly five pull requests, one per step below; this plan rides in step 1's. No step is split into sub-steps or follow-up pull requests |
 | Language | Progress, options and results in Korean (Orca) |
 
 ## Shape
