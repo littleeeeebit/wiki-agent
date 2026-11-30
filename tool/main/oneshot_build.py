@@ -254,6 +254,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
             store.stop("block", oneshot_owner_data.LEFTOVER)
             return
         note = o.get("owner_note")
+        told = stage == "build" and o.get("trial_note")   # a stopped trial's result, cleared only as a turn takes it
 
     def release() -> None:   # the grant and the closing block go before the tree does: the next turn there,
         try:   # a person's included, never finds them set (`work.run_turn` lets go first)
@@ -276,7 +277,8 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
                       inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
-                      sent_refusal=due and {**due, "turn": turn.token}, owner_note=None)
+                      sent_refusal=due and {**due, "turn": turn.token}, owner_note=None, **({"trial_note": None} if told else {}))
+            text = f"{told}\n\n{text}" if told else text   # the refusal `text` is bound to is read already
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
@@ -289,6 +291,8 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
                 oneshot_owner_data.close(repo, store, turn.token)   # nothing ran in that window
         finally:
             release()
+        if told:   # the turn never took it: the next one does
+            store.put(trial_note=told)
         store.stop("restart" if runtime.stopping.is_set() else "block",
                    f"작업 턴을 보내지 못했다 — {getattr(exc, 'detail', exc)}")
         idle(path)
@@ -495,8 +499,8 @@ def resume(repo: str) -> None:
         return
     oneshot_owner_data.cleared(repo)   # an unwatched window is the owner's to judge: their resume clears it
     spec = oneshot_spec.saved(repo, oneshot={"attempts": 0, "owner_watch": None})   # the attempts start afresh
-    stage, trial = turn_stage(spec["oneshot"]), __import__(__package__ + ".oneshot_trial", fromlist=["pending"])
-    send(repo, stage, trial.pending(repo, stage, STAGES[stage][2](spec)))   # a stopped trial's note, first
+    stage = turn_stage(spec["oneshot"])
+    send(repo, stage, STAGES[stage][2](spec))
 
 
 # -- What the server checks ------------------------------------------------------------

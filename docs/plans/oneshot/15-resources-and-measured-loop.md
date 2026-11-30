@@ -841,7 +841,9 @@ The server answers with a trial measurement:
   holds only a copy of the measurement's set-up runtime, `data\runtime`,
   made on this PC (owner, 2026-11-30), so a trial never downloads the
   runtime again; settings, sign-ins and sessions are not copied, and the
-  original is only read. Nothing a trial writes reaches `data`.
+  original is only read. With no set-up runtime to copy, or a link inside
+  it, the trial stops with that reason before launch. Nothing a trial
+  writes reaches `data`.
 - It takes a GPU place and the lease as any measurement does.
 - No other build check runs first. A trial is the build's diagnosis and
   never passes or fails the run.

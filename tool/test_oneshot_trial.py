@@ -59,8 +59,9 @@ def record(monkeypatch):
     monkeypatch.setattr(trial.oneshot_spec, "spec_of", lambda repo: {"repo": repo, "oneshot": o})
     monkeypatch.setattr(trial.oneshot_spec, "saved", saved)
     monkeypatch.setattr(trial.oneshot_spec, "store", lambda repo: SimpleNamespace(
-        stop=lambda reason, detail, **_: stops.append((reason, detail))))
-    return o, stops
+        key=f"test-trial-{repo}", stop=lambda reason, detail, **_: stops.append((reason, detail))))
+    yield o, stops
+    trial.oneshot._workers.pop("test-trial-r", None)
 
 
 def test_an_accepted_request_records_its_commit_closes_the_cli_and_starts_the_trial(record, tmp_path):
@@ -69,14 +70,28 @@ def test_an_accepted_request_records_its_commit_closes_the_cli_and_starts_the_tr
     trial.work._sessions[str(tmp_path)] = SimpleNamespace(close=lambda: closed.append(True))
     with patch.object(trial, "trial", lambda repo, n: started.append((repo, n))):
         go = trial.accepted("r", tmp_path, "abc123")
-        assert o["trials"][0]["head"] == "abc123" and o["trials"][0]["status"] == "queued"
-        assert o["trial_head"] == "abc123" and not closed   # nothing ends before the turn lets the tree go
+        assert not o["trials"] and not closed   # nothing is recorded or ends before the turn lets the tree go
         assert go()
-        for t in __import__("threading").enumerate():
-            if t.name == "oneshot-trial-r":
-                t.join(5)
+        assert o["trials"][0]["head"] == "abc123" and o["trials"][0]["status"] == "queued"
+        assert o["trial_head"] == "abc123" and o["working"] == "trial"
+        trial.oneshot._workers["test-trial-r"].join(5)   # the run's worker: shutdown joins it
     assert closed == [True] and started == [("r", 1)]
     assert str(tmp_path) not in trial.work._sessions   # the next turn starts the CLI again, resuming
+
+
+def test_a_worker_that_cannot_start_settles_its_trial(record, tmp_path):
+    o, stops = record
+
+    class Refused:
+        def __init__(self, **_):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    with patch.object(trial.threading, "Thread", Refused), pytest.raises(RuntimeError):
+        trial.accepted("r", tmp_path, "abc123")()
+    assert o["trials"][0]["status"] == "failed" and o["working"] is None and stops
 
 
 def test_its_end_goes_back_as_the_next_build_turn_with_the_programs_write_time(record):
@@ -145,16 +160,45 @@ def test_the_first_trial_copies_the_measurements_runtime_and_never_its_other_dat
     (root / "data/runtime/downloads/models/m.bin").write_bytes(b"weights")
     (root / "data/settings.sqlite3").write_bytes(b"owner settings")
     with patch.object(trial.product, "folder", lambda spec: root):
-        assert trial.seeded({"repo": "r"})
-        assert not trial.seeded({"repo": "r"})   # kept from one trial to the next, never copied again
+        assert trial.seeded({"repo": "r"}) == ""
+        (root / "data/runtime/setup.sqlite3").unlink()
+        assert trial.seeded({"repo": "r"}) == ""   # kept from one trial to the next, never copied again
+        (root / "data/runtime/setup.sqlite3").write_bytes(b"done")
     assert (root / "trial/data/runtime/downloads/models/m.bin").read_bytes() == b"weights"
     assert not (root / "trial/data/settings.sqlite3").exists() and not (root / "trial/data/runtime.part").exists()
     assert (root / "data/runtime/downloads/models/m.bin").read_bytes() == b"weights"   # the original only read
 
 
-def test_no_runtime_to_copy_leaves_the_trial_to_set_up_its_own(tmp_path):
+def test_no_runtime_to_copy_stops_the_trial_before_any_download(tmp_path):
     with patch.object(trial.product, "folder", lambda spec: tmp_path / "measure-app"):
-        assert not trial.seeded({"repo": "r"})
+        assert "내려받지 않는다" in trial.seeded({"repo": "r"})
+    assert not (tmp_path / "measure-app/trial").exists()
+
+
+def test_the_watchs_verdict_fails_any_end_and_a_stop_keeps_saying_it():
+    assert trial.watched({"status": "passed"}, "") == {"status": "passed"}
+    seen = trial.watched({"status": "superseded", "error": "moved"}, "`settings.json` changed")
+    assert seen["status"] == "failed" and "moved" in seen["error"] and "settings.json" in seen["error"]
+    assert trial.watched({"status": "stopped"}, "x")["status"] == "stopped"
+
+
+def test_a_stop_reaches_only_the_trial_the_card_showed_and_never_a_handed_off_one(record):
+    o, _ = record
+    flagged = []
+    halt = SimpleNamespace(flag=lambda: flagged.append(1), settled=lambda: None, is_set=lambda: bool(flagged))
+    trial.RUNNING["r"] = {"n": 2, "halt": halt}
+    try:
+        with patch.object(trial.oneshot_spec, "view", lambda spec: {}):
+            trial.stop("r", 1)
+            assert not flagged
+            o["trials"] = [{"n": 2, "head": "b" * 12, "status": "running"}]
+            sent = []
+            with patch.object(trial.oneshot_build, "send", lambda *a: sent.append(a)):
+                trial.ended("r", 2, {"status": "passed"}, halt)()
+            trial.stop("r", 2)   # handed off: the build turn is the run's to stop
+        assert sent and not flagged and "r" not in trial.RUNNING
+    finally:
+        trial.RUNNING.pop("r", None)
 
 
 def test_a_worker_gone_before_its_end_settles_the_trial_and_stops_the_run(record):
@@ -165,14 +209,6 @@ def test_a_worker_gone_before_its_end_settles_the_trial_and_stops_the_run(record
     assert "작업트리" in o["trial_note"]
     trial.unsettled("r", 1, "again")   # an ended trial is left as it ended
     assert o["trials"][0]["error"] == "작업트리를 다른 턴이 쓰고 있었다"
-
-
-def test_resume_puts_a_stopped_trials_note_first_once(record):
-    o, _ = record
-    o["trial_note"] = "The server ran trial measurement 1: stopped."
-    assert trial.pending("r", "tests", "T") == "T"
-    assert trial.pending("r", "build", "B").startswith("The server ran trial measurement 1: stopped.\n\nB")
-    assert trial.pending("r", "build", "B") == "B"
 
 
 def test_a_stop_pressed_before_the_end_is_saved_wins_over_the_result(record):

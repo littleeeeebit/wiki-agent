@@ -375,7 +375,7 @@ export function Trials({ repo, view, busy, act }: { repo: string; view: SpecView
     <section aria-label="시험 실측" className={BOX}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-[15px] font-semibold">시험 실측</h2>
-        {t.running && <Btn disabled={busy} onClick={() => void act(() => api.trialStop(repo))}>중지</Btn>}
+        {t.running && <Btn disabled={busy} onClick={() => { const n = t.running!.n; void act(() => api.trialStop(repo, n)) }}>중지</Btn>}
       </div>
       {t.running && (
         <p className="tabular-nums">{t.running.n}회차 · {t.running.head.slice(0, 12)} · {clock(t.running.ts)}에 시작

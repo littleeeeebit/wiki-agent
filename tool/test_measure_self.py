@@ -1,5 +1,6 @@
 """A build session's own measurement refused (`measure_self`, plan 15b)."""
 
+import os
 import subprocess
 
 import pytest
@@ -19,6 +20,7 @@ def tree(tmp_path, monkeypatch):
     top = tmp_path / "work"
     (top / ".wiki").mkdir(parents=True)
     monkeypatch.setenv("WIKI_AGENT_ROLE", "build")
+    monkeypatch.setenv("PATH", f"{exe.parent}{os.pathsep}{os.environ['PATH']}")   # the agent's shell finds it too
     return top, exe
 
 
@@ -66,7 +68,20 @@ def test_a_search_for_the_name_is_no_assignment(tree):
     assert not call("Bash", 'grep -n "ONESHOT_MEASURE=" scripts/measure.mjs', top)
     assert not call("PowerShell", "Select-String -Pattern '$env:ONESHOT_MEASURE =' scripts/measure.mjs", top)
     assert not call("Bash", "rg 'export ONESHOT_MEASURE' docs", top)
+    assert not call("PowerShell", "Select-String -Pattern \"SetEnvironmentVariable('ONESHOT_MEASURE'\" src", top)
+    assert not call("Bash", "echo ONESHOT_MEASURE=auto", top)   # an argument, not an assignment
+    assert not call("Bash", "npm ci  # the server sets ONESHOT_MEASURE=auto, never this session", top)
     assert call("Bash", "bash -c 'ONESHOT_MEASURE=auto node x.mjs'", top)   # a nested shell's text assigns it
+
+
+def test_a_name_the_agents_shell_finds_elsewhere_is_another_program(tree, tmp_path, monkeypatch):
+    top, exe = tree
+    other = tmp_path / "other" / "runner.exe"
+    other.parent.mkdir()
+    other.write_bytes(b"")
+    monkeypatch.setenv("PATH", f"{other.parent}{os.pathsep}{os.environ['PATH']}")
+    assert not call("Bash", "runner scripts/measure.mjs C:/o", top, exe=exe)   # the server runs the recorded one
+    assert call("Bash", f"'{exe.as_posix()}' scripts/measure.mjs C:/o", top, exe=exe)
 
 
 def test_a_worktree_program_the_server_renders_as_its_path_is_matched(tree):

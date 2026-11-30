@@ -267,7 +267,7 @@ export const api = {
   // `n`: the measurement whose result the screen shows, so a repair it sends is of that result and no later one.
   measureStart: (repo: string, head: string, n = 0) => post(`${base(repo)}/measure/start`, { head, n }).then(answer),
   measureStop: (repo: string) => post(`${base(repo)}/measure/stop`, {}).then(answer),
-  trialStop: (repo: string) => post(`${base(repo)}/trial/stop`, {}).then(answer),
+  trialStop: (repo: string, n: number) => post(`${base(repo)}/trial/stop?n=${n}`, {}).then(answer),
   measureDecide: (repo: string, run: MeasureRun, approve: boolean, note: string) =>
     post(`${base(repo)}/measure/decide`, { head: run.head, n: run.n, approve, note }).then(answer),
   clip: (repo: string, n: number, name: string) => `${base(repo)}/measure/${n}/clips/${encodeURIComponent(name)}`,

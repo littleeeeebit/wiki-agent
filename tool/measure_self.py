@@ -19,12 +19,16 @@ import os
 import re
 from pathlib import Path
 
-# Where the shell itself assigns: a `NAME=` prefix or a PowerShell `$env:` assignment, read with every quoted text
-# taken out, so a search for the name (`grep "ONESHOT_MEASURE=" x`) is not an assignment. A setter program's own
-# argument (`export`, `set`, `setx`, `env`, …) is read off the parsed words; a nested shell's command text again.
-ASSIGN = re.compile(r"(?:^|[^\w$:])ONESHOT_MEASURE\s*=|\$env:ONESHOT_MEASURE\s*=", re.I)
+# Where the shell itself assigns, read on the statement's code alone (`code`: quoted text and comments blanked), so
+# a search for the name (`grep "ONESHOT_MEASURE=" x`), an argument (`echo ONESHOT_MEASURE=1`) or a comment is no
+# assignment: a `NAME=` prefix at a command's start, a PowerShell `$env:` assignment, the .NET setter called in code.
+# A setter program's own argument (`export`, `set`, `setx`, `env`, …) is read off the parsed words; a nested shell's
+# command text again.
+ASSIGN = re.compile(r"(?:^|[;&|(){}\n`]|\b(?:then|do|else|elif|if|while|until|time)\s|!\s)\s*"
+                    r"(?:[A-Za-z_]\w*=\S*\s+)*ONESHOT_MEASURE=|\$env:ONESHOT_MEASURE\s*=(?!=)", re.I)
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\`]|[\\`].)*\"", re.S)
+COMMENT = re.compile(r"(?:^|(?<=\s))#[^\n]*")
 SETS = {"export", "set", "setx", "env", "declare", "typeset", "readonly", "local"}
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"}
 NAMED = re.compile(r"ONESHOT_MEASURE(?:=|$)", re.I)
@@ -58,18 +62,33 @@ def canonical(word: str, cwd: str, recorded: dict[str, str], tree: str | None = 
     return os.path.normcase(str(path)) if path else ""
 
 
+def code(text: str) -> str:
+    """`text` at its own length with quoted text turned to `\\1` and comments to `\\0`: what the shell runs as
+    code keeps its place."""
+
+    text = QUOTED.sub(lambda m: "\1" * len(m.group()), text)
+    return COMMENT.sub(lambda m: "\0" * len(m.group()), text)
+
+
+def assigns(text: str) -> bool:
+    """`text`, one shell's command text, assigns `ONESHOT_MEASURE` in its own code."""
+
+    shown = code(text)
+    return bool(ASSIGN.search(shown)) or any(shown[m.start()] not in "\0\1" for m in SETTER.finditer(text))
+
+
 def sets(text: str, found: list[list[str]]) -> bool:
     """The call assigns `ONESHOT_MEASURE`, at a place the shell or a setter program assigns it."""
 
     import gpu_job
 
-    if SETTER.search(text) or ASSIGN.search(QUOTED.sub("''", text)):
+    if assigns(text):
         return True
     for words in found:
         name = gpu_job.name(words[0])
         if name in SETS and any(NAMED.match(w) for w in words[1:]):
             return True
-        if name in SHELLS and any(ASSIGN.search(QUOTED.sub("''", w)) for w in words[1:]):
+        if name in SHELLS and any(assigns(w) for w in words[1:]):
             return True
     return False
 
@@ -91,8 +110,8 @@ def same(theirs: list[str], mine: list[str], cwd: str, top: str, recorded: dict[
     mine = gpu_job.unwrapped(mine)
     if len(mine) != len(theirs) or not mine:
         return False
-    program = canonical(theirs[0], top, recorded, tree=top)
-    if not program or canonical(mine[0], cwd, recorded) != program:
+    program = canonical(theirs[0], top, recorded, tree=top)   # as the server renders it; the agent's as its shell
+    if not program or canonical(mine[0], cwd, {}) != program:   # starts it: its own path, or `PATH`
         return False
     for want, got in zip(theirs[1:], mine[1:]):
         if SLOT in want:
@@ -125,7 +144,8 @@ def judged(payload: dict, host: str, contract: str | None, top: str, recorded: d
     found = gpu_job.programs(payload, host)[0]
     if sets(text, [words for words, _ in found]):
         return "`ONESHOT_MEASURE` 는 서버가 실측에만 정하는 값이다"
-    if not contract or not (theirs := measuring(contract, top, dialect)):
+    # The contract is read as the server's gate runs it: PowerShell on Windows (`specs.gate`), whatever the caller's.
+    if not contract or not (theirs := measuring(contract, top, "ps" if os.name == "nt" else dialect)):
         return ""
     for words, dirs in found:
         if same(theirs, words, dirs[0], top, recorded):
