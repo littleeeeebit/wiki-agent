@@ -28,14 +28,14 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from agent import ChatSession
+from agent import ChatSession, deepseek
 from common import masked, swap, worktree_home
 from common.paths import DATA, RAW, RESOURCES
 from workspace import TASK, create
 
 from . import channels, connect, oneshot_android, prerequisite_review, runtime, specs
 from .oneshot_files import as_planned, git, planned, tracked  # noqa: F401 — `tracked` is read by tests
-from .oneshot_kept import answer_kept
+from .oneshot_kept import Journal, answer_kept
 from .oneshot_profile import (DEVICES, SUPPORTED_KINDS, charged, cut, kinds_of, ledger, problems, proposal,
                               schema, current, off_host, unavailable)
 from .query import ROOT
@@ -219,18 +219,26 @@ def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) ->
 
 
 def ask(store: Store, role: str, system: str, text: str, where: Path | None = None, images: tuple = (),
-        tools: str = TOOLS) -> tuple[str, dict, bool]:
+        tools: str = TOOLS, hide: dict[str, str] | None = None) -> tuple[str, dict, bool]:
     """One turn, read-only, in `where` (the store's own folder by default), `images` beside the text:
-    `(final, meta, codex)`. `tools=""` is a turn with no tools at all, on either provider. Patched in tests."""
+    `(final, meta, codex)`. `tools=""` is a turn with no tools at all, on either provider. Patched in tests.
+    `final` is the provider's last message alone. Everything the turn wrote, every message as streamed and joined
+    where a tool call parted them, is `meta["streamed"]` (`turned` reads blocks from it, `whole`); it is on disk as it
+    arrives (`Journal`)."""
 
     cfg = dict(role_config(role, store))   # a copy: an old run's is the window's live `next` setting
     where = where or store.folder
     where.mkdir(parents=True, exist_ok=True)
+    model = str(cfg["model"] or "")
     # Claude isolated: no hooks, settings or app instructions. Codex stays on `app-server`, whose read-only
     # session already drops shell and connectors and carries `pr_diff`/`repo_*`; isolated it is tool-less `exec`.
+    # A Claude answer may run to the model's own output ceiling, which the CLI clamps this to, never its lower default.
     chat = ChatSession(where, tools=tools, system=system, model=cfg["model"], effort=cfg["effort"],
-                       isolated=not tools or not str(cfg["model"] or "").startswith("codex:"))
+                       isolated=not tools or not model.startswith("codex:"),
+                       env=None if model.startswith("codex:") or model == deepseek.MODEL else
+                       {"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "128000"})
     final, meta, failed, live, streamed = "", {}, "", {}, []
+    journal = Journal(store.folder, role, hide, live)
     ended = threading.Event()
     threading.Thread(target=heartbeat, args=(store, ended, live), daemon=True,
                      name=f"oneshot-beat-{store.key}").start()
@@ -243,8 +251,12 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
             if ev.kind == "delta":
                 live["wrote"] = live.get("wrote", 0) + len(ev.text)
                 streamed.append(ev.text)
+                journal.write(ev.text)
             elif ev.kind == "tool" and (ev.meta or {}).get("tool") != "tool_result":   # what it does, not what it got
                 live["doing"] = (ev.text.splitlines() or [""])[0][:120]
+                if (ev.meta or {}).get("tool") != "background" and streamed:
+                    streamed.append("\n\n")   # a tool call ends a message: the next one starts on its own line
+                    journal.write("\n\n")
             elif ev.kind == "done":
                 final, meta = ev.text, dict(ev.meta or {})
                 if meta.pop("error", False):
@@ -254,7 +266,9 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     finally:
         ended.set()
         chat.close()
+        journal.close()
     meta["streamed"] = "".join(streamed)   # every character, kept by `turned` when the final is refused or only a notice
+    journal.drop()
     if failed:
         raise Failed(failed, meta)
     return final, {**meta, "asked": {"model": cfg["model"], "effort": cfg["effort"]}}, chat.is_codex
@@ -265,6 +279,14 @@ def prompt(name: str, kind: str = "webapp") -> str:
     stage without its file is one a run waits before (`KIND_STOPS`), never one the web app's instructions run."""
 
     return (ROOT / f"tool/prompts/oneshot-{name}{'-' + kind if kind in ('android', 'desktop', 'kinds') else ''}.md").read_text(encoding="utf-8")
+
+
+def whole(streamed: str) -> str:
+    """Every block a turn wrote across its messages, each name's last one, in the order they came: a later message
+    that writes a block again replaces it. Empty when it wrote none."""
+
+    last = {m.group(1): m for m in BLOCK.finditer(streamed)}
+    return "\n\n".join(m.group(0) for m in sorted(last.values(), key=lambda m: m.start()))
 
 
 def block(final: str, name: str):
@@ -295,9 +317,10 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         started = time.monotonic()
         try:
             final, meta, codex = ask(store, role, system, text if not reason else
-                                     f"{text}\n\nYour last answer was refused: {reason}. Return it again.", where, images)
+                                     f"{text}\n\nYour last answer was refused: {reason}. Return it again.", where, images,
+                                     **({"hide": hide} if hide else {}))   # stand-ins in tests take no `hide`
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
-            where_kept = answer_kept(store.folder, f"{role}-{attempt + 1}", "",
+            where_kept = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", "",
                                      (getattr(exc, "meta", None) or {}).get("streamed", ""), hide)
             with _lock:
                 cost = (getattr(exc, "meta", None) or {}).get("cost_usd")
@@ -311,12 +334,23 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         with _lock:
             store.put(inflight=None, spend=charged(store.get().get("spend"), role, codex, meta.get("cost_usd"),
                                                    time.monotonic() - started))
-        try:
-            got = check(final, attempt) if "," in name else check(block(final, name))
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:   # the answer's shape, refused
-            reason = str(exc)
-            where_kept = answer_kept(store.folder, f"{role}-{attempt + 1}", final, meta.get("streamed", ""), hide)
+        reason = ""
+        # The last message alone, then every block the whole turn wrote: a provider's final is only its last message,
+        # and blocks written before a tool call or before the CLI continued a cut answer were lost (2026-11-30).
+        for answer in dict.fromkeys(a for a in (final, whole(meta.get("streamed", ""))) if a) or ("",):
+            try:
+                got = check(answer, attempt) if "," in name else check(block(answer, name))
+                break
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:   # the answer's shape, refused
+                reason = str(exc)   # the whole turn's, when it wrote blocks: what is still wrong with all of it
+        else:
+            where_kept = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", final, meta.get("streamed", ""), hide)
             continue
+        if meta.get("cut"):   # accepted, yet a message stopped at the output limit and was continued: kept and named
+            copy = answer_kept(store.folder, f"cut-{role}-{attempt + 1}", final, meta.get("streamed", ""), hide)
+            with _lock:
+                store.put(answers_cut=[*(store.get().get("answers_cut") or []),
+                                       {"role": role, "at": time.time(), "copy": copy.strip(" ()")}])
         # Who gave the accepted answer, on the setting that turn ran with (`ask` reports it) or as the provider named
         # a CLI default: the caller saves it with what the answer made, `design_author` beside the design.
         cfg = meta.get("asked") or {"model": "", "effort": ""}   # a stand-in `ask` reports none
@@ -782,9 +816,10 @@ def restarted(store: Store) -> None:
 
     with _lock:
         current = store.get()
+        journal = (current.get("inflight") or {}).get("journal")
         if current.get("inflight"):
             store.put(**settled(current))
-        store.stop("restart", "서버가 다시 켜졌다")
+        store.stop("restart", "서버가 다시 켜졌다" + (f" (받던 답: `{journal}`)" if journal and Path(journal).exists() else ""))
 
 
 def settled(current: dict) -> dict:

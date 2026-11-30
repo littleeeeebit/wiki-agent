@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from common import masked, process
@@ -345,18 +346,51 @@ def shown(spec: dict) -> dict:
                                     **({"gpu": r["gpu"]} if r.get("gpu") is not None else {})} if live else None}}
 
 
+class Journal:
+    """A turn's answer on disk as it streams, `answer-<role>-<time>.txt` in `folder`, named in `live` (the turn's
+    `inflight`): a server that dies, is cut or restarts mid-turn leaves every character it got, and the restart's stop
+    names it. `drop` removes it once the turn ended and holds the text itself. A turn with `hide` keeps no live copy,
+    since its secrets are masked only once the whole text is in (`answer_kept`)."""
+
+    SYNC = 5.0   # seconds between syncs: a dying server keeps everything flushed, a power cut what was synced
+
+    def __init__(self, folder: Path, role: str, hide: dict[str, str] | None, live: dict) -> None:
+        self.path = None if hide else folder / f"answer-{role}-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        self.file, self.synced = None, time.monotonic()
+        if self.path:
+            folder.mkdir(parents=True, exist_ok=True)
+            self.file, live["journal"] = self.path.open("a", encoding="utf-8", newline=""), str(self.path)
+
+    def write(self, text: str) -> None:
+        if self.file:
+            self.file.write(text)
+            self.file.flush()
+            if time.monotonic() - self.synced > self.SYNC:
+                os.fsync(self.file.fileno())
+                self.synced = time.monotonic()
+
+    def close(self) -> None:
+        if self.file:
+            self.file.close()
+
+    def drop(self) -> None:
+        if self.path:
+            self.path.unlink(missing_ok=True)
+
+
 def answer_kept(folder: Path, name: str, final: str, streamed: str, hide: dict[str, str] | None) -> str:
-    """A refused or failed model answer saved whole and masked as `refused-<name>-final.txt` and, when it differs,
-    `-streamed.txt` (every character streamed): an isolated turn keeps no transcript, so without it the stop cannot be
-    told apart and what the model wrote is gone (2026-11-30, a design rewrite of about 100,000 characters refused
-    twice). Returns the words that name the copies for the stop, or nothing when none could be written."""
+    """A model answer saved whole and masked as `<name>-final.txt` and, when it differs, `<name>-streamed.txt` (every
+    character streamed): `refused-…` for a refused or failed one, `cut-…` for one a provider stopped at its output limit
+    and continued. An isolated turn keeps no transcript, so without it the stop cannot be told apart and what the model
+    wrote is gone (2026-11-30, a design rewrite of about 100,000 characters refused twice). Returns the words that name
+    the copies, or nothing when none could be written."""
 
     saved = []
     try:
         folder.mkdir(parents=True, exist_ok=True)
         for label, text in (("final", final), ("streamed", streamed if streamed != final else "")):
             if text:
-                (path := folder / f"refused-{name}-{label}.txt").write_text(masked(text, hide), encoding="utf-8")
+                (path := folder / f"{name}-{label}.txt").write_text(masked(text, hide), encoding="utf-8")
                 saved.append(f"`{path}`")
     except OSError:
         pass   # the stop still says why; only a copy is missing
