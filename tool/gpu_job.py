@@ -31,6 +31,7 @@ import native_process
 HERE = Path(__file__).resolve().parent
 TOOLS = {"Bash", "PowerShell", "exec_command", "shell_command", "shell", "local_shell"}
 INSPECT = {"git", "grep", "rg", "ls", "cat", "head", "tail", "find", "wc", "nvidia-smi", "tasklist", "netstat"}
+FETCHES = {"clone", "fetch", "pull", "submodule", "lfs"}   # git's words that download
 SHELLS = {"bash", "sh", "pwsh", "powershell", "cmd"}   # their own text is read as its programs
 NOT_PROGRAMS = {"cd", "echo", "printf", "export", "set", "unset", "true", "false", "test", "[", "source", ".",
                 "exit", "return", "local", "read", "shift", "wait", "pwd", "type", "command", "eval", "alias"}
@@ -198,6 +199,8 @@ def kind(words: list[str], cwd: str, roots: dict) -> str:
     first = name(words[0])
     if re.search(r"[\\/]", words[0]):
         pass   # a program named by its path is that file, whatever its name: resolved below, never exempted by name
+    elif first == "git" and FETCHES.intersection(words[1:]):
+        return "program"   # plan 17: a clone or fetch downloads, so it goes through the ceiling's proxy
     elif first in INSPECT or first == "sed" and "-n" in words[1:]:
         return "inspect"
     elif first in NOT_PROGRAMS or first in SHELLS:
@@ -445,8 +448,20 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
         line = machine.load_line(load, mine)
     except Exception:  # noqa: BLE001 -- the line is help, not a judgement
         load, session, mine, line = {}, None, None, ""
+    given = dict(payload.get("tool_input") or {})
+    key = "command" if "command" in given else "cmd"
+    try:   # plan 17: every program call downloads through the machine's ceiling; a proxy that fails is said, not fatal
+        import netcap
+        proxy = netcap.ensure() if isinstance(given.get(key), str) else ""
+    except Exception as error:  # noqa: BLE001 -- the hooks' open failure
+        proxy, line = "", "\n".join(filter(None, [line, f"내려받기 속도 상한 프록시를 띄우지 못했다 ({error})"]))
+    if proxy:
+        given[key] = netcap.prefixed(given[key], dialect, proxy)
     if top != "gpu" or not windows:
-        return context(line) if line else None
+        answer = context(line) if line or proxy else None
+        if proxy:
+            answer["hookSpecificOutput"]["updatedInput"] = given
+        return answer
     try:   # judged a GPU job: every failure from here refuses, never lets the original through
         if mine:
             listed = "; ".join(f"pid {h['pid']} {h['name'] or '?'}: {command_line(h['pid'])}" for h in mine)
@@ -456,8 +471,6 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
                 "자기 서버 뒤에 줄을 서면 줄이 움직이지 않으므로 이 경우는 줄 세우지 않는다.")
         if session is None:
             return refused("GPU 작업을 막았다 — 이 호출을 띄운 Claude 나 Codex 프로세스를 찾지 못해 GPU 줄에 세울 수 없다.")
-        given = dict(payload.get("tool_input") or {})
-        key = "command" if "command" in given else "cmd"
         command = given.get(key)
         if isinstance(command, list):
             command = subprocess.list2cmdline([str(a) for a in command])

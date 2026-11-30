@@ -188,6 +188,26 @@ app.include_router(mobile.router)
 app.include_router(update.router)
 app.include_router(onboarding.router)
 
+
+class NetSettings(BaseModel):
+    download_mbps: int
+
+
+@app.get("/api/net/settings")
+def get_net_settings() -> dict:
+    """Plan 17: the machine's download ceiling in Mbps (0 is none)."""
+    import netcap
+    return {"download_mbps": netcap.ceiling()}
+
+
+@app.post("/api/net/settings")
+def set_net_settings(body: NetSettings) -> dict:
+    import netcap
+    try:
+        return {"download_mbps": netcap.save(body.download_mbps)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
 @app.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException):
     errorlog.record("http", exc.detail, method=request.method, route=request.url.path, status=exc.status_code)
@@ -261,7 +281,7 @@ async def only_this_screen(request: Request, call_next):
         return refused(409, "가져오기가 끝나지 않았다. 준비 화면에서 다시 시도하거나 앱을 다시 시작하세요")
     machine_settings = not remote and request.url.path in {
         "/api/switch", "/api/loop/settings", "/api/connect/settings", "/api/architecture/settings",
-        "/api/recovery/settings", "/api/jev/settings", "/api/jev/probe",
+        "/api/recovery/settings", "/api/jev/settings", "/api/jev/probe", "/api/net/settings",
         "/api/mobile/start", "/api/mobile/link", "/api/mobile/stop",
         "/api/folders", "/api/folders/browse",
     }
@@ -634,6 +654,11 @@ def main() -> int:
     if os.name != "nt":
         os.environ.setdefault("CARGO_INCREMENTAL", "0")
     process.hide_child_consoles()   # no console window of a gate, agent or build reaches the owner's screen
+    try:   # plan 17: every gate, build, measurement and launch downloads through the owner's ceiling
+        import netcap
+        os.environ.update(netcap.variables(netcap.ensure()))
+    except Exception as exc:  # noqa: BLE001 -- the server still starts; the error log says why
+        errorlog.record("netcap", exc)
     previous_exception, previous_thread_exception = sys.excepthook, threading.excepthook
     def exception(kind, value, trace):
         errorlog.record("uncaught", value)

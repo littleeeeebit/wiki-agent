@@ -24,13 +24,20 @@ INSTRUCTIONS = (
 
 
 TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+# The download ceiling's variables (`netcap`, plan 17), which an agent CLI never gets: its own model calls stay off
+# the shared ceiling, and its shell calls get them from the pretool hook instead.
+PROXY = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"})
+
+
+def unproxied(env: dict) -> dict:
+    return {k: v for k, v in env.items() if k.upper() not in PROXY}
 
 
 def environment(extra: dict | None = None) -> dict:
     """A child's environment: the server's with `extra` over it, where `None` drops a variable. `RELEASE_KEY_PASSWORD`
     (`main.release.SECRET`) is handed only to the release key tools, never to an agent."""
 
-    merged = {k: v for k, v in {**os.environ, **(extra or {})}.items() if v is not None}
+    merged = unproxied({k: v for k, v in {**os.environ, **(extra or {})}.items() if v is not None})
     return {**{k: v for k, v in python_environment(merged).items()
                if not k.upper().startswith("ORCA_") and k.upper() != "RELEASE_KEY_PASSWORD"}, "WIKI_AGENT_MANAGED": "1"}
 

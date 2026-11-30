@@ -51,6 +51,8 @@ def main():
                     "settings": {"survey": True, "survey_tokens": 400000, "survey_minutes": 30, "survey_model": "codex:example", "survey_effort": "high"}}
         if path == "architecture/settings":
             return {"omm_model": "", "omm_effort": ""}
+        if path == "net/settings":
+            return {"download_mbps": 50}
         if path == "recovery/settings":
             return {"research_seconds": 600, "research_calls": 40, "research_tokens": 200000}
         if path == "loop/settings":

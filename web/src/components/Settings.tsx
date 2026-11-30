@@ -32,6 +32,8 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
   const [savedStructure, setSavedStructure] = useState<api.StructureSettings | null>(null)
   const [research, setResearch] = useState<api.ResearchSettings | null>(null)
   const [savedResearch, setSavedResearch] = useState<api.ResearchSettings | null>(null)
+  const [net, setNet] = useState<api.NetSettings | null>(null)
+  const [savedNet, setSavedNet] = useState<api.NetSettings | null>(null)
   const [hub, setHub] = useState<Hub | null>(null)
   const [rounds, setRounds] = useState(0)
   const [seats, setSeats] = useState(0)
@@ -54,6 +56,9 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       .catch((err) => { if (mine === generation.current) setFault(String(err)) })
     api.getResearchSettings()
       .then((s) => { if (mine === generation.current) { setResearch(s); setSavedResearch(s) } })
+      .catch((err) => { if (mine === generation.current) setFault(String(err)) })
+    api.getNetSettings()
+      .then((s) => { if (mine === generation.current) { setNet(s); setSavedNet(s) } })
       .catch((err) => { if (mine === generation.current) setFault(String(err)) })
     return () => { generation.current = mine + 1 }
   }, [])
@@ -97,7 +102,8 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
   const structureEdited = JSON.stringify(structure) !== JSON.stringify(savedStructure)
   const researchEdited = JSON.stringify(research) !== JSON.stringify(savedResearch)
   const [jevSave, setJevSave] = useState<(() => Promise<void>) | null>(null)
-  const edited = loopEdited || surveyEdited || structureEdited || researchEdited || !!jevSave
+  const netEdited = JSON.stringify(net) !== JSON.stringify(savedNet)
+  const edited = loopEdited || surveyEdited || structureEdited || researchEdited || netEdited || !!jevSave
   const save = () => act('save', async () => {
     const mine = generation.current
     if (survey && surveyEdited) {
@@ -115,6 +121,11 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       const saved = await api.setResearchSettings(research)
       if (mine !== generation.current) return
       setResearch(saved); setSavedResearch(saved)
+    }
+    if (net && netEdited) {
+      const saved = await api.setNetSettings(net)
+      if (mine !== generation.current) return
+      setNet(saved); setSavedNet(saved)
     }
     await jevSave?.()
     settingsChanged()
@@ -201,6 +212,13 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
           </Row>
           {notification && <p role="status">{notification}</p>}
         </Part>
+        {net && <Part title="네트워크">
+          <Row label="내려받기 속도 상한 (Mbps)" note="wiki-agent 와 에이전트가 받는 것 전부를 합친 상한 · 0 은 제한 없음">
+            <input type="number" min={0} max={100000} step={1} aria-label="내려받기 속도 상한" className={`${field} w-20`}
+              value={net.download_mbps}
+              onChange={(e) => setNet({ download_mbps: Math.max(0, Math.round(Number(e.target.value) || 0)) })} />
+          </Row>
+        </Part>}
         </div>
         <div hidden={section !== 'jev'}><JevPart onEdited={setJevSave} /></div>
         <div hidden={section !== 'review'}>
