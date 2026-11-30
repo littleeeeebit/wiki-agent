@@ -654,6 +654,8 @@ def test_a_build_without_its_report_or_with_a_red_gate_is_refused(built_world):
     assert check(tree, "다 했다.")() is None and "완료 보고" in sent[-1][2]
     check(tree, "만들었다.\n" + report())()
     assert "게이트 실패" in sent[-1][2] and o()["attempts"] == 2
+    # A resend can open a new conversation, so it carries the machine's section and its short-launch rule again.
+    assert "## This machine is shared" in sent[-1][2] and "fetched once in the turn" in sent[-1][2]
 
 
 # -- Turns, the hand-over and resuming -----------------------------------------------
@@ -799,6 +801,24 @@ def test_the_prompts_name_the_planned_tests_and_the_pins():
     assert "{tests}" not in tests and "{profile}" not in tests and "uv run pytest" in oneshot_build.build_text(s)
     assert json.loads(tests.split("```json\n")[1].split("```")[0])[0]["id"] == "T1"
     assert "`tests/test_a.py`" in oneshot_build.build_text(s) and "abc" in oneshot_build.build_text(s)
+
+
+def test_the_build_is_told_its_own_launches_run_a_short_piece_of_the_input(built_world):
+    """vtuber-ko-dub, 2026-11-30: a repair turn spent about 60 of its 106 minutes waiting on its own runs of the
+    whole video, each fetching it again, while the server measured the same scenario after the turn. The piece
+    keeps what makes the defect appear, a source that changes is asked again, and the script stays the server's."""
+    tree, sent = built_world
+    to_build(tree, sent)
+    oneshot_spec.saved("budget", oneshot={"fix": "plan", "broken": "x"})
+    from main import oneshot_measure
+    text = oneshot_measure.fixing(oneshot_spec.spec_of("budget"))   # a repair turn, sent from the measurement
+    agent = oneshot_spec.store("budget").folder / "measure-app" / "agent"
+    assert f"`{agent}`" in text and "{agent}" not in text
+    assert "never to the measuring script, which only the server runs" in text
+    assert "still holds what makes the defect appear" in text and "the stretch around 18:00" in text
+    assert "leave the full length to the server's measurement" in text
+    assert "is asked again at the real address: a broadcast" in text
+    assert f"is fetched once in the turn and kept under `{agent}`" in text
 
 
 def test_a_oneshot_turn_reads_its_own_closing_block_as_closing_and_only_while_it_runs(built_world):

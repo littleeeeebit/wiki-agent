@@ -659,7 +659,15 @@ The build prompt gains a short section: the machine line, that GPU jobs
 queue and that its own GPU holder must end first, that the owner's real
 folders are refused and watched, and which folder its launches use. The
 checks above are what holds; the section only explains the refusals before
-they happen.
+they happen. It also says that a launch the stage already allows runs the
+shortest piece of real input that still holds what makes the defect appear,
+that a recorded source is fetched once in the turn while anything that must
+be asked again is asked at the real address, and that the measuring script
+and the full-length scenario stay the server's. Every build turn gets the
+section, the frontend build's included: in
+`vtuber-ko-dub` on 2026-11-30 a repair turn spent about 60 of its 106
+minutes waiting on its own runs of the whole video, fetching it again for
+each.
 
 ### Done when
 

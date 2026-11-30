@@ -95,7 +95,7 @@ def build_front_text(spec: dict) -> str:
 
     from . import oneshot_review   # it imports this module's neighbours
     return oneshot_build.owner().told(spec["oneshot"], front_text(spec) + oneshot_review.later_text(
-        spec["oneshot"], kinds_of(spec["oneshot"])))
+        spec["oneshot"], kinds_of(spec["oneshot"]))) + oneshot_owner_data.resources_text(spec)
 
 
 def front_text(spec: dict) -> str:

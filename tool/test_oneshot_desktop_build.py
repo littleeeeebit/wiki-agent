@@ -465,6 +465,11 @@ def test_the_checks_script_exactly_the_look_checks_owed_to_the_pc_app(pc_build, 
     assert (why in got if why else got == "") and (not why or got)
 
 
+def test_the_frontend_build_is_told_the_shared_machine_and_its_short_launches(pc_build):
+    text = front_build.build_front_text(spec())
+    assert "## This machine is shared" in text and "never to the measuring script" in text and "{agent}" not in text
+
+
 def test_the_build_text_names_the_window_and_the_declared_tools(pc_build):
     text = front_build.build_front_text(spec())
     assert "1280x800 physical pixels" in text and "- `python`" in text and "oneshot-desktop" in text
