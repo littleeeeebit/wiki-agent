@@ -203,6 +203,32 @@ def test_what_a_cut_turn_wrote_is_kept_yet_the_restart_writes_afresh_with_the_ne
     saved = state["answers_saved"]
     assert [s["reason"] for s in saved] == ["cut by the owner's new words"] and not state.get("pending_answer")
     assert "half of the old answer" in Path(saved[0]["streamed"]).read_text(encoding="utf-8")   # kept on disk
+    assert Path(saved[0]["streamed"]).name.startswith("owner-cut-design-")   # unlisted, `adopted` would still skip it
+
+
+def test_an_owner_cut_left_unlisted_is_never_continued(tmp_path):
+    # R8 P2: the listing fails after the copy is written; the restart still writes afresh.
+    state, halt, requests, failing = {"stage": "build", "working": "retell"}, threading.Event(), [], [True]
+
+    def put(**fields):
+        if failing[0] and "answers_saved" in fields:
+            raise OSError("cannot save answer listing")
+        state.update(fields)
+
+    def ask(store, role, system, text, *a, **k):
+        requests.append(text)
+        if len(requests) == 1:
+            halt.set()
+            raise oneshot.Failed("멈췄다", {"streamed": "old partial answer"})
+        return "new design", {}, False
+    store = oneshot.Store("fixture", lambda: state, put, "stage", tmp_path, lambda _: True)
+    with patch.object(oneshot.runtime, "stopping", threading.Event()), patch.object(oneshot, "ask", ask), \
+         patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": ""}):
+        with pytest.raises(OSError, match="cannot save answer listing"):
+            oneshot.turned(store, "design", "", "old words", "a,b", lambda v, _: v, halt=halt)
+        failing[0] = False
+        assert oneshot.turned(store, "design", "", "old and new words", "a,b", lambda v, _: v) == "new design"
+    assert requests == ["old words", "old and new words"]
 
 
 def test_a_turn_cut_before_it_is_sent_starts_nothing_and_charges_nothing(tmp_path):
@@ -229,6 +255,7 @@ def test_an_answer_that_comes_after_the_cut_is_none_and_its_call_is_charged(tmp_
         yield Event("done", "old design", {"cost_usd": 0.25})
     got, spend = cut_turn(tmp_path, session(late), halt=halt)
     assert got is oneshot.CUT and spend["calls"] == 1 and spend["usd"] == 0.25
+    assert any("old design" in p.read_text(encoding="utf-8") for p in tmp_path.glob("owner-cut-*.txt"))   # R8 P1: kept
 
 
 def test_a_cut_after_the_attempts_check_but_before_the_send_charges_nothing(tmp_path):

@@ -288,7 +288,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
         journal.close()
     meta["streamed"] = "".join(streamed)   # every character, kept by `turned` when the final is refused or only a notice
     if halt is not None and halt.is_set() and not answered:   # cut before its answer: it is none, its text still kept
-        raise Failed("멈췄다", meta)
+        raise Failed("멈췄다", {**meta, "final": final})
     if failed:
         raise Failed(failed, meta)
     return final, {**meta, "asked": {"model": cfg["model"], "effort": cfg["effort"]}}, chat.is_codex
@@ -365,20 +365,21 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             meta["streamed"] = before + meta.get("streamed", "")
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
             said = getattr(exc, "meta", None) or {}   # `unsent`: cut before the model got it, no call
-            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", "",
-                                            before + said.get("streamed", ""), hide)
+            owner = halt is not None and halt.is_set() and not runtime.stopping.is_set()   # the owner's words cut it
+            # An owner's cut is kept as `owner-cut-…`, with any answer that came as it was cut: never `adopted`.
+            where_kept, files = answer_kept(store.folder, f"{'owner-cut' if owner else 'refused'}-{role}-{attempt + 1}",
+                                            said.get("final", "") if owner else "", before + said.get("streamed", ""),
+                                            hide)
             with _lock:
                 store.put(inflight=None, **({} if said.get("unsent") else {"spend": charged(
                     store.get().get("spend"), role, codex, said.get("cost_usd"), time.monotonic() - started,
                     partial=bool(said.get("cost_partial")))}))
-            if halt is not None and halt.is_set() and not runtime.stopping.is_set():
+            if owner:
                 return owner_cut(store, role, name, text, files)
             if role in KEPT_ROLES and files:   # what it wrote before it broke is kept, and `[재개]` goes on from there
                 return cut_short(store, role, name, text, files["streamed"], exc, hide)
             if runtime.stopping.is_set():
                 store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
-            elif halt is not None and halt.is_set():
-                return CUT
             else:
                 store.stop("block", masked(f"모델 턴이 실패했다 — {exc}", hide) + where_kept)
             return None
@@ -392,10 +393,11 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check, 1 if role in KEPT_ROLES else attempt,
                                          also)
         if not ok:
-            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", final,
-                                            meta.get("streamed", ""), hide)
-            if halt is not None and halt.is_set() and not runtime.stopping.is_set():
-                return owner_cut(store, role, name, text, files)   # refused as the owner spoke: begun again
+            owner = halt is not None and halt.is_set() and not runtime.stopping.is_set()   # refused as the owner spoke
+            where_kept, files = answer_kept(store.folder, f"{'owner-cut' if owner else 'refused'}-{role}-{attempt + 1}",
+                                            final, meta.get("streamed", ""), hide)
+            if owner:
+                return owner_cut(store, role, name, text, files)   # begun again with the new words
             if role in KEPT_ROLES:
                 return pending(store, role, name, text, files, meta, reason, hide)
             continue
