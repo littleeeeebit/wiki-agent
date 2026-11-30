@@ -34,7 +34,7 @@ in `raw/specs/vtuber-ko-dub/oneshot-initial.json` under `oneshot.measures`.
 | How it ships | One pull request: this plan and all of 13a to 13c, never split. Once it is merged, the stopped `vtuber-ko-dub` run goes through it with no other change |
 | An input the script calls wrong (2026-11-25) | The owner gave it, so the owner is asked first, on the measurement screen, with the script's reason. A new value is measured again at once, with no build between. Pressing `[실측 시작]` with the same value says it stands, and the build agent fixes the program. The rule holds for any input, never for one kind of failure (13e) |
 | Where a repair happens (2026-11-25) | Inside the measurement. Once the run reaches it, the stage and the screen never go back before the owner approves: a failed metric, a refusal, a plan that no longer holds and a moved tree are all repaired by a build turn while the run stays at the measurement (13f) |
-| What the owner can see (2026-11-25) | Everything a oneshot runs. The server's own measurement, the screen looks, the browser looks and the emulator open on the owner's screen; no desktop of its own, no headless browser, no hidden window. A pass the owner could not have watched is a judgement only the server saw (13f) |
+| What the owner can see (2026-11-25) | Everything a oneshot runs. The server's own launches of the program (its measurement, a trial and the build check's start) run on a desktop of their own, muted, and the owner watches their window with [보기] and hears the clips (plan 15b). The screen looks, the browser looks, the emulator and the owner's round open on the owner's screen; no headless browser, no hidden window (13f) |
 
 ## Design
 
@@ -56,8 +56,8 @@ like any other screen; this step adds nothing to them.
   ready, for example its link server.
 
 The build check freezes `run` the way the PC app's rounds do
-(`oneshot_desktop.frozen`), launches the frozen copy on the owner's desktop,
-and waits for `health` to answer 200 from a socket the program's
+(`oneshot_desktop.frozen`), launches the frozen copy on a desktop of its own,
+muted (plan 15b), and waits for `health` to answer 200 from a socket the program's
 job owns, as step 12 checks `serve`. A plan with `serve` in a `desktop` run,
 or with `app` in a run without `desktop`, is refused, and so is a `run` the
 PC app's gate would refuse.
@@ -82,13 +82,14 @@ reach as not reached, never as passed.
 
 After every build turn whose gate passes, the server measures by itself.
 
-- It launches the frozen program on the owner's desktop, so the owner sees
-  the window the measurement drives and hears its sound. The server, the
-  search daemon and the tests start every console child without a window
+- It launches the frozen program on a desktop of its own, muted from before
+  it runs (plan 15b), so nothing it opens or plays reaches the owner's screen
+  or speakers. The owner watches its window with [보기] on the running card
+  and hears what it said in the clips. The server, the search daemon and the
+  tests start every console child without a window
   (`process.hide_child_consoles`), and the contract has the script start
-  its own console helpers the same way; the owner sees the program's
-  windows and, in their own measurement, the browser pages its steps open.
-  The clips also hold what the program said.
+  its own console helpers the same way; in their own measurement the owner
+  sees the program's windows and the browser pages its steps open.
 - A metric is read from what the program put out (the sound, the screen,
   the file), never from its own account of what it did. One the script
   could not observe is left out of the report, and fails; a truth value is
@@ -175,7 +176,7 @@ input, whatever the script says is wrong with it:
   report is shown as written; a secret that is itself a phrase of such a
   sentence is an accepted limit.
 
-### The run never leaves the measurement, and nothing runs out of sight
+### The run never leaves the measurement, and the owner can see what runs
 
 Once the run reaches the measurement, its stage stays `measure` until the
 owner approves. A repair is a build turn sent from there: `fix` names why
@@ -204,10 +205,11 @@ question and a running result as they are. An input an earlier version
 disputed at its round cap is measured again first, its count cleared, so the
 owner is asked about it.
 
-Whatever a oneshot runs opens where the owner can see it. A desktop look has
-no desktop of its own (`desktop_session.look`), so the server's own
-measurement, the screen looks and the owner's round all run on the owner's
-desktop. The driver keeps a window's shot only while that window is still the
+The owner can see whatever a oneshot runs. The server's own launches of the
+program, its measurement, a trial and the build check's start, run on a
+desktop of their own, muted (`desktop_session.look` with `own`, plan 15b), and
+the owner watches them with [보기]. The screen looks and the owner's round run
+on the owner's desktop. The driver keeps a window's shot only while that window is still the
 app's after it is drawn, since another program's window can reuse a handle
 there. The browser looks run a headed browser, and the emulator opens its
 window. A PC screen preview shows each screen in a window on the owner's
@@ -230,7 +232,7 @@ which.
 | # | Step | Status |
 | --- | --- | --- |
 | 13a | `.wiki/measure.json` takes `app` for a `desktop` run, frozen and health-checked like the PC app's `run`; metrics carry `person`; the build prompt asks for the first screen with the backend | In this pull request |
-| 13b | The server measures by itself after each passing build turn, on the owner's screen, with sound, with one data folder per run; only failed metrics go to the build, inside the measure stage | In this pull request |
+| 13b | The server measures by itself after each passing build turn, on a desktop of its own, muted (plan 15b), with one data folder per run; only failed metrics go to the build, inside the measure stage | In this pull request |
 | 13c | The owner's one measurement on their own screen, with sound, after every machine metric passed | In this pull request |
 | 13d | The `vtuber-ko-dub` run goes through 13a–13c: its build turn writes the first screen, the server measures until it passes, then the owner measures once | After the merge |
 | 13e | An input the script calls wrong stops for the owner on the measurement screen: a new value measures again at once, the same value kept goes to the build | In this pull request |

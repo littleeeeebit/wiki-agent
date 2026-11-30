@@ -27,8 +27,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from common import masked
@@ -38,7 +38,7 @@ import gpu_queue
 import owner_data
 
 from . import (oneshot, oneshot_build, oneshot_measure_app as product, oneshot_needs, oneshot_owner_data,
-               oneshot_publish, oneshot_spec, release, runtime, specs, work)
+               oneshot_logs, oneshot_publish, oneshot_spec, release, runtime, specs, work)
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
@@ -125,7 +125,7 @@ def serve_check(path: Path, run, spec: dict) -> str:
             with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
                     product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
                                     holder=holder):
-                pass   # only its health address is read, with the program on the owner's screen as always
+                pass   # only its health address is read; a PC program on a desktop of its own, muted (plan 15b)
         finally:
             error = None
             for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly
@@ -247,6 +247,8 @@ def measure(repo: str, mode: str | None = None) -> None:
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
                          "halt": halt}
+        data = product.folder(now) / "data" if "app" in plan and how == "auto" else None   # the build's next note
+        logs = oneshot_logs.at_start(data) if data else {}
         try:   # the GPU lease before the launch and the script's deadline; the owner's round skips the floor
             with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner",
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
@@ -272,6 +274,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                 found = report_of(raw, plan, hide, env)
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
+                if data:
+                    record["logs"] = oneshot_logs.kept(data, logs, hide, oneshot_logs.root(repo) / f"measurement-{n}")
         halt.seen = seen   # this attempt's (`halt` is fresh per start): every later stop of it says it (`halted`)
         if seen:   # whatever ends this measurement (a stop, a hand-over, a moved tree), the next build turn is told,
             was = store.get().get("owner_note")   # after what an earlier retry's watch saw
@@ -456,7 +460,8 @@ def fixing(spec: dict) -> str:
                + (f"The report's notes:\n\n```\n{last['notes']}\n```\n\n" if last.get("notes") else "")
                + f"The end of the measuring script's output:\n\n```\n{last.get('tail', '')[-1500:]}\n```\n\n"
                f"The end of the log of what it measured (the program, or the backend):\n\n```\n"
-               f"{tail(oneshot_spec.store(spec['repo']).folder / 'measure' / last.get('folder', '') / 'serve.log', {})}\n```\n")
+               f"{tail(oneshot_spec.store(spec['repo']).folder / 'measure' / last.get('folder', '') / 'serve.log', {})}\n```\n"
+               + (f"\n{logs}\n" if (logs := oneshot_logs.note(last.get("logs") or [])) else ""))
     elif (last.get("owner") or {}).get("approve") is False:
         why = (f"The owner listened to the real measurement of HEAD `{last['head']}` and refused it. They wrote, in "
                f"their own words:\n\n> {last['owner']['note']}\n\nThe metrics as measured:\n\n```json\n"
@@ -724,6 +729,30 @@ def clip(repo: str, n: int, name: str) -> FileResponse:
     if not plain(file) or not all(plain(d, stat.S_IFDIR) for d in (file.parent, file.parent.parent)):   # no link
         raise HTTPException(404, "클립 파일이 없다")
     return FileResponse(file, media_type=CLIPS[file.suffix.lower()])
+
+
+@router.get("/api/oneshot/spec/{repo}/view")
+def frame(repo: str, kind: str, n: int, request: Request) -> Response:
+    """`[보기]`: the newest frame of the server's own launch running now, trial `n` or measurement `n`, its desktop's
+    own windows only (`look_watch.Watch`). Served only to this PC's own page, never through the paired mobile
+    tunnel, and only for the launch running now: the page stops asking when it is refused. Nothing is stored;
+    204 while there is no frame yet."""
+
+    from . import mobile, oneshot_trial   # each imports this module
+
+    if not mobile.local(request):
+        raise HTTPException(403, "[보기]는 이 PC 의 앱 화면에서만 연다")
+    o = oneshot_spec.spec_of(repo)["oneshot"]
+    r = RUNNING.get(repo) or {}
+    now = (oneshot_trial.RUNNING.get(repo) or {}).get("n") == n if kind == "trial" else \
+        kind == "measure" and o.get("working") == "measure" and r.get("halt") is not None \
+        and r.get("halt") is HALTS.get(repo) and r.get("n") == n and r.get("mode") == "auto"
+    if not now or (watch := product.WATCHING.get(repo)) is None:
+        raise HTTPException(404, "지금 이 PC 의 자기 데스크톱에서 도는 실측이 아니다")
+    shot = watch.view()
+    if shot is None:
+        return Response(status_code=204)
+    return Response(shot, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 oneshot_spec.VIEWS.append(shown)   # the screen's fields, in `oneshot_kept`

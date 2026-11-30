@@ -30,7 +30,7 @@ import gpu_queue
 import owner_data
 
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_measure as measured, oneshot_spec, runtime, specs, work
-from . import oneshot_measure_app as product, oneshot_owner_data
+from . import oneshot_logs, oneshot_measure_app as product, oneshot_owner_data
 
 router = APIRouter()
 BLOCK = "measure-request"
@@ -349,6 +349,7 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
     except OSError as exc:
         return {"status": "failed", "error": f"시험 실측의 런타임을 복사하지 못했다 — {exc}"}
     code, text, cut, failed, build = None, "", None, None, None
+    logs = oneshot_logs.at_start(folder(spec) / "data")
     try:
         with gpu_queue.launched(f"trial {record['n']}", halt, floor=True,
                                 ahead=lambda wait: RUNNING.get(repo, {}).update(gpu=wait)) as holder:
@@ -370,7 +371,8 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
     finally:
         found = measured.report_of(raw, plan, hide, env)
         left = measured.kept_from(raw, out, hide)
-    result = {"gate_started": began, "program_written": written, "folder": out.name, "build": build,
+        copies = oneshot_logs.kept(folder(spec) / "data", logs, hide, oneshot_logs.root(repo) / f"trial-{record['n']}")
+    result = {"gate_started": began, "program_written": written, "folder": out.name, "build": build, "logs": copies,
               "tail": masked((text or "").strip()[-3000:], hide), "code": code, "clips": measured.clips_of(out, hide)}
     if halt.is_set():
         return {**result, "status": "stopped"}
@@ -445,6 +447,8 @@ def note(t: dict) -> str:
         lines.append("Failed metrics: " + "; ".join(f"{m.get('id')}={m.get('value')}" for m in failed))
     if t.get("tail"):
         lines.append(f"The script's last output:\n{t['tail']}")
+    if logs := oneshot_logs.note(t.get("logs") or []):
+        lines.append(logs)
     lines.append(f"Fix what it shows and commit, then close the turn with a `{BLOCK}` block to measure again, or "
                  "with the `done-report` once the build is done.")
     return "\n\n".join(lines)

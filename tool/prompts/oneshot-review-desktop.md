@@ -71,7 +71,8 @@ show it, and that check's `source`:
   ends on your `act` and passes only when your `expect` did not hold before
   it and holds after it.
 - `owner` when the postcondition needs what a session with no owner's screen
-  cannot show: a capture of another program's window or of the screen, or how
+  cannot show (the server's own measurement runs on a desktop of its own,
+  muted, so it sees no other window and hears nothing): a capture of another program's window or of the screen, or how
   a per-pixel-alpha overlay composes. The check runs against the server's own
   fixture: a window showing a page of English words drawn at random for the
   round. It passes only on what is observed. Give the step that sets the

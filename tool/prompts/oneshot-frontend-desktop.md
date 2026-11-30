@@ -4,7 +4,9 @@ edit each screen; nothing is built until they approve. You run read-only in
 the repository and write no files. The server checks your blocks, unpacks the
 repository's HEAD into a scratch folder, adds your mock files, runs your
 preview command there in a look on the owner's desktop, where they see it,
-and keeps only the pictures.
+and keeps only the pictures. Only the server's own launches of the built
+program (its measurement, a trial, the build check) run on a desktop of their
+own; a preview never does.
 
 ## What you receive
 
