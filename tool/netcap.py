@@ -23,6 +23,7 @@ import socket
 import threading
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,6 +34,7 @@ LOCAL = "localhost,127.0.0.1,::1"
 CHUNK = 16 * 1024
 BURST = 0.05   # seconds of the ceiling a quiet line may spend at once: a start never runs at line speed
 IDENTITY = "http://netcap.invalid/identity"   # the proxy answers this itself, with its record's token
+IDLE = 600   # seconds a direction may carry nothing before its connection is ended: a host that never closes is let go
 
 
 def home() -> Path:
@@ -61,9 +63,13 @@ def save(mbps: int, folder: Path | None = None) -> int:
         raise ValueError(f"내려받기 상한은 0–{MAX_MBPS} Mbps 사이의 정수다 (0 은 제한 없음)")
     folder = folder or home()
     folder.mkdir(parents=True, exist_ok=True)
-    part = folder / "settings.json.part"
-    part.write_text(json.dumps({"mbps": mbps}), encoding="utf-8")
-    os.replace(part, folder / "settings.json")
+    fd, part = tempfile.mkstemp(prefix="settings-", suffix=".part", dir=folder)   # one per save: two saves never meet
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump({"mbps": mbps}, file)
+        os.replace(part, folder / "settings.json")
+    finally:
+        Path(part).unlink(missing_ok=True)
     return mbps
 
 
@@ -95,14 +101,14 @@ async def _pipe(reader, writer, bucket: Bucket | None) -> None:
     other direction still carries what answers it; the caller closes both once both are done."""
 
     try:
-        while data := await reader.read(CHUNK):
+        while data := await asyncio.wait_for(reader.read(CHUNK), IDLE):
             if bucket:
                 await bucket.take(len(data))
             writer.write(data)
             await writer.drain()
         if writer.can_write_eof():
             writer.write_eof()
-    except (ConnectionError, OSError, asyncio.CancelledError):
+    except (ConnectionError, OSError, asyncio.CancelledError, asyncio.TimeoutError):
         writer.close()
 
 
@@ -127,7 +133,7 @@ async def _client(reader, writer, bucket: Bucket, token: str = "") -> None:
         await writer.drain()
         _close(writer)
         return
-    body = b""
+    length = 0
     try:
         if method.upper() == "CONNECT":
             host, _, port = target.rpartition(":")
@@ -142,42 +148,58 @@ async def _client(reader, writer, bucket: Bucket, token: str = "") -> None:
             if any(re.match(r"transfer-encoding\s*:", h, re.I) for h in headers):
                 raise ValueError("a chunked request body")
             length = next((int(h.split(":", 1)[1]) for h in headers if re.match(r"content-length\s*:", h, re.I)), 0)
-            body = await reader.readexactly(length) if length else b""
+            if length < 0:
+                raise ValueError("a negative body length")
             scheme, _, after = target.partition("://")
             hostport, slash, path = after.partition("/")
             host, _, port = hostport.rpartition(":") if ":" in hostport.rsplit("]", 1)[-1] else (hostport, "", "")
             if scheme.lower() != "http" or not host:
                 raise ValueError(f"not an absolute http address: {target}")
             up_reader, up_writer = await asyncio.open_connection(host.strip("[]"), int(port or 80))
+            # The head goes first, the body after it as it comes: an `Expect: 100-continue` client waits for the
+            # host's answer before it sends the body, and an upload is never held in memory.
             up_writer.write("\r\n".join([f"{method} {slash}{path} {version}", *headers, "Connection: close", "", ""])
-                            .encode("latin-1") + body)
+                            .encode("latin-1"))
             await up_writer.drain()
-    except (OSError, ValueError, asyncio.IncompleteReadError) as error:
+    except (OSError, ValueError) as error:
         writer.write(f"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n{type(error).__name__}".encode())
         _close(writer)
         return
     # What comes down is what the line carries: only that side draws from the bucket. A tunnel runs both ways to
-    # both ends; a plain request sends nothing more upward, and ends when the answer ends or the client hangs up.
+    # both ends. A plain request ends with its answer: a client that only finished sending (a half-close) still gets
+    # it, and one that broke off before its body was sent ends it.
     try:
         if method.upper() == "CONNECT":
             await asyncio.gather(_pipe(reader, up_writer, None), _pipe(up_reader, writer, bucket))
         else:
-            ways = [asyncio.ensure_future(_discard(reader)), asyncio.ensure_future(_pipe(up_reader, writer, bucket))]
-            _, left = await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
-            for way in left:
-                way.cancel()
+            up = asyncio.ensure_future(_body(reader, up_writer, length))
+            down = asyncio.ensure_future(_pipe(up_reader, writer, bucket))
+            await asyncio.wait({up, down}, return_when=asyncio.FIRST_COMPLETED)
+            if down.done() or up.result():
+                await down
+            up.cancel()
+            down.cancel()
     finally:
         _close(writer, up_writer)
 
 
-async def _discard(reader) -> None:
-    """What a client sends after its one plain request: read and dropped, never sent to the first request's host."""
+async def _body(reader, up_writer, length: int) -> bool:
+    """The request's body, `length` bytes as they come, then whatever the client sends after it read and dropped,
+    never sent to the first request's host. True when the body was whole, False when the client broke off first."""
 
     try:
+        while length > 0:
+            data = await reader.read(min(CHUNK, length))
+            if not data:
+                return False
+            up_writer.write(data)
+            await up_writer.drain()
+            length -= len(data)
         while await reader.read(CHUNK):
             pass
+        return True
     except (ConnectionError, OSError):
-        pass
+        return False
 
 
 async def serve(folder: Path, port: int = 0, ready=None, token: str = "") -> None:
@@ -249,16 +271,20 @@ def ensure(folder: Path | None = None, wait: float = 5.0) -> str:
             flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | 0x01000000  # BREAKAWAY
         args = [sys.executable, str(Path(__file__).resolve()), "serve", str(folder), str(_recorded(folder)[0])]
         try:
-            subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             creationflags=flags, close_fds=True)
+            child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
         except OSError:   # a job that refuses breakaway: started inside it, and replaced when it ends
-            subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             creationflags=flags & ~0x01000000, close_fds=True)
+            child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, creationflags=flags & ~0x01000000, close_fds=True)
         end = time.monotonic() + wait
         while time.monotonic() < end:
             if found := running(folder):
                 return found
             time.sleep(0.05)
+        # Not ready in time: ended before the lock is let go, so a late one never runs beside the next start, a
+        # second bucket at the same ceiling.
+        child.kill()
+        child.wait(5)
     raise OSError("내려받기 속도 상한 프록시가 뜨지 않았다")
 
 
@@ -331,16 +357,14 @@ def prefixed(command: str, dialect: str, url: str) -> str:
     pairs = variables(url).items()
     if dialect != "ps":
         return "export " + " ".join(f"{k}='{v}'" for k, v in pairs) + "; " + command
-    # PowerShell's `using` and `#requires` lead the script and stay there; a script `param` block must be its first
-    # statement, so such a call is left as it was.
-    lines = command.split("\n")
-    lead = 0
-    while lead < len(lines) and re.match(r"\s*(using\s|#requires\b|#|$)", lines[lead], re.I):
-        lead += 1
-    if re.match(r"\s*(\[[^\]]*\]\s*)*param\s*\(", "\n".join(lines[lead:]), re.I):   # its attributes may lead it
+    # PowerShell's `using` statements and a script `param` block (with its attributes) must come before any other
+    # statement, past comments: such a call is left as it was, never reordered.
+    rest = command
+    while m := re.match(r"\s*(<#.*?#>|#[^\n]*)", rest, re.S):
+        rest = rest[m.end():]
+    if re.match(r"\s*(using\s|(\[[^\]]*\]\s*)*param\s*\()", rest, re.I):
         return command
-    sets = "".join(f"$env:{k}='{v}'; " for k, v in pairs)
-    return "\n".join([*lines[:lead], sets + "\n".join(lines[lead:])])
+    return "".join(f"$env:{k}='{v}'; " for k, v in pairs) + command
 
 
 def main(argv: list[str]) -> int:

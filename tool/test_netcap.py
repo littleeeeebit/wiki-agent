@@ -194,26 +194,44 @@ def test_what_may_download_is_read_apart_from_the_gpu_kind():
     assert not may("rg", "x") and not may("cd", "x") and not may("sed", "-n", "1p", "f")
 
 
-def test_a_codex_argv_call_is_proxied_as_a_command_line_and_an_asking_one_is_left_alone(monkeypatch, tmp_path):
+def test_a_codex_call_is_proxied_in_its_own_shell_and_an_argv_or_asking_one_is_left_alone(monkeypatch, tmp_path):
     import gpu_job
     monkeypatch.setattr(netcap, "ensure", lambda folder=None: "http://127.0.0.1:9")
     monkeypatch.setattr(gpu_job, "programs", lambda p, h: ([(["uv", "sync"], [str(tmp_path)])], "ps"))
     monkeypatch.setattr(gpu_job, "kind", lambda *a: "program")
-    payload = {"tool_name": "exec_command", "tool_input": {"cmd": ["uv", "sync"]}}
-    given = gpu_job.verdict(payload, "codex")["hookSpecificOutput"]["updatedInput"]
-    assert given["cmd"] == netcap.prefixed("uv sync", "ps", "http://127.0.0.1:9")
+    plain = {"tool_name": "exec_command", "tool_input": {"cmd": "uv sync"}}
+    assert gpu_job.verdict(plain, "codex")["hookSpecificOutput"]["updatedInput"]["cmd"].startswith("$env:")
     bash = {"tool_name": "exec_command", "tool_input": {"cmd": "uv sync", "shell": "C:/Program Files/Git/bin/bash.exe"}}
     assert gpu_job.verdict(bash, "codex")["hookSpecificOutput"]["updatedInput"]["cmd"].startswith("export ")
-    asking = {**payload, "permission_mode": "default"}
-    assert "updatedInput" not in (gpu_job.verdict(asking, "codex") or {}).get("hookSpecificOutput", {})
+    for left in ({"tool_name": "exec_command", "tool_input": {"cmd": ["uv", "one;two"]}},   # no shell to prefix
+                 {**plain, "permission_mode": "default"},                                   # its question stays
+                 {"tool_name": "exec_command", "tool_input": {"cmd": "uv sync", "shell": "cmd.exe"}}):
+        assert "updatedInput" not in (gpu_job.verdict(left, "codex") or {}).get("hookSpecificOutput", {}), left
 
 
-def test_powershell_keeps_its_leading_statements_and_a_param_script_is_left_alone():
+@pytest.mark.skipif(__import__("os").name != "nt", reason="the GPU queue is Windows'")
+def test_a_codex_gpu_job_in_bash_is_wrapped_in_bash(monkeypatch):
+    import gpu_job
+    payload = {"tool_name": "exec_command", "permission_mode": "bypassPermissions",
+               "tool_input": {"cmd": "uv run train.py", "shell": "bash.exe"}}
+    monkeypatch.setattr(gpu_job, "programs", lambda p, h: ([(["uv", "run"], ["."])], "ps"))
+    monkeypatch.setattr(gpu_job, "judged", lambda *a: "gpu")
+    monkeypatch.setattr(gpu_job.machine, "sample", lambda: {})
+    monkeypatch.setattr(gpu_job.gpu_queue, "ancestry", lambda *a: [{"pid": 1, "created": 2}])
+    monkeypatch.setattr(gpu_job, "mark", lambda: None)
+    monkeypatch.setattr(netcap, "ensure", lambda folder=None: "http://127.0.0.1:9")
+    cmd = gpu_job.verdict(payload, "codex")["hookSpecificOutput"]["updatedInput"]["cmd"]
+    assert "--dialect posix" in cmd and not cmd.startswith("&") and "$(cat /proc/$$/winpid)" in cmd
+
+
+def test_powershell_that_must_open_with_using_or_param_is_left_as_it_was():
     url = "http://127.0.0.1:9"
-    out = netcap.prefixed("using namespace System\n#requires -Version 7\ncurl.exe --version", "ps", url)
-    assert out.startswith("using namespace System\n#requires -Version 7\n$env:HTTP_PROXY=")
-    assert out.endswith("; curl.exe --version")
-    assert netcap.prefixed("[CmdletBinding()]\nparam($x)\n$x", "ps", url) == "[CmdletBinding()]\nparam($x)\n$x"
+    for script in ("using namespace System\ncurl.exe --version", "using namespace System; curl.exe --version",
+                   "<# Notes #>\nusing namespace System\ncurl.exe --version", "# a note\nusing module X\nx",
+                   "[CmdletBinding()]\nparam($x)\n$x", "param($x) $x"):
+        assert netcap.prefixed(script, "ps", url) == script, script
+    out = netcap.prefixed("# fetch it\ncurl.exe --version", "ps", url)
+    assert out.startswith("$env:HTTP_PROXY='http://127.0.0.1:9'; ") and out.endswith("# fetch it\ncurl.exe --version")
 
 
 def test_a_claude_rewrite_with_no_load_line_still_reaches_the_host(monkeypatch):
@@ -284,6 +302,8 @@ def test_a_kept_alive_second_request_never_reaches_the_first_host():
                     seen.append((label, head.splitlines()[0].decode()))
                     writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                     await writer.drain()
+                    if b"connection: close" in head.lower():   # as a host does
+                        break
             except (asyncio.IncompleteReadError, ConnectionError):
                 pass
             finally:
@@ -352,3 +372,75 @@ def test_the_server_follows_a_proxy_that_came_back_elsewhere(monkeypatch):
     assert netcap.os.environ["HTTPS_PROXY"] == netcap.os.environ["http_proxy"] == "http://127.0.0.1:3"
     for name in netcap.variables(""):   # the watch set them outside monkeypatch: taken out here
         netcap.os.environ.pop(name, None)
+
+
+async def _through(origin, send) -> bytes:
+    """`send(reader, writer, origin_port)` through a fresh unthrottled proxy to `origin`; what it returns."""
+    server = await asyncio.start_server(origin, "127.0.0.1", 0)
+    proxy = await asyncio.start_server(lambda r, w: netcap._client(r, w, netcap.Bucket(0)), "127.0.0.1", 0)
+    async with server, proxy:
+        reader, writer = await asyncio.open_connection(*proxy.sockets[0].getsockname())
+        try:
+            return await send(reader, writer, server.sockets[0].getsockname()[1])
+        finally:
+            writer.close()
+
+
+def test_an_expect_continue_upload_reaches_the_host_before_its_body():
+    async def origin(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+        await writer.drain()
+        got = await reader.readexactly(3)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n" + got)
+        writer.close()
+
+    async def send(reader, writer, port):
+        writer.write(f"POST http://127.0.0.1:{port}/ HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n"
+                     "Expect: 100-continue\r\n\r\n".encode())
+        await writer.drain()
+        assert (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 2)).startswith(b"HTTP/1.1 100")
+        writer.write(b"abc")
+        return await asyncio.wait_for(reader.read(), 2)
+
+    assert asyncio.run(_through(origin, send)).endswith(b"\r\n\r\nabc")
+
+
+def test_a_plain_request_whose_client_only_finished_sending_still_gets_its_answer():
+    async def origin(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        await asyncio.sleep(0.1)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nreply")
+        writer.close()
+
+    async def send(reader, writer, port):
+        writer.write(f"GET http://127.0.0.1:{port}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        await writer.drain()
+        writer.write_eof()
+        return await asyncio.wait_for(reader.read(), 2)
+
+    assert asyncio.run(_through(origin, send)).endswith(b"reply")
+
+
+def test_a_start_not_ready_in_time_is_ended_before_the_lock_is_let_go(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.delenv("WIKI_AGENT_NETCAP")
+    child = Mock()
+    monkeypatch.setattr(netcap.subprocess, "Popen", lambda *a, **k: child)
+    with pytest.raises(OSError):
+        netcap.ensure(tmp_path, wait=0)
+    assert child.kill.called and child.wait.called
+
+
+def test_two_saves_at_once_never_share_a_file(tmp_path):
+    from unittest.mock import patch
+    replace = netcap.os.replace
+
+    def other_save_first(src, dst):
+        with patch.object(netcap.os, "replace", replace):
+            netcap.save(12, tmp_path)
+        replace(src, dst)
+
+    with patch.object(netcap.os, "replace", other_save_first):
+        netcap.save(25, tmp_path)
+    assert netcap.ceiling(tmp_path) == 25 and not list(tmp_path.glob("*.part"))

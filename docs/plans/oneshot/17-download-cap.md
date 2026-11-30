@@ -37,8 +37,10 @@ change it.
   server's environment follows it, so later children carry the new address. That covers a proxy that ended with the
   job of the session that started it, where Windows refused it a process of its own.
 - Plain HTTP carries one request per connection. The proxy forwards the request with `Connection: close` and its
-  body by its length, and never forwards a second request to the first request's host. It refuses a chunked
-  request body. A tunnel passes a half-close on, so an answer sent after the client finished sending still arrives.
+  body by its length as it comes after the head, so an `Expect: 100-continue` upload works and nothing is held in
+  memory. It never forwards a second request to the first request's host, and refuses a chunked request body. A
+  client that only finished sending still gets its answer, in a tunnel or a plain request. A direction that carries
+  nothing for 10 minutes ends its connection, so a host that never closes is let go.
 - `0` in the setting means no ceiling. The proxy then passes traffic through unthrottled, and the path stays the
   same.
 
@@ -53,9 +55,8 @@ change it.
   the app and in Orca alike. It writes them in front of the call in the call's own shell, as
   `gpu_job.wrapped` already does for a GPU job. Whether a call may download is read apart from its GPU kind: any
   program or cmdlet but an inspection, and `git` by its subcommand past its own options. A call made only of
-  inspection commands (`INSPECT`) is left as it is. A Codex call given as an argument list is rewritten as a command
-  line, and one that names its own shell gets that shell's syntax. PowerShell's leading `using` and `#requires`
-  lines stay first.
+  inspection commands (`INSPECT`) is left as it is. A Codex call that names its own shell gets that shell's syntax,
+  and a GPU job it queues is wrapped for that shell too.
 - The agent CLIs' own API traffic does not go through the proxy. It is small, and a model call waiting behind a
   video download would stall the turn.
 - `guard_grant` treats a proxy variable as a reason a `git` call may reach another host. The proxy's own
@@ -65,8 +66,9 @@ change it.
 
 Traffic that ignores the proxy variables is not slowed: UDP (QUIC) and a program that reads only the Windows system
 proxy. The tools listed above all read the variables. The ceiling also does not cover what the owner runs
-themselves (a browser, a game). A PowerShell script that opens with a `param` block is left unchanged, because
-nothing may come before it. A Codex call in a session whose approval can ask the owner is left unchanged too: Codex
+themselves (a browser, a game). A PowerShell script that must open with a `using` statement or a `param` block,
+past its comments, is left unchanged, because nothing may come before them. A Codex call given as an argument list
+runs with no shell, so there is no command text to set the variables in, and it is left unchanged. A Codex call in a session whose approval can ask the owner is left unchanged too: Codex
 treats a rewritten call as approved, and the owner's question must stay. A `git` call made only to read the repository (`log`, `status`) is inspection and
 is left alone; a `clone`, `fetch`, `pull`, `submodule` or `lfs` call downloads and goes through the proxy.
 

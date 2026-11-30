@@ -654,12 +654,15 @@ def main() -> int:
     if os.name != "nt":
         os.environ.setdefault("CARGO_INCREMENTAL", "0")
     process.hide_child_consoles()   # no console window of a gate, agent or build reaches the owner's screen
-    try:   # plan 17: every gate, build, measurement and launch downloads through the owner's ceiling
-        import netcap
-        os.environ.update(netcap.variables(netcap.ensure()))
-        netcap.watched()
-    except Exception as exc:  # noqa: BLE001 -- the server still starts; the error log says why
+    # Plan 17: every gate, build, measurement and launch downloads through the owner's ceiling. A first start that
+    # fails is logged and the server still starts; the watch keeps trying and sets the variables once one answers.
+    import netcap
+    try:
+        if url := netcap.ensure():
+            os.environ.update(netcap.variables(url))
+    except Exception as exc:  # noqa: BLE001
         errorlog.record("netcap", exc)
+    netcap.watched()
     previous_exception, previous_thread_exception = sys.excepthook, threading.excepthook
     def exception(kind, value, trace):
         errorlog.record("uncaught", value)

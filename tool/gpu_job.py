@@ -237,24 +237,27 @@ def downloads(found: list) -> bool:
     return False
 
 
+def own_shell(given: dict, host: str, dialect: str) -> str:
+    """The dialect of the shell the call runs in: a Codex call that names its own shell runs there, and "" when that
+    shell is neither PowerShell nor a POSIX shell. One reading for the proxy's prefix and the GPU runner's wrap."""
+
+    if host != "codex" or not given.get("shell"):
+        return dialect
+    shell = name(str(given["shell"]))
+    return "ps" if shell in ("pwsh", "powershell") else "posix" if shell in ("bash", "sh", "zsh") else ""
+
+
 def proxied(given: dict, key: str, dialect: str, host: str, payload: dict) -> str:
     """The ceiling's proxy address, after `given[key]` was rewritten to set its variables first; "" when the call is
-    left as it was. A Codex rewrite is an approval (`codex_pretool`), so a session whose approval can ask the owner
-    keeps its question and its call unchanged; a Codex call naming its own shell is written in that shell's syntax."""
+    left as it was. An argument list runs with no shell, so it has no text to put the variables in front of; a
+    Codex rewrite is an approval (`codex_pretool`), so a session whose approval can ask the owner keeps its question
+    and its call unchanged."""
 
     import netcap
 
     command = given.get(key)
-    if isinstance(command, list):
-        command = subprocess.list2cmdline([str(a) for a in command])
-    if not isinstance(command, str):
+    if not isinstance(command, str) or not dialect or host == "codex" and payload.get("permission_mode") in ASKS:
         return ""
-    if host == "codex":
-        shell = name(str(given.get("shell") or "")) if given.get("shell") else ""
-        dialect = "ps" if shell in ("pwsh", "powershell") else "posix" if shell in ("bash", "sh", "zsh") else \
-            "" if shell else dialect
-        if payload.get("permission_mode") in ASKS or not dialect:
-            return ""
     proxy = netcap.ensure()
     rewritten = netcap.prefixed(command, dialect, proxy) if proxy else command
     if rewritten == command:
@@ -493,8 +496,9 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
         load, session, mine, line = {}, None, None, ""
     given = dict(payload.get("tool_input") or {})
     key = "command" if "command" in given else "cmd"
+    shell = own_shell(given, host, dialect)
     try:   # plan 17: a call that may download goes through the machine's ceiling; a proxy that fails is said, not fatal
-        proxy = proxied(given, key, dialect, host, payload) if net else ""
+        proxy = proxied(given, key, shell, host, payload) if net else ""
     except Exception as error:  # noqa: BLE001 -- the hooks' open failure
         proxy, line = "", "\n".join(filter(None, [line, f"내려받기 속도 상한 프록시를 띄우지 못했다 ({error})"]))
     if top != "gpu" or not windows:
@@ -514,7 +518,7 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
         command = given.get(key)
         if isinstance(command, list):
             command = subprocess.list2cmdline([str(a) for a in command])
-        given[key] = wrapped(str(command), dialect, session, host, given, payload)
+        given[key] = wrapped(str(command), shell or dialect, session, host, given, payload)   # in the shell it runs in
         if host == "claude":
             given["run_in_background"] = True
         mark()
