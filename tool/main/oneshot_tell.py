@@ -13,6 +13,7 @@ the words are the owner's own.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -136,6 +137,8 @@ def tell(repo: str, body: Tell) -> dict:
                 **({"answers": stop.get("turn") or True} if stop.get("reason") == "asked" else {})}   # as it lets go
         o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],   # kept for the rewrite first:
                                               "tell_pending": [*(o.get("tell_pending") or []), word]})["oneshot"]
+        if (cut := _cuts.get(repo)) is not None and word in taken(o):   # a rewrite runs: it begins again with this
+            cut.set()
         if steered(spec, text, asked):   # a save that fails never leaves the turn told and the design not
             try:   # accepted and heard either way: only the mark may be missing, never a second copy on a retry
                 o = oneshot_spec.saved(repo, oneshot={"told": [*o["told"][:-1], {**said, "into_turn": True}]})["oneshot"]
@@ -363,31 +366,45 @@ def retell(repo: str) -> None:
             work.dispatch(Path(claim["tree"]), SimpleNamespace(halt=runtime.stopping, turn=""))
 
 
-def rewritten(repo: str) -> tuple[str, str] | None:
-    """`retell`'s rewrite: the stage and text of the turn that follows, or `None` when it stopped or had nothing."""
+_cuts: dict[str, threading.Event] = {}   # repo -> the running rewrite's turn, which a word `tell` takes in cuts
 
-    spec = oneshot_spec.spec_of(repo)
-    o, reqs = spec["oneshot"], spec.get("requirements") or []
-    pending = taken(o)
-    store, kind = oneshot_spec.store(repo), oneshot_spec.kinds_of(o)
-    if not pending:   # nothing to take in: only this worker's own mark is let go
-        with oneshot._lock:
-            if store.get().get("working") == "retell":
-                store.put(working=None)
-        return None
-    words, said = [w["text"] for w in pending], [spoken(w) for w in pending]
-    text = (oneshot_spec.design_text(spec) + f"\nThe current design:\n\n{json.dumps(o['design'], ensure_ascii=False)}"
-            "\n\nWhile the product was being built, the owner said this, in their own words. An entry with `answering` "
-            "answers the build agent's questions: each with its chapter, its options as the owner saw them, and the "
-            f"answer chosen.\n\n{json.dumps(said, ensure_ascii=False)}\n\nChange the design where these words change it: a requirement, "
-            "a component, a choice such as the model a part runs, and every item built on what changed. Keep every "
-            "other item exactly as it is. Return every design block in full, and an `oneshot-spec` block in full when "
-            "a requirement changes.\n")
-    every = set(sheet.every(o["design"], reqs))
-    found = oneshot.turned(authored(store), "design", oneshot_spec.design_prompt(kind), text,
-                           sheet.blocks(kind) + ",oneshot-spec",
-                           lambda final, attempt: oneshot_spec.design_turn(final, attempt, spec, every),
-                           Path(spec["worktree"]))
+
+def rewritten(repo: str) -> tuple[str, str] | None:
+    """`retell`'s rewrite: the stage and text of the turn that follows, or `None` when it stopped or had nothing.
+    A word said while its design turn runs ends that turn, and the turn starts again with every word said by then:
+    the owner's word goes into this design, never the next one."""
+
+    while True:
+        # Registered before the run is read: a word saved before it is read here, one saved after it cuts the turn.
+        cut = _cuts[repo] = threading.Event()
+        try:
+            spec = oneshot_spec.spec_of(repo)
+            o, reqs = spec["oneshot"], spec.get("requirements") or []
+            pending = taken(o)
+            store, kind = oneshot_spec.store(repo), oneshot_spec.kinds_of(o)
+            if not pending:   # nothing to take in: only this worker's own mark is let go
+                with oneshot._lock:
+                    if store.get().get("working") == "retell":
+                        store.put(working=None)
+                return None
+            words, said = [w["text"] for w in pending], [spoken(w) for w in pending]
+            text = (oneshot_spec.design_text(spec) + f"\nThe current design:\n\n{json.dumps(o['design'], ensure_ascii=False)}"
+                    "\n\nWhile the product was being built, the owner said this, in their own words. An entry with `answering` "
+                    "answers the build agent's questions: each with its chapter, its options as the owner saw them, and the "
+                    f"answer chosen.\n\n{json.dumps(said, ensure_ascii=False)}\n\nChange the design where these words change it: a requirement, "
+                    "a component, a choice such as the model a part runs, and every item built on what changed. Keep every "
+                    "other item exactly as it is. Return every design block in full, and an `oneshot-spec` block in full when "
+                    "a requirement changes.\n")
+            every = set(sheet.every(o["design"], reqs))
+            found = oneshot.turned(authored(store), "design", oneshot_spec.design_prompt(kind), text,
+                                   sheet.blocks(kind) + ",oneshot-spec",
+                                   lambda final, attempt: oneshot_spec.design_turn(final, attempt, spec, every),
+                                   Path(spec["worktree"]), halt=cut)
+        finally:
+            if _cuts.get(repo) is cut:
+                del _cuts[repo]
+        if found is not oneshot.CUT:
+            break
     if found is None:   # stopped with its reason; the words still wait, so `[재개]` takes them in again
         return None
     made, new_reqs, glossary, _ = found

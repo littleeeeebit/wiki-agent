@@ -206,6 +206,17 @@ class Failed(RuntimeError):
         self.meta = meta
 
 
+def cutter(chat, halt: threading.Event, ended: threading.Event) -> None:
+    """Until the turn ends: `halt` set, or the server stopping, ends the turn's process (`ChatSession.stop`)."""
+
+    while not ended.wait(0.5):
+        if runtime.stopping.is_set():
+            halt.set()
+        if halt.is_set():
+            chat.stop(halt)
+            return
+
+
 def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) -> None:
     """While a turn runs, `inflight.seen` moves on: how long it lived, should the server die inside it. `live`
     rides along: the timer only says the server waits; when the call last moved, what it last did and how much
@@ -218,9 +229,10 @@ def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) ->
 
 
 def ask(store: Store, role: str, system: str, text: str, where: Path | None = None, images: tuple = (),
-        tools: str = TOOLS) -> tuple[str, dict, bool]:
+        tools: str = TOOLS, halt: threading.Event | None = None) -> tuple[str, dict, bool]:
     """One turn, read-only, in `where` (the store's own folder by default), `images` beside the text:
-    `(final, meta, codex)`. `tools=""` is a turn with no tools at all, on either provider. Patched in tests."""
+    `(final, meta, codex)`. `tools=""` is a turn with no tools at all, on either provider. `halt` set (the server
+    stopping sets it too) ends the turn's process and raises `Failed`. Patched in tests."""
 
     cfg = dict(role_config(role, store))   # a copy: an old run's is the window's live `next` setting
     where = where or store.folder
@@ -233,8 +245,10 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     ended = threading.Event()
     threading.Thread(target=heartbeat, args=(store, ended, live), daemon=True,
                      name=f"oneshot-beat-{store.key}").start()
+    if halt is not None:
+        threading.Thread(target=cutter, args=(chat, halt, ended), daemon=True, name=f"oneshot-cut-{store.key}").start()
     try:
-        for ev in chat.say(text, runtime.stopping, images):
+        for ev in chat.say(text, halt or runtime.stopping, images):
             if (ev.meta or {}).get("tool") == "busy":   # the host waits on the provider: shown, not movement
                 live["waiting"] = ev.text[:120]
                 continue
@@ -252,6 +266,8 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     finally:
         ended.set()
         chat.close()
+    if halt is not None and halt.is_set():   # whatever the cut process left, it is no answer
+        raise Failed("멈췄다", meta)
     if failed:
         raise Failed(failed, meta)
     return final, {**meta, "asked": {"model": cfg["model"], "effort": cfg["effort"]}}, chat.is_codex
@@ -274,10 +290,15 @@ def block(final: str, name: str):
         raise ValueError(f"`{name}` 블록이 JSON 이 아니다 — {exc}") from exc
 
 
+CUT = object()   # `turned`'s answer for a turn its caller's `halt` ended: nothing stopped, the caller goes again
+
+
 def turned(rid: str | Store, role: str, system: str, text: str, name: str, check,
-           where: Path | None = None, images: tuple = (), hide: dict[str, str] | None = None) -> object | None:
+           where: Path | None = None, images: tuple = (), hide: dict[str, str] | None = None,
+           halt: threading.Event | None = None) -> object | None:
     """A turn whose answer passes `check`, asked again once with the reason; `None` after stopping, its reason showing
-    no `hide` value. With one block `name`, `check` gets that block's value; with several (`"a,b"`), the whole answer."""
+    no `hide` value. With one block `name`, `check` gets that block's value; with several (`"a,b"`), the whole answer.
+    `halt` set ends the turn at once and answers `CUT`, with the run not stopped."""
 
     store = rid if isinstance(rid, Store) else run_store(rid)
     reason = ""
@@ -292,7 +313,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         started = time.monotonic()
         try:
             final, meta, codex = ask(store, role, system, text if not reason else
-                                     f"{text}\n\nYour last answer was refused: {reason}. Return it again.", where, images)
+                                     f"{text}\n\nYour last answer was refused: {reason}. Return it again.", where, images,
+                                     **({"halt": halt} if halt is not None else {}))
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
             with _lock:
                 cost = (getattr(exc, "meta", None) or {}).get("cost_usd")
@@ -300,6 +322,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                                                        time.monotonic() - started))
             if runtime.stopping.is_set():
                 store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
+            elif halt is not None and halt.is_set():
+                return CUT
             else:
                 store.stop("block", masked(f"모델 턴이 실패했다 — {exc}", hide))
             return None

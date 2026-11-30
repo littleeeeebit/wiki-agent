@@ -114,6 +114,48 @@ def test_a_retold_design_is_committed_then_recorded_and_built_on_from_the_code_t
     assert specs.load("budget", oneshot.BRANCH)["requirements"][0]["text"].endswith("더 큰 모델로 한다.")
 
 
+def test_a_word_said_while_the_design_turn_runs_cuts_it_and_goes_into_this_design(world):  # noqa: F811 — the imported fixture, requested by name
+    at("build", tests_head="t" * 40, tell_pending=[{"text": "번역 모델을 바꿔", "stage": "build"}], working="retell")
+    asked, sent = [], []
+
+    def turned(store, role, prompt, text, *a, halt, **k):
+        asked.append(text)
+        if len(asked) == 1:
+            say("생방송 지연은 3분")   # the owner speaks while this turn runs
+            assert halt.is_set()   # the turn is cut
+            return oneshot.CUT
+        assert not halt.is_set()
+        return sheet.parsed(DESIGN), changed_reqs(), GLOSSARY, []
+    with patch.object(oneshot, "turned", turned), patch.object(oneshot_spec, "design_text", lambda spec: ""), \
+         patch.object(oneshot_spec, "design_committed", lambda repo, message, spec: "h" * 40), \
+         patch.object(oneshot_build, "send", lambda *a, held: sent.append(a) or held()), \
+         patch.object(oneshot_build, "tests_text", lambda spec: "TESTS"):
+        oneshot_tell.retell("budget")
+    assert len(asked) == 2 and "생방송 지연은 3분" not in asked[0]
+    assert "번역 모델을 바꿔" in asked[1] and "생방송 지연은 3분" in asked[1]   # begun again with every word
+    assert o()["retold"][-1]["words"] == ["번역 모델을 바꿔", "생방송 지연은 3분"] and not o()["tell_pending"]
+    assert not o().get("stopped") and sent == [("budget", "tests", "TESTS")] and not oneshot_tell._cuts
+
+
+def test_a_cut_turn_answers_cut_and_stops_nothing_and_the_server_stopping_still_stops(world):  # noqa: F811 — the imported fixture, requested by name
+    store = oneshot_spec.store("budget")
+    at("build", working="retell")
+
+    def ask(store, role, system, text, where, images, halt):
+        assert halt.wait(5)   # the turn runs until it is cut
+        raise oneshot.Failed("멈췄다", {})
+    halt = threading.Event()
+    threading.Timer(0.1, halt.set).start()
+    with patch.object(oneshot, "ask", ask):
+        assert oneshot.turned(store, "design", "", "T", "a,b", lambda *a: None, halt=halt) is oneshot.CUT
+    assert not o().get("stopped") and not o().get("inflight")
+    chat, halt, ended = MagicMock(), threading.Event(), threading.Event()
+    with patch.object(oneshot.runtime, "stopping", threading.Event()) as stopping:
+        stopping.set()
+        oneshot.cutter(chat, halt, ended)   # the server stopping ends a turn that has its own halt
+    assert halt.is_set() and chat.stop.call_args[0][0] is halt
+
+
 def test_a_design_that_could_not_be_committed_leaves_the_record_as_the_files_are(world):  # noqa: F811 — the imported fixture, requested by name
     sent, recorded, _ = retold(sheet.parsed(DESIGN), changed_reqs(), committed=None)
     assert recorded and not sent and specs.load("budget", oneshot.BRANCH)["requirements"] == REQS
