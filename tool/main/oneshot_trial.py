@@ -30,7 +30,7 @@ import gpu_queue
 import owner_data
 
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_measure as measured, oneshot_spec, runtime, specs, work
-from . import oneshot_measure_app as product, oneshot_needs, oneshot_owner_data
+from . import oneshot_measure_app as product, oneshot_owner_data
 
 router = APIRouter()
 BLOCK = "measure-request"
@@ -287,10 +287,10 @@ def run(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, halt, b
 
 
 def hidden(text: str, box: dict) -> str:
-    """`text` masked with every secret the trial's gate and launch carry, as far as they are known yet, in one pass:
-    the longest value first across both, so a shorter secret inside a longer one never splits it."""
+    """`text` masked with every secret the trial's gate and launch carry, once they are read: one read of each,
+    labelled against them all, the longest value first."""
 
-    return masked(text, {**(box.get("gate") or {}), **(box.get("hide") or {})})
+    return masked(text, box.get("hide"))
 
 
 def watched(fields: dict, seen: str | None) -> dict:
@@ -314,12 +314,14 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
     out = store.folder / "trial" / f"t{record['n']}-{record['head'][:12]}"
     if why := apart(spec, store.folder, out):
         return {"status": "failed", "error": why}
-    try:   # every secret the gate and the launch carry masks the watch's verdict from here on, an early exit's too
-        env, hide = measured.env_of(spec, plan)
+    # The gate's environment, read once, is the launch's base: one read of each secret, labelled against them all
+    # (`oneshot_needs.hidden`), masks the watch's verdict from here on, an early exit's too.
+    chain = oneshot_build.toolchain(spec)
+    try:
+        env, box["hide"] = measured.env_of(spec, plan, dict(chain) if chain is not None else None)
     except ValueError as exc:
         return {"status": "failed", "error": str(exc)}
-    chain = oneshot_build.toolchain(spec)
-    box["hide"], box["gate"] = hide, oneshot_needs.hidden(spec, chain)
+    hide = box["hide"]
     notes: list[str] = []
     began = time.time()
     verdict = oneshot_build.judged(tree, Quiet(halt=halt, notes=notes, chat=SimpleNamespace(id="", parent_id="")),
@@ -349,14 +351,18 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
     code, text, cut, failed, build = None, "", None, None, None
     try:
         with gpu_queue.launched(f"trial {record['n']}", halt, floor=True,
-                                ahead=lambda wait: RUNNING.get(repo, {}).update(gpu=wait)) as holder, \
-                product.started(spec, plan, tree, env, halt, raw / "serve.log", hide, "auto", holder=holder,
-                                root=folder(spec)) as build:
-            limit = plan["measure"]["minutes"] * 60 + 300
-            RUNNING.get(repo, {}).update(cut=time.time() + limit)
-            code, text, cut = specs.gate(oneshot_build.run_as(plan["measure"]["command"].replace(
-                "{out}", oneshot_build.literal(raw.as_posix())), o, tree), tree, halt, env=env, timeout=limit,
-                idle=limit, hide=hide)
+                                ahead=lambda wait: RUNNING.get(repo, {}).update(gpu=wait)) as holder:
+            # The wait for the GPU can be long: the folders are checked again with the lease held, right before
+            # the copy is refreshed and the data opened (a `ValueError` ends the trial with its reason).
+            if why := apart(spec, store.folder, out) or linked(folder(spec) / "data", "시험 실측 데이터", hard=True):
+                raise ValueError(why)
+            with product.started(spec, plan, tree, env, halt, raw / "serve.log", hide, "auto", holder=holder,
+                                 root=folder(spec)) as build:
+                limit = plan["measure"]["minutes"] * 60 + 300
+                RUNNING.get(repo, {}).update(cut=time.time() + limit)
+                code, text, cut = specs.gate(oneshot_build.run_as(plan["measure"]["command"].replace(
+                    "{out}", oneshot_build.literal(raw.as_posix())), o, tree), tree, halt, env=env, timeout=limit,
+                    idle=limit, hide=hide)
     except ValueError as exc:
         cut = masked(str(exc), hide)
     except Exception as exc:  # noqa: BLE001 -- a trial decides nothing: its failure goes back to the build

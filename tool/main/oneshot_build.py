@@ -97,7 +97,7 @@ class Turn(work.Run):
                 "reason": "restart" if runtime.stopping.is_set() else "block",
                 "detail": getattr(self, "stop_detail", None) or f"작업 턴이 멈췄다 — {error}",   # a check's own
                 "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
-            store.put(**({"inflight": None} if mine else {}), **stop,
+            store.put(**({"inflight": None, **({} if self.checked else back(current))} if mine else {}), **stop,
                       spend=charged(current.get("spend"), self.stage, self.codex,
                                     (done.get("meta") or {}).get("cost_usd"), time.time() - self.started_at))
             if mine:   # the owner answered the turn's question as it ended: the answer goes in now
@@ -111,11 +111,18 @@ class Turn(work.Run):
         store = oneshot_spec.store(self.repo)
         try:
             with oneshot._lock:   # the grant is cleared by `send`'s release, which follows on every way out
-                if (store.get().get("inflight") or {}).get("turn") == self.token:
-                    store.put(inflight=None)
+                if ((current := store.get()).get("inflight") or {}).get("turn") == self.token:
+                    store.put(inflight=None, **back(current))
         finally:
             self.over = True
             Turn.alive.discard(self.token)
+
+
+def back(current: dict) -> dict:
+    """The trial note a turn took (`send`) and may never have delivered, given back in the save clearing its mark."""
+
+    note = (current.get("inflight") or {}).get("trial_note")
+    return {"trial_note": note} if note and not current.get("trial_note") else {}
 
 
 def stopped_for_kind(repo: str) -> bool:
@@ -292,8 +299,6 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
                 oneshot_owner_data.close(repo, store, turn.token)   # nothing ran in that window
         finally:
             release()
-        if told:   # the turn never took it: the next one does
-            store.put(trial_note=told)
         store.stop("restart" if runtime.stopping.is_set() else "block",
                    f"작업 턴을 보내지 못했다 — {getattr(exc, 'detail', exc)}")
         idle(path)

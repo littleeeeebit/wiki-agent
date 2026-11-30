@@ -86,6 +86,8 @@ def test_a_search_for_the_name_is_no_assignment(tree):
     assert not call("PowerShell", "Get-Item env:ONESHOT_MEASURE", top)
     assert not call("PowerShell", "Set-Item env:OTHER_SETTING 'env:ONESHOT_MEASURE'", top)   # only its value
     assert not call("PowerShell", "Set-Content -Path notes.txt -Value env:ONESHOT_MEASURE", top)
+    assert not call("PowerShell", "Set-Item -Path env:OTHER env:ONESHOT_MEASURE", top)   # the positional is the value
+    assert call("PowerShell", "Set-Item -Verbose env:ONESHOT_MEASURE auto", top)   # a switch takes no value
     assert call("Bash", "bash -c 'ONESHOT_MEASURE=auto node x.mjs'", top)   # a nested shell's text assigns it
 
 

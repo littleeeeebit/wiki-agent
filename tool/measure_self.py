@@ -35,33 +35,45 @@ ITEMS = {"set-item", "new-item", "set-content", "add-content", "clear-item", "re
          "copy", "cp", "mi", "move", "mv", "rni", "ren"}
 DRIVE = re.compile(r"env:[\\/]?ONESHOT_MEASURE", re.I)
 ROOT = re.compile(r"env:[\\/]?", re.I)
-TARGETS = {"-path", "-literalpath", "-lp", "-pspath", "-destination"}   # where an item cmdlet writes
-SWITCHES = {"-force", "-whatif", "-confirm", "-passthru", "-recurse", "-container", "-nonewline"}
+TARGETS = ("-path", "-literalpath", "-pspath", "-destination")   # where an item cmdlet writes
+# The item cmdlets' parameters that take a value; any other is a switch (`-Force`, `-WhatIf`, `-Verbose`, …).
+VALUED = (*TARGETS, "-lp", "-name", "-value", "-itemtype", "-type", "-newname", "-filter", "-include", "-exclude",
+          "-credential", "-encoding", "-stream", "-delimiter", "-erroraction", "-ea", "-warningaction", "-wa",
+          "-informationaction", "-infa", "-errorvariable", "-ev", "-warningvariable", "-wv", "-informationvariable",
+          "-iv", "-outvariable", "-ov", "-outbuffer", "-ob", "-pipelinevariable", "-pv")
+
+
+def bound(param: str) -> str:
+    """The value-taking parameter `param` names, by its full name, alias or unique prefix; `""` for a switch."""
+
+    if param in VALUED:
+        return "-literalpath" if param == "-lp" else param
+    hits = {p for p in VALUED if p.startswith(param)}
+    return hits.pop() if len(hits) == 1 else ""
 
 
 def targets(words: list[str]) -> tuple[list[str], str]:
-    """An item cmdlet's bound target paths, its first positional argument among them, and its `-Name`."""
+    """An item cmdlet's bound target paths and its `-Name`: the named path, or else its first positional argument
+    (`Set-Item env:X v`); a positional after a named path binds to the value, never the path."""
 
-    found, name, positional, i = [], "", True, 0
+    named, positional, name, i = [], [], "", 0
     while i < len(words):
         w = words[i]
         if w.startswith("-") and len(w) > 1:
-            param, _, attached = w.lower().partition(":")
-            if param in SWITCHES:
-                i += 1
+            param, colon, attached = w.lower().partition(":")
+            if not (full := bound(param)):
+                i += 1   # a switch, `-Force:$true` included
                 continue
-            value = attached or (words[i + 1] if i + 1 < len(words) else "")
-            i += 1 if attached else 2
-            if any(t.startswith(param) for t in TARGETS) and len(param) > 2:
-                found.append(value)
-            elif "-name".startswith(param) and len(param) > 2:
+            value = attached if colon else (words[i + 1] if i + 1 < len(words) else "")
+            i += 1 if colon else 2
+            if full in TARGETS:
+                named.append(value)
+            elif full == "-name":
                 name = value
             continue
-        if positional:   # `Set-Item env:X v`, `New-Item env:X`: the first positional argument is the path
-            found.append(w)
-            positional = False
+        positional.append(w)
         i += 1
-    return found, name
+    return (named or positional[:1]), name
 
 
 def writes_drive(words: list[str]) -> bool:
