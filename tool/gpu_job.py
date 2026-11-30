@@ -484,7 +484,15 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
         top = judged(found, roots)   # a GPU job found anywhere in the call survives any other lookup's error
     except Exception:  # noqa: BLE001 -- no GPU judgement; the download ceiling still applies
         top = "builtin"
-    if RANK[top] == 0 and not net:
+    given = dict(payload.get("tool_input") or {})
+    key = "command" if "command" in given else "cmd"
+    shell = own_shell(given, host, dialect)
+    note = ""
+    try:   # plan 17: a call that may download goes through the machine's ceiling; a proxy that fails is said, not fatal
+        proxy = proxied(given, key, shell, host, payload) if net else ""
+    except Exception as error:  # noqa: BLE001 -- the hooks' open failure
+        proxy, note = "", f"내려받기 속도 상한 프록시를 띄우지 못했다 ({error})"
+    if RANK[top] == 0 and not proxy and not note:   # a call left as it was carries nothing, as before plan 17
         return None
     windows = os.name == "nt"   # the queue is Windows': elsewhere a GPU job is a program like any other
     try:
@@ -494,13 +502,7 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
         line = machine.load_line(load, mine)
     except Exception:  # noqa: BLE001 -- the line is help, not a judgement
         load, session, mine, line = {}, None, None, ""
-    given = dict(payload.get("tool_input") or {})
-    key = "command" if "command" in given else "cmd"
-    shell = own_shell(given, host, dialect)
-    try:   # plan 17: a call that may download goes through the machine's ceiling; a proxy that fails is said, not fatal
-        proxy = proxied(given, key, shell, host, payload) if net else ""
-    except Exception as error:  # noqa: BLE001 -- the hooks' open failure
-        proxy, line = "", "\n".join(filter(None, [line, f"내려받기 속도 상한 프록시를 띄우지 못했다 ({error})"]))
+    line = "\n".join(filter(None, [line, note]))
     if top != "gpu" or not windows:
         answer = context(line) if line or proxy else None
         if proxy:
