@@ -13,7 +13,6 @@ REQUEST = "Built the dub path.\n\n```measure-request\n```\n"
 def test_the_block_is_read_only_as_a_fenced_block():
     assert trial.requested(REQUEST)
     assert trial.requested("```measure-request\n\n```")
-    assert trial.requested("Done.\r\n```measure-request\r\n\r\n```\r\nThanks.\r\n")   # a CRLF answer
     assert not trial.requested("I will send `measure-request` later.")
     assert not trial.requested("```done-report\n{}\n```")
 

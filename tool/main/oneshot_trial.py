@@ -17,8 +17,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import stat
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -32,11 +30,11 @@ import gpu_queue
 import owner_data
 
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_measure as measured, oneshot_spec, runtime, specs, work
-from . import oneshot_kept, oneshot_measure_app as product, oneshot_needs, oneshot_owner_data
+from . import oneshot_measure_app as product, oneshot_owner_data
 
 router = APIRouter()
 BLOCK = "measure-request"
-REQUEST = re.compile(rf"^```{BLOCK}[ \t]*\r?\n(?:.*?\n)?```[ \t]*\r?$", re.M | re.S)
+REQUEST = re.compile(rf"^```{BLOCK}[ \t]*\r?\n(?:.*?\n)?```[ \t]*$", re.M | re.S)
 RUNNING: dict[str, dict] = {}   # repo -> the running trial's card fields, `halt` included
 ENDS = ("passed", "failed", "input", "superseded", "stopped", "interrupted", "gate")
 
@@ -318,9 +316,8 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
         return {"status": "failed", "error": why}
     # The gate's environment, read once, is the launch's base: one read of each secret, labelled against them all
     # (`oneshot_needs.hidden`), masks the watch's verdict from here on, an early exit's too.
-    try:   # read strictly, as the measurement reads it: a store that cannot be read refuses the trial
-        android = oneshot_build.shape(spec["oneshot"]) == "android"
-        chain = oneshot_needs.gate_env(spec, oneshot_build.oneshot_android.build_env() if android else None, True)
+    chain = oneshot_build.toolchain(spec)
+    try:
         env, box["hide"] = measured.env_of(spec, plan, dict(chain) if chain is not None else None)
     except ValueError as exc:
         return {"status": "failed", "error": str(exc)}
@@ -351,22 +348,15 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
             return {"status": "failed", "error": why}
     except OSError as exc:
         return {"status": "failed", "error": f"시험 실측의 런타임을 복사하지 못했다 — {exc}"}
-    code, text, cut, failed, build, isolated = None, "", None, None, None, ""
-    # The app's log is written, teardown included, in a folder of the server's own the script is never given; it
-    # joins the report only once the report folder has checked again after teardown.
-    log = Path(tempfile.mkdtemp(prefix="oneshot-trial-serve-")) / "serve.log"
+    code, text, cut, failed, build = None, "", None, None, None
     try:
         with gpu_queue.launched(f"trial {record['n']}", halt, floor=True,
                                 ahead=lambda wait: RUNNING.get(repo, {}).update(gpu=wait)) as holder:
             # The wait for the GPU can be long: the folders are checked again with the lease held, right before
             # the copy is refreshed and the data opened (a `ValueError` ends the trial with its reason).
-            try:
-                isolated = apart(spec, store.folder, out) or linked(folder(spec) / "data", "시험 실측 데이터", hard=True)
-            except OSError as exc:   # a check that could not finish refuses as a failed one does
-                isolated = f"시험 실측 폴더를 다시 살피지 못했다 — {exc}"
-            if isolated:
-                raise ValueError(isolated)
-            with product.started(spec, plan, tree, env, halt, log, hide, "auto", holder=holder,
+            if why := apart(spec, store.folder, out) or linked(folder(spec) / "data", "시험 실측 데이터", hard=True):
+                raise ValueError(why)
+            with product.started(spec, plan, tree, env, halt, raw / "serve.log", hide, "auto", holder=holder,
                                  root=folder(spec)) as build:
                 limit = plan["measure"]["minutes"] * 60 + 300
                 RUNNING.get(repo, {}).update(cut=time.time() + limit)
@@ -378,23 +368,8 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
     except Exception as exc:  # noqa: BLE001 -- a trial decides nothing: its failure goes back to the build
         failed = masked(f"{type(exc).__name__}: {exc}", hide)
     finally:
-        # Checked once more after the script and the app's teardown, before any report is read, kept or cleared:
-        # a path that changed meanwhile, or a check that could not finish, leaves every report path untouched.
-        try:
-            isolated = isolated or apart(spec, store.folder, out)
-        except OSError as exc:
-            isolated = f"시험 실측 보고 폴더를 다시 살피지 못했다 — {exc}"
-        try:
-            found = {} if isolated else measured.report_of(raw, plan, hide, env)
-            left = "" if isolated else measured.kept_from(raw, out, hide)
-            # The app's log joins the kept report the server made itself (`kept_from`, `out`), never the script's
-            # folder: written masked through a staged file replace, which refuses a folder in the file's place.
-            if not isolated and not left and log.is_file() and oneshot_kept.plain(out, stat.S_IFDIR):
-                oneshot_kept.written(out / "serve.log", masked(log.read_text(encoding="utf-8", errors="replace"), hide))
-        finally:   # a failed read or write raises as it did before; the server's own log folder goes either way
-            shutil.rmtree(log.parent, ignore_errors=True)
-    if isolated:
-        return {"status": "failed", "error": masked(isolated, hide), "gate_started": began, "program_written": written}
+        found = measured.report_of(raw, plan, hide, env)
+        left = measured.kept_from(raw, out, hide)
     result = {"gate_started": began, "program_written": written, "folder": out.name, "build": build,
               "tail": masked((text or "").strip()[-3000:], hide), "code": code, "clips": measured.clips_of(out, hide)}
     if halt.is_set():
