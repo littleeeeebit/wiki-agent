@@ -994,7 +994,7 @@ class ChatSession:
         replay_human, held, expired = None, None, False   # held: an answer kept back for follow-ups
         # The CLI continues past a response its safeguards stopped and ends the
         # turn with an ordinary result, so the refusal is only seen here.
-        refused = False
+        refused = limited = False
         # A reply past the output ceiling: the CLI sends `LIMIT_HIT` and the model writes on, up to three times. Its
         # `result` holds the last piece only, so what came before each cut (`head`) is joined in front of it.
         said, head = "", ""
@@ -1197,6 +1197,8 @@ class ChatSession:
                 # event; only this partial `message_delta` carries it.
                 if inner.get("type") == "message_delta" and not ev.get("parent_tool_use_id"):
                     refused = refused or (inner.get("delta") or {}).get("stop_reason") == "refusal"
+                    # A message stopped at the output limit, which the CLI may continue in a new one: never silent.
+                    limited = limited or (inner.get("delta") or {}).get("stop_reason") == "max_tokens"
                 if inner.get("type") == "content_block_delta":
                     delta = inner.get("delta") or {}
                     if delta.get("type") == "text_delta" and delta.get("text") and not ev.get("parent_tool_use_id"):
@@ -1364,6 +1366,7 @@ class ChatSession:
                     {"ms": ev.get("duration_ms"),
                      "error": bool(ev.get("is_error")) or refused,
                      "refused": refused, **({"answer": answer} if refused and not ev.get("is_error") else {}),
+                     **({"cut": True} if limited else {}),   # a message stopped at the output limit
                      "session_id": ev.get("session_id"),
                      "model": self.model_name,
                      # This wiki is cost-sensitive enough to draw injected
