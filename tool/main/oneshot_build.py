@@ -28,8 +28,8 @@ from common import errorlog, masked
 from common.powershell_syntax import syntax
 from fastapi import HTTPException
 
-from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_needs, oneshot_owner_data, oneshot_spec,
-               refactor_run, runtime, specs, work)
+from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_logs, oneshot_needs, oneshot_owner_data,
+               oneshot_spec, refactor_run, runtime, specs, work)
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -102,6 +102,8 @@ class Turn(work.Run):
                                     (done.get("meta") or {}).get("cost_usd"), time.time() - self.started_at))
             if mine:   # the owner answered the turn's question as it ended: the answer goes in now
                 owner().answered(store)
+        if mine and self.checked and self.stage == "build":   # the log copies its note named are read (plan 15b)
+            oneshot_logs.removed(self.repo)
 
     def unsent(self) -> None:
         """`work.begin` refused the turn before it took it: no model ran, so nothing is charged."""

@@ -176,10 +176,10 @@ def session(tmp_path: Path, job: Job, seen: dict):
     refused = owned_job.Refused
 
     class Look:
-        def __init__(self, root, name, disposable):
+        def __init__(self, root, name, disposable, own):
             self.folder, self.jobs, self.record = Path(root) / name, {}, {"jobs": {}}
             (self.folder / "evidence").mkdir(parents=True)
-            seen.update(disposable=disposable)
+            seen.update(disposable=disposable, own=own)
 
         def start(self, key, argv, cwd, extra, halt=None, output=None, gate=None, ready=None):
             if seen.get("refuse"):
@@ -188,6 +188,9 @@ def session(tmp_path: Path, job: Job, seen: dict):
             seen["evidence"] = self.folder / "evidence"
             seen.update(key=key, argv=argv, cwd=cwd, extra=extra)
             self.jobs[key] = job
+            if ready is not None and seen.get("ready"):   # the root suspended: what runs before it does
+                self.record["jobs"].setdefault(key, {"root": {"pid": 4242}, "members": []})
+                ready()
 
         def observe(self):
             pass
@@ -195,8 +198,8 @@ def session(tmp_path: Path, job: Job, seen: dict):
     from contextlib import contextmanager
 
     @contextmanager
-    def look(root, name, disposable=False):   # as `desktop_session.look`: no desktop of its own to ask for
-        yield Look(root, name, disposable)
+    def look(root, name, disposable=False, own=False):   # as `desktop_session.look`, its desktop only noted
+        yield Look(root, name, disposable, own)
 
     return types.SimpleNamespace(look=look, Halted=type("Halted", (Exception,), {}), Refused=refused)
 
@@ -215,7 +218,7 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
         with product.running(s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "auto") as build:
             assert not job.ended
     data = product.folder(s) / "data"
-    assert seen["disposable"] and seen["key"] == "app"   # auto too: on the owner's screen, never out of sight
+    assert seen["disposable"] and seen["own"] and seen["key"] == "app"   # the server's own: a desktop of its own
     assert Path(seen["argv"][0]).name == "app.exe" and product.folder(s) in Path(seen["argv"][0]).parents
     assert seen["argv"][1:] == ["--data", str(data)] and data.is_dir()
     assert seen["extra"]["ONESHOT_MEASURE"] == "auto" and seen["extra"]["BUDGET_URL"] == "https://example.test/live"
@@ -232,7 +235,7 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
             patch.object(product, "vouched", lambda pids, url, status=False: True):
         with product.running(s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "owner", build) as same:
             assert same == build
-    assert seen["disposable"] and seen["extra"]["ONESHOT_MEASURE"] == "owner"   # the owner's own screen
+    assert seen["disposable"] and not seen["own"] and seen["extra"]["ONESHOT_MEASURE"] == "owner"   # the owner's screen
     assert seen["argv"][0] == str(Path(build["folder"]) / "app.exe")   # the copy that passed
     assert (data / "kept.txt").read_text(encoding="utf-8") == "sign-in"   # one data folder for the whole run
     (Path(build["folder"]) / "app.exe").write_bytes(b"changed")   # the frozen copy itself changed
@@ -242,6 +245,66 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
                 product.running(s, plan, tree, env, halt, tmp_path / "o.log", {}, "owner", build):
             pass
     assert product.changed(None) and product.changed({"identity": ""})
+
+
+class Watch:
+    """A stand-in for `look_watch.Watch`: `start` notes the job it got while the root is suspended, and with
+    `failing` set the muting fails then, or, with `later`, once the program answers."""
+
+    made: list = []
+    closed = False   # the look's desktop closed by then
+
+    def __init__(self, look):
+        self.look, self.job, self.failure, self.stopped = look, None, "", None
+        Watch.made.append(self)
+
+    def start(self, job):
+        self.job = job
+        if Watch.failing == "start":
+            raise ValueError("프로그램의 소리를 막지 못해 띄우지 않았다 — 출력 장치에 알림을 걸지 못했다")
+        if Watch.failing == "later":
+            self.failure = "프로세스 4242 의 소리 세션이 음소거되기 전에 이미 소리를 내고 있었다"
+
+    def stop(self):   # first stop: (the program's job ended by then, the look's desktop closed by then)
+        self.stopped = self.stopped or (bool(self.job and self.job.ended), Watch.closed)
+
+
+def test_the_servers_own_launch_is_muted_before_it_runs_and_a_failed_mute_ends_it(at_measure, tmp_path):  # noqa: F811
+    tree, _ = at_measure
+    s, plan = spec(), {"app": program(tree), "inputs": []}
+    fake = types.SimpleNamespace(Watch=Watch)
+
+    def launch(mode, failing=None, passed=None):
+        Watch.made, Watch.failing, Watch.closed, seen, job = [], failing, False, {"ready": True}, Job()
+        answers = iter([None, 200])
+        stand_in = session(tmp_path, job, seen)
+        opened = stand_in.look
+
+        @contextlib.contextmanager
+        def look(*args, **options):   # the desktop closes as the look ends
+            with opened(*args, **options) as inner:
+                yield inner
+            Watch.closed = True
+        stand_in.look = look
+        with patch.dict(sys.modules, desktop_session=stand_in, look_watch=fake), \
+                patch.object(product, "answers", lambda url: next(answers)), \
+                patch.object(product, "vouched", lambda pids, url, status=False: True):
+            with product.running(s, plan, tree, {}, measure.Halted(), tmp_path / f"{mode}.log", {}, mode,
+                                 passed) as build:
+                assert product.WATCHING.get(s["repo"]) is (Watch.made[0] if Watch.made else None)
+        return seen, job, build
+
+    seen, job, build = launch("auto")   # the measurement's, a trial's and `serve_check`'s: all `auto`
+    assert seen["own"] and Watch.made[0].job is job
+    assert Watch.made[0].stopped == (True, False)   # after the program ended, before its desktop closes
+    assert s["repo"] not in product.WATCHING   # gone with the launch: `[보기]` has nothing to show
+    seen, _, _ = launch("owner", passed=build)   # the owner's round: their desktop, heard, no watch
+    assert not seen["own"] and Watch.made == []
+    with pytest.raises(ValueError, match="소리를 막지 못해 띄우지 않았다"):
+        launch("auto", "start")   # before the program ran: it never runs
+    with pytest.raises(ValueError, match="소리를 막지 못해 멈췄다 — .*이미 소리를 내고"):
+        launch("auto", "later")   # found playing: the launch ends with that reason, whatever the program did
+    assert Watch.made[0].stopped and s["repo"] not in product.WATCHING
 
 
 def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_path):  # noqa: F811 — the imported fixture
@@ -315,8 +378,8 @@ def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at
     opened = stand_in.look
 
     @contextlib.contextmanager
-    def look(root, name, disposable=False):   # its record write fails as the cleanup observes it
-        with opened(root, name, disposable) as inner:
+    def look(root, name, disposable=False, own=False):   # its record write fails as the cleanup observes it
+        with opened(root, name, disposable, own) as inner:
             inner.record = {"jobs": {"app": {"root": member, "members": [member], "proof": None}}}
             inner.observe = lambda: (_ for _ in ()).throw(OSError("record not written"))
             yield inner

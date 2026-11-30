@@ -112,6 +112,56 @@ def test_its_end_waits_as_the_runs_note_for_the_next_build_turn_with_the_program
     assert o["trials"][0]["status"] == "failed"
 
 
+def test_the_note_names_the_programs_log_copies(record):
+    o, _ = record
+    o["trials"] = [{"n": 4, "head": "abcdef1234567", "status": "running"}]
+    with patch.object(trial.oneshot_build, "send", lambda *a: None):
+        trial.ended("r", 4, {"status": "failed", "logs": ["- `C:\\Temp\\wiki-agent-oneshot\\r\\trial-4\\app.log`"]})
+    assert "trial-4\\app.log" in o["trial_note"] and "removed when this turn ends" in o["trial_note"]
+
+
+def test_the_view_serves_only_the_running_launch_and_only_on_this_pc(record, monkeypatch):
+    from fastapi import HTTPException
+
+    from main import oneshot_measure as measured
+
+    o, _ = record
+    frames = []
+    watch = SimpleNamespace(view=lambda: frames[-1] if frames else None)
+    here = SimpleNamespace(headers={"host": "127.0.0.1:19856"})
+    tunnel = SimpleNamespace(headers={"host": "127.0.0.1:19856", "cf-connecting-ip": "203.0.113.9"})
+    monkeypatch.setattr(measured.oneshot_spec, "spec_of", lambda repo: {"repo": repo, "oneshot": o})
+    monkeypatch.setitem(trial.RUNNING, "r", {"n": 2, "head": "b", "halt": object()})
+    monkeypatch.setitem(measured.product.WATCHING, "r", watch)
+
+    def code(kind, n, request=here):
+        try:
+            return measured.frame("r", kind, n, request).status_code
+        except HTTPException as exc:
+            return exc.status_code
+
+    assert code("trial", 2) == 204   # running, no frame yet
+    frames.append(b"\x89PNG")
+    response = measured.frame("r", "trial", 2, here)
+    assert response.body == b"\x89PNG" and response.media_type == "image/png"
+    assert code("trial", 2, tunnel) == 403   # never through the paired mobile tunnel
+    assert code("trial", 1) == 404 and code("measure", 2) == 404   # another launch than the one running
+    trial.RUNNING["r"] = {"n": 3, "head": "c", "halt": object()}   # replaced by the next trial
+    assert code("trial", 2) == 404
+    trial.RUNNING.pop("r")   # ended or stopped
+    assert code("trial", 3) == 404
+    halt = object()   # the server's own measurement, running now
+    monkeypatch.setitem(measured.HALTS, "r", halt)
+    monkeypatch.setitem(measured.RUNNING, "r", {"n": 5, "halt": halt, "mode": "auto"})
+    o["working"] = "measure"
+    assert code("measure", 5) == 200 and code("measure", 4) == 404
+    measured.RUNNING["r"] = {"n": 5, "halt": halt, "mode": "owner"}   # the owner's round runs on their own desktop
+    assert code("measure", 5) == 404
+    measured.product.WATCHING.pop("r")   # the launch ended: its watch went with it
+    measured.RUNNING["r"] = {"n": 5, "halt": halt, "mode": "auto"}
+    assert code("measure", 5) == 404
+
+
 def test_a_restart_after_the_result_and_before_its_turn_stops_the_run_for_resume(record):
     o, stops = record
     o.update(trial_note="The server ran trial measurement 1: passed.", working=None, stopped=None)

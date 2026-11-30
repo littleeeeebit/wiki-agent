@@ -268,6 +268,9 @@ export const api = {
   measureStart: (repo: string, head: string, n = 0) => post(`${base(repo)}/measure/start`, { head, n }).then(answer),
   measureStop: (repo: string) => post(`${base(repo)}/measure/stop`, {}).then(answer),
   trialStop: (repo: string, n: number) => post(`${base(repo)}/trial/stop?n=${n}`, {}).then(answer),
+  // [보기]: the newest frame of the server's own launch running now (plan 15b); 404 once it is not running.
+  viewFrame: (repo: string, kind: 'trial' | 'measure', n: number) =>
+    fetch(`${base(repo)}/view?kind=${kind}&n=${n}`, { cache: 'no-store' }),
   measureDecide: (repo: string, run: MeasureRun, approve: boolean, note: string) =>
     post(`${base(repo)}/measure/decide`, { head: run.head, n: run.n, approve, note }).then(answer),
   clip: (repo: string, n: number, name: string) => `${base(repo)}/measure/${n}/clips/${encodeURIComponent(name)}`,

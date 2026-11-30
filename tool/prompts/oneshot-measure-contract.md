@@ -47,15 +47,23 @@ script drives, so the window shows what the script does.
      settings, a sign-in, and any runtime or model it downloads. The server
      keeps that folder from one build to the next, so a download or a sign-in
      is done once. The server freezes the folder and starts the program in a
-     job of its own, on the owner's screen, for `auto` as for `owner`: the
-     owner sees its window and hears its sound in every measurement, so the
-     program plays through the speakers as it would for them, and what it
-     says also goes to the clips. The server starts the script without a
-     console window; the script starts each console helper of its own the
-     same way (`CREATE_NO_WINDOW`, or PowerShell's hidden window style),
-     never in a window of its own. The windows the owner
-     sees are the program's, and, in the owner's measurement, the browser
-     pages the `during` steps open.
+     job of its own. In `auto`, the server's own measurement, a trial and
+     the build check, it runs on a desktop of its own, every sound session
+     of its job muted from before it starts: it plays as it would for the
+     owner, but nothing reaches their screen or speakers, so what it says is
+     heard only in the clips. The owner can watch its window with [보기].
+     In `owner` it runs on the owner's desktop and they hear it. The program
+     opens its windows and sound as any program does; it never looks for
+     the desktop it is on, never mutes itself and never needs the
+     speakers to be heard. The server starts the script without a console
+     window; the script starts each console helper of its own the same way
+     (`CREATE_NO_WINDOW`, or PowerShell's hidden window style), never in a
+     window of its own. In the owner's measurement, the windows they see are
+     the program's and the browser pages the `during` steps open.
+   - The program's own log files under `{data}` whose names end `.log`,
+     `.txt` or `.jsonl` go to the next build turn: what each one gained
+     during the measurement, masked, up to 5 MB, newest first. Write the
+     program's diagnostics there, not only to its console.
 
    Either starts even when the owner has not given the inputs yet, and
    `health` answers 200 once it can take requests. The server starts it at

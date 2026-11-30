@@ -3,8 +3,9 @@ run, the program the owner installs (`running`), never a headless server.
 
 `docs/plans/oneshot/13-measure-the-product.md` is the design. `.wiki/measure.json` names the program in `app`: its
 `run` block, shaped as the PC app's (`oneshot_desktop.run_of`), and the local `health` address the program's own
-process answers once it is ready. The built copy is frozen (`oneshot_desktop.frozen`) and started in a job of its own
-on the owner's desktop, for the server's own measurement (`auto`) as for theirs (`owner`): nothing runs out of sight.
+process answers once it is ready. The built copy is frozen (`oneshot_desktop.frozen`) and started in a job of its own:
+the server's own launches (`auto`) on a desktop of their own, muted, watched with `[보기]`; the owner's (`owner`) on
+their desktop, heard (plan 15b).
 Its `{data}` is one folder kept for the whole run, so a sign-in or a download the program kept is still there for the
 next build. The program is told which measurement it is in by `ONESHOT_MEASURE`, as the script is.
 """
@@ -344,9 +345,14 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     exits or does not answer in time. `auto` freezes the built HEAD's copy anew; `owner` starts the copy the
     server's own measurement `passed`, unchanged, never a new one. Ended with everything it started after, its
     log copied to `log` for the kept folder to mask. A desktop that cannot be opened or cleaned is the owner's
-    to see to, never the build's (`RuntimeError`)."""
+    to see to, never the build's (`RuntimeError`).
+
+    The server's own launches (`auto`: its measurement, a trial and the build's `serve_check`) run on a desktop
+    of their own, muted from before the program runs, and watched in `WATCHING` for `[보기]` (plan 15b); the owner's
+    round runs on the owner's desktop, heard."""
 
     import desktop_session   # Windows only, as a PC app is
+    import look_watch
     import owned_job
 
     app = plan["app"]
@@ -379,13 +385,28 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
             jobs = look.record["jobs"]
             holder.ended({**((jobs.get("app") or {}).get("proof") or {"total": None, "joined": 0}), "clean": False},
                          [m for entry in jobs.values() for m in entry["members"]])
+    own, watch = mode == "auto", None
+
+    def ready() -> None:   # the root still suspended: the holder told, then the muting in place before it runs
+        if holder is not None:
+            holder.root(look.record["jobs"]["app"]["root"])
+        if watch is not None:
+            watch.start(look.jobs["app"])
+
+    def unmuted() -> None:   # a muting failure has ended the program already: its reason, never its exit's
+        if watch is not None and watch.failure:
+            raise ValueError(f"PC 프로그램의 소리를 막지 못해 멈췄다 — {watch.failure}")
+
     try:
-        with desktop_session.look(root / "looks", f"measure-{mode}-{uuid.uuid4().hex[:12]}", disposable=True) as look:
+        with desktop_session.look(root / "looks", f"measure-{mode}-{uuid.uuid4().hex[:12]}", disposable=True,
+                                  own=own) as look:
+            if own:
+                watch = look_watch.Watch(look)
+                WATCHING[spec["repo"]] = watch
             try:
                 try:
                     look.start("app", argv, copy / launch["cwd"], extra, halt=halt, output=output.writer,
-                               gate=getattr(halt, "gate", None),
-                               **({"ready": lambda: holder.root(look.record["jobs"]["app"]["root"])} if holder else {}))
+                               gate=getattr(halt, "gate", None), ready=ready)
                 except owned_job.Unrunnable as exc:   # Windows would not run this program: the build's to fix
                     raise ValueError(f"PC 프로그램을 띄우지 못했다 — {masked(str(exc), hide)}") from None
                 finally:
@@ -395,6 +416,7 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
                 while True:
                     if halt.is_set():
                         raise ValueError("사람이 멈췄다")
+                    unmuted()
                     if job.finished():
                         raise ValueError(f"PC 프로그램이 떠 있지 않고 끝났다 — {output.text(5)[-1500:].strip() or '(출력 없음)'}")
                     if answers(app["health"]) == 200:
@@ -413,6 +435,8 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
                 look.observe()
                 job = look.jobs.get("app")
                 end = job.end(END_SECONDS) if job is not None else {"clean": True}
+                if watch is not None:   # muted to the program's end; its frame thread lets the desktop close
+                    watch.stop()
                 if holder is not None and job is not None:
                     holder.ended(end)
                 try:   # only the masked text is ever written, here, for the kept folder
@@ -422,6 +446,7 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
                     pass   # no log is kept: the measurement says what it says without it
                 if not end["clean"]:
                     raise RuntimeError(f"PC 프로그램을 끝내지 못했다 — {'; '.join(end['reasons'])}")
+                unmuted()   # whatever the script made of a program the muting ended, the reason is the muting
             try:
                 why = oneshot_desktop.altered(build)
             except (OSError, ValueError) as exc:   # the host could not read the copy: never shown as changed
@@ -439,3 +464,10 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
         raise
     finally:
         output.writer.close()   # a desktop refused before the start: the reader still ends
+        if watch is not None:   # every other way out: stopped once more, a no-op after the first
+            watch.stop()
+            if WATCHING.get(spec["repo"]) is watch:
+                WATCHING.pop(spec["repo"])
+
+
+WATCHING: dict = {}   # by repository, the watch of the server's own launch running now (`look_watch.Watch`)

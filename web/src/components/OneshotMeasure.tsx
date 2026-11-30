@@ -132,11 +132,12 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
         </p>
       ) : <p>PR #1 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
       <p>{!owner ? (plan?.app
-        ? 'PC 프로그램 창이 wiki-agent 가 도는 PC 화면에 뜬다. 서버가 혼자 재는 중이니 창을 닫거나 조작하지 않는다. 보고 들을 수만 있다. 할 일은 없다.'
+        ? 'PC 프로그램은 화면에 보이지 않는 자기 데스크톱에서 소리 없이 돈다. 서버가 혼자 재는 중이라 할 일은 없다. [보기]로 창을 볼 수 있고, 소리는 끝난 뒤 클립으로 듣는다.'
         : '서버가 백엔드를 띄워 혼자 잰다. 할 일은 없다.')
         : run?.ended ? '재기는 끝났다. 더 할 일은 없다. 결과가 뜨기를 기다린다.'
           : !run?.cut ? '아직 할 일은 없다. 실측이 시작되면 이 줄이 바뀐다.'
             : plan?.app ? '화면에 뜬 프로그램을 보고 소리를 듣는다.' : '아래 단계를 한다.'}</p>
+      {!owner && plan?.app && run && !run.ended && <Viewer key={run.n} repo={repo} kind="measure" n={run.n} />}
       {owner && !run?.ended && during.length > 0 && <>   {/* now only once the script runs, which opens what they need */}
         <p>{run?.cut ? '지금 할 일:' : '프로그램이 뜨고 실측이 시작되면 할 일:'}</p><Steps steps={during} /></>}
       {measured.length > 0 && (
@@ -152,6 +153,47 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
         : '끝나면: 모두 통과하면 주인 실측을 부른다. 통과하지 못한 항목이 있으면 보통은 빌드 에이전트가 그 항목만 고치고 서버가 다시 잰다.'}
         {' '}실패가 회차 한도에 닿거나 스크립트가 넣은 입력이 틀렸다고 하면 멈추고, 이 화면 위에 이유와 누를 버튼이 뜬다.</p>
     </section>
+  )
+}
+
+/** [보기] on the server's own launch running now (plan 15b): its windows' newest frame every half second, asked
+ *  only while open. It closes when the page leaves, and when the server refuses it: the launch ended, stopped
+ *  or was replaced. Nothing is kept. */
+function Viewer({ repo, kind, n }: { repo: string; kind: 'trial' | 'measure'; n: number }) {
+  const [open, setOpen] = useState(false)
+  const [src, setSrc] = useState('')
+  const [said, setSaid] = useState('')
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    let url = ''
+    const tick = async () => {
+      if (!alive) return
+      const r = await api.viewFrame(repo, kind, n).catch(() => null)
+      if (!alive) return
+      if (!r || !r.ok) { setOpen(false); setSaid(r?.status === 403 ? '이 PC 의 앱 화면에서만 볼 수 있다.' : '실측이 끝나 보기를 닫았다.'); return }
+      if (r.status === 200) {
+        const next = URL.createObjectURL(await r.blob())
+        if (!alive) { URL.revokeObjectURL(next); return }
+        if (url) URL.revokeObjectURL(url)
+        url = next
+        setSrc(next)
+      }
+      setTimeout(() => void tick(), 500)
+    }
+    void tick()
+    return () => { alive = false; if (url) URL.revokeObjectURL(url); setSrc('') }
+  }, [open, repo, kind, n])
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-3">
+        <Btn onClick={() => { setSaid(''); setOpen((v) => !v) }}>{open ? '보기 닫기' : '보기'}</Btn>
+        {said && <span className="text-muted-foreground">{said}</span>}
+      </div>
+      {open && (src
+        ? <img src={src} alt="실측 중인 PC 프로그램 창" className="max-w-full rounded border border-border" />
+        : <p className="text-muted-foreground">프로그램 창을 기다리는 중</p>)}
+    </div>
   )
 }
 
@@ -381,6 +423,7 @@ export function Trials({ repo, view, busy, act }: { repo: string; view: SpecView
         <p className="tabular-nums">{t.running.n}회차 · {t.running.head.slice(0, 12)} · {clock(t.running.ts)}에 시작
           {t.running.gpu != null && ` · GPU 대기 중 — ${typeof t.running.gpu === 'number' ? `앞에 ${t.running.gpu}개` : t.running.gpu}`}</p>
       )}
+      {t.running && <Viewer key={t.running.n} repo={repo} kind="trial" n={t.running.n} />}
       <ul className="flex flex-col gap-1">
         {t.trials.filter((x) => x.n !== t.running?.n).map((x) => (
           <li key={x.n} className="tabular-nums">
