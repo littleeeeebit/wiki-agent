@@ -34,7 +34,7 @@ LOCAL = "localhost,127.0.0.1,::1"
 CHUNK = 16 * 1024
 BURST = 0.05   # seconds of the ceiling a quiet line may spend at once: a start never runs at line speed
 IDENTITY = "http://netcap.invalid/identity"   # the proxy answers this itself, with its record's token
-IDLE = 600   # seconds a direction may carry nothing before its connection is ended: a host that never closes is let go
+IDLE = 600   # seconds a connection may carry nothing either way before it is ended: a host that never closes is let go
 
 
 def home() -> Path:
@@ -96,12 +96,23 @@ class Bucket:
             await asyncio.sleep(min(0.25, (n - self.tokens) / self.rate))
 
 
-async def _pipe(reader, writer, bucket: Bucket | None) -> None:
+async def _pipe(reader, writer, bucket: Bucket | None, moved: list | None = None) -> None:
     """One direction, to its end: a clean end is passed on as that direction's end alone (a half-close), so the
-    other direction still carries what answers it; the caller closes both once both are done."""
+    other direction still carries what answers it; the caller closes both once both are done. `moved` is the
+    connection's last activity, shared by both directions: a quiet direction beside a busy one is never idle."""
 
+    moved = moved or [time.monotonic()]
     try:
-        while data := await asyncio.wait_for(reader.read(CHUNK), IDLE):
+        while True:
+            try:
+                data = await asyncio.wait_for(reader.read(CHUNK), IDLE / 4)
+            except asyncio.TimeoutError:
+                if time.monotonic() - moved[0] < IDLE:
+                    continue
+                raise
+            if not data:
+                break
+            moved[0] = time.monotonic()
             if bucket:
                 await bucket.take(len(data))
             writer.write(data)
@@ -170,7 +181,8 @@ async def _client(reader, writer, bucket: Bucket, token: str = "") -> None:
     # it, and one that broke off before its body was sent ends it.
     try:
         if method.upper() == "CONNECT":
-            await asyncio.gather(_pipe(reader, up_writer, None), _pipe(up_reader, writer, bucket))
+            moved = [time.monotonic()]
+            await asyncio.gather(_pipe(reader, up_writer, None, moved), _pipe(up_reader, writer, bucket, moved))
         else:
             up = asyncio.ensure_future(_body(reader, up_writer, length))
             down = asyncio.ensure_future(_pipe(up_reader, writer, bucket))
@@ -359,10 +371,22 @@ def prefixed(command: str, dialect: str, url: str) -> str:
         return "export " + " ".join(f"{k}='{v}'" for k, v in pairs) + "; " + command
     # PowerShell's `using` statements and a script `param` block (with its attributes) must come before any other
     # statement, past comments: such a call is left as it was, never reordered.
-    rest = command
-    while m := re.match(r"\s*(<#.*?#>|#[^\n]*)", rest, re.S):
-        rest = rest[m.end():]
-    if re.match(r"\s*(using\s|(\[[^\]]*\]\s*)*param\s*\()", rest, re.I):
+    rest = command.lstrip()
+    while rest[:1] in ("#", "<", "["):
+        if m := re.match(r"<#.*?#>|#[^\n]*", rest, re.S):
+            rest = rest[m.end():].lstrip()
+            continue
+        if rest[:1] != "[":
+            break
+        depth = 0   # an attribute, with the brackets of a type literal inside it (`[OutputType([string])]`)
+        for end, ch in enumerate(rest):
+            depth += {"[": 1, "]": -1}.get(ch, 0)
+            if not depth:
+                break
+        if depth:
+            break
+        rest = rest[end + 1:].lstrip()
+    if re.match(r"(using\s|param\s*\()", rest, re.I):
         return command
     return "".join(f"$env:{k}='{v}'; " for k, v in pairs) + command
 

@@ -228,8 +228,10 @@ def test_powershell_that_must_open_with_using_or_param_is_left_as_it_was():
     url = "http://127.0.0.1:9"
     for script in ("using namespace System\ncurl.exe --version", "using namespace System; curl.exe --version",
                    "<# Notes #>\nusing namespace System\ncurl.exe --version", "# a note\nusing module X\nx",
-                   "[CmdletBinding()]\nparam($x)\n$x", "param($x) $x"):
+                   "[CmdletBinding()]\nparam($x)\n$x", "param($x) $x",
+                   "[CmdletBinding()]\n[OutputType([string])]\nparam([string]$x)\n$x"):
         assert netcap.prefixed(script, "ps", url) == script, script
+    assert netcap.prefixed("[string]$v = 'x'; curl.exe $v", "ps", url).startswith("$env:")   # a cast, not a param
     out = netcap.prefixed("# fetch it\ncurl.exe --version", "ps", url)
     assert out.startswith("$env:HTTP_PROXY='http://127.0.0.1:9'; ") and out.endswith("# fetch it\ncurl.exe --version")
 
@@ -420,6 +422,27 @@ def test_a_plain_request_whose_client_only_finished_sending_still_gets_its_answe
         return await asyncio.wait_for(reader.read(), 2)
 
     assert asyncio.run(_through(origin, send)).endswith(b"reply")
+
+
+def test_a_tunnel_quiet_one_way_is_not_idle_while_the_other_way_carries(monkeypatch):
+    monkeypatch.setattr(netcap, "IDLE", 0.4)
+
+    async def origin(reader, writer):
+        try:
+            for _ in range(24):   # 1.2 s of a slow download, past the idle limit, the client sending nothing
+                writer.write(b"x")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+        finally:
+            writer.close()
+
+    async def send(reader, writer, port):
+        writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        await writer.drain()
+        await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 2)
+        return await asyncio.wait_for(reader.read(), 4)
+
+    assert asyncio.run(_through(origin, send)) == b"x" * 24
 
 
 def test_a_start_not_ready_in_time_is_ended_before_the_lock_is_let_go(tmp_path, monkeypatch):

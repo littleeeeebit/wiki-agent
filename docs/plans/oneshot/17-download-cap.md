@@ -39,8 +39,9 @@ change it.
 - Plain HTTP carries one request per connection. The proxy forwards the request with `Connection: close` and its
   body by its length as it comes after the head, so an `Expect: 100-continue` upload works and nothing is held in
   memory. It never forwards a second request to the first request's host, and refuses a chunked request body. A
-  client that only finished sending still gets its answer, in a tunnel or a plain request. A direction that carries
-  nothing for 10 minutes ends its connection, so a host that never closes is let go.
+  client that only finished sending still gets its answer, in a tunnel or a plain request. A connection that carries
+  nothing either way for 10 minutes is ended, so a host that never closes is let go, while a long download whose
+  client sends nothing keeps going.
 - `0` in the setting means no ceiling. The proxy then passes traffic through unthrottled, and the path stays the
   same.
 
