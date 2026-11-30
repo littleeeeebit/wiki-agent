@@ -60,6 +60,64 @@ def test_a_maintenance_task_never_switches_the_running_checkout(tmp_path, monkey
     assert (head, base, extra) == (git(repo, "rev-parse", "HEAD"), "main", {"workspace_mode": "worktree"})
 
 
+def started_task(tmp_path, *, unpushed=False):
+    """A main checkout on `main` whose task `half-done` was started in it and pushed, with its spec."""
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    main = tmp_path / "wiki-agent"
+    main.mkdir()
+    git(main, "init", "-q", "-b", "main")
+    (main / "README.md").write_text("x", encoding="utf-8")
+    git(main, "add", ".")
+    git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
+    git(main, "remote", "add", "origin", str(origin))
+    git(main, "push", "-q", "origin", "main")
+    git(main, "switch", "-q", "-c", "half-done")
+    (main / "work.txt").write_text("half", encoding="utf-8")
+    git(main, "add", ".")
+    git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "half")
+    git(main, "push", "-q", "origin", "half-done")
+    if unpushed:
+        git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "unpushed")
+    git(main, "switch", "-q", "main")
+    spec = {"id": "half-done", "repo": "wiki-agent", "state": "작업 중", "worktree": str(main), "branch": "half-done",
+            "workspace_mode": "branch", "history": [{"ts": 1.0}]}
+    maintenance_app.write(main / "raw/specs/wiki-agent/half-done.json", spec)
+    return main
+
+
+def test_move_carries_a_started_task_into_the_clone(tmp_path):
+    main = started_task(tmp_path)
+    (main / "raw/work/wiki-agent").mkdir(parents=True)
+    (main / "raw/work/wiki-agent/half-done.jsonl").write_text(
+        json.dumps({"role": "user", "text": "Start.", "path": str(main)}) + "\n", encoding="utf-8")
+    clone = maintenance_app.setup(main, build=False)
+
+    tree = maintenance_app.move("half-done", main)
+
+    assert tree == clone.parent / "wiki-agent-worktrees" / "half-done"
+    assert (tree / "work.txt").read_text(encoding="utf-8") == "half"
+    assert git(clone, "branch", "--show-current") == "main", "the clone's own checkout stays put"
+    moved = json.loads((clone / "raw/specs/wiki-agent/half-done.json").read_text(encoding="utf-8"))
+    assert (moved["worktree"], moved["workspace_mode"], moved["state"]) == (str(tree), "worktree", "작업 중")
+    row = json.loads((clone / "raw/work/wiki-agent-worktrees/half-done.jsonl").read_text(encoding="utf-8"))
+    assert row["path"] == str(tree), "`work.recall` reads rows by the task's checkout"
+    assert not (main / "raw/specs/wiki-agent/half-done.json").exists()
+    [kept] = (main / "raw/specs/wiki-agent/dropped").glob("half-done.*.json")
+    assert json.loads(kept.read_text(encoding="utf-8"))["moved_to"] == str(clone)
+    with pytest.raises(ValueError, match="그런 작업이 없습니다"):
+        maintenance_app.move("half-done", main)
+
+
+def test_move_refuses_a_branch_with_unpushed_commits(tmp_path):
+    main = started_task(tmp_path, unpushed=True)
+    clone = maintenance_app.setup(main, build=False)
+
+    with pytest.raises(ValueError, match="푸시한 뒤"):
+        maintenance_app.move("half-done", main)
+    assert (main / "raw/specs/wiki-agent/half-done.json").is_file() and not (clone / "raw/specs").exists()
+
+
 def test_a_failed_build_leaves_nothing_to_block_the_retry(tmp_path, monkeypatch):
     main = tmp_path / "wiki-agent"
     (main / "web").mkdir(parents=True)
