@@ -30,7 +30,7 @@ import gpu_queue
 import owner_data
 
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_measure as measured, oneshot_spec, runtime, specs, work
-from . import oneshot_measure_app as product, oneshot_owner_data
+from . import oneshot_measure_app as product, oneshot_needs, oneshot_owner_data
 
 router = APIRouter()
 BLOCK = "measure-request"
@@ -124,14 +124,18 @@ def seeded(spec: dict) -> str:
     return ""
 
 
-def linked(root: Path, what: str) -> str:
+def linked(root: Path, what: str, hard: bool = False) -> str:
     """Why `root`, itself or anything inside it, is a link or junction that could lead into the measurement's
-    data; `""` when none is."""
+    data, or with `hard` a file it shares by hard link, whose writes would land in the other name too; `""` when
+    none is."""
+
+    def joined(p: Path) -> bool:
+        return p.is_symlink() or is_junction(p) or hard and p.is_file() and os.stat(p).st_nlink > 1
 
     if root.is_symlink() or is_junction(root):
         return f"{what} `{root}` 가 링크다 — 실측 데이터에 닿을 수 있어 시험 실측을 하지 않았다"
     for top, dirs, files in os.walk(root):
-        if hit := next((n for n in dirs + files if (p := Path(top) / n).is_symlink() or is_junction(p)), None):
+        if hit := next((n for n in dirs + files if joined(Path(top) / n)), None):
             return f"{what} 안의 `{Path(top) / hit}` 가 링크다 — 실측 데이터에 닿을 수 있어 시험 실측을 하지 않았다"
     return ""
 
@@ -147,6 +151,17 @@ def saved(repo: str, n: int, **fields) -> dict:
         o = oneshot_spec.spec_of(repo)["oneshot"]
         trials = [{**t, **fields} if t["n"] == n else t for t in o.get("trials") or []]
         return oneshot_spec.saved(repo, oneshot={"trials": trials})["oneshot"]
+
+
+def closed(repo: str, n: int, fields: dict) -> dict:
+    """Trial `n` ended with `fields`, the run no longer `working` on it and its note waiting, in one write: a
+    restart never finds an ended trial without its note."""
+
+    with oneshot._lock:
+        o = oneshot_spec.spec_of(repo)["oneshot"]
+        t = {**entry(o, n), **fields}
+        return oneshot_spec.saved(repo, oneshot={"trials": [t if x["n"] == n else x for x in o["trials"]],
+                                                 "working": None, "trial_note": note(t)})["oneshot"]
 
 
 def taken(path: Path, run, spec: dict, final: str, stage: str):
@@ -244,9 +259,7 @@ def unsettled(repo: str, n: int, why: str) -> None:
         if entry(o, n).get("status") not in ("queued", "running"):
             return
         status = "interrupted" if runtime.stopping.is_set() else "failed"
-        t = {**entry(o, n), "status": status, "error": why, "ended": time.time()}
-        oneshot_spec.saved(repo, oneshot={"trials": [t if x["n"] == n else x for x in o["trials"]],
-                                          "working": None, "trial_note": note(t)})
+        closed(repo, n, {"status": status, "error": why, "ended": time.time()})
         if not o.get("stopped"):   # `holding` may have stopped the run itself, with its own reason
             oneshot_spec.store(repo).stop("restart" if status == "interrupted" else "block",
                                           f"{why} — `[재개]` 하면 다음 빌드 턴에 알린다")
@@ -259,10 +272,16 @@ def run(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, halt, b
     try:
         fields = measuring(repo, store, spec, tree, o, record, halt, box)
     except Exception as exc:  # noqa: BLE001 -- ended as any result is: the watch's verdict and a stop still count
-        fields = {"status": "failed", "error": masked(f"{type(exc).__name__}: {exc}", box.get("hide"))}
+        fields = {"status": "failed", "error": hidden(f"{type(exc).__name__}: {exc}", box)}
     finally:   # masked with the trial's secrets once they are known, as the measurement masks its own
-        box["watch"] = masked(owner_data.reason(watch.close()), box.get("hide"))
+        box["watch"] = hidden(owner_data.reason(watch.close()), box)
     return later(repo, record["n"], watched(fields, box["watch"]), halt)
+
+
+def hidden(text: str, box: dict) -> str:
+    """`text` masked with every secret the trial's gate and launch carry, as far as they are known yet."""
+
+    return masked(masked(text, box.get("hide")), box.get("gate"))
 
 
 def watched(fields: dict, seen: str | None) -> dict:
@@ -286,10 +305,16 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
     out = store.folder / "trial" / f"t{record['n']}-{record['head'][:12]}"
     if why := apart(spec, store.folder, out):
         return {"status": "failed", "error": why}
+    try:   # every secret the gate and the launch carry masks the watch's verdict from here on, an early exit's too
+        env, hide = measured.env_of(spec, plan)
+    except ValueError as exc:
+        return {"status": "failed", "error": str(exc)}
+    chain = oneshot_build.toolchain(spec)
+    box["hide"], box["gate"] = hide, oneshot_needs.hidden(spec, chain)
     notes: list[str] = []
     began = time.time()
     verdict = oneshot_build.judged(tree, Quiet(halt=halt, notes=notes, chat=SimpleNamespace(id="", parent_id="")),
-                                   spec, [gate], oneshot_build.toolchain(spec))
+                                   spec, [gate], chain)
     if halt.is_set():
         return {"status": "stopped"}
     if not verdict["ok"]:
@@ -301,19 +326,14 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
         return {"status": "gate", "error": why}
     program = tree / (run.get("folder") or ".") / run["program"]   # the gate's output, as `built` reads it
     written = os.path.getmtime(program) if program.is_file() else None
-    try:
-        env, hide = measured.env_of(spec, plan)
-    except ValueError as exc:
-        return {"status": "failed", "error": str(exc)}
-    box["hide"] = hide
     env[product.MODE] = "auto"
     raw = out.with_name(out.name + ".raw")
     if why := apart(spec, store.folder, out):   # again after the gate, before anything is cleared or copied
         return {"status": "failed", "error": why}
     if why := measured.fresh(out, raw):
         return {"status": "failed", "error": why}
-    try:
-        if why := seeded(spec):
+    try:   # the whole kept data tree, settings from an earlier trial included, before every launch (`app` is
+        if why := seeded(spec) or linked(folder(spec) / "data", "시험 실측 데이터", hard=True):   # copied afresh)
             return {"status": "failed", "error": why}
     except OSError as exc:
         return {"status": "failed", "error": f"시험 실측의 런타임을 복사하지 못했다 — {exc}"}
@@ -365,16 +385,14 @@ def ended(repo: str, n: int, fields: dict, halt=None):
             fields = {**fields, "status": "stopped"}
         if fields["status"] == "stopped" and runtime.stopping.is_set():
             fields = {**fields, "status": "interrupted"}
-        o = saved(repo, n, ended=time.time(), **fields)
+        # The result waits as the run's own state, saved in the one write that ends the trial: the next build turn
+        # `send` starts takes it, whether this handoff sends it, a rewrite the owner's words started does, or
+        # `[재개]` after a busy tree or a restart (`interrupted`).
+        closed(repo, n, {**fields, "ended": time.time()})
         if fields["status"] in ("stopped", "interrupted"):
-            oneshot_spec.saved(repo, oneshot={"working": None, "trial_note": note(entry(o, n))})
             oneshot_spec.store(repo).stop("restart" if fields["status"] == "interrupted" else "block",
                                           f"시험 실측 {n}이 멈췄다 — `[재개]` 하면 다음 빌드 턴에 알린다")
             return None
-        # The result waits as the run's own state, as a stopped trial's does: the next build turn `send` starts
-        # takes it, whether this handoff sends it, a rewrite the owner's words started does, or `[재개]` after a
-        # busy tree or a restart (`interrupted`).
-        oneshot_spec.saved(repo, oneshot={"working": None, "trial_note": note(entry(o, n))})
 
     def then() -> None:
         with oneshot._lock:   # one step against `stop`: the trial's stop is taken, or the handoff is, never both
@@ -426,8 +444,7 @@ def interrupted(repo: str, o: dict) -> None:
                                                  "다음 빌드 턴에 알린다")
     for t in o.get("trials") or []:
         if t.get("status") in ("queued", "running"):
-            o = saved(repo, t["n"], status="interrupted", error="서버가 시험 실측 도중 멈췄다", ended=time.time())
-            oneshot_spec.saved(repo, oneshot={"working": None, "trial_note": note(entry(o, t["n"]))})
+            closed(repo, t["n"], {"status": "interrupted", "error": "서버가 시험 실측 도중 멈췄다", "ended": time.time()})
             oneshot_spec.store(repo).stop("restart", f"서버가 시험 실측 {t['n']} 도중 멈췄다 — `[재개]` 하면 다음 "
                                                      "빌드 턴에 알린다")
 

@@ -26,10 +26,14 @@ from pathlib import Path
 # command text again.
 ASSIGN = re.compile(r"(?:^|[;&|(){}\n`]|\b(?:then|do|else|elif|if|while|until|time)\s|!\s)\s*"
                     r"(?:[A-Za-z_]\w*=\S*\s+)*ONESHOT_MEASURE="
-                    # PowerShell: `$env:` and `${env:}` with every assignment operator, and the `env:` drive's items
-                    r"|\$(?:env:ONESHOT_MEASURE\b|\{env:ONESHOT_MEASURE\})\s*(?:[-+*/%]|\?\?)?=(?!=)"
-                    r"|\b(?:Set-Item|New-Item|Set-Content|Add-Content|Clear-Item|Remove-Item|si|ni|sc|ac|ri|del)\b"
-                    r"[^;\n|]*?\benv:[\\/]?ONESHOT_MEASURE\b", re.I)
+                    # PowerShell: `$env:` and `${env:}` with every assignment operator
+                    r"|\$(?:env:ONESHOT_MEASURE\b|\{env:ONESHOT_MEASURE\})\s*(?:[-+*/%]|\?\?)?=(?!=)", re.I)
+# The `env:` drive's item cmdlets, judged on their parsed words: a quoted path is still the path, and a command
+# that only prints the words (`Write-Output Set-Item env:…`) is not the cmdlet.
+ITEMS = {"set-item", "new-item", "set-content", "add-content", "clear-item", "remove-item", "copy-item",
+         "move-item", "rename-item", "si", "ni", "sc", "ac", "cli", "ri", "del", "erase", "rm", "rd", "cpi",
+         "copy", "cp", "mi", "move", "mv", "rni", "ren"}
+DRIVE = re.compile(r"(?:-\w+:)?env:[\\/]?ONESHOT_MEASURE", re.I)
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
 # Read left to right, so a quote inside a comment or a `#` inside a quote is what the shell takes it for: a
 # PowerShell block comment, a quoted text, or a line comment.
@@ -91,6 +95,8 @@ def sets(text: str, found: list[list[str]]) -> bool:
     for words in found:
         name = gpu_job.name(words[0])
         if name in SETS and any(NAMED.match(w) for w in words[1:]):
+            return True
+        if name in ITEMS and any(DRIVE.fullmatch(w) for w in words[1:]):
             return True
         if name in SHELLS and any(assigns(w) for w in words[1:]):
             return True

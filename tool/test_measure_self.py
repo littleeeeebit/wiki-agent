@@ -44,6 +44,8 @@ def call(tool, command, top, contract=CONTRACT, exe=None, host="claude"):
     ("PowerShell", "${env:ONESHOT_MEASURE} = 'auto'"),
     ("PowerShell", "$env:ONESHOT_MEASURE ??= 'auto'"),
     ("PowerShell", "Set-Item env:ONESHOT_MEASURE auto"),
+    ("PowerShell", "Set-Item -Path 'env:ONESHOT_MEASURE' -Value auto"),
+    ("PowerShell", "New-Item -Path Env:\\ONESHOT_MEASURE -Value 1"),
 ])
 def test_each_spelling_of_the_variable_is_refused(tree, tool, command):
     assert "ONESHOT_MEASURE" in call(tool, command, tree[0])
@@ -78,6 +80,8 @@ def test_a_search_for_the_name_is_no_assignment(tree):
     assert not call("PowerShell", "<# never: $env:ONESHOT_MEASURE = 'auto' #> npm ci", top)
     assert not call("PowerShell", "<# it's\n[Environment]::SetEnvironmentVariable('ONESHOT_MEASURE', 1) #> npm ci", top)
     assert not call("PowerShell", "$env:ONESHOT_MEASURE -eq 'auto'", top)   # a comparison reads it
+    assert not call("PowerShell", "Write-Output Set-Item env:ONESHOT_MEASURE", top)   # printed, never run
+    assert not call("PowerShell", "Get-Item env:ONESHOT_MEASURE", top)
     assert call("Bash", "bash -c 'ONESHOT_MEASURE=auto node x.mjs'", top)   # a nested shell's text assigns it
 
 

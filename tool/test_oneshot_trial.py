@@ -281,3 +281,34 @@ def test_a_build_turn_closes_with_the_request():
 
     block = oneshot_build.CLOSES["build"]
     assert re.compile(rf"^```(?:done-report|disposition|{block})[ \t]*\r?$", re.M).search(REQUEST)
+
+
+def test_an_end_saves_the_trial_and_its_waiting_note_in_one_write(record):
+    o, _ = record
+    o["trials"], o["working"] = [{"n": 1, "head": "a" * 12, "status": "running"}], "trial"
+    writes = []
+    real = trial.oneshot_spec.saved
+
+    def saved(repo, oneshot=None, **k):
+        writes.append(oneshot)
+        return real(repo, oneshot, **k)
+
+    with patch.object(trial.oneshot_spec, "saved", saved):
+        trial.ended("r", 1, {"status": "passed"})
+    assert len(writes) == 1 and writes[0]["trials"][0]["status"] == "passed" and writes[0]["trial_note"]
+    assert writes[0]["working"] is None
+
+
+def test_the_watchs_verdict_is_masked_with_the_gates_secrets_before_the_launchs_are_known():
+    box = {"gate": {"s3cret-token": "[N1]"}}
+    assert "s3cret-token" not in trial.hidden("wrote C:/x/s3cret-token.txt", box)
+
+
+def test_a_file_the_trial_data_shares_by_hard_link_is_refused(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "settings.sqlite3").write_bytes(b"x")
+    assert trial.linked(data, "d", hard=True) == ""
+    __import__("os").link(data / "settings.sqlite3", tmp_path / "elsewhere.sqlite3")
+    assert "settings.sqlite3" in trial.linked(data, "d", hard=True)
+    assert trial.linked(data, "d") == ""
