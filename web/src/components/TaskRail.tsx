@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { ModeSwitch, OneshotIcon } from '@/components/OneshotWindow'
 import { ProviderUsage } from '@/components/ProviderUsage'
 import { UpdateCard } from '@/components/UpdateCard'
+import { MainVerifyCard } from '@/components/VerifyMain'
 
 /** What the middle pane shows. */
 export type View = 'chat' | 'map' | 'architecture' | 'suite' | 'projects'
@@ -233,6 +234,7 @@ export function TaskRail(props: Props) {
         )}
       </nav>
 
+      <MainVerifyCard />
       <UpdateCard />
       <ProviderUsage />
 

@@ -68,6 +68,8 @@ def check() -> dict:
 
     if PACKAGED:
         return {"state": "current", "packaged": True}
+    if (WIKI / "raw" / "verifying.json").is_file():   # a maintenance fix is checked out on purpose (`verify_main`)
+        return {"state": "verifying", "running": STARTED[:7]}
     try:
         if git("fetch", "--quiet", "origin", "main", timeout=60).returncode:
             return {"state": "unknown"}
