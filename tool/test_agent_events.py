@@ -104,6 +104,28 @@ sys.stdin.read()
     assert not events[-1].meta["error"] and not events[-1].meta["refused"]
 
 
+def test_a_reply_the_cli_continued_past_the_output_ceiling_is_answered_whole(tree):
+    # The CLI's own shape (observed 2026-11-30): each cut is followed by a synthetic `LIMIT_HIT` message and the
+    # model writes on; `result` holds the last piece only. A design past 128K tokens came back as its tail.
+    fixture = '''import json, sys
+say = lambda m: print(json.dumps(m), flush=True)
+part = lambda t: say({"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}})
+cut = lambda: say({"type": "user", "isSynthetic": True, "message": {"role": "user", "content": [
+    {"type": "text", "text": "Output token limit hit. Resume directly."}]}})
+sys.stdin.readline()
+part("Checking."); say({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}})
+part('{"a": 1, '); cut(); part('"b": 2, '); cut(); part('"c": 3}')
+say({"type": "result", "result": '"c": 3}', "session_id": "cli-1"})
+sys.stdin.read()
+'''
+    _, events = run(ChatSession(tree, write=True, bypass=True), fixture, tree)
+    assert events[-1].kind == "done" and events[-1].text == '{"a": 1, "b": 2, "c": 3}'
+    # The fourth cut fails the turn: its error is never glued to a partial answer.
+    _, events = run(ChatSession(tree, write=True, bypass=True), fixture.replace(
+        '''say({"type": "result", "result": '"c": 3}', ''', '''cut(); say({"type": "result", "is_error": True, "result": "API Error: exceeded", '''), tree)
+    assert events[-1].meta["error"] and events[-1].text == "API Error: exceeded"
+
+
 def test_failed_background_turn_cannot_complete_the_next_prompt_with_stale_events(tree):
     failed = '''import json, sys
 say = lambda m: print(json.dumps(m), flush=True)

@@ -63,6 +63,8 @@ QUESTIONS = {"AskUserQuestion", "requestUserInput"}
 WRITES_PATH = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
                "NotebookEdit": "notebook_path"}
 DECLINED = "The person declined this."
+# What the Claude CLI sends when a reply reaches the output ceiling, before the model writes on.
+LIMIT_HIT = "Output token limit hit."
 # How each host asks, chosen when its process starts: one session object can
 # move between hosts (`reconfigure`). Codex's `request_user_input` is a
 # default-mode experiment that asked one thin question in ten turns, so Codex
@@ -993,6 +995,9 @@ class ChatSession:
         # The CLI continues past a response its safeguards stopped and ends the
         # turn with an ordinary result, so the refusal is only seen here.
         refused = False
+        # A reply past the output ceiling: the CLI sends `LIMIT_HIT` and the model writes on, up to three times. Its
+        # `result` holds the last piece only, so what came before each cut (`head`) is joined in front of it.
+        said, head = "", ""
         proc = self._proc
         while True:
             # A background task runs silent for as long as it needs — a test
@@ -1265,6 +1270,7 @@ class ChatSession:
                 if progress.strip() and ev.get("parent_tool_use_id"):
                     yield Event("tool", f"Background · {progress}"[:4000], {"tool": "background"})
                 elif progress.strip():
+                    said += progress
                     yield Event("progress", progress)
                 for block in blocks:
                     if block.get("type") == "tool_use":
@@ -1277,6 +1283,7 @@ class ChatSession:
                     yield event
 
             elif kind == "user" and ev.get("isReplay") and not ev.get("isSynthetic"):
+                said = ""   # the owner spoke: what follows answers that
                 with self._steering:
                     if not self._prompt_seen:
                         self._prompt_seen = True
@@ -1284,6 +1291,11 @@ class ChatSession:
                         self._unread -= 1
 
             elif kind == "user":
+                if ev.get("isSynthetic") and any(str(b.get("text") or "").startswith(LIMIT_HIT)
+                                                 for b in _blocks(ev.get("message") or {})):
+                    head, said = head + said, ""
+                    continue
+                said = ""   # the answer is what follows the last tool
                 for block in _blocks(ev.get("message") or {}):
                     if block.get("type") == "tool_result":
                         content = block.get("content") or ""
@@ -1339,7 +1351,7 @@ class ChatSession:
                               "cost_usd": deepseek.cost(self.model, ev), "scope": "turn"}
                 # Worded to match `work.REFUSED`: never resent, the next turn opens a new conversation.
                 # What the turn went on to answer rides apart, for the review loop to judge; a failed result is no answer (PR #275).
-                answer = str(ev.get("result") or "")
+                answer = ("" if ev.get("is_error") else head) + str(ev.get("result") or "")
                 yield Event(
                     "done",
                     ("A response was blocked by our safety systems (stop_reason: refusal); "
