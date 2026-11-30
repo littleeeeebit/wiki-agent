@@ -36,7 +36,7 @@ from . import oneshot_kept, oneshot_measure_app as product, oneshot_needs, onesh
 
 router = APIRouter()
 BLOCK = "measure-request"
-REQUEST = re.compile(rf"^```{BLOCK}[ \t]*\r?\n(?:.*?\n)?```[ \t]*$", re.M | re.S)
+REQUEST = re.compile(rf"^```{BLOCK}[ \t]*\r?\n(?:.*?\n)?```[ \t]*\r?$", re.M | re.S)
 RUNNING: dict[str, dict] = {}   # repo -> the running trial's card fields, `halt` included
 ENDS = ("passed", "failed", "input", "superseded", "stopped", "interrupted", "gate")
 

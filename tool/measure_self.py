@@ -52,22 +52,23 @@ def bound(param: str) -> str:
     return hits.pop() if len(hits) == 1 else ""
 
 
-def targets(args: list[tuple[str, ...]]) -> tuple[list[str], list[str]]:
+def targets(args: list[tuple[tuple[str, ...], str]]) -> tuple[list[str], list[str]]:
     """An item cmdlet's bound target paths and `-Name` values, read off each argument's pieces as the shared
     parser cut and bound them (a PowerShell word at its unquoted commas, so `'b,c'` stays one piece and `$p` its
     literal): the named paths, or else its first positional argument (`Set-Item env:X v`); a positional after a
-    named path binds to the value, never the path."""
+    named path binds to the value, never the path. Only a word written with an unquoted dash (its source, `raw`)
+    is a parameter: `'-Path'` is a positional literal."""
 
     def listed(value: list[str], i: int) -> tuple[list[str], int]:
         # `a, b`: a list the lexer split at its spaces goes on while a comma joins one word to the next.
-        while i < len(args) and (value[-1:] == [""] or args[i][:1] == ("",)):
-            value, i = [*value, *args[i]], i + 1
+        while i < len(args) and (value[-1:] == [""] or args[i][0][:1] == ("",)):
+            value, i = [*value, *args[i][0]], i + 1
         return [x for x in value if x], i
 
     named, positional, names, i = [], [], [], 0
     while i < len(args):
-        a = args[i]
-        if a[0].startswith("-") and len(a[0]) > 1:
+        a, raw = args[i]
+        if raw.startswith("-") and len(raw) > 1:
             param, colon, attached = a[0].partition(":")
             if not (full := bound(param.lower())):
                 i += 1   # a switch, `-Force:$true` included
@@ -75,7 +76,7 @@ def targets(args: list[tuple[str, ...]]) -> tuple[list[str], list[str]]:
             if colon:
                 value, i = listed([attached, *a[1:]], i + 1)
             else:
-                value, i = listed(list(args[i + 1]) if i + 1 < len(args) else [], i + 2)
+                value, i = listed(list(args[i + 1][0]) if i + 1 < len(args) else [], i + 2)
             if full in TARGETS:
                 named += value
             elif full == "-name":
@@ -86,7 +87,7 @@ def targets(args: list[tuple[str, ...]]) -> tuple[list[str], list[str]]:
     return (named or (positional[0] if positional else [])), names
 
 
-def writes_drive(args: list[tuple[str, ...]]) -> bool:
+def writes_drive(args: list[tuple[tuple[str, ...], str]]) -> bool:
     """An item cmdlet's arguments (`targets`) write `env:ONESHOT_MEASURE`: as one of its bound paths, or as a
     `-Name` under the `env:` drive."""
 
@@ -98,7 +99,8 @@ def writes_drive(args: list[tuple[str, ...]]) -> bool:
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
 # Read left to right, so a quote inside a comment or a `#` inside a quote is what the shell takes it for: a
 # PowerShell block comment, a quoted text, or a line comment.
-TOKENS = re.compile(r"(<#.*?#>)|('[^']*'|\"(?:[^\"\\`]|[\\`].)*\")|((?:^|(?<=\s))#[^\n]*)", re.S)
+TOKENS = re.compile(r"(<#.*?#>)|(@'\r?\n.*?\n'@|@\"\r?\n.*?\n\"@|'[^']*'|\"(?:[^\"\\`]|[\\`].)*\")"
+                    r"|((?:^|(?<=\s))#[^\n]*)", re.S)   # a here-string first: an apostrophe in it ends nothing
 SETS = {"export", "set", "setx", "env", "declare", "typeset", "readonly", "local"}
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"}
 NAMED = re.compile(r"ONESHOT_MEASURE(?:=|$)", re.I)
@@ -146,7 +148,7 @@ def assigns(text: str) -> bool:
     return bool(ASSIGN.search(shown)) or any(shown[m.start()] not in "\0\1" for m in SETTER.finditer(text))
 
 
-def sets(text: str, found: list[tuple[list[str], list[tuple[str, ...]]]]) -> bool:
+def sets(text: str, found: list[tuple[list[str], list[tuple[tuple[str, ...], str]]]]) -> bool:
     """The call assigns `ONESHOT_MEASURE`, at a place the shell or a setter program assigns it."""
 
     import gpu_job

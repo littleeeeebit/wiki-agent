@@ -101,6 +101,8 @@ def test_a_search_for_the_name_is_no_assignment(tree):
     assert call("PowerShell", "& { Set-Item env:ONESHOT_MEASURE 1 }", top)   # inside a script block
     assert call("PowerShell", "$p = 'env:ONESHOT_MEASURE'; Set-Item $p auto", top)   # a variable bound to it
     assert not call("PowerShell", "$n = @'\nit's\nSet-Item env:ONESHOT_MEASURE 1\n'@; Write-Output $n", top)
+    assert not call("PowerShell", "$n = @'\nit's\n$env:ONESHOT_MEASURE = 'auto'\n'@; Write-Output $n", top)
+    assert not call("PowerShell", "Set-Content '-Path' 'env:ONESHOT_MEASURE'", top)   # a file named `-Path`
     assert call("Bash", "bash -c 'ONESHOT_MEASURE=auto node x.mjs'", top)   # a nested shell's text assigns it
 
 
