@@ -193,8 +193,9 @@ It clones this checkout, at the commit the main window runs, to
 `..\wiki-agent-maint\wiki-agent`. It copies `.wiki/`, `graph.json` and this
 repository's connection record there and builds the screen. Its records, server
 lock and window are its own. Its window says `wiki-agent 유지보수` and has an amber
-band at the top. Its project list holds wiki-agent alone, and its task worktrees come
-from its own clone. The user-level hooks still point at this checkout, so its
+band at the top. Its project list holds wiki-agent alone. Each task gets a linked worktree
+in `..\wiki-agent-maint\wiki-agent-worktrees`, so a task never switches the branch
+the maintenance server runs from. The user-level hooks still point at this checkout, so its
 connection reads `일부`. That does not stop its work.
 
 To use it in a browser without a window, run `python tool/main` and open `http://127.0.0.1:8787`.

@@ -10,8 +10,10 @@ the person running the setup reads it.
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -30,6 +32,12 @@ def git(cwd: Path, *args: str) -> str:
                           encoding="utf-8", errors="replace").stdout.strip()
 
 
+def _writable(func, path, _):
+    """Git's object files are read-only on Windows, which `rmtree` cannot remove as they are."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
 def setup(main: Path, build: bool = True) -> Path:
     main = main.resolve()
     if (main / MARKER).is_file():
@@ -41,25 +49,31 @@ def setup(main: Path, build: bool = True) -> Path:
     url = git(main, "remote", "get-url", "origin")
     print(f"1/3: {main} 의 {commit[:8]} 을 {dest} 로 복제합니다.", flush=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "clone", "--quiet", "--no-checkout", str(main), str(dest)], check=True)
-    git(dest, "remote", "set-url", "origin", url)
-    git(dest, "checkout", "--quiet", "-B", "main", commit)
-    # Out of git on purpose, so a clone leaves them behind: the target's wiki with
-    # its adapter, the hub map, and this repository's connection record.
-    for rel in (".wiki", "graph.json", f"raw/connect/{main.name}.json"):
-        source = main / rel
-        if source.is_dir():
-            shutil.copytree(source, dest / rel, dirs_exist_ok=True)   # `.wiki/decisions/` is tracked
-        elif source.is_file():
-            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, dest / rel)
-    (dest / MARKER).write_text(json.dumps({"main": str(main)}, ensure_ascii=False, indent=2) + "\n",
-                               encoding="utf-8", newline="\n")
-    if build:
-        print("2/3: 화면을 빌드합니다. 패키지는 npm 캐시에서 먼저 찾습니다.", flush=True)
-        npm = cli_command("npm")
-        subprocess.run([*npm, "ci", "--prefer-offline"], cwd=dest / "web", check=True)
-        subprocess.run([*npm, "run", "build"], cwd=dest / "web", check=True)
+    try:
+        subprocess.run(["git", "clone", "--quiet", "--no-checkout", str(main), str(dest)], check=True)
+        git(dest, "remote", "set-url", "origin", url)
+        git(dest, "checkout", "--quiet", "-B", "main", commit)
+        # Out of git on purpose, so a clone leaves them behind: the target's wiki with
+        # its adapter, the hub map, and this repository's connection record.
+        for rel in (".wiki", "graph.json", f"raw/connect/{main.name}.json"):
+            source = main / rel
+            if source.is_dir():
+                shutil.copytree(source, dest / rel, dirs_exist_ok=True)   # `.wiki/decisions/` is tracked
+            elif source.is_file():
+                (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, dest / rel)
+        if build:
+            print("2/3: 화면을 빌드합니다. 패키지는 npm 캐시에서 먼저 찾습니다.", flush=True)
+            npm = cli_command("npm")
+            subprocess.run([*npm, "ci", "--prefer-offline"], cwd=dest / "web", check=True)
+            subprocess.run([*npm, "run", "build"], cwd=dest / "web", check=True)
+        # Last: `app.cmd` starts a clone only once this marker is there.
+        (dest / MARKER).write_text(json.dumps({"main": str(main)}, ensure_ascii=False, indent=2) + "\n",
+                                   encoding="utf-8", newline="\n")
+    except BaseException:
+        # A half-made clone would refuse the next run; this run made it, so it goes.
+        shutil.rmtree(dest, **{"onexc" if sys.version_info >= (3, 12) else "onerror": _writable})
+        raise
     print("3/3: 완료. 이제 tool\\app.cmd 를 실행하면 메인 창과 유지보수 창이 같이 뜹니다. "
           "유지보수 창은 처음 한 번 Rust 빌드로 몇 분 걸립니다.", flush=True)
     return dest

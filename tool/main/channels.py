@@ -20,6 +20,8 @@ from common.paths import PACKAGED
 WIKI = Path(__file__).resolve().parents[2]
 LOCAL = settings()
 WORKSPACE = (WIKI / Path(LOCAL.get("workspace", str(Path.home()) if PACKAGED else "..")).expanduser()).resolve()
+# The maintenance clone (`tool/maintenance_app.py`): wiki-agent alone, each task in a linked worktree.
+MAINTENANCE = (WIKI / "maintenance.json").is_file()
 
 # What the CLI accepts by name in `--model`. An empty value means the flag is
 # not passed at all, which leaves the CLI on its own default model.
@@ -145,8 +147,7 @@ def projects() -> list[dict]:
 
     from . import connect  # `connect` imports this module
 
-    # The maintenance clone (`tool/maintenance_app.py`) works on wiki-agent alone.
-    names = [] if (WIKI / "maintenance.json").is_file() else sorted(
+    names = [] if MAINTENANCE else sorted(
         {path.name for path in (WORKSPACE.iterdir() if WORKSPACE.is_dir() else [])
          if path.name != WIKI.name and (path / ".git").exists()} | set(connect.added_names()))
     wired = connect.users()
