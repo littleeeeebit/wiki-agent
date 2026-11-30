@@ -365,16 +365,14 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             meta["streamed"] = before + meta.get("streamed", "")
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
             said = getattr(exc, "meta", None) or {}   # `unsent`: cut before the model got it, no call
-            owner = halt is not None and halt.is_set() and not runtime.stopping.is_set()   # the owner's words cut it
-            # An owner's cut is kept as `owner-cut-…`, with any answer that came as it was cut: never `adopted`.
-            where_kept, files = answer_kept(store.folder, f"{'owner-cut' if owner else 'refused'}-{role}-{attempt + 1}",
-                                            said.get("final", "") if owner else "", before + said.get("streamed", ""),
-                                            hide)
+            # With any answer that came as it was cut (`final`, an owner's cut only): `owner_cut` renames it.
+            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", said.get("final", ""),
+                                            before + said.get("streamed", ""), hide)
             with _lock:
                 store.put(inflight=None, **({} if said.get("unsent") else {"spend": charged(
                     store.get().get("spend"), role, codex, said.get("cost_usd"), time.monotonic() - started,
                     partial=bool(said.get("cost_partial")))}))
-            if owner:
+            if halt is not None and halt.is_set() and not runtime.stopping.is_set():   # read after the copy is kept
                 return owner_cut(store, role, name, text, files)
             if role in KEPT_ROLES and files:   # what it wrote before it broke is kept, and `[재개]` goes on from there
                 return cut_short(store, role, name, text, files["streamed"], exc, hide)
@@ -393,10 +391,9 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check, 1 if role in KEPT_ROLES else attempt,
                                          also)
         if not ok:
-            owner = halt is not None and halt.is_set() and not runtime.stopping.is_set()   # refused as the owner spoke
-            where_kept, files = answer_kept(store.folder, f"{'owner-cut' if owner else 'refused'}-{role}-{attempt + 1}",
-                                            final, meta.get("streamed", ""), hide)
-            if owner:
+            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", final,
+                                            meta.get("streamed", ""), hide)
+            if halt is not None and halt.is_set() and not runtime.stopping.is_set():   # refused as the owner spoke
                 return owner_cut(store, role, name, text, files)   # begun again with the new words
             if role in KEPT_ROLES:
                 return pending(store, role, name, text, files, meta, reason, hide)
@@ -427,8 +424,14 @@ class Partial(str):
 
 def owner_cut(store: Store, role: str, name: str, text: str, files: dict[str, str]) -> object:
     """`CUT`: the owner's new words cut the turn and the rewrite starts over with them. What it wrote answers the old
-    words, so it is kept and listed (never adopted to continue, never pending), not carried into the new answer."""
+    words, so it is kept and listed (never adopted to continue, never pending), not carried into the new answer. Its
+    copies are renamed `owner-cut-…` first, out of `adopted`'s `refused-…` reach even if the listing then fails."""
 
+    for label, path in list(files.items()):
+        try:
+            files[label] = str(Path(path).rename(Path(path).with_name(f"owner-cut-{Path(path).name}")))
+        except OSError:
+            pass   # kept under its first name; the listing below still keeps `adopted` off it
     if files:
         with _lock:
             store.put(answers_saved=[*(store.get().get("answers_saved") or []), {

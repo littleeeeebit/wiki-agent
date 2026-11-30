@@ -203,7 +203,31 @@ def test_what_a_cut_turn_wrote_is_kept_yet_the_restart_writes_afresh_with_the_ne
     saved = state["answers_saved"]
     assert [s["reason"] for s in saved] == ["cut by the owner's new words"] and not state.get("pending_answer")
     assert "half of the old answer" in Path(saved[0]["streamed"]).read_text(encoding="utf-8")   # kept on disk
-    assert Path(saved[0]["streamed"]).name.startswith("owner-cut-design-")   # unlisted, `adopted` would still skip it
+    assert Path(saved[0]["streamed"]).name.startswith("owner-cut-refused-design-")   # unlisted, `adopted` would still skip it
+
+
+@pytest.mark.parametrize("provider_failed", [False, True])
+def test_a_word_said_while_the_answer_is_kept_restarts_the_rewrite(tmp_path, provider_failed):
+    # R9: the owner speaks while the refused or failed answer is being saved; the rewrite still starts over.
+    from agent.chat_events import Event
+    halt, keep = threading.Event(), oneshot.answer_kept
+
+    def say():
+        if provider_failed:
+            yield Event("delta", "partial old design")
+            yield Event("error", "provider failed")
+        else:
+            yield Event("done", "malformed old design", {"cost_usd": 0.25})
+
+    def keep_as_owner_speaks(*a, **k):
+        halt.set()
+        return keep(*a, **k)
+
+    def reject(*a):
+        raise ValueError("missing design block")
+    with patch.object(oneshot, "answer_kept", keep_as_owner_speaks):
+        got, _ = cut_turn(tmp_path, session(say), check=reject, halt=halt)
+    assert got is oneshot.CUT and not list(tmp_path.glob("refused-*")) and list(tmp_path.glob("owner-cut-refused-*"))
 
 
 def test_an_owner_cut_left_unlisted_is_never_continued(tmp_path):
