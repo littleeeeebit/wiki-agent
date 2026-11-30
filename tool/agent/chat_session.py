@@ -912,7 +912,12 @@ class ChatSession:
         with self._halting:
             self._halt = halt
         try:
-            self.ensure()
+            try:
+                self.ensure()
+            except Exception:
+                if halt is None or not halt.is_set():
+                    raise
+                # cut while it started (Codex's `initialize` or `thread/start`): nothing went to the model either
             if halt is not None and halt.is_set():
                 # From here on `_proc` is set, so a later stop reaches it.
                 self.close()

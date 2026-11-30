@@ -264,7 +264,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                 answered = not failed and not (halt is not None and halt.is_set())   # an answer after the cut is none
             elif ev.kind == "error":
                 failed = ev.text
-                for key in ("cost_usd", "unsent"):   # spent before the stop (`chat_busy`), or never sent
+                for key in ("cost_usd", "cost_partial", "unsent"):   # spent before the stop (`chat_busy`), or never sent
                     if key in (ev.meta or {}):
                         meta.setdefault(key, ev.meta[key])
     finally:
@@ -322,11 +322,11 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                                      f"{text}\n\nYour last answer was refused: {reason}. Return it again.", where, images,
                                      **({"halt": halt} if halt is not None else {}))
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
-            unsent = (getattr(exc, "meta", None) or {}).get("unsent")   # cut before the model got it: no call
+            said = getattr(exc, "meta", None) or {}   # `unsent`: cut before the model got it, no call
             with _lock:
-                cost = (getattr(exc, "meta", None) or {}).get("cost_usd")
-                store.put(inflight=None, **({} if unsent else {"spend": charged(
-                    store.get().get("spend"), role, codex, cost, time.monotonic() - started)}))
+                store.put(inflight=None, **({} if said.get("unsent") else {"spend": charged(
+                    store.get().get("spend"), role, codex, said.get("cost_usd"), time.monotonic() - started,
+                    partial=bool(said.get("cost_partial")))}))
             if runtime.stopping.is_set():
                 store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
             elif halt is not None and halt.is_set():

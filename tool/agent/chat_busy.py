@@ -76,8 +76,10 @@ def patiently(once, over, mark):
                 if event.kind == "done":
                     event.meta = charged(event.meta, carried, cost)
                 elif event.kind == "error" and attempt:   # the attempts before it went out: never unsent, spend kept
+                    sent = not (event.meta or {}).get("unsent")   # this attempt went out too: its own cost never came
                     event.meta = {k: v for k, v in (event.meta or {}).items() if k != "unsent"} | (
-                        {"cost_usd": cost} if reported and cost is not None else {})
+                        {"cost_usd": cost, **({"cost_partial": True} if sent else {})}
+                        if reported and cost is not None else {})
                 yield event
         finally:
             turn.close()

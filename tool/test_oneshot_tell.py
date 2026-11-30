@@ -221,6 +221,39 @@ def test_a_cut_after_the_attempts_check_but_before_the_send_charges_nothing(tmp_
     assert got is oneshot.CUT and not sent.called and not spend.get("calls")
 
 
+def test_a_cut_while_codex_starts_charges_nothing(tmp_path):
+    halt = threading.Event()
+
+    def spawn(chat):   # the owner speaks before `initialize` is answered
+        halt.set()
+        chat._events.put({"type": "__closed__"})
+    with patch.object(oneshot.ChatSession, "_spawn", spawn), \
+         patch.object(oneshot.ChatSession, "_send", return_value=True) as sent:
+        got, spend = cut_turn(tmp_path, halt=halt, model="codex:fixture")
+    assert got is oneshot.CUT and "turn/start" not in [c.args[0]["method"] for c in sent.call_args_list]
+    assert not spend.get("calls")
+
+
+def test_a_retry_cut_while_it_works_keeps_the_reported_cost_and_its_own_unknown(tmp_path):
+    from agent import chat_busy
+    from agent.chat_events import Event
+    from main import oneshot_profile
+    halt, tries = threading.Event(), []
+
+    def attempt(_):
+        tries.append(1)
+        if len(tries) == 1:
+            yield Event("done", "at capacity", {"error": True, "cost_usd": 0.25})
+            return
+        yield Event("delta", "partial design from retry")
+        halt.set()
+        yield Event("error", "process closed")
+    with patch.object(chat_busy, "WAITS", (0,)), patch.object(oneshot_profile, "estimate", return_value=0.01):
+        got, spend = cut_turn(tmp_path, session(lambda: chat_busy.patiently(attempt, halt.is_set, lambda e: e)),
+                              halt=halt)
+    assert got is oneshot.CUT and spend["usd"] == 0.26 and spend["unknown"] == 1
+
+
 @pytest.mark.parametrize("price", [0.0, 0.25])
 @pytest.mark.parametrize("where", ["wait", "next attempt"])
 def test_a_cut_capacity_wait_charges_a_reported_cost_zero_included(tmp_path, price, where):
