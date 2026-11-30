@@ -15,8 +15,8 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
-from main import oneshot, oneshot_build, oneshot_review, oneshot_sheet as sheet, oneshot_spec, runtime as runtime_mod, \
-    specs, work
+from main import oneshot, oneshot_build, oneshot_logs, oneshot_review, oneshot_sheet as sheet, oneshot_spec, \
+    runtime as runtime_mod, specs, work
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_spec import DESIGN, GLOSSARY, REQS, fenced, world  # noqa: F401 — `world` is a fixture
 
@@ -674,6 +674,24 @@ def test_a_turn_that_ends_without_its_check_stops_the_stage_and_is_charged(built
     assert o()["spend"]["calls"] == 1 and o()["spend"]["unknown"] == 1
     # its charge, its cleared mark and its stop in one save: a failure leaves all three or none
     assert [set(s["oneshot"]) >= {"spend", "inflight", "stopped", "working"} for s in saves if "spend" in s.get("oneshot", {})] == [True]
+
+
+def test_the_log_copies_a_note_named_stay_until_a_build_turn_ends_checked(built_world, tmp_path, monkeypatch):
+    tree, _ = built_world
+    monkeypatch.setattr(oneshot_logs.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    copy = oneshot_logs.root("budget") / "trial-2" / "app.log"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("this run\n", encoding="utf-8")
+    chat = SimpleNamespace(id="c", parent_id=None, repo=str(tree))
+    with patch.object(work, "notice", lambda *a: None):
+        for stage, checked in (("build", False), ("tests", True), ("build", True)):
+            turn = oneshot_build.Turn(chat, "budget", stage, False)
+            oneshot_spec.saved("budget", oneshot={"inflight": {"role": stage, "turn": turn.token}, "stopped": None})
+            assert copy.is_file()   # readable while the build turn its note went to runs
+            turn.checked = checked
+            turn.put({"kind": "done", "text": "done", "meta": {}})
+            elsewhere(turn.finish)
+    assert not oneshot_logs.root("budget").exists()   # only a build turn that ended checked read its note
 
 
 def test_a_late_end_of_an_earlier_turn_leaves_the_resumed_turn_alone(built_world):

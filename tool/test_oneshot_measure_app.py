@@ -21,7 +21,7 @@ import owned_job
 import pytest
 from fastapi import HTTPException
 
-from main import oneshot_measure as measure, oneshot_measure_app as product, oneshot_publish, oneshot_spec
+from main import oneshot_logs, oneshot_measure as measure, oneshot_measure_app as product, oneshot_publish, oneshot_spec
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import APP, built_world, check, git, o, report, spec, to_build, write  # noqa: F401
 from test_oneshot_measure import ENV, KEY, SCRIPT, at_measure, given  # noqa: F401 — `at_measure` is a fixture
@@ -509,29 +509,35 @@ def test_a_gate_log_that_cannot_be_removed_stops_for_the_owner(at_measure):  # n
         assert measure.serve_check(tree, run, spec()) == "" and len(tries) == 2
 
 
-def test_the_builds_health_check_runs_the_program_on_the_owners_screen_too(at_measure, tmp_path):  # noqa: F811
-    tree, _ = at_measure
+def test_the_builds_check_and_the_servers_measurement_launch_on_their_own_desktop_and_keep_the_logs(
+        with_person, tmp_path, monkeypatch):
+    """`auto` is what `running` opens a desktop of its own for, muted (the launch test above); the trial's entry
+    point is checked in `test_oneshot_trial`."""
+
+    tree, sent = with_person
+    monkeypatch.setattr(oneshot_logs.tempfile, "gettempdir", lambda: str(tmp_path))
     run = types.SimpleNamespace(halt=measure.Halted(), put=lambda *a, **k: None,
                                 chat=types.SimpleNamespace(id="c", parent_id=None))
-    asked = []
+    modes, real = [], measure.planned
 
     @contextlib.contextmanager
-    def started(*args, **kwargs):
-        asked.append(kwargs)
+    def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):
+        modes.append(mode)
+        if len(modes) > 1:   # the measurement's launch (the check's would move the test's tree)
+            data = product.folder(now) / "data"
+            data.mkdir(parents=True, exist_ok=True)
+            (data / "app.log").write_text(f"measured, key={KEY}\n", encoding="utf-8")   # the program's own log
         yield None
-    with patch.object(product, "started", started):
+    app = program(tree)
+    shutil.rmtree(tree / "build")   # its launch is the stand-in's: the tree stays as committed
+    with patch.object(measure, "planned", lambda *a: {**real(*a), "app": app}), \
+            patch.object(product, "started", started):
         assert measure.serve_check(tree, run, spec()) == ""
-    # Nothing asks for the program out of sight: no run of it is hidden (plan 13f). Only the GPU lease's holder.
-    assert [set(k) for k in asked] == [{"holder"}]
-    job, looked = Job(), {}
-    answers = iter([None, 200])
-    with patch.dict(sys.modules, desktop_session=session(tmp_path, job, looked)), \
-            patch.object(product, "answers", lambda url: next(answers)), \
-            patch.object(product, "vouched", lambda pids, url, status=False: True):
-        with product.running(spec(), {"app": program(tree), "inputs": []}, tree, {}, measure.Halted(),
-                             tmp_path / "h.log", {}, "auto"):
-            pass
-    assert looked["disposable"] and "owned" not in looked   # the owner's own desktop, as every run's
+        given(url="https://example.test/other")   # the measurement fails: the repair goes to the build
+        started_once()
+    assert modes == ["auto", "auto"]
+    copy = oneshot_logs.root("budget") / f"measurement-{o()['measures'][-1]['n']}" / "app.log"
+    assert KEY not in copy.read_text(encoding="utf-8") and str(copy) in sent[-1][2]
 
 
 def test_the_programs_output_reaches_the_disk_only_masked(at_measure, tmp_path):  # noqa: F811 — the imported fixture

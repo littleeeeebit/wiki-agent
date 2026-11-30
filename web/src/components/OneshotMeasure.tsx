@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Track } from '@/components/OneshotTrack'
 import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type SpecView, type Step } from '@/lib/oneshot'
@@ -163,12 +163,15 @@ function Viewer({ repo, kind, n }: { repo: string; kind: 'trial' | 'measure'; n:
   const [open, setOpen] = useState(false)
   const [src, setSrc] = useState('')
   const [said, setSaid] = useState('')
+  const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
     let alive = true
     let url = ''
     const tick = async () => {
       if (!alive) return
+      // The oneshot window stays mounted, hidden, while maintenance shows (`main.tsx`): out of sight is left.
+      if (document.hidden || !box.current?.checkVisibility()) { setOpen(false); return }
       const r = await api.viewFrame(repo, kind, n).catch(() => null)
       if (!alive) return
       if (!r || !r.ok) { setOpen(false); setSaid(r?.status === 403 ? '이 PC 의 앱 화면에서만 볼 수 있다.' : '실측이 끝나 보기를 닫았다.'); return }
@@ -185,7 +188,7 @@ function Viewer({ repo, kind, n }: { repo: string; kind: 'trial' | 'measure'; n:
     return () => { alive = false; if (url) URL.revokeObjectURL(url); setSrc('') }
   }, [open, repo, kind, n])
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={box} className="flex flex-col gap-2">
       <div className="flex items-center gap-3">
         <Btn onClick={() => { setSaid(''); setOpen((v) => !v) }}>{open ? '보기 닫기' : '보기'}</Btn>
         {said && <span className="text-muted-foreground">{said}</span>}

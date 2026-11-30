@@ -125,7 +125,7 @@ def serve_check(path: Path, run, spec: dict) -> str:
             with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
                     product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
                                     holder=holder):
-                pass   # only its health address is read, with the program on the owner's screen as always
+                pass   # only its health address is read; a PC program on a desktop of its own, muted (plan 15b)
         finally:
             error = None
             for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly

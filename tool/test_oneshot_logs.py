@@ -1,8 +1,9 @@
 """The program's own logs for the next build note (plan 15b, `oneshot_logs`): cut at each file's starting size, a
 truncated and a replaced file kept whole, a rotated-away file left out, a second link refused, masked, copied, named
-in the note and removed once a build turn has read it."""
+in the note; their removal by the build turn that read it is in `test_oneshot_build`."""
 
 import os
+import subprocess
 import time
 
 from main import oneshot_logs
@@ -31,6 +32,10 @@ def test_the_logs_written_during_a_measurement_are_cut_kept_whole_or_left_out_as
     (data / "new.txt").write_text("created during the run\n", encoding="utf-8")
     (data / "linked.log").write_text("two names\n", encoding="utf-8")
     os.link(data / "linked.log", tmp_path / "elsewhere.log")   # a second link: never copied
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "reached.log").write_text("not the program's\n", encoding="utf-8")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(data / "junction"), str(tmp_path / "outside")], check=True,
+                   capture_output=True)   # a reparse point: never walked into
     (data / "sk-secret-value.log").write_text("its name is a secret\n", encoding="utf-8")
 
     lines = oneshot_logs.kept(data, start, {"sk-secret-value": "<KEY>"}, into)
@@ -58,12 +63,3 @@ def test_the_logs_kept_stop_at_their_limit_newest_first(tmp_path, monkeypatch):
     assert (tmp_path / "copies" / "new.log").read_text(encoding="utf-8") == "n" * 8
     assert (tmp_path / "copies" / "old.log").read_text(encoding="utf-8") == "oo"   # what was left of the limit
     assert len(lines) == 2
-
-
-def test_the_copies_are_removed_once_a_build_turn_has_read_them(tmp_path, monkeypatch):
-    monkeypatch.setattr(oneshot_logs.tempfile, "gettempdir", lambda: str(tmp_path))
-    copies = oneshot_logs.root("spec-x") / "trial-3"
-    copies.mkdir(parents=True)
-    (copies / "app.log").write_text("x", encoding="utf-8")
-    oneshot_logs.removed("spec-x")
-    assert not oneshot_logs.root("spec-x").exists()

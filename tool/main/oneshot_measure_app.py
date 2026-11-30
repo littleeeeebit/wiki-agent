@@ -65,7 +65,8 @@ def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
             passed: dict | None = None, holder=None, root: Path | None = None):
     """What the measurement runs, started for the block, which gets the frozen build or `None`: the PC program in
     a run that builds one (`owner` starting the build the server's own measurement `passed`), else the backend.
-    The program is on the owner's screen whenever it runs, the build's health check included. `holder` is the
+    `auto`, the server's own launches (the build's health check, its measurement, a trial), runs the program on a
+    desktop of its own, muted; `owner` on the owner's. `holder` is the
     GPU lease's (`gpu_queue.launched`), told the root and the end proof."""
 
     if "app" in plan:

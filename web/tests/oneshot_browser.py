@@ -8,6 +8,7 @@ Serves web/dist with synthetic runs; the sheets are short Markdown like the serv
 """
 
 import asyncio
+import base64
 import copy
 import json
 import re
@@ -1026,6 +1027,7 @@ def build_confirmation():
 
 STEP = {"window": "브라우저 — Google Cloud 콘솔", "url": "https://console.cloud.google.com/auth/overview/personal",
         "do": "「새 프로젝트」를 누르고 「만들기」를 누른다", "see": "위쪽에 새 프로젝트 이름이 보인다"}
+PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 PLAN = {"serve": {"command": "uv run serve", "health": "http://127.0.0.1:8100/health"},
         "measure": {"command": "uv run measure {out}", "minutes": 15}, "clips": True,
         "inputs": [{"id": "M1", "what": "Google 데스크톱 클라이언트 ID", "kind": "secret", "env": "GOOGLE_CLIENT_ID", "given": False,
@@ -1051,6 +1053,9 @@ def measurement():
     posted: list = []
     # The next read of the run: what it read when asked, held until released (`taken` once it has it), marked late.
     slow: list[tuple[threading.Event, threading.Event]] = []
+    frames: list = []   # each `[보기]` frame asked for
+    held: list[tuple[threading.Event, threading.Event]] = []
+    refuse: list = []   # set: the launch ended, so the server refuses its frames
     fake = FastAPI()
 
     @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
@@ -1059,6 +1064,13 @@ def measurement():
             return {"specs": [{k: v.get(k) for k in ("repo", "stage", "working", "stopped", "waits")} for v in views.values()]}
         if path.startswith("oneshot/spec/measure-demo/measure/1/clips/"):
             return Response(b"RIFF", media_type="audio/wav")
+        if path == "oneshot/spec/measure-demo/view":   # `[보기]`: a frame, held while `held` has one, or refused
+            frames.append(dict(request.query_params))
+            if held:
+                taken, release = held.pop()
+                taken.set()
+                await asyncio.to_thread(release.wait, 10)
+            return Response(status_code=404) if refuse else Response(PIXEL, media_type="image/png")
         if path == "oneshot/spec/measure-demo" and request.method == "GET" and slow:
             (taken, release), read = slow.pop(), copy.deepcopy(views["measure-demo"])
             taken.set()
@@ -1141,6 +1153,33 @@ def measurement():
         page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
+        # `[보기]` on the server's own launch of a PC program (plan 15b): its frames while open, bound to its
+        # measurement; leaving the page with a frame still on its way asks for none after it.
+        views["measure-demo"]["measure"]["plan"]["app"] = {"run": {"program": "app.exe"}}
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        page.get_by_role("button", name="보기", exact=True).click()
+        expect(page.get_by_role("img", name="실측 중인 PC 프로그램 창")).to_be_visible()
+        assert frames[0] == {"kind": "measure", "n": "1"}, frames
+        taken, release = threading.Event(), threading.Event()
+        held.append((taken, release))
+        assert taken.wait(10)   # a frame on its way
+        page.get_by_role("tab", name="유지보수").click()
+        release.set()
+        asked = len(frames)
+        page.wait_for_timeout(1500)   # three of its half-second ticks
+        assert len(frames) == asked, frames
+        page.get_by_role("tab", name="원샷").click()
+        expect(page.get_by_role("button", name="보기", exact=True)).to_be_visible()   # back, closed
+        assert len(frames) == asked, frames
+        # The launch ended, stopped or was replaced: the server refuses its frames, and the viewer closes saying so.
+        refuse.append(True)
+        page.get_by_role("button", name="보기", exact=True).click()
+        expect(page.get_by_text("실측이 끝나 보기를 닫았다.")).to_be_visible()
+        expect(page.get_by_role("button", name="보기", exact=True)).to_be_visible()
+        asked = len(frames)
+        page.wait_for_timeout(1500)
+        assert len(frames) == asked, frames
+        del views["measure-demo"]["measure"]["plan"]["app"]
         views["measure-demo"]["working"] = None
         views["measure-demo"]["measure"].pop("running")
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")

@@ -1,5 +1,7 @@
 """The build's trial measurement (`oneshot_trial`, plan 15b): asked with `measure-request`, run by the server."""
 
+import contextlib
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -112,12 +114,43 @@ def test_its_end_waits_as_the_runs_note_for_the_next_build_turn_with_the_program
     assert o["trials"][0]["status"] == "failed"
 
 
-def test_the_note_names_the_programs_log_copies(record):
+def test_the_trial_launches_on_its_own_desktop_and_its_note_names_the_programs_log_copies(record, tmp_path,
+                                                                                          monkeypatch):
     o, _ = record
+    monkeypatch.setattr(trial.oneshot_logs.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    data, modes = tmp_path / "measure-app" / "data", []
+    data.mkdir(parents=True)
+
+    @contextlib.contextmanager
+    def nothing(*a, **k):
+        yield None
+
+    @contextlib.contextmanager
+    def started(spec, plan, tree, env, halt, log, hide, mode, *a, **k):
+        modes.append(mode)
+        (data / "app.log").write_text("this run\n", encoding="utf-8")   # what the program wrote while measured
+        yield None
+
+    plan = {"app": {"run": {"program": "app.exe"}}, "measure": {"command": "m {out}", "minutes": 1}, "clips": False}
+    with patch.multiple(trial, apart=lambda *a: "", seeded=lambda spec: "", linked=lambda *a, **k: "",
+                        folder=lambda spec: data.parent), \
+            patch.multiple(trial.measured, planned=lambda *a: plan, env_of=lambda *a: ({}, {}), fresh=lambda *a: "",
+                           report_of=lambda *a: {"metrics": [], "error": "metric failed"}, kept_from=lambda *a: "",
+                           clips_of=lambda *a: []), \
+            patch.multiple(trial.oneshot_build, run_as=lambda c, o, t: c, toolchain=lambda spec: None,
+                           judged=lambda *a: {"ok": True, "head": "abcdef1234567"}), \
+            patch.object(trial.oneshot_desktop, "built", lambda *a: ""), \
+            patch.object(trial.gpu_queue, "launched", nothing), patch.object(trial.product, "started", started), \
+            patch.object(trial.specs, "gate", lambda *a, **k: (1, "", None)):
+        fields = trial.measuring("r", SimpleNamespace(folder=tmp_path / "records"), {"repo": "r", "oneshot": o},
+                                 tmp_path, {"gate": "g"}, {"n": 4, "head": "abcdef1234567"}, threading.Event(), {})
+    assert modes == ["auto"]   # the server's own launch: on a desktop of its own, muted (`running`)
+    copy = trial.oneshot_logs.root("r") / "trial-4" / "app.log"
+    assert fields["status"] == "failed" and copy.read_text(encoding="utf-8") == "this run\n"
     o["trials"] = [{"n": 4, "head": "abcdef1234567", "status": "running"}]
     with patch.object(trial.oneshot_build, "send", lambda *a: None):
-        trial.ended("r", 4, {"status": "failed", "logs": ["- `C:\\Temp\\wiki-agent-oneshot\\r\\trial-4\\app.log`"]})
-    assert "trial-4\\app.log" in o["trial_note"] and "removed when this turn ends" in o["trial_note"]
+        trial.ended("r", 4, fields)
+    assert str(copy) in o["trial_note"] and "removed when this turn ends" in o["trial_note"]
 
 
 def test_the_view_serves_only_the_running_launch_and_only_on_this_pc(record, monkeypatch):
