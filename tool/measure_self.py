@@ -52,48 +52,86 @@ def bound(param: str) -> str:
     return hits.pop() if len(hits) == 1 else ""
 
 
-def targets(words: list[str]) -> tuple[list[str], str]:
-    """An item cmdlet's bound target paths and its `-Name`: the named path, or else its first positional argument
-    (`Set-Item env:X v`); a positional after a named path binds to the value, never the path."""
+ARG = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"`]|`.)*\"|,|[^\s,'\"]+", re.S)
 
-    def listed(value: str, i: int) -> tuple[str, int]:
-        # `a, b`: a list the lexer split at its spaces goes on while a comma joins one word to the next.
-        while i < len(words) and (value.endswith(",") or words[i].startswith(",")):
-            value, i = value + words[i], i + 1
-        return value, i
 
-    named, positional, name, i = [], [], "", 0
-    while i < len(words):
-        w = words[i]
-        if w.startswith("-") and len(w) > 1:
-            param, colon, attached = w.lower().partition(":")
-            if not (full := bound(param)):
+def arguments(statement: str) -> list[dict]:
+    """One PowerShell statement's words as its parser binds them, read off the source so each token keeps its own
+    quoting: each argument's elements, split only at its unquoted commas (`a, 'b,c'` is two elements, the second
+    one name), and whether it is an unquoted `-parameter`."""
+
+    args: list[dict] = []
+    last, joining = None, False
+    for m in ARG.finditer(statement):
+        tok, apart = m.group(), last is None or m.start() > last
+        last = m.end()
+        if tok == ",":
+            if args:
+                args[-1]["items"].append("")
+                joining = True
+            continue
+        text = tok[1:-1] if tok[0] in "'\"" else tok
+        if args and (joining or not apart):
+            args[-1]["items"][-1] += text
+        else:
+            args.append({"items": [text], "param": tok.startswith("-") and len(tok) > 1})
+        joining = False
+    return args
+
+
+def targets(args: list[dict]) -> tuple[list[str], list[str]]:
+    """An item cmdlet's bound target paths and `-Name` values: the named paths, or else its first positional
+    argument (`Set-Item env:X v`); a positional after a named path binds to the value, never the path."""
+
+    named, positional, names, i = [], [], [], 0
+    while i < len(args):
+        a = args[i]
+        if a["param"]:
+            param, colon, attached = a["items"][0].partition(":")
+            if not (full := bound(param.lower())):
                 i += 1   # a switch, `-Force:$true` included
                 continue
-            value, i = listed(attached, i + 1) if colon else listed(words[i + 1] if i + 1 < len(words) else "", i + 2)
+            value = [attached, *a["items"][1:]] if colon else (args[i + 1]["items"] if i + 1 < len(args) else [])
+            i += 1 if colon else 2
             if full in TARGETS:
-                named.append(value)
+                named += value
             elif full == "-name":
-                name = value
+                names += value
             continue
-        w, i = listed(w, i + 1)
-        positional.append(w)
-    return (named or positional[:1]), name
+        positional.append(a["items"])
+        i += 1
+    return (named or (positional[0] if positional else [])), names
 
 
-def writes_drive(words: list[str], literals: frozenset[str] = frozenset()) -> bool:
-    """An item cmdlet's words write `env:ONESHOT_MEASURE`: as its path, or as `-Name` under the `env:` drive.
-    A bound value is a list (`a, env:X`) split at its commas, unless the whole value is one quoted literal of the
-    call (`literals`, read per argument), whose commas belong to one name."""
+def statements(text: str) -> list[str]:
+    """`text`'s statements, split at its unquoted `;`, `|`, `&`, line ends and the edges of a script block or a
+    subexpression (`{ … }`, `$( … )`), comments left out."""
 
-    def items(value: str) -> list[str]:
-        return [value] if value in literals else value.split(",")
+    plain = TOKENS.sub(lambda m: m.group() if m.group(2) else " " * len(m.group()), text)
+    shown, parts, start = code(text), [], 0
+    for i, ch in enumerate(shown):
+        if ch in ";|&\n{}()":
+            parts.append(plain[start:i])
+            start = i + 1
+    return [*parts, plain[start:]]
 
-    found, name = targets(words)
-    paths = [p.strip() for value in found for p in items(value)]
-    names = [n.strip().upper() for n in items(name)]
-    return any(DRIVE.fullmatch(p) for p in paths) or (
-        "ONESHOT_MEASURE" in names and any(ROOT.fullmatch(p) for p in paths))
+
+def writes_drive(text: str) -> bool:
+    """A statement of `text` runs an item cmdlet that writes `env:ONESHOT_MEASURE`: as one of its bound paths, or
+    as a `-Name` under the `env:` drive."""
+
+    for statement in statements(text):
+        if not (args := arguments(statement)) or args[0]["param"] or len(args[0]["items"]) != 1:
+            continue
+        if args[0]["items"][0].lower().rsplit("\\", 1)[-1] not in ITEMS:
+            continue
+        paths, names = targets(args[1:])
+        if any(DRIVE.fullmatch(p) for p in paths) or (
+                "ONESHOT_MEASURE" in {n.upper() for n in names} and any(ROOT.fullmatch(p) for p in paths)):
+            return True
+    return False
+
+
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
 # Read left to right, so a quote inside a comment or a `#` inside a quote is what the shell takes it for: a
 # PowerShell block comment, a quoted text, or a line comment.
@@ -150,17 +188,13 @@ def sets(text: str, found: list[list[str]]) -> bool:
 
     import gpu_job
 
-    if assigns(text):
+    if assigns(text) or writes_drive(text):   # an item cmdlet is read off the source, each token's quoting kept
         return True
-    # Each quoted literal's text, as the lexer hands it on: such an argument is one value, whatever commas it holds.
-    literals = frozenset(m.group(2)[1:-1] for m in TOKENS.finditer(text) if m.group(2))
     for words in found:
         name = gpu_job.name(words[0])
         if name in SETS and any(NAMED.match(w) for w in words[1:]):
             return True
-        if name in ITEMS and writes_drive(words[1:], literals):
-            return True
-        if name in SHELLS and any(assigns(w) for w in words[1:]):
+        if name in SHELLS and any(assigns(w) or writes_drive(w) for w in words[1:]):
             return True
     return False
 

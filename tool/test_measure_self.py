@@ -94,6 +94,11 @@ def test_a_search_for_the_name_is_no_assignment(tree):
     assert call("PowerShell", "Set-Item -Verbose env:ONESHOT_MEASURE auto", top)   # a switch takes no value
     assert not call("PowerShell", "Set-Item 'env:X,env:ONESHOT_MEASURE' 1", top)   # one quoted name, no list
     assert not call("PowerShell", "Set-Item 'env:X,env:ONESHOT_MEASURE' 1; Get-Item a,b", top)   # another's comma
+    # The same text quoted in one place and a bare list in another: each is read as written.
+    assert call("PowerShell", "Write-Output 'env:A,env:ONESHOT_MEASURE'; Remove-Item env:A,env:ONESHOT_MEASURE", top)
+    assert call("PowerShell", "Remove-Item 'env:A,b', env:ONESHOT_MEASURE", top)   # a quoted element of a list
+    assert not call("PowerShell", "Remove-Item env:A, 'env:B,env:ONESHOT_MEASURE'", top)
+    assert call("PowerShell", "& { Set-Item env:ONESHOT_MEASURE 1 }", top)   # inside a script block
     assert call("Bash", "bash -c 'ONESHOT_MEASURE=auto node x.mjs'", top)   # a nested shell's text assigns it
 
 

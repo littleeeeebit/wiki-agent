@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -31,7 +32,7 @@ import gpu_queue
 import owner_data
 
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_measure as measured, oneshot_spec, runtime, specs, work
-from . import oneshot_measure_app as product, oneshot_needs, oneshot_owner_data
+from . import oneshot_kept, oneshot_measure_app as product, oneshot_needs, oneshot_owner_data
 
 router = APIRouter()
 BLOCK = "measure-request"
@@ -384,15 +385,14 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
         except OSError as exc:
             isolated = f"시험 실측 보고 폴더를 다시 살피지 못했다 — {exc}"
         try:
-            if not isolated and log.is_file():
-                raw.mkdir(parents=True, exist_ok=True)
-                shutil.move(log, raw / "serve.log")
-        except OSError as exc:
-            isolated = f"앱 로그를 시험 실측 보고 폴더에 옮기지 못했다 — {exc}"
-        finally:
+            found = {} if isolated else measured.report_of(raw, plan, hide, env)
+            left = "" if isolated else measured.kept_from(raw, out, hide)
+            # The app's log joins the kept report the server made itself (`kept_from`, `out`), never the script's
+            # folder: written masked through a staged file replace, which refuses a folder in the file's place.
+            if not isolated and not left and log.is_file() and oneshot_kept.plain(out, stat.S_IFDIR):
+                oneshot_kept.written(out / "serve.log", masked(log.read_text(encoding="utf-8", errors="replace"), hide))
+        finally:   # a failed read or write raises as it did before; the server's own log folder goes either way
             shutil.rmtree(log.parent, ignore_errors=True)
-        found = {} if isolated else measured.report_of(raw, plan, hide, env)
-        left = "" if isolated else measured.kept_from(raw, out, hide)
     if isolated:
         return {"status": "failed", "error": masked(isolated, hide), "gate_started": began, "program_written": written}
     result = {"gate_started": began, "program_written": written, "folder": out.name, "build": build,
