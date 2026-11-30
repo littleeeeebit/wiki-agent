@@ -60,7 +60,7 @@ def judged(world):  # noqa: F811 — the imported fixture, requested by name
 def critic(*answers):
     heard, queue = [], list(answers)
 
-    def ask(store, role, system, text, where=None, images=(), tools=None):
+    def ask(store, role, system, text, where=None, images=(), tools=None, hide=None):
         heard.append((role, text, images))
         answer = queue.pop(0)
         if isinstance(answer, Exception):
