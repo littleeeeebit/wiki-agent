@@ -126,6 +126,40 @@ sys.stdin.read()
     assert events[-1].meta["error"] and events[-1].text == "API Error: exceeded"
 
 
+def test_a_continued_reply_is_settled_whole_and_its_pieces_stay_with_it(tree):
+    from main.work import SETTLING
+
+    def part(text):
+        return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    limit = {"type": "user", "isSynthetic": True, "message": {"content": [
+        {"type": "text", "text": "Output token limit hit. Resume directly."}]}}
+    started = {"type": "system", "subtype": "task_started", "task_id": "bg-1"}
+    finished = {"type": "system", "subtype": "task_notification", "task_id": "bg-1", "status": "completed"}
+
+    def drained(rows, steering=False, settled=None):
+        chat = ChatSession(tree)
+        chat.settled = settled
+        if steering:
+            chat._prompt_seen, chat._unread = True, 1
+        for row in rows:
+            chat._events.put(row)
+        return list(chat._drain())
+    # PR #468 R1: an answer that comes after a held one never starts with the held one's pieces.
+    first = {"type": "result", "origin": {"kind": "human"}, "result": "old tail"}
+    events = drained([part("old prefix | "), limit, first, {"type": "user", "isReplay": True},
+                      {"type": "result", "result": "corrected answer"}], steering=True)
+    assert [e.text for e in events if e.kind == "done"] == ["corrected answer"]
+    events = drained([started, part("old prefix | "), limit, first, finished,
+                      {"type": "result", "origin": {"kind": "task-notification"}, "result": "follow-up answer"}])
+    assert [e.text for e in events if e.kind == "done"] == ["follow-up answer"]
+    # The settle check reads the whole reply: a done-report begun before the cut closes the turn.
+    prefix, seen = '```done-report\n{"checks": ', []
+    events = drained([started, part(prefix), limit, {"type": "result", "origin": {"kind": "human"}, "result": '[]}\n```'},
+                      finished], settled=lambda text: seen.append(text) or SETTLING.search(text))
+    assert seen == [prefix + '[]}\n```'] and not any("waiting for" in e.text for e in events if e.kind == "tool")
+    assert [e.text for e in events if e.kind == "done"] == [prefix + '[]}\n```']
+
+
 def test_failed_background_turn_cannot_complete_the_next_prompt_with_stale_events(tree):
     failed = '''import json, sys
 say = lambda m: print(json.dumps(m), flush=True)

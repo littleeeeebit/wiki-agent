@@ -1307,6 +1307,10 @@ class ChatSession:
                                     {"tool": "tool_result", "tool_use_id": block.get("tool_use_id"), **_result_meta(ev)})
 
             elif kind == "result":
+                # The pieces belong to this result alone: the settle check, a held answer and `done` read it whole.
+                if head and not ev.get("is_error"):
+                    ev = {**ev, "result": head + str(ev.get("result") or "")}
+                head = said = ""
                 if not ev.get("is_error"):
                     origin = ev.get("origin") or {}
                     injected = origin.get("kind") == "task-notification" or (not origin and replay_human is False)
@@ -1351,7 +1355,7 @@ class ChatSession:
                               "cost_usd": deepseek.cost(self.model, ev), "scope": "turn"}
                 # Worded to match `work.REFUSED`: never resent, the next turn opens a new conversation.
                 # What the turn went on to answer rides apart, for the review loop to judge; a failed result is no answer (PR #275).
-                answer = ("" if ev.get("is_error") else head) + str(ev.get("result") or "")
+                answer = str(ev.get("result") or "")
                 yield Event(
                     "done",
                     ("A response was blocked by our safety systems (stop_reason: refusal); "
