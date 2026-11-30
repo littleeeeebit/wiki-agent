@@ -21,7 +21,7 @@ wiki-agent is changed in two ways today, and both cost the owner:
 | --- | --- | --- |
 | One server per data root | `raw/server.lock`, held by `tool/main/runtime.py` | A second server on the same checkout is refused |
 | The running window locks its exe | `web/src-tauri/target/release/wiki-agent.exe` | The same checkout cannot rebuild the window while it runs |
-| One WebView identity | `identifier` in `web/src-tauri/tauri.conf.json` | Two windows with the same identifier share WebView storage |
+| One WebView identity | `identifier` in `web/src-tauri/tauri.conf.json` | Two windows with the same identifier share a WebView data folder unless one is given its own |
 | The hub must sit on `main` | The updater's drift check | A hub on another branch reads as drift and blocks updates |
 
 ## Decided with the owner
@@ -33,7 +33,7 @@ Decided on 2026-11-30.
 | Separation | A separate clone with its own `raw/`, exe and lock, e.g. `PycharmProjects\wiki-agent-maint` |
 | Launch | `tool/app.cmd` starts both windows; it skips the maintenance window when one is already running |
 | Scope | The maintenance app works on wiki-agent only; its task worktrees come from its own clone, never from the main checkout |
-| Telling them apart | Its own window title, colour band and Tauri identifier, so WebView storage is separate |
+| Telling them apart | Its own window title, colour band and WebView data folder (`raw/webview`), so WebView storage is separate |
 | Two entrances | `[문제 고치기]` and `[기능 추가]`; different intake forms and spec kinds, the same spec, build, review and verify flow |
 | Problem context | The intake reads the main app's `raw/` read-only: pick a repository, then a task, then a time window; the spec, recent events and the matching slices of `errors.jsonl` and `main.err.log` are attached. Works while the main app is stopped |
 | Verifying on main | The main checkout switches to the fix's commit through the existing restart procedure, the owner judges `[해결됨]` or `[안 됨]`, and either verdict returns main to `main` |
@@ -66,7 +66,7 @@ Decided on 2026-11-30.
 
 | # | Step | Deliverable | Status |
 | --- | --- | --- | --- |
-| 1 | Clone and launch | A setup command that makes the maintenance clone at the current verified `main` commit with its own `raw/`; `tool/app.cmd` (ASCII only, `:halt` kept) starts both windows and skips one already running; the maintenance window's title, colour band and identifier; its project list fixed to wiki-agent | Not started |
+| 1 | Clone and launch | A setup command that makes the maintenance clone at the current verified `main` commit with its own `raw/`; `tool/app.cmd` (ASCII only, `:halt` kept) starts both windows and skips one already running; the maintenance window's title, colour band and WebView data folder; its project list fixed to wiki-agent | Done: `tool/maintenance_app.py`, `tool/app.cmd`, `builder` in `web/src-tauri/src/main.rs`, `channels.projects`. On 2026-11-30 the setup cloned the main checkout at `5628ce4d` to `PycharmProjects\wiki-agent-maint\wiki-agent`. The clone built its window and ran beside the main one. Its title read `wiki-agent 유지보수` under the amber band, and its `/api/options` listed wiki-agent alone (main lists 12). Its own `raw/server.lock` and `raw/webview` were in place. The launcher's check found both windows running and started neither again. |
 | 2 | Move the half-finished task | `signed-public-releases-and-in-app-updates` copied into the maintenance `raw/` (spec and `raw/work/` log), its worktree repointed to a linked worktree of the maintenance clone on the pushed branch; the main copy marked moved, not deleted | Not started. The branch is backed up at `origin/signed-public-releases-and-in-app-updates` (`640d4137`) |
 | 3 | Verify on main | The `[메인에서 확인]` action; the main server stops and resumes its loops as an update restart does, checks out the fix's commit detached and restarts; a persisted record keeps the `검증 중` banner across a crash and keeps the drift check from reporting drift; `[해결됨]` and `[안 됨]` both return to `main` and write the verdict to the maintenance task | Not started |
 | 4 | Two entrances | `[문제 고치기]` with the read-only attachment from main's `raw/`, and `[기능 추가]`; the problem kind requires step 3's verdict before merge-ready | Not started |
