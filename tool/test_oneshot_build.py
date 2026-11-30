@@ -801,15 +801,21 @@ def test_the_prompts_name_the_planned_tests_and_the_pins():
     assert "`tests/test_a.py`" in oneshot_build.build_text(s) and "abc" in oneshot_build.build_text(s)
 
 
-def test_the_build_is_told_its_own_launches_run_a_short_piece_of_the_input():
+def test_the_build_is_told_its_own_launches_run_a_short_piece_of_the_input(built_world):
     """vtuber-ko-dub, 2026-11-30: a repair turn spent about 60 of its 106 minutes waiting on its own runs of the
-    whole video, each fetching it again, while the server measured the same scenario after the turn."""
-    s = {"oneshot": {"design": sheet.parsed(DESIGN), "profile": {"auth": "none"}, "tests_head": "abc",
-                     "stack": [{"part": "tests", "choice": "pytest", "why": "-", "status": "confirmed"}],
-                     "contract": ["tests/test_a.py"], "gate": "uv run pytest"}}
-    text = oneshot_build.build_text(s)
-    assert "first two or three minutes of a long video" in text and "Fetch a long source once in the turn" in text
-    assert "more than ten minutes, cut a shorter piece" in text and "{agent}" not in text
+    whole video, each fetching it again, while the server measured the same scenario after the turn. The piece
+    keeps what makes the defect appear, a source that changes is asked again, and the script stays the server's."""
+    tree, sent = built_world
+    to_build(tree, sent)
+    oneshot_spec.saved("budget", oneshot={"fix": "plan", "broken": "x"})
+    from main import oneshot_measure
+    text = oneshot_measure.fixing(oneshot_spec.spec_of("budget"))   # a repair turn, sent from the measurement
+    agent = oneshot_spec.store("budget").folder / "measure-app" / "agent"
+    assert f"`{agent}`" in text and "{agent}" not in text
+    assert "never to the measuring script, which only the server runs" in text
+    assert "still holds what makes the defect appear" in text and "the stretch around 18:00" in text
+    assert "leave the full length to the server's measurement" in text
+    assert "is asked again at the real address: a broadcast" in text
 
 
 def test_a_oneshot_turn_reads_its_own_closing_block_as_closing_and_only_while_it_runs(built_world):
