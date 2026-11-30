@@ -17,7 +17,12 @@ def test_the_block_is_read_only_as_a_fenced_block():
     # An example quoted inside a four-backtick fence is that fence's text: no request, and no closing answer.
     example = "Send this when ready:\n````md\n```measure-request\n```\n````\n"
     assert not trial.requested(example)
-    assert not trial.oneshot_fence.opens(example, {"done-report", "disposition", trial.BLOCK})
+    assert not trial.oneshot_fence.ends(example, {"done-report", "disposition", trial.BLOCK})
+    tilde = "~~~ ```md\n```measure-request\n```\n~~~\n"   # a tilde fence whose info string holds backticks
+    assert not trial.requested(tilde) and not trial.oneshot_fence.ends(tilde, {trial.BLOCK})
+    assert not trial.requested("- send:\n  ```measure-request\n  ```\n")   # under a list item
+    # An opener alone neither requests a trial nor ends the turn.
+    assert not trial.oneshot_fence.ends("```measure-request\n", {"done-report", trial.BLOCK})
     assert not trial.requested("I will send `measure-request` later.")
     assert not trial.requested("```done-report\n{}\n```")
 

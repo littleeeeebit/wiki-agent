@@ -62,7 +62,7 @@ class Turn(work.Run):
         self.over = False   # its end has run, whatever it managed to write (`ending`)
         # The session is the worktree's, the person's turns included: this turn's closing block is its own.
         block = CLOSES.get(stage)   # a build turn also closes with the trial's request (`oneshot_trial`, plan 15b)
-        self.closes = chat.settled = ((lambda text: oneshot_fence.opens(text, {"done-report", "disposition", block}))
+        self.closes = chat.settled = ((lambda text: oneshot_fence.ends(text, {"done-report", "disposition", block}))
                                       if block else work.SETTLING.search)   # a fence quoted in another is text
         threading.Thread(target=oneshot.heartbeat, args=(oneshot_spec.store(repo), self.ended), daemon=True,
                          name=f"oneshot-beat-{repo}").start()
