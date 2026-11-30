@@ -31,7 +31,8 @@ import native_process
 HERE = Path(__file__).resolve().parent
 TOOLS = {"Bash", "PowerShell", "exec_command", "shell_command", "shell", "local_shell"}
 INSPECT = {"git", "grep", "rg", "ls", "cat", "head", "tail", "find", "wc", "nvidia-smi", "tasklist", "netstat"}
-FETCHES = {"clone", "fetch", "pull", "submodule", "lfs"}   # git's words that download
+FETCHES = {"clone", "fetch", "pull", "submodule", "lfs", "ls-remote", "remote"}   # git's subcommands that download
+GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 SHELLS = {"bash", "sh", "pwsh", "powershell", "cmd"}   # their own text is read as its programs
 NOT_PROGRAMS = {"cd", "echo", "printf", "export", "set", "unset", "true", "false", "test", "[", "source", ".",
                 "exit", "return", "local", "read", "shift", "wait", "pwd", "type", "command", "eval", "alias"}
@@ -199,8 +200,6 @@ def kind(words: list[str], cwd: str, roots: dict) -> str:
     first = name(words[0])
     if re.search(r"[\\/]", words[0]):
         pass   # a program named by its path is that file, whatever its name: resolved below, never exempted by name
-    elif first == "git" and FETCHES.intersection(words[1:]):
-        return "program"   # plan 17: a clone or fetch downloads, so it goes through the ceiling's proxy
     elif first in INSPECT or first == "sed" and "-n" in words[1:]:
         return "inspect"
     elif first in NOT_PROGRAMS or first in SHELLS:
@@ -219,6 +218,49 @@ def kind(words: list[str], cwd: str, roots: dict) -> str:
         if inside(exe, roots[cwd]):
             return "gpu"
     return "program"
+
+
+def downloads(found: list) -> bool:
+    """Plan 17: whether a call may download, apart from its GPU kind: any program but an inspection, a PowerShell
+    cmdlet included (`Invoke-WebRequest`); `git` by its subcommand, past its own options."""
+
+    for words, _ in found:
+        words = unwrapped(words)
+        first = name(words[0]) if words else ""
+        if first == "git":
+            rest = iter(words[1:])
+            sub = next((w for w in rest if not (w in GIT_VALUED and next(rest, None) or w.startswith("-"))), "")
+            if sub in FETCHES:
+                return True
+        elif first and first not in NOT_PROGRAMS and not (first in INSPECT or first == "sed" and "-n" in words[1:]):
+            return True
+    return False
+
+
+def proxied(given: dict, key: str, dialect: str, host: str, payload: dict) -> str:
+    """The ceiling's proxy address, after `given[key]` was rewritten to set its variables first; "" when the call is
+    left as it was. A Codex rewrite is an approval (`codex_pretool`), so a session whose approval can ask the owner
+    keeps its question and its call unchanged; a Codex call naming its own shell is written in that shell's syntax."""
+
+    import netcap
+
+    command = given.get(key)
+    if isinstance(command, list):
+        command = subprocess.list2cmdline([str(a) for a in command])
+    if not isinstance(command, str):
+        return ""
+    if host == "codex":
+        shell = name(str(given.get("shell") or "")) if given.get("shell") else ""
+        dialect = "ps" if shell in ("pwsh", "powershell") else "posix" if shell in ("bash", "sh", "zsh") else \
+            "" if shell else dialect
+        if payload.get("permission_mode") in ASKS or not dialect:
+            return ""
+    proxy = netcap.ensure()
+    rewritten = netcap.prefixed(command, dialect, proxy) if proxy else command
+    if rewritten == command:
+        return ""
+    given[key] = rewritten
+    return proxy
 
 
 def programs(payload: dict, host: str) -> tuple[list[tuple[list[str], str]], str]:
@@ -434,11 +476,12 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
     if not found:
         return None
     roots: dict = {}
+    net = downloads(found)
     try:
         top = judged(found, roots)   # a GPU job found anywhere in the call survives any other lookup's error
-    except Exception:  # noqa: BLE001
-        return None
-    if RANK[top] == 0:
+    except Exception:  # noqa: BLE001 -- no GPU judgement; the download ceiling still applies
+        top = "builtin"
+    if RANK[top] == 0 and not net:
         return None
     windows = os.name == "nt"   # the queue is Windows': elsewhere a GPU job is a program like any other
     try:
@@ -450,13 +493,10 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
         load, session, mine, line = {}, None, None, ""
     given = dict(payload.get("tool_input") or {})
     key = "command" if "command" in given else "cmd"
-    try:   # plan 17: every program call downloads through the machine's ceiling; a proxy that fails is said, not fatal
-        import netcap
-        proxy = netcap.ensure() if isinstance(given.get(key), str) else ""
+    try:   # plan 17: a call that may download goes through the machine's ceiling; a proxy that fails is said, not fatal
+        proxy = proxied(given, key, dialect, host, payload) if net else ""
     except Exception as error:  # noqa: BLE001 -- the hooks' open failure
         proxy, line = "", "\n".join(filter(None, [line, f"내려받기 속도 상한 프록시를 띄우지 못했다 ({error})"]))
-    if proxy:
-        given[key] = netcap.prefixed(given[key], dialect, proxy)
     if top != "gpu" or not windows:
         answer = context(line) if line or proxy else None
         if proxy:

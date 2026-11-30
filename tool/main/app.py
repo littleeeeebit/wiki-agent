@@ -28,7 +28,7 @@ from urllib.parse import unquote
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AnyHttpUrl, BaseModel, Field
+from pydantic import AnyHttpUrl, BaseModel, Field, StrictInt
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
@@ -190,7 +190,7 @@ app.include_router(onboarding.router)
 
 
 class NetSettings(BaseModel):
-    download_mbps: int
+    download_mbps: StrictInt   # `false` or `"0"` is refused, never read as no ceiling
 
 
 @app.get("/api/net/settings")
@@ -657,6 +657,7 @@ def main() -> int:
     try:   # plan 17: every gate, build, measurement and launch downloads through the owner's ceiling
         import netcap
         os.environ.update(netcap.variables(netcap.ensure()))
+        netcap.watched()
     except Exception as exc:  # noqa: BLE001 -- the server still starts; the error log says why
         errorlog.record("netcap", exc)
     previous_exception, previous_thread_exception = sys.excepthook, threading.excepthook

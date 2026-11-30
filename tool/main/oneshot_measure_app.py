@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from common import Veil, masked, process, shell
+from common.host import PROXY
 
 from . import oneshot_build, oneshot_desktop, oneshot_needs, oneshot_spec
 from .oneshot_kept import spelled, tail
@@ -267,7 +268,8 @@ def environment(spec: dict, plan: dict, launch_env: dict, env: dict, mode: str) 
     no credential the measurement does not name reaches the program, nor its log."""
 
     named = {x["env"].upper() for x in plan["inputs"]} | {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
-    runtime = {k: v for k, v in env.items() if k.upper() in RUNTIME}   # defaults: a launch setting wins, `{data}` too
+    # defaults: a launch setting wins, `{data}` too; the download ceiling's proxy (plan 17) is no credential
+    runtime = {k: v for k, v in env.items() if k.upper() in RUNTIME | PROXY}
     merged: dict = {}
     for part in (runtime, launch_env, {k: v for k, v in env.items() if k.upper() in named}, {MODE: mode}):
         for name, value in part.items():

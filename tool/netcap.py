@@ -17,7 +17,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import secrets
 import socket
+import threading
 import subprocess
 import sys
 import time
@@ -29,6 +32,7 @@ NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 LOCAL = "localhost,127.0.0.1,::1"
 CHUNK = 16 * 1024
 BURST = 0.05   # seconds of the ceiling a quiet line may spend at once: a start never runs at line speed
+IDENTITY = "http://netcap.invalid/identity"   # the proxy answers this itself, with its record's token
 
 
 def home() -> Path:
@@ -87,62 +91,103 @@ class Bucket:
 
 
 async def _pipe(reader, writer, bucket: Bucket | None) -> None:
+    """One direction, to its end: a clean end is passed on as that direction's end alone (a half-close), so the
+    other direction still carries what answers it; the caller closes both once both are done."""
+
     try:
         while data := await reader.read(CHUNK):
             if bucket:
                 await bucket.take(len(data))
             writer.write(data)
             await writer.drain()
+        if writer.can_write_eof():
+            writer.write_eof()
     except (ConnectionError, OSError, asyncio.CancelledError):
-        pass
-    finally:
+        writer.close()
+
+
+def _close(*writers) -> None:
+    for w in writers:
         try:
-            writer.close()
+            w.close()
         except Exception:  # noqa: BLE001 -- already gone
             pass
 
 
-async def _client(reader, writer, bucket: Bucket) -> None:
+async def _client(reader, writer, bucket: Bucket, token: str = "") -> None:
     try:
         head = await reader.readuntil(b"\r\n\r\n")
-    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError):
-        writer.close()
-        return
-    line, _, rest = head.partition(b"\r\n")
-    try:
+        line, _, rest = head.partition(b"\r\n")
         method, target, version = line.decode("latin-1").split(" ", 2)
-    except ValueError:
-        writer.close()
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError, ValueError):
+        _close(writer)
         return
+    if token and target == IDENTITY:   # `running` asks who answers on the recorded port
+        writer.write(f"HTTP/1.1 200 OK\r\nContent-Length: {len(token)}\r\n\r\n{token}".encode())
+        await writer.drain()
+        _close(writer)
+        return
+    body = b""
     try:
         if method.upper() == "CONNECT":
             host, _, port = target.rpartition(":")
             up_reader, up_writer = await asyncio.open_connection(host.strip("[]"), int(port))
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await writer.drain()
-        else:   # plain HTTP: an absolute URI, sent on as a path
+        else:
+            # Plain HTTP carries one request per connection: a second request on a kept-alive connection may name
+            # another host, so the request goes on with `Connection: close`, its body by its length and no more.
+            headers = [h for h in rest.decode("latin-1").split("\r\n") if h and not re.match(
+                r"(proxy-)?connection\s*:|keep-alive\s*:", h, re.I)]
+            if any(re.match(r"transfer-encoding\s*:", h, re.I) for h in headers):
+                raise ValueError("a chunked request body")
+            length = next((int(h.split(":", 1)[1]) for h in headers if re.match(r"content-length\s*:", h, re.I)), 0)
+            body = await reader.readexactly(length) if length else b""
             scheme, _, after = target.partition("://")
             hostport, slash, path = after.partition("/")
             host, _, port = hostport.rpartition(":") if ":" in hostport.rsplit("]", 1)[-1] else (hostport, "", "")
+            if scheme.lower() != "http" or not host:
+                raise ValueError(f"not an absolute http address: {target}")
             up_reader, up_writer = await asyncio.open_connection(host.strip("[]"), int(port or 80))
-            up_writer.write(f"{method} {slash}{path} {version}\r\n".encode("latin-1") + rest)
+            up_writer.write("\r\n".join([f"{method} {slash}{path} {version}", *headers, "Connection: close", "", ""])
+                            .encode("latin-1") + body)
             await up_writer.drain()
-    except (OSError, ValueError) as error:
-        writer.write(f"HTTP/1.1 502 Bad Gateway\r\n\r\n{type(error).__name__}".encode())
-        writer.close()
+    except (OSError, ValueError, asyncio.IncompleteReadError) as error:
+        writer.write(f"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n{type(error).__name__}".encode())
+        _close(writer)
         return
-    # What comes down is what the line carries: only that side draws from the bucket.
-    await asyncio.gather(_pipe(reader, up_writer, None), _pipe(up_reader, writer, bucket))
+    # What comes down is what the line carries: only that side draws from the bucket. A tunnel runs both ways to
+    # both ends; a plain request sends nothing more upward, and ends when the answer ends or the client hangs up.
+    try:
+        if method.upper() == "CONNECT":
+            await asyncio.gather(_pipe(reader, up_writer, None), _pipe(up_reader, writer, bucket))
+        else:
+            ways = [asyncio.ensure_future(_discard(reader)), asyncio.ensure_future(_pipe(up_reader, writer, bucket))]
+            _, left = await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
+            for way in left:
+                way.cancel()
+    finally:
+        _close(writer, up_writer)
 
 
-async def serve(folder: Path, port: int = 0, ready=None) -> None:
+async def _discard(reader) -> None:
+    """What a client sends after its one plain request: read and dropped, never sent to the first request's host."""
+
+    try:
+        while await reader.read(CHUNK):
+            pass
+    except (ConnectionError, OSError):
+        pass
+
+
+async def serve(folder: Path, port: int = 0, ready=None, token: str = "") -> None:
     """On `port` when it is free, so a replaced proxy keeps the address the server's children already carry."""
 
     bucket = Bucket(ceiling(folder))
     try:
-        server = await asyncio.start_server(lambda r, w: _client(r, w, bucket), "127.0.0.1", port)
+        server = await asyncio.start_server(lambda r, w: _client(r, w, bucket, token), "127.0.0.1", port)
     except OSError:
-        server = await asyncio.start_server(lambda r, w: _client(r, w, bucket), "127.0.0.1", 0)
+        server = await asyncio.start_server(lambda r, w: _client(r, w, bucket, token), "127.0.0.1", 0)
     bound = server.sockets[0].getsockname()[1]
     if ready:
         ready(bound)
@@ -154,27 +199,36 @@ async def serve(folder: Path, port: int = 0, ready=None) -> None:
 
 # -- Finding or starting it ----------------------------------------------------------------------------------------
 
-def _answers(port: int) -> bool:
+def _answers(port: int, token: str) -> bool:
+    """Whether the proxy on `port` is the one on record: it answers `IDENTITY` with the record's token, which another
+    program that took the port after the proxy ended does not know."""
+
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-            return True
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as s:
+            s.settimeout(1.0)
+            s.sendall(f"GET {IDENTITY} HTTP/1.1\r\nHost: netcap.invalid\r\n\r\n".encode())
+            got = b""
+            while len(got) < 4096 and (data := s.recv(4096)):
+                got += data
     except OSError:
         return False
+    return got.startswith(b"HTTP/1.1 200") and got.partition(b"\r\n\r\n")[2] == token.encode()
 
 
-def _recorded(folder: Path) -> int:
+def _recorded(folder: Path) -> tuple[int, str]:
     try:
-        port = json.loads((folder / "proxy.json").read_text(encoding="utf-8"))["port"]
+        kept = json.loads((folder / "proxy.json").read_text(encoding="utf-8"))
+        port, token = kept["port"], kept["token"]
     except (OSError, ValueError, KeyError, TypeError):
-        return 0
-    return port if type(port) is int and 0 < port < 65536 else 0
+        return 0, ""
+    return (port, token) if type(port) is int and 0 < port < 65536 and isinstance(token, str) and token else (0, "")
 
 
 def running(folder: Path | None = None) -> str:
-    """The running proxy's address, or "" when the one on record does not answer."""
+    """The running proxy's address, or "" when the one on record does not answer as itself."""
 
-    port = _recorded(folder or home())
-    return f"http://127.0.0.1:{port}" if port and _answers(port) else ""
+    port, token = _recorded(folder or home())
+    return f"http://127.0.0.1:{port}" if port and _answers(port, token) else ""
 
 
 def ensure(folder: Path | None = None, wait: float = 5.0) -> str:
@@ -193,7 +247,7 @@ def ensure(folder: Path | None = None, wait: float = 5.0) -> str:
         flags = 0
         if os.name == "nt":
             flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | 0x01000000  # BREAKAWAY
-        args = [sys.executable, str(Path(__file__).resolve()), "serve", str(folder), str(_recorded(folder))]
+        args = [sys.executable, str(Path(__file__).resolve()), "serve", str(folder), str(_recorded(folder)[0])]
         try:
             subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              creationflags=flags, close_fds=True)
@@ -206,6 +260,27 @@ def ensure(folder: Path | None = None, wait: float = 5.0) -> str:
                 return found
             time.sleep(0.05)
     raise OSError("내려받기 속도 상한 프록시가 뜨지 않았다")
+
+
+def watched(every: float = 5.0, stop: threading.Event | None = None) -> threading.Thread:
+    """The server's watch: its children read the proxy's address from `os.environ`, so a proxy that ended (its
+    starter's job closed it, where Windows refused the breakaway) is started again, and one that came back on
+    another port, its old one taken, is followed there, within `every` seconds."""
+
+    stop = stop or threading.Event()
+
+    def run() -> None:
+        while not stop.wait(every):
+            try:
+                url = ensure()
+            except Exception:  # noqa: BLE001 -- tried again on the next tick
+                continue
+            if url and os.environ.get("HTTPS_PROXY") != url:
+                os.environ.update(variables(url))
+
+    thread = threading.Thread(target=run, name="netcap-watch", daemon=True)
+    thread.start()
+    return thread
 
 
 class _locked:
@@ -254,9 +329,18 @@ def prefixed(command: str, dialect: str, url: str) -> str:
     """`command` with the variables set first in its own shell: PowerShell's `$env:`, otherwise `export`."""
 
     pairs = variables(url).items()
-    if dialect == "ps":
-        return "".join(f"$env:{k}='{v}'; " for k, v in pairs) + command
-    return "export " + " ".join(f"{k}='{v}'" for k, v in pairs) + "; " + command
+    if dialect != "ps":
+        return "export " + " ".join(f"{k}='{v}'" for k, v in pairs) + "; " + command
+    # PowerShell's `using` and `#requires` lead the script and stay there; a script `param` block must be its first
+    # statement, so such a call is left as it was.
+    lines = command.split("\n")
+    lead = 0
+    while lead < len(lines) and re.match(r"\s*(using\s|#requires\b|#|$)", lines[lead], re.I):
+        lead += 1
+    if re.match(r"\s*(\[[^\]]*\]\s*)*param\s*\(", "\n".join(lines[lead:]), re.I):   # its attributes may lead it
+        return command
+    sets = "".join(f"$env:{k}='{v}'; " for k, v in pairs)
+    return "\n".join([*lines[:lead], sets + "\n".join(lines[lead:])])
 
 
 def main(argv: list[str]) -> int:
@@ -265,12 +349,14 @@ def main(argv: list[str]) -> int:
         folder = Path(argv[1])
         folder.mkdir(parents=True, exist_ok=True)
 
+        token = secrets.token_hex(16)
+
         def ready(port: int) -> None:
             part = folder / "proxy.json.part"
-            part.write_text(json.dumps({"port": port, "pid": os.getpid()}), encoding="utf-8")
+            part.write_text(json.dumps({"port": port, "pid": os.getpid(), "token": token}), encoding="utf-8")
             os.replace(part, folder / "proxy.json")
 
-        asyncio.run(serve(folder, int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else 0, ready=ready))
+        asyncio.run(serve(folder, int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else 0, ready, token))
         return 0
     print("usage: netcap.py serve <folder>", file=sys.stderr)
     return 2

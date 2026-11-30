@@ -122,7 +122,9 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       if (mine !== generation.current) return
       setResearch(saved); setSavedResearch(saved)
     }
-    if (net && netEdited) {
+    if (net && netEdited) {   // an empty, fractional or out-of-range field is refused, never saved as 0
+      const n = net.download_mbps
+      if (!Number.isInteger(n) || n < 0 || n > 100000) throw new Error('내려받기 속도 상한은 0–100000 사이의 정수다 (0 은 제한 없음)')
       const saved = await api.setNetSettings(net)
       if (mine !== generation.current) return
       setNet(saved); setSavedNet(saved)
@@ -215,8 +217,8 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
         {net && <Part title="네트워크">
           <Row label="내려받기 속도 상한 (Mbps)" note="wiki-agent 와 에이전트가 받는 것 전부를 합친 상한 · 0 은 제한 없음">
             <input type="number" min={0} max={100000} step={1} aria-label="내려받기 속도 상한" className={`${field} w-20`}
-              value={net.download_mbps}
-              onChange={(e) => setNet({ download_mbps: Math.max(0, Math.round(Number(e.target.value) || 0)) })} />
+              value={Number.isNaN(net.download_mbps) ? '' : net.download_mbps}
+              onChange={(e) => setNet({ download_mbps: e.target.value === '' ? NaN : Number(e.target.value) })} />
           </Row>
         </Part>}
         </div>
