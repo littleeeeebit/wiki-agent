@@ -760,8 +760,7 @@ this PC, with the run's actual debug product started on a desktop of its own:
 2. Muting as the measurement will mute (below), with playback started after
    launch the way the measurement script starts it: a loopback capture of
    every active output device hears nothing from the program from its first
-   sample on, while a process loopback capture of the program's processes
-   hears its sound.
+   sample on.
 3. Stopping both captures leaves the program and its measurement running.
 
 If any of the three fails, 15b stops there and goes to the owner.
@@ -958,15 +957,18 @@ use that exact call shape.
   do a session it cannot mute, a mute it cannot read back as set, and an
   endpoint it cannot register on. Each fails with its reason, and the
   program does not go on playing.
-- What the viewer hears is a process loopback capture of the job's
-  processes.
+- The viewer hears nothing: [보기] shows frames only (owner, 2026-11-30). A
+  process loopback capture taps a process's sound after its session's mute,
+  so a muted program gives it silence. On this PC, one process playing a
+  -60 dBFS tone peaked at 1/32768 in its own process capture with its
+  session muted, and at 34/32768 unmuted. The program's sound is heard in
+  the clips the card keeps after the run.
 - The running measurement or trial card gains [보기], served by the app's
   own server and refused to any request through the paired mobile tunnel
   (`mobile.local`). It names the run and the measurement's id; the server
   refuses an id that is not the one running now. It is bound to that one
   measurement: frames of its own windows only, every 0.5 s by `PrintWindow`
-  on its desktop, and the capture of its own processes' sound. Nothing of it
-  is stored. The stream closes when the page leaves, when the measurement
+  on its desktop. Nothing of it is stored. The stream closes when the page leaves, when the measurement
   ends or stops, and when another measurement replaces it. A secret typed
   into the product can show in a frame; frames go only to a local page of
   the app and are kept nowhere.
