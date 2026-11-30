@@ -178,14 +178,14 @@ async def _client(reader, writer, bucket: Bucket, token: str = "") -> None:
         return
     # What comes down is what the line carries: only that side draws from the bucket. A tunnel runs both ways to
     # both ends. A plain request ends with its answer: a client that only finished sending (a half-close) still gets
-    # it, and one that broke off before its body was sent ends it.
+    # it, and one that broke off before its body was sent ends it. Both ways share one last-activity time.
+    moved = [time.monotonic()]
     try:
         if method.upper() == "CONNECT":
-            moved = [time.monotonic()]
             await asyncio.gather(_pipe(reader, up_writer, None, moved), _pipe(up_reader, writer, bucket, moved))
         else:
-            up = asyncio.ensure_future(_body(reader, up_writer, length))
-            down = asyncio.ensure_future(_pipe(up_reader, writer, bucket))
+            up = asyncio.ensure_future(_body(reader, up_writer, length, moved))
+            down = asyncio.ensure_future(_pipe(up_reader, writer, bucket, moved))
             await asyncio.wait({up, down}, return_when=asyncio.FIRST_COMPLETED)
             if down.done() or up.result():
                 await down
@@ -195,15 +195,17 @@ async def _client(reader, writer, bucket: Bucket, token: str = "") -> None:
         _close(writer, up_writer)
 
 
-async def _body(reader, up_writer, length: int) -> bool:
+async def _body(reader, up_writer, length: int, moved: list) -> bool:
     """The request's body, `length` bytes as they come, then whatever the client sends after it read and dropped,
-    never sent to the first request's host. True when the body was whole, False when the client broke off first."""
+    never sent to the first request's host. True when the body was whole, False when the client broke off first.
+    Each piece of the body is the connection's activity, so an upload the host answers only at its end is not idle."""
 
     try:
         while length > 0:
             data = await reader.read(min(CHUNK, length))
             if not data:
                 return False
+            moved[0] = time.monotonic()
             up_writer.write(data)
             await up_writer.drain()
             length -= len(data)
@@ -388,7 +390,8 @@ def prefixed(command: str, dialect: str, url: str) -> str:
         rest = rest[end + 1:].lstrip()
     if re.match(r"(using\s|param\s*\()", rest, re.I):
         return command
-    return "".join(f"$env:{k}='{v}'; " for k, v in pairs) + command
+    # A line of its own, so the script's first line still opens it (`#Requires` reads only at a line's start).
+    return "; ".join(f"$env:{k}='{v}'" for k, v in pairs) + "\n" + command
 
 
 def main(argv: list[str]) -> int:

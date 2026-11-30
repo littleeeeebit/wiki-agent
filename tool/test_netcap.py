@@ -160,7 +160,9 @@ def test_a_child_gets_the_variables_and_an_agent_cli_does_not():
     assert env["NODE_USE_ENV_PROXY"] == "1" and __import__("common.host").host.unproxied(env) == {"PATH": "p"}
     assert netcap.prefixed("uv sync", "posix", "http://127.0.0.1:1").startswith("export HTTP_PROXY='http://")
     ps = netcap.prefixed("uv sync", "ps", "http://127.0.0.1:1")
-    assert ps.startswith("$env:HTTP_PROXY='http://127.0.0.1:1'; ") and ps.endswith("; uv sync")
+    assert ps.startswith("$env:HTTP_PROXY='http://127.0.0.1:1'; ") and ps.endswith("'1'\nuv sync")
+    required = netcap.prefixed("#Requires -Version 7\ncurl.exe --version", "ps", "http://127.0.0.1:1")
+    assert required.split("\n")[1:] == ["#Requires -Version 7", "curl.exe --version"]   # still a line's start
 
 
 def test_a_hooked_call_downloads_through_the_proxy_and_an_inspection_is_left_alone(monkeypatch, tmp_path):
@@ -443,6 +445,26 @@ def test_a_tunnel_quiet_one_way_is_not_idle_while_the_other_way_carries(monkeypa
         return await asyncio.wait_for(reader.read(), 4)
 
     assert asyncio.run(_through(origin, send)) == b"x" * 24
+
+
+def test_a_slow_plain_upload_answered_at_its_end_is_not_idle(monkeypatch):
+    monkeypatch.setattr(netcap, "IDLE", 0.4)
+
+    async def origin(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        await reader.readexactly(24)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        writer.close()
+
+    async def send(reader, writer, port):
+        writer.write(f"POST http://127.0.0.1:{port}/ HTTP/1.1\r\nHost: x\r\nContent-Length: 24\r\n\r\n".encode())
+        for _ in range(24):   # 1.2 s, past the idle limit, the host saying nothing until the end
+            writer.write(b"x")
+            await writer.drain()
+            await asyncio.sleep(0.05)
+        return await asyncio.wait_for(reader.read(), 3)
+
+    assert asyncio.run(_through(origin, send)).endswith(b"\r\n\r\nok")
 
 
 def test_a_start_not_ready_in_time_is_ended_before_the_lock_is_let_go(tmp_path, monkeypatch):
