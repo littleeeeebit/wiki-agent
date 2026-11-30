@@ -659,7 +659,12 @@ The build prompt gains a short section: the machine line, that GPU jobs
 queue and that its own GPU holder must end first, that the owner's real
 folders are refused and watched, and which folder its launches use. The
 checks above are what holds; the section only explains the refusals before
-they happen.
+they happen. It also says that a launch of the build's own runs only the
+piece of real input one fix needs, fetched once in the turn and cut short,
+and leaves the full-length scenario to the server's measurement: in
+`vtuber-ko-dub` on 2026-11-30 a repair turn spent about 60 of its 106
+minutes waiting on its own runs of the whole video, fetching it again for
+each.
 
 ### Done when
 

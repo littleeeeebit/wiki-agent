@@ -8,3 +8,5 @@ The checks below are enforced by the hooks and the server. This section only exp
 - The owner's real data folders are refused, and the server watches them over every build turn and every server launch. Any change there fails the turn or the measurement. These folders are:
 {roots}
 - Launches of the product during a turn use `{agent}` for their data, never the owner's folders.
+
+A launch of yours checks one fix, not the scenario, so it runs only as much real input as that fix needs: the first two or three minutes of a long video, a few minutes of a broadcast. Fetch a long source once in the turn, keep it under `{agent}`, cut the piece from it, and point each launch at that piece; never fetch the whole source again for the next launch. If one launch takes more than ten minutes, cut a shorter piece. The whole scenario, at its full length, is the server's measurement after the turn, and a launch here never stands in for it.
