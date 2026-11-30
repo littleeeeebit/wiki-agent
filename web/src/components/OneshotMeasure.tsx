@@ -359,3 +359,35 @@ function Conflicts({ repo, view, busy, act }: { repo: string; view: SpecView; bu
     </div>
   )
 }
+
+const TRIAL_STATUS: Record<string, string> = {
+  queued: '기다리는 중', running: '재는 중', passed: '통과', failed: '실패', input: '입력 문제', gate: '게이트 실패',
+  superseded: '다른 커밋으로 바뀜', stopped: '멈춤', interrupted: '서버가 멈춤',
+}
+
+/** The build's trial measurements (plan 15b, `tool/main/oneshot_trial.py`): asked by a build turn's
+ *  `measure-request`, run by the server on its own copy, sent back to the build. They decide nothing. */
+export function Trials({ repo, view, busy, act }: { repo: string; view: SpecView; busy: boolean; act: Act }) {
+  const t = view.trial
+  if (!t || (!t.running && !t.trials.length)) return null
+  return (
+    <section aria-label="시험 실측" className={BOX}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-[15px] font-semibold">시험 실측</h2>
+        {t.running && <Btn disabled={busy} onClick={() => void act(() => api.trialStop(repo))}>중지</Btn>}
+      </div>
+      {t.running && (
+        <p className="tabular-nums">{t.running.n}회차 · {t.running.head.slice(0, 12)} · {clock(t.running.ts)}에 시작
+          {t.running.gpu != null && ` · GPU 대기 중 — ${typeof t.running.gpu === 'number' ? `앞에 ${t.running.gpu}개` : t.running.gpu}`}</p>
+      )}
+      <ul className="flex flex-col gap-1">
+        {t.trials.filter((x) => x.n !== t.running?.n).map((x) => (
+          <li key={x.n} className="tabular-nums">
+            {x.n}회차 · {x.head.slice(0, 12)} · {TRIAL_STATUS[x.status] ?? x.status}
+            {x.ended ? ` · ${clock(x.ended)}` : ''}{x.error ? ` — ${x.error}` : ''}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}

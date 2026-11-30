@@ -1,0 +1,147 @@
+"""The build's trial measurement (`oneshot_trial`, plan 15b): asked with `measure-request`, run by the server."""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from main import oneshot_trial as trial
+
+REQUEST = "Built the dub path.\n\n```measure-request\n```\n"
+
+
+def test_the_block_is_read_only_as_a_fenced_block():
+    assert trial.requested(REQUEST)
+    assert trial.requested("```measure-request\n\n```")
+    assert not trial.requested("I will send `measure-request` later.")
+    assert not trial.requested("```done-report\n{}\n```")
+
+
+@pytest.fixture
+def plan():
+    found = {"plan": {"app": {"run": {"program": "app.exe"}}, "measure": {"command": "node m.mjs {out}"}},
+             "dirty": ""}
+
+    def planned(path, spec, head):
+        if isinstance(found["plan"], Exception):
+            raise found["plan"]
+        return found["plan"]
+
+    with patch.object(trial.measured, "planned", planned), \
+            patch.object(trial.specs, "sh", lambda args, path: SimpleNamespace(stdout=found["dirty"])):
+        yield found
+
+
+def test_a_request_is_taken_only_in_a_build_turn_of_a_pc_app_on_a_clean_tree(plan, tmp_path):
+    assert trial.refused(tmp_path, {}, "build") == ""
+    assert "빌드 턴에서만" in trial.refused(tmp_path, {}, "tests")
+    plan["plan"] = ValueError("`.wiki/measure.json` 가 없다")
+    assert "실측 계획이 없다" in trial.refused(tmp_path, {}, "build")
+    plan["plan"] = {"serve": {"command": "x"}, "measure": {"command": "m {out}"}}
+    assert "`serve`" in trial.refused(tmp_path, {}, "build")
+    plan["plan"] = {"app": {"run": {}}, "measure": {"command": "m {out}"}}
+    plan["dirty"] = " M src/a.rs\n?? log.txt"
+    why = trial.refused(tmp_path, {}, "build")
+    assert "src/a.rs" in why and "log.txt" in why
+
+
+@pytest.fixture
+def record(monkeypatch):
+    """One run's record, as `oneshot_spec` keeps it."""
+
+    o = {"trials": []}
+    stops = []
+
+    def saved(repo, oneshot=None, **_):
+        o.update(oneshot or {})
+        return {"oneshot": o}
+
+    monkeypatch.setattr(trial.oneshot_spec, "spec_of", lambda repo: {"repo": repo, "oneshot": o})
+    monkeypatch.setattr(trial.oneshot_spec, "saved", saved)
+    monkeypatch.setattr(trial.oneshot_spec, "store", lambda repo: SimpleNamespace(
+        stop=lambda reason, detail, **_: stops.append((reason, detail))))
+    return o, stops
+
+
+def test_an_accepted_request_records_its_commit_closes_the_cli_and_starts_the_trial(record, tmp_path):
+    o, _ = record
+    closed, started = [], []
+    trial.work._sessions[str(tmp_path)] = SimpleNamespace(close=lambda: closed.append(True))
+    with patch.object(trial, "trial", lambda repo, n: started.append((repo, n))):
+        go = trial.accepted("r", tmp_path, "abc123")
+        assert o["trials"][0]["head"] == "abc123" and o["trials"][0]["status"] == "queued"
+        assert o["trial_head"] == "abc123" and not closed   # nothing ends before the turn lets the tree go
+        assert go()
+        for t in __import__("threading").enumerate():
+            if t.name == "oneshot-trial-r":
+                t.join(5)
+    assert closed == [True] and started == [("r", 1)]
+    assert str(tmp_path) not in trial.work._sessions   # the next turn starts the CLI again, resuming
+
+
+def test_its_end_goes_back_as_the_next_build_turn_with_the_programs_write_time(record):
+    o, _ = record
+    o["trials"] = [{"n": 1, "head": "abcdef1234567", "status": "running"}]
+    sent = []
+    with patch.object(trial.oneshot_build, "send", lambda repo, stage, text: sent.append((stage, text))):
+        then = trial.ended("r", 1, {"status": "failed", "gate_started": 1000.0, "program_written": 900.0,
+                                    "metrics": [{"id": "ko", "value": 0.2, "ok": False, "person": False}],
+                                    "tail": "speech heard: 7 s"})
+        then()
+    stage, text = sent[0]
+    assert stage == "build" and "trial measurement 1" in text and "failed" in text
+    assert "did not rebuild it" in text and "ko=0.2" in text and "speech heard" in text
+    assert o["trials"][0]["status"] == "failed"
+
+
+def test_a_wrong_input_goes_into_the_note_with_no_question(record):
+    o, stops = record
+    o["trials"] = [{"n": 1, "head": "abcdef1234567", "status": "running"}]
+    sent = []
+    with patch.object(trial.oneshot_build, "send", lambda repo, stage, text: sent.append(text)):
+        trial.ended("r", 1, {"status": "input", "input_error": {"asked": "VKD_VIDEO_URL"}})()
+    assert "VKD_VIDEO_URL" in sent[0] and not stops
+
+
+def test_a_stopped_trial_leaves_the_run_stopped_and_a_restart_marks_it_interrupted(record):
+    o, stops = record
+    o["trials"] = [{"n": 1, "head": "a" * 12, "status": "running"}]
+    assert trial.ended("r", 1, {"status": "stopped"}) is None
+    assert stops and "시험 실측 1" in stops[-1][1]
+    o["trials"] = [{"n": 2, "head": "b" * 12, "status": "queued"}]
+    trial.interrupted("r", o)
+    assert o["trials"][0]["status"] == "interrupted" and stops[-1][0] == "restart"
+
+
+def test_a_moved_tree_ends_the_trial_superseded(record):
+    o, _ = record
+    o["trials"] = [{"n": 1, "head": "a" * 12, "status": "running"}]
+    sent = []
+    with patch.object(trial.oneshot_build, "send", lambda repo, stage, text: sent.append(text)):
+        trial.later("r", 1, {"status": "superseded", "error": "HEAD moved"})()()
+    assert o["trials"][0]["status"] == "superseded" and "superseded" in sent[0]
+
+
+def test_the_card_shows_the_running_trial_and_the_finished_ones():
+    trial.RUNNING["r"] = {"n": 2, "head": "b", "halt": object()}
+    try:
+        shown = trial.view({"trials": [{"n": 1, "status": "failed"}, {"n": 2, "status": "running"}]}, "r")
+    finally:
+        trial.RUNNING.pop("r")
+    assert shown["running"] == {"n": 2, "head": "b"}
+    assert [t["n"] for t in shown["trials"]] == [2, 1]
+
+
+def test_a_trial_uses_its_own_folder_never_the_measurements():
+    spec = {"repo": "r"}
+    with patch.object(trial.product, "folder", lambda spec: __import__("pathlib").Path("X/measure-app")):
+        assert trial.folder(spec).as_posix() == "X/measure-app/trial"
+
+
+def test_a_build_turn_closes_with_the_request():
+    import re
+
+    from main import oneshot_build
+
+    block = oneshot_build.CLOSES["build"]
+    assert re.compile(rf"^```(?:done-report|disposition|{block})[ \t]*\r?$", re.M).search(REQUEST)

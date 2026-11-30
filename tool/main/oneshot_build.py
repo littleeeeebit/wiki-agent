@@ -43,7 +43,7 @@ RUNNER = "oneshot-runner"   # the tests turn's block: the project's own test com
 REPORT = "artifacts/junit.xml"   # where the adapter's gate writes the report; the server's runs write elsewhere
 # The block a stage's turn closes with besides a `done-report`: the tests turn's runner, the PR body's
 # summary. Only that turn reads it as closing, so a background wait it left does not hold it for good.
-CLOSES = {"tests": RUNNER, "pr": "pr-summary"}
+CLOSES = {"tests": RUNNER, "pr": "pr-summary", "build": "measure-request"}
 
 
 class Turn(work.Run):
@@ -61,7 +61,7 @@ class Turn(work.Run):
         self.ended = threading.Event()
         self.over = False   # its end has run, whatever it managed to write (`ending`)
         # The session is the worktree's, the person's turns included: this turn's closing block is its own.
-        block = CLOSES.get(stage)
+        block = CLOSES.get(stage)   # a build turn also closes with the trial's request (`oneshot_trial`, plan 15b)
         self.closes = chat.settled = (re.compile(rf"^```(?:done-report|disposition|{block})[ \t]*\r?$", re.M).search
                                       if block else work.SETTLING.search)
         threading.Thread(target=oneshot.heartbeat, args=(oneshot_spec.store(repo), self.ended), daemon=True,
@@ -807,6 +807,11 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         return None
     run.checked = True
     check, stop, _, after = STAGES[stage]
+    from . import oneshot_trial   # it imports this module; a build asking the server to measure (plan 15b)
+    if not why and (asked := oneshot_trial.taken(path, run, spec, final, stage)):
+        if callable(asked):
+            return unless_stopped(run, repo, asked)
+        why = asked   # refused, with that reason in the next note
     try:
         why = why or check(path, run, spec, final)
     except (ValueError, OSError) as exc:

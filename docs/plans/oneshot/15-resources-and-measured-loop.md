@@ -33,7 +33,7 @@ watches them only when they want to.
 | Waits | No wait or timeout is shortened anywhere ([moved commands](../../../operator/decide-moved-background-commands.md)) |
 | Who measures | Only the server, on the real program. The build asks the server for a measurement and never runs the measurement script itself |
 | Where the owner sees it | The build's repeated measurements run on a screen of their own; the owner watches one live from the measurement card when they want, and the clips stay. What the owner must check by hand still opens on the owner's screen |
-| How it ships | Two pull requests, 15a and 15b, in that order. Neither is split further, and nothing outside its task list goes into it |
+| How it ships | 15a, then 15b in two pull requests (owner, 2026-11-30): 15b1 is the build's own measurement refused and `measure-request` with the trial, its state and its card; 15b2 is the logs for the next note, the three launches on their own desktop and muted, [보기] and the pages rewritten. Nothing outside its task list goes into any of them |
 
 ## 15a — the machine's size, its load, the GPU queue, the owner's data
 
@@ -1015,4 +1015,5 @@ The full gate passes once after the reviewer allows the merge.
 | # | Step | Status |
 | --- | --- | --- |
 | 15a | The machine line, the load line, the two GPU-job kinds, the session's own processes and the refusal behind them, the queue on Claude, DeepSeek and Codex, a build turn's GPU jobs ended at its boundary, the lease and the queue's order shared with the server's launches, the runner, the owner's data folder refused and watched over every build turn and server launch, the prompt section | Not started |
-| 15b | The check that gates it, `measure-request` and the trial measurement with its own state and card, the build's own measurement refused, the logs for the next note, three launches on their own desktop and muted, [보기], the pages rewritten | Not started |
+| 15b1 | The check that gates 15b, `measure-request` and the trial measurement with its own state and card, the build's own measurement refused | In progress |
+| 15b2 | The logs for the next note, three launches on their own desktop and muted, [보기], the pages rewritten | Not started |
