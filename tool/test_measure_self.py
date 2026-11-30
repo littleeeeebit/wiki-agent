@@ -48,6 +48,8 @@ def call(tool, command, top, contract=CONTRACT, exe=None, host="claude"):
     ("PowerShell", "New-Item -Path Env:\\ONESHOT_MEASURE -Value 1"),
     ("PowerShell", "New-Item -Path env: -Name ONESHOT_MEASURE -Value 1"),
     ("PowerShell", "Set-Item -LiteralPath:env:ONESHOT_MEASURE auto -Force"),
+    ("PowerShell", "Set-Item -Path env:OTHER,env:ONESHOT_MEASURE -Value auto"),
+    ("PowerShell", "Remove-Item env:A,'env:ONESHOT_MEASURE'"),
 ])
 def test_each_spelling_of_the_variable_is_refused(tree, tool, command):
     assert "ONESHOT_MEASURE" in call(tool, command, tree[0])

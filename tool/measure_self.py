@@ -80,8 +80,11 @@ def writes_drive(words: list[str]) -> bool:
     """An item cmdlet's words write `env:ONESHOT_MEASURE`: as its path, or as `-Name` under the `env:` drive."""
 
     found, name = targets(words)
-    return any(DRIVE.fullmatch(p) for p in found) or (
-        name.upper() == "ONESHOT_MEASURE" and any(ROOT.fullmatch(p) for p in found))
+    # A path parameter binds a list too (`a,env:X`): each item is a path.
+    paths = [p.strip().strip("'\"") for value in found for p in value.split(",")]
+    names = [n.strip().strip("'\"").upper() for n in name.split(",")]
+    return any(DRIVE.fullmatch(p) for p in paths) or (
+        "ONESHOT_MEASURE" in names and any(ROOT.fullmatch(p) for p in paths))
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
 # Read left to right, so a quote inside a comment or a `#` inside a quote is what the shell takes it for: a
 # PowerShell block comment, a quoted text, or a line comment.

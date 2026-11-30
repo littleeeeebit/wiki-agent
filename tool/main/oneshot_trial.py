@@ -30,7 +30,7 @@ import gpu_queue
 import owner_data
 
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_measure as measured, oneshot_spec, runtime, specs, work
-from . import oneshot_measure_app as product, oneshot_owner_data
+from . import oneshot_measure_app as product, oneshot_needs, oneshot_owner_data
 
 router = APIRouter()
 BLOCK = "measure-request"
@@ -316,8 +316,9 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
         return {"status": "failed", "error": why}
     # The gate's environment, read once, is the launch's base: one read of each secret, labelled against them all
     # (`oneshot_needs.hidden`), masks the watch's verdict from here on, an early exit's too.
-    chain = oneshot_build.toolchain(spec)
-    try:
+    try:   # read strictly, as the measurement reads it: a store that cannot be read refuses the trial
+        android = oneshot_build.shape(spec["oneshot"]) == "android"
+        chain = oneshot_needs.gate_env(spec, oneshot_build.oneshot_android.build_env() if android else None, True)
         env, box["hide"] = measured.env_of(spec, plan, dict(chain) if chain is not None else None)
     except ValueError as exc:
         return {"status": "failed", "error": str(exc)}
@@ -348,14 +349,14 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
             return {"status": "failed", "error": why}
     except OSError as exc:
         return {"status": "failed", "error": f"시험 실측의 런타임을 복사하지 못했다 — {exc}"}
-    code, text, cut, failed, build = None, "", None, None, None
+    code, text, cut, failed, build, isolated = None, "", None, None, None, ""
     try:
         with gpu_queue.launched(f"trial {record['n']}", halt, floor=True,
                                 ahead=lambda wait: RUNNING.get(repo, {}).update(gpu=wait)) as holder:
             # The wait for the GPU can be long: the folders are checked again with the lease held, right before
             # the copy is refreshed and the data opened (a `ValueError` ends the trial with its reason).
-            if why := apart(spec, store.folder, out) or linked(folder(spec) / "data", "시험 실측 데이터", hard=True):
-                raise ValueError(why)
+            if isolated := apart(spec, store.folder, out) or linked(folder(spec) / "data", "시험 실측 데이터", hard=True):
+                raise ValueError(isolated)
             with product.started(spec, plan, tree, env, halt, raw / "serve.log", hide, "auto", holder=holder,
                                  root=folder(spec)) as build:
                 limit = plan["measure"]["minutes"] * 60 + 300
@@ -367,9 +368,11 @@ def measuring(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, h
         cut = masked(str(exc), hide)
     except Exception as exc:  # noqa: BLE001 -- a trial decides nothing: its failure goes back to the build
         failed = masked(f"{type(exc).__name__}: {exc}", hide)
-    finally:
-        found = measured.report_of(raw, plan, hide, env)
-        left = measured.kept_from(raw, out, hide)
+    finally:   # never through a path the recheck refused: nothing is read, kept or cleared there
+        found = {} if isolated else measured.report_of(raw, plan, hide, env)
+        left = "" if isolated else measured.kept_from(raw, out, hide)
+    if isolated:
+        return {"status": "failed", "error": masked(isolated, hide), "gate_started": began, "program_written": written}
     result = {"gate_started": began, "program_written": written, "folder": out.name, "build": build,
               "tail": masked((text or "").strip()[-3000:], hide), "code": code, "clips": measured.clips_of(out, hide)}
     if halt.is_set():
