@@ -230,6 +230,39 @@ def test_a_word_said_while_the_answer_is_kept_restarts_the_rewrite(tmp_path, pro
     assert got is oneshot.CUT and not list(tmp_path.glob("refused-*")) and list(tmp_path.glob("owner-cut-refused-*"))
 
 
+def test_a_late_answer_kept_only_as_final_as_the_server_stops_is_saved_to_resume(tmp_path):
+    # R10 P1: no streamed copy beside the final one; `cut_short` takes the final one.
+    from agent.chat_events import Event
+    state, halt, stopping = {"stage": "build", "working": "retell"}, threading.Event(), threading.Event()
+    store = oneshot.Store("fixture", lambda: state, lambda **v: state.update(v), "stage", tmp_path, lambda _: True)
+
+    def say():
+        stopping.set()
+        halt.set()
+        yield Event("done", "late design", {"cost_usd": 0.25})
+    with patch.object(oneshot.runtime, "stopping", stopping), patch.object(oneshot, "ChatSession", session(say)), \
+         patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": ""}):
+        assert oneshot.turned(store, "design", "", "rewrite", "a,b", lambda v, _: v, halt=halt) is None
+    assert state["stopped"]["reason"] == "restart"
+    assert Path(state["pending_answer"]["streamed"]).read_text(encoding="utf-8") == "late design"
+
+
+def test_an_owner_cut_is_never_adopted_even_if_the_server_dies_before_it_is_listed(tmp_path):
+    # R10 P2: the copy is named `owner-cut-…` as it is written, not renamed afterwards.
+    state, halt = {"stage": "build", "working": "retell"}, threading.Event()
+    store = oneshot.Store("fixture", lambda: state, lambda **v: state.update(v), "stage", tmp_path, lambda _: True)
+
+    def ask(*a, **k):
+        halt.set()
+        raise oneshot.Failed("멈췄다", {"streamed": "old partial design"})
+    with patch.object(oneshot.runtime, "stopping", threading.Event()), patch.object(oneshot, "ask", ask), \
+         patch.object(oneshot, "owner_cut", side_effect=SystemExit), \
+         patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": ""}):
+        with pytest.raises(SystemExit):
+            oneshot.turned(store, "design", "", "old words", "a,b", lambda v, _: v, halt=halt)
+    assert oneshot.adopted(store, "design", "a,b", "old and new words") == {}
+
+
 def test_an_owner_cut_left_unlisted_is_never_continued(tmp_path):
     # R8 P2: the listing fails after the copy is written; the restart still writes afresh.
     state, halt, requests, failing = {"stage": "build", "working": "retell"}, threading.Event(), [], [True]

@@ -365,17 +365,17 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             meta["streamed"] = before + meta.get("streamed", "")
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
             said = getattr(exc, "meta", None) or {}   # `unsent`: cut before the model got it, no call
-            # With any answer that came as it was cut (`final`, an owner's cut only): `owner_cut` renames it.
-            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", said.get("final", ""),
-                                            before + said.get("streamed", ""), hide)
+            # With any answer that came as it was cut (`final`): an owner's cut is named so from the start.
+            where_kept, files = answer_kept(store.folder, f"{owner_cut_name(halt)}refused-{role}-{attempt + 1}",
+                                            said.get("final", ""), before + said.get("streamed", ""), hide)
             with _lock:
                 store.put(inflight=None, **({} if said.get("unsent") else {"spend": charged(
                     store.get().get("spend"), role, codex, said.get("cost_usd"), time.monotonic() - started,
                     partial=bool(said.get("cost_partial")))}))
-            if halt is not None and halt.is_set() and not runtime.stopping.is_set():   # read after the copy is kept
+            if owner_cut_name(halt):   # read again after the copy is kept: a word said meanwhile still counts
                 return owner_cut(store, role, name, text, files)
             if role in KEPT_ROLES and files:   # what it wrote before it broke is kept, and `[재개]` goes on from there
-                return cut_short(store, role, name, text, files["streamed"], exc, hide)
+                return cut_short(store, role, name, text, files.get("streamed") or files["final"], exc, hide)
             if runtime.stopping.is_set():
                 store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
             else:
@@ -391,9 +391,9 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check, 1 if role in KEPT_ROLES else attempt,
                                          also)
         if not ok:
-            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", final,
-                                            meta.get("streamed", ""), hide)
-            if halt is not None and halt.is_set() and not runtime.stopping.is_set():   # refused as the owner spoke
+            where_kept, files = answer_kept(store.folder, f"{owner_cut_name(halt)}refused-{role}-{attempt + 1}",
+                                            final, meta.get("streamed", ""), hide)
+            if owner_cut_name(halt):   # refused as the owner spoke
                 return owner_cut(store, role, name, text, files)   # begun again with the new words
             if role in KEPT_ROLES:
                 return pending(store, role, name, text, files, meta, reason, hide)
@@ -422,12 +422,18 @@ class Partial(str):
     """`saved_again`'s word that a saved answer was cut short: the text to continue from."""
 
 
+def owner_cut_name(halt: threading.Event | None) -> str:
+    """The prefix a kept copy takes when the owner's words, not a server going down, cut its turn."""
+    return "owner-cut-" if halt is not None and halt.is_set() and not runtime.stopping.is_set() else ""
+
+
 def owner_cut(store: Store, role: str, name: str, text: str, files: dict[str, str]) -> object:
     """`CUT`: the owner's new words cut the turn and the rewrite starts over with them. What it wrote answers the old
     words, so it is kept and listed (never adopted to continue, never pending), not carried into the new answer. Its
-    copies are renamed `owner-cut-…` first, out of `adopted`'s `refused-…` reach even if the listing then fails."""
+    copies are named `owner-cut-…`, out of `adopted`'s `refused-…` reach even if the listing then fails: from the start
+    when the cut came first, else renamed here."""
 
-    for label, path in list(files.items()):
+    for label, path in [(k, v) for k, v in files.items() if not Path(v).name.startswith("owner-cut-")]:
         try:
             files[label] = str(Path(path).rename(Path(path).with_name(f"owner-cut-{Path(path).name}")))
         except OSError:
