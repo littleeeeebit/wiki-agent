@@ -52,84 +52,47 @@ def bound(param: str) -> str:
     return hits.pop() if len(hits) == 1 else ""
 
 
-ARG = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"`]|`.)*\"|,|[^\s,'\"]+", re.S)
+def targets(args: list[tuple[str, ...]]) -> tuple[list[str], list[str]]:
+    """An item cmdlet's bound target paths and `-Name` values, read off each argument's pieces as the shared
+    parser cut and bound them (a PowerShell word at its unquoted commas, so `'b,c'` stays one piece and `$p` its
+    literal): the named paths, or else its first positional argument (`Set-Item env:X v`); a positional after a
+    named path binds to the value, never the path."""
 
-
-def arguments(statement: str) -> list[dict]:
-    """One PowerShell statement's words as its parser binds them, read off the source so each token keeps its own
-    quoting: each argument's elements, split only at its unquoted commas (`a, 'b,c'` is two elements, the second
-    one name), and whether it is an unquoted `-parameter`."""
-
-    args: list[dict] = []
-    last, joining = None, False
-    for m in ARG.finditer(statement):
-        tok, apart = m.group(), last is None or m.start() > last
-        last = m.end()
-        if tok == ",":
-            if args:
-                args[-1]["items"].append("")
-                joining = True
-            continue
-        text = tok[1:-1] if tok[0] in "'\"" else tok
-        if args and (joining or not apart):
-            args[-1]["items"][-1] += text
-        else:
-            args.append({"items": [text], "param": tok.startswith("-") and len(tok) > 1})
-        joining = False
-    return args
-
-
-def targets(args: list[dict]) -> tuple[list[str], list[str]]:
-    """An item cmdlet's bound target paths and `-Name` values: the named paths, or else its first positional
-    argument (`Set-Item env:X v`); a positional after a named path binds to the value, never the path."""
+    def listed(value: list[str], i: int) -> tuple[list[str], int]:
+        # `a, b`: a list the lexer split at its spaces goes on while a comma joins one word to the next.
+        while i < len(args) and (value[-1:] == [""] or args[i][:1] == ("",)):
+            value, i = [*value, *args[i]], i + 1
+        return [x for x in value if x], i
 
     named, positional, names, i = [], [], [], 0
     while i < len(args):
         a = args[i]
-        if a["param"]:
-            param, colon, attached = a["items"][0].partition(":")
+        if a[0].startswith("-") and len(a[0]) > 1:
+            param, colon, attached = a[0].partition(":")
             if not (full := bound(param.lower())):
                 i += 1   # a switch, `-Force:$true` included
                 continue
-            value = [attached, *a["items"][1:]] if colon else (args[i + 1]["items"] if i + 1 < len(args) else [])
-            i += 1 if colon else 2
+            if colon:
+                value, i = listed([attached, *a[1:]], i + 1)
+            else:
+                value, i = listed(list(args[i + 1]) if i + 1 < len(args) else [], i + 2)
             if full in TARGETS:
                 named += value
             elif full == "-name":
                 names += value
             continue
-        positional.append(a["items"])
-        i += 1
+        value, i = listed(list(a), i + 1)
+        positional.append(value)
     return (named or (positional[0] if positional else [])), names
 
 
-def statements(text: str) -> list[str]:
-    """`text`'s statements, split at its unquoted `;`, `|`, `&`, line ends and the edges of a script block or a
-    subexpression (`{ … }`, `$( … )`), comments left out."""
+def writes_drive(args: list[tuple[str, ...]]) -> bool:
+    """An item cmdlet's arguments (`targets`) write `env:ONESHOT_MEASURE`: as one of its bound paths, or as a
+    `-Name` under the `env:` drive."""
 
-    plain = TOKENS.sub(lambda m: m.group() if m.group(2) else " " * len(m.group()), text)
-    shown, parts, start = code(text), [], 0
-    for i, ch in enumerate(shown):
-        if ch in ";|&\n{}()":
-            parts.append(plain[start:i])
-            start = i + 1
-    return [*parts, plain[start:]]
-
-
-def writes_drive(text: str) -> bool:
-    """A statement of `text` runs an item cmdlet that writes `env:ONESHOT_MEASURE`: as one of its bound paths, or
-    as a `-Name` under the `env:` drive."""
-
-    for statement in statements(text):
-        if not (args := arguments(statement)) or args[0]["param"] or len(args[0]["items"]) != 1:
-            continue
-        if args[0]["items"][0].lower().rsplit("\\", 1)[-1] not in ITEMS:
-            continue
-        paths, names = targets(args[1:])
-        if any(DRIVE.fullmatch(p) for p in paths) or (
-                "ONESHOT_MEASURE" in {n.upper() for n in names} and any(ROOT.fullmatch(p) for p in paths)):
-            return True
-    return False
+    paths, names = targets(args)
+    return any(DRIVE.fullmatch(p.strip()) for p in paths) or (
+        "ONESHOT_MEASURE" in {n.strip().upper() for n in names} and any(ROOT.fullmatch(p.strip()) for p in paths))
 
 
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
@@ -183,18 +146,20 @@ def assigns(text: str) -> bool:
     return bool(ASSIGN.search(shown)) or any(shown[m.start()] not in "\0\1" for m in SETTER.finditer(text))
 
 
-def sets(text: str, found: list[list[str]]) -> bool:
+def sets(text: str, found: list[tuple[list[str], list[tuple[str, ...]]]]) -> bool:
     """The call assigns `ONESHOT_MEASURE`, at a place the shell or a setter program assigns it."""
 
     import gpu_job
 
-    if assigns(text) or writes_drive(text):   # an item cmdlet is read off the source, each token's quoting kept
+    if assigns(text):
         return True
-    for words in found:
+    for words, parts in found:
         name = gpu_job.name(words[0])
         if name in SETS and any(NAMED.match(w) for w in words[1:]):
             return True
-        if name in SHELLS and any(assigns(w) or writes_drive(w) for w in words[1:]):
+        if name in ITEMS and writes_drive(parts[1:]):
+            return True
+        if name in SHELLS and any(assigns(w) for w in words[1:]):
             return True
     return False
 
@@ -247,13 +212,13 @@ def judged(payload: dict, host: str, contract: str | None, top: str, recorded: d
     import gpu_job
 
     text = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-    found = gpu_job.programs(payload, host)[0]
-    if sets(text, [words for words, _ in found]):
+    found = gpu_job.parsed(payload, host)[0]
+    if sets(text, [(words, parts) for words, _, parts in found]):
         return "`ONESHOT_MEASURE` 는 서버가 실측에만 정하는 값이다"
     # The contract is read as the server's gate runs it: PowerShell on Windows (`specs.gate`), whatever the caller's.
     if not contract or not (theirs := measuring(contract, top, "ps" if os.name == "nt" else dialect)):
         return ""
-    for words, dirs in found:
+    for words, dirs, _ in found:
         if same(theirs, words, dirs[0], top, recorded):
             return "이 명령은 실측 계획(`.wiki/measure.json`)의 실측 명령이다"
     return ""
