@@ -16,6 +16,7 @@ setlocal
 chcp 65001 >nul
 set "ROOT=%~dp0.."
 if "%~1"=="--after" call :after %2
+call :running "%ROOT%" && goto :maintenance
 
 if not exist "%ROOT%\web\dist\index.html" (
   echo Run: python "%~dp0setup_chat.py" install --agent both
@@ -33,7 +34,25 @@ where cargo >nul 2>nul || set "CARGO=%USERPROFILE%\.cargo\bin\cargo.exe"
 "%CARGO%" build --release --quiet --manifest-path "%ROOT%\web\src-tauri\Cargo.toml"
 if errorlevel 1 goto :halt
 start "" "%ROOT%\web\src-tauri\target\release\wiki-agent.exe"
+
+rem The maintenance app (docs\plans\maintenance\0-overview.md) is a second
+rem clone of this repository at PARENT\NAME-maint\NAME, made by
+rem tool\maintenance_app.py setup. It starts in a console of its own, which
+rem builds it, unless this is that clone or it already runs.
+:maintenance
+if exist "%ROOT%\maintenance.json" exit /b 0
+for %%I in ("%ROOT%") do set "MAINT=%%~dpI%%~nxI-maint\%%~nxI"
+if not exist "%MAINT%\maintenance.json" exit /b 0
+call :running "%MAINT%" && exit /b 0
+start "" /d "%MAINT%\tool" cmd /c .\app.cmd
 exit /b 0
+
+rem Does the window built in checkout %1 run? Both windows are wiki-agent.exe,
+rem only the path tells them apart, and tasklist does not show paths. A second
+rem start of a running one meets its server lock and its locked exe.
+:running
+powershell -NoProfile -Command "if (Get-Process wiki-agent -ErrorAction SilentlyContinue | Where-Object Path -eq '%~f1\web\src-tauri\target\release\wiki-agent.exe') { exit 0 } else { exit 1 }"
+exit /b %errorlevel%
 
 rem The update card's restart starts this before the window it closes has
 rem gone. Wait for it: its server holds the wiki's lock until then, and the
