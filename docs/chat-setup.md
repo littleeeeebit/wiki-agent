@@ -180,6 +180,24 @@ tool/app.command
 
 It takes a few minutes to build the window for the first time. The window launches the Python server directly on an empty port, and when the window is closed, the server, agent, and terminal also shut down. If the server does not start, the reason and the end of `raw/main.err.log` will appear in the window.
 
+`tool/app.cmd` leaves a window that already runs alone. With the maintenance app
+set up, it also starts that one, in a console of its own. The maintenance app is a
+second clone that maintains wiki-agent itself
+([plan](plans/maintenance/0-overview.md)). Make it once:
+
+```powershell
+python tool/maintenance_app.py setup
+```
+
+It clones this checkout, at the commit the main window runs, to
+`..\wiki-agent-maint\wiki-agent`. It copies `.wiki/`, `graph.json` and this
+repository's connection record there and builds the screen. Its records, server
+lock and window are its own. Its window says `wiki-agent 유지보수` and has an amber
+band at the top. Its project list holds wiki-agent alone. Each task gets a linked worktree
+in `..\wiki-agent-maint\wiki-agent-worktrees`, so a task never switches the branch
+the maintenance server runs from. The user-level hooks still point at this checkout, so its
+connection reads `일부`. That does not stop its work.
+
 To use it in a browser without a window, run `python tool/main` and open `http://127.0.0.1:8787`.
 Only the terminal is omitted, and the rest is the same. To exit, use `Ctrl+C`.
 If only Codex is installed, the actual model queried during installation is selected by default. If both are installed, Claude is the default.

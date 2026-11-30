@@ -293,6 +293,15 @@ def checkout_idle(repo: Path) -> None:
             raise HTTPException(409, "이 저장소의 위키 조사를 마친 뒤 브랜치를 바꿔라")
 
 
+def started(repo: Path, sid: str) -> tuple[Path, str, str, dict]:
+    """Where a new task runs. The maintenance clone's server runs from its own checkout, so there each task
+    gets a linked worktree off `main` instead of a branch switch under the running server."""
+    if channels.MAINTENANCE:
+        path = create(repo, sid, linked=True, base="main")
+        return path, sh(["git", "rev-parse", "HEAD"], path).stdout.strip(), "main", {"workspace_mode": "worktree"}
+    return (*fork(repo, sid), {"workspace_mode": "branch"})
+
+
 def fork(repo: Path, sid: str, ready=lambda source: None) -> tuple[Path, str, str]:
     """New tasks fork the selected non-task branch, not a previous task's commits; `ready` may refuse that ref."""
     parent = owner(repo)
@@ -1131,7 +1140,7 @@ def start(sid: str, body: Start) -> dict:
                 raise HTTPException(409, "이전 정리·재구성·전면 리팩터링 명세는 읽기만 한다 — 새 모드로 조사해라")
             try:
                 path, before, previous, extra = refactor_run.forked(repo, spec) if refactor_run.surveyed(spec) \
-                    else (*fork(repo, sid), {"workspace_mode": "branch"})
+                    else started(repo, sid)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
             except RuntimeError as exc:
