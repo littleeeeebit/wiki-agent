@@ -1026,6 +1026,6 @@ The full gate passes once after the reviewer allows the merge.
 
 | # | Step | Status |
 | --- | --- | --- |
-| 15a | The machine line, the load line, the two GPU-job kinds, the session's own processes and the refusal behind them, the queue on Claude, DeepSeek and Codex, a build turn's GPU jobs ended at its boundary, the lease and the queue's order shared with the server's launches, the runner, the owner's data folder refused and watched over every build turn and server launch, the prompt section | Not started |
-| 15b1 | The check that gates 15b, `measure-request` and the trial measurement with its own state and card, the build's own measurement refused | In progress |
+| 15a | The machine line, the load line, the two GPU-job kinds, the session's own processes and the refusal behind them, the queue on Claude, DeepSeek and Codex, a build turn's GPU jobs ended at its boundary, the lease and the queue's order shared with the server's launches, the runner, the owner's data folder refused and watched over every build turn and server launch, the prompt section | Done (#456) |
+| 15b1 | The check that gates 15b, `measure-request` and the trial measurement with its own state and card, the build's own measurement refused | Done (#461) |
 | 15b2 | The logs for the next note, three launches on their own desktop and muted, [보기], the pages rewritten | Not started |
