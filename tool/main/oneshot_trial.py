@@ -90,6 +90,10 @@ def apart(spec: dict, records: Path | None = None, out: Path | None = None) -> s
             return f"시험 실측 폴더 `{p}` 가 링크다 — 실측 폴더에 닿을 수 있어 시험 실측을 하지 않았다"
     if reports and not reports[1].resolve().is_relative_to((records / "trial").resolve()):
         return f"시험 실측 보고 폴더 `{out}` 가 run 의 `trial` 폴더 밖이다 — 시험 실측을 하지 않았다"
+    if reports:   # the measurement's kept reports (`oneshot_measure`), compared resolved, before any is cleared
+        mine, real = (records / "trial").resolve(), (records / "measure").resolve()
+        if mine == real or mine.is_relative_to(real) or real.is_relative_to(mine):
+            return f"시험 실측 보고 폴더 `{records / 'trial'}` 가 실측 보고 폴더와 겹친다 — 시험 실측을 하지 않았다"
     real = {name: (base / name).resolve() for name in ("app", "data")}
     for p in (own, own / "app", own / "data"):
         mine = p.resolve()
@@ -106,18 +110,29 @@ def seeded(spec: dict) -> str:
     holds a set-up runtime; else why not."""
 
     source, into = product.folder(spec) / "data" / "runtime", folder(spec) / "data" / "runtime"
-    if (into / "setup.sqlite3").is_file():
-        return ""
+    if (into / "setup.sqlite3").is_file():   # kept from an earlier trial: a launch may have left a link inside
+        return linked(into, "시험 실측 런타임")
     if into.exists() or not (source / "setup.sqlite3").is_file():
         return ("시험 실측에 쓸 설정된 런타임이 없다 — 시험 실측은 런타임을 내려받지 않는다. 실측이 런타임을 먼저 "
                 "설정한 뒤에 시험 실측을 요청한다")
-    for top, dirs, files in os.walk(source):
-        if linked := next((n for n in dirs + files if (p := Path(top) / n).is_symlink() or is_junction(p)), None):
-            return f"실측 런타임 안의 `{Path(top) / linked}` 가 링크다 — 복사하면 원본에 닿을 수 있어 시험 실측을 하지 않았다"
+    if why := linked(source, "실측 런타임"):
+        return why
     part = into.with_name("runtime.part")   # a copy cut short is never taken for a set-up runtime
     shutil.rmtree(part, ignore_errors=True)
     shutil.copytree(source, part)
     part.rename(into)
+    return ""
+
+
+def linked(root: Path, what: str) -> str:
+    """Why `root`, itself or anything inside it, is a link or junction that could lead into the measurement's
+    data; `""` when none is."""
+
+    if root.is_symlink() or is_junction(root):
+        return f"{what} `{root}` 가 링크다 — 실측 데이터에 닿을 수 있어 시험 실측을 하지 않았다"
+    for top, dirs, files in os.walk(root):
+        if hit := next((n for n in dirs + files if (p := Path(top) / n).is_symlink() or is_junction(p)), None):
+            return f"{what} 안의 `{Path(top) / hit}` 가 링크다 — 실측 데이터에 닿을 수 있어 시험 실측을 하지 않았다"
     return ""
 
 
@@ -142,12 +157,15 @@ def taken(path: Path, run, spec: dict, final: str, stage: str):
         return ""
     if why := refused(path, spec, stage) or oneshot_owner_data.joined(spec["repo"], run, ""):
         return why
+    from . import oneshot_answers   # it imports `oneshot_build`, which imports this module
+
     commit = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
     specs.note(run, f"시험 실측 요청을 받았다 · {commit[:12]}")
-    return accepted(spec["repo"], path, commit, getattr(run, "chat", None))
+    due, more = oneshot_answers.carried(spec["oneshot"], run)   # a repair's refusal, carried to the turn after
+    return accepted(spec["repo"], path, commit, getattr(run, "chat", None), {"due": due, "more": more})
 
 
-def accepted(repo: str, path: Path, commit: str, asking=None):
+def accepted(repo: str, path: Path, commit: str, asking=None, carry: dict | None = None):
     """What runs once the turn has let the tree go: the request recorded against `commit`, the run `working` on
     it until it ends, its worker started as the run's worker (`oneshot.close_all` joins it at shutdown). Nothing
     is recorded before: a stop that cancels the handoff (`unless_stopped`) leaves no trial behind. `asking` is the
@@ -159,7 +177,8 @@ def accepted(repo: str, path: Path, commit: str, asking=None):
             trials = list(o.get("trials") or [])
             n = len(trials) + 1
             trials.append({"n": n, "head": commit, "ts": time.time(), "status": "queued"})
-            oneshot_spec.saved(repo, oneshot={"trials": trials, "trial_head": commit, "working": "trial"})
+            oneshot_spec.saved(repo, oneshot={"trials": trials, "trial_head": commit, "working": "trial",
+                                              "trial_carry": carry})
         try:
             # The turn's leftovers end with its CLI's job: its background shells and GPU runners go with it, a
             # runner's holder note left standing for the lease to wait on. The next turn resumes the conversation.
@@ -176,7 +195,10 @@ def accepted(repo: str, path: Path, commit: str, asking=None):
                 except Exception as exc:  # noqa: BLE001 -- a cleanup that failed never holds the trial back
                     errorlog.record("oneshot-trial-close", exc, repo=repo)
             thread = threading.Thread(target=trial, args=(repo, n), daemon=True, name=f"oneshot-trial-{repo}")
-            with oneshot._lock:
+            with oneshot._lock:   # one step against `close_all`'s snapshot: a server going down starts none
+                if runtime.stopping.is_set():
+                    unsettled(repo, n, "서버가 시험 실측을 시작하기 전에 멈췄다")   # `interrupted`, a restart stop
+                    return True
                 oneshot._workers[oneshot_spec.store(repo).key] = thread
                 thread.start()
         except BaseException as exc:
@@ -236,6 +258,8 @@ def run(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, halt, b
     watch = oneshot_owner_data.measured(tree)   # the owner's real folders, over the gate, the launch and the script
     try:
         fields = measuring(repo, store, spec, tree, o, record, halt, box)
+    except Exception as exc:  # noqa: BLE001 -- ended as any result is: the watch's verdict and a stop still count
+        fields = {"status": "failed", "error": masked(f"{type(exc).__name__}: {exc}", box.get("hide"))}
     finally:   # masked with the trial's secrets once they are known, as the measurement masks its own
         box["watch"] = masked(owner_data.reason(watch.close()), box.get("hide"))
     return later(repo, record["n"], watched(fields, box["watch"]), halt)
@@ -347,17 +371,23 @@ def ended(repo: str, n: int, fields: dict, halt=None):
             oneshot_spec.store(repo).stop("restart" if fields["status"] == "interrupted" else "block",
                                           f"시험 실측 {n}이 멈췄다 — `[재개]` 하면 다음 빌드 턴에 알린다")
             return None
-        oneshot_spec.saved(repo, oneshot={"working": None})
+        # The result waits as the run's own state, as a stopped trial's does: the next build turn `send` starts
+        # takes it, whether this handoff sends it, a rewrite the owner's words started does, or `[재개]` after a
+        # busy tree or a restart (`interrupted`).
+        oneshot_spec.saved(repo, oneshot={"working": None, "trial_note": note(entry(o, n))})
 
     def then() -> None:
         with oneshot._lock:   # one step against `stop`: the trial's stop is taken, or the handoff is, never both
             if halt is not None and halt.is_set():   # pressed after the save: the result stays, no turn starts
-                oneshot_spec.saved(repo, oneshot={"trial_note": note(entry(oneshot_spec.spec_of(repo)["oneshot"], n))})
                 oneshot_spec.store(repo).stop("block", f"시험 실측 {n} 뒤에 멈췄다 — `[재개]` 하면 다음 빌드 턴에 알린다")
                 return
             if (now := RUNNING.get(repo)) is not None and now["n"] == n:   # from here a stop is the run's own
                 RUNNING.pop(repo)
-        oneshot_build.send(repo, "build", note(entry(o, n)))
+            carry = oneshot_spec.spec_of(repo)["oneshot"].get("trial_carry") or {}
+        from . import oneshot_answers   # it imports `oneshot_build`, which imports this module
+
+        # The turn carries on from the one that asked: a repair's refusal goes with it (`send` puts the note first).
+        oneshot_build.send(repo, "build", oneshot_answers.composed(carry.get("more") or "", carry.get("due")))
 
     return then
 
@@ -391,6 +421,9 @@ def interrupted(repo: str, o: dict) -> None:
     """At the server's start: a trial left `queued` or `running` by a server that stopped is `interrupted`; the run
     stops for `[재개]`, and the next build turn is told so."""
 
+    if o.get("trial_note") and not o.get("stopped") and not o.get("working"):   # ended, its handoff cut short
+        oneshot_spec.store(repo).stop("restart", "서버가 시험 실측 결과를 빌드 턴에 넘기기 전에 멈췄다 — `[재개]` 하면 "
+                                                 "다음 빌드 턴에 알린다")
     for t in o.get("trials") or []:
         if t.get("status") in ("queued", "running"):
             o = saved(repo, t["n"], status="interrupted", error="서버가 시험 실측 도중 멈췄다", ended=time.time())

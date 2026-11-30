@@ -94,19 +94,38 @@ def test_a_worker_that_cannot_start_settles_its_trial(record, tmp_path):
     assert o["trials"][0]["status"] == "failed" and o["working"] is None and stops
 
 
-def test_its_end_goes_back_as_the_next_build_turn_with_the_programs_write_time(record):
+def test_its_end_waits_as_the_runs_note_for_the_next_build_turn_with_the_programs_write_time(record):
     o, _ = record
     o["trials"] = [{"n": 1, "head": "abcdef1234567", "status": "running"}]
+    o["trial_carry"] = {"due": {"head": "h", "turn": "t1"}, "more": "Findings still open: F1"}
     sent = []
     with patch.object(trial.oneshot_build, "send", lambda repo, stage, text: sent.append((stage, text))):
         then = trial.ended("r", 1, {"status": "failed", "gate_started": 1000.0, "program_written": 900.0,
                                     "metrics": [{"id": "ko", "value": 0.2, "ok": False, "person": False}],
                                     "tail": "speech heard: 7 s"})
+        text = o["trial_note"]   # saved before any send: a diverted or cut handoff leaves it for the next build turn
         then()
-    stage, text = sent[0]
-    assert stage == "build" and "trial measurement 1" in text and "failed" in text
+    assert "trial measurement 1" in text and "failed" in text
     assert "did not rebuild it" in text and "ko=0.2" in text and "speech heard" in text
+    stage, carried = sent[0]
+    assert stage == "build" and carried.refusal == {"head": "h", "turn": "t1"} and "F1" in carried
     assert o["trials"][0]["status"] == "failed"
+
+
+def test_a_restart_after_the_result_and_before_its_turn_stops_the_run_for_resume(record):
+    o, stops = record
+    o.update(trial_note="The server ran trial measurement 1: passed.", working=None, stopped=None)
+    trial.interrupted("r", o)
+    assert stops[-1][0] == "restart"
+
+
+def test_a_server_going_down_during_dispatch_starts_no_worker(record, tmp_path):
+    o, stops = record
+    with patch.object(trial.runtime.stopping, "is_set", lambda: True), \
+            patch.object(trial, "trial", lambda repo, n: pytest.fail("started")):
+        assert trial.accepted("r", tmp_path, "abc")()
+    assert o["trials"][0]["status"] == "interrupted" and stops[-1][0] == "restart"
+    assert "test-trial-r" not in trial.oneshot._workers
 
 
 def test_a_wrong_input_goes_into_the_note_with_no_question(record):
@@ -115,7 +134,7 @@ def test_a_wrong_input_goes_into_the_note_with_no_question(record):
     sent = []
     with patch.object(trial.oneshot_build, "send", lambda repo, stage, text: sent.append(text)):
         trial.ended("r", 1, {"status": "input", "input_error": {"asked": "VKD_VIDEO_URL"}})()
-    assert "VKD_VIDEO_URL" in sent[0] and not stops
+    assert sent and "VKD_VIDEO_URL" in o["trial_note"] and not stops
 
 
 def test_a_stopped_trial_leaves_the_run_stopped_and_a_restart_marks_it_interrupted(record):
@@ -134,7 +153,7 @@ def test_a_moved_tree_ends_the_trial_superseded(record):
     sent = []
     with patch.object(trial.oneshot_build, "send", lambda repo, stage, text: sent.append(text)):
         trial.later("r", 1, {"status": "superseded", "error": "HEAD moved"})()()
-    assert o["trials"][0]["status"] == "superseded" and "superseded" in sent[0]
+    assert o["trials"][0]["status"] == "superseded" and sent and "superseded" in o["trial_note"]
 
 
 def test_the_card_shows_the_running_trial_and_the_finished_ones():

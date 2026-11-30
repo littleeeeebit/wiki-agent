@@ -278,7 +278,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
             store.put(working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
                       inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
                       sent_refusal=due and {**due, "turn": turn.token}, owner_note=None, **({"trial_note": None} if told else {}))
-            text = f"{told}\n\n{text}" if told else text   # the refusal `text` is bound to is read already
+            text = f"{told}\n\n{text}".rstrip() if told else text   # its bound refusal is read already
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it

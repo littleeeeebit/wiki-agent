@@ -25,10 +25,15 @@ from pathlib import Path
 # A setter program's own argument (`export`, `set`, `setx`, `env`, …) is read off the parsed words; a nested shell's
 # command text again.
 ASSIGN = re.compile(r"(?:^|[;&|(){}\n`]|\b(?:then|do|else|elif|if|while|until|time)\s|!\s)\s*"
-                    r"(?:[A-Za-z_]\w*=\S*\s+)*ONESHOT_MEASURE=|\$env:ONESHOT_MEASURE\s*=(?!=)", re.I)
+                    r"(?:[A-Za-z_]\w*=\S*\s+)*ONESHOT_MEASURE="
+                    # PowerShell: `$env:` and `${env:}` with every assignment operator, and the `env:` drive's items
+                    r"|\$(?:env:ONESHOT_MEASURE\b|\{env:ONESHOT_MEASURE\})\s*(?:[-+*/%]|\?\?)?=(?!=)"
+                    r"|\b(?:Set-Item|New-Item|Set-Content|Add-Content|Clear-Item|Remove-Item|si|ni|sc|ac|ri|del)\b"
+                    r"[^;\n|]*?\benv:[\\/]?ONESHOT_MEASURE\b", re.I)
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
-QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\`]|[\\`].)*\"", re.S)
-COMMENT = re.compile(r"(?:^|(?<=\s))#[^\n]*")
+# Read left to right, so a quote inside a comment or a `#` inside a quote is what the shell takes it for: a
+# PowerShell block comment, a quoted text, or a line comment.
+TOKENS = re.compile(r"(<#.*?#>)|('[^']*'|\"(?:[^\"\\`]|[\\`].)*\")|((?:^|(?<=\s))#[^\n]*)", re.S)
 SETS = {"export", "set", "setx", "env", "declare", "typeset", "readonly", "local"}
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"}
 NAMED = re.compile(r"ONESHOT_MEASURE(?:=|$)", re.I)
@@ -66,8 +71,7 @@ def code(text: str) -> str:
     """`text` at its own length with quoted text turned to `\\1` and comments to `\\0`: what the shell runs as
     code keeps its place."""
 
-    text = QUOTED.sub(lambda m: "\1" * len(m.group()), text)
-    return COMMENT.sub(lambda m: "\0" * len(m.group()), text)
+    return TOKENS.sub(lambda m: ("\1" if m.group(2) else "\0") * len(m.group()), text)
 
 
 def assigns(text: str) -> bool:
