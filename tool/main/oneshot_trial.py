@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -72,6 +73,21 @@ def folder(spec: dict) -> Path:
     """The trial's own copy and data, kept from one trial to the next, apart from the measurement's."""
 
     return product.folder(spec) / "trial"
+
+
+def seeded(spec: dict) -> bool:
+    """The first trial's runtime, copied on this PC from the measurement's set-up `data\\runtime` (owner,
+    2026-11-30): a trial never downloads the runtime the measurement already holds. Only the runtime: settings,
+    sign-ins and sessions stay the measurement's. The original is only read. True when it copied."""
+
+    source, into = product.folder(spec) / "data" / "runtime", folder(spec) / "data" / "runtime"
+    if into.exists() or not (source / "setup.sqlite3").is_file():
+        return False
+    part = into.with_name("runtime.part")   # a copy cut short is never taken for a set-up runtime
+    shutil.rmtree(part, ignore_errors=True)
+    shutil.copytree(source, part, symlinks=True)
+    part.rename(into)
+    return True
 
 
 def entry(o: dict, n: int) -> dict:
@@ -180,6 +196,10 @@ def run(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, halt):
     raw = out.with_name(out.name + ".raw")
     if why := measured.fresh(out, raw):
         return later(repo, record["n"], {"status": "failed", "error": why})
+    try:
+        seeded(spec)
+    except OSError as exc:
+        return later(repo, record["n"], {"status": "failed", "error": f"시험 실측의 런타임을 복사하지 못했다 — {exc}"})
     code, text, cut, failed = None, "", None, None
     try:
         with gpu_queue.launched(f"trial {record['n']}", halt, floor=True,

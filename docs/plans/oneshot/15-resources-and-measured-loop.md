@@ -837,9 +837,11 @@ The server answers with a trial measurement:
   waiting to run.
 - The trial's program keeps its data in `measure-app\trial\data`, its own,
   passed as the contract's `{data}`, kept from one trial to the next as
-  `measure-app\data` is kept between measurements. It starts empty and
-  inherits nothing, so its first trial downloads the runtime once. Nothing a
-  trial writes reaches `data`.
+  `measure-app\data` is kept between measurements. Before its first trial it
+  holds only a copy of the measurement's set-up runtime, `data\runtime`,
+  made on this PC (owner, 2026-11-30), so a trial never downloads the
+  runtime again; settings, sign-ins and sessions are not copied, and the
+  original is only read. Nothing a trial writes reaches `data`.
 - It takes a GPU place and the lease as any measurement does.
 - No other build check runs first. A trial is the build's diagnosis and
   never passes or fails the run.

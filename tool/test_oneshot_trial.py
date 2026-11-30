@@ -138,6 +138,25 @@ def test_a_trial_uses_its_own_folder_never_the_measurements():
         assert trial.folder(spec).as_posix() == "X/measure-app/trial"
 
 
+def test_the_first_trial_copies_the_measurements_runtime_and_never_its_other_data(tmp_path):
+    root = tmp_path / "measure-app"
+    (root / "data/runtime/downloads/models").mkdir(parents=True)
+    (root / "data/runtime/setup.sqlite3").write_bytes(b"done")
+    (root / "data/runtime/downloads/models/m.bin").write_bytes(b"weights")
+    (root / "data/settings.sqlite3").write_bytes(b"owner settings")
+    with patch.object(trial.product, "folder", lambda spec: root):
+        assert trial.seeded({"repo": "r"})
+        assert not trial.seeded({"repo": "r"})   # kept from one trial to the next, never copied again
+    assert (root / "trial/data/runtime/downloads/models/m.bin").read_bytes() == b"weights"
+    assert not (root / "trial/data/settings.sqlite3").exists() and not (root / "trial/data/runtime.part").exists()
+    assert (root / "data/runtime/downloads/models/m.bin").read_bytes() == b"weights"   # the original only read
+
+
+def test_no_runtime_to_copy_leaves_the_trial_to_set_up_its_own(tmp_path):
+    with patch.object(trial.product, "folder", lambda spec: tmp_path / "measure-app"):
+        assert not trial.seeded({"repo": "r"})
+
+
 def test_a_build_turn_closes_with_the_request():
     import re
 
