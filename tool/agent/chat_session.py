@@ -1298,7 +1298,7 @@ class ChatSession:
                                                          for b in _blocks(ev.get("message") or {})):
                     head, said = head + said, ""
                     continue
-                said = "" if top else said   # the answer is what follows the last tool
+                said, head = ("", "") if top else (said, head)   # the answer is what follows the last tool
                 for block in _blocks(ev.get("message") or {}):
                     if block.get("type") == "tool_result":
                         content = block.get("content") or ""
