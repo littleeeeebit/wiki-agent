@@ -208,6 +208,17 @@ class Failed(RuntimeError):
         self.meta = meta
 
 
+def cutter(chat, halt: threading.Event, ended: threading.Event) -> None:
+    """Until the turn ends: `halt` set, or the server stopping, ends the turn's process (`ChatSession.stop`)."""
+
+    while not ended.wait(0.5):
+        if runtime.stopping.is_set():
+            halt.set()
+        if halt.is_set():
+            chat.stop(halt)
+            return
+
+
 def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) -> None:
     """While a turn runs, `inflight.seen` moves on: how long it lived, should the server die inside it. `live`
     rides along: the timer only says the server waits; when the call last moved, what it last did and how much
@@ -220,12 +231,13 @@ def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) ->
 
 
 def ask(store: Store, role: str, system: str, text: str, where: Path | None = None, images: tuple = (),
-        tools: str = TOOLS, hide: dict[str, str] | None = None) -> tuple[str, dict, bool]:
+        tools: str = TOOLS, hide: dict[str, str] | None = None,
+        halt: threading.Event | None = None) -> tuple[str, dict, bool]:
     """One turn, read-only, in `where` (the store's own folder by default), `images` beside the text:
     `(final, meta, codex)`. `tools=""` is a turn with no tools at all, on either provider. Patched in tests.
     `final` is the provider's last message alone. Everything the turn wrote, every message as streamed and joined
     where a tool call parted them, is `meta["streamed"]` (`turned` reads blocks from it, `whole`); it is on disk as it
-    arrives (`Journal`)."""
+    arrives (`Journal`). `halt` set (the server stopping sets it too) ends the turn's process and raises `Failed`."""
 
     cfg = dict(role_config(role, store))   # a copy: an old run's is the window's live `next` setting
     where = where or store.folder
@@ -238,13 +250,15 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                        isolated=not tools or not model.startswith("codex:"),
                        env=None if model.startswith("codex:") or model == deepseek.MODEL else
                        {"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "128000"})
-    final, meta, failed, live, streamed = "", {}, "", {}, []
+    final, meta, failed, live, streamed, answered = "", {}, "", {}, [], False
     journal = Journal(store.folder, role, hide, live)
     ended = threading.Event()
     threading.Thread(target=heartbeat, args=(store, ended, live), daemon=True,
                      name=f"oneshot-beat-{store.key}").start()
+    if halt is not None:
+        threading.Thread(target=cutter, args=(chat, halt, ended), daemon=True, name=f"oneshot-cut-{store.key}").start()
     try:
-        for ev in chat.say(text, runtime.stopping, images):
+        for ev in chat.say(text, halt or runtime.stopping, images):
             if (ev.meta or {}).get("tool") == "busy":   # the host waits on the provider: shown, not movement
                 live["waiting"] = ev.text[:120]
                 continue
@@ -262,13 +276,19 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                 final, meta = ev.text, dict(ev.meta or {})
                 if meta.pop("error", False):
                     failed = final or "완료된 답이 없다"
+                answered = not failed and not (halt is not None and halt.is_set())   # an answer after the cut is none
             elif ev.kind == "error":
                 failed = ev.text
+                for key in ("cost_usd", "cost_partial", "unsent"):   # spent before the stop (`chat_busy`), or never sent
+                    if key in (ev.meta or {}):
+                        meta.setdefault(key, ev.meta[key])
     finally:
         ended.set()
         chat.close()
         journal.close()
     meta["streamed"] = "".join(streamed)   # every character, kept by `turned` when the final is refused or only a notice
+    if halt is not None and halt.is_set() and not answered:   # cut before its answer: it is none, its text still kept
+        raise Failed("멈췄다", {**meta, "final": final})
     if failed:
         raise Failed(failed, meta)
     return final, {**meta, "asked": {"model": cfg["model"], "effort": cfg["effort"]}}, chat.is_codex
@@ -299,10 +319,15 @@ def block(final: str, name: str):
         raise ValueError(f"`{name}` 블록이 JSON 이 아니다 — {exc}") from exc
 
 
+CUT = object()   # `turned`'s answer for a turn its caller's `halt` ended: nothing stopped, the caller goes again
+
+
 def turned(rid: str | Store, role: str, system: str, text: str, name: str, check,
-           where: Path | None = None, images: tuple = (), hide: dict[str, str] | None = None) -> object | None:
+           where: Path | None = None, images: tuple = (), hide: dict[str, str] | None = None,
+           halt: threading.Event | None = None) -> object | None:
     """A turn whose answer passes `check`, asked again once with the reason; `None` after stopping, its reason showing
-    no `hide` value. With one block `name`, `check` gets that block's value; with several (`"a,b"`), the whole answer."""
+    no `hide` value. With one block `name`, `check` gets that block's value; with several (`"a,b"`), the whole answer.
+    `halt` set ends the turn at once and answers `CUT`, with the run not stopped."""
 
     store = rid if isinstance(rid, Store) else run_store(rid)
     reason, where_kept, before = "", "", ""
@@ -318,6 +343,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         if runtime.stopping.is_set():
             store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
             return None
+        if halt is not None and halt.is_set():   # cut before it was sent: no call made, none charged
+            return CUT
         codex = codex_role(role, store)
         with _lock:
             # Recorded before the turn is sent: a server that dies inside it leaves this for `recover` to charge.
@@ -330,20 +357,25 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                  if before else text)
         try:
             final, meta, codex = ask(store, role, system, asked, where, images,
-                                     **({"hide": hide} if hide else {}))   # stand-ins in tests take no `hide`
+                                     **({"hide": hide} if hide else {}),   # stand-ins in tests take no `hide`
+                                     **({"halt": halt} if halt is not None else {}))
             # The saved part and its continuation, one answer; and, should the model have written the cut block
             # again whole rather than finish it, the saved part's whole blocks before what came now.
             also = f"{whole(before)}\n\n{meta.get('streamed', '')}" if before else ""
             meta["streamed"] = before + meta.get("streamed", "")
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
-            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", "",
-                                            before + (getattr(exc, "meta", None) or {}).get("streamed", ""), hide)
+            said = getattr(exc, "meta", None) or {}   # `unsent`: cut before the model got it, no call
+            # With any answer that came as it was cut (`final`): an owner's cut is named so from the start.
+            where_kept, files = answer_kept(store.folder, f"{owner_cut_name(halt)}refused-{role}-{attempt + 1}",
+                                            said.get("final", ""), before + said.get("streamed", ""), hide)
             with _lock:
-                cost = (getattr(exc, "meta", None) or {}).get("cost_usd")
-                store.put(inflight=None, spend=charged(store.get().get("spend"), role, codex, cost,
-                                                       time.monotonic() - started))
+                store.put(inflight=None, **({} if said.get("unsent") else {"spend": charged(
+                    store.get().get("spend"), role, codex, said.get("cost_usd"), time.monotonic() - started,
+                    partial=bool(said.get("cost_partial")))}))
+            if owner_cut_name(halt):   # read again after the copy is kept: a word said meanwhile still counts
+                return owner_cut(store, role, name, text, files)
             if role in KEPT_ROLES and files:   # what it wrote before it broke is kept, and `[재개]` goes on from there
-                return cut_short(store, role, name, text, files["streamed"], exc, hide)
+                return cut_short(store, role, name, text, files.get("streamed") or files["final"], exc, hide)
             if runtime.stopping.is_set():
                 store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
             else:
@@ -359,8 +391,10 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check, 1 if role in KEPT_ROLES else attempt,
                                          also)
         if not ok:
-            where_kept, files = answer_kept(store.folder, f"refused-{role}-{attempt + 1}", final,
-                                            meta.get("streamed", ""), hide)
+            where_kept, files = answer_kept(store.folder, f"{owner_cut_name(halt)}refused-{role}-{attempt + 1}",
+                                            final, meta.get("streamed", ""), hide)
+            if owner_cut_name(halt):   # refused as the owner spoke
+                return owner_cut(store, role, name, text, files)   # begun again with the new words
             if role in KEPT_ROLES:
                 return pending(store, role, name, text, files, meta, reason, hide)
             continue
@@ -386,6 +420,31 @@ FRESH = object()   # `saved_again`'s word that the model is to be asked anew
 
 class Partial(str):
     """`saved_again`'s word that a saved answer was cut short: the text to continue from."""
+
+
+def owner_cut_name(halt: threading.Event | None) -> str:
+    """The prefix a kept copy takes when the owner's words, not a server going down, cut its turn."""
+    return "owner-cut-" if halt is not None and halt.is_set() and not runtime.stopping.is_set() else ""
+
+
+def owner_cut(store: Store, role: str, name: str, text: str, files: dict[str, str]) -> object:
+    """`CUT`: the owner's new words cut the turn and the rewrite starts over with them. What it wrote answers the old
+    words, so it is kept and listed (never adopted to continue, never pending), not carried into the new answer. Its
+    copies are named `owner-cut-…`, out of `adopted`'s `refused-…` reach even if the listing then fails: from the start
+    when the cut came first, else renamed here."""
+
+    for label, path in [(k, v) for k, v in files.items() if not Path(v).name.startswith("owner-cut-")]:
+        try:
+            files[label] = str(Path(path).rename(Path(path).with_name(f"owner-cut-{Path(path).name}")))
+        except OSError:
+            pass   # kept under its first name; the listing below still keeps `adopted` off it
+    if files:
+        with _lock:
+            store.put(answers_saved=[*(store.get().get("answers_saved") or []), {
+                "role": role, "name": name, "asked": hashlib.sha256(text.encode()).hexdigest(), "at": time.time(),
+                "final": files.get("final") or files["streamed"], "streamed": files.get("streamed") or files["final"],
+                "reason": "cut by the owner's new words"}])
+    return CUT
 
 
 def cut_short(store: Store, role: str, name: str, text: str, path: str, exc: Exception, hide) -> None:
