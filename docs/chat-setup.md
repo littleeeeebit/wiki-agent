@@ -198,6 +198,18 @@ in `..\wiki-agent-maint\wiki-agent-worktrees`, so a task never switches the bran
 the maintenance server runs from. The user-level hooks still point at this checkout, so its
 connection reads `일부`. That does not stop its work.
 
+A wiki-agent task the main app started moves over with both windows closed:
+
+```powershell
+python tool/maintenance_app.py move signed-public-releases-and-in-app-updates
+```
+
+The task's branch must be pushed, with the main checkout on another branch. The
+command holds both servers' locks while it runs. It opens the branch in a linked
+worktree of the clone and carries the spec, the work log and the action log over.
+The main app's copy goes to `raw/specs/wiki-agent/dropped/` with `moved_to` set,
+so it is kept, not deleted.
+
 To use it in a browser without a window, run `python tool/main` and open `http://127.0.0.1:8787`.
 Only the terminal is omitted, and the rest is the same. To exit, use `Ctrl+C`.
 If only Codex is installed, the actual model queried during installation is selected by default. If both are installed, Claude is the default.
