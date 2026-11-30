@@ -286,6 +286,27 @@ def test_the_watch_says_clean_changed_or_incomplete(tree, tmp_path):
     assert incomplete["state"] == "incomplete" and "감시하지 못했다" in owner_data.reason(incomplete)
 
 
+def test_a_read_of_a_folder_changed_before_the_window_is_no_change(tree):
+    """Observed 2026-11-30: a trial failed on the owner's `librosa\\util\\__pycache__`, nothing in it written since
+    11-26. NTFS copies a folder's time into its parent's listing lazily, and a later read reports it."""
+
+    found = owner_data.roots(tree)
+    cache = found[0] / "venv" / "__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "m.pyc").write_bytes(b"x")
+    time.sleep(1.5)
+    (cache / "m.pyc.tmp").write_bytes(b"y")   # a pyc write that failed: the folder's time moves, its files do not
+    (cache / "m.pyc.tmp").unlink()
+    time.sleep(1.5)
+    watch = owner_data.Watch(found)
+    os.listdir(cache)
+    (cache / "m.pyc").read_bytes()
+    assert watch.settled()["state"] == "clean"
+    (cache / "new.pyc").write_bytes(b"z")   # a write inside still counts, by its own name
+    until(lambda: watch.result()["state"] == "changed")
+    assert any(p.endswith("new.pyc") for p in watch.close()["paths"])
+
+
 def test_a_write_finished_before_a_read_is_in_that_read(tree):
     found = owner_data.roots(tree)
     found[0].mkdir()

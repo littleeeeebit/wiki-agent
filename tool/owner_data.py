@@ -19,6 +19,7 @@ import json
 import ntpath
 import os
 import re
+import stat
 import struct
 import subprocess
 import threading
@@ -537,8 +538,13 @@ class Watch:
                     return
                 if mode == "tree" and CONF not in buffer.raw[:n].lower():   # a build's own writes
                     return
-                for name in _names(buffer.raw[:n]):
+                for action, name in _notices(buffer.raw[:n]):
                     if mode == "root":
+                        if action == MODIFIED and _folder(folder / name):
+                            # A folder's own time, which NTFS copies into its parent's listing lazily: a read of a
+                            # folder changed long before reports it (2026-11-30, a trial's `__pycache__` from
+                            # 11-26). What it holds reports its own changes; a link's change still counts.
+                            continue
                         self._changed(folder / name)
                     elif mode == "base":
                         self._named(folder, name)
@@ -648,17 +654,30 @@ class Watch:
         return self.result()
 
 
-def _names(raw: bytes) -> list[str]:
-    """The names in a `FILE_NOTIFY_INFORMATION` chain."""
+MODIFIED = 3   # FILE_ACTION_MODIFIED
+
+
+def _notices(raw: bytes) -> list[tuple[int, str]]:
+    """The (action, name) pairs in a `FILE_NOTIFY_INFORMATION` chain."""
 
     out, at = [], 0
     while at + 12 <= len(raw):
-        following, _, length = (int.from_bytes(raw[at + i:at + i + 4], "little") for i in (0, 4, 8))
-        out.append(raw[at + 12:at + 12 + length].decode("utf-16-le", "replace"))
+        following, action, length = (int.from_bytes(raw[at + i:at + i + 4], "little") for i in (0, 4, 8))
+        out.append((action, raw[at + 12:at + 12 + length].decode("utf-16-le", "replace")))
         if not following:
             break
         at += following
     return out
+
+
+def _folder(path: Path) -> bool:
+    """A folder that is not a link, as it is now."""
+
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_file_attributes", 0) & 0x400   # REPARSE_POINT
 
 
 def reason(result: dict) -> str:
