@@ -9,8 +9,8 @@ executable: the recorded tool path for a declared tool, else the file `PATH` or 
 resolved, case ignored. Every other word matches literally, except the one holding `{out}`: it matches any word with
 the same text around a non-empty value in its place. The chain's other commands, a build or a setup step, pass.
 
-A command that reaches the script through another runner is not seen; the request (`measure-request`) is the path
-the build prompt names, and this catches the direct call."""
+A command that reaches the script through another runner is not seen; the server's own measurement after the build's
+`done-report` is the path the build prompt names (plan 18), and this catches the direct call."""
 
 from __future__ import annotations
 
@@ -90,8 +90,8 @@ SETS = {"export", "set", "setx", "env", "declare", "typeset", "readonly", "local
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"}
 NAMED = re.compile(r"ONESHOT_MEASURE(?:=|$)", re.I)
 SLOT = "wikioutslot7f3a"   # `{out}` while the contract is read as shell words: one plain word, never a real name
-REFUSED = ("빌드 세션은 스스로 실측하지 않는다 — {what}. 실측은 서버가 돌린다: 답의 끝에 `measure-request` 블록을 "
-           "두면 서버가 이 커밋으로 시험 실측을 돌리고 결과와 로그를 다음 빌드 턴으로 돌려준다.")
+REFUSED = ("빌드 세션은 스스로 실측하지 않는다 — {what}. 실측은 서버가 실제 프로그램으로 돌린다: 빌드를 마치고 "
+           "`done-report` 를 내면 서버가 실측하고, 실패한 에피소드와 그 로그를 다음 빌드 턴으로 돌려준다.")
 
 
 def key(name: str) -> str:

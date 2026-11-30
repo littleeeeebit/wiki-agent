@@ -25,11 +25,10 @@ with the test runner's configuration; these files may not change at all:
 <!-- shared:conventions -->
 The server copies the program the gate builds out of this worktree and starts
 the copy unpackaged, without elevation, on the owner's desktop, where they
-see it, for each look and for the owner's round. Its own launches of the
-program, the measurement, a trial and the build check, run on a desktop of
-their own with the program's sound muted; the owner watches them with
-[보기]. The program never looks for the desktop it is on and never mutes
-itself. It reads the program's controls through UI Automation and
+see it, for each look, for its own launches (the measurement and the build
+check) and for the owner's round. Its own launches are muted only when the
+owner's setting says so. The program never looks for the desktop it is on and
+never mutes itself. It reads the program's controls through UI Automation and
 acts only through automation patterns, never synthetic input.
 
 - The screens follow the stack's `ui`. Each screen shows where its `surface`

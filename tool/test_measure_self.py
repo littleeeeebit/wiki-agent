@@ -129,7 +129,7 @@ def test_only_a_build_session_is_judged(tree, monkeypatch):
     payload = {"tool_name": "Bash", "tool_input": {"command": "git measure C:/o"}, "cwd": str(top)}
     refused = measure_self.verdict(payload)
     assert refused["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert "measure-request" in refused["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "done-report" in refused["hookSpecificOutput"]["permissionDecisionReason"]
     monkeypatch.delenv("WIKI_AGENT_ROLE")
     assert measure_self.verdict(payload) is None
 

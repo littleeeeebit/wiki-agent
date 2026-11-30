@@ -158,6 +158,68 @@ def test_a_measurement_runs_the_backend_and_its_script_with_the_inputs_and_the_o
     assert "자연스럽다" in oneshot_review.measured_text(o(), run["head"])
 
 
+EPISODES = '''import json, os, pathlib, sys
+
+out, episode = pathlib.Path(sys.argv[1]), os.environ["ONESHOT_EPISODE"]
+live = os.environ.get("BUDGET_URL") == "https://example.test/live"
+metrics = {"total_ok": True} if episode == "first" else {"second_ok": live}
+(out / "clips").mkdir(exist_ok=True)
+(out / "clips" / f"{episode}.wav").write_bytes(b"RIFF")
+(out / "report.json").write_text(json.dumps({"metrics": metrics, "notes": "에피소드 " + episode}), encoding="utf-8")
+'''
+
+
+def test_a_failed_episode_stops_there_the_next_measurement_starts_from_it_and_a_whole_pass_follows(at_measure):
+    tree, sent = at_measure   # the owner, 2026-12-01: fix the failed episode and run again from it, never all of it
+    write(tree, "measure.py", EPISODES)
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    plan["metrics"].append({"id": "second_ok", "what": "두 번째", "requirements": ["R1"], "pass": {"op": "==", "value": True}})
+    plan["episodes"] = [{"id": "first", "what": "첫째", "metrics": ["total_ok"], "minutes": 1},
+                        {"id": "second", "what": "둘째", "metrics": ["second_ok"], "minutes": 1}]
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "episodes")
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
+    check(tree, "만들었다.\n" + report())
+    oneshot_spec.saved("budget", oneshot={"working": None})
+    given(url="https://example.test/other")
+    measure.measure("budget")
+    run = o()["measures"][-1]
+    assert run["mode"] == "auto" and run["status"] == "failed" and run["from"] == "first" and run["episode"] == "second"
+    assert run["episodes"] == [{"id": "first", "ok": True}, {"id": "second", "ok": False}]
+    assert {m["id"]: m["value"] for m in run["metrics"]} == {"total_ok": True, "second_ok": False}
+    assert o()["episode_from"] == "second" and "stopped in `second`" in sent[-1][2]
+
+    wholes = []   # fixed (here: the input): the next measurement runs from `second` only
+    oneshot_spec.saved("budget", oneshot={"working": None, "fix": None})
+    given()
+    with patch.object(measure, "whole", wholes.append):
+        measure.measure("budget")
+    run = o()["measures"][-1]
+    assert run["status"] == "episodes" and run["from"] == "second" and run["episodes"] == [{"id": "second", "ok": True}]
+    assert [m["id"] for m in run["metrics"]] == ["second_ok"] and not o()["episode_from"] and wholes == ["budget"]
+
+    measure.measure("budget")   # the whole pass, from the first episode
+    run = o()["measures"][-1]
+    assert run["status"] == "passed" and run["from"] == "first" and [e["ok"] for e in run["episodes"]] == [True, True]
+    assert sorted(run["clips"]) == ["first.wav", "second.wav"] and measure.next_mode(o()) == "owner"
+
+
+def test_every_metric_sits_in_exactly_one_episode_whose_minutes_only_guard_a_hang(at_measure):
+    tree, _ = at_measure
+    plan, s = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8")), spec()
+    assert measure.checked(plan, s, tree)["episodes"][0]["minutes"] == 1
+    for episodes, said in (([], "episodes"), ([{**plan["episodes"][0], "metrics": []}], "metrics"),
+                           ([{**plan["episodes"][0], "minutes": 241}], "minutes"),
+                           ([plan["episodes"][0], {**plan["episodes"][0], "id": "again"}], "함께"),
+                           ([{**plan["episodes"][0], "metrics": ["total_ok", "nothing"]}], "nothing"),
+                           ([{**plan["episodes"][0], "metrics": ["total_ok"], "what": " "}], "what")):
+        with pytest.raises(ValueError, match=said):
+            measure.checked({**plan, "episodes": episodes}, s, tree)
+    with pytest.raises(ValueError, match="재는 에피소드가 없다"):
+        measure.checked({**plan, "metrics": [*plan["metrics"], {**plan["metrics"][0], "id": "left"}]}, s, tree)
+
+
 def test_a_failure_at_the_round_cap_goes_to_the_build_agent_when_the_owner_starts_again(at_measure):
     tree, sent = at_measure
     given(url="https://example.test/other")
