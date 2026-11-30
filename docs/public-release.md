@@ -72,6 +72,8 @@ directories to a release. The asset list below is complete.
    hosting authorized by the owner. Place each update asset beside its feed on
    the test host. The test builds carry these feed URLs. Use the same approved
    Windows publisher, Android release key and updater key across both versions.
+   The existing Workers test host can use the compressed-asset procedure in
+   [Hosting the update test feed](windows-update-test-feed.md#combined-rehearsal-on-workers).
 2. On clean Windows, install the older package and run the [Windows checklist](windows-release.md).
    Create sample settings and task records, and open working and idle windows.
    Pair a physical Android phone at a fixed HTTPS hostname. Run the
