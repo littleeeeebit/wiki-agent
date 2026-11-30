@@ -109,6 +109,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const now = useNow(run ? 1000 : 0)
   if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'build'
     ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
+    : view.working === 'trial' ? '빌드 에이전트가 요청한 시험 실측을 서버가 돌리는 중이다. 결과는 다음 빌드 턴으로 간다.'
     : 'PR #1 초안을 올리는 중이다.'}</p></section>
   const minutes = plan?.measure.minutes ?? 0
   const gone = run ? Math.max(0, Math.floor(now / 1000 - run.ts)) : 0

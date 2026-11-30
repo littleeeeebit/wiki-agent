@@ -495,8 +495,8 @@ def resume(repo: str) -> None:
         return
     oneshot_owner_data.cleared(repo)   # an unwatched window is the owner's to judge: their resume clears it
     spec = oneshot_spec.saved(repo, oneshot={"attempts": 0, "owner_watch": None})   # the attempts start afresh
-    stage = turn_stage(spec["oneshot"])
-    send(repo, stage, STAGES[stage][2](spec))
+    stage, trial = turn_stage(spec["oneshot"]), __import__(__package__ + ".oneshot_trial", fromlist=["pending"])
+    send(repo, stage, trial.pending(repo, stage, STAGES[stage][2](spec)))   # a stopped trial's note, first
 
 
 # -- What the server checks ------------------------------------------------------------

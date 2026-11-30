@@ -208,10 +208,11 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const tell = !view.working && TELLS.includes(view.stage) ? (
     <div className="px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
   ) : null
-  const trials = view.stage === 'build' || view.trial?.running ? (
+  // Every build stage, a repair sent from the measurement included (its stage reads `measure`).
+  const trials = view.trial?.running || view.trial?.trials.length ? (
     <div className="px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4"><Trials repo={repo} view={view} busy={busy} act={act} /></div>
   ) : null
-  if (owns(view)) return <>{faulted}{needs}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
+  if (owns(view)) return <>{faulted}{needs}{trials}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
     return (
       <Track view={view} {...told} halt={<>

@@ -19,11 +19,15 @@ import os
 import re
 from pathlib import Path
 
-VARIABLE = re.compile(
-    r"(?:^|[^\w$:])ONESHOT_MEASURE\s*="
-    r"|\b(?:set|export|setx)\b[^\n;&|]*?\bONESHOT_MEASURE\b"
-    r"|\$env:ONESHOT_MEASURE\s*="
-    r"|SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE\b", re.I)
+# Where the shell itself assigns: a `NAME=` prefix or a PowerShell `$env:` assignment, read with every quoted text
+# taken out, so a search for the name (`grep "ONESHOT_MEASURE=" x`) is not an assignment. A setter program's own
+# argument (`export`, `set`, `setx`, `env`, …) is read off the parsed words; a nested shell's command text again.
+ASSIGN = re.compile(r"(?:^|[^\w$:])ONESHOT_MEASURE\s*=|\$env:ONESHOT_MEASURE\s*=", re.I)
+SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\`]|[\\`].)*\"", re.S)
+SETS = {"export", "set", "setx", "env", "declare", "typeset", "readonly", "local"}
+SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"}
+NAMED = re.compile(r"ONESHOT_MEASURE(?:=|$)", re.I)
 SLOT = "wikioutslot7f3a"   # `{out}` while the contract is read as shell words: one plain word, never a real name
 REFUSED = ("빌드 세션은 스스로 실측하지 않는다 — {what}. 실측은 서버가 돌린다: 답의 끝에 `measure-request` 블록을 "
            "두면 서버가 이 커밋으로 시험 실측을 돌리고 결과와 로그를 다음 빌드 턴으로 돌려준다.")
@@ -35,8 +39,10 @@ def key(name: str) -> str:
     return re.sub(r"\.(exe|cmd|bat|ps1|com)$", "", name.lower())
 
 
-def canonical(word: str, cwd: str, recorded: dict[str, str]) -> str:
-    """The executable `word` runs, case folded; `""` when it resolves to nothing."""
+def canonical(word: str, cwd: str, recorded: dict[str, str], tree: str | None = None) -> str:
+    """The executable `word` runs, case folded; `""` when it resolves to nothing. With `tree`, as the server
+    renders the contract (`oneshot_build.run_as`): a declared tool's recorded path, else a file inside the worktree,
+    else what `PATH` finds. Without it, as the shell starts the agent's word: its own path, or `PATH`."""
 
     import gpu_job
 
@@ -44,8 +50,28 @@ def canonical(word: str, cwd: str, recorded: dict[str, str]) -> str:
         found = {key(n): p for n, p in recorded.items() if p}
         if key(word) in found:
             return os.path.normcase(str(Path(found[key(word)]).resolve()))
+    if tree is not None and word:
+        file = (Path(tree) / word).resolve()
+        if file.is_relative_to(Path(tree).resolve()) and file.is_file():
+            return os.path.normcase(str(file))
     path = gpu_job.resolved(word, cwd)
     return os.path.normcase(str(path)) if path else ""
+
+
+def sets(text: str, found: list[list[str]]) -> bool:
+    """The call assigns `ONESHOT_MEASURE`, at a place the shell or a setter program assigns it."""
+
+    import gpu_job
+
+    if SETTER.search(text) or ASSIGN.search(QUOTED.sub("''", text)):
+        return True
+    for words in found:
+        name = gpu_job.name(words[0])
+        if name in SETS and any(NAMED.match(w) for w in words[1:]):
+            return True
+        if name in SHELLS and any(ASSIGN.search(QUOTED.sub("''", w)) for w in words[1:]):
+            return True
+    return False
 
 
 def commands(command: str, dialect: str, cwd: str) -> list[list[str]]:
@@ -65,7 +91,7 @@ def same(theirs: list[str], mine: list[str], cwd: str, top: str, recorded: dict[
     mine = gpu_job.unwrapped(mine)
     if len(mine) != len(theirs) or not mine:
         return False
-    program = canonical(theirs[0], top, recorded)
+    program = canonical(theirs[0], top, recorded, tree=top)
     if not program or canonical(mine[0], cwd, recorded) != program:
         return False
     for want, got in zip(theirs[1:], mine[1:]):
@@ -93,14 +119,15 @@ def judged(payload: dict, host: str, contract: str | None, top: str, recorded: d
     tool, command, dialect = guard.shell_command(payload, host)
     if tool not in guard.SHELL_TOOLS:
         return ""
+    import gpu_job
+
     text = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-    if VARIABLE.search(text):
+    found = gpu_job.programs(payload, host)[0]
+    if sets(text, [words for words, _ in found]):
         return "`ONESHOT_MEASURE` 는 서버가 실측에만 정하는 값이다"
     if not contract or not (theirs := measuring(contract, top, dialect)):
         return ""
-    import gpu_job
-
-    for words, dirs in gpu_job.programs(payload, host)[0]:
+    for words, dirs in found:
         if same(theirs, words, dirs[0], top, recorded):
             return "이 명령은 실측 계획(`.wiki/measure.json`)의 실측 명령이다"
     return ""

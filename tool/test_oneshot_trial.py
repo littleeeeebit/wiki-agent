@@ -28,7 +28,7 @@ def plan():
         return found["plan"]
 
     with patch.object(trial.measured, "planned", planned), \
-            patch.object(trial.specs, "sh", lambda args, path: SimpleNamespace(stdout=found["dirty"])):
+            patch.object(trial.specs, "status", lambda path: SimpleNamespace(stdout=found["dirty"])):
         yield found
 
 
@@ -155,6 +155,68 @@ def test_the_first_trial_copies_the_measurements_runtime_and_never_its_other_dat
 def test_no_runtime_to_copy_leaves_the_trial_to_set_up_its_own(tmp_path):
     with patch.object(trial.product, "folder", lambda spec: tmp_path / "measure-app"):
         assert not trial.seeded({"repo": "r"})
+
+
+def test_a_worker_gone_before_its_end_settles_the_trial_and_stops_the_run(record):
+    o, stops = record
+    o["trials"], o["working"] = [{"n": 1, "head": "a" * 12, "status": "queued"}], "trial"
+    trial.unsettled("r", 1, "작업트리를 다른 턴이 쓰고 있었다")
+    assert o["trials"][0]["status"] == "failed" and o["working"] is None and stops[-1][0] == "block"
+    assert "작업트리" in o["trial_note"]
+    trial.unsettled("r", 1, "again")   # an ended trial is left as it ended
+    assert o["trials"][0]["error"] == "작업트리를 다른 턴이 쓰고 있었다"
+
+
+def test_resume_puts_a_stopped_trials_note_first_once(record):
+    o, _ = record
+    o["trial_note"] = "The server ran trial measurement 1: stopped."
+    assert trial.pending("r", "tests", "T") == "T"
+    assert trial.pending("r", "build", "B").startswith("The server ran trial measurement 1: stopped.\n\nB")
+    assert trial.pending("r", "build", "B") == "B"
+
+
+def test_a_stop_pressed_before_the_end_is_saved_wins_over_the_result(record):
+    o, stops = record
+    o["trials"] = [{"n": 1, "head": "a" * 12, "status": "running"}]
+    halt = SimpleNamespace(is_set=lambda: True)
+    assert trial.ended("r", 1, {"status": "passed"}, halt) is None
+    assert o["trials"][0]["status"] == "stopped" and stops and o["trial_note"]
+
+
+def test_a_stop_pressed_after_the_save_starts_no_build_turn(record):
+    o, stops = record
+    o["trials"] = [{"n": 1, "head": "a" * 12, "status": "running"}]
+    pressed = {"now": False}
+    halt = SimpleNamespace(is_set=lambda: pressed["now"])
+    sent = []
+    with patch.object(trial.oneshot_build, "send", lambda *a: sent.append(a)):
+        then = trial.ended("r", 1, {"status": "passed"}, halt)
+        pressed["now"] = True
+        then()
+    assert not sent and stops and o["trials"][0]["status"] == "passed"
+
+
+def test_a_trial_folder_that_reaches_the_measurements_is_refused(tmp_path):
+    root = tmp_path / "measure-app"
+    (root / "app").mkdir(parents=True)
+    (root / "data").mkdir()
+    with patch.object(trial.product, "folder", lambda spec: root):
+        assert trial.apart({"repo": "r"}) == ""
+        with patch.object(trial, "folder", lambda spec: root / "data" / "inner"):
+            assert "겹친다" in trial.apart({"repo": "r"})
+
+
+def test_a_newer_turns_session_is_left_open(record, tmp_path):
+    closed = []
+    asking, newer = SimpleNamespace(close=lambda: closed.append("asking")), SimpleNamespace(
+        close=lambda: closed.append("newer"))
+    trial.work._sessions[str(tmp_path)] = newer
+    try:
+        with patch.object(trial, "trial", lambda repo, n: None):
+            trial.accepted("r", tmp_path, "abc", asking)()
+        assert not closed and trial.work._sessions[str(tmp_path)] is newer
+    finally:
+        trial.work._sessions.pop(str(tmp_path), None)
 
 
 def test_a_build_turn_closes_with_the_request():

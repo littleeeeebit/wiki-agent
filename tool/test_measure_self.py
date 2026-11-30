@@ -61,6 +61,25 @@ def test_an_attached_out_matches_only_with_a_value_in_its_place(tree):
     assert not call("Bash", "runner scripts/measure.mjs --dir=C:/x", top, contract, exe)   # another option there
 
 
+def test_a_search_for_the_name_is_no_assignment(tree):
+    top = tree[0]
+    assert not call("Bash", 'grep -n "ONESHOT_MEASURE=" scripts/measure.mjs', top)
+    assert not call("PowerShell", "Select-String -Pattern '$env:ONESHOT_MEASURE =' scripts/measure.mjs", top)
+    assert not call("Bash", "rg 'export ONESHOT_MEASURE' docs", top)
+    assert call("Bash", "bash -c 'ONESHOT_MEASURE=auto node x.mjs'", top)   # a nested shell's text assigns it
+
+
+def test_a_worktree_program_the_server_renders_as_its_path_is_matched(tree):
+    top = tree[0]
+    (top / "tools").mkdir()
+    exe = top / "tools" / "measure.exe"
+    exe.write_bytes(b"")
+    contract = "tools/measure.exe {out}"   # resolved by the server to the worktree file, never through `PATH`
+    assert call("Bash", f"'{exe.as_posix()}' C:/o", top, contract)
+    assert call("PowerShell", f"& '{exe}' C:\\o", top, contract)
+    assert not call("Bash", f"'{exe.as_posix()}'", top, contract)
+
+
 def test_the_chains_build_step_a_read_and_other_programs_pass(tree):
     top, exe = tree
     assert not call("Bash", "runner build", top, exe=exe)
