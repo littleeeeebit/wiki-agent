@@ -227,7 +227,7 @@ def programs(payload: dict, host: str) -> tuple[list[tuple[list[str], str]], str
 
 def parsed(payload: dict, host: str) -> tuple[list[tuple[list[str], list, list[tuple]]], str]:
     """`programs`, each with its words' pieces too: a PowerShell word cut at its unquoted commas, each piece
-    bound as the word is (`[w.text]` for a word with none), with the word's source as written."""
+    bound as the word is (empty for a word with no comma), with its text and its source as written."""
 
     import guard
 

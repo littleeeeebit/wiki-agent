@@ -103,6 +103,10 @@ def test_a_search_for_the_name_is_no_assignment(tree):
     assert not call("PowerShell", "$n = @'\nit's\nSet-Item env:ONESHOT_MEASURE 1\n'@; Write-Output $n", top)
     assert not call("PowerShell", "$n = @'\nit's\n$env:ONESHOT_MEASURE = 'auto'\n'@; Write-Output $n", top)
     assert not call("PowerShell", "Set-Content '-Path' 'env:ONESHOT_MEASURE'", top)   # a file named `-Path`
+    # An empty here-string ends at its own footer: the code after it is still read.
+    assert call("PowerShell", "$n = @'\n'@; $env:ONESHOT_MEASURE = 'auto'; $m = @'\nx\n'@", top)
+    # An empty quoted value is its own argument: the positional path after it still binds.
+    assert call("PowerShell", "Set-Item -Value '' env:ONESHOT_MEASURE", top)
     assert call("Bash", "bash -c 'ONESHOT_MEASURE=auto node x.mjs'", top)   # a nested shell's text assigns it
 
 

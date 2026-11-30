@@ -28,8 +28,8 @@ from common import errorlog, masked
 from common.powershell_syntax import syntax
 from fastapi import HTTPException
 
-from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_needs, oneshot_owner_data, oneshot_spec,
-               refactor_run, runtime, specs, work)
+from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_fence, oneshot_needs, oneshot_owner_data,
+               oneshot_spec, refactor_run, runtime, specs, work)
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -62,8 +62,8 @@ class Turn(work.Run):
         self.over = False   # its end has run, whatever it managed to write (`ending`)
         # The session is the worktree's, the person's turns included: this turn's closing block is its own.
         block = CLOSES.get(stage)   # a build turn also closes with the trial's request (`oneshot_trial`, plan 15b)
-        self.closes = chat.settled = (re.compile(rf"^```(?:done-report|disposition|{block})[ \t]*\r?$", re.M).search
-                                      if block else work.SETTLING.search)
+        self.closes = chat.settled = ((lambda text: oneshot_fence.opens(text, {"done-report", "disposition", block}))
+                                      if block else work.SETTLING.search)   # a fence quoted in another is text
         threading.Thread(target=oneshot.heartbeat, args=(oneshot_spec.store(repo), self.ended), daemon=True,
                          name=f"oneshot-beat-{repo}").start()
 
