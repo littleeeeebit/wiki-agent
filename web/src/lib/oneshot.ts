@@ -162,6 +162,12 @@ export type Inflight = {
   role: string; codex: boolean; sent: number; seen?: number; turn?: string
   moved?: number; doing?: string; wrote?: number; waiting?: string
 }
+export type Trial = {
+  n: number; head: string; ts: number; started?: number; ended?: number; status: string; error?: string
+  gate_started?: number; program_written?: number
+}
+export type TrialView = { running: { n: number; head: string; ts: number; gpu?: number | string } | null; trials: Trial[] }
+
 export type SpecView = SpecSummary & {
   /** Where the run's work turns go: the screen follows them as maintenance does. */
   worktree?: string
@@ -191,6 +197,8 @@ export type SpecView = SpecSummary & {
     conflicts?: Conflict[] | null; rulings?: Record<string, { area: string; keep: Keep; note: string; round: number }>
   }
   measure?: MeasureView
+  /** The build's trial measurements (plan 15b, `oneshot_trial`): the running one and the finished ones. */
+  trial?: TrialView
   requirements?: { id: string; text: string; status: string; kinds?: string[] }[]
   sheet?: string; items?: string[]; brief?: Brief
   /** The design's needs, and every `env` Credential Manager holds a secret of this repository under. */
@@ -259,6 +267,7 @@ export const api = {
   // `n`: the measurement whose result the screen shows, so a repair it sends is of that result and no later one.
   measureStart: (repo: string, head: string, n = 0) => post(`${base(repo)}/measure/start`, { head, n }).then(answer),
   measureStop: (repo: string) => post(`${base(repo)}/measure/stop`, {}).then(answer),
+  trialStop: (repo: string, n: number) => post(`${base(repo)}/trial/stop?n=${n}`, {}).then(answer),
   measureDecide: (repo: string, run: MeasureRun, approve: boolean, note: string) =>
     post(`${base(repo)}/measure/decide`, { head: run.head, n: run.n, approve, note }).then(answer),
   clip: (repo: string, n: number, name: string) => `${base(repo)}/measure/${n}/clips/${encodeURIComponent(name)}`,

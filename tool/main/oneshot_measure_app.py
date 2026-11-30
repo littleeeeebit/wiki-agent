@@ -61,14 +61,14 @@ def folder(spec: dict) -> Path:
 
 
 def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
-            passed: dict | None = None, holder=None):
+            passed: dict | None = None, holder=None, root: Path | None = None):
     """What the measurement runs, started for the block, which gets the frozen build or `None`: the PC program in
     a run that builds one (`owner` starting the build the server's own measurement `passed`), else the backend.
     The program is on the owner's screen whenever it runs, the build's health check included. `holder` is the
     GPU lease's (`gpu_queue.launched`), told the root and the end proof."""
 
     if "app" in plan:
-        return running(spec, plan, tree, env, halt, log, hide, mode, passed, holder)
+        return running(spec, plan, tree, env, halt, log, hide, mode, passed, holder, root)
     return served(oneshot_build.run_as(plan["serve"]["command"], spec["oneshot"], tree), tree, env,
                   plan["serve"]["health"], plan["serve"]["seconds"], halt, log, hide, holder)
 
@@ -338,7 +338,7 @@ def changed(build) -> str:
 
 @contextmanager
 def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
-            passed: dict | None = None, holder=None):
+            passed: dict | None = None, holder=None, root: Path | None = None):
     """The frozen program started with the measurement's environment and answering `health` with 200 from a
     socket its job holds, for the block, which gets the frozen build; `ValueError` with the end of its log when it
     exits or does not answer in time. `auto` freezes the built HEAD's copy anew; `owner` starts the copy the
@@ -352,7 +352,7 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     app = plan["app"]
     if answers(app["health"]):   # whatever answers now is not the program about to start
         raise ValueError(f"`{app['health']}` 에 이미 다른 프로그램이 답한다 — 그 프로그램을 끄거나 `app.health` 의 포트를 바꾼다")
-    root = folder(spec)
+    root = root or folder(spec)   # a trial's own, `measure-app\trial` (plan 15b)
     if mode == "owner":
         if why := changed(passed):
             raise RuntimeError(f"{why} — [자동 실측 시작]으로 다시 잰다")

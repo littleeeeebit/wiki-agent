@@ -43,7 +43,7 @@ RUNNER = "oneshot-runner"   # the tests turn's block: the project's own test com
 REPORT = "artifacts/junit.xml"   # where the adapter's gate writes the report; the server's runs write elsewhere
 # The block a stage's turn closes with besides a `done-report`: the tests turn's runner, the PR body's
 # summary. Only that turn reads it as closing, so a background wait it left does not hold it for good.
-CLOSES = {"tests": RUNNER, "pr": "pr-summary"}
+CLOSES = {"tests": RUNNER, "pr": "pr-summary", "build": "measure-request"}
 
 
 class Turn(work.Run):
@@ -61,7 +61,7 @@ class Turn(work.Run):
         self.ended = threading.Event()
         self.over = False   # its end has run, whatever it managed to write (`ending`)
         # The session is the worktree's, the person's turns included: this turn's closing block is its own.
-        block = CLOSES.get(stage)
+        block = CLOSES.get(stage)   # a build turn also closes with the trial's request (`oneshot_trial`, plan 15b)
         self.closes = chat.settled = (re.compile(rf"^```(?:done-report|disposition|{block})[ \t]*\r?$", re.M).search
                                       if block else work.SETTLING.search)
         threading.Thread(target=oneshot.heartbeat, args=(oneshot_spec.store(repo), self.ended), daemon=True,
@@ -97,7 +97,7 @@ class Turn(work.Run):
                 "reason": "restart" if runtime.stopping.is_set() else "block",
                 "detail": getattr(self, "stop_detail", None) or f"작업 턴이 멈췄다 — {error}",   # a check's own
                 "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
-            store.put(**({"inflight": None} if mine else {}), **stop,
+            store.put(**({"inflight": None, **({} if self.checked else back(current))} if mine else {}), **stop,
                       spend=charged(current.get("spend"), self.stage, self.codex,
                                     (done.get("meta") or {}).get("cost_usd"), time.time() - self.started_at))
             if mine:   # the owner answered the turn's question as it ended: the answer goes in now
@@ -111,11 +111,18 @@ class Turn(work.Run):
         store = oneshot_spec.store(self.repo)
         try:
             with oneshot._lock:   # the grant is cleared by `send`'s release, which follows on every way out
-                if (store.get().get("inflight") or {}).get("turn") == self.token:
-                    store.put(inflight=None)
+                if ((current := store.get()).get("inflight") or {}).get("turn") == self.token:
+                    store.put(inflight=None, **back(current))
         finally:
             self.over = True
             Turn.alive.discard(self.token)
+
+
+def back(current: dict) -> dict:
+    """The trial note a turn took (`send`) and may never have delivered, given back in the save clearing its mark."""
+
+    note = (current.get("inflight") or {}).get("trial_note")
+    return {"trial_note": note} if note and not current.get("trial_note") else {}
 
 
 def stopped_for_kind(repo: str) -> bool:
@@ -254,6 +261,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
             store.stop("block", oneshot_owner_data.LEFTOVER)
             return
         note = o.get("owner_note")
+        told = stage == "build" and o.get("trial_note")   # a stopped trial's result, cleared only as a turn takes it
 
     def release() -> None:   # the grant and the closing block go before the tree does: the next turn there,
         try:   # a person's included, never finds them set (`work.run_turn` lets go first)
@@ -275,8 +283,10 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         turn = Turn(chat, repo, stage, codex)
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
-                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
-                      sent_refusal=due and {**due, "turn": turn.token}, owner_note=None)
+                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token, **(
+                          {"trial_note": told} if told else {})},   # a cut turn gives it back at start
+                      sent_refusal=due and {**due, "turn": turn.token}, owner_note=None, **({"trial_note": None} if told else {}))
+            text = f"{told}\n\n{text}".rstrip() if told else text   # its bound refusal is read already
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
@@ -807,6 +817,11 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         return None
     run.checked = True
     check, stop, _, after = STAGES[stage]
+    from . import oneshot_trial   # it imports this module; a build asking the server to measure (plan 15b)
+    if not why and (asked := oneshot_trial.taken(path, run, spec, final, stage)):
+        if callable(asked):
+            return unless_stopped(run, repo, asked)
+        why = asked   # refused, with that reason in the next note
     try:
         why = why or check(path, run, spec, final)
     except (ValueError, OSError) as exc:

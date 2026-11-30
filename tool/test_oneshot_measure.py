@@ -487,6 +487,11 @@ def test_an_input_goes_only_into_the_box_the_owner_saw_and_a_design_secret_is_ne
     bad_op = {**plan, "metrics": [{**plan["metrics"][0], "pass": {"op": [], "value": 1}}]}
     with pytest.raises(ValueError, match="pass"):
         measure.checked(bad_op, s, tree)
+    # The one command given `{out}` is the measurement (plan 15b): it is the chain's last.
+    command = plan["measure"]["command"]
+    early = {**plan, "measure": {**plan["measure"], "command": f"{command} && {command.replace('{out}', 'done')}"}}
+    with pytest.raises(ValueError, match="마지막 명령"):
+        measure.checked(early, s, tree)
 
 
 def test_a_tree_that_moves_while_it_is_measured_is_repaired_at_the_measurement_and_resumes_with_its_reason(at_measure):

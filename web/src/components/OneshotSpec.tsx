@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { Choices } from '@/components/Blocks'
 import { Btn, Zoom } from '@/components/Modal'
 import { Board } from '@/components/OneshotBoard'
-import { Owner } from '@/components/OneshotMeasure'
+import { Owner, Trials } from '@/components/OneshotMeasure'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
 import { PcApprove, PcResults } from '@/components/OneshotPc'
 import { Tell, TELLS, Track } from '@/components/OneshotTrack'
@@ -208,7 +208,11 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const tell = !view.working && TELLS.includes(view.stage) ? (
     <div className="px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
   ) : null
-  if (owns(view)) return <>{faulted}{needs}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
+  // Every build stage, a repair sent from the measurement included (its stage reads `measure`).
+  const trials = view.trial?.running || view.trial?.trials.length ? (
+    <div className="px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4"><Trials repo={repo} view={view} busy={busy} act={act} /></div>
+  ) : null
+  if (owns(view)) return <>{faulted}{needs}{trials}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
     return (
       <Track view={view} {...told} halt={<>
@@ -216,6 +220,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{resume}</Halt>
         {view.stage === 'r3' && o.pc?.results ? <PcResults title="주인 화면 회차 — 통과" results={o.pc.results} /> : null}
         {needs}
+        {trials}
       </>} />
     )
   }
@@ -223,6 +228,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     <>
       {faulted}
       {needs}
+      {trials}
       {idle && view.stage === 'r1' && view.sheet && o.r1 && (
         <Sheet key={`r1-${o.r1.round}-${view.brief?.source}`} gate="r1" text={view.sheet} items={view.items ?? []}
           state={o.r1} busy={busy} brief={view.brief}

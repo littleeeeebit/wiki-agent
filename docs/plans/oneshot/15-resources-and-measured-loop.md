@@ -17,6 +17,8 @@ watches them only when they want to.
 | --- | --- |
 | `vtuber-ko-dub`, 2026-11-26 10:00–11:00: the build agent left its own `vtuber-serve.exe` holding the GPU after its run ended, started a GPU analysis beside it, waited, and Claude Code stopped the analysis at its 30-minute cap on a moved command. It then stopped the backend and ran the analysis again | An agent does not see what holds the GPU, its own idle process included. About an hour was lost |
 | The same turn ran its own end-to-end runs four times (`Temp\vkd\m13`–`m16`) on a headless debug backend with `--data-dir %LOCALAPPDATA%\vtuber-ko-dub` | The owner's real data folder was written by a build turn. The 0.78 it reported to the owner came from no run of the real program; the server's measurement of the same video said 0.39 |
+| `vtuber-ko-dub`, 2026-11-29 22:50 – 11-30 09:50: after the server's measurement of `c45f40ad` failed, the repair turn wrote its own driver in `Temp\vkd-run` and ran it five times against the headless `target\debug\vtuber-serve.exe`, waiting up to 40 minutes each time. It never started `vtuber-app.exe`, the program the contract measures. It then ended `vtuber-serve.exe` by image name and every Python process under `measure-app` | The build still measures itself, on a program that is not the product, and its cleanup by name can end processes that are not its own. 15a's checks were not live in that session: the hub was still at `db0108f7` |
+| The same run, 2026-11-30 11:13: a build turn ran its own GPU benchmark (`Temp\vkd-bench\live_pair.py`) with the Python inside the server's `measure-app\data\runtime` | The build reaches into the server's measurement folder for its own runs; the trial's own `measure-app\trial` folder and the request path exist so it has no reason to |
 | Agents cram tests into a machine already busy with other repositories' work | Without the machine's size and load in front of it, an agent plans as if it had the machine to itself |
 | Prompt lines about all three already existed in some form | The owner: an agent often does not read a prompt, or reads it and does not follow it. A rule that matters is enforced |
 
@@ -31,7 +33,7 @@ watches them only when they want to.
 | Waits | No wait or timeout is shortened anywhere ([moved commands](../../../operator/decide-moved-background-commands.md)) |
 | Who measures | Only the server, on the real program. The build asks the server for a measurement and never runs the measurement script itself |
 | Where the owner sees it | The build's repeated measurements run on a screen of their own; the owner watches one live from the measurement card when they want, and the clips stay. What the owner must check by hand still opens on the owner's screen |
-| How it ships | Two pull requests, 15a and 15b, in that order. Neither is split further, and nothing outside its task list goes into it |
+| How it ships | 15a, then 15b in two pull requests (owner, 2026-11-30): 15b1 is the build's own measurement refused and `measure-request` with the trial, its state and its card; 15b2 is the logs for the next note, the three launches on their own desktop and muted, [보기] and the pages rewritten. Nothing outside its task list goes into any of them |
 
 ## 15a — the machine's size, its load, the GPU queue, the owner's data
 
@@ -843,9 +845,13 @@ The server answers with a trial measurement:
   waiting to run.
 - The trial's program keeps its data in `measure-app\trial\data`, its own,
   passed as the contract's `{data}`, kept from one trial to the next as
-  `measure-app\data` is kept between measurements. It starts empty and
-  inherits nothing, so its first trial downloads the runtime once. Nothing a
-  trial writes reaches `data`.
+  `measure-app\data` is kept between measurements. Before its first trial it
+  holds only a copy of the measurement's set-up runtime, `data\runtime`,
+  made on this PC (owner, 2026-11-30), so a trial never downloads the
+  runtime again; settings, sign-ins and sessions are not copied, and the
+  original is only read. With no set-up runtime to copy, or a link inside
+  it, the trial stops with that reason before launch. Nothing a trial
+  writes reaches `data`.
 - It takes a GPU place and the lease as any measurement does.
 - No other build check runs first. A trial is the build's diagnosis and
   never passes or fails the run.
@@ -1021,4 +1027,5 @@ The full gate passes once after the reviewer allows the merge.
 | # | Step | Status |
 | --- | --- | --- |
 | 15a | The machine line, the load line, the two GPU-job kinds, the session's own processes and the refusal behind them, the queue on Claude, DeepSeek and Codex, a build turn's GPU jobs ended at its boundary, the lease and the queue's order shared with the server's launches, the runner, the owner's data folder refused and watched over every build turn and server launch, the prompt section | Not started |
-| 15b | The check that gates it, `measure-request` and the trial measurement with its own state and card, the build's own measurement refused, the logs for the next note, three launches on their own desktop and muted, [보기], the pages rewritten | Not started |
+| 15b1 | The check that gates 15b, `measure-request` and the trial measurement with its own state and card, the build's own measurement refused | In progress |
+| 15b2 | The logs for the next note, three launches on their own desktop and muted, [보기], the pages rewritten | Not started |

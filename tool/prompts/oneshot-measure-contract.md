@@ -14,6 +14,17 @@ measures once, on their own screen, watching and listening. `ONESHOT_MEASURE`
 tells the script and the product whose measurement it is: `auto` for the
 server's, `owner` for the owner's.
 
+You never run the measurement yourself. A shell call that sets
+`ONESHOT_MEASURE`, or runs the plan's measuring command, is refused. To see
+how the product does against the real services while you build, commit what
+you want measured, diagnostic logging included, and close the turn with an
+empty fenced block named `measure-request`, in the answer you give after
+your background work has settled. The server then builds that commit with
+the gate into a copy of its own, runs the whole script in `auto` mode, and
+sends the result, the failed metrics and the script's output back as your
+next turn. A trial decides nothing about the run; the server's own
+measurement still runs after the build's checks pass.
+
 In a run that builds a PC app (`desktop`), the measurement runs the program
 the owner will install, never a headless server. So this turn also writes the
 program's first screen: an address box, start and stop, the video or
@@ -49,7 +60,9 @@ script drives, so the window shows what the script does.
    Either starts even when the owner has not given the inputs yet, and
    `health` answers 200 once it can take requests. The server starts it at
    the end of every build check. One that does not come up fails the check.
-2. `measure`: `{"command": "… {out} …", "minutes": 15}`. A script, committed
+2. `measure`: `{"command": "… {out} …", "minutes": 15}`. The one command
+   that receives `{out}` is the measurement itself, and it is the chain's last;
+   the commands before it only prepare. A script, committed
    here, that drives the running backend through the requirements as a person
    would, against the real services. It reads the inputs from their
    environment variables. It writes `{out}/report.json`:

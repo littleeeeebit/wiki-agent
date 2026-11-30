@@ -57,6 +57,9 @@ def checked(value, spec: dict, path: Path) -> dict:
     if not isinstance(measure, dict) or not isinstance(measure.get("command"), str) \
             or measure["command"].count("{out}") != 1 or not oneshot_build.chained(measure["command"].replace("{out}", "x")):
         raise ValueError(f"`measure.command` 는 결과 폴더 자리 `{{out}}` 를 한 번 담은 실측 명령이고, {oneshot_build.CHAIN}")
+    if "{out}" not in oneshot_build.links(measure["command"])[-1]:   # the one command given `{out}` measures
+        raise ValueError("`measure.command` 의 결과 폴더 자리 `{out}` 는 사슬의 마지막 명령에 둔다 — 그 명령이 실측이고, "
+                         "앞의 명령은 준비만 한다")
     minutes = measure.get("minutes")
     if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= MAX_MINUTES:
         raise ValueError(f"`measure.minutes` 는 실측이 걸리는 분, 1–{MAX_MINUTES} 다")
