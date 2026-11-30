@@ -273,7 +273,7 @@ def test_a_refused_design_answer_is_never_asked_for_again_and_resume_checks_the_
         [saved] = oneshot.load(rid)["answers_saved"]
         assert "버리지 않고" in stop and Path(saved["streamed"]).name in stop
         assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", fixed) == {"m": 1}
-    assert len(asked) == 1   # [재개] took the saved answer: no model call
+    assert len(asked) == 1   # `[재개]` took the saved answer: no model call
     assert Path(saved["streamed"]).exists() and oneshot.load(rid)["answers_saved"] == [saved]   # still kept
 
 

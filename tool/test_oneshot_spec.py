@@ -711,7 +711,7 @@ def test_a_cycle_among_the_requirements_is_refused_in_the_conversation_where_it_
         oneshot_spec.talk("budget")   # refused: saved, never thrown away, and stopped with no new call
         assert o()["stage"] == "spec" and "돌고 돈다" in o()["stopped"]["detail"] and o()["pending_answer"]
         oneshot_spec.saved("budget", oneshot={"stopped": None})
-        oneshot_spec.talk("budget")   # [재개]: the saved answer checked again with no model call, still refused
+        oneshot_spec.talk("budget")   # `[재개]`: the saved answer checked again with no model call, still refused
         assert "다시 [재개]하면" in o()["stopped"]["detail"]
         oneshot_spec.saved("budget", oneshot={"stopped": None})
         oneshot_spec.talk("budget")   # the owner resumed again, told it asks anew
