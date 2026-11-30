@@ -654,6 +654,8 @@ def test_a_build_without_its_report_or_with_a_red_gate_is_refused(built_world):
     assert check(tree, "다 했다.")() is None and "완료 보고" in sent[-1][2]
     check(tree, "만들었다.\n" + report())()
     assert "게이트 실패" in sent[-1][2] and o()["attempts"] == 2
+    # A resend can open a new conversation, so it carries the machine's section and its short-launch rule again.
+    assert "## This machine is shared" in sent[-1][2] and "fetched once in the turn" in sent[-1][2]
 
 
 # -- Turns, the hand-over and resuming -----------------------------------------------
@@ -816,6 +818,7 @@ def test_the_build_is_told_its_own_launches_run_a_short_piece_of_the_input(built
     assert "still holds what makes the defect appear" in text and "the stretch around 18:00" in text
     assert "leave the full length to the server's measurement" in text
     assert "is asked again at the real address: a broadcast" in text
+    assert f"is fetched once in the turn and kept under `{agent}`" in text
 
 
 def test_a_oneshot_turn_reads_its_own_closing_block_as_closing_and_only_while_it_runs(built_world):

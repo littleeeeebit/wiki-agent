@@ -837,9 +837,9 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         return None
     from . import oneshot_answers as sent   # it imports this module
     due, more = sent.carried(was, run)   # the refusal this turn was sent, bound now while it holds the tree
-    text = sent.composed(masked(   # as composed: a value can span the words
-        f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again"
-        + (f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if type(why) is str else "."), hide) + more, due)
+    text = sent.composed(masked(   # as composed: a value can span the words; the machine's section again, as a
+        f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again"   # resend can open a
+        + (f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if type(why) is str else "."), hide) + more + oneshot_owner_data.resources_text(spec), due)   # noqa: E501 — new chat
     return unless_stopped(run, repo, lambda: send(repo, stage, text))
 
 
