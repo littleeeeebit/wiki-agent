@@ -427,8 +427,7 @@ def test_a_stop_before_the_process_exists_cuts_a_slow_start(tmp_path):
         started = time.monotonic()
         events = list(session.say("x", halt))
         assert time.monotonic() - started < 5
-    # PR #466: a stop while it starts is the unsent stop, at once and uncharged.
-    assert [(e.kind, e.text, e.meta) for e in events] == [("error", "멈췄다.", {"unsent": True})]
+    assert [(e.kind, e.text, e.meta) for e in events] == [("error", "멈췄다.", {"unsent": True})]   # PR #466: uncharged
     assert not session.alive
 
 
