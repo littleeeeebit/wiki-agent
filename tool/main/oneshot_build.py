@@ -276,7 +276,8 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         turn = Turn(chat, repo, stage, codex)
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
-                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
+                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token, **(
+                          {"trial_note": told} if told else {})},   # a cut turn gives it back at start
                       sent_refusal=due and {**due, "turn": turn.token}, owner_note=None, **({"trial_note": None} if told else {}))
             text = f"{told}\n\n{text}".rstrip() if told else text   # its bound refusal is read already
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming

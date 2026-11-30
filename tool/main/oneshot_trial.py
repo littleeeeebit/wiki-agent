@@ -132,11 +132,17 @@ def linked(root: Path, what: str, hard: bool = False) -> str:
     def joined(p: Path) -> bool:
         return p.is_symlink() or is_junction(p) or hard and p.is_file() and os.stat(p).st_nlink > 1
 
+    def unread(exc: OSError):
+        raise exc
+
     if root.is_symlink() or is_junction(root):
         return f"{what} `{root}` 가 링크다 — 실측 데이터에 닿을 수 있어 시험 실측을 하지 않았다"
-    for top, dirs, files in os.walk(root):
-        if hit := next((n for n in dirs + files if joined(Path(top) / n)), None):
-            return f"{what} 안의 `{Path(top) / hit}` 가 링크다 — 실측 데이터에 닿을 수 있어 시험 실측을 하지 않았다"
+    try:   # a folder it cannot read could hide a link: an unfinished scan is never taken for a clean one
+        for top, dirs, files in os.walk(root, onerror=unread):
+            if hit := next((n for n in dirs + files if joined(Path(top) / n)), None):
+                return f"{what} 안의 `{Path(top) / hit}` 가 링크다 — 실측 데이터에 닿을 수 있어 시험 실측을 하지 않았다"
+    except OSError as exc:
+        return f"{what} 를 끝까지 살피지 못했다 — {exc}. 시험 실측을 하지 않았다"
     return ""
 
 
@@ -275,13 +281,16 @@ def run(repo: str, store, spec: dict, tree: Path, o: dict, record: dict, halt, b
         fields = {"status": "failed", "error": hidden(f"{type(exc).__name__}: {exc}", box)}
     finally:   # masked with the trial's secrets once they are known, as the measurement masks its own
         box["watch"] = hidden(owner_data.reason(watch.close()), box)
+    # Every text a trial saves, its paths and copy errors included, goes through the same mask.
+    fields = {**fields, **{k: hidden(fields[k], box) for k in ("error", "tail") if isinstance(fields.get(k), str)}}
     return later(repo, record["n"], watched(fields, box["watch"]), halt)
 
 
 def hidden(text: str, box: dict) -> str:
-    """`text` masked with every secret the trial's gate and launch carry, as far as they are known yet."""
+    """`text` masked with every secret the trial's gate and launch carry, as far as they are known yet, in one pass:
+    the longest value first across both, so a shorter secret inside a longer one never splits it."""
 
-    return masked(masked(text, box.get("hide")), box.get("gate"))
+    return masked(text, {**(box.get("gate") or {}), **(box.get("hide") or {})})
 
 
 def watched(fields: dict, seen: str | None) -> dict:
@@ -439,6 +448,9 @@ def interrupted(repo: str, o: dict) -> None:
     """At the server's start: a trial left `queued` or `running` by a server that stopped is `interrupted`; the run
     stops for `[재개]`, and the next build turn is told so."""
 
+    if (given := (o.get("inflight") or {}).get("trial_note")) and not o.get("trial_note"):
+        # A build turn that took the note and was cut before it ended: the turn `[재개]` sends is told again.
+        oneshot_spec.saved(repo, oneshot={"trial_note": given})
     if o.get("trial_note") and not o.get("stopped") and not o.get("working"):   # ended, its handoff cut short
         oneshot_spec.store(repo).stop("restart", "서버가 시험 실측 결과를 빌드 턴에 넘기기 전에 멈췄다 — `[재개]` 하면 "
                                                  "다음 빌드 턴에 알린다")

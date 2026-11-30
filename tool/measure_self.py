@@ -33,7 +33,43 @@ ASSIGN = re.compile(r"(?:^|[;&|(){}\n`]|\b(?:then|do|else|elif|if|while|until|ti
 ITEMS = {"set-item", "new-item", "set-content", "add-content", "clear-item", "remove-item", "copy-item",
          "move-item", "rename-item", "si", "ni", "sc", "ac", "cli", "ri", "del", "erase", "rm", "rd", "cpi",
          "copy", "cp", "mi", "move", "mv", "rni", "ren"}
-DRIVE = re.compile(r"(?:-\w+:)?env:[\\/]?ONESHOT_MEASURE", re.I)
+DRIVE = re.compile(r"env:[\\/]?ONESHOT_MEASURE", re.I)
+ROOT = re.compile(r"env:[\\/]?", re.I)
+TARGETS = {"-path", "-literalpath", "-lp", "-pspath", "-destination"}   # where an item cmdlet writes
+SWITCHES = {"-force", "-whatif", "-confirm", "-passthru", "-recurse", "-container", "-nonewline"}
+
+
+def targets(words: list[str]) -> tuple[list[str], str]:
+    """An item cmdlet's bound target paths, its first positional argument among them, and its `-Name`."""
+
+    found, name, positional, i = [], "", True, 0
+    while i < len(words):
+        w = words[i]
+        if w.startswith("-") and len(w) > 1:
+            param, _, attached = w.lower().partition(":")
+            if param in SWITCHES:
+                i += 1
+                continue
+            value = attached or (words[i + 1] if i + 1 < len(words) else "")
+            i += 1 if attached else 2
+            if any(t.startswith(param) for t in TARGETS) and len(param) > 2:
+                found.append(value)
+            elif "-name".startswith(param) and len(param) > 2:
+                name = value
+            continue
+        if positional:   # `Set-Item env:X v`, `New-Item env:X`: the first positional argument is the path
+            found.append(w)
+            positional = False
+        i += 1
+    return found, name
+
+
+def writes_drive(words: list[str]) -> bool:
+    """An item cmdlet's words write `env:ONESHOT_MEASURE`: as its path, or as `-Name` under the `env:` drive."""
+
+    found, name = targets(words)
+    return any(DRIVE.fullmatch(p) for p in found) or (
+        name.upper() == "ONESHOT_MEASURE" and any(ROOT.fullmatch(p) for p in found))
 SETTER = re.compile(r"SetEnvironmentVariable\s*\(\s*['\"]ONESHOT_MEASURE['\"]", re.I)
 # Read left to right, so a quote inside a comment or a `#` inside a quote is what the shell takes it for: a
 # PowerShell block comment, a quoted text, or a line comment.
@@ -96,7 +132,7 @@ def sets(text: str, found: list[list[str]]) -> bool:
         name = gpu_job.name(words[0])
         if name in SETS and any(NAMED.match(w) for w in words[1:]):
             return True
-        if name in ITEMS and any(DRIVE.fullmatch(w) for w in words[1:]):
+        if name in ITEMS and writes_drive(words[1:]):
             return True
         if name in SHELLS and any(assigns(w) for w in words[1:]):
             return True

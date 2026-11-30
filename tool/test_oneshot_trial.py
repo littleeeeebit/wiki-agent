@@ -302,6 +302,27 @@ def test_an_end_saves_the_trial_and_its_waiting_note_in_one_write(record):
 def test_the_watchs_verdict_is_masked_with_the_gates_secrets_before_the_launchs_are_known():
     box = {"gate": {"s3cret-token": "[N1]"}}
     assert "s3cret-token" not in trial.hidden("wrote C:/x/s3cret-token.txt", box)
+    box["hide"] = {"cret": "[M1]"}   # a shorter launch secret inside the gate's never splits it
+    assert "s3cret-token" not in trial.hidden("wrote C:/x/s3cret-token.txt", box)
+    assert "s3" not in trial.hidden("wrote C:/x/s3cret-token.txt", box)
+
+
+def test_a_build_turn_cut_after_taking_the_note_gives_it_back_at_start(record):
+    o, stops = record
+    o.update(inflight={"turn": "t", "trial_note": "The server ran trial measurement 1: passed."}, working="build")
+    trial.interrupted("r", o)
+    assert o["trial_note"] == "The server ran trial measurement 1: passed."
+
+
+def test_a_folder_the_scan_cannot_read_is_never_taken_for_clean(tmp_path):
+    (tmp_path / "data").mkdir()
+
+    def walk(root, onerror=None):
+        onerror(PermissionError(13, "denied", str(root / "x")))
+        return iter(())
+
+    with patch.object(trial.os, "walk", walk):
+        assert "끝까지 살피지 못했다" in trial.linked(tmp_path / "data", "d", hard=True)
 
 
 def test_a_file_the_trial_data_shares_by_hard_link_is_refused(tmp_path):
