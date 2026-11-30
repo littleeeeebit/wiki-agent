@@ -210,6 +210,17 @@ worktree of the clone and carries the spec, the work log and the action log over
 The main app's copy goes to `raw/specs/wiki-agent/dropped/` with `moved_to` set,
 so it is kept, not deleted.
 
+A fix made in the maintenance app is tried in the main app before it is
+trusted. On the maintenance task, `[메인에서 확인]` asks for the task's
+committed head. The main window then shows the request at the bottom of its
+left rail; `[확인 시작]` checks that commit out in the main checkout, detached,
+and restarts the window the way the update card does. While it runs, the card
+reads `검증 중`, even after a crash, and the update card stays quiet. Judge it
+with `[해결됨]` or `[안 됨]` (with a note): either one writes the verdict to the
+maintenance task, checks `main` out again and restarts. The main checkout has
+to be on `main` with no uncommitted changes, and the fix's branch has to
+contain this feature, or the start is refused.
+
 To use it in a browser without a window, run `python tool/main` and open `http://127.0.0.1:8787`.
 Only the terminal is omitted, and the rest is the same. To exit, use `Ctrl+C`.
 If only Codex is installed, the actual model queried during installation is selected by default. If both are installed, Claude is the default.
