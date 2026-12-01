@@ -147,7 +147,7 @@ export type MeasureView = {
   /** The episode the next measurement starts from: the one that failed last (plan 18), null for the first. */
   episode_from?: string | null
   /** The measurement running now (`oneshot_kept.shown`): its number, whose, its start in epoch seconds, while its
-   *  script runs when the server cuts it, and once it ended (`ended`, the report being collected); null while the
+   *  script runs when its episode began (`cut`; only output silent for the episode's `minutes` cuts it), and once it ended (`ended`, the report being collected); null while the
    *  server still sets it up. */
   // `gpu`, while the measurement waits in the machine's GPU queue: the places ahead, or once at the head what it
   // waits for (the lease, the last job's processes, free memory); absent once the launch may go

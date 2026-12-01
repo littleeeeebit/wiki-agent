@@ -24,7 +24,7 @@ end to end.
 | --- | --- |
 | Trial measurements | None. Only the real measurement runs |
 | How much it measures | The whole video the input links to, and 10 minutes of a live broadcast. No sample of the first minutes, no invented time bound |
-| A time limit | None on the work. An episode's `minutes` only catch a hang, up to 240 |
+| A time limit | None on the work. An episode's `minutes` only catch a hang: that long with no output, up to 240 |
 | A failed part | The build fixes it, and the next measurement starts from the episode that failed. Once a run from there passes to the end, the server measures once more from the first episode |
 | Where the program appears | Always on the owner's desktop, as its own process |
 | Sound | A setting, on by default. While it is off, the server's own launches are muted; the owner's round is always heard |
@@ -37,7 +37,8 @@ end to end.
 
 The plan (`.wiki/measure.json`) gains `episodes`, an ordered list. Each has
 an `id`, `what` it covers, the `metrics` it reports and `minutes`, a hang
-guard between 1 and 240. Every metric belongs to exactly one episode
+guard between 1 and 240: the command cut after that long with no output at
+all. No clock bounds how long an episode works. Every metric belongs to exactly one episode
 (`oneshot_measure_plan.episodes_of`). `measure` keeps only its `command`,
 which holds `{out}`.
 

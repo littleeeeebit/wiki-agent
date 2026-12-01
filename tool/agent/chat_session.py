@@ -1193,6 +1193,9 @@ class ChatSession:
 
             elif kind == "stream_event":
                 inner = ev.get("event") or {}
+                if inner.get("type") == "message_start" and not ev.get("parent_tool_use_id"):
+                    with self._steering:   # begun after every steer was read, it carries them: its answer is theirs
+                        self._steered = self._steered and self._unread > 0
                 # CLI 2.1.316's stream-json leaves `stop_reason` empty on the assistant
                 # event; only this partial `message_delta` carries it.
                 if inner.get("type") == "message_delta" and not ev.get("parent_tool_use_id"):
@@ -1315,12 +1318,10 @@ class ChatSession:
                         foreground_result_seen = True
                     replay_human = None
                     if not expired and (background or followups or (injected and ev.get("num_turns") == 0)):
-                        # Not after a steer: its replay says only that it was
-                        # read, not answered, and closing would lose it. A steer
-                        # landing after this check is still unread, so
-                        # `_closing` refuses.
-                        # ponytail: any steer in the turn waits for the tasks,
-                        # as before; pair steers with their results to narrow it.
+                        # Not after a steer no request carried yet (`message_start`
+                        # above): its replay says only that it was read, not
+                        # answered. One landing after this check is still unread,
+                        # so `_closing` refuses.
                         if not (self.settled and self.settled(str(ev.get("result") or ""))
                                 and not self._steered and self._closing()):
                             yield Event("tool", f"Background · waiting for {max(len(background), followups)} "
