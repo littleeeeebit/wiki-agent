@@ -877,6 +877,11 @@ export type NetSettings = { download_mbps: number }
 export const getNetSettings = () => get('/api/net/settings').then((r) => json<NetSettings>(r, '내려받기 속도 상한'))
 export const setNetSettings = (body: NetSettings) =>
   post('/api/net/settings', body).then((r) => json<NetSettings>(r, '내려받기 속도 상한'))
+/** Whether the server's own measurement launches the product muted (plan 18); heard by default. */
+export type MeasureSettings = { muted: boolean }
+export const getMeasureSettings = () => get('/api/measure/settings').then((r) => json<MeasureSettings>(r, '실측 소리'))
+export const setMeasureSettings = (body: MeasureSettings) =>
+  post('/api/measure/settings', body).then((r) => json<MeasureSettings>(r, '실측 소리'))
 
 /** What the server changed on its own: a spec moved, it started a turn, or a
  *  repository's connection changed. */

@@ -1,7 +1,8 @@
 """One desktop look: its record written before anything starts, each app in an owned job with its data in disposable
 folders, cleanup with its proof on every outcome, and recovery of an earlier look's record before the next one starts
-(docs/research/oneshot-desktop-session.md). A look runs on the owner's desktop, where they can see it, unless it is
-one of the server's own launches, which open a desktop of their own (`own`, plan 15b)."""
+(docs/research/oneshot-desktop-session.md). A look runs on the owner's desktop, where they can see it. A desktop of
+its own (`own`, plan 15b) is still opened and cleaned up when asked, and a record left with one is still recovered,
+but since plan 18 no oneshot launch asks for one."""
 
 import ctypes
 import os
@@ -200,9 +201,9 @@ class Look:
     named in `folder`'s record. Use it through `look()`, which runs `close()` on every outcome."""
 
     def __init__(self, root: Path, name: str, disposable: bool = False, own: bool = False):
-        """`own` is a desktop of the look's own, which `open` creates and the cleanup closes and proves gone: only
-        the server's own launches (plan 15b). Otherwise its jobs start on the owner's desktop and the look creates
-        no desktop; its record and proof are the same."""
+        """`own` is a desktop of the look's own, which `open` creates and the cleanup closes and proves gone; no
+        oneshot launch asks for it since plan 18. Otherwise its jobs start on the owner's desktop and the look
+        creates no desktop; its record and proof are the same."""
 
         self.root = Path(root).absolute()   # a child starts elsewhere: its data paths must not be relative
         self.disposable = disposable   # `evidence` too is removed with the look: its apps carried secrets

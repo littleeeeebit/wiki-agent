@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Track } from '@/components/OneshotTrack'
 import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type SpecView, type Step } from '@/lib/oneshot'
@@ -74,7 +74,9 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
               : '서버가 이 PC 에서 백엔드를 띄워 사람이 필요 없는 항목을 혼자 잰다.'}
               {' '}통과하지 못한 항목은 이 단계 안에서 빌드 에이전트가 고치고, 서버가 다시 잰다. 모두 통과하면 주인 실측을 한 번 부른다.</p>
           )}
-          <p className="text-muted-foreground">한 번에 약 {m.plan.measure.minutes}분 걸린다. 진짜 서비스로 아래를 잰다.</p>
+          <p className="text-muted-foreground">진짜 서비스로 실제 입력 전체를 잰다. 에피소드 {m.plan.episodes.length}개를 차례로 돌고,
+            실패한 에피소드에서 멈춘다. 고친 뒤에는 그 에피소드부터 다시 재고, 끝까지 통과하면 처음부터 한 번 더 잰다.
+            {m.episode_from && <> 다음 실측은 <span className="font-mono">{m.episode_from}</span>부터 시작한다.</>}</p>
           <Metrics run={current} plan={m.plan.metrics} />
           <div className="flex flex-wrap items-center gap-3">
             <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting}
@@ -109,11 +111,10 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const now = useNow(run ? 1000 : 0)
   if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'build'
     ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
-    : view.working === 'trial' ? '빌드 에이전트가 요청한 시험 실측을 서버가 돌리는 중이다. 결과는 다음 빌드 턴으로 간다.'
     : 'PR #1 초안을 올리는 중이다.'}</p></section>
-  const minutes = plan?.measure.minutes ?? 0
+  const episode = plan?.episodes.find((e) => e.id === run?.episode)
   const gone = run ? Math.max(0, Math.floor(now / 1000 - run.ts)) : 0
-  const late = !!run?.cut && now / 1000 > run.cut - 300   // the script past its planned minutes, by its own clock
+  const late = !!run?.cut && now / 1000 > run.cut - 300   // the episode near its hang guard, by its own clock
   const measured = (plan?.metrics ?? []).filter((x) => owner || !x.person)
   return (
     <section aria-label="실측 중" className={BOX}>
@@ -124,20 +125,20 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
       </div>
       {run ? (
         <p className="tabular-nums">
-          {clock(run.ts)}에 시작 · {span(gone)} 지났다{minutes > 0 && <> · 보통 약 {minutes}분 걸린다</>}
+          {clock(run.ts)}에 시작 · {span(gone)} 지났다
+          {episode && <> · 에피소드 <span className="font-mono">{episode.id}</span> — {episode.what}</>}
           {run.ended ? ' · 재기는 끝났고 프로그램을 닫고 결과를 모으는 중' : run.cut ? ''
             : run.gpu != null ? ` · GPU 대기 중 — ${typeof run.gpu === 'number' ? `앞에 ${run.gpu}개` : run.gpu}`
             : ' · 프로그램을 띄우는 중'}
-          {late && run.cut && <span className="text-wait"> — 예상보다 오래 걸린다. {clock(run.cut)}까지 끝나지 않으면 서버가 끊고 실패로 센다.</span>}
+          {late && run.cut && <span className="text-wait"> — 이 에피소드가 {clock(run.cut)}까지 끝나지 않으면 멈춘 것으로 보고 끊는다.</span>}
         </p>
       ) : <p>PR #1 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
       <p>{!owner ? (plan?.app
-        ? 'PC 프로그램은 화면에 보이지 않는 자기 데스크톱에서 소리 없이 돈다. 서버가 혼자 재는 중이라 할 일은 없다. [보기]로 창을 볼 수 있고, 소리는 끝난 뒤 클립으로 듣는다.'
+        ? 'PC 프로그램 창이 이 화면에 떠서 돈다. 소리는 설정의 「실측 프로그램 소리 끄기」를 따른다. 서버가 혼자 재는 중이라 할 일은 없다.'
         : '서버가 백엔드를 띄워 혼자 잰다. 할 일은 없다.')
         : run?.ended ? '재기는 끝났다. 더 할 일은 없다. 결과가 뜨기를 기다린다.'
           : !run?.cut ? '아직 할 일은 없다. 실측이 시작되면 이 줄이 바뀐다.'
             : plan?.app ? '화면에 뜬 프로그램을 보고 소리를 듣는다.' : '아래 단계를 한다.'}</p>
-      {!owner && plan?.app && run && !run.ended && <Viewer key={run.n} repo={repo} kind="measure" n={run.n} />}
       {owner && !run?.ended && during.length > 0 && <>   {/* now only once the script runs, which opens what they need */}
         <p>{run?.cut ? '지금 할 일:' : '프로그램이 뜨고 실측이 시작되면 할 일:'}</p><Steps steps={during} /></>}
       {measured.length > 0 && (
@@ -153,50 +154,6 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
         : '끝나면: 모두 통과하면 주인 실측을 부른다. 통과하지 못한 항목이 있으면 보통은 빌드 에이전트가 그 항목만 고치고 서버가 다시 잰다.'}
         {' '}실패가 회차 한도에 닿거나 스크립트가 넣은 입력이 틀렸다고 하면 멈추고, 이 화면 위에 이유와 누를 버튼이 뜬다.</p>
     </section>
-  )
-}
-
-/** [보기] on the server's own launch running now (plan 15b): its windows' newest frame every half second, asked
- *  only while open. It closes when the page leaves, and when the server refuses it: the launch ended, stopped
- *  or was replaced. Nothing is kept. */
-function Viewer({ repo, kind, n }: { repo: string; kind: 'trial' | 'measure'; n: number }) {
-  const [open, setOpen] = useState(false)
-  const [src, setSrc] = useState('')
-  const [said, setSaid] = useState('')
-  const box = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    let alive = true
-    let url = ''
-    const tick = async () => {
-      if (!alive) return
-      // The oneshot window stays mounted, hidden, while maintenance shows (`main.tsx`): out of sight is left.
-      if (document.hidden || !box.current?.checkVisibility()) { setOpen(false); return }
-      const r = await api.viewFrame(repo, kind, n).catch(() => null)
-      if (!alive) return
-      if (!r || !r.ok) { setOpen(false); setSaid(r?.status === 403 ? '이 PC 의 앱 화면에서만 볼 수 있다.' : '실측이 끝나 보기를 닫았다.'); return }
-      if (r.status === 200) {
-        const next = URL.createObjectURL(await r.blob())
-        if (!alive) { URL.revokeObjectURL(next); return }
-        if (url) URL.revokeObjectURL(url)
-        url = next
-        setSrc(next)
-      }
-      setTimeout(() => void tick(), 500)
-    }
-    void tick()
-    return () => { alive = false; if (url) URL.revokeObjectURL(url); setSrc('') }
-  }, [open, repo, kind, n])
-  return (
-    <div ref={box} className="flex flex-col gap-2">
-      <div className="flex items-center gap-3">
-        <Btn onClick={() => { setSaid(''); setOpen((v) => !v) }}>{open ? '보기 닫기' : '보기'}</Btn>
-        {said && <span className="text-muted-foreground">{said}</span>}
-      </div>
-      {open && (src
-        ? <img src={src} alt="실측 중인 PC 프로그램 창" className="max-w-full rounded border border-border" />
-        : <p className="text-muted-foreground">프로그램 창을 기다리는 중</p>)}
-    </div>
   )
 }
 
@@ -296,6 +253,7 @@ const verdictDue = (r: MeasureRun) => r.status === 'owner' && r.mode === 'owner'
 
 const said = (r: MeasureRun) => (r.owner ? (r.owner.approve ? '주인 승인' : '주인 거절')
   : r.status === 'owner' ? (r.mode === 'owner' ? '판정 기다림' : '판정하지 않음 — 자동 실측부터 다시') : r.status === 'passed' ? '자동 실측 통과 — 주인 실측 차례'
+    : r.status === 'episodes' ? `${r.from ?? ''}부터 통과 — 처음부터 전체를 다시 잰다`
     : r.status === 'input' ? '넣은 값이 틀렸다고 함 — 주인에게 묻는다' : r.status === 'stale' ? '판정하지 않음'
       : r.mode === 'auto' ? '자동 실측 실패 — 빌드가 고친다' : '실패 — 빌드가 고친다') + (r.comment_error ? ` · ${r.comment_error}` : '')
 
@@ -306,6 +264,10 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
     <section aria-label="실측 결과" className={BOX}>
       <h2 className="text-[15px] font-semibold">3. 결과 — {run.n}회째 · {said(run)}</h2>
       {run.error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2">{run.error}</p>}
+      {!!run.episodes?.length && (
+        <p className="tabular-nums">에피소드: {run.episodes.map((e) => `${e.id} ${e.ok ? '통과' : '실패'}`).join(' → ')}
+          {run.episode && <> · <span className="font-mono">{run.episode}</span>에서 멈췄다</>}</p>
+      )}
       {run.notes && <p className="whitespace-pre-wrap">{run.notes}</p>}
       {!!run.clips?.length && (
         <div className="flex flex-col gap-2">
@@ -403,38 +365,5 @@ function Conflicts({ repo, view, busy, act }: { repo: string; view: SpecView; bu
         onClick={() => void act(() => api.rule(repo, head, Object.fromEntries(conflicts.map((c) => [c.key, {
           keep: picked[c.key]!.keep!, note: picked[c.key]?.note ?? '' }]))))}>결정 보내기</Btn>
     </div>
-  )
-}
-
-const TRIAL_STATUS: Record<string, string> = {
-  queued: '기다리는 중', running: '재는 중', passed: '통과', failed: '실패', input: '입력 문제', gate: '게이트 실패',
-  superseded: '다른 커밋으로 바뀜', stopped: '멈춤', interrupted: '서버가 멈춤',
-}
-
-/** The build's trial measurements (plan 15b, `tool/main/oneshot_trial.py`): asked by a build turn's
- *  `measure-request`, run by the server on its own copy, sent back to the build. They decide nothing. */
-export function Trials({ repo, view, busy, act }: { repo: string; view: SpecView; busy: boolean; act: Act }) {
-  const t = view.trial
-  if (!t || (!t.running && !t.trials.length)) return null
-  return (
-    <section aria-label="시험 실측" className={BOX}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-[15px] font-semibold">시험 실측</h2>
-        {t.running && <Btn disabled={busy} onClick={() => { const n = t.running!.n; void act(() => api.trialStop(repo, n)) }}>중지</Btn>}
-      </div>
-      {t.running && (
-        <p className="tabular-nums">{t.running.n}회차 · {t.running.head.slice(0, 12)} · {clock(t.running.ts)}에 시작
-          {t.running.gpu != null && ` · GPU 대기 중 — ${typeof t.running.gpu === 'number' ? `앞에 ${t.running.gpu}개` : t.running.gpu}`}</p>
-      )}
-      {t.running && <Viewer key={t.running.n} repo={repo} kind="trial" n={t.running.n} />}
-      <ul className="flex flex-col gap-1">
-        {t.trials.filter((x) => x.n !== t.running?.n).map((x) => (
-          <li key={x.n} className="tabular-nums">
-            {x.n}회차 · {x.head.slice(0, 12)} · {TRIAL_STATUS[x.status] ?? x.status}
-            {x.ended ? ` · ${clock(x.ended)}` : ''}{x.error ? ` — ${x.error}` : ''}
-          </li>
-        ))}
-      </ul>
-    </section>
   )
 }

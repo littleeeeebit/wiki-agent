@@ -34,7 +34,7 @@ in `raw/specs/vtuber-ko-dub/oneshot-initial.json` under `oneshot.measures`.
 | How it ships | One pull request: this plan and all of 13a to 13c, never split. Once it is merged, the stopped `vtuber-ko-dub` run goes through it with no other change |
 | An input the script calls wrong (2026-11-25) | The owner gave it, so the owner is asked first, on the measurement screen, with the script's reason. A new value is measured again at once, with no build between. Pressing `[실측 시작]` with the same value says it stands, and the build agent fixes the program. The rule holds for any input, never for one kind of failure (13e) |
 | Where a repair happens (2026-11-25) | Inside the measurement. Once the run reaches it, the stage and the screen never go back before the owner approves: a failed metric, a refusal, a plan that no longer holds and a moved tree are all repaired by a build turn while the run stays at the measurement (13f) |
-| What the owner can see (2026-11-25) | Everything a oneshot runs. The server's own launches of the program (its measurement, a trial and the build check's start) run on a desktop of their own, muted, and the owner watches their window with [보기] and hears the clips (plan 15b). The screen looks, the browser looks, the emulator and the owner's round open on the owner's screen; no headless browser, no hidden window (13f) |
+| What the owner can see (2026-11-25) | Everything a oneshot runs. Every launch of the program, the server's own (its measurement and the build check's start) included, opens on the owner's screen; the server's own are muted while the owner's setting says so, and the clips stay (plan 18). The screen looks, the browser looks, the emulator and the owner's round open there too; no headless browser, no hidden window (13f) |
 
 ## Design
 
@@ -82,10 +82,9 @@ reach as not reached, never as passed.
 
 After every build turn whose gate passes, the server measures by itself.
 
-- It launches the frozen program on a desktop of its own, muted from before
-  it runs (plan 15b), so nothing it opens or plays reaches the owner's screen
-  or speakers. The owner watches its window with [보기] on the running card
-  and hears what it said in the clips. The server, the search daemon and the
+- It launches the frozen program on the owner's desktop, muted from before
+  it runs while the owner's setting says so (plan 18). The owner sees its
+  window as it runs and hears what it said in the clips. The server, the search daemon and the
   tests start every console child without a window
   (`process.hide_child_consoles`), and the contract has the script start
   its own console helpers the same way; in their own measurement the owner
@@ -205,11 +204,10 @@ question and a running result as they are. An input an earlier version
 disputed at its round cap is measured again first, its count cleared, so the
 owner is asked about it.
 
-The owner can see whatever a oneshot runs. The server's own launches of the
-program, its measurement, a trial and the build check's start, run on a
-desktop of their own, muted (`desktop_session.look` with `own`, plan 15b), and
-the owner watches them with [보기]. The screen looks and the owner's round run
-on the owner's desktop. The driver keeps a window's shot only while that window is still the
+The owner can see whatever a oneshot runs. Every launch of the program, the
+server's own measurement and the build check's start included, runs on the
+owner's desktop; the server's own are muted while the owner's setting says so
+(plan 18). The screen looks and the owner's round run there too. The driver keeps a window's shot only while that window is still the
 app's after it is drawn, since another program's window can reuse a handle
 there. The browser looks run a headed browser, and the emulator opens its
 window. A PC screen preview shows each screen in a window on the owner's
