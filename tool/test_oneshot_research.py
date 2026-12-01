@@ -37,7 +37,7 @@ def turns(*answers):
 
 
 def requested(text="원음 문제를 딥서칭해라"):
-    with patch.object(oneshot_research, "begin", lambda repo: None):
+    with patch.object(oneshot_research, "run", lambda repo: None):   # the record written, no worker turns
         return oneshot_research.ask("budget", oneshot_research.Ask(text=text))
 
 
@@ -49,6 +49,9 @@ def building(world):  # noqa: F811 — the imported fixture, requested by name
                                                         "error": "clip missing"}]})
     with patch.object(oneshot_research, "rebutter", lambda: {"model": "", "effort": ""}):
         yield world
+    worker = oneshot._workers.pop("research:budget", None)   # a test's worker never outlives it
+    if worker is not None:
+        worker.join()
 
 
 def test_a_round_the_critic_finds_nothing_to_send_back_ends_the_research_with_its_design_word(building):
@@ -106,12 +109,12 @@ def test_a_restart_leaves_a_running_research_stopped_and_resumable(building):
 def test_the_answer_goes_into_the_design_only_when_the_owner_presses_and_as_a_design_word(building):
     requested()
     with pytest.raises(HTTPException):
-        oneshot_research.apply("budget")
+        oneshot_research.apply("budget", oneshot_research.Shown(ts=o()["research"]["ts"]))
     fake, _ = turns("# dossier", word("이걸 설계에"), verdict(True))
     with fake:
         oneshot_research.run("budget")
     with patch.object(oneshot_tell, "tell") as tell:
-        oneshot_research.apply("budget")
+        oneshot_research.apply("budget", oneshot_research.Shown(ts=o()["research"]["ts"]))
     assert tell.call_args.args[1].text == "이걸 설계에" and tell.call_args.args[1].defect is False
     assert o()["research"]["state"] == "applied"
 
@@ -134,3 +137,53 @@ def test_the_researcher_and_critic_models_are_set_in_the_settings_and_a_strange_
     assert stored.call_args.kwargs["deep_model"] == "codex:gpt-6.2-astra" and stored.call_args.kwargs["rebut_model"] == "opus"
     with pytest.raises(HTTPException):
         oneshot_research.set_settings(oneshot_research.Settings(deep_model="../evil model"))
+
+
+def test_a_request_while_a_research_runs_is_refused_without_touching_its_record(building):
+    requested("첫 요청")
+    first = o()["research"]
+    with patch.object(oneshot_research, "run", lambda repo: __import__("time").sleep(0.5)):
+        oneshot_research.begin("budget")
+        with pytest.raises(HTTPException) as refused:
+            requested("둘째 요청")
+    assert refused.value.status_code == 409 and o()["research"]["direction"] == first["direction"] == "첫 요청"
+    assert oneshot.close_all(wait=False)   # the worker is one shutdown joins
+
+
+def test_an_answer_or_round_another_window_replaced_is_refused(building):
+    requested()
+    fake, _ = turns("# dossier", word("화면의 답"), verdict(True))
+    with fake:
+        oneshot_research.run("budget")
+    old = o()["research"]["ts"]
+    requested("다른 창의 새 요청")
+    with pytest.raises(HTTPException) as refused, patch.object(oneshot_tell, "tell") as tell:
+        oneshot_research.apply("budget", oneshot_research.Shown(ts=old))
+    assert refused.value.status_code == 409 and not tell.called
+    with pytest.raises(HTTPException):
+        oneshot_research.round_text("budget", 1, old)
+    with pytest.raises(HTTPException) as missing:
+        oneshot_research.round_text("no-such-run", 1, old)
+    assert missing.value.status_code == 404
+
+
+def test_the_owners_words_survive_a_commit_history_past_its_budget_and_commits_start_at_the_design(building):
+    oneshot_spec.saved("budget", oneshot={"design_head": "d" * 40})
+    long = "\n".join(f"abc{n:04d} 12-01 10:00 commit subject number {n}" for n in range(20_000))
+    with patch.object(oneshot_research.specs, "sh", return_value=type("Done", (), {"stdout": long})()) as sh:
+        text = oneshot_research.materials("budget")
+    assert "원음이 나온다" in text and "clip missing" in text and f"{'d' * 40}..HEAD" in sh.call_args.args[0]
+    assert len(text) < sum(oneshot_research.BUDGET.values()) + 1_000
+
+
+@pytest.mark.parametrize("found", [{"converged": True, "items": ["still unsupported"]}, {"converged": False, "items": "ab"},
+                                   {"converged": False, "items": []}, {"converged": False, "items": [" "]}, {"items": []}])
+def test_a_verdict_that_contradicts_itself_or_is_malformed_is_refused(found):
+    with pytest.raises(ValueError):
+        oneshot_research.verdict(f"```oneshot-verdict\n{json.dumps(found)}\n```", "")
+
+
+@pytest.mark.parametrize("found", [{"text": None}, {"text": "  "}, {"text": 3}, {}])
+def test_a_design_word_that_is_not_text_is_refused(found):
+    with pytest.raises(ValueError):
+        oneshot_research.word(f"```oneshot-word\n{json.dumps(found)}\n```", "")

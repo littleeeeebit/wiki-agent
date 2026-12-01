@@ -256,8 +256,9 @@ export const api = {
   // A deep search (`oneshot_research`): asked, resumed after a stop, and its answer put into the design.
   research: (repo: string, text: string) => post(`${base(repo)}/research`, { text }).then(answer),
   researchResume: (repo: string) => post(`${base(repo)}/research/resume`, {}).then(answer),
-  researchApply: (repo: string) => post(`${base(repo)}/research/apply`, {}).then(answer),
-  researchRound: (repo: string, n: number) => get(`${base(repo)}/research/round/${n}`)
+  // `ts`: the research the screen shows (`research.ts`); the server refuses another window's newer one.
+  researchApply: (repo: string, ts: number) => post(`${base(repo)}/research/apply`, { ts }).then(answer),
+  researchRound: (repo: string, n: number, ts: number) => get(`${base(repo)}/research/round/${n}?ts=${ts}`)
     .then((r) => json<{ research: string; rebut: string; dossier: string }>(r, '딥서칭 회차')),
   // A PC app's build part, confirmed exactly as offered (`oneshot_spec.confirm_build`).
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>

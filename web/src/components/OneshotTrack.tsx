@@ -404,10 +404,11 @@ const RESEARCH_STATE: Record<Research['state'], string> = {
 function ResearchView({ repo, r, busy, run }: {
   repo: string; r: Research; busy: boolean; run: (fn: () => Promise<boolean>) => void
 }) {
-  const [open, setOpen] = useState<{ n: number; research: string; rebut: string } | null>(null)
+  const [open, setOpen] = useState<{ ts: number; n: number; research: string; rebut: string } | null>(null)
+  const at = (n: number) => open?.ts === r.ts && open.n === n   // a round of the research shown, never an older one
   const last = r.rounds[r.rounds.length - 1]
-  const shown = (n: number) => open?.n === n ? setOpen(null)
-    : api.researchRound(repo, n).then((t) => setOpen({ n, ...t }))
+  const shown = (n: number) => at(n) ? setOpen(null)
+    : api.researchRound(repo, n, r.ts).then((t) => setOpen({ ts: r.ts, n, ...t }))
   return (
     <div aria-label="딥서칭" className="flex flex-col gap-2 rounded-md border border-border px-3 py-2">
       <p className="font-medium">
@@ -422,7 +423,7 @@ function ResearchView({ repo, r, busy, run }: {
           <li key={x.n}>
             <button type="button" className="underline" onClick={() => shown(x.n)}>{x.n}회차</button>
             {x.verdict && (x.verdict.converged ? ' — 비판: 되돌릴 것 없음' : ` — 비판: ${x.verdict.items.length}개 되돌림`)}
-            {open?.n === x.n && (
+            {at(x.n) && open && (
               <div className="mt-1 flex flex-col gap-2">
                 <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-muted p-2">{open.research}</pre>
                 {open.rebut && <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-2">{open.rebut}</pre>}
@@ -439,7 +440,7 @@ function ResearchView({ repo, r, busy, run }: {
       )}
       <div className="flex flex-wrap gap-3">
         {r.state === 'done' && (
-          <Btn disabled={busy} onClick={() => run(() => api.researchApply(repo).then(() => true))}>설계에 넣기</Btn>
+          <Btn disabled={busy} onClick={() => run(() => api.researchApply(repo, r.ts).then(() => true))}>설계에 넣기</Btn>
         )}
         {(r.state === 'stopped' || r.state === 'failed') && (
           <Btn disabled={busy} onClick={() => run(() => api.researchResume(repo).then(() => true))}>재개</Btn>
