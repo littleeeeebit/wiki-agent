@@ -21,7 +21,8 @@ export function Track({ view, halt, post, apply }: {
     <Split label={`${stageLabel(view.stage, kinds)} 진행`} sideLabel="기록" side={<Record view={view} />}>
       <div className="flex flex-col gap-5 px-10 pt-5 pb-8 max-[1500px]:px-7 max-[560px]:px-4">
         {halt}
-        {o.inflight && <Now inflight={o.inflight} kinds={kinds} />}
+        {view.proposal && <Proposal repo={view.repo} proposal={view.proposal} />}
+        {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
         <Log path={view.worktree ?? ''} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
           onSend={TELLS.includes(view.stage) ? (text, asked, turn) => void (post ?? ((t: string, a?: Answered[], n?: string) =>
@@ -141,11 +142,37 @@ function useSince(from: number) {
   return Math.max(0, (now - from) / 1000)
 }
 
+/** A higher model's design change the run stopped on: `[재개]` alone resends the same build turn, so the owner
+ *  reads it here and `[제안 적용]` sends it as a design word that also reaches the contract tests. */
+function Proposal({ repo, proposal }: { repo: string; proposal: { ts: number; text: string; condition: string } }) {
+  const [busy, setBusy] = useState(false)
+  const [fault, setFault] = useState('')
+  return (
+    <section aria-label="상위 모델의 제안" className="flex flex-col gap-2 rounded-lg border border-wait/40 bg-card px-4 py-3">
+      <p className="font-heading text-[15px] font-semibold">상위 모델이 설계를 바꾸자고 제안했다</p>
+      <p className="text-muted-foreground">
+        구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. [재개]만 누르면 같은 빌드 지시가 다시
+        나간다. [제안 적용]은 이 제안을 설계 변경으로 보내고, 설계를 다시 쓴 뒤 계약 테스트부터 고친다.
+      </p>
+      <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted px-3 py-2 text-[12.5px]">{proposal.text}</pre>
+      <span>
+        <Btn disabled={busy} onClick={() => {
+          setBusy(true); setFault('')
+          api.proposalApply(repo, proposal.ts).catch((err) => setFault(String(err))).finally(() => setBusy(false))
+        }}>제안 적용</Btn>
+      </span>
+      {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}
+    </section>
+  )
+}
+
 /** What runs now. A work turn streams below; a model call answers once, into the record beside. */
-function Now({ inflight, kinds }: { inflight: Inflight; kinds: readonly string[] }) {
+function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kinds: readonly string[] }) {
   const s = useSince(inflight.sent * 1000)
   const still = useSince((inflight.moved ?? inflight.sent) * 1000)
   const work = !!inflight.turn
+  const [stopping, setStopping] = useState(false)
+  const [fault, setFault] = useState('')
   return (
     <section aria-label="지금" className="flex flex-col gap-1 rounded-lg border border-border bg-card px-4 py-3">
       <p className="flex flex-wrap items-center gap-x-2 font-heading text-[15px] font-semibold">
@@ -153,7 +180,17 @@ function Now({ inflight, kinds }: { inflight: Inflight; kinds: readonly string[]
         {roleLabel(inflight.role, kinds)} {work ? '작업 턴' : '모델 호출'}
         <span role="timer" className="font-mono text-[13px] font-normal tabular-nums text-muted-foreground">{clock(s)}째</span>
         <span className="text-[12px] font-normal text-faint">{inflight.codex ? 'Codex' : 'Claude'}</span>
+        {work && (
+          // The turn ends where it stands; the stage stops for `[재개]`, which first takes in any word waiting.
+          <span className="ml-auto">
+            <Btn disabled={stopping} onClick={() => {
+              setStopping(true); setFault('')
+              api.stop(repo).catch((err) => setFault(String(err))).finally(() => setStopping(false))
+            }}>멈춤</Btn>
+          </span>
+        )}
       </p>
+      {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}
       <p className="text-muted-foreground">
         {work ? '에이전트가 작업트리에서 하는 일이 아래 작업 기록에 그대로 흐른다.'
           : '답이 한 번에 온다. 오면 그 결과가 기록에 남고 다음 단계가 열린다.'}

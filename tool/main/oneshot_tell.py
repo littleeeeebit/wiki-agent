@@ -54,8 +54,11 @@ OWNER = ("\n\nThe owner watches this turn and can speak into it; what they say c
          "apart, or the design leaves a choice open that changes what they get), ask them with your question tool, "
          "the recommendation first with what each option costs, and carry on with their answer.\n")
 AGAIN = ("The owner changed the design while it was being built, and the design files are committed again. The "
-         "contract tests and the application already exist. Change the contract tests the changed items touch and add "
-         "the new planned ones, keep every other test as it is, and leave the application's code alone: the build "
+         "contract tests and the application already exist. Change the contract tests the changed items touch, and "
+         "every other contract test the current design or the owner's words below contradict: no test may still "
+         "assert a flow the design replaced, and no two tests may demand opposite things, since the build cannot "
+         "pass the gate then. Add the new planned ones, keep every other test as it is, and leave the application's "
+         "code alone: the build "
          "turn after you changes it. This time a planned test may pass already, since the code exists: where the "
          "instructions below say every planned test must fail now, read that as every planned test must run, "
          "unskipped. Close with the same block as before, naming every contract file.\n\n")
@@ -77,7 +80,9 @@ def told(o: dict, text: str) -> str:
 def tests_told(o: dict, text: str) -> str:
     """The tests turn's: after a design changed mid-build, the tests and the code exist already."""
 
-    return told(o, (AGAIN if o.get("tests_head") else "") + text)
+    changed = ((o.get("retold") or [{}])[-1].get("changed") or []) if o.get("tests_head") else []
+    return told(o, (AGAIN if o.get("tests_head") else "") + (
+        f"The design items that changed: {', '.join(changed)}.\n\n" if changed else "") + text)
 
 
 def next_build(spec: dict) -> str:
@@ -131,6 +136,14 @@ def tell(repo: str, body: Tell) -> dict:
         if asked:
             raise HTTPException(400, "질문에 답하는 말은 결함 보고가 아니다 — 설계에 대한 말로 보낸다")
         return reported(repo, text)
+    return take(repo, text, asked, body.turn)
+
+
+def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract: bool = False) -> dict:
+    """A design word, checked by its caller. `contract`: the word changes contract tests the design may not name
+    (a higher model's proposal the owner applied), so its rewrite always has the tests turn (`rewritten`)."""
+
+    asked = list(asked)
     oneshot_build.unstuck(repo)   # a turn gone without clearing its marks never parks the answer
     with oneshot._lock:   # held through the start, so two requests never both find the run idle
         spec = oneshot_spec.spec_of(repo)
@@ -140,11 +153,12 @@ def tell(repo: str, body: Tell) -> dict:
             raise HTTPException(409, "설계를 승인한 뒤부터 주인 화면 회차(R3)까지 구현 에이전트에게 말할 수 있다")
         stage = o["stage"]
         said, stop = {"text": text, "ts": time.time(), "stage": stage, "into_turn": False}, o.get("stopped") or {}
-        if asked and (stop.get("reason") != "asked" or body.turn != stop.get("turn")):   # never past the question:
+        if asked and (stop.get("reason") != "asked" or turn != stop.get("turn")):   # never past the question:
             raise HTTPException(409, "지금 답할 질문이 아니다 — 작업 기록의 지금 질문에 답하라")   # answered, or another's
-        if asked and any(w.get("asked") and w.get("answers") == body.turn for w in o.get("tell_pending") or []):
+        if asked and any(w.get("asked") and w.get("answers") == turn for w in o.get("tell_pending") or []):
             raise HTTPException(409, "이 질문의 답은 이미 받았다 — 설계에 반영되는 중이다")   # one choice per question
         word = {"text": text, "stage": stage, "ts": said["ts"], **({"asked": asked} if asked else {}),
+                **({"contract": True} if contract else {}),
                 # said to a run stopped on its question: the answer (naming that turn), which `answered` hands on
                 **({"answers": stop.get("turn") or True} if stop.get("reason") == "asked" else {})}   # as it lets go
         o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],   # kept for the rewrite first:
@@ -521,7 +535,9 @@ def rewritten(repo: str) -> tuple[str, str] | None:
     # frontend whose tests are being rewritten (`retell_to`). A changed design, or contract tests not committed yet,
     # has the tests turn first, which hands on to that build.
     back = o.get("retell_to") or ("build-front" if o["stage"] in FRONT else "build")
-    stage = back if o.get("tests_head") and not moved and o["stage"] != "tests" else "tests"
+    # A contract word changes pinned tests whether or not the design moved: the build never meets them unchanged.
+    contract = any(w.get("contract") for w in pending)
+    stage = back if o.get("tests_head") and not moved and not contract and o["stage"] != "tests" else "tests"
     # One save: the design, its requirements and head, the queue and the stage stand or fall together. Only the words
     # taken in leave the queue; one said during the turn, or kept for the frontend build, waits. A result that
     # waited for the owner's verdict no longer stands for what is built next.
