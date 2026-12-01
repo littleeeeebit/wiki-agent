@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { Btn } from '@/components/Modal'
 import { SetupPanel } from '@/components/Onboarding'
+import { DeepSearchRows } from '@/components/DeepSearchSettings'
 import { openPreferences, settingsChanged } from '@/lib/desktop'
 import { remote } from '@/lib/mobile'
 import { MobileSettings } from '@/components/MobileAccess'
@@ -107,9 +108,10 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
   const structureEdited = JSON.stringify(structure) !== JSON.stringify(savedStructure)
   const researchEdited = JSON.stringify(research) !== JSON.stringify(savedResearch)
   const [jevSave, setJevSave] = useState<(() => Promise<void>) | null>(null)
+  const [deepSave, setDeepSave] = useState<(() => Promise<void>) | null>(null)
   const netEdited = JSON.stringify(net) !== JSON.stringify(savedNet)
   const soundEdited = JSON.stringify(sound) !== JSON.stringify(savedSound)
-  const edited = loopEdited || surveyEdited || structureEdited || researchEdited || netEdited || soundEdited || !!jevSave
+  const edited = loopEdited || surveyEdited || structureEdited || researchEdited || netEdited || soundEdited || !!jevSave || !!deepSave
   const save = () => act('save', async () => {
     const mine = generation.current
     if (survey && surveyEdited) {
@@ -141,6 +143,7 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       setSound(saved); setSavedSound(saved)
     }
     await jevSave?.()
+    await deepSave?.()
     settingsChanged()
   })
   const usage = sw?.usage
@@ -282,6 +285,8 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
             </span>
           </Row>
           )}
+          <DeepSearchRows models={models} field={field} effortPicker={effortPicker} onEdited={setDeepSave} onFault={setFault}
+            row={(label, note, child) => <Row label={label} note={note}>{child}</Row>} />
         </Part>
         </div>
         {fault && <p role="alert" className="whitespace-pre-wrap text-destructive">{fault}</p>}

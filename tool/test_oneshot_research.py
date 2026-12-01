@@ -1,0 +1,215 @@
+"""The owner asks for a deep search (`docs/plans/oneshot/19-owner-asks-for-deep-search.md`)."""
+
+import json
+from unittest.mock import patch
+
+import pytest
+from fastapi import HTTPException
+
+from main import oneshot, oneshot_research, oneshot_spec, oneshot_tell, specs
+from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
+from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
+
+
+def o() -> dict:
+    return specs.load("budget", oneshot.BRANCH)["oneshot"]
+
+
+def word(text="IndexTTS2 로 바꿔라") -> str:
+    return f"## round\nfindings\n\n```oneshot-word\n{json.dumps({'text': text}, ensure_ascii=False)}\n```"
+
+
+def verdict(converged, items=()) -> str:
+    return f"critique\n\n```oneshot-verdict\n{json.dumps({'converged': converged, 'items': list(items)})}\n```"
+
+
+def turns(*answers):
+    """`oneshot.ask` answering in order, each call recorded as `(role, tools, text)`."""
+
+    queue, calls = list(answers), []
+
+    def ask(store, role, system, text, where=None, images=(), tools=oneshot.TOOLS, hide=None, halt=None):
+        calls.append((role, tools, text))
+        final = queue.pop(0)
+        return final, {"streamed": final, "asked": {"model": role, "effort": ""}}, False
+
+    return patch.object(oneshot, "ask", ask), calls
+
+
+def requested(text="원음 문제를 딥서칭해라"):
+    with patch.object(oneshot_research, "run", lambda repo: None):   # the record written, no worker turns
+        return oneshot_research.ask("budget", oneshot_research.Ask(text=text))
+
+
+@pytest.fixture
+def building(world):  # noqa: F811 — the imported fixture, requested by name
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "told": [{"text": "원음이 나온다", "ts": 1.0, "defect": True,
+                                                                     "stage": "measure"}],
+                                          "measures": [{"n": 1, "ts": 2.0, "head": "a" * 40, "status": "failed",
+                                                        "error": "clip missing"}]})
+    with patch.object(oneshot_research, "rebutter", lambda: {"model": "", "effort": ""}):
+        yield world
+    worker = oneshot._workers.pop("research:budget", None)   # a test's worker never outlives it
+    if worker is not None:
+        worker.join()
+
+
+def test_a_round_the_critic_finds_nothing_to_send_back_ends_the_research_with_its_design_word(building):
+    requested()
+    fake, calls = turns("# dossier", word(), verdict(True))
+    with fake:
+        oneshot_research.run("budget")
+    r = o()["research"]
+    assert r["state"] == "done" and r["converged"] is True and r["rounds"][-1]["word"] == "IndexTTS2 로 바꿔라"
+    (d_role, d_tools, d_text), (s_role, s_tools, s_text), (c_role, c_tools, _) = calls
+    assert (d_role, d_tools) == ("design", "") and "원음이 나온다" in d_text and "clip missing" in d_text
+    assert s_role == "research" and "WebSearch" in s_tools and "# dossier" in s_text and "원음 문제를 딥서칭해라" in s_text
+    assert c_role == "design" and "WebSearch" not in c_tools   # no rebut model set: the run's design model rebuts
+
+
+def test_what_the_critic_sends_back_reaches_the_next_round_and_four_rounds_end_it_unconverged(building):
+    requested()
+    fake, calls = turns("# dossier", *[x for n in range(4) for x in (word(f"w{n}"), verdict(False, [f"tried {n}"]))])
+    with fake:
+        oneshot_research.run("budget")
+    r = o()["research"]
+    assert r["state"] == "done" and r["converged"] is False and len(r["rounds"]) == oneshot_research.MAX_ROUNDS
+    assert r["rounds"][-1]["word"] == "w3"
+    research = [text for role, _, text in calls if role == "research"]
+    assert "tried 0" in research[1] and "w0" in research[1] and "tried 2" in research[3]
+
+
+def test_a_round_without_its_design_word_fails_visibly(building):
+    requested()
+    fake, _ = turns("# dossier", "no block here")
+    with fake:
+        oneshot_research.run("budget")
+    assert o()["research"]["state"] == "failed" and "oneshot-word" in o()["research"]["error"]
+
+
+def test_a_stopped_research_resumes_from_its_last_finished_round_without_a_new_dossier(building):
+    requested()
+    fake, _ = turns("# dossier", word("w0"), verdict(False, ["tried"]), "no block")
+    with fake:
+        oneshot_research.run("budget")
+    assert o()["research"]["state"] == "failed" and len(o()["research"]["rounds"]) == 1
+    fake, calls = turns(word("w1"), verdict(True))
+    with fake:
+        oneshot_research.run("budget")
+    assert [role for role, _, _ in calls] == ["research", "design"]
+    assert o()["research"]["rounds"][-1]["word"] == "w1" and o()["research"]["state"] == "done"
+
+
+def test_a_restart_leaves_a_running_research_stopped_and_resumable(building):
+    requested()
+    oneshot_research.recovered("budget", o())
+    assert o()["research"]["state"] == "stopped"
+
+
+def test_the_answer_goes_into_the_design_only_when_the_owner_presses_and_as_a_design_word(building):
+    requested()
+    with pytest.raises(HTTPException):
+        oneshot_research.apply("budget", oneshot_research.Shown(ts=o()["research"]["ts"]))
+    fake, _ = turns("# dossier", word("이걸 설계에"), verdict(True))
+    with fake:
+        oneshot_research.run("budget")
+    with patch.object(oneshot_tell, "tell") as tell:
+        oneshot_research.apply("budget", oneshot_research.Shown(ts=o()["research"]["ts"]))
+    assert tell.call_args.args[1].text == "이걸 설계에" and tell.call_args.args[1].defect is False
+    assert o()["research"]["state"] == "applied"
+
+
+def test_a_request_outside_the_build_stages_or_while_one_runs_is_refused(building):
+    oneshot_spec.saved("budget", oneshot={"stage": "spec"})
+    with pytest.raises(HTTPException) as refused:
+        requested()
+    assert refused.value.status_code == 409
+    oneshot_spec.saved("budget", oneshot={"stage": "build"})
+    with patch.object(oneshot_research, "run", lambda repo: __import__("time").sleep(0.5)):
+        oneshot_research.begin("budget")
+        with pytest.raises(HTTPException):
+            oneshot_research.begin("budget")
+
+
+def test_the_researcher_and_critic_models_are_set_in_the_settings_and_a_strange_name_is_refused(world):  # noqa: F811
+    with patch.object(oneshot_research.loop, "store") as stored:
+        oneshot_research.set_settings(oneshot_research.Settings(deep_model="codex:gpt-6.2-astra", rebut_model="opus"))
+    assert stored.call_args.kwargs["deep_model"] == "codex:gpt-6.2-astra" and stored.call_args.kwargs["rebut_model"] == "opus"
+    with pytest.raises(HTTPException):
+        oneshot_research.set_settings(oneshot_research.Settings(deep_model="../evil model"))
+
+
+def test_a_request_while_a_research_runs_is_refused_without_touching_its_record(building):
+    requested("첫 요청")
+    first = o()["research"]
+    with patch.object(oneshot_research, "run", lambda repo: __import__("time").sleep(0.5)):
+        oneshot_research.begin("budget")
+        with pytest.raises(HTTPException) as refused:
+            requested("둘째 요청")
+    assert refused.value.status_code == 409 and o()["research"]["direction"] == first["direction"] == "첫 요청"
+    assert oneshot.close_all(wait=False)   # the worker is one shutdown joins
+
+
+def test_an_answer_or_round_another_window_replaced_is_refused(building):
+    requested()
+    fake, _ = turns("# dossier", word("화면의 답"), verdict(True))
+    with fake:
+        oneshot_research.run("budget")
+    old = o()["research"]["ts"]
+    requested("다른 창의 새 요청")
+    with pytest.raises(HTTPException) as refused, patch.object(oneshot_tell, "tell") as tell:
+        oneshot_research.apply("budget", oneshot_research.Shown(ts=old))
+    assert refused.value.status_code == 409 and not tell.called
+    with pytest.raises(HTTPException):
+        oneshot_research.round_text("budget", 1, old)
+    with pytest.raises(HTTPException) as missing, \
+            patch.object(oneshot_research, "store", side_effect=AssertionError("folder resolved")) as resolved:
+        oneshot_research.round_text("no-such-run", 1, old)   # resolving it could move an older version's folder
+    assert not resolved.called
+    assert missing.value.status_code == 404
+
+
+def test_the_owners_words_survive_a_commit_history_past_its_budget_and_commits_start_at_the_worktree(building):
+    oneshot_spec.saved("budget", start_head="d" * 40, oneshot={"design_head": "e" * 40})   # a later design rewrite
+    long = "\n".join(f"abc{n:04d} 12-01 10:00 commit subject number {n}" for n in range(20_000))
+    with patch.object(oneshot_research.specs, "sh", return_value=type("Done", (), {"stdout": long})()) as sh:
+        text = oneshot_research.materials("budget")
+    assert "원음이 나온다" in text and "clip missing" in text and f"{'d' * 40}..HEAD" in sh.call_args.args[0]
+    assert len(text) < sum(oneshot_research.BUDGET.values()) + 1_000
+
+
+@pytest.mark.parametrize("found", [{"converged": True, "items": ["still unsupported"]}, {"converged": False, "items": "ab"},
+                                   {"converged": False, "items": []}, {"converged": False, "items": [" "]}, {"items": []}])
+def test_a_verdict_that_contradicts_itself_or_is_malformed_is_refused(found):
+    with pytest.raises(ValueError):
+        oneshot_research.verdict(f"```oneshot-verdict\n{json.dumps(found)}\n```", "")
+
+
+@pytest.mark.parametrize("found", [{"text": None}, {"text": "  "}, {"text": 3}, {}])
+def test_a_design_word_that_is_not_text_is_refused(found):
+    with pytest.raises(ValueError):
+        oneshot_research.word(f"```oneshot-word\n{json.dumps(found)}\n```", "")
+
+
+def test_nothing_starts_or_is_replaced_once_shutdown_has_begun(building):
+    requested("앞의 요청")
+    with patch.object(oneshot_research.runtime.stopping, "is_set", return_value=True):
+        with pytest.raises(HTTPException) as refused:
+            requested("종료 중의 요청")
+    assert refused.value.status_code == 503 and o()["research"]["direction"] == "앞의 요청"
+
+
+def test_the_round_file_keeps_every_message_of_the_research_turn(building):
+    requested()
+    findings = "## findings\nhttps://github.com/someone/repo/blob/main/pipeline.py\n\n" + word("w")
+    calls = []
+
+    def ask(store, role, system, text, where=None, images=(), tools=oneshot.TOOLS, hide=None, halt=None):
+        calls.append(text)
+        final = {1: "# dossier", 2: word("w"), 3: verdict(True)}[len(calls)]
+        return final, {"streamed": findings if len(calls) == 2 else final, "asked": {}}, False
+
+    with patch.object(oneshot, "ask", ask):
+        oneshot_research.run("budget")
+    assert "someone/repo" in calls[2]   # the critic read the findings, not only the last message
+    assert "someone/repo" in oneshot_research.round_text("budget", 1, o()["research"]["ts"])["research"]
