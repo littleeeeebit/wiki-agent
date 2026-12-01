@@ -4,12 +4,14 @@ from dataclasses import dataclass, replace
 from concurrent.futures import ThreadPoolExecutor
 import base64
 import binascii
+import json
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import uuid
 
@@ -41,12 +43,48 @@ class PowerShell:
 _lock = threading.RLock()
 _detected: tuple[PowerShell, ...] | None = None
 SLOW = object()   # a version probe that timed out, so detection is asked again next time
+# Every hook is a new process, so `_detected` alone probed both executables on each Codex command
+# that `chosen` reached: 0.2-0.5 s here, past the hook's latency bound on CI's runner. Kept on disk,
+# keyed by each executable's path, size and time, so an install or upgrade is probed again.
+PROBED = Path(tempfile.gettempdir()) / "wiki-agent-powershell.json"
+NAMES = ("pwsh", "powershell")
+
+
+def _stamps() -> list | None:
+    """Each name's executable as `[path, mtime_ns, size]`, or None when one cannot be stamped (a bare name)."""
+    stamps = []
+    for name in NAMES:
+        found = shutil.which(name)
+        if found is None:
+            stamps.append(None)
+            continue
+        try:
+            if not os.path.isabs(found):
+                return None
+            info = os.stat(found)
+        except OSError:
+            return None
+        stamps.append([found, info.st_mtime_ns, info.st_size])
+    return stamps
+
+
+def _recalled(stamps: list | None) -> tuple[PowerShell, ...] | None:
+    try:
+        saved = json.loads(PROBED.read_text(encoding="utf-8"))
+        if stamps is not None and saved["stamps"] == stamps:
+            return tuple(PowerShell(**item) for item in saved["found"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 def detect(*, refresh: bool = False) -> tuple[PowerShell, ...]:
     """Probe each executable once, except after an explicit install/re-probe."""
     global _detected
     with _lock:
+        stamps = None if refresh else _stamps()
+        if _detected is None and (recalled := _recalled(stamps)) is not None:
+            _detected = recalled
         if _detected is None or refresh:
             def probe(name):
                 executable = shutil.which(name)
@@ -73,11 +111,19 @@ def detect(*, refresh: bool = False) -> tuple[PowerShell, ...]:
                 return None
 
             with ThreadPoolExecutor(max_workers=2) as probes:
-                results = list(probes.map(probe, ("pwsh", "powershell")))
+                results = list(probes.map(probe, NAMES))
             found = tuple(item for item in results if isinstance(item, PowerShell))
             # A probe that timed out on a loaded machine is not an answer: kept, it said
             # "no PowerShell" for the process's life (CI run 42622513677, one worker).
             _detected = None if SLOW in results else found
+            if _detected is not None and (stamps := _stamps()) is not None:
+                try:
+                    swap = PROBED.with_name(f"{PROBED.name}.{os.getpid()}.tmp")
+                    swap.write_text(json.dumps({"stamps": stamps, "found": [vars(item) for item in found]}),
+                                    encoding="utf-8")
+                    os.replace(swap, PROBED)
+                except OSError:
+                    pass   # unsaved, the next process probes again
             return found
         return _detected
 
