@@ -30,6 +30,31 @@ on from the code it has. Nothing starts over.
 
 ## Design
 
+### A defect is not a design change
+
+The tell box asks what the words are: 결함 보고, the default, or 설계 변경.
+A defect the owner saw in the running program (`{defect: true}`,
+`oneshot_tell.reported`) changes no design and never reaches the design
+model. It is appended to `told` marked `defect` and to `defects_pending`:
+
+- A running build turn gets it at once, framed as an observed defect to fix
+  in that turn, and it leaves `defects_pending`.
+- A running measurement is halted with the `told` mark, and its hand-off
+  starts the repair rather than a rewrite.
+- A run resting at the measurement, parked as below, starts the repair turn
+  at once (`fix: "measure"`), as a failed measurement does.
+- Anywhere else it waits; the next build turn starts and clears
+  `defects_pending`.
+
+Every work turn's text lists every reported defect from then on
+(`oneshot_tell.told`). An answer to the build agent's question is about the
+design and is refused as a defect. Words waiting for the design that were
+sent before the two kinds existed can be turned into defects, except
+answers, with [결함 보고로 돌리기] (`POST …/tell/defects`), unless a rewrite
+is running.
+
+Only 설계 변경 follows the rest of this section.
+
 ### The words
 
 `POST /api/oneshot/spec/{repo}/tell {text}` takes 1 to 4000 characters, at

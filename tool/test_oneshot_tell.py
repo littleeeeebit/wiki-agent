@@ -822,6 +822,48 @@ def test_a_measurement_the_owner_spoke_into_hands_on_only_once_the_tree_is_let_g
         assert handoff() is True and started == ["retell"]
 
 
+def test_a_reported_defect_never_reaches_the_design_model_and_the_build_turn_carries_it(world):  # noqa: F811 — the imported fixture, requested by name
+    # vtuber-ko-dub 2026-12-01: the owner's observed faults (voices left in the background, a wrong voice) started a
+    # design rewrite. A defect changes no design: it goes to the build agent.
+    from main import oneshot_measure
+    sent, report = [], lambda text: oneshot_tell.tell("budget", oneshot_tell.Tell(text=text, defect=True))
+    with patch.object(oneshot_build, "send", lambda repo, stage, text, held=None: sent.append((stage, text))), \
+         patch.object(oneshot_build, "build_text", lambda spec: oneshot_tell.told(spec["oneshot"], "BUILD")):
+        at("build")   # between turns: it waits for the next build turn, and no rewrite starts
+        report("배경음에 원래 목소리가 남는다")
+        assert o()["working"] is None and not o().get("tell_pending") and not sent and o()["told"][-1]["defect"]
+        assert [d["text"] for d in o()["defects_pending"]] == ["배경음에 원래 목소리가 남는다"]
+        at("measure", built_head="c" * 40)   # resting at the measurement: its repair turn starts at once
+        report("화자와 다른 목소리가 나온다")
+        assert o()["working"] == "build" and o()["fix"] == "measure" and not o().get("tell_pending")
+        assert [s for s, _ in sent] == ["build"] and "reported these defects" in sent[0][1]
+        assert "배경음에 원래 목소리가 남는다" in sent[0][1] and "화자와 다른 목소리가 나온다" in sent[0][1]
+        at("measure", working="measure", fix=None)   # a measurement running stops and hands the run to the repair
+        halt = oneshot_measure.Halted()
+        report("소리가 끊긴다")
+        with patch.dict(oneshot_measure.HALTS, {"budget": halt}):
+            report("원음과 TTS가 겹친다")
+            assert halt.is_set() and halt.told
+            assert oneshot_measure.decided("budget", oneshot_spec.store("budget"), {}, 0)() is True
+        assert [s for s, _ in sent] == ["build", "build"] and "원음과 TTS가 겹친다" in sent[1][1]
+        # Said before the kinds were told apart: the waiting words turn into defects, the run's rewrite stopped
+        # by a restart; an answer to the agent's question stays for the design.
+        answer = {"text": "B 로", "stage": "measure", "ts": 2, "asked": [{"question": "Q"}], "answers": "t"}
+        word = {"text": "목소리가 섞인다", "stage": "measure", "ts": 1}
+        at("measure", working="retell", tell_pending=[word, answer], told=[{**word, "into_turn": False}])
+        with pytest.raises(HTTPException) as refused:   # a rewrite running keeps its words
+            oneshot_tell.as_defects("budget")
+        assert refused.value.status_code == 409 and len(sent) == 2
+        at("measure", built_head="c" * 40, tell_pending=[word, answer], told=[{**word, "into_turn": False}],
+           stopped={"reason": "restart", "detail": "x", "state": "measure"})
+        oneshot_tell.as_defects("budget")
+        assert o()["tell_pending"] == [answer] and o()["told"][0]["defect"] and o()["working"] == "build"
+        assert len(sent) == 3 and "목소리가 섞인다" in sent[2][1] and o()["stopped"] is None
+    with pytest.raises(HTTPException) as refused:   # an answer to the agent's question is about the design
+        oneshot_tell.tell("budget", oneshot_tell.Tell(text="A", defect=True, asked=[{"question": "Q", "answer": "A"}]))
+    assert refused.value.status_code == 400
+
+
 def test_a_result_waiting_for_the_owners_verdict_is_set_aside_by_a_rewrite(world):  # noqa: F811 — the imported fixture, requested by name
     retold(sheet.parsed(DESIGN), REQS, stage="measure", measures=[{"n": 1, "head": "h", "mode": "owner", "status": "owner"}])
     assert o()["measures"][-1]["status"] == "stale" and "다시 잰다" in o()["measures"][-1]["error"]

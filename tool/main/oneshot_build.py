@@ -278,7 +278,8 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
                       inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
-                      sent_refusal=due and {**due, "turn": turn.token}, owner_note=None)
+                      sent_refusal=due and {**due, "turn": turn.token}, owner_note=None,
+                      **({"defects_pending": []} if stage in ("build", "build-front") else {}))   # carried (`told`)
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
