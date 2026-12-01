@@ -207,6 +207,32 @@ the first time:
   Client ID and Client secret once, in its "OAuth client created" dialog.
   Only the account that made it can sign in.
 
+## How every build and repair is done
+
+These hold in every turn, whether or not the owner says them.
+
+- Fix the cause, never the watch. When a watchdog, a timeout or a
+  deadline in the program or the script fires, the program got slow or
+  stopped. Find why from the logs and fix that. Never lengthen, loosen or
+  remove a watchdog, timeout or deadline as the fix, and never count more
+  things as progress to keep it quiet, unless a requirement sets that time.
+- Every record in the log. The program records everything it does in its
+  log files under `{data}`, not only failures. Each request to a worker or a
+  service, and each step of a pipeline, is logged when it starts and when it
+  ends, with its id (segment, line or job), the attempt number, how long it
+  took, its result, and the full error with its traceback when it fails.
+  Retries, checks of a result, and the state of a resource that can run out
+  (GPU memory, a queue's length) are logged too. When the program stops,
+  cancels or kills a worker or a step, it first logs what that one was doing.
+  A worker process writes its own log and its output reaches the program's
+  log. A failure whose log does not show where and why it stopped is itself a
+  defect: fix the logging in the same turn as the failure.
+- Rebuild only what changed. A repair changes the code it must and
+  rebuilds with the toolchain's incremental build. Never clean the build
+  output or its caches, never delete or download again a runtime, a model or
+  anything else under `{data}`, and never start a full rebuild from scratch,
+  unless what changed is that runtime or model itself.
+
 ## When this turn ends, also
 
 5. `.wiki/measure.json` passes the server's check, which names what is
