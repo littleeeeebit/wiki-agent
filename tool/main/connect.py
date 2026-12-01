@@ -46,7 +46,7 @@ from common.paths import PACKAGED, RAW
 from common.host import conda_exe, environment, skill_config
 from workspace import base_branch
 
-from . import channels, powershell, runtime, specs, work
+from . import channels, powershell, runtime, specs, update, work
 from .adapter_file import adapter_text  # noqa: F401 — its callers name it `connect.adapter_text`
 
 RECORDS = RAW / "connect"
@@ -724,8 +724,12 @@ def _handover(repo: Path, n: int) -> dict:
         return wait("머지 커밋을 아직 모른다")
     if fetched.returncode or git(repo, "merge-base", "--is-ancestor", commit, f"{remote}/{base}").returncode:
         return wait("머지가 아직 원격에 닿지 않았다")
-    # 5. Only a fast-forward; git refuses to overwrite an untracked file.
-    forward = git(repo, "merge", "--ff-only", f"{remote}/{base}")
+    # 5. Only a fast-forward; git refuses to overwrite an untracked file. The maintenance clone goes only as far
+    # as the main app came up on (`update.capped`): until that holds the merge, the handover waits.
+    target = update.capped(repo, f"{remote}/{base}")
+    if target is not None and (not target or git(repo, "merge-base", "--is-ancestor", commit, target).returncode):
+        return wait("메인 앱이 이 머지를 담은 main 으로 아직 뜨지 않았다")
+    forward = git(repo, "merge", "--ff-only", target or f"{remote}/{base}")
     if forward.returncode:
         return wait(f"fast-forward 하지 못했다 — {specs.said(forward)}")
     # 6. What came is the merged adapter.

@@ -29,7 +29,7 @@ from common.paths import RAW
 from workspace import adopt, base_branch, checkout, folder_for, holder, merged, remove, worktrees
 
 from . import (channels, connect, decisions, knowledge, maintenance, oneshot_profile, pr_text, prerequisite_review, query,
-               refactor_run, review_contract, runtime, specs, sweep, verification, verify_main, work)
+               refactor_run, review_contract, runtime, specs, sweep, update, verification, verify_main, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .review_result import (  # noqa: F401 -- preserve the loop protocol API
     FIRST, FINDING, FENCE, META, bare, parse, described, block, disposed,
@@ -2123,10 +2123,8 @@ def forward(repo: Path, base: str, *, task_branch: str = "", handover: int | Non
 
     Never switch an unrelated branch or interrupt another turn. The local
     task branch remains intact, including commits added after publication. The maintenance
-    app's own checkout moves only by its update card (plan maintenance, step 5)."""
+    app's own checkout goes no further than the main app came up on (`update.capped`)."""
 
-    if channels.MAINTENANCE and repo.resolve() == channels.WIKI.resolve():
-        return "유지보수 클론은 그대로 둔다 — 메인 앱이 뜬 main 까지 업데이트 카드로 옮긴다"
     try:
         release = hold(work._busy, _lock, str(repo), "", kind="turn")
     except HTTPException:
@@ -2159,6 +2157,12 @@ def forward(repo: Path, base: str, *, task_branch: str = "", handover: int | Non
             if switched.returncode:
                 return f"원본이 뒤처짐 — {specs.said(switched)}"
             work.forget(repo)
+        target = update.capped(repo, f"origin/{base}")
+        if target is not None:   # the maintenance clone: as far as the main app came up, never past
+            if target and specs.sh(["git", "merge-base", "--is-ancestor", target, "HEAD"], repo).returncode:
+                if specs.sh(["git", "merge", "--ff-only", target], repo, 60).returncode:
+                    return "원본이 뒤처짐 — 유지보수 클론을 메인 앱이 뜬 main 으로 옮기지 못했다"
+            return "유지보수 클론은 메인 앱이 뜬 main 까지만 옮긴다"
         done = specs.sh(["git", "merge", "--ff-only", f"origin/{base}"], repo, 60)
         if done.returncode:
             return f"원본이 뒤처짐 — {specs.said(done)}"
@@ -2270,7 +2274,8 @@ def _finish(repo: Path, spec: dict, base: str, commit: str, text: str) -> None:
     specs.merge_progress(repo.name, spec["id"], "머지한 브랜치·리뷰 아티팩트 정리 중")
     if not shared and spec.get("worktree") and Path(spec["worktree"]).exists():
         notes.append(cleared(repo, Path(spec["worktree"])))
-    notes.append(local_pruned(repo, specs.branch_of(spec), allowed["head"] if allowed else spec["pr"].get("head", "")))
+    notes.append(local_pruned(repo, specs.branch_of(spec), allowed["head"] if allowed else spec["pr"].get("head", ""),
+                              f"origin/{base}" if update.capped(repo, f"origin/{base}") is not None else "HEAD"))
     notes.append(pruned(repo, specs.branch_of(spec), allowed["head"] if allowed else spec["pr"].get("head", "")))
     pending = any(marker in note for note in notes for marker in ("뒤처짐", "남겼다", "남김", "못했다", "대기", "폴더는"))
     if not pending:
@@ -2291,19 +2296,19 @@ def _finish(repo: Path, spec: dict, base: str, commit: str, text: str) -> None:
                          "blocked" if pending else "completed")
 
 
-def local_pruned(repo: Path, branch: str, approved: str) -> str:
+def local_pruned(repo: Path, branch: str, approved: str, against: str = "HEAD") -> str:
     """Delete only the reviewed local ref after returning to an updated base."""
     try:
         release = hold(work._busy, _lock, str(repo), "", kind="turn")
     except HTTPException:
         return "작업 브랜치를 다른 작업이 쓰고 있어 남겼다"
     try:
-        return _local_pruned(repo, branch, approved)
+        return _local_pruned(repo, branch, approved, against)
     finally:
         release()
 
 
-def _local_pruned(repo: Path, branch: str, approved: str) -> str:
+def _local_pruned(repo: Path, branch: str, approved: str, against: str = "HEAD") -> str:
     ref = specs.sh(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo)
     if ref.returncode == 1:
         return f"작업 브랜치 `{branch}` 는 이미 없다"
@@ -2313,7 +2318,7 @@ def _local_pruned(repo: Path, branch: str, approved: str) -> str:
     if trees.returncode or f"branch refs/heads/{branch}" in trees.stdout.splitlines():
         return f"작업 브랜치 `{branch}` 를 아직 쓰고 있어 남겼다"
     # Compare complete trees, including submodules and squash merges.
-    if not merged(repo, branch):
+    if not merged(repo, branch, against=against):
         return f"작업 브랜치 `{branch}` 의 머지 내용을 확인하지 못했다"
     done = specs.sh(["git", "update-ref", "-d", f"refs/heads/{branch}", approved], repo)
     if not done.returncode:

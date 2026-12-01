@@ -882,15 +882,22 @@ def test_forward_updates_main_when_it_is_open_in_another_checkout(world):
     assert git(world.repo, "rev-parse", "main") == git(world.origin, "rev-parse", "main")
 
 
-def test_forward_leaves_the_maintenance_clone_to_its_update_card(world, monkeypatch):
+def test_a_merge_moves_the_maintenance_clone_only_as_far_as_the_main_app_came_up(world, monkeypatch):
     spec = pr_spec(world, "maintenance-merge", 12)
-    world.hub.squash(12)
     before = git(world.repo, "rev-parse", "HEAD")
-    monkeypatch.setattr(loop.channels, "MAINTENANCE", True)
-    monkeypatch.setattr(loop.channels, "WIKI", world.repo)
-    note = loop.forward(world.repo, "main", task_branch=spec["id"])
-    assert "뒤처짐" not in note, "not a blocked cleanup"
-    assert git(world.repo, "rev-parse", "HEAD") == before, "never past what the main app came up on"
+    merge = world.hub.squash(12)
+    came_up = {"at": ""}
+    monkeypatch.setattr(loop.update.channels, "MAINTENANCE", True)
+    monkeypatch.setattr(loop.update, "WIKI", world.repo)
+    monkeypatch.setattr(loop.update, "followed", lambda remote: came_up["at"])
+    note = loop.forward(world.repo, "main")
+    assert "뒤처짐" not in note and git(world.repo, "rev-parse", "HEAD") == before, "the main app came up on none"
+    git(world.repo, "worktree", "remove", spec["worktree"])
+    assert "확인하지 못했다" in loop.local_pruned(world.repo, spec["id"], spec["pr"]["head"])
+    assert "지웠다" in loop.local_pruned(world.repo, spec["id"], spec["pr"]["head"], "origin/main"), \
+        "the merge is read on origin, where the clone's HEAD stays behind on purpose"
+    came_up["at"] = merge
+    assert "뒤처짐" not in loop.forward(world.repo, "main") and git(world.repo, "rev-parse", "HEAD") == merge
 
 
 def test_forward_preserves_unpublished_main_and_reports_pending(world):

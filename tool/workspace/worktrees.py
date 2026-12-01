@@ -172,7 +172,7 @@ def _tree(repo: Path, rev: str) -> dict[bytes, bytes] | None:
     return entries
 
 
-def merged(repo: Path, branch: str, *, kept: bool = False) -> bool:
+def merged(repo: Path, branch: str, *, kept: bool = False, against: str = "HEAD") -> bool:
     """Would deleting `branch` lose anything the original checkout's HEAD lacks?
 
     True when every path the branch changed since its merge base holds, in
@@ -196,12 +196,13 @@ def merged(repo: Path, branch: str, *, kept: bool = False) -> bool:
 
     Unsure is `False` — HEAD not yet pulled, or HEAD having changed one of
     those files again since: a kept branch costs a line in a listing; a wrong
-    `True` costs work.
+    `True` costs work. `against` replaces HEAD where the checkout deliberately
+    stays behind the merge (the maintenance clone, `loop.local_pruned`).
     """
 
     if not branch:
         return False
-    done = _git(repo, "rev-parse", "HEAD", f"refs/heads/{branch}")
+    done = _git(repo, "rev-parse", against, f"refs/heads/{branch}")
     oids = done.stdout.split()
     if done.returncode or len(oids) != 2:
         return False

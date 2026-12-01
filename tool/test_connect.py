@@ -1272,6 +1272,23 @@ def test_the_handover_moves_the_adapter_aside_fast_forwards_and_checks(original)
     assert box(repo) == [] and connect.record("proj")["handover"]["state"] == "완료"
 
 
+def test_the_maintenance_clone_hands_over_only_once_the_main_app_came_up_on_the_merge(original, monkeypatch):
+    repo, merge, _ = original
+    commit = merge()
+    head, text = git(repo, "rev-parse", "HEAD"), (repo / ".wiki/adapter.toml").read_bytes()
+    came_up = {"at": ""}
+    monkeypatch.setattr(connect.update.channels, "MAINTENANCE", True)
+    monkeypatch.setattr(connect.update, "WIKI", repo)
+    monkeypatch.setattr(connect.update, "followed", lambda remote: came_up["at"])
+    with patch.object(specs, "sh", Merged(commit)):
+        assert not connect.handover(repo, 7)["ok"]
+    untouched(repo, head, text)
+    came_up["at"] = commit
+    with patch.object(specs, "sh", Merged(commit)):
+        assert connect.handover(repo, 7)["ok"]
+    assert git(repo, "rev-parse", "HEAD") == commit
+
+
 @pytest.mark.parametrize("breach", ["off base", "other remote", "dirty", "left copy", "alias wrong upstream"])
 def test_the_first_two_steps_touch_nothing_when_a_condition_fails(original, breach):
     repo, merge, _ = original

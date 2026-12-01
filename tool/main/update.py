@@ -109,6 +109,15 @@ def followed(remote: str) -> str:
     return ran if ran and ancestor(ran, remote) else ""
 
 
+def capped(repo: Path, ref: str) -> str | None:
+    """Where the maintenance app's own checkout `repo` may fast-forward instead of `ref`: `followed`, ""
+    while the main app has come up on none. None for any other checkout, or in the main app."""
+
+    if not channels.MAINTENANCE or Path(repo).resolve() != WIKI.resolve():
+        return None
+    return followed(git("rev-parse", ref).stdout.strip())
+
+
 def later() -> str:
     try:
         return LATER.read_text(encoding="utf-8").strip()
