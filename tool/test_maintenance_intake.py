@@ -2,6 +2,7 @@
 
 import json
 import time
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -26,9 +27,11 @@ def main_raw(tmp_path, monkeypatch):
              {"ts": str(now - 60), "role": "assistant", "text": "합계가 0으로 나온다", "error": "exit 1"}]
     (raw / "work" / "budget-worktrees" / "fix-total.jsonl").write_text(
         "\n".join(json.dumps(t) for t in turns), encoding="utf-8")
-    errors = [{"ts": now - 7200, "repo": "budget", "spec": "fix-total", "error": "old failure"},
-              {"ts": now - 30, "repo": "budget", "spec": "fix-total", "type": "KeyError", "error": "total"},
-              {"ts": now - 30, "repo": "other", "error": "not ours"}]
+    # errors.jsonl stamps ISO times with their zone, as main writes them; work logs stamp seconds.
+    iso = lambda at: datetime.fromtimestamp(at, timezone.utc).isoformat()  # noqa: E731
+    errors = [{"ts": iso(now - 7200), "repo": "budget", "spec": "fix-total", "error": "old failure"},
+              {"ts": iso(now - 30), "repo": "budget", "spec": "fix-total", "type": "KeyError", "error": "total"},
+              {"ts": iso(now - 30), "repo": "other", "error": "not ours"}]
     (raw / "errors.jsonl").write_text("\n".join(json.dumps(e) for e in errors), encoding="utf-8")
     monkeypatch.setattr(intake, "main_raw", lambda: raw)
     return raw

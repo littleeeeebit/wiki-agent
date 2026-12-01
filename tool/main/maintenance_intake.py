@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -46,11 +47,18 @@ def tail_lines(path: Path) -> list[str]:
 
 
 def rows(path: Path, since: float) -> list[dict]:
+    """Rows from `since` on. Work logs stamp seconds; `errors.jsonl` stamps ISO times with their zone."""
+
     out = []
     for line in tail_lines(path):
         try:
             row = json.loads(line)
-            if float(row.get("ts") or 0) >= since:
+            ts = row.get("ts") or 0
+            try:
+                at = float(ts)
+            except ValueError:
+                at = datetime.fromisoformat(ts).timestamp()
+            if at >= since:
                 out.append(row)
         except (ValueError, TypeError, AttributeError):
             continue
