@@ -164,9 +164,11 @@ script drives, so the window shows what the script does.
    holds the metrics it can measure once the episodes before it have run:
    preparing the program, a sign-in, receiving and preparing a video,
    converting and playing it to the end, judging the output, a live
-   broadcast. `minutes` only tells a hung episode from a slow one: set it
-   well above the longest the episode can take on this PC, the whole video
-   or the broadcast included. It is never a pass bound.
+   broadcast. `minutes` only tells a hung episode from a slow one: the
+   server cuts an episode whose command has printed nothing for that long,
+   and never cuts one that keeps printing, however many hours the whole
+   video takes. Set it well above the longest quiet stretch, and have a long
+   step print its progress. It is never a pass bound.
 
 ## The guides the owner follows
 

@@ -114,7 +114,6 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
     : 'PR #1 초안을 올리는 중이다.'}</p></section>
   const episode = plan?.episodes.find((e) => e.id === run?.episode)
   const gone = run ? Math.max(0, Math.floor(now / 1000 - run.ts)) : 0
-  const late = !!run?.cut && now / 1000 > run.cut - 300   // the episode near its hang guard, by its own clock
   const measured = (plan?.metrics ?? []).filter((x) => owner || !x.person)
   return (
     <section aria-label="실측 중" className={BOX}>
@@ -130,7 +129,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
           {run.ended ? ' · 재기는 끝났고 프로그램을 닫고 결과를 모으는 중' : run.cut ? ''
             : run.gpu != null ? ` · GPU 대기 중 — ${typeof run.gpu === 'number' ? `앞에 ${run.gpu}개` : run.gpu}`
             : ' · 프로그램을 띄우는 중'}
-          {late && run.cut && <span className="text-wait"> — 이 에피소드가 {clock(run.cut)}까지 끝나지 않으면 멈춘 것으로 보고 끊는다.</span>}
+          {episode && run.cut && !run.ended && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}
         </p>
       ) : <p>PR #1 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
       <p>{!owner ? (plan?.app
