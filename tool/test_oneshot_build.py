@@ -145,8 +145,10 @@ def report() -> str:
 
 def to_build(tree, sent):
     write(tree, "test_budget.py", TESTS)
-    then = check(tree)
-    assert then is not None and o()["stage"] == "build"
+    run = Turn()
+    then = oneshot_build.checked(tree, run, spec(), told())
+    # The refusal it got, if any: it stayed at `tests` on CI's runner twice (2026-11-30, 2026-12-01) and never locally.
+    assert then is not None and o()["stage"] == "build", getattr(run, "stop_detail", None)
     then()
     assert sent[-1][:2] == ("budget", "build")
 
