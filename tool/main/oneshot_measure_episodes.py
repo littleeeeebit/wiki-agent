@@ -9,6 +9,7 @@ that did not start at the first is followed by a whole pass (`oneshot_measure.re
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 
@@ -59,10 +60,10 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     record |= {"from": episodes[first]["id"], "episodes": []}
     code, texts, cut, ran, merged = None, [], None, [], {"metrics": {}, "notes": []}
     for e in episodes[first:]:
-        limit = e["minutes"] * 60
-        RUNNING[repo].update(cut=time.time() + limit, episode=e["id"])   # the episode's own clock
-        code, said, cut = specs.gate(command, tree, halt, env={**env, product.EPISODE: e["id"]}, timeout=limit, idle=limit,
-                                     hide=hide)
+        RUNNING[repo].update(cut=time.time(), episode=e["id"])   # when the episode began
+        # No bound on how long it works (owner, 2026-12-01): only `minutes` with no output at all is a hang.
+        code, said, cut = specs.gate(command, tree, halt, env={**env, product.EPISODE: e["id"]}, timeout=math.inf,
+                                     idle=e["minutes"] * 60, hide=hide)
         texts.append(f"[{e['id']}]\n{(said or '').strip()}")
         ran.append(e["id"])
         found = report_of(raw, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)

@@ -168,8 +168,9 @@ def episodes_of(value, metric_ids: list[str]) -> list[dict]:
             raise ValueError(f"{where} {e['id']}: `metrics` 는 이 에피소드에서 재는 측정값 id 의 목록이다")
         minutes = e.get("minutes")
         if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= MAX_MINUTES:
-            raise ValueError(f"{where} {e['id']}: `minutes` 는 이 에피소드가 멈췄다고 볼 분, 1–{MAX_MINUTES} 다 — 가장 "
-                             "오래 걸릴 때보다 넉넉하게 잡는다. 통과 기준이 아니다")
+            raise ValueError(f"{where} {e['id']}: `minutes` 는 실측 명령이 아무것도 출력하지 않고 이만큼 지나면 멈췄다고 "
+                             f"보는 분, 1–{MAX_MINUTES} 다. 일하는 시간의 상한이 아니다 — 영상 전체가 몇 시간 걸려도 "
+                             "끝까지 기다린다. 오래 조용한 단계는 진행을 출력하게 한다")
         for i in ids:
             if i in seen:
                 raise ValueError(f"측정값 {i} 이 에피소드 {seen[i]} 와 {e['id']} 에 함께 있다 — 한 에피소드에만 둔다")

@@ -5,6 +5,7 @@ stand-ins the test commits, started for real by the server; GitHub is not reache
 """
 
 import json
+import math
 import os
 import shutil
 import stat
@@ -17,7 +18,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
-from main import oneshot_measure as measure, oneshot_needs, oneshot_spec, release
+from main import oneshot_measure as measure, oneshot_needs, oneshot_spec, release, specs
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import APP, built_world, check, git, o, report, spec, to_build, write  # noqa: F401
 from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
@@ -183,7 +184,10 @@ def test_a_failed_episode_stops_there_the_next_measurement_starts_from_it_and_a_
     check(tree, "만들었다.\n" + report())
     oneshot_spec.saved("budget", oneshot={"working": None})
     given(url="https://example.test/other")
-    measure.measure("budget")
+    gate, bounds = specs.gate, []   # the owner, 2026-12-01: no clock on the work, only a silent command is a hang
+    with patch.object(specs, "gate", lambda *a, **k: bounds.append((k["timeout"], k.get("idle"))) or gate(*a, **k)):
+        measure.measure("budget")
+    assert bounds == [(math.inf, 60), (math.inf, 60)]
     run = o()["measures"][-1]
     assert run["mode"] == "auto" and run["status"] == "failed" and run["from"] == "first" and run["episode"] == "second"
     assert run["episodes"] == [{"id": "first", "ok": True}, {"id": "second", "ok": False}]
