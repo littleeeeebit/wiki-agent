@@ -69,6 +69,17 @@ def verdicts(clone: Path, task: str) -> list[dict]:
 
 # ---- the maintenance app's side ----
 
+def unverified(spec: dict, head: str) -> str:
+    """Why a maintenance problem fix may not merge at `head` yet: it needs the owner's `해결됨` on that very
+    commit in the main app (plan step 4). A feature, or any task outside the maintenance app, merges as before."""
+
+    if not channels.MAINTENANCE or (spec.get("source") or {}).get("kind") != "problem":
+        return ""
+    if any(v.get("verdict") == "해결됨" and v.get("commit") == head for v in verdicts(WIKI, spec["id"])):
+        return ""
+    return f"문제 고치기는 메인에서 이 커밋({head[:8]})을 [해결됨] 으로 판정해야 머지한다"
+
+
 def ask(clone: Path, task: str, tree: Path, branch: str) -> dict:
     """Leave the request for `task`'s committed head in the main checkout."""
 
@@ -169,7 +180,16 @@ def local(request: Request) -> None:
 
 @router.get("/api/verify/main")
 def main_state() -> dict:
-    return {"maintenance": channels.MAINTENANCE, **({} if channels.MAINTENANCE else state(WIKI))}
+    """The main app's request and trial; read from the maintenance app, where main stands too."""
+
+    if not channels.MAINTENANCE:
+        return {"maintenance": False, **state(WIKI)}
+    main = main_of(WIKI)
+    if main is None:
+        return {"maintenance": True, "main": None}
+    head = git(main, "rev-parse", "--short=8", "HEAD", timeout=10).stdout.strip()
+    branch = git(main, "branch", "--show-current", timeout=10).stdout.strip()
+    return {"maintenance": True, "main": {"head": head, "branch": branch, **state(main)}}
 
 
 @router.post("/api/verify/main/start")
