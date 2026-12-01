@@ -190,6 +190,8 @@ export type SpecView = SpecSummary & {
     tell_pending?: { text: string; stage: string; answers?: boolean }[]; retold?: { words: string[]; changed: string[]; ts: number }[]
     /** Defects the owner reported (`oneshot_tell.reported`): never through the design; waiting for a build turn. */
     defects_pending?: { text: string; ts: number }[]
+    /** The owner's deep search (`oneshot_research`): researched and rebutted until it converges or four rounds. */
+    research?: Research | null
     spend?: { usd?: number; seconds?: number; calls?: number }
     /** The gate runs that reached each outside call (`oneshot_calls.reached`), by call id. */
     calls?: Record<string, number>; design?: { outside?: { id: string; target: string }[] }
@@ -224,6 +226,17 @@ export const owns = (v: SpecView) => v.stage === 'measure' && !!v.measure
       || v.stopped.reason === 'restart' && !v.oneshot.fix)
   || v.stage === 'conflict' && !v.working && !v.stopped
 
+/** A deep-search request's state (`oneshot_research.run`): each round's design word and the critic's verdict. */
+export type Research = {
+  direction: string; ts: number; state: 'dossier' | 'research' | 'rebut' | 'done' | 'failed' | 'stopped' | 'applied'
+  error?: string | null; converged?: boolean
+  rounds: { n: number; word: string; verdict?: { converged: boolean; items: string[] } }[]
+}
+/** The deep search's researcher and critic (`oneshot_research.settings`); empty is the default (Astra, the design model). */
+export type DeepSettings = { deep_model: string; deep_effort: string; rebut_model: string; rebut_effort: string }
+export const getDeepSettings = () => get('/api/oneshot/research/settings').then((r) => json<DeepSettings>(r, '딥서칭 설정'))
+export const setDeepSettings = (body: DeepSettings) =>
+  post('/api/oneshot/research/settings', body).then((r) => json<DeepSettings>(r, '딥서칭 설정'))
 export const base = (repo: string) => `/api/oneshot/spec/${repo}`
 const answer = (r: Response) => json<SpecView>(r, '원샷 명세')
 export const oneshotSpecs = () => get('/api/oneshot-specs').then((r) => json<{ specs: SpecSummary[] }>(r, '원샷 명세 목록'))
@@ -240,6 +253,12 @@ export const api = {
   applyTell: (repo: string) => post(`${base(repo)}/tell/apply`, {}).then(answer),
   // [결함 보고로 돌리기]: the words waiting for the design, reported as defects instead (`oneshot_tell.as_defects`).
   defectsTell: (repo: string) => post(`${base(repo)}/tell/defects`, {}).then(answer),
+  // A deep search (`oneshot_research`): asked, resumed after a stop, and its answer put into the design.
+  research: (repo: string, text: string) => post(`${base(repo)}/research`, { text }).then(answer),
+  researchResume: (repo: string) => post(`${base(repo)}/research/resume`, {}).then(answer),
+  researchApply: (repo: string) => post(`${base(repo)}/research/apply`, {}).then(answer),
+  researchRound: (repo: string, n: number) => get(`${base(repo)}/research/round/${n}`)
+    .then((r) => json<{ research: string; rebut: string; dossier: string }>(r, '딥서칭 회차')),
   // A PC app's build part, confirmed exactly as offered (`oneshot_spec.confirm_build`).
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),

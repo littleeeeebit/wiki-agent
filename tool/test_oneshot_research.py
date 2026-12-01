@@ -1,0 +1,136 @@
+"""The owner asks for a deep search (`docs/plans/oneshot/19-owner-asks-for-deep-search.md`)."""
+
+import json
+from unittest.mock import patch
+
+import pytest
+from fastapi import HTTPException
+
+from main import oneshot, oneshot_research, oneshot_spec, oneshot_tell, specs
+from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
+from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
+
+
+def o() -> dict:
+    return specs.load("budget", oneshot.BRANCH)["oneshot"]
+
+
+def word(text="IndexTTS2 로 바꿔라") -> str:
+    return f"## round\nfindings\n\n```oneshot-word\n{json.dumps({'text': text}, ensure_ascii=False)}\n```"
+
+
+def verdict(converged, items=()) -> str:
+    return f"critique\n\n```oneshot-verdict\n{json.dumps({'converged': converged, 'items': list(items)})}\n```"
+
+
+def turns(*answers):
+    """`oneshot.ask` answering in order, each call recorded as `(role, tools, text)`."""
+
+    queue, calls = list(answers), []
+
+    def ask(store, role, system, text, where=None, images=(), tools=oneshot.TOOLS, hide=None, halt=None):
+        calls.append((role, tools, text))
+        final = queue.pop(0)
+        return final, {"streamed": final, "asked": {"model": role, "effort": ""}}, False
+
+    return patch.object(oneshot, "ask", ask), calls
+
+
+def requested(text="원음 문제를 딥서칭해라"):
+    with patch.object(oneshot_research, "begin", lambda repo: None):
+        return oneshot_research.ask("budget", oneshot_research.Ask(text=text))
+
+
+@pytest.fixture
+def building(world):  # noqa: F811 — the imported fixture, requested by name
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "told": [{"text": "원음이 나온다", "ts": 1.0, "defect": True,
+                                                                     "stage": "measure"}],
+                                          "measures": [{"n": 1, "ts": 2.0, "head": "a" * 40, "status": "failed",
+                                                        "error": "clip missing"}]})
+    with patch.object(oneshot_research, "rebutter", lambda: {"model": "", "effort": ""}):
+        yield world
+
+
+def test_a_round_the_critic_finds_nothing_to_send_back_ends_the_research_with_its_design_word(building):
+    requested()
+    fake, calls = turns("# dossier", word(), verdict(True))
+    with fake:
+        oneshot_research.run("budget")
+    r = o()["research"]
+    assert r["state"] == "done" and r["converged"] is True and r["rounds"][-1]["word"] == "IndexTTS2 로 바꿔라"
+    (d_role, d_tools, d_text), (s_role, s_tools, s_text), (c_role, c_tools, _) = calls
+    assert (d_role, d_tools) == ("design", "") and "원음이 나온다" in d_text and "clip missing" in d_text
+    assert s_role == "research" and "WebSearch" in s_tools and "# dossier" in s_text and "원음 문제를 딥서칭해라" in s_text
+    assert c_role == "design" and "WebSearch" not in c_tools   # no rebut model set: the run's design model rebuts
+
+
+def test_what_the_critic_sends_back_reaches_the_next_round_and_four_rounds_end_it_unconverged(building):
+    requested()
+    fake, calls = turns("# dossier", *[x for n in range(4) for x in (word(f"w{n}"), verdict(False, [f"tried {n}"]))])
+    with fake:
+        oneshot_research.run("budget")
+    r = o()["research"]
+    assert r["state"] == "done" and r["converged"] is False and len(r["rounds"]) == oneshot_research.MAX_ROUNDS
+    assert r["rounds"][-1]["word"] == "w3"
+    research = [text for role, _, text in calls if role == "research"]
+    assert "tried 0" in research[1] and "w0" in research[1] and "tried 2" in research[3]
+
+
+def test_a_round_without_its_design_word_fails_visibly(building):
+    requested()
+    fake, _ = turns("# dossier", "no block here")
+    with fake:
+        oneshot_research.run("budget")
+    assert o()["research"]["state"] == "failed" and "oneshot-word" in o()["research"]["error"]
+
+
+def test_a_stopped_research_resumes_from_its_last_finished_round_without_a_new_dossier(building):
+    requested()
+    fake, _ = turns("# dossier", word("w0"), verdict(False, ["tried"]), "no block")
+    with fake:
+        oneshot_research.run("budget")
+    assert o()["research"]["state"] == "failed" and len(o()["research"]["rounds"]) == 1
+    fake, calls = turns(word("w1"), verdict(True))
+    with fake:
+        oneshot_research.run("budget")
+    assert [role for role, _, _ in calls] == ["research", "design"]
+    assert o()["research"]["rounds"][-1]["word"] == "w1" and o()["research"]["state"] == "done"
+
+
+def test_a_restart_leaves_a_running_research_stopped_and_resumable(building):
+    requested()
+    oneshot_research.recovered("budget", o())
+    assert o()["research"]["state"] == "stopped"
+
+
+def test_the_answer_goes_into_the_design_only_when_the_owner_presses_and_as_a_design_word(building):
+    requested()
+    with pytest.raises(HTTPException):
+        oneshot_research.apply("budget")
+    fake, _ = turns("# dossier", word("이걸 설계에"), verdict(True))
+    with fake:
+        oneshot_research.run("budget")
+    with patch.object(oneshot_tell, "tell") as tell:
+        oneshot_research.apply("budget")
+    assert tell.call_args.args[1].text == "이걸 설계에" and tell.call_args.args[1].defect is False
+    assert o()["research"]["state"] == "applied"
+
+
+def test_a_request_outside_the_build_stages_or_while_one_runs_is_refused(building):
+    oneshot_spec.saved("budget", oneshot={"stage": "spec"})
+    with pytest.raises(HTTPException) as refused:
+        requested()
+    assert refused.value.status_code == 409
+    oneshot_spec.saved("budget", oneshot={"stage": "build"})
+    with patch.object(oneshot_research, "run", lambda repo: __import__("time").sleep(0.5)):
+        oneshot_research.begin("budget")
+        with pytest.raises(HTTPException):
+            oneshot_research.begin("budget")
+
+
+def test_the_researcher_and_critic_models_are_set_in_the_settings_and_a_strange_name_is_refused(world):  # noqa: F811
+    with patch.object(oneshot_research.loop, "store") as stored:
+        oneshot_research.set_settings(oneshot_research.Settings(deep_model="codex:gpt-6.2-astra", rebut_model="opus"))
+    assert stored.call_args.kwargs["deep_model"] == "codex:gpt-6.2-astra" and stored.call_args.kwargs["rebut_model"] == "opus"
+    with pytest.raises(HTTPException):
+        oneshot_research.set_settings(oneshot_research.Settings(deep_model="../evil model"))
