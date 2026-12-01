@@ -126,6 +126,28 @@ sys.stdin.read()
     assert events[-1].meta["error"] and events[-1].text == "API Error: exceeded"
 
 
+@pytest.mark.parametrize("old_reply_hit_limit", [False, True])
+def test_a_steered_continuation_keeps_only_its_own_pieces(tree, old_reply_hit_limit):
+    # R7: the owner's word replayed before the old reply's result drops that reply's pieces too.
+    from main.work import SETTLING
+
+    def part(text):
+        return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    chat = ChatSession(tree)
+    chat._open, chat._prompt_seen, chat._steered, chat._unread = True, True, True, 1
+    chat.settled = SETTLING.search
+    started = {"type": "system", "subtype": "task_started", "task_id": "bg-1", "is_backgrounded": True}
+    begun = {"type": "stream_event", "event": {"type": "message_start", "message": {}}}
+    limit = {"type": "user", "isSynthetic": True,
+             "message": {"content": [{"type": "text", "text": "Output token limit hit. Resume directly."}]}}
+    prefix, tail = '```done-report\n{"checks": ', '[]}\n```'
+    previous = [part("Superseded draft.\n"), limit] if old_reply_hit_limit else []
+    for row in [started, begun, *previous, {"type": "user", "isReplay": True}, begun, part(prefix), limit, begun,
+                {"type": "result", "origin": {"kind": "human"}, "result": tail}]:
+        chat._events.put(row)
+    assert [e.text for e in chat._drain() if e.kind == "done"] == [prefix + tail]
+
+
 def test_a_continued_reply_is_settled_whole_and_its_pieces_stay_with_it(tree):
     from main.work import SETTLING
 

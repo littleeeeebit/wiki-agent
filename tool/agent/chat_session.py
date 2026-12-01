@@ -1293,7 +1293,7 @@ class ChatSession:
                     yield event
 
             elif kind == "user" and ev.get("isReplay") and not ev.get("isSynthetic"):
-                said = ""   # the owner spoke: what follows answers that
+                said = head = ""   # the owner spoke: what follows answers that, pieces of the old reply included
                 with self._steering:
                     if not self._prompt_seen:
                         self._prompt_seen = True
