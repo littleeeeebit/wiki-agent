@@ -112,8 +112,12 @@ design, its requirements and head, the queue and the next stage are recorded
 in one save, so they stand or fall together. A result waiting for the
 owner's verdict is set aside (`oneshot_measure.retire`): it no longer
 stands for what is built next. Only the words taken in leave
-`tell_pending`: words said while the design turn ran wait for the next one,
-and a rewrite during the screen design takes only the words said before it.
+`tell_pending`. A word the rewrite would take, said while its design turn
+runs, ends that turn at once, and the turn starts again with every word said
+by then: the owner's word goes into this design, never the next one. What the
+cut turn did is spent. A word said after the design turn answered waits for
+the next rewrite, which the follow-up send starts before any build. A rewrite
+during the screen design takes only the words said before it.
 
 ### The tests turn after a rewrite
 

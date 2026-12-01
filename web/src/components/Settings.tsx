@@ -34,6 +34,8 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
   const [savedResearch, setSavedResearch] = useState<api.ResearchSettings | null>(null)
   const [net, setNet] = useState<api.NetSettings | null>(null)
   const [savedNet, setSavedNet] = useState<api.NetSettings | null>(null)
+  const [sound, setSound] = useState<api.MeasureSettings | null>(null)
+  const [savedSound, setSavedSound] = useState<api.MeasureSettings | null>(null)
   const [hub, setHub] = useState<Hub | null>(null)
   const [rounds, setRounds] = useState(0)
   const [seats, setSeats] = useState(0)
@@ -59,6 +61,9 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       .catch((err) => { if (mine === generation.current) setFault(String(err)) })
     api.getNetSettings()
       .then((s) => { if (mine === generation.current) { setNet(s); setSavedNet(s) } })
+      .catch((err) => { if (mine === generation.current) setFault(String(err)) })
+    api.getMeasureSettings()
+      .then((s) => { if (mine === generation.current) { setSound(s); setSavedSound(s) } })
       .catch((err) => { if (mine === generation.current) setFault(String(err)) })
     return () => { generation.current = mine + 1 }
   }, [])
@@ -103,7 +108,8 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
   const researchEdited = JSON.stringify(research) !== JSON.stringify(savedResearch)
   const [jevSave, setJevSave] = useState<(() => Promise<void>) | null>(null)
   const netEdited = JSON.stringify(net) !== JSON.stringify(savedNet)
-  const edited = loopEdited || surveyEdited || structureEdited || researchEdited || netEdited || !!jevSave
+  const soundEdited = JSON.stringify(sound) !== JSON.stringify(savedSound)
+  const edited = loopEdited || surveyEdited || structureEdited || researchEdited || netEdited || soundEdited || !!jevSave
   const save = () => act('save', async () => {
     const mine = generation.current
     if (survey && surveyEdited) {
@@ -128,6 +134,11 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       const saved = await api.setNetSettings(net)
       if (mine !== generation.current) return
       setNet(saved); setSavedNet(saved)
+    }
+    if (sound && soundEdited) {
+      const saved = await api.setMeasureSettings(sound)
+      if (mine !== generation.current) return
+      setSound(saved); setSavedSound(saved)
     }
     await jevSave?.()
     settingsChanged()
@@ -219,6 +230,12 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
             <input type="number" min={0} max={100000} step={1} aria-label="내려받기 속도 상한" className={`${field} w-20`}
               value={Number.isNaN(net.download_mbps) ? '' : net.download_mbps}
               onChange={(e) => setNet({ download_mbps: e.target.value === '' ? NaN : Number(e.target.value) })} />
+          </Row>
+        </Part>}
+        {sound && <Part title="실측">
+          <Row label="실측 프로그램 소리 끄기" note="서버가 혼자 재는 실측에서 띄우는 프로그램 · 창은 늘 이 화면에 뜬다 · 주인 실측은 늘 소리가 난다">
+            <input type="checkbox" role="switch" aria-label="실측 프로그램 소리 끄기" className="size-4 accent-primary"
+              checked={sound.muted} onChange={(e) => setSound({ muted: e.target.checked })} />
           </Row>
         </Part>}
         </div>

@@ -27,8 +27,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from common import masked
@@ -37,8 +37,8 @@ from common.process import Halt
 import gpu_queue
 import owner_data
 
-from . import (oneshot, oneshot_build, oneshot_measure_app as product, oneshot_needs, oneshot_owner_data,
-               oneshot_logs, oneshot_publish, oneshot_spec, release, runtime, specs, work)
+from . import (oneshot, oneshot_build, oneshot_measure_app as product, oneshot_measure_episodes, oneshot_needs,
+               oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release, runtime, specs, work)
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
@@ -243,6 +243,7 @@ def measure(repo: str, mode: str | None = None) -> None:
             store.stop("measure", why)
             return None
         record, failed = {"n": n, "head": o["built_head"], "ts": time.time(), "folder": out.name, "mode": how}, None
+        ran: list[str] = []   # the episodes run: only their metrics are read and judged
         watch = oneshot_owner_data.measured(tree)   # the owner's real folders, over the whole measurement
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
@@ -256,12 +257,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                                     (passed or {}).get("build"), holder=holder) as build:
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
                     record["build"] = build
-                limit = plan["measure"]["minutes"] * 60 + 300
-                RUNNING[repo]["cut"] = time.time() + limit   # the script's own clock starts now, after the launch
                 try:
-                    code, text, cut = specs.gate(oneshot_build.run_as(plan["measure"]["command"].replace(
-                        "{out}", oneshot_build.literal(raw.as_posix())), o, tree), tree, halt, env=env, timeout=limit,
-                        idle=limit, hide=hide)
+                    code, text, cut, ran = oneshot_measure_episodes.episodes_run(repo, plan, o, tree, raw, env, halt, hide, how, record)
                 finally:   # returned or raised, before the teardown: what is left is closing and the report
                     RUNNING[repo].update(cut=None, ended=True)
         except ValueError as exc:
@@ -271,7 +268,9 @@ def measure(repo: str, mode: str | None = None) -> None:
         finally:
             seen = masked(owner_data.reason(watch.close()), hide)   # a change fails it as a metric does; masked
             try:
-                found = report_of(raw, plan, hide, env)
+                measured = {i for e in plan["episodes"] if e["id"] in ran for i in e["metrics"]}
+                found = report_of(raw, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in measured]}, hide,
+                                  env)
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
                 if data:
@@ -303,17 +302,22 @@ def measure(repo: str, mode: str | None = None) -> None:
             found = {k: v for k, v in found.items() if k != "input_error"} \
                 | {"error": "; ".join(filter(None, [found.get("error"), seen])), "watch": seen}
         record |= found | {"clips": clips_of(out, hide), "code": code}
+        if bad := [e["id"] for e in record.get("episodes") or [] if not e["ok"]]:
+            record["episode"] = bad[0]   # where it stopped: the next measurement starts there
+        # A run from a later episode, the earlier ones passed before: the whole pass from the first still follows.
+        partial = bool(ran) and record.get("from") != plan["episodes"][0]["id"]
+        unheard = plan["clips"] and not record["clips"] and not partial   # clips may come from an episode not run
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
         if "input_error" in found:
             record["status"] = "input"
             keep_given(record, out)
-        elif found.get("error") or code or not all(m["ok"] for m in judged) or plan["clips"] and not record["clips"]:
+        elif found.get("error") or code or not all(m["ok"] for m in judged) or unheard or record.get("episode"):
             record["status"] = "failed"
-            if not found.get("error") and plan["clips"] and not record["clips"]:
+            if not found.get("error") and unheard:
                 record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
         else:
-            record["status"] = "owner" if how == "owner" else "passed"
+            record["status"] = "owner" if how == "owner" else "episodes" if partial else "passed"
         return lambda: decided(repo, store, record, since, hide)
 
     oneshot_review.holding(repo, "실측", body, again=moved_repair)
@@ -380,8 +384,11 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     if record["status"] == "owner":
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None})
         return None
+    if record["status"] == "episodes":   # passed from the episode it failed in: the whole pass, at once, no build
+        oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "episode_from": None})
+        return lambda: whole(repo)
     if record["status"] == "passed":   # every machine metric passed: the owner measures once, on their own screen
-        oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "measure_fails": 0})
+        oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "measure_fails": 0, "episode_from": None})
         work.notice("자동 실측 통과 · 주인 실측을 기다린다", f"{repo} · [주인 실측 시작]을 누르면 " + (
             "통과한 PC 프로그램이 이 화면에 뜨고 소리가 난다" if record.get("build") else "사람이 필요한 항목까지 잰다"))
         return None
@@ -389,16 +396,29 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         oneshot_spec.saved(repo, oneshot={"measures": runs})
         store.stop("measure", masked(record["error"], hide))
         return None
+    at = {"episode_from": record["episode"]} if record.get("mode") == "auto" and record.get("episode") else {}
     if record["status"] == "input":   # never counted: the program is not shown wrong until the owner keeps the value
-        oneshot_spec.saved(repo, oneshot={"measures": runs})
+        oneshot_spec.saved(repo, oneshot={"measures": runs, **at})
         store.stop("measure-input", masked(record["input_error"]["asked"], hide))
         return None
     fails = int(o.get("measure_fails") or 0) + 1
     if fails >= oneshot_review.cap():   # sent by `start`, the owner's retry
-        oneshot_spec.saved(repo, oneshot={"measures": runs, "measure_fails": fails})
+        oneshot_spec.saved(repo, oneshot={"measures": runs, "measure_fails": fails, **at})
         store.stop("measure", masked(f"실측이 {fails}번 실패했다 — {failure(record)}", hide))   # masked whole, as shown
         return None
-    return repair(repo, {"measures": runs, "measure_fails": fails})
+    return repair(repo, {"measures": runs, "measure_fails": fails, **at})
+
+
+def whole(repo: str) -> None:
+    """The whole pass from the first episode after a run from a later one passed (plan 18): measured at once, under
+    the lock `launch` asks for. A run that meanwhile moved on (a stop, the owner's words) is left as it is."""
+
+    with oneshot._lock:
+        o = oneshot_spec.spec_of(repo)["oneshot"]
+        if o.get("stage") != "measure" or o.get("working") or o.get("stopped"):
+            return
+        spec, plan, _ = measuring(repo)
+        launch(repo, spec, plan)
 
 
 def repair(repo: str, fields: dict, fix: str = "measure"):
@@ -453,6 +473,10 @@ def fixing(spec: dict) -> str:
                      "the input asks for, it is the owner telling you what they mean: read it against the requirements "
                      "and the contract below before you change anything.\n\n" if typed else "")
                   if bad else f"{failure(last)}.\n\n")
+               + (f"It ran the episodes {', '.join(f'`{e}`' for e in ran)} and stopped in `{last['episode']}`; the "
+                  "episodes after it did not run. The next measurement starts again from that episode, and once "
+                  "every episode from there passes, a whole pass from the first follows.\n\n"
+                  if (ran := [e["id"] for e in last.get("episodes") or []]) and last.get("episode") else "")
                + ("Only the metrics that failed are below; those that need a person were not judged in this "
                   "measurement.\n\n" if auto else "")
                + f"The metrics {'that failed' if auto else 'as measured'}:\n\n```json\n"
@@ -729,30 +753,6 @@ def clip(repo: str, n: int, name: str) -> FileResponse:
     if not plain(file) or not all(plain(d, stat.S_IFDIR) for d in (file.parent, file.parent.parent)):   # no link
         raise HTTPException(404, "클립 파일이 없다")
     return FileResponse(file, media_type=CLIPS[file.suffix.lower()])
-
-
-@router.get("/api/oneshot/spec/{repo}/view")
-def frame(repo: str, kind: str, n: int, request: Request) -> Response:
-    """`[보기]`: the newest frame of the server's own launch running now, trial `n` or measurement `n`, its desktop's
-    own windows only (`look_watch.Watch`). Served only to this PC's own page, never through the paired mobile
-    tunnel, and only for the launch running now: the page stops asking when it is refused. Nothing is stored;
-    204 while there is no frame yet."""
-
-    from . import mobile, oneshot_trial   # each imports this module
-
-    if not mobile.local(request):
-        raise HTTPException(403, "[보기]는 이 PC 의 앱 화면에서만 연다")
-    o = oneshot_spec.spec_of(repo)["oneshot"]
-    r = RUNNING.get(repo) or {}
-    now = (oneshot_trial.RUNNING.get(repo) or {}).get("n") == n if kind == "trial" else \
-        kind == "measure" and o.get("working") == "measure" and r.get("halt") is not None \
-        and r.get("halt") is HALTS.get(repo) and r.get("n") == n and r.get("mode") == "auto"
-    if not now or (watch := product.WATCHING.get(repo)) is None:
-        raise HTTPException(404, "지금 이 PC 의 자기 데스크톱에서 도는 실측이 아니다")
-    shot = watch.view()
-    if shot is None:
-        return Response(status_code=204)
-    return Response(shot, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 oneshot_spec.VIEWS.append(shown)   # the screen's fields, in `oneshot_kept`

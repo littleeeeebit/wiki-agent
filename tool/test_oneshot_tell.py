@@ -114,6 +114,302 @@ def test_a_retold_design_is_committed_then_recorded_and_built_on_from_the_code_t
     assert specs.load("budget", oneshot.BRANCH)["requirements"][0]["text"].endswith("더 큰 모델로 한다.")
 
 
+def test_a_word_said_while_the_design_turn_runs_cuts_it_and_goes_into_this_design(world):  # noqa: F811 — the imported fixture, requested by name
+    at("build", tests_head="t" * 40, tell_pending=[{"text": "번역 모델을 바꿔", "stage": "build"}], working="retell")
+    asked, sent = [], []
+
+    def turned(store, role, prompt, text, *a, halt, **k):
+        asked.append(text)
+        if len(asked) == 1:
+            say("생방송 지연은 3분")   # the owner speaks while this turn runs
+            assert halt.is_set()   # the turn is cut
+            return oneshot.CUT
+        assert not halt.is_set()
+        return sheet.parsed(DESIGN), changed_reqs(), GLOSSARY, []
+    with patch.object(oneshot, "turned", turned), patch.object(oneshot_spec, "design_text", lambda spec: ""), \
+         patch.object(oneshot_spec, "design_committed", lambda repo, message, spec: "h" * 40), \
+         patch.object(oneshot_build, "send", lambda *a, held: sent.append(a) or held()), \
+         patch.object(oneshot_build, "tests_text", lambda spec: "TESTS"):
+        oneshot_tell.retell("budget")
+    assert len(asked) == 2 and "생방송 지연은 3분" not in asked[0]
+    assert "번역 모델을 바꿔" in asked[1] and "생방송 지연은 3분" in asked[1]   # begun again with every word
+    assert o()["retold"][-1]["words"] == ["번역 모델을 바꿔", "생방송 지연은 3분"] and not o()["tell_pending"]
+    assert not o().get("stopped") and sent == [("budget", "tests", "TESTS")] and not oneshot_tell._cuts
+
+
+def test_a_cut_turn_answers_cut_and_stops_nothing_and_the_server_stopping_still_stops(world):  # noqa: F811 — the imported fixture, requested by name
+    store = oneshot_spec.store("budget")
+    at("build", working="retell")
+
+    def ask(store, role, system, text, where, images, halt):
+        assert halt.wait(5)   # the turn runs until it is cut
+        raise oneshot.Failed("멈췄다", {})
+    halt = threading.Event()
+    threading.Timer(0.1, halt.set).start()
+    with patch.object(oneshot, "ask", ask):
+        assert oneshot.turned(store, "design", "", "T", "a,b", lambda *a: None, halt=halt) is oneshot.CUT
+    assert not o().get("stopped") and not o().get("inflight")
+    chat, halt, ended = MagicMock(), threading.Event(), threading.Event()
+    with patch.object(oneshot.runtime, "stopping", threading.Event()) as stopping:
+        stopping.set()
+        oneshot.cutter(chat, halt, ended)   # the server stopping ends a turn that has its own halt
+    assert halt.is_set() and chat.stop.call_args[0][0] is halt
+
+
+def cut_turn(tmp_path, chat=None, check=lambda value, _: value, halt=None, **config):
+    """`turned` on a stand-in store and session, the way a rewrite runs it: `(answer, spend)`."""
+
+    state = {"stage": "build", "working": "retell"}
+    store = oneshot.Store("fixture", lambda: state, lambda **v: state.update(v), "stage", tmp_path, lambda _: True)
+    with patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": "", **config}), \
+         patch.object(oneshot.runtime, "stopping", threading.Event()), \
+         patch.object(oneshot, "ChatSession", chat) if chat else patch.object(oneshot, "CUT", oneshot.CUT):
+        got = oneshot.turned(store, "design", "", "rewrite", "a,b", check, halt=halt)
+    return got, state.get("spend") or {}
+
+
+def session(say, close=lambda: None):
+    """A stand-in `ChatSession` whose turn yields `say()`'s events."""
+
+    return type("Chat", (), {"is_codex": False, "__init__": lambda self, *a, **k: None,
+                             "say": lambda self, *a: say(), "close": lambda self: close()})
+
+
+def test_an_answer_a_word_meets_while_its_session_closes_stands(tmp_path):
+    from agent.chat_events import Event
+    halt = threading.Event()
+    answer = session(lambda: iter([Event("done", "valid design", {"cost_usd": 0.25})]), halt.set)   # spoken at close
+    got, spend = cut_turn(tmp_path, answer, halt=halt)
+    assert got == "valid design" and spend["usd"] == 0.25   # kept: the word waits for the next rewrite
+
+
+def test_what_a_cut_turn_wrote_is_kept_yet_the_restart_writes_afresh_with_the_new_words(tmp_path):
+    # Merged with #467/#470: the cut copy is listed, so `adopted` never has the model continue the old words' answer.
+    halt, asked = threading.Event(), []
+    state = {"stage": "build", "working": "retell"}
+    store = oneshot.Store("fixture", lambda: state, lambda **v: state.update(v), "stage", tmp_path, lambda _: True)
+
+    def ask(store, role, system, text, *a, **k):
+        asked.append(text)
+        if len(asked) == 1:
+            halt.set()   # the owner speaks while the first answer streams
+            raise oneshot.Failed("멈췄다", {"streamed": "```oneshot-modules\n[half of the old answer"})
+        return "new design", {"cost_usd": 0.1}, False
+    with patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": ""}), \
+         patch.object(oneshot.runtime, "stopping", threading.Event()), patch.object(oneshot, "ask", ask):
+        assert oneshot.turned(store, "design", "", "old words", "a,b", lambda v, _: v, halt=halt) is oneshot.CUT
+        assert oneshot.turned(store, "design", "", "old and new words", "a,b", lambda v, _: v) == "new design"
+    assert asked == ["old words", "old and new words"]   # written afresh, never "continue from" the old one
+    saved = state["answers_saved"]
+    assert [s["reason"] for s in saved] == ["cut by the owner's new words"] and not state.get("pending_answer")
+    assert "half of the old answer" in Path(saved[0]["streamed"]).read_text(encoding="utf-8")   # kept on disk
+    assert Path(saved[0]["streamed"]).name.startswith("owner-cut-refused-design-")   # unlisted, `adopted` would still skip it
+
+
+@pytest.mark.parametrize("provider_failed", [False, True])
+def test_a_word_said_while_the_answer_is_kept_restarts_the_rewrite(tmp_path, provider_failed):
+    # R9: the owner speaks while the refused or failed answer is being saved; the rewrite still starts over.
+    from agent.chat_events import Event
+    halt, keep = threading.Event(), oneshot.answer_kept
+
+    def say():
+        if provider_failed:
+            yield Event("delta", "partial old design")
+            yield Event("error", "provider failed")
+        else:
+            yield Event("done", "malformed old design", {"cost_usd": 0.25})
+
+    def keep_as_owner_speaks(*a, **k):
+        halt.set()
+        return keep(*a, **k)
+
+    def reject(*a):
+        raise ValueError("missing design block")
+    with patch.object(oneshot, "answer_kept", keep_as_owner_speaks):
+        got, _ = cut_turn(tmp_path, session(say), check=reject, halt=halt)
+    assert got is oneshot.CUT and not list(tmp_path.glob("refused-*")) and list(tmp_path.glob("owner-cut-refused-*"))
+
+
+def test_a_late_answer_kept_only_as_final_as_the_server_stops_is_saved_to_resume(tmp_path):
+    # R10 P1: no streamed copy beside the final one; `cut_short` takes the final one.
+    from agent.chat_events import Event
+    state, halt, stopping = {"stage": "build", "working": "retell"}, threading.Event(), threading.Event()
+    store = oneshot.Store("fixture", lambda: state, lambda **v: state.update(v), "stage", tmp_path, lambda _: True)
+
+    def say():
+        stopping.set()
+        halt.set()
+        yield Event("done", "late design", {"cost_usd": 0.25})
+    with patch.object(oneshot.runtime, "stopping", stopping), patch.object(oneshot, "ChatSession", session(say)), \
+         patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": ""}):
+        assert oneshot.turned(store, "design", "", "rewrite", "a,b", lambda v, _: v, halt=halt) is None
+    assert state["stopped"]["reason"] == "restart"
+    assert Path(state["pending_answer"]["streamed"]).read_text(encoding="utf-8") == "late design"
+
+
+def test_an_owner_cut_is_never_adopted_even_if_the_server_dies_before_it_is_listed(tmp_path):
+    # R10 P2: the copy is named `owner-cut-…` as it is written, not renamed afterwards.
+    state, halt = {"stage": "build", "working": "retell"}, threading.Event()
+    store = oneshot.Store("fixture", lambda: state, lambda **v: state.update(v), "stage", tmp_path, lambda _: True)
+
+    def ask(*a, **k):
+        halt.set()
+        raise oneshot.Failed("멈췄다", {"streamed": "old partial design"})
+    with patch.object(oneshot.runtime, "stopping", threading.Event()), patch.object(oneshot, "ask", ask), \
+         patch.object(oneshot, "owner_cut", side_effect=SystemExit), \
+         patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": ""}):
+        with pytest.raises(SystemExit):
+            oneshot.turned(store, "design", "", "old words", "a,b", lambda v, _: v, halt=halt)
+    assert oneshot.adopted(store, "design", "a,b", "old and new words") == {}
+
+
+def test_an_owner_cut_left_unlisted_is_never_continued(tmp_path):
+    # R8 P2: the listing fails after the copy is written; the restart still writes afresh.
+    state, halt, requests, failing = {"stage": "build", "working": "retell"}, threading.Event(), [], [True]
+
+    def put(**fields):
+        if failing[0] and "answers_saved" in fields:
+            raise OSError("cannot save answer listing")
+        state.update(fields)
+
+    def ask(store, role, system, text, *a, **k):
+        requests.append(text)
+        if len(requests) == 1:
+            halt.set()
+            raise oneshot.Failed("멈췄다", {"streamed": "old partial answer"})
+        return "new design", {}, False
+    store = oneshot.Store("fixture", lambda: state, put, "stage", tmp_path, lambda _: True)
+    with patch.object(oneshot.runtime, "stopping", threading.Event()), patch.object(oneshot, "ask", ask), \
+         patch.object(oneshot, "role_config", return_value={"model": "claude-fixture", "effort": ""}):
+        with pytest.raises(OSError, match="cannot save answer listing"):
+            oneshot.turned(store, "design", "", "old words", "a,b", lambda v, _: v, halt=halt)
+        failing[0] = False
+        assert oneshot.turned(store, "design", "", "old and new words", "a,b", lambda v, _: v) == "new design"
+    assert requests == ["old words", "old and new words"]
+
+
+def test_a_turn_cut_before_it_is_sent_starts_nothing_and_charges_nothing(tmp_path):
+    halt, calls = threading.Event(), []
+
+    def ask(*a, **k):
+        calls.append(a)
+        return "refused design", {"cost_usd": 0.1}, False
+
+    def check(*a):   # the owner speaks as the first answer is refused
+        halt.set()
+        raise ValueError("refused design")
+    with patch.object(oneshot, "ask", ask):
+        got, spend = cut_turn(tmp_path, check=check, halt=halt)
+    assert got is oneshot.CUT and len(calls) == 1 and spend["calls"] == 1   # the retry never went out
+
+
+def test_an_answer_that_comes_after_the_cut_is_none_and_its_call_is_charged(tmp_path):
+    from agent.chat_events import Event
+    halt = threading.Event()
+
+    def late():
+        halt.set()   # the owner spoke; the old turn's answer still arrives
+        yield Event("done", "old design", {"cost_usd": 0.25})
+    got, spend = cut_turn(tmp_path, session(late), halt=halt)
+    assert got is oneshot.CUT and spend["calls"] == 1 and spend["usd"] == 0.25
+    assert any("old design" in p.read_text(encoding="utf-8") for p in tmp_path.glob("owner-cut-*.txt"))   # R8 P1: kept
+
+
+def test_a_cut_after_the_attempts_check_but_before_the_send_charges_nothing(tmp_path):
+    halt = threading.Event()
+
+    def codex_role(*a):
+        halt.set()   # the owner speaks between the attempt's check and the send
+        return True
+    with patch.object(oneshot, "codex_role", codex_role), patch.object(oneshot.ChatSession, "ensure"), \
+         patch.object(oneshot.ChatSession, "_send") as sent:
+        got, spend = cut_turn(tmp_path, halt=halt, model="codex:fixture")
+    assert got is oneshot.CUT and not sent.called and not spend.get("calls")
+
+
+def test_a_cut_while_codex_starts_charges_nothing(tmp_path):
+    halt = threading.Event()
+
+    def spawn(chat):   # the owner speaks before `initialize` is answered
+        halt.set()
+        chat._events.put({"type": "__closed__"})
+    with patch.object(oneshot.ChatSession, "_spawn", spawn), \
+         patch.object(oneshot.ChatSession, "_send", return_value=True) as sent:
+        got, spend = cut_turn(tmp_path, halt=halt, model="codex:fixture")
+    assert got is oneshot.CUT and "turn/start" not in [c.args[0]["method"] for c in sent.call_args_list]
+    assert not spend.get("calls")
+
+
+def test_a_retry_cut_while_it_works_keeps_the_reported_cost_and_its_own_unknown(tmp_path):
+    from agent import chat_busy
+    from agent.chat_events import Event
+    from main import oneshot_profile
+    halt, tries = threading.Event(), []
+
+    def attempt(_):
+        tries.append(1)
+        if len(tries) == 1:
+            yield Event("done", "at capacity", {"error": True, "cost_usd": 0.25})
+            return
+        yield Event("delta", "partial design from retry")
+        halt.set()
+        yield Event("error", "process closed")
+    with patch.object(chat_busy, "WAITS", (0,)), patch.object(oneshot_profile, "estimate", return_value=0.01):
+        got, spend = cut_turn(tmp_path, session(lambda: chat_busy.patiently(attempt, halt.is_set, lambda e: e)),
+                              halt=halt)
+    assert got is oneshot.CUT and spend["usd"] == 0.26 and spend["unknown"] == 1
+
+
+def capacity_cut(tmp_path, attempts, cut_on_busy):
+    """A design turn through the capacity retry: `attempts[n](halt)` yields attempt n's events, and
+    `cut_on_busy(n)` cuts during the wait after attempt n. Estimates are 0.01."""
+    from agent import chat_busy
+    from main import oneshot_profile
+    halt, tries = threading.Event(), []
+
+    def attempt(_):
+        tries.append(1)
+        yield from attempts[len(tries) - 1](halt)
+
+    def say():
+        for event in chat_busy.patiently(attempt, halt.is_set, lambda event: event):
+            if event.meta.get("tool") == "busy" and cut_on_busy(len(tries)):
+                halt.set()
+            yield event
+    with patch.object(chat_busy, "WAITS", (0,)), patch.object(oneshot_profile, "estimate", return_value=0.01):
+        return cut_turn(tmp_path, session(say), halt=halt)
+
+
+def full(price):
+    from agent.chat_events import Event
+
+    def attempt(_):
+        yield Event("done", "at capacity", {"error": True, "cost_usd": price})
+    return attempt
+
+
+def test_a_cut_after_an_unpriced_capacity_refusal_keeps_what_earlier_attempts_reported(tmp_path):
+    from agent.chat_events import Event
+
+    def unpriced(_):
+        yield Event("delta", "partial design from retry")
+        yield Event("error", "process closed: overloaded")   # refused as full, its cost never said
+    got, spend = capacity_cut(tmp_path, [full(0.25), unpriced], lambda n: n == 2)   # cut in the second wait
+    assert got is oneshot.CUT and spend["usd"] == 0.26 and spend["unknown"] == 1
+
+
+@pytest.mark.parametrize("price", [0.0, 0.25])
+@pytest.mark.parametrize("where", ["wait", "next attempt"])
+def test_a_cut_capacity_wait_charges_a_reported_cost_zero_included(tmp_path, price, where):
+    from agent.chat_events import Event
+
+    def unsent(halt):   # cut as the next attempt starts, after the first one went out
+        halt.set()
+        yield Event("error", "멈췄다.", {"unsent": True})
+    got, spend = capacity_cut(tmp_path, [full(price), unsent], lambda n: where == "wait")
+    assert got is oneshot.CUT and spend["usd"] == price and not spend.get("unknown") and spend["calls"] == 1
+
+
 def test_a_design_that_could_not_be_committed_leaves_the_record_as_the_files_are(world):  # noqa: F811 — the imported fixture, requested by name
     sent, recorded, _ = retold(sheet.parsed(DESIGN), changed_reqs(), committed=None)
     assert recorded and not sent and specs.load("budget", oneshot.BRANCH)["requirements"] == REQS

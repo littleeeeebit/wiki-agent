@@ -1,10 +1,6 @@
 """The muting of the server's own launches (plan 15b, `look_watch.Muter`), against fake endpoints: every session of a
 job member on every output device muted and read back, from before the program runs; an endpoint added or become
-active during the run registered; a session found playing before its mute, or a mute that fails, ending the launch.
-The frames' PNG is checked by its bytes."""
-
-import struct
-import zlib
+active during the run registered; a session found playing before its mute, or a mute that fails, ending the launch."""
 
 import look_watch
 
@@ -139,15 +135,3 @@ def test_an_endpoint_it_cannot_register_on_ends_the_launch_and_only_the_first_fa
     m, failures = muter(devices)
     m.start()
     assert len(failures) == 1 and "speakers" in failures[0] and "알림을 걸지 못했다" in failures[0]
-
-
-def test_a_frame_is_a_png_of_the_bitmap_rows_top_first():
-    # A 2×2 bottom-up BGRA bitmap: the bottom row blue, the top row red.
-    bgra = bytes([255, 0, 0, 0] * 2 + [0, 0, 255, 0] * 2)
-    data = look_watch.png(2, 2, bgra)
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    width, height = struct.unpack(">II", data[16:24])
-    idat = data.index(b"IDAT")
-    size = struct.unpack(">I", data[idat - 4:idat])[0]
-    rows = zlib.decompress(data[idat + 4:idat + 4 + size])
-    assert (width, height) == (2, 2) and rows == b"\0" + bytes([255, 0, 0] * 2) + b"\0" + bytes([0, 0, 255] * 2)

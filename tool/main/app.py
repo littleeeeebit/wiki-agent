@@ -28,7 +28,7 @@ from urllib.parse import unquote
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AnyHttpUrl, BaseModel, Field, StrictInt
+from pydantic import AnyHttpUrl, BaseModel, Field, StrictBool, StrictInt
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
@@ -42,7 +42,7 @@ from common import settings as settings_file
 from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_spec, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
 from .runtime import server_owner
 from . import onboarding
-from . import oneshot_measure, oneshot_review, oneshot_tell, oneshot_trial, verify_main
+from . import oneshot_measure, oneshot_review, oneshot_tell, verify_main
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
 # `text/plain`. The browser then refuses `<script type="module">` silently:
@@ -172,7 +172,6 @@ app.include_router(oneshot_spec.router)
 app.include_router(oneshot_needs.router)
 app.include_router(oneshot_review.router)
 app.include_router(oneshot_measure.router)
-app.include_router(oneshot_trial.router)
 app.include_router(oneshot_tell.router)
 app.include_router(oneshot_front.router)
 app.include_router(verify_main.router)
@@ -209,6 +208,23 @@ def set_net_settings(body: NetSettings) -> dict:
         return {"download_mbps": netcap.save(body.download_mbps)}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+class MeasureSettings(BaseModel):
+    muted: StrictBool   # the server's own measurement launches muted; the owner's round is always heard
+
+
+@app.get("/api/measure/settings")
+def get_measure_settings() -> dict:
+    """Plan 18: whether the measured program the server launches on the owner's desktop is muted."""
+    from .oneshot_measure_app import muted
+    return {"muted": muted()}
+
+
+@app.post("/api/measure/settings")
+def set_measure_settings(body: MeasureSettings) -> dict:
+    from .oneshot_measure_app import save_muted
+    return {"muted": save_muted(body.muted)}
 
 @app.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException):
@@ -283,7 +299,7 @@ async def only_this_screen(request: Request, call_next):
         return refused(409, "가져오기가 끝나지 않았다. 준비 화면에서 다시 시도하거나 앱을 다시 시작하세요")
     machine_settings = not remote and request.url.path in {
         "/api/switch", "/api/loop/settings", "/api/connect/settings", "/api/architecture/settings",
-        "/api/recovery/settings", "/api/jev/settings", "/api/jev/probe", "/api/net/settings",
+        "/api/recovery/settings", "/api/jev/settings", "/api/jev/probe", "/api/net/settings", "/api/measure/settings",
         "/api/mobile/start", "/api/mobile/link", "/api/mobile/stop",
         "/api/folders", "/api/folders/browse",
     }

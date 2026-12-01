@@ -1,30 +1,23 @@
-"""What a launch on a desktop of its own is watched with (plan 15b): every audio session of the program's job muted on
-every output device from before it runs to its end, and, while someone watches it (`[보기]`), a frame of its windows
-every half second. Nothing of it is stored: the newest frame is held in memory only.
+"""A muted launch (plans 15b and 18): every audio session of the program's job muted on every output device from
+before it runs to its end, while the owner's setting mutes the server's own launches.
 
 The muting is `Muter`, written against small device objects (`Endpoints`, below, is the Core Audio one) so its rules
 are tested without a sound card: register on every active render endpoint and on each one that is added, becomes
 active or becomes default; on each registration read the sessions already there; mute each session of a job member
 as it is created or found and read the mute back. A session of a member already playing before its mute was
 verified, a mute that cannot be set or read back as set, and an endpoint it cannot register on each fail the launch
-with its reason. A process loopback capture taps a process's sound after its session's mute (plan 15b, measured on
-this PC), so the watcher hears nothing, and `[보기]` shows frames only.
+with its reason.
 """
 
 from __future__ import annotations
 
 import ctypes
-import struct
 import threading
-import time
 import uuid
-import zlib
 from ctypes import wintypes as w
 
 ACTIVE = 1   # DEVICE_STATE_ACTIVE, and AudioSessionStateActive: the same value
 PUMP = 0.05   # seconds between turns: queued endpoints registered, every endpoint's sessions swept
-FRAME = 0.5   # seconds between frames while someone watches
-WATCHED = 3.0   # a frame is taken only this long after the page last asked for one
 READY_SECONDS = 15
 
 
@@ -366,94 +359,16 @@ class Endpoints:
             _release(device)
 
 
-# -- Frames --------------------------------------------------------------------------------------------------
-
-def png(width: int, height: int, bgra: bytes) -> bytes:
-    """A PNG of a bottom-up 32-bit BGRA bitmap, written with the standard library only."""
-
-    stride, rows = width * 4, []
-    for y in range(height - 1, -1, -1):
-        row = bgra[y * stride:(y + 1) * stride]
-        rgb = bytearray(width * 3)
-        rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
-        rows.append(b"\0" + bytes(rgb))
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(b"".join(rows), 3)) + chunk(b"IEND", b""))
-
-
-class _Info(ctypes.Structure):   # BITMAPINFOHEADER
-    _fields_ = [("size", w.DWORD), ("width", w.LONG), ("height", w.LONG), ("planes", w.WORD), ("bits", w.WORD),
-                ("compression", w.DWORD), ("image", w.DWORD), ("x", w.LONG), ("y", w.LONG), ("used", w.DWORD),
-                ("important", w.DWORD)]
-
-
-def shot(member) -> bytes | None:
-    """A PNG of the largest visible window of a job member on this thread's desktop, by `PrintWindow`, or `None`."""
-
-    u, g = ctypes.windll.user32, ctypes.windll.gdi32
-    each = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
-    u.EnumWindows.argtypes = (each, w.LPARAM)
-    u.GetWindowRect.argtypes = (w.HWND, ctypes.POINTER(w.RECT))
-    u.GetWindowThreadProcessId.argtypes = (w.HWND, ctypes.POINTER(w.DWORD))
-    u.PrintWindow.argtypes = (w.HWND, w.HDC, w.UINT)
-    u.GetDC.restype = g.CreateCompatibleDC.restype = g.CreateCompatibleBitmap.restype = w.HANDLE
-    u.ReleaseDC.argtypes = (w.HWND, w.HANDLE)
-    g.CreateCompatibleDC.argtypes = (w.HANDLE,)
-    g.CreateCompatibleBitmap.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_int)
-    g.SelectObject.argtypes = (w.HANDLE, w.HANDLE)
-    g.DeleteObject.argtypes = g.DeleteDC.argtypes = (w.HANDLE,)
-    g.GetDIBits.argtypes = (w.HANDLE, w.HANDLE, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT)
-    best: list = []
-
-    @each
-    def seen(hwnd, _):
-        pid, rect = w.DWORD(), w.RECT()
-        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if u.IsWindowVisible(hwnd) and member(pid.value) and u.GetWindowRect(hwnd, ctypes.byref(rect)):
-            area = (rect.right - rect.left) * (rect.bottom - rect.top)
-            if area > 0 and (not best or area > best[0]):
-                best[:] = [area, hwnd, rect.right - rect.left, rect.bottom - rect.top]
-        return True
-
-    u.EnumWindows(seen, 0)
-    if not best:
-        return None
-    _, hwnd, width, height = best
-    screen = u.GetDC(None)
-    dc = g.CreateCompatibleDC(screen)
-    bitmap = g.CreateCompatibleBitmap(screen, width, height)
-    try:
-        g.SelectObject(dc, bitmap)
-        if not u.PrintWindow(hwnd, dc, 2):   # PW_RENDERFULLCONTENT
-            return None
-        info = _Info(size=ctypes.sizeof(_Info), width=width, height=height, planes=1, bits=32)
-        pixels = ctypes.create_string_buffer(width * height * 4)
-        if not g.GetDIBits(dc, bitmap, 0, height, pixels, ctypes.byref(info), 0):
-            return None
-        return png(width, height, pixels.raw)
-    finally:
-        g.DeleteObject(bitmap)
-        g.DeleteDC(dc)
-        u.ReleaseDC(None, screen)
-
-
 # -- One launch's watch --------------------------------------------------------------------------------------
 
 class Watch:
-    """A launch's muting and frames, on the look's own desktop (`desktop_session.Look.open`). `start(job)` is
-    called while the program's root is still suspended; `failure` holds the first muting failure, which has
-    already ended the program's job by then."""
+    """A launch's muting. `start(job)` is called while the program's root is still suspended; `failure` holds the
+    first muting failure, which has already ended the program's job by then."""
 
     def __init__(self, look):
         self.look = look
         self.job = None
         self.failure = ""
-        self.frame: bytes | None = None
-        self.asked = 0.0
         self.ended = threading.Event()
         self.threads: list[threading.Thread] = []
         self.muter: Muter | None = None
@@ -482,7 +397,7 @@ class Watch:
 
     def start(self, job) -> None:
         """The muting registered on every active endpoint, before the program runs; `ValueError` when it cannot
-        be, so the suspended root is rolled back. The frame thread starts on the look's desktop."""
+        be, so the suspended root is rolled back."""
 
         self.job = job
         ready, said = threading.Event(), []
@@ -505,39 +420,18 @@ class Watch:
                     self.muter.stop()
                 ctypes.windll.ole32.CoUninitialize()
 
-        self.threads = [threading.Thread(target=muting, name="look-mute", daemon=True),
-                        threading.Thread(target=self._frames, name="look-frames", daemon=True)]
+        self.threads = [threading.Thread(target=muting, name="look-mute", daemon=True)]
         self.threads[0].start()
         if not ready.wait(READY_SECONDS):
             said.append(f"{READY_SECONDS}초 안에 소리 장치에 알림을 걸지 못했다")
         if said or self.failure:
             self.stop()
             raise ValueError("프로그램의 소리를 막지 못해 띄우지 않았다 — " + (said or [self.failure])[0])
-        self.threads[1].start()
-
-    def _frames(self) -> None:
-        u = ctypes.WinDLL("user32", use_last_error=True)
-        u.SetThreadDesktop.argtypes = (w.HANDLE,)
-        if not u.SetThreadDesktop(self.look.desktop):
-            return   # no frames: `[보기]` says it has none yet; the measurement runs on
-        while not self.ended.wait(FRAME):
-            if time.monotonic() - self.asked < WATCHED:
-                try:
-                    self.frame = shot(self.member)
-                except Exception:  # noqa: BLE001 -- one frame lost; the next tries again
-                    self.frame = None
-
-    def view(self) -> bytes | None:
-        """The newest frame, and a frame wanted for the next while: called by `[보기]` each time it asks."""
-
-        self.asked = time.monotonic()
-        return self.frame
 
     def stop(self) -> None:
-        """Muting and frames ended, after the program's job has ended; the frame dropped."""
+        """The muting ended, after the program's job has ended."""
 
         self.ended.set()
         for thread in self.threads:
             if thread.is_alive() and thread is not threading.current_thread():
                 thread.join(5)
-        self.frame = None

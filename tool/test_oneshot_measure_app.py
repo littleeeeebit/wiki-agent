@@ -44,6 +44,7 @@ def with_person(at_measure):  # noqa: F811 — the imported fixture, by its name
     plan["metrics"].append({"id": "signed_in", "what": "Google 로그인이 됐다", "requirements": ["R1"], "person": True,
                             "pass": {"op": "==", "value": True}})
     plan["during"] = [{**STEP, "metrics": ["signed_in"]}]
+    plan["episodes"][0]["metrics"].append("signed_in")
     write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "person")
@@ -218,7 +219,7 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
         with product.running(s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "auto") as build:
             assert not job.ended
     data = product.folder(s) / "data"
-    assert seen["disposable"] and seen["own"] and seen["key"] == "app"   # the server's own: a desktop of its own
+    assert seen["disposable"] and not seen["own"] and seen["key"] == "app"   # the owner's desktop, as every launch
     assert Path(seen["argv"][0]).name == "app.exe" and product.folder(s) in Path(seen["argv"][0]).parents
     assert seen["argv"][1:] == ["--data", str(data)] and data.is_dir()
     assert seen["extra"]["ONESHOT_MEASURE"] == "auto" and seen["extra"]["BUDGET_URL"] == "https://example.test/live"
@@ -269,10 +270,13 @@ class Watch:
         self.stopped = self.stopped or (bool(self.job and self.job.ended), Watch.closed)
 
 
-def test_the_servers_own_launch_is_muted_before_it_runs_and_a_failed_mute_ends_it(at_measure, tmp_path):  # noqa: F811
+def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed_mute_ends_it(at_measure, tmp_path,  # noqa: F811
+                                                                                                   monkeypatch):
     tree, _ = at_measure
     s, plan = spec(), {"app": program(tree), "inputs": []}
     fake = types.SimpleNamespace(Watch=Watch)
+    monkeypatch.setenv("WIKI_AGENT_MEASURE_HOME", str(tmp_path / "settings"))
+    assert product.muted() is False   # heard until the owner turns the sound off (owner, 2026-12-01)
 
     def launch(mode, failing=None, passed=None):
         Watch.made, Watch.failing, Watch.closed, seen, job = [], failing, False, {"ready": True}, Job()
@@ -291,20 +295,23 @@ def test_the_servers_own_launch_is_muted_before_it_runs_and_a_failed_mute_ends_i
                 patch.object(product, "vouched", lambda pids, url, status=False: True):
             with product.running(s, plan, tree, {}, measure.Halted(), tmp_path / f"{mode}.log", {}, mode,
                                  passed) as build:
-                assert product.WATCHING.get(s["repo"]) is (Watch.made[0] if Watch.made else None)
+                pass
         return seen, job, build
 
-    seen, job, build = launch("auto")   # the measurement's, a trial's and `serve_check`'s: all `auto`
-    assert seen["own"] and Watch.made[0].job is job
-    assert Watch.made[0].stopped == (True, False)   # after the program ended, before its desktop closes
-    assert s["repo"] not in product.WATCHING   # gone with the launch: `[보기]` has nothing to show
-    seen, _, _ = launch("owner", passed=build)   # the owner's round: their desktop, heard, no watch
+    seen, job, build = launch("auto")   # the measurement's and `serve_check`'s: `auto`, heard by default
+    assert not seen["own"] and Watch.made == []
+    assert product.save_muted(True) is True and product.muted() is True
+    seen, job, build = launch("auto")
+    assert not seen["own"] and Watch.made[0].job is job   # the owner's desktop, muted
+    assert Watch.made[0].stopped == (True, False)   # after the program ended, before the look closes
+    seen, _, _ = launch("owner", passed=build)   # the owner's round: always heard, whatever the setting
     assert not seen["own"] and Watch.made == []
     with pytest.raises(ValueError, match="소리를 막지 못해 띄우지 않았다"):
         launch("auto", "start")   # before the program ran: it never runs
     with pytest.raises(ValueError, match="소리를 막지 못해 멈췄다 — .*이미 소리를 내고"):
         launch("auto", "later")   # found playing: the launch ends with that reason, whatever the program did
-    assert Watch.made[0].stopped and s["repo"] not in product.WATCHING
+    assert Watch.made[0].stopped
+    assert product.save_muted(False) is False and product.muted() is False
 
 
 def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_path):  # noqa: F811 — the imported fixture
@@ -511,8 +518,7 @@ def test_a_gate_log_that_cannot_be_removed_stops_for_the_owner(at_measure):  # n
 
 def test_the_builds_check_and_the_servers_measurement_launch_on_their_own_desktop_and_keep_the_logs(
         with_person, tmp_path, monkeypatch):
-    """`auto` is what `running` opens a desktop of its own for, muted (the launch test above); the trial's entry
-    point is checked in `test_oneshot_trial`."""
+    """Both launch on the owner's desktop, muted only by the owner's setting (the launch test above)."""
 
     tree, sent = with_person
     monkeypatch.setattr(oneshot_logs.tempfile, "gettempdir", lambda: str(tmp_path))
