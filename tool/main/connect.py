@@ -726,11 +726,12 @@ def _handover(repo: Path, n: int) -> dict:
         return wait("머지가 아직 원격에 닿지 않았다")
     # 5. Only a fast-forward; git refuses to overwrite an untracked file. The maintenance clone goes only as far
     # as the main app came up on (`update.capped`): until that holds the merge, the handover waits.
-    try:   # after the move: a failure here must still put the adapter back (`wait`)
+    try:   # after the move: any failure here must still put the adapter back (`wait`)
         target = update.capped(repo, f"{remote}/{base}")
-    except (OSError, AttributeError, subprocess.SubprocessError) as exc:
+        short = target is not None and (not target or git(repo, "merge-base", "--is-ancestor", commit, target).returncode)
+    except Exception as exc:   # noqa: BLE001 -- a bad record or a git timeout alike
         return wait(f"메인 앱이 뜬 main 을 읽지 못했다 — {exc}")
-    if target is not None and (not target or git(repo, "merge-base", "--is-ancestor", commit, target).returncode):
+    if short:
         return wait("메인 앱이 이 머지를 담은 main 으로 아직 뜨지 않았다")
     forward = git(repo, "merge", "--ff-only", target or f"{remote}/{base}")
     if forward.returncode:
