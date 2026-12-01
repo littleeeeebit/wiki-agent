@@ -174,6 +174,8 @@ export type SpecView = SpecSummary & {
   worktree?: string
   /** The server's caps on a stage's tries. */
   limits?: { attempts: number; refusals: number; critiques: number }
+  /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
+  proposal?: { ts: number; text: string; condition: string } | null
   oneshot: {
     sentence: string; models?: Models; talk?: Talk[]; attempts?: number; critiques?: Critique[]
     /** Why a build turn repairs the run: at the measurement, a repair that stays there (plan 13). */
@@ -253,6 +255,10 @@ export const api = {
   applyTell: (repo: string) => post(`${base(repo)}/tell/apply`, {}).then(answer),
   // [결함 보고로 돌리기]: the words waiting for the design, reported as defects instead (`oneshot_tell.as_defects`).
   defectsTell: (repo: string) => post(`${base(repo)}/tell/defects`, {}).then(answer),
+  // A stuck run (`oneshot_stuck`): its running work turn stopped, and a held proposal put into the design.
+  // `turn`: the work turn the screen shows (`inflight.turn`); the server refuses a later one on the same tree.
+  stop: (repo: string, turn: string) => post(`${base(repo)}/stop`, { turn }).then(answer),
+  proposalApply: (repo: string, ts: number) => post(`${base(repo)}/proposal/apply`, { ts }).then(answer),
   // A deep search (`oneshot_research`): asked, resumed after a stop, and its answer put into the design.
   research: (repo: string, text: string) => post(`${base(repo)}/research`, { text }).then(answer),
   researchResume: (repo: string) => post(`${base(repo)}/research/resume`, {}).then(answer),
