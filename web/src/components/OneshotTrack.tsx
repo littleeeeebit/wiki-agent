@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
  *  against the server's caps, each review and critique with its findings, and what the run has spent. A stopped
  *  run shows the same, under its reason and `[재개]`, so why it stopped is read off what happened. */
 export function Track({ view, halt, post, apply }: {
-  view: SpecView; halt?: ReactNode; post?: (text: string, asked?: Answered[], turn?: string) => Promise<boolean>
+  view: SpecView; halt?: ReactNode; post?: (text: string, asked?: Answered[], turn?: string, defect?: boolean) => Promise<boolean>
   apply?: () => Promise<boolean>
 }) {
   const o = view.oneshot
@@ -46,10 +46,12 @@ const HARD = ['kind', 'rekind', 'fake']
  *  passes its own, so the view the server answers with shows the rewrite starting at once; it resolves false when
  *  the server refused, and the words stay in the box. */
 export function Tell({ view, post, apply }: {
-  view: SpecView; post?: (text: string) => Promise<boolean>; apply?: () => Promise<boolean>
+  view: SpecView; post?: (text: string, asked?: Answered[], turn?: string, defect?: boolean) => Promise<boolean>
+  apply?: () => Promise<boolean>
 }) {
   const o = view.oneshot
   const [text, setText] = useState('')
+  const [defect, setDefect] = useState(true)   // what the owner sees while it runs is mostly a fault, not a design
   const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState('')
   const run = (fn: () => Promise<boolean>, done = () => {}) => {
@@ -58,9 +60,11 @@ export function Tell({ view, post, apply }: {
     fn().then((taken) => { if (taken) done() })
       .catch((err) => setFault(String(err?.message ?? err))).finally(() => setBusy(false))
   }
-  const send = () => text.trim() && run(() => (post ?? ((t: string) => api.tell(view.repo, t).then(() => true)))(text.trim()),
-    () => setText(''))
+  const send = () => text.trim() && run(() => (post ?? ((t: string, _a?: Answered[], _n?: string, d?: boolean) =>
+    api.tell(view.repo, t, undefined, undefined, d).then(() => true)))(text.trim(), undefined, undefined, defect),
+  () => setText(''))
   const waiting = o.tell_pending?.length ?? 0
+  const faults = o.defects_pending?.length ?? 0
   // A parked run (`oneshot_tell.parked`) takes waiting words in only when the owner says so, and only words a
   // rewrite would take now (`oneshot_tell.taken`): those said while the screens are designed wait for their build.
   const parked = !view.working && (view.stopped ? !HARD.includes(view.stopped.reason) : PARKED.includes(view.stage))
@@ -68,16 +72,29 @@ export function Tell({ view, post, apply }: {
   return (
     <section aria-label="구현 에이전트에게 말하기" className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3">
       <Title><span>구현 에이전트에게 말하기</span></Title>
+      <div role="radiogroup" aria-label="말의 종류" className="flex flex-wrap gap-4">
+        <label className="flex items-center gap-1.5"><input type="radio" checked={defect} disabled={busy}
+          onChange={() => setDefect(true)} />결함 보고</label>
+        <label className="flex items-center gap-1.5"><input type="radio" checked={!defect} disabled={busy}
+          onChange={() => setDefect(false)} />설계 변경</label>
+      </div>
       <p className="text-muted-foreground">
-        {WAITS.includes(view.stage)
-          ? '화면을 정하는 중이라, 적은 말은 프런트엔드 빌드가 시작될 때 설계에 반영된다.'
-          : '도는 작업 턴에 바로 들어가고, 다음 단계 전에 설계 모델이 이 말대로 설계를 고친다. 모델을 바꾸라는 말도 된다. 처음부터 다시 하지 않고 지금 코드에서 이어 간다.'}
+        {defect
+          ? '프로그램을 써 보고 본 문제다. 설계 모델을 거치지 않는다. 빌드 에이전트가 도는 빌드 턴에 바로 들어가고, 실측에서 쉬고 있으면 고치는 빌드 턴이 바로 시작된다. 그 밖에는 다음 빌드 턴에 전달된다.'
+          : WAITS.includes(view.stage)
+            ? '화면을 정하는 중이라, 적은 말은 프런트엔드 빌드가 시작될 때 설계에 반영된다.'
+            : '요구나 구성, 모델을 바꾸는 말이다. 도는 작업 턴에 바로 들어가고, 다음 단계 전에 설계 모델이 이 말이 바꾸는 항목만 고친다. 처음부터 다시 하지 않고 지금 코드에서 이어 간다.'}
       </p>
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={4000} disabled={busy}
         aria-label="구현 에이전트에게 할 말" className="w-full resize-y rounded-md border border-border bg-background px-3 py-2" />
       <div className="flex flex-wrap items-center gap-3">
         <Btn disabled={busy || !text.trim()} onClick={send}>보내기</Btn>
         {waiting > 0 && <span className="text-[12.5px] text-muted-foreground">설계에 반영을 기다리는 말 {waiting}개</span>}
+        {/* Words sent before the kinds were told apart; an answer to a question stays for the design. */}
+        {view.working !== 'retell' && (o.tell_pending ?? []).some((w) => w.answers === undefined) && (
+          <Btn disabled={busy} onClick={() => run(() => api.defectsTell(view.repo).then(() => true))}>결함 보고로 돌리기</Btn>
+        )}
+        {faults > 0 && <span className="text-[12.5px] text-muted-foreground">다음 빌드 턴을 기다리는 결함 보고 {faults}개</span>}
         {due && parked && (
           <Btn disabled={busy} onClick={() => run(apply ?? (() => api.applyTell(view.repo).then(() => true)))}>지금 반영</Btn>
         )}

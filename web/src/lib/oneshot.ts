@@ -188,6 +188,8 @@ export type SpecView = SpecSummary & {
     inflight?: Inflight | null; reviews?: Review[]; refused?: number; cases?: string[][]
     /** The owner's words mid-build: waiting for the design, and each set the design was rewritten from. */
     tell_pending?: { text: string; stage: string; answers?: boolean }[]; retold?: { words: string[]; changed: string[]; ts: number }[]
+    /** Defects the owner reported (`oneshot_tell.reported`): never through the design; waiting for a build turn. */
+    defects_pending?: { text: string; ts: number }[]
     spend?: { usd?: number; seconds?: number; calls?: number }
     /** The gate runs that reached each outside call (`oneshot_calls.reached`), by call id. */
     calls?: Record<string, number>; design?: { outside?: { id: string; target: string }[] }
@@ -230,11 +232,14 @@ export const api = {
   say: (repo: string, text: string) => post(`${base(repo)}/say`, { text }).then(answer),
   // The owner's words to the build agent mid-build (`oneshot_tell.tell`).
   // `asked`: the work-log questions the words answer, each with its options (`oneshot_tell.Asked`); `turn`: theirs.
-  tell: (repo: string, text: string, asked?: Answered[], turn?: string) => post(`${base(repo)}/tell`, {
-    text, turn: turn ?? '', asked: asked?.map((q) => ({ header: q.header ?? '', question: q.question, answer: q.answer, picked: q.picked,
+  // `defect`: a fault the owner saw in the program, which goes to the build agent and never through the design model.
+  tell: (repo: string, text: string, asked?: Answered[], turn?: string, defect = false) => post(`${base(repo)}/tell`, {
+    text, turn: turn ?? '', defect, asked: asked?.map((q) => ({ header: q.header ?? '', question: q.question, answer: q.answer, picked: q.picked,
       options: q.options.map((o) => ({ label: o.label, note: o.note ?? '', preview: o.preview ?? '' })) })) ?? [] }).then(answer),
   // [지금 반영]: the words a parked run holds, taken in now (`oneshot_tell.apply`).
   applyTell: (repo: string) => post(`${base(repo)}/tell/apply`, {}).then(answer),
+  // [결함 보고로 돌리기]: the words waiting for the design, reported as defects instead (`oneshot_tell.as_defects`).
+  defectsTell: (repo: string) => post(`${base(repo)}/tell/defects`, {}).then(answer),
   // A PC app's build part, confirmed exactly as offered (`oneshot_spec.confirm_build`).
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),

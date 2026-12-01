@@ -43,6 +43,9 @@ STEERED = ("The owner says this to you now, while you work, in their own words:\
            "turn. Where it changes a requirement or the design (a behaviour, a component, the model a part runs), "
            "build toward what they said rather than the design you were given: when this turn ends the server "
            "has the design rewritten from their words, and the contract tests follow it.")
+SAW = ("The owner ran the program and says this to you now, while you work, in their own words:\n\n{text}\n\nIt is a "
+       "defect they observed, not a change to the design. Find its cause in the code and fix it in this turn.")
+BUILDS = ("build", "build-front")   # the turns that change the program's code: a defect is fixed in one
 
 
 # Every work turn: the owner can speak into it, and the decisions only they can make are asked, not guessed.
@@ -63,8 +66,12 @@ def told(o: dict, text: str) -> str:
     that they watch and can be asked."""
 
     words = [w for r in o.get("retold") or [] for w in r.get("said") or r["words"]]   # an answer with its questions
+    seen = [w["text"] for w in o.get("told") or [] if w.get("defect")]   # `reported`: no design changed for these
     return text + ("\n\nDuring the build the owner said this, in their own words, and the design was rewritten to "
-                   f"follow it:\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + OWNER
+                   f"follow it:\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (
+        "\n\nDuring the build the owner ran the program and reported these defects, in their own words, oldest "
+        "first. They change no design: fix each one that still shows, and say in your report what you changed for "
+        f"it:\n\n{json.dumps(seen, ensure_ascii=False, indent=2)}\n" if seen else "") + OWNER
 
 
 def tests_told(o: dict, text: str) -> str:
@@ -109,6 +116,7 @@ class Tell(BaseModel):
     text: str
     asked: list[Asked] = []   # the words answer these: the design model never saw them
     turn: str = ""   # the work-log turn whose question they answer
+    defect: bool = False   # a fault the owner saw in the program: to the build agent, never through the design model
 
 
 @router.post("/api/oneshot/spec/{repo}/tell")
@@ -119,6 +127,10 @@ def tell(repo: str, body: Tell) -> dict:
     asked = [a.shown() for a in body.asked]
     if len(json.dumps(asked, ensure_ascii=False)) > MAX_ASKED:   # bounded on its own: the answer keeps its budget
         raise HTTPException(400, f"답한 질문은 {MAX_ASKED}자까지 싣는다")
+    if body.defect:
+        if asked:
+            raise HTTPException(400, "질문에 답하는 말은 결함 보고가 아니다 — 설계에 대한 말로 보낸다")
+        return reported(repo, text)
     oneshot_build.unstuck(repo)   # a turn gone without clearing its marks never parks the answer
     with oneshot._lock:   # held through the start, so two requests never both find the run idle
         spec = oneshot_spec.spec_of(repo)
@@ -270,12 +282,99 @@ def freed(path: Path) -> bool:
 
 
 def handoff(store: oneshot.Store) -> bool:
-    """A stage that held the worktree passes the run to the rewrite once it let the tree go: true when the rewrite
-    took it, so the instruction queued for the worktree waits for the rewrite's own turn (`oneshot_review.holding`)."""
+    """A stage that held the worktree passes the run to the rewrite once it let the tree go, or, with only defects
+    waiting, to their repair: true when either took it, so the instruction queued for the worktree waits for that
+    turn (`oneshot_review.holding`)."""
 
     with oneshot._lock:
-        start(store)
-        return store.get().get("working") == "retell"
+        if due(o := store.get()) or not o.get("defects_pending"):
+            start(store)
+            return store.get().get("working") == "retell"
+        then = mend(store.key.removeprefix("spec:"))
+    then()
+    return True
+
+
+def reported(repo: str, text: str) -> dict:
+    """A defect the owner saw in the program, which changes no design: never through the design model. Said into
+    the build turn that runs; a measurement running stops and hands it on; a run resting at the measurement starts
+    its repair now; anywhere else it waits for the next build turn. Every build turn after carries it (`told`)."""
+
+    def change(spec: dict):
+        o = spec["oneshot"]
+        said = {"text": text, "ts": time.time(), "stage": o["stage"], "into_turn": False, "defect": True}
+        o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],
+                                              "defects_pending": [*(o.get("defects_pending") or []), said]})["oneshot"]
+        if o.get("working") in BUILDS and steered(spec, text, defect=True):   # a build turn fixes it now
+            try:
+                oneshot_spec.saved(repo, oneshot={"told": [*o["told"][:-1], {**said, "into_turn": True}],
+                                                  "defects_pending": o["defects_pending"][:-1]})
+            except Exception as exc:   # heard either way: the next build turn only carries it once more
+                errorlog.record("tell-heard", exc, repo=repo)
+        elif o.get("working") == "measure":   # the measurement stops and hands the run to the repair (`handoff`)
+            from . import oneshot_measure   # it imports this module's neighbours
+            if halt := oneshot_measure.HALTS.get(repo):
+                halt.told = True
+                halt.flag()
+        else:
+            return repaired(repo, spec)
+    return defects(repo, change)
+
+
+@router.post("/api/oneshot/spec/{repo}/tell/defects")
+def as_defects(repo: str) -> dict:
+    """`[결함 보고로 돌리기]`: the words waiting for the design were a defect the owner saw, sent before the kinds were
+    told apart: out of the design's queue, reported as `reported` reports them. An answer to the agent's question
+    stays, being about the design; a rewrite running keeps its words."""
+
+    def change(spec: dict):
+        o = spec["oneshot"]
+        if o.get("working") == "retell":
+            raise HTTPException(409, "설계 모델이 이 말을 반영하는 중이다 — 끝나거나 멈춘 뒤 돌린다")
+        pending = o.get("tell_pending") or []
+        words = [w for w in pending if not w.get("asked") and "answers" not in w]
+        if not words:
+            raise HTTPException(409, "결함 보고로 돌릴 말이 없다 — 질문에 답한 말은 설계에 반영된다")
+        keys = {(w["ts"], w["text"]) for w in words}
+        oneshot_spec.saved(repo, oneshot={
+            "tell_pending": [w for w in pending if w not in words],
+            "defects_pending": [*(o.get("defects_pending") or []), *({**w, "defect": True} for w in words)],
+            "told": [{**w, "defect": True} if (w["ts"], w["text"]) in keys else w for w in o.get("told") or []]})
+        return repaired(repo, spec)
+    return defects(repo, change)
+
+
+def defects(repo: str, change) -> dict:
+    """`change(spec)` run under `oneshot._lock` on a run the owner may speak to; the repair turn it may return
+    starts once the lock is let go, taking the tree itself."""
+
+    oneshot_build.unstuck(repo)   # a turn gone without clearing its marks never parks the defect
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        oneshot_spec.supported(spec["oneshot"])
+        if spec["oneshot"].get("stage") not in OPEN:
+            raise HTTPException(409, "설계를 승인한 뒤부터 주인 화면 회차(R3)까지 구현 에이전트에게 말할 수 있다")
+        then = change(spec)
+    if then:
+        then()
+    return oneshot_spec.view(oneshot_spec.spec_of(repo))
+
+
+def repaired(repo: str, spec: dict):
+    """A run resting at the measurement repairs the defects at once (`mend`); anywhere else the next build turn
+    carries them."""
+
+    return mend(repo) if spec["oneshot"].get("stage") == "measure" and not parked(spec) else None
+
+
+def mend(repo: str):
+    """Under `oneshot._lock`: the build turn that repairs the defects the owner reported, at the measurement, as a
+    failed measurement's repair is (`oneshot_measure.repair`); the next measurement follows its build check."""
+
+    from . import oneshot_measure   # it imports this module's neighbours
+    spec = oneshot_spec.saved(repo, oneshot={"fix": "measure", "attempts": 0, "working": "build", "stopped": None})
+    text = oneshot_measure.fixing(spec) or oneshot_build.build_text(spec)
+    return lambda: oneshot_build.send(repo, "build", text)
 
 
 def spoken(word: dict) -> str | dict:
@@ -284,7 +383,7 @@ def spoken(word: dict) -> str | dict:
     return {"said": word["text"], "answering": word["asked"]} if word.get("asked") else word["text"]
 
 
-def steered(spec: dict, text: str, asked: list | None = None) -> bool:
+def steered(spec: dict, text: str, asked: list | None = None, defect: bool = False) -> bool:
     """`text` said into the build agent's running oneshot turn, as a person's steer is; false when none runs."""
 
     try:
@@ -295,8 +394,8 @@ def steered(spec: dict, text: str, asked: list | None = None) -> bool:
         return False
     with run.wake:
         said = spoken({"text": text, "asked": asked})
-        if run.done or not run.chat.steer(STEERED.format(text=said if isinstance(said, str) else json.dumps(
-                said, ensure_ascii=False, indent=2))):
+        if run.done or not run.chat.steer((SAW if defect else STEERED).format(
+                text=said if isinstance(said, str) else json.dumps(said, ensure_ascii=False, indent=2))):
             return False
         run.put({"kind": "said", "text": text, "meta": {}, "session_id": run.chat.id, "parent_id": run.chat.parent_id})
     return True
