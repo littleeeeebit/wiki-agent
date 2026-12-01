@@ -559,7 +559,7 @@ def view(repo: Path, spec: dict) -> dict:
     from . import verify_main   # it imports `update`, which this module's importers reach first
 
     unchecked = verify_main.unverified(spec, allowed["head"]) if allowed else ""
-    unproven = unproven or unchecked or None if spec.get("state") == "머지 가능" else unproven
+    unproven = (unproven or unchecked) if spec.get("state") == "머지 가능" else unproven   # "" = merge allowed
     return {**spec, **profile_of(spec), **review_contract.view(repo, spec, allowed),
             "gating": _gating.get((spec["repo"], spec["id"])),
             "missing": missing(repo, spec), "approved": allowed["head"] if allowed else None,
