@@ -215,13 +215,14 @@ def gone(member: dict) -> bool:
 def unproven(proof: dict | None, members: list[dict]) -> tuple[list[dict], bool]:
     """After a job's end: (the members not proven to have exited, whether the proof cannot cover every process).
     Inconclusive when the job counted more processes than reported joining, the count was unread, or a joined
-    member has no identity (a root rolled back before its identity was taken)."""
+    member with no identity (never held, or a root rolled back before its identity was taken) is not proven gone."""
 
     left = [m for m in members if not gone(m)]
     if proof is None:
         return left, False
     total, joined = proof.get("total"), int(proof.get("joined") or 0)
-    blind = total is None or total > joined or len(proof.get("members") or []) < joined \
+    # A member never held counts only while its exit is unproven (`unnamed`); a proof without it, every such member.
+    blind = total is None or total > joined or proof.get("unnamed", joined - len(proof.get("members") or [])) > 0 \
         or any("refused at start" in r for r in proof.get("reasons") or [])
     return left, blind
 

@@ -31,7 +31,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from common import masked
+from common import errorlog, masked
 from common.process import Halt
 
 import gpu_queue
@@ -282,6 +282,10 @@ def measure(repo: str, mode: str | None = None) -> None:
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
             store.stop("measure", "; ".join(filter(None, [left, seen])))   # a change it saw is said too
             return None
+        told = halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set()
+        if failed and told:   # the owner's defect stopped it: a teardown that failed never holds their repair back
+            errorlog.record("measure-told-teardown", failed, repo=repo)
+            return lambda: decided(repo, store, record, since, hide)
         if failed:   # unforeseen, a launch error naming an input included: its text masked like every other reason
             store.stop("measure", "; ".join(filter(None, [
                 f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}", seen])))
@@ -625,6 +629,9 @@ def start(repo: str, body: Start) -> dict:
         last = (o.get("measures") or [None])[-1]
         if broken:   # the committed plan no longer holds: only the build agent can fix it
             then = repair(repo, {"broken": broken}, "plan")
+        elif o.get("defects_pending"):   # defects the owner saw in this build are repaired before it is measured again
+            from . import oneshot_tell   # it imports this module's neighbours
+            then = oneshot_tell.mend(repo)
         elif last and last["head"] == o["built_head"] and (last["status"] == "failed" and not last.get("input_error")
                                                            or kept_input(o, last)):
             # The capped failure, or an input the owner kept as it was, goes to the build agent, never measured again;

@@ -304,11 +304,27 @@ class Job:
 
         if entry["handle"]:
             return self.k.WaitForSingleObject(entry["handle"], 0) == 0
-        if entry["exited"]:
+        if entry["exited"] or self.ended and self._vacant(entry["pid"]):
             return True
         first = next(e for e in self.joined if e["pid"] == entry["pid"])
         held = next((r["handle"] for r in self.roots + self.stray if r["pid"] == entry["pid"]), None)
         return first is entry and held is not None and self.k.WaitForSingleObject(held, 0) == 0
+
+    def _vacant(self, pid: int) -> bool:
+        """Once the job is ended, a member never held whose exit message was lost: no live member of this job has
+        `pid`. No process has it, the one that has it is outside this job, which no member ever leaves, or it has
+        exited. A process that cannot be opened or read proves nothing."""
+
+        handle = self.k.OpenProcess(OPEN, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == NO_PROCESS
+        try:
+            inside = w.BOOL()
+            if not self.k.IsProcessInJob(handle, self.job, ctypes.byref(inside)):
+                return False
+            return not inside or self.k.WaitForSingleObject(handle, 0) == 0
+        finally:
+            self.k.CloseHandle(handle)
 
     def _count(self):
         """The job's accounting, or the Windows error that kept it from being read."""
@@ -351,6 +367,7 @@ class Job:
         elif accounting.total != len(self.joined):
             reasons.append(f"the job counted {accounting.total} processes; {len(self.joined)} were followed")
         return {"clean": not reasons, "reasons": reasons, "joined": len(self.joined),
+                "unnamed": sum(1 for member in left if "created" not in member),   # not proven gone, never held
                 "total": accounting.total if read else None, "active": accounting.active if read else None,
                 "members": [entry["identity"] for entry in self.joined if entry["identity"]]}
 

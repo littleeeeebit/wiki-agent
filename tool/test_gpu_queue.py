@@ -341,6 +341,19 @@ def test_a_store_shells_command_runs_through_an_installed_shell_in_its_own_synta
         assert gpu_run.shell_argv(installed, "ps", opening)[-1].startswith(opening)   # nothing goes before it
 
 
+def test_members_never_held_but_proven_gone_leave_no_inconclusive_note(queue):
+    # Seen live on 12-01: 2027 joined, 20 held, the late one gone since; the queue waited 43 minutes on the note.
+    proc = sleeper()
+    member = native_process.identity(proc.pid)
+    proc.kill()
+    proc.wait()
+    with gpu_queue.held("measure", say=Lines()) as holder:
+        holder.root(member)
+        holder.ended({"clean": False, "total": 2027, "joined": 2027, "unnamed": 0, "members": [member]})
+    assert not (queue / "holder").exists()
+    assert gpu_queue.unproven({"total": 2, "joined": 2, "unnamed": 1, "members": [member]}, [member]) == ([], True)
+
+
 def test_an_inconclusive_end_stops_the_queue_until_the_owner_deletes_the_note(queue):
     with gpu_queue.held("job", say=Lines()) as holder:   # the job counted a process that never reported joining
         holder.root({"pid": 999999, "created": 1, "exe": "x.exe"})
