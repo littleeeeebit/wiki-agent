@@ -1283,6 +1283,11 @@ def test_the_maintenance_clone_hands_over_only_once_the_main_app_came_up_on_the_
     with patch.object(specs, "sh", Merged(commit)):
         assert not connect.handover(repo, 7)["ok"]
     untouched(repo, head, text)
+    monkeypatch.setattr(connect.update, "followed", lambda remote: [].get("commit"))   # an unreadable record
+    with patch.object(specs, "sh", Merged(commit)):
+        assert not connect.handover(repo, 7)["ok"]
+    untouched(repo, head, text)
+    monkeypatch.setattr(connect.update, "followed", lambda remote: came_up["at"])
     came_up["at"] = commit
     with patch.object(specs, "sh", Merged(commit)):
         assert connect.handover(repo, 7)["ok"]
