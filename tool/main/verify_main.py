@@ -180,7 +180,16 @@ def local(request: Request) -> None:
 
 @router.get("/api/verify/main")
 def main_state() -> dict:
-    return {"maintenance": channels.MAINTENANCE, **({} if channels.MAINTENANCE else state(WIKI))}
+    """The main app's request and trial; read from the maintenance app, where main stands too."""
+
+    if not channels.MAINTENANCE:
+        return {"maintenance": False, **state(WIKI)}
+    main = main_of(WIKI)
+    if main is None:
+        return {"maintenance": True, "main": None}
+    head = git(main, "rev-parse", "--short=8", "HEAD", timeout=10).stdout.strip()
+    branch = git(main, "branch", "--show-current", timeout=10).stdout.strip()
+    return {"maintenance": True, "main": {"head": head, "branch": branch, **state(main)}}
 
 
 @router.post("/api/verify/main/start")

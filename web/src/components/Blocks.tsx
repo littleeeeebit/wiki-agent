@@ -10,7 +10,6 @@ import type { Choice } from '@/components/Toolbar'
 import * as api from '@/lib/api'
 import type { Block, ChoiceQuestion, Spec } from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
-import { TaskVerify } from '@/components/VerifyMain'
 
 export type BlockProps = {
   specs: Spec[]
@@ -169,7 +168,6 @@ function Started({ spec, korean, busy, onSpecs, onStart }: { spec: Spec } & Pick
       {spec.workspace_mode === 'branch' && !busy && <Btn onClick={async () => {
         try { await onStart(spec.id) } catch (err) { setFault(String(err)) }
       }}>브랜치 열기</Btn>}
-      {spec.repo === 'wiki-agent' && spec.worktree && spec.workspace_mode !== 'branch' && spec.state !== '머지됨' && <TaskVerify task={spec.id} />}
       {fault && <p role="alert" className="text-destructive">{fault}</p>}
       <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10.5px] text-muted-foreground">
         {spec.worktree && <span>{spec.workspace_mode === 'branch'

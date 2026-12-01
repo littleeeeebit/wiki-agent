@@ -478,8 +478,7 @@ class Say(BaseModel):
     propose: bool = False    # `[후보 내기]`: the server gathers the materials
     # The documentation scope retrieval is narrowed to (reliability PR 3). None: every audience, as before.
     audiences: list[Literal["product", "hooks", "jev"]] | None = Field(None, min_length=1)
-    # The maintenance app's entrance this conversation came through: the specs it writes carry it.
-    kind: Literal["problem", "feature"] | None = None
+    kind: Literal["problem", "feature"] | None = None   # the maintenance entrance; the specs it writes carry it
 
 
 class Config(BaseModel):

@@ -80,7 +80,10 @@ const STALE: Record<string, string> = {
 
 /** Text put in one focus's box from outside — the map's "ask about this
  *  document". A new object each time, so the same text twice still lands. */
-export type Seed = { focus: string; text: string }
+export type Seed = { focus: string; text: string; kind?: api.Intake }
+
+/** The maintenance window's focuses: write the spec an entrance opened, or ask the wiki. */
+const MAINTENANCE_FOCUS: Record<string, string> = { next: '명세 작성', wiki: '위키' }
 
 type Props = {
   channels: Channel[]
@@ -98,6 +101,7 @@ type Props = {
   onPlanned: (spec: Spec) => void
   /** Show a finished run's graph paths on the map. */
   onMapRun: (run: RunSummary) => void
+  maintenance?: boolean
 }
 
 // What a retro candidate carries into the `next` focus when a person sends
@@ -132,17 +136,21 @@ const SCOPES = [
 /** The middle pane's conversation: ask the wiki under one focus, read the
  *  grounds, and settle the next task into a spec. */
 export function Query({ channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, onPlanned,
-  onMapRun }: Props) {
+  onMapRun, maintenance = false }: Props) {
   const [active, setActive] = useState('wiki')
   const [planning, setPlanning] = useState(false)
   const [mobileOptions, setMobileOptions] = useState(false)
   const [scope, setScope] = useState('all')
   const [typed, setTyped] = useState<{ text: string } | null>(null)
+  // The entrance the spec conversation was opened through: every spec it writes carries it.
+  const [kind, setKind] = useState<api.Intake | null>(null)
   useEffect(() => {
     if (!seed) return
     setActive(seed.focus)
     setTyped({ text: seed.text })
+    if (seed.focus === 'next') setKind(seed.kind ?? null)
   }, [seed])
+  const shown = maintenance ? channels.filter((c) => c.id in MAINTENANCE_FOCUS) : channels
   const [messages, setMessages] = useState<Msg[]>([])
   const [legacy, setLegacy] = useState<api.Turn[]>([])
   const [configuring, setConfiguring] = useState(false)
@@ -286,10 +294,10 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
     (text: string, propose = false) => {
       const cid = active
       const audiences = scope === 'all' ? null : [scope as api.Audience]
-      return follow(cid, (onEvent) => api.say(cid, text, onEvent, propose, audiences), false,
-        propose ? '(후보 요청)' : text)
+      return follow(cid, (onEvent) => api.say(cid, text, onEvent, propose, audiences, cid === 'next' ? kind : null),
+        false, propose ? '(후보 요청)' : text)
     },
-    [active, follow, scope],
+    [active, follow, scope, kind],
   )
 
   const stop = useCallback((runId: string) => {
@@ -396,7 +404,7 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
     <section aria-label="대화" className="flex h-full min-w-0 flex-col">
       <header className="query-toolbar flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-5">
         <nav aria-label="초점" className="flex min-w-0 gap-1">
-          {channels.map((c) => (
+          {shown.map((c) => (
             <button
               key={c.id}
               type="button"
@@ -409,15 +417,15 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
               )}
             >
               <span className={cn('size-1.5 rounded-full', c.live ? 'bg-primary' : 'bg-border')} />
-              {c.label}
+              {maintenance ? MAINTENANCE_FOCUS[c.id] : c.label}
             </button>
           ))}
         </nav>
         <Btn className="query-options-toggle hidden" aria-expanded={mobileOptions} aria-controls="query-options"
           onClick={() => setMobileOptions((shown) => !shown)}>옵션</Btn>
         <div id="query-options" data-open={mobileOptions} className="query-options flex shrink-0 items-center gap-1.5">
-          <Picker label="문서 범위" hideLabel width="w-32" items={SCOPES} value={scope} disabled={busy}
-            onPick={(v) => setScope(v ?? 'all')} />
+          {!maintenance && <Picker label="문서 범위" hideLabel width="w-32" items={SCOPES} value={scope} disabled={busy}
+            onPick={(v) => setScope(v ?? 'all')} />}
           {here && <span className="contents" title={here.refactor_pinned ? '이 모드의 조사를 시작할 때 고른 조사 모델 — 모드를 바꾸면 풀린다' : undefined}>
             <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>}
           <Btn onClick={() => setPlanning(true)}

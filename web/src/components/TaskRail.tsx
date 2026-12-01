@@ -5,13 +5,13 @@ import { AppWindow, FolderGit2, Plus, Repeat, Settings as Gear } from 'lucide-re
 import { Btn, Modal } from '@/components/Modal'
 import { Picker } from '@/components/Toolbar'
 import type { Item } from '@/components/Toolbar'
-import type { Options, Pr } from '@/lib/api'
+import type { Intake, Options, Pr } from '@/lib/api'
+import { Entrances, MainStatus, RAIL_GROUPS, railGroup } from '@/components/Maintenance'
 import type { Elsewhere, Group, Phase, Task } from '@/lib/tasks'
 import { cn } from '@/lib/utils'
 import { ModeSwitch, OneshotIcon } from '@/components/OneshotWindow'
 import { ProviderUsage } from '@/components/ProviderUsage'
 import { UpdateCard } from '@/components/UpdateCard'
-import { MainVerifyCard } from '@/components/VerifyMain'
 
 /** What the middle pane shows. */
 export type View = 'chat' | 'map' | 'architecture' | 'suite' | 'projects'
@@ -33,6 +33,9 @@ type Props = {
   onNew: () => void
   /** Delete a worktree even while it runs: what runs is stopped first. */
   onRemove: (path: string) => void
+  /** The maintenance app's window: its two entrances, its tasks by stage, and where main stands. */
+  maintenance?: boolean
+  onIntake?: (kind: Intake) => void
 }
 
 type Target = { path: string; name: string; shared: boolean }
@@ -122,7 +125,8 @@ export function TaskRail(props: Props) {
   return (
     <aside className="flex h-full min-h-0 flex-col border-r border-sidebar-border bg-sidebar">
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-sidebar-border px-3 max-[1280px]:justify-center max-[1280px]:px-0">
-        <span className={cn('font-heading text-[15px] font-semibold', WIDE)}>wiki-agent</span>
+        <span className={cn('font-heading text-[15px] font-semibold', WIDE)}>
+          wiki-agent{props.maintenance && <span className="ml-1.5 text-wait">유지보수</span>}</span>
         <span className="flex items-center">
           {WINDOWS && (
             <button type="button" aria-label="새 창" title="새 창 — 다른 프로젝트를 나란히 본다" onClick={newWindow}
@@ -137,6 +141,11 @@ export function TaskRail(props: Props) {
         </span>
       </div>
 
+      {props.maintenance ? <>
+        <div className={cn('shrink-0 border-b border-sidebar-border p-3', WIDE)}><Entrances onIntake={props.onIntake!} /></div>
+        <div className={cn('flex shrink-0 flex-col items-center gap-1 border-b border-sidebar-border py-2', NARROW)}>
+          <Entrances folded onIntake={props.onIntake!} /></div>
+      </> : <>
       <div className={cn('shrink-0 space-y-2 border-b border-sidebar-border p-3', WIDE)}>
         <div className="rail-primary space-y-2">
         <ModeSwitch mode="main" />
@@ -206,12 +215,23 @@ export function TaskRail(props: Props) {
           )}
         </button>
       </div>
+      </>}
 
       <nav aria-label="작업" className="min-h-0 flex-1 overflow-y-auto px-2 py-2 max-[1280px]:px-1">
         {tasks.length === 0 && (
           <p className={cn('px-2 py-1 text-[12.5px] text-faint', WIDE)}>아직 작업이 없다.</p>
         )}
-        {GROUPS.map((g) => {
+        {props.maintenance && [...RAIL_GROUPS, '명세 없음' as const].map((label) => {
+          const list = tasks.filter((t) => (t.spec ? railGroup(t.spec) : '명세 없음') === label)
+          return list.length > 0 && (
+            <div key={label} className="mb-2">
+              <Label>{label}</Label>
+              {list.map((t) => <Row key={t.key} task={t} selected={t.key === selected} onSelect={props.onSelect}
+                onMenu={onMenu(t)} />)}
+            </div>
+          )
+        })}
+        {!props.maintenance && GROUPS.map((g) => {
           const list = tasks.filter((t) => t.group === g.id)
           return list.length > 0 && (
             <div key={g.id} className="mb-2">
@@ -234,8 +254,7 @@ export function TaskRail(props: Props) {
         )}
       </nav>
 
-      <MainVerifyCard />
-      <UpdateCard />
+      {props.maintenance ? <MainStatus /> : <UpdateCard />}
       <ProviderUsage />
 
       {menu && (
