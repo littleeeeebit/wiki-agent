@@ -882,6 +882,17 @@ def test_forward_updates_main_when_it_is_open_in_another_checkout(world):
     assert git(world.repo, "rev-parse", "main") == git(world.origin, "rev-parse", "main")
 
 
+def test_forward_leaves_the_maintenance_clone_to_its_update_card(world, monkeypatch):
+    spec = pr_spec(world, "maintenance-merge", 12)
+    world.hub.squash(12)
+    before = git(world.repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(loop.channels, "MAINTENANCE", True)
+    monkeypatch.setattr(loop.channels, "WIKI", world.repo)
+    note = loop.forward(world.repo, "main", task_branch=spec["id"])
+    assert "뒤처짐" not in note, "not a blocked cleanup"
+    assert git(world.repo, "rev-parse", "HEAD") == before, "never past what the main app came up on"
+
+
 def test_forward_preserves_unpublished_main_and_reports_pending(world):
     unpublished = commit(world.repo, "unpublished.txt")
     assert loop.forward(world.repo, "main").startswith("원본이 뒤처짐")

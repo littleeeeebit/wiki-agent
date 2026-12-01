@@ -2122,9 +2122,11 @@ def forward(repo: Path, base: str, *, task_branch: str = "", handover: int | Non
     """Fast-forward a clean base, optionally returning from the merged task.
 
     Never switch an unrelated branch or interrupt another turn. The local
-    task branch remains intact, including commits added after publication.
-    """
+    task branch remains intact, including commits added after publication. The maintenance
+    app's own checkout moves only by its update card (plan maintenance, step 5)."""
 
+    if channels.MAINTENANCE and repo.resolve() == channels.WIKI.resolve():
+        return "유지보수 클론은 그대로 둔다 — 메인 앱이 뜬 main 까지 업데이트 카드로 옮긴다"
     try:
         release = hold(work._busy, _lock, str(repo), "", kind="turn")
     except HTTPException:
