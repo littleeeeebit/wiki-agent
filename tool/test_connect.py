@@ -1272,7 +1272,7 @@ def test_the_handover_moves_the_adapter_aside_fast_forwards_and_checks(original)
     assert box(repo) == [] and connect.record("proj")["handover"]["state"] == "완료"
 
 
-def test_the_maintenance_clone_hands_over_only_once_the_main_app_came_up_on_the_merge(original, monkeypatch):
+def test_the_maintenance_clone_handover_waits_until_the_main_app_came_up_on_the_merge(original, monkeypatch):
     repo, merge, _ = original
     commit = merge()
     head, text = git(repo, "rev-parse", "HEAD"), (repo / ".wiki/adapter.toml").read_bytes()
@@ -1283,8 +1283,8 @@ def test_the_maintenance_clone_hands_over_only_once_the_main_app_came_up_on_the_
     with patch.object(specs, "sh", Merged(commit)):
         assert not connect.handover(repo, 7)["ok"]
     untouched(repo, head, text)
-    for broken in ([].get, int.__add__):   # an unreadable record; a number where a commit id belongs
-        monkeypatch.setattr(connect.update, "followed", lambda remote, broken=broken: broken("commit"))
+    for broken in (AttributeError, TypeError):   # an unreadable record; a number where a commit id belongs
+        monkeypatch.setattr(connect.update, "followed", lambda remote, broken=broken: (_ for _ in ()).throw(broken()))
         with patch.object(specs, "sh", Merged(commit)):
             assert not connect.handover(repo, 7)["ok"]
         untouched(repo, head, text)
