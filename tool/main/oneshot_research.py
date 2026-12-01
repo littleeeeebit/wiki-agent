@@ -253,10 +253,10 @@ def apply(repo: str, body: Shown) -> dict:
 
 @router.get("/api/oneshot/spec/{repo}/research/round/{n}")
 def round_text(repo: str, n: int, ts: float) -> dict:
-    folder = store(repo).folder
     read = lambda p: p.read_text(encoding="utf-8") if p.is_file() else ""   # noqa: E731
     with oneshot._lock:   # a new request replaces these files under the same lock: never another research's text
-        shown(repo, ts)   # a run that exists, and the research its screen shows
+        shown(repo, ts)   # a run that exists, and the research its screen shows; only then its folder is resolved
+        folder = store(repo).folder
         return {"research": read(folder / f"round-{n}.md"), "rebut": read(folder / f"rebut-{n}.md"),
                 "dossier": read(folder / "dossier.md")}
 

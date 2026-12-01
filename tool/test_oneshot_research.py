@@ -162,8 +162,10 @@ def test_an_answer_or_round_another_window_replaced_is_refused(building):
     assert refused.value.status_code == 409 and not tell.called
     with pytest.raises(HTTPException):
         oneshot_research.round_text("budget", 1, old)
-    with pytest.raises(HTTPException) as missing:
-        oneshot_research.round_text("no-such-run", 1, old)
+    with pytest.raises(HTTPException) as missing, \
+            patch.object(oneshot_research, "store", side_effect=AssertionError("folder resolved")) as resolved:
+        oneshot_research.round_text("no-such-run", 1, old)   # resolving it could move an older version's folder
+    assert not resolved.called
     assert missing.value.status_code == 404
 
 
