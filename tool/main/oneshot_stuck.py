@@ -33,13 +33,13 @@ def word(spec: dict, value: dict) -> str:
 
 
 def proposal(spec: dict) -> dict | None:
-    """The last escalation's design change the server held for the owner, while the run is stopped on it and no word
-    was said since."""
+    """The last escalation's design change the server held for the owner, while the run is stopped on it at a stage
+    that takes a design word (`oneshot_tell.OPEN`) and no word was said since."""
 
     o = spec["oneshot"]
     last = (spec.get("escalations") or [None])[-1]
     answer = (last or {}).get("answer") or {}
-    if not o.get("stopped") or answer.get("kind") != "person" or answer.get("proposed") != "spec-update" \
+    if not o.get("stopped") or o.get("stage") not in oneshot_tell.OPEN or answer.get("kind") != "person" or answer.get("proposed") != "spec-update" \
             or not isinstance(answer.get("value"), dict):
         return None
     if any(w.get("ts", 0) >= last["ts"] for w in o.get("told") or []):   # the owner answered it with a word
@@ -66,14 +66,18 @@ def apply(repo: str, body: Shown) -> dict:
         return oneshot_tell.take(repo, shown["text"], contract=True)
 
 
+class Running(BaseModel):
+    turn: str   # the work turn the owner's screen shows (`inflight.turn`, a `oneshot_build.Turn`'s token)
+
+
 @router.post("/api/oneshot/spec/{repo}/stop")
-def stop(repo: str) -> dict:
+def stop(repo: str, body: Running) -> dict:
     """The run's running work turn ended, as the task window's stop does; its stage stops where `[재개]` resumes it,
-    and words waiting are taken in then."""
+    and words waiting are taken in then. Only the turn the screen shows: a later one on the same tree is not it."""
 
     path = str(oneshot_spec.spec_of(repo).get("worktree") or "")
     run = work._runs.get(path)
-    if not path or run is None or run.done:
-        raise HTTPException(409, "멈출 작업 턴이 없다")
+    if not path or run is None or run.done or getattr(run, "token", None) != body.turn:
+        raise HTTPException(409, "화면의 작업 턴이 지금 도는 턴이 아니다 — 새로 읽어라")
     work.stop(work.Stop(path=path, turn=run.turn))
     return oneshot_spec.view(oneshot_spec.spec_of(repo))

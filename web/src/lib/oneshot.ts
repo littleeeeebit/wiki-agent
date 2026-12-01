@@ -256,7 +256,8 @@ export const api = {
   // [결함 보고로 돌리기]: the words waiting for the design, reported as defects instead (`oneshot_tell.as_defects`).
   defectsTell: (repo: string) => post(`${base(repo)}/tell/defects`, {}).then(answer),
   // A stuck run (`oneshot_stuck`): its running work turn stopped, and a held proposal put into the design.
-  stop: (repo: string) => post(`${base(repo)}/stop`, {}).then(answer),
+  // `turn`: the work turn the screen shows (`inflight.turn`); the server refuses a later one on the same tree.
+  stop: (repo: string, turn: string) => post(`${base(repo)}/stop`, { turn }).then(answer),
   proposalApply: (repo: string, ts: number) => post(`${base(repo)}/proposal/apply`, { ts }).then(answer),
   // A deep search (`oneshot_research`): asked, resumed after a stop, and its answer put into the design.
   research: (repo: string, text: string) => post(`${base(repo)}/research`, { text }).then(answer),

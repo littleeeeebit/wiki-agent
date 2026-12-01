@@ -185,7 +185,7 @@ function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kind
           <span className="ml-auto">
             <Btn disabled={stopping} onClick={() => {
               setStopping(true); setFault('')
-              api.stop(repo).catch((err) => setFault(String(err))).finally(() => setStopping(false))
+              api.stop(repo, inflight.turn ?? '').catch((err) => setFault(String(err))).finally(() => setStopping(false))
             }}>멈춤</Btn>
           </span>
         )}

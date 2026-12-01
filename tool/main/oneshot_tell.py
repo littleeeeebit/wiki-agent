@@ -179,7 +179,7 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
         # meets them (`diverted`); a run that parks with words waiting shows them, and `[지금 반영]` takes them in.
         if due(o) and not parked(spec):
             start(oneshot_spec.store(repo))
-        elif word.get("answers"):   # the tree or the turn's mark is still held: handed on when it is let go
+        elif word.get("answers") or contract:   # the tree or the turn's mark is still held: handed on when let go
             _waiting[str(spec["worktree"])] = repo
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
@@ -261,14 +261,17 @@ def start(store: oneshot.Store, held=None) -> None:
 
 
 def answered(store: oneshot.Store) -> bool:
-    """A turn that stopped on its question (`asked`) let go: an answer the owner gave while it was still closing,
-    which found the run busy and only queued, goes in now. Words said before the question wait for its answer, and
-    any other stop waits for `[지금 반영]`. True while the answer still waits, held again by another turn."""
+    """A turn that stopped let go: an answer to its question (`asked`), or a proposal the owner applied on the stop
+    it escalated to (`oneshot_stuck.apply`), given while it was still closing, which found the run busy and only
+    queued, goes in now. Words said before the question wait for its answer, and any other stop waits for
+    `[지금 반영]`. True while the word still waits, held again by another turn."""
 
     with oneshot._lock:
         spec = oneshot_spec.spec_of(store.key.removeprefix("spec:"))
         o = spec["oneshot"]
-        if (o.get("stopped") or {}).get("reason") != "asked" or not any(w.get("answers") for w in taken(o)):
+        stop, words = (o.get("stopped") or {}).get("reason"), taken(o)
+        if not (stop == "asked" and any(w.get("answers") for w in words)
+                or stop and stop not in HARD and any(w.get("contract") for w in words)):
             return False
         if parked(spec):
             return True

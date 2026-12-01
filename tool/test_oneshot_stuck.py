@@ -62,15 +62,38 @@ def test_applying_the_proposal_sends_it_as_a_contract_word_and_the_stopped_run_r
     assert oneshot_spec.view(specs.load("budget", oneshot.BRANCH))["proposal"] is None   # answered by that word
 
 
-def test_the_runs_screen_stops_its_running_work_turn_and_refuses_when_none_runs(world):  # noqa: F811
+def test_the_runs_screen_stops_only_the_work_turn_it_shows(world):  # noqa: F811
     at("build", working="build")
     tree = str(specs.load("budget", oneshot.BRANCH)["worktree"])
-    oneshot_build.work._runs[tree] = MagicMock(done=False, turn="t-1")
+    oneshot_build.work._runs[tree] = MagicMock(done=False, turn="t-1", token="shown")
     with patch.object(oneshot_stuck.work, "stop") as stopped:
-        oneshot_stuck.stop("budget")
-    assert stopped.call_args.args[0].path == tree and stopped.call_args.args[0].turn == "t-1"
-    oneshot_build.work._runs[tree] = MagicMock(done=True, turn="t-1")
-    with pytest.raises(HTTPException) as none:
-        oneshot_stuck.stop("budget")
-    assert none.value.status_code == 409
+        oneshot_stuck.stop("budget", oneshot_stuck.Running(turn="shown"))
+        assert stopped.call_args.args[0].path == tree and stopped.call_args.args[0].turn == "t-1"   # the work run's id
+        stopped.reset_mock()
+        for run in (MagicMock(done=False, turn="t-2", token="later"), MagicMock(done=True, turn="t-1", token="shown")):
+            oneshot_build.work._runs[tree] = run   # a later turn on the same tree, or the shown one already over
+            with pytest.raises(HTTPException) as refused:
+                oneshot_stuck.stop("budget", oneshot_stuck.Running(turn="shown"))
+            assert refused.value.status_code == 409
+        assert not stopped.called
     oneshot_build.work._runs.pop(tree, None)
+
+
+def test_a_proposal_is_shown_only_where_a_design_word_is_taken(world):  # noqa: F811
+    at("pr", stopped={"reason": "block", "detail": "x"})
+    held(1000.0)
+    assert oneshot_spec.view(specs.load("budget", oneshot.BRANCH))["proposal"] is None
+
+
+def test_a_proposal_applied_while_its_turn_still_closes_goes_in_when_the_turn_lets_go(world):  # noqa: F811
+    now = time.time()
+    at("build", stopped={"reason": "block", "detail": "x"}, inflight={"role": "build", "turn": "closing", "sent": now})
+    held(now)
+    tree = str(specs.load("budget", oneshot.BRANCH)["worktree"])
+    with patch.object(oneshot_spec, "start") as started:
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=now))
+        assert not started.called and o()["tell_pending"][-1]["contract"]   # the closing turn still holds the run
+        oneshot_spec.saved("budget", oneshot={"inflight": None})   # its end clears its mark
+        oneshot_build.Turn.alive.discard("closing")
+        oneshot_tell.freed(tree)   # and lets the tree go
+        assert started.called
