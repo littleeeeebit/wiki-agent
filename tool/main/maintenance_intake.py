@@ -1,0 +1,132 @@
+"""The maintenance app's `[문제 고치기]` intake (plan step 4): what the main app saw, read from its `raw/`.
+
+Only the maintenance clone serves these routes. They read the main checkout named in `maintenance.json`
+and never write there, so they work while the main app is stopped. The owner picks a repository, then a
+task, then a time window; the context is the task's spec, its last work-log turns, and the rows of
+`errors.jsonl` and the tail of `main.err.log` inside that window. The screen puts it into the problem
+conversation, which writes the spec."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+
+from . import channels
+from .channels import WIKI
+from .verify_main import main_of
+
+router = APIRouter()
+
+TAIL = 2_000_000   # bytes read from the end of a log; a work log reaches tens of MB
+LIMIT = 12_000     # characters of context, so the conversation's first message stays readable
+TASKS = 40
+
+
+def main_raw() -> Path:
+    main = main_of(WIKI) if channels.MAINTENANCE else None
+    if main is None:
+        raise HTTPException(404, "유지보수 앱에서만 메인 기록을 읽는다")
+    return main / "raw"
+
+
+def tail_lines(path: Path) -> list[str]:
+    """The file's last lines, without its first partial one when the read starts mid-file."""
+
+    try:
+        with path.open("rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - TAIL))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    return lines[1:] if size > TAIL else lines
+
+
+def rows(path: Path, since: float) -> list[dict]:
+    out = []
+    for line in tail_lines(path):
+        try:
+            row = json.loads(line)
+            if float(row.get("ts") or 0) >= since:
+                out.append(row)
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return out
+
+
+def spec_files(raw: Path, repo: str) -> list[Path]:
+    folder = raw / "specs" / repo
+    if repo != Path(repo).name or not folder.is_dir():
+        raise HTTPException(404, f"메인에 {repo} 저장소 기록이 없다")
+    return sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+@router.get("/api/intake/main")
+def listing() -> dict:
+    """Main's repositories, each with its most recently changed tasks."""
+
+    raw = main_raw()
+    repos = []
+    for folder in sorted(p for p in (raw / "specs").glob("*") if p.is_dir()):
+        tasks = []
+        for path in spec_files(raw, folder.name)[:TASKS]:
+            try:
+                spec = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue   # a spec being written, or one a power loss zeroed: not offered
+            tasks.append({"id": spec.get("id", path.stem), "state": spec.get("state", ""),
+                          "goal": spec.get("goal", ""), "at": path.stat().st_mtime})
+        repos.append({"repo": folder.name, "tasks": tasks})
+    return {"repos": repos}
+
+
+def work_log(raw: Path, spec: dict) -> Path | None:
+    """The task's work log as the main app names it (`work.record`)."""
+
+    if spec.get("workspace_mode") == "branch":
+        return raw / "work" / spec["repo"] / f"{spec['id']}.jsonl"
+    tree = spec.get("worktree")
+    return raw / "work" / Path(tree).parent.name / f"{Path(tree).name}.jsonl" if tree else None
+
+
+def context(repo: str, task: str | None, minutes: int) -> str:
+    raw = main_raw()
+    since = time.time() - minutes * 60
+    parts = [f"## 메인 앱 기록 — {repo}{' / ' + task if task else ''}, 최근 {minutes}분"]
+    spec = None
+    if task:
+        path = raw / "specs" / repo / f"{task}.json"
+        if task != Path(task).name or not path.is_file():
+            raise HTTPException(404, f"메인에 {repo}/{task} 작업이 없다")
+        try:
+            spec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, f"메인의 {repo}/{task} 명세를 읽지 못했다 — {exc}") from exc
+        parts.append("### 명세\n" + json.dumps({k: spec.get(k) for k in ("id", "state", "goal", "done", "stopped", "fault")
+                                                 if spec.get(k)}, ensure_ascii=False, indent=1))
+        log = work_log(raw, spec)
+        turns = [r for r in rows(log, since) if r.get("role") in ("user", "assistant")] if log else []
+        if turns:
+            parts.append("### 작업 기록 (마지막 턴들)\n" + "\n".join(
+                f"- {r['role']}{' · 오류 ' + r['error'] if r.get('error') else ''}: {str(r.get('text', ''))[:600]}"
+                for r in turns[-8:]))
+    errors = [r for r in rows(raw / "errors.jsonl", since)
+              if r.get("repo") in (None, repo) and (not task or r.get("spec") in (None, task))]
+    if errors:
+        parts.append("### errors.jsonl\n" + "\n".join(
+            f"- {r.get('source', '')} {r.get('type', '')}: {str(r.get('error', ''))[:300]}" for r in errors[-15:]))
+    err = raw / "main.err.log"
+    if err.is_file() and err.stat().st_mtime >= since and (lines := tail_lines(err)[-40:]):
+        parts.append("### main.err.log (끝)\n```\n" + "\n".join(lines) + "\n```")
+    if len(parts) == (2 if spec else 1):
+        parts.append("이 시간 범위에 남은 오류나 작업 기록이 없다.")
+    text = "\n\n".join(parts)
+    return text if len(text) <= LIMIT else text[:LIMIT] + "\n…(잘림)"
+
+
+@router.get("/api/intake/main/context")
+def main_context(repo: str, task: str | None = None, minutes: int = 60) -> dict:
+    return {"text": context(repo, task or None, max(5, min(minutes, 7 * 24 * 60)))}

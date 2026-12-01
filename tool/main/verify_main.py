@@ -69,6 +69,17 @@ def verdicts(clone: Path, task: str) -> list[dict]:
 
 # ---- the maintenance app's side ----
 
+def unverified(spec: dict, head: str) -> str:
+    """Why a maintenance problem fix may not merge at `head` yet: it needs the owner's `해결됨` on that very
+    commit in the main app (plan step 4). A feature, or any task outside the maintenance app, merges as before."""
+
+    if not channels.MAINTENANCE or (spec.get("source") or {}).get("kind") != "problem":
+        return ""
+    if any(v.get("verdict") == "해결됨" and v.get("commit") == head for v in verdicts(WIKI, spec["id"])):
+        return ""
+    return f"문제 고치기는 메인에서 이 커밋({head[:8]})을 [해결됨] 으로 판정해야 머지한다"
+
+
 def ask(clone: Path, task: str, tree: Path, branch: str) -> dict:
     """Leave the request for `task`'s committed head in the main checkout."""
 

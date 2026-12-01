@@ -478,6 +478,8 @@ class Say(BaseModel):
     propose: bool = False    # `[후보 내기]`: the server gathers the materials
     # The documentation scope retrieval is narrowed to (reliability PR 3). None: every audience, as before.
     audiences: list[Literal["product", "hooks", "jev"]] | None = Field(None, min_length=1)
+    # The maintenance app's entrance this conversation came through: the specs it writes carry it.
+    kind: Literal["problem", "feature"] | None = None
 
 
 class Config(BaseModel):
@@ -960,7 +962,7 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
                     cited = {c["evidence_id"]: c for c in verification["citations"]}
                     accepted = {e: cited[c] for e, c in out["evidence_ids"].items() if c in cited}
                     source = {"focus": cid, "turn": time.time(), "session": metadata.get("session_id", ""),
-                              "author": author(cfg, metadata)}
+                              "author": author(cfg, metadata), **({"kind": body.kind} if body.kind else {})}
                     if cid == "refactor":
                         source["refactor_mode"] = cfg.get("refactor_mode", "preserve")
                         source["refactor_generation"] = cfg.get("refactor_generation", 0)
@@ -1001,7 +1003,7 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
                     reply[0], found = specs.blocks(reply[0])
                     found = asked_first(cid, found, cfg["model"] or "")
                     source = {"focus": cid, "turn": time.time(), "session": metadata.get("session_id", ""),
-                              "author": author(cfg, metadata)}
+                              "author": author(cfg, metadata), **({"kind": body.kind} if body.kind else {})}
                     if cid == "refactor":
                         source["refactor_mode"] = cfg.get("refactor_mode", "preserve")
                         source["refactor_generation"] = cfg.get("refactor_generation", 0)

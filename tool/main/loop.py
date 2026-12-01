@@ -29,7 +29,7 @@ from common.paths import RAW
 from workspace import adopt, base_branch, checkout, folder_for, holder, merged, remove, worktrees
 
 from . import (channels, connect, decisions, knowledge, maintenance, oneshot_profile, pr_text, prerequisite_review, query,
-               refactor_run, review_contract, runtime, specs, sweep, verification, work)
+               refactor_run, review_contract, runtime, specs, sweep, verification, verify_main, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .review_result import (  # noqa: F401 -- preserve the loop protocol API
     FIRST, FINDING, FENCE, META, bare, parse, described, block, disposed,
@@ -2500,6 +2500,8 @@ def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) ->
         if not verification.cloud(spec):
             kick(repo.name, sid)
         raise HTTPException(409, "리뷰 뒤 새 커밋 — 새 라운드를 받는다")
+    if unchecked := verify_main.unverified(spec, allowed["head"]):
+        raise HTTPException(409, unchecked)
     path = Path(spec.get("worktree") or repo)
     if verification.cloud(spec):
         try:
