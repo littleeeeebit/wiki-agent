@@ -10,6 +10,10 @@ and the update check reports `verifying` rather than a branch that is not
 `main`. `[해결됨]` and `[안 됨]` both write the verdict to the clone's
 `raw/verify/<task>.jsonl`, check `main` out again and restart.
 
+Step 5: each time the main app starts on `main`, `record_ran` writes that commit
+to `raw/main-ran.json`; the maintenance app's update offer goes no further
+(`update.followed`).
+
 Every message is Korean: the owner reads them on the cards.
 """
 
@@ -33,6 +37,7 @@ router = APIRouter()
 REQUEST = "verify-request.json"
 VERIFYING = "verifying.json"
 VERDICTS = ("해결됨", "안 됨")
+RAN = "main-ran.json"   # the `main` commit the main app last started on: as far as the maintenance app follows
 
 
 def git(root: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
@@ -99,6 +104,20 @@ def ask(clone: Path, task: str, tree: Path, branch: str) -> dict:
 
 
 # ---- the main app's side ----
+
+def record_ran() -> None:
+    """The main app came up on `main` at the commit it loaded: the maintenance app may move to it.
+    Not while a fix is tried, not on another branch, not in the maintenance app itself."""
+
+    if channels.MAINTENANCE or update.PACKAGED or not update.STARTED or (WIKI / "raw" / VERIFYING).is_file():
+        return
+    if git(WIKI, "branch", "--show-current", timeout=10).stdout.strip() == "main":
+        write(WIKI / "raw" / RAN, {"commit": update.STARTED, "at": time.time()})
+
+
+def ran_on(main: Path) -> str:
+    return (read(main / "raw" / RAN) or {}).get("commit") or ""
+
 
 def state(main: Path) -> dict:
     return {"request": read(main / "raw" / REQUEST), "verifying": read(main / "raw" / VERIFYING)}

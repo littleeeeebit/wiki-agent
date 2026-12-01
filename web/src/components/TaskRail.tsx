@@ -254,7 +254,8 @@ export function TaskRail(props: Props) {
         )}
       </nav>
 
-      {props.maintenance ? <MainStatus /> : <UpdateCard />}
+      {props.maintenance && <MainStatus />}
+      <UpdateCard />
       <ProviderUsage />
 
       {menu && (

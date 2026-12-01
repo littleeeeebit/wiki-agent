@@ -1,5 +1,6 @@
 """The update card: a moved `origin/main` is offered, pulled, then waits for a restart."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -9,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from main import app as main_app
-from main import update
+from main import update, verify_main
 
 
 def git(where, *args):
@@ -266,3 +267,39 @@ def test_later_is_kept_by_the_server_across_windows(checkouts):
     assert client.post("/api/update/later", json={"remote": remote}).json()["later"] == remote
     assert update.status()["later"] == remote, "a window on a new port reads the same answer"
     assert client.post("/api/update/later", json={"remote": "../x"}).status_code == 422
+
+
+def test_the_maintenance_app_follows_only_what_the_main_app_started_on(checkouts, tmp_path, monkeypatch):
+    """Plan maintenance step 5: the offer and the pull stop at the `main` commit the main app came up on."""
+
+    local, other = checkouts
+    main = tmp_path / "main"
+    (main / "raw").mkdir(parents=True)
+    (local / "maintenance.json").write_text(json.dumps({"main": str(main)}), encoding="utf-8")
+    monkeypatch.setattr(update.channels, "MAINTENANCE", True)
+    for subject in ("second", "third"):
+        git(other, "commit", "-q", "--allow-empty", "-m", subject)
+        git(other, "push", "-q", "origin", "HEAD:main")
+    second = git(other, "rev-parse", "HEAD~1")
+    assert update.status(force=True)["state"] == "current", "nothing is offered before the main app started on one"
+    assert update.apply()["state"] == "current" and git(local, "log", "-1", "--format=%s") == "first"
+
+    verify_main.write(main / "raw" / verify_main.RAN, {"commit": second, "at": 1})
+    found = update.status(force=True)
+    assert found["state"] == "available" and found["follows_main"]
+    assert [c["subject"] for c in found["commits"]] == ["second"]
+    assert update.apply()["state"] == "ready"
+    assert git(local, "log", "-1", "--format=%s") == "second", "never past what the main app ran"
+
+
+def test_the_main_app_records_the_main_commit_it_came_up_on(checkouts, monkeypatch):
+    local, _ = checkouts
+    monkeypatch.setattr(verify_main, "WIKI", local)
+    monkeypatch.setattr(verify_main.channels, "MAINTENANCE", False)
+    (local / "raw").mkdir()
+    (local / "raw" / verify_main.VERIFYING).write_text("{}", encoding="utf-8")
+    verify_main.record_ran()
+    assert not (local / "raw" / verify_main.RAN).exists(), "a fix being tried is not main"
+    (local / "raw" / verify_main.VERIFYING).unlink()
+    verify_main.record_ran()
+    assert verify_main.ran_on(local) == update.STARTED

@@ -175,13 +175,13 @@ layout: two columns of task-first work, with the conversation demoted to a drawe
 
 | Area | Position | Why there |
 | --- | --- | --- |
-| Rail | Left `15rem` | `[문제 고치기]` (primary) and `[기능 추가]` on top. Tasks grouped by stage: 멈춤, 머지 가능, 메인 확인 대기, 리뷰 중, 구현 중, 명세 대기. The main app's branch and commit (or the fix it is trying) at the bottom, then CLI limits |
+| Rail | Left `15rem` | `[문제 고치기]` (primary) and `[기능 추가]` on top. Tasks grouped by stage: 멈춤, 머지 가능, 메인 확인 대기, 리뷰 중, 구현 중, 명세 대기. The main app's branch and commit (or the fix it is trying) at the bottom, then the update offer, which goes only as far as the `main` commit the main app last started on, then CLI limits |
 | Task | `1fr` (`1.2fr` with the drawer open) | The stage stepper 명세─구현─리뷰─메인 확인─머지 and one `다음` line with that stage's button; from 리뷰 on it holds `[메인에서 확인]` and the verdict history. Then [Agent · Review] |
 | 참고 drawer | Right `1fr`, closed by default | `[참고 ▸]` in the task header opens it: 명세 작성 and 위키 focuses, map, structure, suite. An entrance opens it on 명세 작성 with its text filled in |
 
 `메인 확인` is optional (dashed) for a feature and required for a problem fix,
 whose merge waits for `해결됨` on the head the review allowed. The window has no
-mode switch, project picker, document scope, update card, connection badge,
+mode switch, project picker, document scope, connection badge,
 or 다음 작업/리팩터링/회고 focuses.
 
 In the main window, the main-verify card floats at the top centre over every
