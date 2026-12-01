@@ -153,7 +153,11 @@ refused.
 ### The backend runs, and is measured before the review
 
 Every build turn ends on the measurement contract
-(`tool/prompts/oneshot-measure-contract.md`). The build agent commits
+(`tool/prompts/oneshot-measure-contract.md`). It also carries three rules
+the owner never has to say: a watchdog or timeout that fires is fixed at
+its cause, never by loosening it; the program logs every request and step
+with its start, end, attempt, result and error; a repair rebuilds only what
+changed, never from scratch. The build agent commits
 `.wiki/measure.json` with five parts.
 
 - `serve`: a command that starts the backend headless, and its local health

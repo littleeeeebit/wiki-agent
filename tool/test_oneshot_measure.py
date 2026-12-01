@@ -257,6 +257,9 @@ def test_a_failed_measurement_or_a_refusal_is_repaired_by_the_build_agent_inside
     measure.measure("budget", "owner")
     assert o()["stage"] == "measure" and o()["fix"] == "measure" and o()["measures"][-1]["status"] == "failed"
     assert sent[-1][1] == "build" and "total_ok=False" in sent[-1][2] and "measure.json" in sent[-1][2]
+    # The owner, 2026-12-01: every repair fixes the cause, logs everything and rebuilds only what changed, unasked.
+    assert all(rule in sent[-1][2] for rule in ("Fix the cause, never the watch", "Every record in the log",
+                                                "Rebuild only what changed"))
     # The same HEAD comes back with no commit: refused before any gate, by the build's own check.
     then = check(tree, "고쳤다.\n" + report())
     assert o()["stage"] == "measure" and not o()["attempts"] and then is not None   # sent back, never counted
