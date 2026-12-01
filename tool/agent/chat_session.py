@@ -63,6 +63,8 @@ QUESTIONS = {"AskUserQuestion", "requestUserInput"}
 WRITES_PATH = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
                "NotebookEdit": "notebook_path"}
 DECLINED = "The person declined this."
+# What the Claude CLI sends when a reply reaches the output ceiling, before the model writes on.
+LIMIT_HIT = "Output token limit hit."
 # How each host asks, chosen when its process starts: one session object can
 # move between hosts (`reconfigure`). Codex's `request_user_input` is a
 # default-mode experiment that asked one thin question in ten turns, so Codex
@@ -998,6 +1000,9 @@ class ChatSession:
         # The CLI continues past a response its safeguards stopped and ends the
         # turn with an ordinary result, so the refusal is only seen here.
         refused = limited = False
+        # A reply past the output ceiling: the CLI sends `LIMIT_HIT` and the model writes on, up to three times. Its
+        # `result` holds the last piece only, so what came before each cut (`head`) is joined in front of it.
+        said, head = "", ""
         proc = self._proc
         while True:
             # A background task runs silent for as long as it needs — a test
@@ -1275,6 +1280,7 @@ class ChatSession:
                 if progress.strip() and ev.get("parent_tool_use_id"):
                     yield Event("tool", f"Background · {progress}"[:4000], {"tool": "background"})
                 elif progress.strip():
+                    said += progress
                     yield Event("progress", progress)
                 for block in blocks:
                     if block.get("type") == "tool_use":
@@ -1287,6 +1293,7 @@ class ChatSession:
                     yield event
 
             elif kind == "user" and ev.get("isReplay") and not ev.get("isSynthetic"):
+                said = head = ""   # the owner spoke: what follows answers that, pieces of the old reply included
                 with self._steering:
                     if not self._prompt_seen:
                         self._prompt_seen = True
@@ -1294,6 +1301,12 @@ class ChatSession:
                         self._unread -= 1
 
             elif kind == "user":
+                top = not ev.get("parent_tool_use_id")   # a child's messages never touch the parent's answer
+                if top and ev.get("isSynthetic") and any(str(b.get("text") or "").startswith(LIMIT_HIT)
+                                                         for b in _blocks(ev.get("message") or {})):
+                    head, said = head + said, ""
+                    continue
+                said, head = ("", "") if top else (said, head)   # the answer is what follows the last tool
                 for block in _blocks(ev.get("message") or {}):
                     if block.get("type") == "tool_result":
                         content = block.get("content") or ""
@@ -1305,6 +1318,10 @@ class ChatSession:
                                     {"tool": "tool_result", "tool_use_id": block.get("tool_use_id"), **_result_meta(ev)})
 
             elif kind == "result":
+                # The pieces belong to this result alone: the settle check, a held answer and `done` read it whole.
+                if head and not ev.get("is_error"):
+                    ev = {**ev, "result": head + str(ev.get("result") or "")}
+                head = said = ""
                 if not ev.get("is_error"):
                     origin = ev.get("origin") or {}
                     injected = origin.get("kind") == "task-notification" or (not origin and replay_human is False)
