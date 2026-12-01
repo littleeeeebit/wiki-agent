@@ -80,8 +80,8 @@ def newest(text: str, budget: int) -> str:
 
 
 def materials(repo: str) -> str:
-    """The raw record the dossier is built from: the owner's words, the measurements, and the build's commits since
-    the approved design (`design_head`), each within its own `BUDGET`."""
+    """The raw record the dossier is built from: the owner's words, the measurements, and every commit of the build
+    since its worktree started (`start_head`), each within its own `BUDGET`."""
 
     spec = oneshot_spec.spec_of(repo)
     o = spec["oneshot"]
@@ -91,13 +91,13 @@ def materials(repo: str) -> str:
     measures = "\n".join(f"- #{m.get('n')} {when(m.get('ts', 0))} build `{str(m.get('head', ''))[:8]}` "
                          f"{m.get('status')}: {str(m.get('error') or '')[:300]} {str(m.get('notes') or '')[:600]}"
                          for m in o.get("measures") or [])
-    since = [f"{o['design_head']}..HEAD"] if o.get("design_head") else []
+    since = [f"{spec['start_head']}..HEAD"] if spec.get("start_head") else []   # fixed across design rewrites
     log = specs.sh(["git", "log", "--reverse", "--format=%h %ad %s", "--date=format:%m-%d %H:%M", *since],
                    Path(spec["worktree"])).stdout or ""
     return "\n".join([
         "## The owner's words, oldest first (D = a defect seen in the running program, W = a design word)", "",
         newest(words, BUDGET["words"]), "", "## Every measurement", "", newest(measures, BUDGET["measures"]), "",
-        "## Every build commit since the approved design, oldest first", "", newest(log.strip(), BUDGET["commits"])])
+        "## Every build commit, oldest first", "", newest(log.strip(), BUDGET["commits"])])
 
 
 def verdict(final: str, streamed: str) -> dict:
@@ -154,7 +154,9 @@ def run(repo: str) -> None:
                    "# What the critic sent back", "\n".join(f"- {i}" for i in last["verdict"]["items"])] if last else [])])
             final, meta, _ = oneshot.ask(s, "research", oneshot.prompt("research"), text, where, tools=RESEARCH_TOOLS)
             said = word(final, meta.get("streamed", ""))
-            (folder / f"round-{n}.md").write_text(final.strip() + "\n", encoding="utf-8", newline="\n")
+            # every message of the turn, not only its last: the findings and sources the critic and owner read
+            (folder / f"round-{n}.md").write_text((meta.get("streamed") or final).strip() + "\n", encoding="utf-8",
+                                                  newline="\n")
             entry = {"n": n, "word": said, "research": meta.get("asked"), "ts": time.time()}
             s.put(state="rebut", rounds=[*rounds, entry])
             final, meta, _ = oneshot.ask(
@@ -162,7 +164,8 @@ def run(repo: str) -> None:
                 "\n\n".join(["# The dossier", dossier.read_text(encoding="utf-8"), f"# Research round {n}",
                              (folder / f"round-{n}.md").read_text(encoding="utf-8")]), where, tools=REBUT_TOOLS)
             judged = verdict(final, meta.get("streamed", ""))
-            (folder / f"rebut-{n}.md").write_text(final.strip() + "\n", encoding="utf-8", newline="\n")
+            (folder / f"rebut-{n}.md").write_text((meta.get("streamed") or final).strip() + "\n", encoding="utf-8",
+                                                  newline="\n")
             rounds = [*rounds, {**entry, "verdict": judged, "rebut": meta.get("asked")}]
             if judged["converged"] or n >= MAX_ROUNDS:
                 s.put(state="done", rounds=rounds, converged=judged["converged"], error=None)
@@ -182,6 +185,8 @@ def begin(repo: str, check=lambda r: None) -> None:
 
     key = f"research:{repo}"
     with oneshot._lock:
+        if runtime.stopping.is_set():   # shutdown has taken its worker list: nothing new starts or is replaced
+            raise HTTPException(503, "서버가 종료 중이다. 다시 시작한 뒤 이어가라")
         alive = oneshot._workers.get(key)
         if alive is not None and alive.is_alive():
             raise HTTPException(409, "딥서칭이 이미 돌고 있다")
@@ -248,11 +253,12 @@ def apply(repo: str, body: Shown) -> dict:
 
 @router.get("/api/oneshot/spec/{repo}/research/round/{n}")
 def round_text(repo: str, n: int, ts: float) -> dict:
-    shown(repo, ts)   # a run that exists, and the research its screen shows
     folder = store(repo).folder
     read = lambda p: p.read_text(encoding="utf-8") if p.is_file() else ""   # noqa: E731
-    return {"research": read(folder / f"round-{n}.md"), "rebut": read(folder / f"rebut-{n}.md"),
-            "dossier": read(folder / "dossier.md")}
+    with oneshot._lock:   # a new request replaces these files under the same lock: never another research's text
+        shown(repo, ts)   # a run that exists, and the research its screen shows
+        return {"research": read(folder / f"round-{n}.md"), "rebut": read(folder / f"rebut-{n}.md"),
+                "dossier": read(folder / "dossier.md")}
 
 
 class Settings(BaseModel):

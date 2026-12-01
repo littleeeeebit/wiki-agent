@@ -167,8 +167,8 @@ def test_an_answer_or_round_another_window_replaced_is_refused(building):
     assert missing.value.status_code == 404
 
 
-def test_the_owners_words_survive_a_commit_history_past_its_budget_and_commits_start_at_the_design(building):
-    oneshot_spec.saved("budget", oneshot={"design_head": "d" * 40})
+def test_the_owners_words_survive_a_commit_history_past_its_budget_and_commits_start_at_the_worktree(building):
+    oneshot_spec.saved("budget", start_head="d" * 40, oneshot={"design_head": "e" * 40})   # a later design rewrite
     long = "\n".join(f"abc{n:04d} 12-01 10:00 commit subject number {n}" for n in range(20_000))
     with patch.object(oneshot_research.specs, "sh", return_value=type("Done", (), {"stdout": long})()) as sh:
         text = oneshot_research.materials("budget")
@@ -187,3 +187,27 @@ def test_a_verdict_that_contradicts_itself_or_is_malformed_is_refused(found):
 def test_a_design_word_that_is_not_text_is_refused(found):
     with pytest.raises(ValueError):
         oneshot_research.word(f"```oneshot-word\n{json.dumps(found)}\n```", "")
+
+
+def test_nothing_starts_or_is_replaced_once_shutdown_has_begun(building):
+    requested("앞의 요청")
+    with patch.object(oneshot_research.runtime.stopping, "is_set", return_value=True):
+        with pytest.raises(HTTPException) as refused:
+            requested("종료 중의 요청")
+    assert refused.value.status_code == 503 and o()["research"]["direction"] == "앞의 요청"
+
+
+def test_the_round_file_keeps_every_message_of_the_research_turn(building):
+    requested()
+    findings = "## findings\nhttps://github.com/someone/repo/blob/main/pipeline.py\n\n" + word("w")
+    calls = []
+
+    def ask(store, role, system, text, where=None, images=(), tools=oneshot.TOOLS, hide=None, halt=None):
+        calls.append(text)
+        final = {1: "# dossier", 2: word("w"), 3: verdict(True)}[len(calls)]
+        return final, {"streamed": findings if len(calls) == 2 else final, "asked": {}}, False
+
+    with patch.object(oneshot, "ask", ask):
+        oneshot_research.run("budget")
+    assert "someone/repo" in calls[2]   # the critic read the findings, not only the last message
+    assert "someone/repo" in oneshot_research.round_text("budget", 1, o()["research"]["ts"])["research"]
