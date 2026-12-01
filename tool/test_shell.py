@@ -82,6 +82,29 @@ def test_a_name_or_failed_probe_is_not_a_version(monkeypatch, failure):
         shell.chosen()
 
 
+def test_a_new_process_reuses_the_probe_until_an_executable_changes(monkeypatch, tmp_path):
+    """Each hook is a new process: the probe is kept on disk, keyed by the executables themselves."""
+    calls = []
+    exes = {name: tmp_path / f"{name}.exe" for name in ("pwsh", "powershell")}
+    for exe in exes.values():
+        exe.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(shell, "PROBED", tmp_path / "probed.json")
+    monkeypatch.setattr(shutil, "which", lambda name: str(exes[name]) if name in exes else None)
+
+    def run(argv, **kwargs):
+        calls.append(Path(argv[0]).stem)
+        return subprocess.CompletedProcess(argv, 0, "7.6.1" if "pwsh" in argv[0] else "5.1.1", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(shell, "_detected", None)
+    assert shell.chosen().major == 7 and len(calls) == 2
+    monkeypatch.setattr(shell, "_detected", None)   # the next hook process
+    assert shell.chosen().executable == str(exes["pwsh"]) and len(calls) == 2, "recalled, not probed"
+    exes["pwsh"].write_text("upgraded", encoding="utf-8")
+    monkeypatch.setattr(shell, "_detected", None)
+    assert shell.chosen().major == 7 and len(calls) == 4, "a changed executable is probed again"
+
+
 def test_a_probe_that_timed_out_is_asked_again_rather_than_kept(monkeypatch):
     calls = []
     monkeypatch.setattr(shell, "_detected", None)
