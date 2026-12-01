@@ -40,7 +40,12 @@ model. It is appended to `told` marked `defect` and to `defects_pending`:
 - A running build turn gets it at once, framed as an observed defect to fix
   in that turn, and it leaves `defects_pending`.
 - A running measurement is halted with the `told` mark, and its hand-off
-  starts the repair rather than a rewrite.
+  starts the repair rather than a rewrite, even when ending its program
+  failed (the failure goes to the error log; the next launch waits on what
+  is left, as after any unproven end).
+- A measurement started while defects wait (`[실측 시작]` after a stop)
+  starts their repair instead: a build is never measured again before the
+  defects the owner saw in it are repaired.
 - A run resting at the measurement, parked as below, starts the repair turn
   at once (`fix: "measure"`), as a failed measurement does.
 - Anywhere else it waits; the next build turn starts and clears

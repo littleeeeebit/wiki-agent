@@ -914,6 +914,30 @@ def test_a_failed_copy_still_removes_the_scripts_folder_and_leaves_no_partial_re
     assert why and sorted(p.name for p in (tmp_path / "m2").iterdir()) == []   # no report and no `.part` left
 
 
+def test_a_defect_reported_mid_measurement_reaches_the_repair_even_when_the_teardown_fails(at_measure):
+    # vtuber-ko-dub 12-01 14:47: the owner's defect stopped the run, its program's end was not proven, the run
+    # stopped on that error, and the next start measured the same build again with the defect still waiting.
+    from main import oneshot_tell
+    given()
+    halt = measure.Halted()
+
+    def told_then_failed(*a):
+        halt.told = True
+        halt.flag()
+        raise RuntimeError("PC 프로그램을 끝내지 못했다 — no exit proven for pid 8360")
+
+    handed = []
+    with patch.dict(measure.HALTS, {"budget": halt}), patch.object(measure.product, "served", told_then_failed), \
+            patch.object(oneshot_tell, "handoff", lambda store: handed.append(store.key) or True):
+        measure.measure("budget", "owner")
+    assert handed and not o().get("stopped")
+    oneshot_spec.saved("budget", oneshot={"working": None, "defects_pending": [{"text": "원음이 들린다"}]})
+    sent = []
+    with patch.object(measure.oneshot_build, "send", lambda repo, stage, text, held=None: sent.append(stage)):
+        measure.start("budget", measure.Start(head=o()["built_head"]))   # never the same build measured again
+    assert sent == ["build"] and o()["fix"] == "measure" and o()["working"] == "build"
+
+
 def test_an_unforeseen_failure_of_the_run_still_says_why_its_folder_remains(at_measure, tmp_path):
     given()
     with patch.object(measure.product, "served", lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))), \
