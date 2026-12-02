@@ -1,6 +1,7 @@
 {
   "implementationRevision": "840cbd2063df8548f87fd7f2d101b11a9022fe3a",
   "releaseSourceRevision": "217e498c1e354d0cb5594028845b1180d058421c",
+  "round2Capture": "docs/release-review-captures.json",
   "impact": {
     "comparison": "git diff --name-status 217e498c..840cbd20",
     "changedPaths": [

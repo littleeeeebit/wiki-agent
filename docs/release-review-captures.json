@@ -1,0 +1,305 @@
+{
+  "evidenceType": "Implementation-captured, allowlisted execution data for local review",
+  "testedHead": "175d20a4208ba295ae6a43148f50aa75919a58ca",
+  "laterCommitScope": "Only the two review evidence JSON files change after testedHead",
+  "releaseSource": "217e498c1e354d0cb5594028845b1180d058421c",
+  "executionOwnership": "The local server runs the declared round gate. Registered runtime execution is Cloud-only; these captures are not server attestations.",
+  "impactComparison": {
+    "command": "git diff --exit-code 217e498c 175d20a4 -- android web tool/main tool/common tool/agent requirements-chat.txt requirements-hooks.txt",
+    "exitCode": 0,
+    "paths": [
+      "android",
+      "web",
+      "tool/main",
+      "tool/common",
+      "tool/agent",
+      "requirements-chat.txt",
+      "requirements-hooks.txt"
+    ]
+  },
+  "captures": {
+    "offlineAndApi": {
+      "sourceCommit": "175d20a4208ba295ae6a43148f50aa75919a58ca",
+      "python": "3.13.9",
+      "command": "python -m pytest -q tool/test_android_shell.py tool/test_build_public_release.py tool/test_mobile.py",
+      "exitCode": 0,
+      "junit": {
+        "tests": "38",
+        "failures": "0",
+        "errors": "0",
+        "skipped": "0",
+        "time": "23.509"
+      },
+      "api": {
+        "transport": "isolated loopback HTTP fixture",
+        "firstSuccessfulVerification": [
+          {
+            "method": "GET",
+            "route": "/commits/v0.1.18",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/tags/v0.1.18",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/42/assets?per_page=100",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/download/v0.1.18/wiki-agent_0.1.18_x64-setup.exe",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/download/v0.1.18/wiki-agent_0.1.18_x64-setup.exe.sig",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/download/v0.1.18/latest.json",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/latest/download/latest.json",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/download/v0.1.18/wiki-agent-0.1.18.apk",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/download/v0.1.18/android-update.json",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/latest/download/android-update.json",
+            "status": 200,
+            "authorizationHeader": false
+          },
+          {
+            "method": "GET",
+            "route": "/releases/download/v0.1.18/release.json",
+            "status": 200,
+            "authorizationHeader": false
+          }
+        ],
+        "assertCount": 11,
+        "case": "test_public_verifier_uses_anonymous_http_for_inventory_and_both_feeds"
+      },
+      "passedCasesFromJUnit": [
+        "test_android_shell.test_new_window_links_use_existing_navigation_guard_and_require_user_gesture",
+        "test_android_shell.test_tauri_companion_keeps_storage_and_has_no_native_command_grants",
+        "test_android_shell.test_release_build_refuses_replacement_keys_and_keeps_persistent_outputs",
+        "test_android_shell.test_android_codegen_resets_ignored_packaging_inputs_before_cargo",
+        "test_build_public_release.test_candidate_records_only_publishable_assets_and_publisher_status[None]",
+        "test_build_public_release.test_candidate_records_only_publishable_assets_and_publisher_status[Publisher]",
+        "test_build_public_release.test_assembly_never_exposes_a_candidate_with_mismatched_windows_metadata",
+        "test_build_public_release.test_assembly_rejects_changed_installer_before_approvable_assets_exist",
+        "test_build_public_release.test_public_verifier_rejects_any_inventory_other_than_the_approved_six[extra]",
+        "test_build_public_release.test_public_verifier_rejects_any_inventory_other_than_the_approved_six[missing]",
+        "test_build_public_release.test_public_verifier_rejects_any_inventory_other_than_the_approved_six[replacement]",
+        "test_build_public_release.test_public_verifier_rejects_any_inventory_other_than_the_approved_six[duplicate]",
+        "test_build_public_release.test_public_verifier_rejects_any_inventory_other_than_the_approved_six[incomplete]",
+        "test_build_public_release.test_public_verifier_uses_anonymous_http_for_inventory_and_both_feeds",
+        "test_build_public_release.test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_builder[optional]",
+        "test_build_public_release.test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_builder[configured]",
+        "test_build_public_release.test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_builder[missing-publisher]",
+        "test_build_public_release.test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_builder[missing-config]",
+        "test_build_public_release.test_updater_signature_requires_authentic_installer_and_unambiguous_version[valid]",
+        "test_build_public_release.test_updater_signature_requires_authentic_installer_and_unambiguous_version[other-key]",
+        "test_build_public_release.test_updater_signature_requires_authentic_installer_and_unambiguous_version[installer]",
+        "test_build_public_release.test_updater_signature_requires_authentic_installer_and_unambiguous_version[signature]",
+        "test_build_public_release.test_updater_signature_requires_authentic_installer_and_unambiguous_version[comment]",
+        "test_build_public_release.test_updater_signature_requires_authentic_installer_and_unambiguous_version[missing-global]",
+        "test_build_public_release.test_updater_signature_requires_authentic_installer_and_unambiguous_version[version]",
+        "test_build_public_release.test_updater_signature_requires_authentic_installer_and_unambiguous_version[two-versions]",
+        "test_mobile.test_served_apk_survives_the_after_merge_scratch_cleanup",
+        "test_mobile.test_install_download_precedes_pairing_without_opening_private_files",
+        "test_mobile.test_packaged_install_qr_uses_public_releases_without_a_local_apk_or_tunnel",
+        "test_mobile.test_pairing_origin_expiry_replay_cookie_and_revocation",
+        "test_mobile.test_websocket_runs_existing_guards_and_delivers_each_chunk",
+        "test_mobile.test_an_early_phone_disconnect_finishes_the_http_stream_and_releases_the_socket",
+        "test_mobile.test_start_prepares_its_own_runtime_and_reaps_the_child",
+        "test_mobile.test_pairing_waits_for_the_public_path",
+        "test_mobile.test_failed_system_dns_uses_app_dns_without_bypassing_public_pairing_check",
+        "test_mobile.test_cancel_during_download_never_launches_a_tunnel",
+        "test_mobile.test_failed_quic_retries_http2_automatically",
+        "test_mobile.test_fixed_origin_cli_normalizes_browser_origins_and_rejects_invalid_urls"
+      ]
+    },
+    "browser": {
+      "sourceCommit": "175d20a4208ba295ae6a43148f50aa75919a58ca",
+      "testedArtifactSource": "217e498c1e354d0cb5594028845b1180d058421c",
+      "testedArtifactVersion": "0.1.18",
+      "environment": "Headless Chrome with loopback-only UI fixtures and simulated native IPC",
+      "case": "web/tests/preferences_browser.py",
+      "exitCode": 0,
+      "frontendIndexSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "chromeVersion": "158.0.8127.37",
+      "traceActions": [
+        {
+          "traceId": "call@233",
+          "method": "click",
+          "action": "업데이트 확인",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@235",
+          "method": "click",
+          "action": "업데이트 다운로드",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@237",
+          "method": "waitForSelector",
+          "action": "fixture signature failure",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@241",
+          "method": "click",
+          "action": "업데이트 다운로드",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@243",
+          "method": "waitForSelector",
+          "action": "업데이트 설치",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@253",
+          "method": "click",
+          "action": "업데이트 설치",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@257",
+          "method": "dismiss",
+          "action": "dismiss",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@267",
+          "method": "click",
+          "action": "업데이트 설치",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@273",
+          "method": "accept",
+          "action": "accept",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@279",
+          "method": "click",
+          "action": "업데이트 확인",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@281",
+          "method": "waitForSelector",
+          "action": "fixture network failure",
+          "outcome": "completed"
+        },
+        {
+          "traceId": "call@285",
+          "method": "click",
+          "action": "업데이트 확인",
+          "outcome": "completed"
+        }
+      ],
+      "frontendJavaScriptFiles": 97,
+      "frontendJavaScriptInventorySha256": "25a6debe6b5079fe1b5ee656054e784c80a3532c038d3e39b435deecc136b7d1",
+      "localTraceSha256": "8aa3fe149d2a0baaf60d5cc25edaafa189410bb0c65120a1d9e0ac7c45fb3a43"
+    },
+    "windowsDesktop": {
+      "sourceCommit": "175d20a4208ba295ae6a43148f50aa75919a58ca",
+      "environment": "Windows 10.0.26200, actual WebView2 with disposable profile",
+      "toolExitCode": 0,
+      "expected": [
+        "windowsImagesMatchedReceipts",
+        "olderClosedCleanly",
+        "newerStarted",
+        "settingsSurvived",
+        "taskRecordSurvived",
+        "installer not invoked"
+      ],
+      "verifiedExecutableSha256": {
+        "0.1.16": "0d9070583d44a31b494c1cc63b5c6b89113e5b16f5e53f8046a89e82f7aca8f5",
+        "0.1.17": "d9230d39a937bab239c8f08b5e6f080a5c4c529faabbccae9cd53fc3ac1eb989"
+      },
+      "nativeReceipt": {
+        "versions": [
+          "0.1.16",
+          "0.1.17"
+        ],
+        "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+        "windowsImagesMatchedReceipts": true,
+        "olderClosedCleanly": true,
+        "newerStarted": true,
+        "settingsSurvived": true,
+        "taskRecordSurvived": true,
+        "installerInvoked": false
+      },
+      "capturedStdout": [
+        "0.1.16 saved setting and read sample record, then exited cleanly.",
+        "{\"versions\": [\"0.1.16\", \"0.1.17\"], \"revision\": \"217e498c1e354d0cb5594028845b1180d058421c\", \"windowsImagesMatchedReceipts\": true, \"olderClosedCleanly\": true, \"newerStarted\": true, \"settingsSurvived\": true, \"taskRecordSurvived\": true, \"installerInvoked\": false}"
+      ]
+    }
+  },
+  "reused": {
+    "sourceCommit": "217e498c1e354d0cb5594028845b1180d058421c",
+    "publicDraft": {
+      "releaseId": 465870086,
+      "approvedAssets": {
+        "wiki-agent-0.1.18.apk": "sha256:9392f0876d6524f0927f007f5bf1d1dcee8e8411fad5605bc13d8322f2f36e47",
+        "android-update.json": "sha256:e4bc3d387323139bdf0333f9251b1b1ecf9875bf66a3b653c0c6ff15c70eab72",
+        "wiki-agent_0.1.18_x64-setup.exe": "sha256:7646fe2f3f632afd60bcb1649e18a5865fb79b3c9913f72022d5b9e8e01e096a",
+        "release.json": "sha256:5ad854847fcacca6cb1cc48563a37e358bbba6cb10c305bc7ed6f8db4e5db253",
+        "wiki-agent_0.1.18_x64-setup.exe.sig": "sha256:672c8947240d2c98ab1983ec15fd6f250e98321bd45548d515aeebfae3cf5dfc",
+        "latest.json": "sha256:d676b5cf98de1541c23e9d8a4b29464de47c8380aa6336c05f94866d614ec53f"
+      },
+      "notesMatch": true
+    },
+    "publicBrowserAndWindowsDiscovery": {
+      "httpStatus": 200,
+      "windowsCurrent": "0.1.18",
+      "windowsProductionFeed": true
+    },
+    "physicalAndroid": {
+      "environment": "Samsung SM-G996N, Android 15, Android WebView 157.0.8103.50",
+      "version": "0.1.17",
+      "code": 1017,
+      "sha256": "72d49a4876d1e26e4e820b6785c12b31480baf72bc4409ec476e18e9fa6ecf34",
+      "source": "217e498c1e354d0cb5594028845b1180d058421c",
+      "systemInstallerPromptShown": true,
+      "savedConnection": true,
+      "landscape": true
+    }
+  },
+  "ownerReports": [],
+  "ownerWaivers": [
+    "Fresh Windows and Android installation acceptance",
+    "Live Windows installer execution and automatic restart"
+  ],
+  "limit": "The repaired inventory query was tested against the isolated fixture. No new request was made to the live public release during this repair."
+}
