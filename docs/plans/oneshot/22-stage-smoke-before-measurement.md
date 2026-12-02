@@ -43,7 +43,7 @@ What the records show:
 | What reruns | Content hash, automatic. A stage's key is its owned files and the key of the stage before it; the smoke starts at the first stage whose key changed. A change to a file no stage owns reruns every stage |
 | The smoke's input | A short cut of the measurement's own real input, made once and kept. For `vtuber-ko-dub`, the first 60–120 s of the measured video |
 | The measurement | Unchanged: it runs every stage from the start, on the whole input |
-| A run already under way | `vtuber-ko-dub` gets its stages as an owner design change; a new run declares them at design |
+| A run already under way | No design change: the server refuses a plan without `smoke`, so `vtuber-ko-dub`'s build declares its stages at its next build check, as a new run's build does |
 | A brake on the measure loop | None. A new failure reason is progress (`oneshot_escalate.counted`), by design |
 
 The smoke is not one of step 18's trial measurements. It takes no metrics,
@@ -79,9 +79,9 @@ The plan (`.wiki/measure.json`) gains `smoke`:
   two stages, a command missing its placeholders, or an input that does not
   name `{out}`.
 
-A plan without `smoke` is refused at the design and build turns of a new
-run. A run that started before this step keeps measuring without one, with a
-note, until its plan gains one.
+A plan without `smoke` is refused wherever the plan is checked, a run
+already under way included. Its next build check sends the build back to
+declare its stages, so `vtuber-ko-dub` gains its `smoke` that way.
 
 ### Keys and reuse
 
@@ -112,10 +112,9 @@ the health check, and before the run is saved at `measure`. It runs:
 - under the GPU queue (`gpu_queue.launched("smoke", ...)`), as the health
   check and the measurement are;
 - with `{data}` set to the measurement app's kept data folder
-  (`oneshot_measure_app.folder(spec) / "data"`). That folder is never set
-  up afresh here. While its board (`{data}/oneshot-state.json`) does not
-  say `ready`, the smoke is skipped with a note, and the measurement's setup
-  episode prepares it.
+  (`oneshot_measure_app.folder(spec) / "data"`). The health check before
+  it has already run the program's first-run setup there to its end, so the
+  folder is never set up afresh here.
 
 A stage that fails ends the check with `스모크 실패 — <stage>: <reason>`,
 its log's tail included. The build turn gets it as it gets a gate failure,
@@ -124,10 +123,12 @@ cap (`oneshot_escalate.counted`), as a gate failure does.
 
 ### What the turns are told
 
-- The design turn writes `smoke` beside `episodes` and states its input.
-- A build turn, and a repair after a measurement, is told the smoke runs
-  next, which stages its change will rerun, and to reproduce a measured
-  fault in the smoke's stage before committing the fix.
+- The build turn writes `smoke` beside `episodes`, as part 7 of
+  `tool/prompts/oneshot-measure-contract.md`, and runs the stages its change
+  reaches before it finishes.
+- A repair after a measurement (`oneshot_measure.fixing`, text in
+  `oneshot_smoke.REPAIR`) is told to reproduce the measured fault in its
+  smoke stage and see that stage pass before committing the fix.
 
 ## Done when
 
@@ -142,5 +143,5 @@ cap (`oneshot_escalate.counted`), as a gate failure does.
 
 | Step | What | Status |
 | --- | --- | --- |
-| 22a | `smoke` in the plan, its keys and reuse, the check in `built`, the turns' text, tests; one pull request | Not started |
-| 22b | `vtuber-ko-dub`: the owner's design change adds its `smoke` | Not started — after 22a is merged and the app restarted |
+| 22a | `smoke` in the plan, its keys and reuse, the check in `built`, the turns' text, tests; one pull request | In progress |
+| 22b | `vtuber-ko-dub` declares its `smoke`: its first build check after 22a is live refuses the plan until it does | Not started — after 22a is merged and the app restarted |

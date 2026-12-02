@@ -36,7 +36,7 @@ def checked(value, spec: dict, path: Path) -> dict:
 
     o = spec["oneshot"]
     if not isinstance(value, dict):
-        raise ValueError(f"`{PLAN}` 는 serve(또는 app), measure, episodes, inputs, metrics 를 담은 객체다")
+        raise ValueError(f"`{PLAN}` 는 serve(또는 app), measure, episodes, smoke, inputs, metrics 를 담은 객체다")
     desktop = "desktop" in oneshot_profile.kinds_of(o)   # the program the owner installs, never a headless server
     part = "app" if desktop else "serve"
     if ("serve" if desktop else "app") in value:
@@ -146,7 +146,9 @@ def checked(value, spec: dict, path: Path) -> dict:
                          "덮지 않게 다른 이름을 쓴다")
     launch = {"app": {"run": run, "health": serve["health"], "seconds": seconds}} if desktop else \
         {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
-    return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes,
+    from .oneshot_smoke import declared   # it imports this module's neighbours
+    smoke = declared(value.get("smoke"))
+    return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips"))}
 
 
@@ -193,7 +195,7 @@ def planned(path: Path, spec: dict, rev: str | None = None) -> dict:
             raise FileNotFoundError
         value = strict(shown.decode("utf-8") if rev else (path / PLAN).read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise ValueError(f"`{PLAN}` 가 없다 — 실측 계획(serve, measure, episodes, inputs, metrics)을 커밋한다") from None
+        raise ValueError(f"`{PLAN}` 가 없다 — 실측 계획(serve, measure, episodes, smoke, inputs, metrics)을 커밋한다") from None
     except (OSError, ValueError, RecursionError) as exc:
         raise ValueError(f"`{PLAN}` 를 읽지 못했다 — {exc}") from None
     try:

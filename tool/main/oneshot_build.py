@@ -937,7 +937,7 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     every node id pinned at the tests commit passing: then the run moves to the backend review."""
 
     o = spec["oneshot"]
-    from . import oneshot_answers as sent, oneshot_measure   # they import this module
+    from . import oneshot_answers as sent, oneshot_measure, oneshot_smoke   # they import this module
     if why := sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final) or pinned(path, o):
         return why
     try:
@@ -950,8 +950,9 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     if not verdict["ok"]:
         return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path)) \
-            or oneshot_measure.serve_check(path, run, spec) or (recorded := sent.passed(path, o, answers)) \
-            and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check and `passed`'s Git read ran
+            or oneshot_measure.serve_check(path, run, spec) or oneshot_smoke.smoked(path, run, spec) \
+            or (recorded := sent.passed(path, o, answers)) \
+            and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
         return why   # the watch is judged last, before the stage is saved
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,

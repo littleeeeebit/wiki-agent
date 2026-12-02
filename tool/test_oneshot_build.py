@@ -80,6 +80,13 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Health).serve_forever()
 '''
 
 
+# A stage of the smoke: writes a file into its `{out}`, the last argument.
+SMOKE = '''import pathlib, sys
+pathlib.Path(sys.argv[-1], "made").write_text("ok", encoding="utf-8")
+print("stage ran")
+'''
+
+
 def free_port() -> int:
     import socket
 
@@ -96,6 +103,9 @@ def measure_plan(port: int) -> dict:
                       "seconds": 20},
             "measure": {"command": f'"{sys.executable}" measure.py {{out}}'},
             "episodes": [{"id": "total", "what": "합계를 받아 맞는지 본다", "metrics": ["total_ok"], "minutes": 1}],
+            "smoke": {"input": {"command": f'"{sys.executable}" smoke.py {{out}}'},
+                      "stages": [{"id": "total", "owns": ["serve.py"], "minutes": 1,
+                                  "command": f'"{sys.executable}" smoke.py {{in}} {{data}} {{out}}'}]},
             "inputs": [{"id": "M1", "what": "합계를 받을 주소", "kind": "text", "env": "BUDGET_URL",
                         "guide": [step, step, {**step, "copy": "주소"}]}],
             "metrics": [{"id": "total_ok", "what": "합계가 맞다", "requirements": ["R1"], "pass": {"op": "==", "value": True}}]}
@@ -105,8 +115,9 @@ def measure_plan(port: int) -> dict:
 def built_world(world):  # noqa: F811 — the imported fixture, requested by name
     (world / ".gitignore").write_text("__pycache__/\nartifacts/\n", encoding="utf-8")
     write(world, "serve.py", SERVE)
+    write(world, "smoke.py", SMOKE)
     write(world, ".wiki/measure.json", json.dumps(measure_plan(free_port())))
-    git(world, "add", ".gitignore", "serve.py", ".wiki/measure.json")
+    git(world, "add", ".gitignore", "serve.py", "smoke.py", ".wiki/measure.json")
     git(world, "commit", "-m", "design")
     oneshot_spec.saved("budget", requirements=REQS, oneshot={
         "glossary": GLOSSARY, "stage": "tests", "design": sheet.parsed(DESIGN), "design_head": git(world, "rev-parse", "HEAD"),
@@ -437,6 +448,8 @@ def test_a_build_with_a_full_report_a_green_gate_and_every_planned_test_passing_
     then = check(tree, "만들었다.\n" + report())
     assert o()["stage"] == "measure" and o()["built_head"] == git(tree, "rev-parse", "HEAD")
     assert o()["working"] == "publish"   # pull request #1 goes up first
+    made = list((oneshot_spec.store("budget").folder / "smoke" / "total").glob("*/made"))   # the smoke's stage ran
+    assert len(made) == 1 and made[0].read_text(encoding="utf-8") == "ok"
     begun = []
     with patch("main.oneshot_publish.begin", begun.append):
         then()

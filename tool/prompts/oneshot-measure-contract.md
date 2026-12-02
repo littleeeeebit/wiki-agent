@@ -5,7 +5,7 @@ draft. Then it runs the product on the owner's PC against the real services,
 with the real accounts and addresses the owner gives. The review reads that
 measurement. A smoke test, a fake service or a recorded answer is not a
 measurement; nothing stands in for a real call. Commit `.wiki/measure.json`
-with these six parts, and the code each part names.
+with these seven parts, and the code each part names.
 
 The measurement is the real product on the real input, whole: the whole
 video the owner's address names, never its first minutes, and a live
@@ -169,6 +169,26 @@ script drives, so the window shows what the script does.
    and never cuts one that keeps printing, however many hours the whole
    video takes. Set it well above the longest quiet stretch, and have a long
    step print its progress. It is never a pass bound.
+7. `smoke`: the program's stages run for real on a short input, which the
+   build check runs before any measurement:
+   `{"input": {"command": "… {out}"}, "stages": [{"id": "separate",
+   "owns": ["worker/runners/dbs/**"], "command": "… {in} {out} {data}",
+   "minutes": 15}]}`. `input.command` makes the input once into `{out}`: a
+   short cut of the measurement's own real input (for a video, its first
+   60–120 s), never an invented one. Each stage runs the program's own code
+   for that stage, its watch and its real models included, never a test
+   double. It reads the stage before it (or the input) in `{in}`, writes
+   into `{out}`, and finds the program's prepared runtime in `{data}`, the
+   measurement's data folder, which it never sets up afresh. `owns` are path
+   patterns of the files only that stage runs; a file belongs to one stage at
+   most. The server keeps each stage's output by a key of its owned files and
+   the stage before it, so a later smoke runs again only from the first stage
+   whose code changed, and a change to a file no stage owns runs every stage.
+   Split the stages where a step's output can be kept (a video dub's:
+   receiving, separating, telling speakers apart, converting), not one stage
+   for everything.
+   `minutes` (1–60) cuts a stage that prints nothing for that long. The
+   smoke judges no metric: a stage passes when its command exits 0.
 
 ## The guides the owner follows
 
@@ -264,6 +284,9 @@ These hold in every turn, whether or not the owner says them.
    missing.
 6. `serve.command`, or the program `app` names, comes up and answers
    `health` with 200 on the committed HEAD.
+7. Every `smoke` stage passes on the committed HEAD. Run the stages your
+   change reaches yourself before you finish; a stage that fails sends the
+   build back before any measurement.
 
 ## When the review sent this build back
 

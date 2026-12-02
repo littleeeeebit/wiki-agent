@@ -1,0 +1,68 @@
+"""Plan 22: the stage smoke's declaration and the keys that decide which stages run again."""
+
+from __future__ import annotations
+
+import pytest
+
+from main import oneshot_smoke as smoke
+
+STAGES = [{"id": "receive", "owns": ["worker/ingest.py"], "command": "r {in} {out} {data}", "minutes": 5},
+          {"id": "separate", "owns": ["worker/runners/dbs/**"], "command": "s {in} {out} {data}", "minutes": 5},
+          {"id": "diarize", "owns": ["worker/diarize.py"], "command": "d {in} {out} {data}", "minutes": 5}]
+PLAN = {"input": {"command": "cut {out}"}, "stages": STAGES}
+FILES = {"worker/ingest.py": "a1", "worker/runners/dbs/run.py": "b1", "worker/runners/dbs/x/y.py": "b2",
+         "worker/diarize.py": "c1", "core/src/lib.rs": "s1", "docs/design/core.md": "d1", ".wiki/measure.json": "w1",
+         "tests/contract.rs": "t1"}
+
+
+def keyed(files: dict) -> list[str]:
+    return smoke.keys(files, smoke.declared(PLAN), ["tests/contract.rs"])
+
+
+def test_a_changed_stage_reruns_from_itself_and_keeps_the_stages_before_it():
+    before = keyed(FILES)
+    after = keyed({**FILES, "worker/runners/dbs/x/y.py": "b3"})
+    assert after[0] == before[0]   # receive is reused
+    assert after[1] != before[1] and after[2] != before[2]   # separate runs, and diarize after it
+
+
+def test_a_change_to_the_last_stage_reuses_every_stage_before_it():
+    before, after = keyed(FILES), keyed({**FILES, "worker/diarize.py": "c2"})
+    assert after[:2] == before[:2] and after[2] != before[2]
+
+
+def test_a_shared_file_reruns_every_stage_and_docs_tests_and_the_plan_rerun_none():
+    before = keyed(FILES)
+    assert all(a != b for a, b in zip(keyed({**FILES, "core/src/lib.rs": "s2"}), before))
+    for f in ("docs/design/core.md", ".wiki/measure.json", "tests/contract.rs"):
+        assert keyed({**FILES, f: "changed"}) == before
+
+
+def test_a_stage_command_or_the_input_command_changes_its_key():
+    before = keyed(FILES)
+    moved = smoke.declared({**PLAN, "stages": [STAGES[0], {**STAGES[1], "command": "s2 {in} {out} {data}"}, STAGES[2]]})
+    assert smoke.keys(FILES, moved, ["tests/contract.rs"])[0] == before[0]
+    assert smoke.keys(FILES, moved, ["tests/contract.rs"])[1] != before[1]
+    other = smoke.declared({**PLAN, "input": {"command": "cut longer {out}"}})
+    assert smoke.keys(FILES, other, ["tests/contract.rs"])[0] != before[0]
+
+
+def test_a_file_two_stages_own_is_refused():
+    two = smoke.declared({**PLAN, "stages": [STAGES[0], {**STAGES[1], "owns": ["worker/**"]}]})
+    with pytest.raises(ValueError, match="함께 가진다"):
+        smoke.keys(FILES, two, [])
+
+
+@pytest.mark.parametrize("value, said", [
+    (None, "input 과 stages"),
+    ({"input": {"command": "cut"}, "stages": STAGES}, "smoke.input.command"),
+    ({**PLAN, "stages": []}, "smoke.stages"),
+    ({**PLAN, "stages": [{**STAGES[0], "id": "Bad"}]}, "`id`"),
+    ({**PLAN, "stages": [{**STAGES[0], "owns": []}]}, "`owns`"),
+    ({**PLAN, "stages": [{**STAGES[0], "command": "r {in} {out}"}]}, "{data}"),
+    ({**PLAN, "stages": [{**STAGES[0], "minutes": 61}]}, "`minutes`"),
+    ({**PLAN, "stages": [STAGES[0], STAGES[0]]}, "겹친다"),
+])
+def test_a_bad_declaration_is_refused_in_the_owners_words(value, said):
+    with pytest.raises(ValueError, match=__import__("re").escape(said)):
+        smoke.declared(value)
