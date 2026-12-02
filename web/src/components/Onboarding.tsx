@@ -39,7 +39,7 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
 }
 
 const names: Record<string, string> = { git: 'Git', pwsh: 'PowerShell 7', gh: 'GitHub', fd: 'fd', jq: 'jq', codex: 'Codex', claude: 'Claude Code' }
-const keys = ['GEMINI_API_KEY', 'TYPESAFE_API_KEY', 'LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY']
+const keys = ['GEMINI_API_KEY', 'TRANSLATE_CLAUDE_API_KEY', 'TRANSLATE_OPENAI_API_KEY', 'TYPESAFE_API_KEY', 'LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY']
 
 /** Machine-local setup; every refresh and action owns its result generation. */
 export function SetupPanel({ initial }: { initial?: Setup }) {
