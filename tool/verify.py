@@ -153,18 +153,21 @@ def identity(repo, base):
     return head, run(["git", "merge-base", "HEAD", f"origin/{base}"], repo), held
 
 
-def dispatchable(path):
-    """GitHub refuses a dispatch to a workflow without this trigger (video-translate-overlay-2 #24: HTTP 422).
-    BaseLoader keeps `on` a string key, where YAML 1.1 would read it as True."""
+def triggers(path):
+    """The events a workflow file names, or None when it cannot be read. GitHub refuses a dispatch to a workflow
+    without `workflow_dispatch` (video-translate-overlay-2 #24: HTTP 422). BaseLoader keeps `on` a string key,
+    where YAML 1.1 would read it as True."""
     import yaml
 
-    if not path.is_file():
-        return False
     try:
         events = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader).get("on")
-    except (yaml.YAMLError, AttributeError):
-        return False
-    return "workflow_dispatch" in ([events] if isinstance(events, str) else events or ())
+    except (OSError, yaml.YAMLError, AttributeError):
+        return None
+    return {events} if isinstance(events, str) else set(events or ())
+
+
+def dispatchable(path):
+    return "workflow_dispatch" in (triggers(path) or ())
 
 
 def backend(repo, cfg):
@@ -396,11 +399,14 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
             head, base_oid, signature
         ) or record.get("backend") not in ("ci", "local"):
             raise Pending("저장된 최종 검증 기록의 형식·대상이 맞지 않습니다. 재실행하지 않았습니다")
-        # A request recorded for a workflow that takes no dispatch was refused by GitHub, so none waits there;
-        # receipts written before `backend` read the trigger stopped at "already requested" for good.
-        if dispatch and not local_only and record["backend"] == "ci" and record.get("requested") \
-                and latest(repo, cfg["workflow"], head, base_oid) is None and backend(repo, cfg) == "local":
-            record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local"}
+        # A request recorded for a workflow whose file names no dispatch trigger was refused by GitHub, so none
+        # waits there; receipts written before `backend` read the trigger stopped at "already requested" for good.
+        # Only the file read says so, never a failed lookup; the mark stays, so the same head never sends again.
+        events = triggers(Path(repo) / ".github" / "workflows" / cfg["workflow"]) if record["backend"] == "ci" else None
+        if dispatch and not local_only and record.get("requested") and events is not None \
+                and "workflow_dispatch" not in events and latest(repo, cfg["workflow"], head, base_oid) is None:
+            record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local",
+                      "requested": record["requested"]}
         # A run cut short — over its time, stopped, or left `running` by a dead
         # server (this lock is held for a live one) — proved nothing either way;
         # a failure may have been fixed outside the code. `again` names the statuses

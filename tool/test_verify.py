@@ -153,12 +153,24 @@ def test_a_server_error_naming_a_refusal_later_is_still_a_request_that_may_exist
 
 def test_a_request_recorded_for_a_workflow_without_dispatch_runs_the_local_check(hosted_repo, monkeypatch):
     dispatches = dispatching(monkeypatch, lambda args: subprocess.TimeoutExpired(args, 30))
+    workflow = hosted_repo / ".github" / "workflows" / "verify.yml"   # its bytes are in the receipt's signature
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("on: [push, pull_request]\n", encoding="utf-8")
     with pytest.raises(ci.Pending):   # the receipt shape a refused dispatch left before backend read the trigger
         ci.final(hosted_repo, "main")
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    read = ci.triggers
+    for unproven in (None, {"push", "workflow_dispatch"}):   # unreadable, or the trigger is there: it may run
+        monkeypatch.setattr(ci, "triggers", lambda _: unproven)
+        with pytest.raises(ci.Pending, match="이미 기록"):
+            ci.final(hosted_repo, "main")
+    monkeypatch.setattr(ci, "triggers", read)
     judged = []
     proof = ci.final(hosted_repo, "main", judge=lambda *_: judged.append(1) or {"ok": True, "head": HEAD})
     assert proof["backend"] == "local" and judged and len(dispatches) == 1
+    monkeypatch.setattr(ci, "identity", lambda *_: (HEAD, BASE, "a record changed"))   # a new receipt, same request
+    with pytest.raises(ci.Pending, match="이미 기록"):
+        ci.final(hosted_repo, "main")
+    assert len(dispatches) == 1
 
 
 def test_one_dispatch_waits_then_reuses_the_completed_run(hosted_repo, monkeypatch):
