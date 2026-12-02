@@ -27,8 +27,8 @@ FILES = ("SCHEMA.md", "ENFORCEMENT.md", "MAINTENANCE.md", "README.md", "index.md
          "requirements-hooks.txt", "requirements-chat.txt", "eval/jev/policy.json")
 
 
-def run(argv, **kwargs):
-    subprocess.run(list(map(str, argv)), cwd=ROOT, check=True, **kwargs)
+def run(argv, *, cwd: Path | None = None, **kwargs):
+    subprocess.run(list(map(str, argv)), cwd=ROOT if cwd is None else cwd, check=True, **kwargs)
 
 
 def release_history(version: str, *, include_rehearsals: bool = True) -> list[dict]:
@@ -254,7 +254,7 @@ def main() -> None:
             "endpoints": [args.update_feed],
             "requireSignedVersion": True,
             "windows": {"installMode": "passive"}}}}, indent=2) + "\n", encoding="utf-8")
-    run([*cli_command("npm"), "--prefix", "web", "exec", "--", "tauri", "build", "--config", config],
+    run([*cli_command("npm"), "exec", "--", "tauri", "build", "--config", config], cwd=ROOT / "web",
         env={**os.environ, "WIKI_DESKTOP_BUNDLE": "1", "CARGO_TARGET_DIR": str(ROOT / "raw/desktop/target")})
     bundles = ROOT / "raw/desktop/target/release/bundle/nsis"
     installer = next(bundles.glob(f"*_{args.version}_x64-setup.exe"))

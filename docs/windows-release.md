@@ -48,8 +48,8 @@ Add that version's user-facing notes to `docs/windows-releases.json` before
 building. Missing or duplicate versions are refused. The generated `latest.json`
 includes current and older entries for the separate Updates window. A successful
 check explicitly reports a current installation. A newer version enables Download.
-An incomplete build remains there for diagnosis; use a new version for another
-attempt. Successful output includes the NSIS `*-setup.exe`, `.exe.sig`,
+Archive an incomplete build before retrying a version that has never been
+published. Successful output includes the NSIS `*-setup.exe`, `.exe.sig`,
 `latest.json`, the staged payload and `payload-sha256.json`. The setup installs
 for the current user and bootstraps WebView2 when needed. App dependencies are
 bundled; external agent tools are prepared through onboarding.
