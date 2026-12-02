@@ -37,7 +37,8 @@ import gpu_queue
 import owner_data
 
 from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as product, oneshot_measure_episodes,
-               oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release, runtime, specs, work)
+               oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_smoke, oneshot_spec, release,
+               runtime, specs, work)
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
@@ -501,8 +502,7 @@ def fixing(spec: dict) -> str:
                f"{json.dumps(last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n")
     else:
         return ""
-    return (why + "\nFind the cause in the code against the real services, fix it, and end this turn on a new "
-            "commit; the measurement runs again before any review.\n\n" + oneshot_build.build_text(spec))
+    return why + "\n" + oneshot_smoke.REPAIR + "\n\n" + oneshot_build.build_text(spec)
 
 
 # -- What the owner does ----------------------------------------------------------------------------------
