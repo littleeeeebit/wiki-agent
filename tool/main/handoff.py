@@ -218,6 +218,23 @@ def author_of(spec: dict) -> dict:
     return {}
 
 
+def configured(spec: dict) -> dict:
+    """A task card older than the author's record: the spec model the project's settings pick now answers.
+    The person had no cell to answer in, only the card's fault (video-translate-overlay-2
+    playlist-recommendations, 2026-12-02). A oneshot keeps its own routes (`author_of`)."""
+
+    if spec.get("oneshot"):
+        return {}
+    from fastapi import HTTPException
+
+    from . import query
+    try:
+        cfg = query.config((spec.get("source") or {}).get("focus") or "next", spec["repo"])
+    except HTTPException:   # the Codex list unreadable: the person, as before
+        return {}
+    return {"model": cfg.get("model") or "", "effort": cfg.get("effort") or ""}
+
+
 def written(spec: dict) -> dict:
     if got := spec.get("author") or (spec.get("source") or {}).get("author"):
         return got
@@ -287,7 +304,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     value = blocks[0].get("value")
     if len(blocks) != 1 or "error" in blocks[0] or not shaped(value):
         return ended(spec, run, "`escalation` 블록은 conflict·where·question 을 담은 JSON 객체 하나여야 한다")
-    author, past = author_of(spec), spec.get("escalations") or []
+    author, past = author_of(spec) or configured(spec), spec.get("escalations") or []
     entry = {"ts": time.time(), "rev": spec["rev"], "escalation": value}
     # A record with an empty model is the CLI's default the spec was written on; no record is an older card.
     # No count of the author's answers stops the task: a cap of two per revision and four in a row kept

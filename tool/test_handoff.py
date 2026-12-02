@@ -160,8 +160,18 @@ def test_no_count_of_author_answers_stops_the_task(task):
             assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
     spec = specs.load("proj", sid)
     assert ask.call_count == len(answers) and spec["rev"] == 2 and not spec.get("fault")
-    specs.update("proj", sid, author={}, source={}, escalations=[], fault=None)
-    with patch.object(handoff, "ask") as ask:
+    # A card older than the author's record: the spec model the settings pick answers, never a fault with no cell
+    # to answer in (video-translate-overlay-2 playlist-recommendations).
+    specs.update("proj", sid, author={}, source={"focus": "next"}, escalations=[], fault=None)
+    picked = {"model": "codex:gpt-6.2-sol", "effort": "high"}
+    with patch("main.query.config", return_value={"repo": "proj", **picked}) as config, \
+         patch.object(handoff, "ask", return_value=block("guidance", {"text": "Go on."})) as ask:
+        assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
+    assert config.call_args[0] == ("next", "proj") and ask.call_args[0][1] == picked
+    assert not specs.load("proj", sid).get("fault")
+    from fastapi import HTTPException
+    specs.update("proj", sid, escalations=[], fault=None)
+    with patch("main.query.config", side_effect=HTTPException(503, "codex list")), patch.object(handoff, "ask") as ask:
         assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
     assert not ask.called and "기록돼 있지 않다" in specs.load("proj", sid)["fault"]
     # An unfinished oneshot approved before its approval kept the author asks the spec model its run pinned, and
