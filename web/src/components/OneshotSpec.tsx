@@ -5,29 +5,17 @@ import { Choices } from '@/components/Blocks'
 import { Btn, Zoom } from '@/components/Modal'
 import { Board } from '@/components/OneshotBoard'
 import { Owner } from '@/components/OneshotMeasure'
+import { SwitchModels } from '@/components/OneshotModels'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
 import { PcApprove, PcResults } from '@/components/OneshotPc'
 import { Tell, TELLS, Track } from '@/components/OneshotTrack'
 import type { Answered } from '@/lib/oneshot'
 import { api, owns, STOP, type Brief, type Decision, type Gate, type Handset, type Palette,
-  type Models, type PhoneRound, type RunSummary, type SpecView, type Talk, type Tool, kindLabel, ROLE, modelName,
+  type PhoneRound, type RunSummary, type SpecView, type Talk, type Tool, kindLabel,
   ownedNotice, toolText,
 } from '@/lib/oneshot'
 import { InLink } from '@/lib/picture'
 import { cn } from '@/lib/utils'
-
-/** Which model each part of the run uses, fixed at its start. */
-export function ModelsList({ models, className }: { models?: Models; className?: string }) {
-  if (!models) return <p title="「다음 작업」 창에서 고른 모델을 쓴다" className={cn('text-[12px] text-faint', className)}>모델을 고르기 전에 시작한 실행</p>
-  return (
-    <dl className={cn('grid grid-cols-[auto_auto] gap-x-2.5 gap-y-0.5 text-[12px] text-faint', className)}>
-      {(Object.keys(ROLE) as (keyof Models)[]).map((k) => [
-        <dt key={`${k}-t`}>{ROLE[k]}</dt>, <dd key={`${k}-d`} className="text-muted-foreground">{modelName(k, models[k])}</dd>,
-      ])}
-      <dt>화면 비평</dt><dd className="text-muted-foreground">opus · high (고정)</dd>
-    </dl>
-  )
-}
 
 // -- The stage's layouts (`DESIGN.md`, "Oneshot window") ---------------------------------
 
@@ -149,8 +137,13 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const android = ['android', 'desktop'].includes(o.intent?.kind ?? '')   // the six parts (`oneshot_profile.parts`)
   const idle = !view.working && !view.stopped
   // A `kind` stop waits for this kind's next stage to ship: no resume reaches it.
-  const resume = !['kind', 'rekind', 'fake'].includes(view.stopped?.reason ?? '') && (
-    <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)
+  const switching = view.switchable && (
+    <SwitchModels current={o.models} busy={busy} save={(m) => act(() => api.switchModels(repo, m))} />)
+  const resume = <>
+    {!['kind', 'rekind', 'fake'].includes(view.stopped?.reason ?? '') && (
+      <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}
+    {switching}
+  </>
   const unposted = view.stage !== 'measure' && view.measure?.runs.at(-1)?.comment_error   // told past the measure screen
   const leaked = view.needs?.some((n) => n.leaked || n.unsure)
   const faulted = (fault || !!view.phone_owned?.length || !!unposted || leaked) && (
@@ -253,6 +246,8 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       )}
       {tell}
       {view.stage === 'done' && view.summary && <Finished summary={view.summary} />}
+      {/* Past the PR the Review Loop runs the work: stopped there, its cell and reviewer change here. */}
+      {view.stage === 'done' && switching && <div className="px-10 pb-6 max-[1500px]:px-7 max-[560px]:px-4">{switching}</div>}
       {view.working && view.stage !== 'done' && <Track view={view} halt={view.working === 'phone' && (
         <section aria-label="휴대폰 회차" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-5 py-4">
           <p>휴대폰 <span className="font-mono">{o.phone?.serial}</span> 에서 화면과 시나리오를 검사하는 중이다. 끝나면 설치한 앱을 지운다.</p>

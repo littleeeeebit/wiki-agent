@@ -89,8 +89,10 @@ def main():
              "auto-demo": run("auto-demo", "build", working="build", waits=False)}
     views["talk-demo"]["oneshot"]["talk"] = TALK
     # The stopped run's record and worktree: what the screen tracks while a stage runs on its own.
-    views["stopped-demo"] |= {"worktree": TREE, "limits": {"attempts": 3, "refusals": 5, "critiques": 6}}
+    views["stopped-demo"] |= {"worktree": TREE, "limits": {"attempts": 3, "refusals": 5, "critiques": 6}, "switchable": True}
     views["stopped-demo"]["oneshot"] |= {
+        "models": {"spec": {"model": "", "effort": ""}, "build": {"model": "", "effort": ""},
+                   "review": {"model": "codex:gpt-6.1-sol", "effort": "high"}, "critic": {"model": "", "effort": ""}},
         "spend": {"usd": 12.5, "seconds": 3725, "calls": 9},
         "critiques": [{"look": 5, "head": "a" * 40, "clean": True, "findings": []},
                       {"look": 6, "head": "b" * 40, "clean": False, "findings": [
@@ -151,6 +153,8 @@ def main():
                     again["oneshot"]["r1"] = {"round": 2, "decisions": {i: {"approve": True} for i in ITEMS if i != "R2"},
                                               "marks": {"R2": "edited", "T1": "changed"}}
                     views[repo] = again
+                if act == "models":   # a stopped run's switch: the run holds the new models, still stopped
+                    views[repo] = {**views[repo], "oneshot": {**views[repo]["oneshot"], "models": posted[-1][2]}}
                 if act == "resume":   # the critic's model call, sent 75 seconds ago, reading a file 5 seconds ago
                     views[repo] = {**views[repo], "stopped": None, "working": "critique", "oneshot": {
                         **views[repo]["oneshot"], "inflight": {
@@ -432,6 +436,16 @@ def main():
         trail = page.get_by_role("region", name="작업 기록")
         expect(trail.get_by_text("npm run build")).to_be_visible()
         expect(trail.get_by_text("서버가 보낸 지시")).to_be_visible()
+        # Stopped, its models change in place (plan 21a): the picker opens on the run's own, and closes once saved.
+        page.get_by_role("button", name="모델 바꾸기").click()
+        build = page.get_by_role("group", name="구현 모델")
+        expect(page.get_by_role("group", name="리뷰 모델").get_by_role("combobox", name="모델")).to_contain_text("GPT-6.1-Sol")
+        build.get_by_role("combobox", name="모델").click()
+        page.get_by_role("option", name="Opus").click()
+        page.get_by_role("button", name="바꾸기", exact=True).click()
+        expect(page.get_by_role("button", name="모델 바꾸기")).to_be_visible()
+        assert posted[-1][:2] == ("stopped-demo", "models") and posted[-1][2]["build"]["model"] == "opus", posted[-1]
+        assert posted[-1][2]["review"] == {"model": "codex:gpt-6.1-sol", "effort": "high"}, posted[-1]
         page.get_by_role("button", name="재개", exact=True).click()
         expect(lead.get_by_role("status")).to_contain_text("진행 중")
         expect(lead).to_contain_text("화면 비평")
@@ -556,11 +570,12 @@ def main():
         slow["start"] = 0.0
         new_row.click()
         models = page.locator(".oneshot-shell main > header dd")
-        expect(models).to_have_text(["opus · high", "Claude 기본", "codex:gpt-6.1-sol · high", "opus · high (고정)"])
+        expect(models).to_have_text(["opus · high", "Claude 기본", "codex:gpt-6.1-sol · high", "opus · high (기본)"])
         expect(page.get_by_role("list", name="원샷 단계 1/20").locator("[aria-current=step]")).to_contain_text("하고 싶은 것")
         assert page.url.endswith("#oneshot/run%3A0123456789abcdef"), page.url
         assert posted[-1][2]["models"] == {"spec": {"model": "opus", "effort": "high"}, "build": {"model": "", "effort": ""},
-                                           "review": {"model": "codex:gpt-6.1-sol", "effort": "high"}}, posted[-1]
+                                           "review": {"model": "codex:gpt-6.1-sol", "effort": "high"},
+                                           "critic": {"model": "", "effort": ""}}, posted[-1]
         assert posted[-1][2]["kinds"] == ["webapp"], posted[-1]
 
         # The S1 run's row and the count follow it while another run is open, through a failed list read:

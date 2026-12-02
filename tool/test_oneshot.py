@@ -1200,7 +1200,7 @@ def test_shutdown_starts_no_new_step_and_refuses_new_workers(world):
 # -- The three models ---------------------------------------------------------------------
 
 MODELS = {"spec": {"model": "opus", "effort": "high"}, "build": {"model": "sonnet", "effort": "medium"},
-          "review": {"model": "codex:gpt-6.1-sol", "effort": "xhigh"}}
+          "review": {"model": "codex:gpt-6.1-sol", "effort": "xhigh"}, "critic": {"model": "", "effort": ""}}
 REGISTERED = {"review": lambda: {"model": "codex:loop-default", "effort": "low"},
               "critic": lambda: {"model": "opus", "effort": "high"}}
 

@@ -65,9 +65,9 @@ router = APIRouter()
 _lock = threading.RLock()   # run files, name reservations and workers, read and written as one step
 _workers: dict[str, threading.Thread] = {}
 ROLES: dict = {}   # a role whose model is not `next`'s, as its module registers it: `{role: () -> {model, effort}}`
-# Which of the three models the owner picks at the start a role's turns run on; the critic is not here (fixed).
+# Which of the models the owner picks at the start, and may change on a stopped run (plan 21), a role's turns run on.
 GROUPS = {"intake": "spec", "profile": "spec", "spec": "spec", "design": "spec", "split": "spec", "frontend": "spec",
-          "build": "build", "review": "review"}
+          "build": "build", "review": "review", "critic": "critic"}
 
 
 # -- Run records ------------------------------------------------------------------
@@ -331,6 +331,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
 
     store = rid if isinstance(rid, Store) else run_store(rid)
     reason, where_kept, before = "", "", ""
+    from . import oneshot_switch   # it imports this module
+    lead = oneshot_switch.lead(store, role)   # the record a model taking over starts from, once (plan 21a)
     if role in KEPT_ROLES:   # a refused spec or design answer is never thrown away: checked again first, with no call
         kept = store.get().get("pending_answer") or adopted(store, role, name, text)
         if kept.get("role") == role and kept.get("name") == name:
@@ -356,7 +358,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                  f"rest, and close every block it left open.\n\n<written-so-far>\n{before}\n</written-so-far>"
                  if before else text)
         try:
-            final, meta, codex = ask(store, role, system, asked, where, images,
+            final, meta, codex = ask(store, role, system, lead + asked, where, images,
                                      **({"hide": hide} if hide else {}),   # stand-ins in tests take no `hide`
                                      **({"halt": halt} if halt is not None else {}))
             # The saved part and its continuation, one answer; and, should the model have written the cut block
@@ -409,6 +411,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         with _lock:
             store.put(answering={**(store.get().get("answering") or {}),
                                  role: {"model": cfg["model"] or str(meta.get("model") or ""), "effort": cfg["effort"]}})
+        oneshot_switch.taken(store, role)
         return got
     store.stop("block", masked(f"`{name}` 블록이 두 번 거부됐다 — {reason}", hide) + where_kept)
     return None
@@ -1050,6 +1053,7 @@ class Models(BaseModel):
     spec: Role = Role()     # S0–S3 and the screen design: every turn that decides what to make
     build: Role = Role()    # the work session's turns in the worktree, and the Review Loop's repairs after the PR
     review: Role = Role()   # the review before the PR, and the Review Loop's reviewer after it
+    critic: Role = Role()   # the turns that judge screenshots and windows; empty: `oneshot_critique.critic`
 
 
 class Start(BaseModel):
@@ -1091,21 +1095,8 @@ def start(body: Start) -> dict:
         if not path.is_absolute() or not empty(path):
             raise HTTPException(400, f"비어 있는 폴더여야 한다 — 숨김 파일도 없어야 한다: {body.path}")
         picked = str(path.resolve())
-    models = {name: {k: v.strip() for k, v in role.items()} for name, role in body.models.model_dump().items()}
-    try:
-        if not models["review"]["model"]:   # "the Review Loop's model" is named now, so a later settings change moves nothing
-            from . import loop   # it imports `specs`, which imports this module's neighbours
-            models["review"] = {"model": loop.review_model(),
-                                "effort": models["review"]["effort"] or loop.settings()["review_effort"]}
-        for name, role in models.items():
-            if role["model"] and not role["model"].startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(role["model"]):
-                raise HTTPException(400, f"{name} 모델 이름을 받지 않는다: {role['model']}")
-            if role["effort"] not in channels.efforts_of(role["model"]):   # an unlisted Codex model takes none
-                raise HTTPException(400, f"{name} 모델 {role['model'] or '기본'} 이 받지 않는 선택이다: {role['effort'] or '기본'}")
-    except HTTPException:
-        raise
-    except Exception as exc:   # listing Codex's models starts Codex
-        raise HTTPException(503, f"모델 목록을 확인하지 못했다 — {exc}") from exc
+    from . import oneshot_switch   # it imports this module
+    models = oneshot_switch.checked(body.models)
     rid = secrets.token_hex(8)
     with _lock:
         save({"id": rid, "version": VERSION, "created": time.time(), "state": "intake", "working": None,
