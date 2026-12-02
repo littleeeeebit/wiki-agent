@@ -94,7 +94,8 @@ def test_failed_ci_is_never_retried_or_replaced_locally(hosted_repo, monkeypatch
         ci.final(hosted_repo, "main")
 
 
-def test_interrupted_dispatch_does_not_submit_twice(hosted_repo, monkeypatch):
+def dispatching(monkeypatch, error):
+    """No run is found and every dispatch raises `error(args)`; returns the dispatches sent."""
     monkeypatch.setattr(ci, "latest", lambda *_: None)
     dispatches = []
 
@@ -104,9 +105,14 @@ def test_interrupted_dispatch_does_not_submit_twice(hosted_repo, monkeypatch):
                 return str(repo)
             return "topic" if "symbolic-ref" in args else f"{HEAD}\trefs/heads/topic"
         dispatches.append(args)
-        raise subprocess.TimeoutExpired(args, 30)
+        raise error(args)
 
     monkeypatch.setattr(ci, "run", run)
+    return dispatches
+
+
+def test_interrupted_dispatch_does_not_submit_twice(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda args: subprocess.TimeoutExpired(args, 30))
     with pytest.raises(ci.Pending, match="CI 통신이 중단"):
         ci.final(hosted_repo, "main")
     with pytest.raises(RuntimeError, match="이미 기록"):
@@ -124,6 +130,48 @@ def test_interrupted_dispatch_does_not_submit_twice(hosted_repo, monkeypatch):
     with pytest.raises(ci.Pending, match="영수증을 읽지 못해") as stopped:
         ci.final(hosted_repo, "main")
     assert "wiki-verification-" in str(stopped.value) and len(dispatches) == 1
+
+
+def test_a_dispatch_github_refused_is_not_recorded_as_a_request(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda _: RuntimeError(
+        "could not create workflow dispatch event: HTTP 422: Workflow does not have 'workflow_dispatch' trigger"))
+    for _ in range(2):   # never "already requested": GitHub's own refusal is shown each time
+        with pytest.raises(ci.Pending, match="HTTP 422"):
+            ci.final(hosted_repo, "main")
+    assert len(dispatches) == 2 and not list(hosted_repo.glob("wiki-verification-*.json"))
+
+
+def test_a_server_error_naming_a_refusal_later_is_still_a_request_that_may_exist(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda _: RuntimeError(
+        "could not create workflow dispatch event: HTTP 503: upstream returned HTTP 422"))
+    with pytest.raises(ci.Pending, match="HTTP 503"):
+        ci.final(hosted_repo, "main")
+    with pytest.raises(ci.Pending, match="이미 기록"):
+        ci.final(hosted_repo, "main")
+    assert len(dispatches) == 1
+
+
+def test_a_request_recorded_for_a_workflow_without_dispatch_runs_the_local_check(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda args: subprocess.TimeoutExpired(args, 30))
+    workflow = hosted_repo / ".github" / "workflows" / "verify.yml"   # its bytes are in the receipt's signature
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("on: [push, pull_request]\n", encoding="utf-8")
+    with pytest.raises(ci.Pending):   # the receipt shape a refused dispatch left before backend read the trigger
+        ci.final(hosted_repo, "main")
+    read = ci.triggers
+    for unproven in (None, {"push", "workflow_dispatch"}):   # unreadable, or the trigger is there: it may run
+        monkeypatch.setattr(ci, "triggers", lambda _: unproven)
+        with pytest.raises(ci.Pending, match="이미 기록"):
+            ci.final(hosted_repo, "main")
+    monkeypatch.setattr(ci, "triggers", read)
+    with pytest.raises(ci.Failure):
+        ci.final(hosted_repo, "main", judge=lambda *_: {"ok": False, "code": 1})
+    proof = ci.final(hosted_repo, "main", again=("failed",), judge=lambda *_: {"ok": True, "head": HEAD})
+    assert proof["backend"] == "local" and len(dispatches) == 1   # the retry kept the request's mark
+    monkeypatch.setattr(ci, "identity", lambda *_: (HEAD, BASE, "a record changed"))   # a new receipt, same request
+    with pytest.raises(ci.Pending, match="이미 기록"):
+        ci.final(hosted_repo, "main")
+    assert len(dispatches) == 1
 
 
 def test_one_dispatch_waits_then_reuses_the_completed_run(hosted_repo, monkeypatch):
@@ -193,10 +241,15 @@ def test_unchanged_round_is_reused_and_changed_environment_is_not(hosted_repo, m
     assert changed["environment_digest"] == "changed" and changed["finished_at"] == 1
 
 
-@pytest.mark.parametrize("visibility,active,expected", [("PRIVATE", True, "local"), ("PUBLIC", False, "local"),
-                                                       ("PUBLIC", True, "ci")])
-def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path, monkeypatch, visibility, active, expected):
+@pytest.mark.parametrize("visibility,active,on,expected", [
+    ("PRIVATE", True, "workflow_dispatch", "local"), ("PUBLIC", False, "workflow_dispatch", "local"),
+    ("PUBLIC", True, "workflow_dispatch", "ci"), ("PUBLIC", True, "[push, pull_request]", "local"),
+    ("PUBLIC", True, "[push, pull_request]  # workflow_dispatch disabled", "local"),
+    ("PUBLIC", True, '"workflow\\u005fdispatch"', "ci"), ("PUBLIC", True, "[[push]]", "local"), ("PUBLIC", True, "{push: {}, workflow_dispatch: {inputs: {}}}", "ci")])
+def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path, monkeypatch, visibility, active, on,
+                                                                        expected):
     calls = []
+    (tmp_path / "verify.yml").write_text(f"on: {on}\n", encoding="utf-8")
 
     def run(args, repo):
         calls.append(args)
@@ -204,7 +257,7 @@ def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path
             return json.dumps({"visibility": visibility, "nameWithOwner": "o/r"})
         if not active:
             raise RuntimeError("HTTP 404")
-        return '{"state": "active"}'
+        return '{"state": "active", "path": "verify.yml"}'
 
     monkeypatch.setattr(ci, "run", run)
     assert ci.backend(tmp_path, {"mode": "auto", "workflow": "verify.yml"}) == expected

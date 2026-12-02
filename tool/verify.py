@@ -153,6 +153,24 @@ def identity(repo, base):
     return head, run(["git", "merge-base", "HEAD", f"origin/{base}"], repo), held
 
 
+def triggers(path):
+    """The events a workflow file names, or None when it cannot be read. GitHub refuses a dispatch to a workflow
+    without `workflow_dispatch` (video-translate-overlay-2 #24: HTTP 422). BaseLoader keeps `on` a string key,
+    where YAML 1.1 would read it as True."""
+    import yaml
+
+    try:
+        events = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader).get("on")
+    except (OSError, yaml.YAMLError, AttributeError):
+        return None
+    names = [events] if isinstance(events, str) else list(events or ())
+    return set(names) if all(isinstance(name, str) for name in names) else None
+
+
+def dispatchable(path):
+    return "workflow_dispatch" in (triggers(path) or ())
+
+
 def backend(repo, cfg):
     """Discover once before work starts. Private or unconfigured repositories never dispatch CI."""
     if cfg is None or cfg["mode"] == "local" or not cfg.get("workflow"):
@@ -167,7 +185,9 @@ def backend(repo, cfg):
         workflow = json.loads(run(["gh", "api", f"repos/{info['nameWithOwner']}/actions/workflows/{cfg['workflow']}"], repo))
         if not isinstance(workflow, dict):
             raise Pending("CI 설정 응답의 형식이 올바르지 않습니다")
-        return "ci" if workflow.get("state") == "active" else "local"
+        if workflow.get("state") != "active":
+            return "local"
+        return "ci" if dispatchable(Path(repo) / str(workflow.get("path") or "")) else "local"
     except RuntimeError as exc:
         if re.search(r"\b404\b", str(exc)):
             return "local"
@@ -260,8 +280,14 @@ def _ci_result(repo, cfg, head, base_oid, record, receipt, dispatch, deadline, h
         # Persist before sending: an ambiguous timeout cannot safely submit again.
         record["requested"] = time.time()
         saved(receipt, record)
-        run(["gh", "workflow", "run", cfg["workflow"], "--ref", branch,
-             "-f", f"head={head}", "-f", f"base_oid={base_oid}"], repo)
+        try:
+            run(["gh", "workflow", "run", cfg["workflow"], "--ref", branch,
+                 "-f", f"head={head}", "-f", f"base_oid={base_oid}"], repo)
+        except RuntimeError as exc:
+            # GitHub's own status is the first one gh names; refused, no request exists and the next try decides afresh.
+            if (status := re.search(r"\bHTTP (\d{3})\b", str(exc))) and status[1].startswith("4"):
+                receipt.unlink(missing_ok=True)
+            raise
     while time.monotonic() < deadline and not halt.is_set():
         row = latest(repo, cfg["workflow"], head, base_oid)
         if row:
@@ -374,6 +400,14 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
             head, base_oid, signature
         ) or record.get("backend") not in ("ci", "local"):
             raise Pending("저장된 최종 검증 기록의 형식·대상이 맞지 않습니다. 재실행하지 않았습니다")
+        # A request recorded for a workflow whose file names no dispatch trigger was refused by GitHub, so none
+        # waits there; receipts written before `backend` read the trigger stopped at "already requested" for good.
+        # Only the file read says so, never a failed lookup; the mark stays, so the same head never sends again.
+        events = triggers(Path(repo) / ".github" / "workflows" / cfg["workflow"]) if record["backend"] == "ci" else None
+        if dispatch and not local_only and record.get("requested") and events is not None \
+                and "workflow_dispatch" not in events and latest(repo, cfg["workflow"], head, base_oid) is None:
+            record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local",
+                      "requested": record["requested"]}
         # A run cut short — over its time, stopped, or left `running` by a dead
         # server (this lock is held for a live one) — proved nothing either way;
         # a failure may have been fixed outside the code. `again` names the statuses
@@ -386,7 +420,8 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
             # Keep the original attempt; a recorded reason is required for an intentional retry.
             history = [*record.get("history", []), {k: v for k, v in record.items() if k != "history"}]
             record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local",
-                      "history": history, "retry_reason": retry_reason}
+                      "history": history, "retry_reason": retry_reason,
+                      **({"requested": record["requested"]} if record.get("requested") else {})}
         if halt.is_set() or time.monotonic() >= deadline:
             raise Pending("최종 검사 시작 전에 중단됐습니다")
         if noted:
