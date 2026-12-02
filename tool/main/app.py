@@ -94,6 +94,10 @@ async def lifespan(application: FastAPI):
         poll_thread.start()
         threading.Thread(target=wiring.watch, args=(poll_stop,), daemon=True).start()
         try:
+            verify_main.record_ran()
+        except (OSError, subprocess.SubprocessError) as exc:
+            errorlog.record("main-ran", exc)
+        try:
             yield
         finally:
             going_down()
