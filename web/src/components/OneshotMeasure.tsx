@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
+import { SwitchModels } from '@/components/OneshotModels'
 import { Track } from '@/components/OneshotTrack'
 import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type SpecView, type Step } from '@/lib/oneshot'
 
@@ -46,6 +47,10 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       </header>
       {view.stopped && (
         <p role="alert" className="rounded-md bg-wait/10 px-3 py-2">{view.stopped.detail}</p>
+      )}
+      {view.switchable && (   // a repair after this stop may want another build model (plan 21a)
+        <div className="flex"><SwitchModels current={view.oneshot.models} busy={busy}
+          save={(models) => act(() => api.switchModels(repo, models))} /></div>
       )}
       {m.error && (
         <div role="alert" className="flex flex-col items-start gap-2 rounded-md bg-destructive/10 px-3 py-2">

@@ -5,7 +5,7 @@ import { Fault, GO, Halt, Split, Title, Top } from '@/components/OneshotSpec'
 import { HubMove } from '@/components/Rewire'
 import { browseFolder, get, getLoopSettings, json, post, type HubPlan } from '@/lib/api'
 import { remote } from '@/lib/mobile'
-import { KINDS, kindLabel, NO_ROLE, type Models } from '@/lib/oneshot'
+import { KINDS, kindLabel, NO_ROLE, type Models, type Role } from '@/lib/oneshot'
 import { cn } from '@/lib/utils'
 
 type OneshotField = {
@@ -17,7 +17,10 @@ export type OneshotRun = {
   working: string | null
   stopped: { reason: 'block' | 'folder' | 'github' | 'connect' | 'restart' | 'kind' | 'kinds'; detail: string; state: string } | null
   sentence: string
-  models?: Models
+  models?: Partial<Models>
+  /** The model each step's last accepted turn ran on; no turn runs and the switch is open (plan 21a). */
+  answering?: Record<string, Role | null>
+  switchable?: boolean
   picked: string
   intent: { restated: string; kind: string; kinds?: string[]; name: string; users: string; first_screen: string
     unsupported?: boolean } | null
@@ -229,7 +232,7 @@ function Stopped({ run, busy, act }: { run: OneshotRun; busy: boolean; act: Act 
           이어 쓰기
         </Btn>
       )}
-      {s.reason !== 'kinds' && !run.working && (
+      {run.switchable && (
         <SwitchModels current={run.models} busy={busy} save={(m) => act(() => api.switchModels(run.id, m))} />
       )}
     </Halt>

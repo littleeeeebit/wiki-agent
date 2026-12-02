@@ -178,7 +178,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       <>
         {faulted}
         <div className="px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
-          <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{null}</Halt>
+          <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{switching}</Halt>
         </div>
         <Board name={view.repo} board={view.board} busy submit={async () => undefined} />
       </>

@@ -185,7 +185,7 @@ export type SpecView = SpecSummary & {
   oneshot: {
     sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
     /** The model each role's last accepted turn ran on. */
-    answering?: Record<string, Role>
+    answering?: Record<string, Role | null>
     /** Why a build turn repairs the run: at the measurement, a repair that stays there (plan 13). */
     fix?: string | null
     /** How many measurements there were when an input last changed: one before it was of an older value. */

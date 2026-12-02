@@ -50,28 +50,32 @@ Two endpoints, one per store, both taking `Models`:
 - `POST /api/oneshot/{rid}/models` for a run before its commit point. It writes `run["models"]`.
 - `POST /api/oneshot/spec/{repo}/models` after it. It writes `oneshot.models`, the spec's `cell` from `build` and its `reviewer` from `review`. `work.session` and `loop.cell` read those already: a changed CLI starts a new session or cell, and the same CLI resumes with the new model.
 
-Both refuse with 409 unless no turn runs (`oneshot_switch.switchable`), under the same lock as `[재개]`:
+Both refuse with 409 unless no turn runs (`oneshot_switch.switchable`):
 
+- No worker of the run, and no deep-search worker, is alive. A deep search is a worker before its state moves.
 - Before the PR, the run is stopped, nothing is `working`, no `inflight` charge is pending and no deep search runs.
 - Past the PR (`stage` `done`), the spec's own work is stopped.
 
-The spec view carries `switchable`, and the screen shows `[모델 바꾸기]` only then. A run record past its commit point refuses the run-store switch, since its turns are the spec's.
+The second read and the save hold `oneshot._lock` and `specs._files`, the lock the Review Loop moves the spec under, so a `[재개]` there wins. A switch saved by another window during the login check also wins: models that differ from the first read are refused.
+
+Both views carry `switchable`, and the screen shows `[모델 바꾸기]` only then: on the stopped card before the commit point, on a spec's stopped card, on the held board, on the measurement screen and on the summary past the PR. A run record past its commit point refuses the run-store switch, since its turns are the spec's.
 
 Before writing, each changed group's model, as `role_config` resolves it, must have its CLI report a login (`setup_chat.logged_in`: `claude auth status`, `codex login status`). A Codex model must also be in the model list. Neither check calls a model. A DeepSeek model runs on the relay's key and is not checked. A subscription that ended while the CLI stays logged in passes this check, and the first turn stops as in 21c.
 
-The switch records `switched: {"ts", "roles": [...]}` with the groups that changed, added to any still waiting. It does not resume: the owner presses `[재개]`, as on any stop.
+The switch records `switched: {"ts", "roles": [...], "stopped"}`: the groups that changed, added to any still waiting, and the stop as it was, since `[재개]` clears the stop before the first turn reads the handoff. Past the PR, `review` is not listed: each Review Loop round's instruction is whole. The switch does not resume: the owner presses `[재개]`, as on any stop. The bootstrap carries a `switched` still owed, and `answering`, from the run record into the spec.
 
 The handoff document (`oneshot_switch.document(store)`) is built from the records only:
 
-- The goal, the done and out items, and the screen design if one is approved.
+- The owner's sentence and its restatement.
+- The goal, the done and out items, the approved design as the R1 sheet renders it (cut to 12,000 characters), and the approved screens.
 - The contract tests and the gate command.
-- The progress: the stage, the stages finished, the commits and the PR.
+- The progress: the stage now, the PR, the commits on the run's branch since its start (the last 30), and the counts of build attempts, review rounds, critiques and measurements. Before the commit point: the run's step, whether the restatement is confirmed, and the environment card.
 - The stop's reason and detail, the last broken check, the findings still to fix (`fix`), the last review's findings and the last deep search's answer. Each text is cut to 600 characters and each list to 30 entries.
 
 The next turn of each listed group starts with the document, once:
 
 - A one-call turn (`oneshot.turned`) has it before its text. Its accepted answer removes the group from `switched.roles`. A turn that fails keeps it, so the next try carries the document again.
-- A build turn (`oneshot_build`) has it before the text sent to the work session. The send removes `build`, since the session keeps the turn from then on.
+- A build turn (`oneshot_build`) and a Review Loop repair of a oneshot (`loop.turn`, through `oneshot_switch.carried`) have it before the text sent to the work session. The send removes `build`, since the session keeps the turn from then on.
 
 A saved partial or refused answer (`Partial`, `saved_again`) goes on as it does now. The continuation prompt carries the saved text, so the new model writes the rest.
 

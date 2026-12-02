@@ -1293,6 +1293,14 @@ def test_a_listed_or_typed_model_and_its_own_effort_are_taken(world, role):
     assert oneshot.load(rid)["models"]["build"] == role
 
 
+def test_a_handoff_still_owed_and_who_did_the_steps_go_on_into_the_spec(world):
+    owed = {"ts": 1, "roles": ["build"], "stopped": {"reason": "block", "detail": "구독이 끝났다"}}
+    did = {"intake": {"model": "opus", "effort": "high"}}
+    finished(world, made(world, models=MODELS, switched=owed, answering=did))
+    o = specs.load("budget-tracker", oneshot.BRANCH)["oneshot"]
+    assert (o["switched"], o["answering"]) == (owed, did)
+
+
 def test_the_spec_holds_the_runs_models_and_its_work_cell_never_moves(world):
     rid = made(world, models=MODELS)
     finished(world, rid)

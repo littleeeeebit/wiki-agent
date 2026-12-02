@@ -13,10 +13,11 @@ const DID: Record<string, string> = {
 
 /** Which model each part of the run uses now, and which model last did each stage (plan 21a). */
 export function ModelsList({ models, answering, className }: {
-  models?: Partial<Models>; answering?: Record<string, Role>; className?: string
+  models?: Partial<Models>; answering?: Record<string, Role | null>; className?: string
 }) {
   if (!models) return <p title="「다음 작업」 창에서 고른 모델을 쓴다" className={cn('text-[12px] text-faint', className)}>모델을 고르기 전에 시작한 실행</p>
-  const did = Object.entries(answering ?? {}).filter(([k, m]) => DID[k] && m.model)
+  // An answer adopted from an earlier version's copy names no model (`oneshot.adopted`): it is left out.
+  const did = Object.entries(answering ?? {}).flatMap(([k, m]) => (DID[k] && m?.model ? [[k, m] as const] : []))
   const grid = 'grid grid-cols-[auto_auto] gap-x-2.5 gap-y-0.5'
   return (
     <div className={cn('flex flex-col gap-1 text-[12px] text-faint', className)}>

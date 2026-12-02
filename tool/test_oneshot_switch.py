@@ -93,3 +93,53 @@ def test_a_run_past_its_pr_switches_only_while_its_work_is_stopped(world, logins
     assert oneshot_spec.view(oneshot_spec.spec_of("budget"))["switchable"] is True
     oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
     assert specs.load("budget", oneshot.BRANCH)["reviewer"] == AFTER["review"]
+
+
+def test_the_handoff_keeps_the_stop_after_resume_clears_it_and_lists_the_runs_commits(world, logins):
+    import subprocess
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=world, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "commit", "--allow-empty", "-m", "add the ledger"], cwd=world, check=True, capture_output=True)
+    stopped(stage="build")
+    oneshot_spec.saved("budget", start_head=base)
+    oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
+    oneshot_spec.saved("budget", oneshot={"stopped": None,   # `[재개]` clears the stop before the build reads it
+                                          "front": {"screens": [{"id": "S1", "name": "장부", "route": "/"}]}})
+    text = oneshot_switch.lead(oneshot_spec.store("budget"), "build")
+    for line in ("Claude 구독이 끝났다", "add the ledger", "- `S1` 장부 /", "Stage now: `build`"):
+        assert line in text, line
+
+
+def test_a_switch_saved_meanwhile_or_a_live_deep_search_refuses_the_switch(world, logins):
+    import threading
+    stopped()
+
+    def meanwhile(model):   # another window's switch lands during this one's login check
+        oneshot_spec.saved("budget", oneshot={"models": {**BEFORE, "critic": {"model": "sonnet", "effort": ""}}})
+        return ""
+
+    with patch.object(oneshot_switch, "provider_ready", meanwhile), pytest.raises(HTTPException) as stale:
+        oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
+    assert stale.value.status_code == 409 and o()["models"]["critic"]["model"] == "sonnet"
+    gate = threading.Event()
+    worker = threading.Thread(target=gate.wait, daemon=True)
+    worker.start()
+    try:
+        with patch.dict(oneshot._workers, {"research:budget": worker}):
+            assert oneshot_spec.view(oneshot_spec.spec_of("budget"))["switchable"] is False
+            with pytest.raises(HTTPException) as busy:
+                oneshot_switch.switch_spec("budget", oneshot.Models(**{**AFTER, "critic": {"model": "sonnet", "effort": ""}}))
+    finally:
+        gate.set()
+    assert busy.value.status_code == 409
+
+
+def test_a_review_loop_repair_carries_the_handoff_once_and_another_spec_none(world, logins):
+    stopped(stage="done")
+    oneshot_spec.saved("budget", stopped={"reason": "review", "detail": "리뷰어가 멈췄다"})
+    oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
+    assert o()["switched"]["roles"] == ["build", "spec"]   # past the PR each review round's instruction is whole
+    lead, took = oneshot_switch.carried(specs.load("budget", oneshot.BRANCH))
+    assert "리뷰어가 멈췄다" in lead
+    took()
+    assert oneshot_switch.carried(specs.load("budget", oneshot.BRANCH))[0] == ""
+    assert oneshot_switch.carried({"repo": "other"})[0] == ""

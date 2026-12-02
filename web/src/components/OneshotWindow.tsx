@@ -53,7 +53,7 @@ const label = (now: Now) => (steps(now).find((s) => s.id === now.stage) ?? ALL[0
 
 /** Where a run is, read the same way from a run before S2, a spec past it, or the start form. */
 type Now = {
-  stage: string; name: string; sentence: string; models?: Partial<Models>; answering?: Record<string, Role>; kinds?: string[]
+  stage: string; name: string; sentence: string; models?: Partial<Models>; answering?: Record<string, Role | null>; kinds?: string[]
   working: boolean; stopped: boolean; waits: boolean; line?: string
 }
 /** The run's own stages, and where it is among them. */
@@ -62,7 +62,7 @@ const steps = (now: Now) => stagesOf(ALL, now.kinds)
 const kindsOf = (kinds?: string[], kind?: string) => kinds ?? (kind ? [kind] : undefined)
 const at = (now: Now, stage = now.stage) => steps(now).findIndex((s) => s.id === stage)
 const fromRun = (r: OneshotRun): Now => ({
-  stage: r.state, name: r.identity?.name ?? r.intent?.name ?? '새 실행', sentence: r.sentence, models: r.models,
+  stage: r.state, name: r.identity?.name ?? r.intent?.name ?? '새 실행', sentence: r.sentence, models: r.models, answering: r.answering,
   kinds: kindsOf(r.intent?.kinds, r.intent?.kind),
   working: !!r.working, stopped: !!r.stopped, waits: !r.working && !r.stopped && (r.state === 'environment' || (r.state === 'intake' && !!r.intent)),
 })

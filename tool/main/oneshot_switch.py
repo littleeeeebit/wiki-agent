@@ -4,6 +4,8 @@ model call. The switch never resumes: `[재개]` does, as on any stop."""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import time
 from types import SimpleNamespace
 
@@ -12,11 +14,13 @@ from fastapi import APIRouter, HTTPException
 import setup_chat
 from agent import deepseek
 
-from . import channels, oneshot, oneshot_spec
+from . import channels, oneshot, oneshot_sheet, oneshot_spec, specs
+from .oneshot_files import git
 
 router = APIRouter()
 MAX_FINDINGS = 30
 MAX_TEXT = 600
+MAX_SHEET = 12_000
 ROLE_OF = {"spec": "spec", "build": "build", "review": "review", "critic": "critic"}   # each group's own role
 
 
@@ -58,10 +62,13 @@ def checked(body: oneshot.Models) -> dict:
     return models
 
 
-def switchable(o: dict, spec: dict | None = None) -> bool:
-    """A run no turn runs in: stopped before its PR, or past it with the work stopped. A deep search running is
-    a turn too."""
+def switchable(o: dict, key: str, spec: dict | None = None) -> bool:
+    """A run no turn runs in: stopped before its PR, or past it with the work stopped. A live worker of the run or
+    of its deep search (started before its state moves) is a turn too. The screen and the switch both ask this."""
 
+    keys = (key, *([f"research:{spec['repo']}"] if spec else []))
+    if any((t := oneshot._workers.get(k)) is not None and t.is_alive() for k in keys):
+        return False
     if o.get("working") or o.get("inflight") or (o.get("research") or {}).get("state") in ("dossier", "research", "rebut"):
         return False
     if o.get("stopped"):
@@ -81,17 +88,36 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
     for group in changed:
         if why := provider_ready(str(oneshot.role_config(ROLE_OF[group], probe).get("model") or "")):
             raise HTTPException(409, why)
-    with oneshot._lock:   # read again: a `[재개]` pressed during the login check wins
+    # Read again, as one step with the Review Loop's own move of the spec (`loop.kick` holds `specs._files`):
+    # a `[재개]` pressed during the login check wins, and so does another switch saved meanwhile.
+    with oneshot._lock, specs._files:
         current = store.get()
+        if (current.get("models") or {}) != before:
+            raise HTTPException(409, "다른 화면에서 모델이 바뀌었다 — 다시 열어 고르라")
         spec = oneshot_spec.spec_of(spec_repo) if spec_repo else None
-        if not switchable(current, spec) or (thread := oneshot._workers.get(store.key)) and thread.is_alive():
+        if not switchable(current, store.key, spec):
             raise HTTPException(409, "멈춘 실행에서만 모델을 바꾼다 — 지금은 턴이 돌고 있다")
-        roles = sorted({*((current.get("switched") or {}).get("roles") or []), *changed})
-        fields = {"models": models, "switched": {"ts": time.time(), "roles": roles}}
+        held = current.get("switched") or {}
+        if current.get("stage") == "done":   # each Review Loop round's instruction is whole: no reviewer handoff
+            changed = [g for g in changed if g != "review"]
+        roles = sorted({*(held.get("roles") or []), *changed})
+        # The stop as it was: `[재개]` clears it before the first turn reads the handoff.
+        stop = (spec or {}).get("stopped") if current.get("stage") == "done" else current.get("stopped")
+        fields = {"models": models, "switched": {"ts": time.time(), "roles": roles, "stopped": stop}}
         if spec_repo:   # the work cell and the Review Loop's reviewer follow (`work.session`, `loop.cell`)
             return oneshot_spec.saved(spec_repo, cell={**models["build"], "fast": False}, reviewer=models["review"],
                                       oneshot=fields)["oneshot"]
         return store.put(**fields)
+
+
+def carried(spec: dict, role: str = "build"):
+    """`(lead, took)` for a work turn of a oneshot spec: the handoff, and what marks it taken once the turn is sent.
+    Any other spec carries none."""
+
+    if not spec.get("oneshot"):
+        return "", lambda: None
+    store = oneshot_spec.store(spec["repo"])
+    return lead(store, role), lambda: taken(store, role)
 
 
 def lead(store: oneshot.Store, role: str) -> str:
@@ -115,8 +141,11 @@ def taken(store: oneshot.Store, role: str) -> None:
 
 
 def cut(text: str) -> str:
-    text = " ".join(str(text or "").split())
-    return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "…"
+    return clip(" ".join(str(text or "").split()), MAX_TEXT)
+
+
+def clip(text: str, most: int) -> str:
+    return text if len(text) <= most else text[:most] + "…"
 
 
 def document(store: oneshot.Store) -> str:
@@ -137,9 +166,29 @@ def document(store: oneshot.Store) -> str:
                 *(f"- Done when: {d}" for d in spec.get("done") or []), *(f"- Out of scope: {d}" for d in spec.get("out") or [])]
         if o.get("gate"):
             out += ["", "## Contract tests", f"Gate command: `{o['gate']}`", *(f"- `{c}`" for c in o.get("contract") or [])]
+        if o.get("design"):   # the approved design as the owner read it on the R1 sheet
+            try:
+                out += ["", "## The approved design", clip(oneshot_sheet.sheet(spec), MAX_SHEET)]
+            except Exception:  # noqa: BLE001 -- a sheet this version cannot render: the design stays in the files
+                out += ["", "## The approved design", "Read it from the spec record; it could not be rendered here."]
+        if screens := (o.get("front") or {}).get("screens"):
+            out += ["", "## The approved screens", *(f"- `{s.get('id')}` {s.get('name') or ''} {s.get('route') or ''}".rstrip()
+                                                     for s in screens)]
         pr = spec.get("pr") or o.get("pr")
-        out += ["", "## Progress", f"Stage: `{o.get('stage')}`", *([f"Pull request: #{pr['number']}"] if pr else [])]
-    if stopped := o.get("stopped"):
+        done = git(Path(spec["worktree"]), "log", "--oneline", "-30", f"{spec['start_head']}..HEAD", timeout=15) \
+            if spec.get("worktree") and spec.get("start_head") else None
+        out += ["", "## Progress", f"Stage now: `{o.get('stage')}`", *([f"Pull request: #{pr['number']}"] if pr else []),
+                *(["Commits on the run's branch so far, newest first:", *(f"- {c}" for c in done.stdout.splitlines())]
+                  if done is not None and not done.returncode and done.stdout.strip() else []),
+                *([f"Build attempts at this stage: {o['attempts']}"] if o.get("attempts") else []),
+                *([f"Review rounds so far: {len(o['reviews'])}"] if o.get("reviews") else []),
+                *([f"Screen critiques so far: {len(o['critiques'])}"] if o.get("critiques") else []),
+                *([f"Measurements so far: {len(o['measures'])}"] if o.get("measures") else [])]
+    else:   # before the repository: the run record's own steps
+        out += ["", "## Progress", f"Step now: `{o.get('state')}`", f"Restatement confirmed: {bool(o.get('confirmed'))}",
+                *([f"Environment card: {json.dumps(o['profile'], ensure_ascii=False)}"] if o.get("profile") else [])]
+    stopped = (o.get("switched") or {}).get("stopped") or o.get("stopped") or (spec or {}).get("stopped")
+    if stopped:
         out += ["", "## Why the run stopped", f"`{stopped.get('reason')}`: {cut(stopped.get('detail'))}"]
     if o.get("broken"):
         out += ["", f"Last broken check: {cut(o['broken'])}"]
@@ -157,7 +206,7 @@ def document(store: oneshot.Store) -> str:
     return "\n".join(out)
 
 
-oneshot_spec.VIEWS.append(lambda spec: {"switchable": switchable(spec["oneshot"], spec)})
+oneshot_spec.VIEWS.append(lambda spec: {"switchable": switchable(spec["oneshot"], f"spec:{spec['repo']}", spec)})
 
 
 @router.post("/api/oneshot/{rid}/models")
