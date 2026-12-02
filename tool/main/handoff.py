@@ -204,14 +204,20 @@ def author_of(spec: dict) -> dict:
     """Who wrote the spec. An unfinished oneshot whose design was approved (`design_head`) before the approval
     kept it asks the design's author, else the spec model the run pinned at its start by name. A CLI default
     names no model that wrote it: the person decides, as for a card with no author. A oneshot whose owner switched
-    the spec model while stopped asks the model now in place (plan 21a): the author it recorded may be gone."""
+    the spec model while stopped keeps that route, pointed at the spec model now in place, its default included
+    (plan 21a): the author it recorded may be gone. A task with no route still goes to the person."""
 
+    route = written(spec)
     o = spec.get("oneshot") or {}
-    if o.get("spec_switched"):
-        now = (o.get("models") or {}).get("spec") or {}
-        return now if now.get("model") else {}
+    if route and o.get("spec_switched"):
+        return (o.get("models") or {}).get("spec") or route
+    return route
+
+
+def written(spec: dict) -> dict:
     if got := spec.get("author") or (spec.get("source") or {}).get("author"):
         return got
+    o = spec.get("oneshot") or {}
     if o.get("stage") in (None, "done") or not o.get("design_head"):
         return {}
     pinned = o.get("design_author") or (o.get("models") or {}).get("spec") or {}
@@ -296,8 +302,11 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     hide = getattr(getattr(run, "chat", None), "hide", None)   # a oneshot's secrets: never saved or sent on
     from . import oneshot_owner_data   # a build turn's data watch, read again once the author is done
 
+    from . import oneshot_switch   # a spec model switched in: its first turn carries the handoff, kept on failure
+    lead, took = oneshot_switch.carried(spec, "spec")
     try:
-        answer = ask(path, author, PROMPT, question(spec, value), run)
+        answer = ask(path, author, PROMPT, lead + question(spec, value), run)
+        took()
     except Exception as exc:   # an unanswered round trip is the person's to settle, never a silent retry
         if refused := oneshot_owner_data.after_author(path, run, spec, final):
             return refused[0]

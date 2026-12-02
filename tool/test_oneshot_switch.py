@@ -211,3 +211,15 @@ def test_a_spec_switch_sends_a_builds_escalation_to_the_new_spec_model_and_keeps
     oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")
     spec = specs.load("budget", oneshot.BRANCH)
     assert (handoff.author_of(spec), spec["author"]["model"]) == (AFTER["spec"], "fable")
+    lead, _ = oneshot_switch.carried(spec, "spec")   # the escalation is the new spec model's first turn
+    assert "Claude 구독이 끝났다" in lead
+    default = {"model": "", "effort": ""}   # `Claude 기본`: the route stays, on the CLI's default
+    assert handoff.author_of({**spec, "oneshot": {**spec["oneshot"], "models": {**AFTER, "spec": default}}}) == default
+
+
+def test_a_spec_switch_gives_no_route_to_a_finished_task_that_had_none(world, logins):
+    from main import handoff
+    stopped(stage="done")
+    oneshot_spec.saved("budget", stopped={"reason": "review", "detail": "리뷰어가 멈췄다"})
+    oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")
+    assert handoff.author_of(specs.load("budget", oneshot.BRANCH)) == {}   # the owner still decides
