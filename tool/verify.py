@@ -167,7 +167,11 @@ def backend(repo, cfg):
         workflow = json.loads(run(["gh", "api", f"repos/{info['nameWithOwner']}/actions/workflows/{cfg['workflow']}"], repo))
         if not isinstance(workflow, dict):
             raise Pending("CI 설정 응답의 형식이 올바르지 않습니다")
-        return "ci" if workflow.get("state") == "active" else "local"
+        if workflow.get("state") != "active":
+            return "local"
+        # GitHub refuses a dispatch to a workflow without this trigger (video-translate-overlay-2 #24: HTTP 422).
+        defined = Path(repo) / str(workflow.get("path") or "")
+        return "ci" if defined.is_file() and "workflow_dispatch" in defined.read_text(encoding="utf-8") else "local"
     except RuntimeError as exc:
         if re.search(r"\b404\b", str(exc)):
             return "local"
@@ -260,8 +264,13 @@ def _ci_result(repo, cfg, head, base_oid, record, receipt, dispatch, deadline, h
         # Persist before sending: an ambiguous timeout cannot safely submit again.
         record["requested"] = time.time()
         saved(receipt, record)
-        run(["gh", "workflow", "run", cfg["workflow"], "--ref", branch,
-             "-f", f"head={head}", "-f", f"base_oid={base_oid}"], repo)
+        try:
+            run(["gh", "workflow", "run", cfg["workflow"], "--ref", branch,
+                 "-f", f"head={head}", "-f", f"base_oid={base_oid}"], repo)
+        except RuntimeError as exc:
+            if re.search(r"\bHTTP 4\d\d\b", str(exc)):   # refused, so no request exists: the next try decides afresh
+                receipt.unlink(missing_ok=True)
+            raise
     while time.monotonic() < deadline and not halt.is_set():
         row = latest(repo, cfg["workflow"], head, base_oid)
         if row:
