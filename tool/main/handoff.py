@@ -274,14 +274,28 @@ def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
                 chat.stop(run.halt)
                 return
     threading.Thread(target=watch, daemon=True, name="author-stop").start()
+    # The author's turn shows in the implementer's turn as it runs: its steps and its answer, under the
+    # implementer's session (the screen drops another session's events). Before, the screen showed only the
+    # handoff line and the fault, and the person could not tell what the author did (2026-12-03, owner P0).
+    who = f"명세 작성 모델 `{author.get('model') or '기본 모델'}`"
+
+    def show(kind: str, said: str) -> None:
+        run.put({"kind": kind, "text": said, "meta": {}, "session_id": run.chat.id, "parent_id": run.chat.parent_id})
+
     final, failed = "", ""
     try:
         for ev in chat.say(text_, run.halt):
-            if ev.kind == "done":
+            if ev.kind in ("tool", "progress") and ev.text.strip():
+                show(ev.kind, f"{who} · {ev.text}")
+            elif ev.kind == "done":
                 final = ev.text
                 failed = (final or "완료된 답이 없다") if (ev.meta or {}).get("error") else ""
+                if not failed:
+                    show("said", f"{who}의 답\n\n{final}")
             elif ev.kind == "error":
                 failed = ev.text
+        if failed:
+            show("said", f"{who}의 턴이 실패했다 — {failed}")
     finally:
         over.set()
         chat.close()

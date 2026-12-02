@@ -1,6 +1,7 @@
 """The implementer's first read, and the conflicts it hands back to the spec's author (`main.handoff`)."""
 
 import json
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -116,6 +117,43 @@ def test_guidance_keeps_the_spec_and_resumes_the_implementer(task):
     assert "Commit inside CacheStore.write." in sent[0] and "revision 1" in sent[0]
     spec = specs.load("proj", sid)
     assert spec["rev"] == 1 and spec["escalations"][0]["answer"]["kind"] == "guidance"
+
+
+def test_the_authors_turn_shows_in_the_implementers_turn():
+    """2026-12-03, owner P0: the screen showed only the handoff line while the author worked, so its steps and
+    its answer go into the implementer's turn, under the implementer's session the screen follows."""
+
+    class Chat:
+        def __init__(self, *a, **k):
+            pass
+
+        def say(self, text, halt):
+            yield SimpleNamespace(kind="tool", text="Read src/gemini.rs", meta={})
+            yield SimpleNamespace(kind="progress", text="Checking the grounding reply", meta={})
+            yield SimpleNamespace(kind="delta", text="part", meta={})
+            yield SimpleNamespace(kind="done", text=block("guidance", {"text": "Go on."}), meta={})
+
+        def stop(self, halt):
+            pass
+
+        def close(self):
+            pass
+
+    run = Run()
+    with patch("agent.ChatSession", Chat):
+        final = handoff.ask(Path("."), {"model": "opus", "effort": "high"}, "system", "text", run)
+    shown = [(e["kind"], e["text"], e["session_id"]) for e in run.events]
+    assert [k for k, _, _ in shown] == ["tool", "progress", "said"] and {s for _, _, s in shown} == {"c"}
+    assert shown[0][1] == "명세 작성 모델 `opus` · Read src/gemini.rs" and "Go on." in shown[2][1] and "Go on." in final
+
+    class Broken(Chat):
+        def say(self, text, halt):
+            yield SimpleNamespace(kind="error", text="rate limited", meta={})
+
+    run = Run()
+    with patch("agent.ChatSession", Broken), pytest.raises(RuntimeError, match="rate limited"):
+        handoff.ask(Path("."), {"model": "", "effort": ""}, "system", "text", run)
+    assert run.events[-1]["text"] == "명세 작성 모델 `기본 모델`의 턴이 실패했다 — rate limited"
 
 
 def test_the_author_revises_the_spec_and_its_handoff(task):
