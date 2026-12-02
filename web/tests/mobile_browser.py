@@ -5,7 +5,6 @@ Requires the local Playwright package and Chromium. Never opens a user's app.
 """
 
 import argparse
-import asyncio
 import json
 import os
 from pathlib import Path
@@ -16,11 +15,10 @@ import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import sync_playwright
 import uvicorn
-from browser_fixture import start
+from browser_fixture import fixture, start
 
 ROOT = Path(__file__).resolve().parents[2]
 APK_FIXTURE = b"synthetic-apk-download" + bytes(range(256)) * 8192
@@ -28,66 +26,6 @@ sys.path.insert(0, str(ROOT / "tool"))
 os.environ["WIKI_SEARCH"] = "off"
 
 from main import app, mobile, query  # noqa: E402
-
-
-def fixture(path, method):
-    if path == "onboarding":
-        return {"packaged": False, "complete": True, "agents": ["codex"], "data": "fixture", "version": "development", "restart_required": False,
-                "task": {"running": False, "action": "", "output": "", "error": ""}}
-    if path == "onboarding/detect":
-        return {"tools": {n: {"ready": True, "version": "fixture"} for n in ("git", "pwsh", "gh", "fd", "jq", "codex", "claude")},
-                "accounts": {n: {"authenticated": True, "error": ""} for n in ("codex", "claude", "gh")}}
-    if path == "channels":
-        return [{"id": cid, "label": label, "blurb": "Synthetic conversation", "live": False,
-                 "repo": "fixture", "remote": "", "model": "", "model_name": "Default", "effort": ""}
-                for cid, label in (("next", "다음 작업"), ("wiki", "위키"), ("retro", "회고"))]
-    if path == "options":
-        return {"projects": [{"id": "fixture", "state": "연결 완료", "missing": [], "notes": [], "wired": True}],
-                "models": [{"id": "", "label": "기본", "note": ""}], "efforts": [], "codex_error": ""}
-    if path == "graph":
-        return {"repo": "fixture", "hub": False, "wiki": "fixture", "layers": {
-            "repo": {"nodes": [], "edges": []}, "hub": {"nodes": [], "edges": [], "ladder": []}},
-                "metrics": {"pages": 0, "orphans": 0, "lint": 0}}
-    if path == "switch":
-        return {"translate": False, "usage": {"month": "2026-10", "usd": 0, "limit": 10}}
-    if path == "worktrees":
-        return {"project": "fixture", "repo": "fixture", "rows": [
-            {"path": "fixture-task", "name": "fixture-task", "branch": "fixture", "dirty": False,
-             "merged": False, "live": False, "busy": False}]}
-    if path == "specs":
-        return {"project": "fixture", "specs": []}
-    if path == "prs":
-        return {"project": "fixture", "rows": []}
-    if path == "loops":
-        return {"loops": [], "turns": []}
-    if path == "loop/settings":
-        return {"rounds": 3, "concurrent": 1}
-    if path.startswith("log/"):
-        return [{"role": "assistant", "text": "Synthetic conversation visible on the phone.", "ts": 1}]
-    if path == "work/log":
-        return {"rows": [{"role": "assistant", "text": "Synthetic task reply."}], "session_id": "fixture",
-                "busy": False, "running": None, "rules": [], "queued": None}
-    if path == "work/diff":
-        return {"diff": "+synthetic change", "base": "fixture", "truncated": False, "omitted": [],
-                "files": [{"path": "src/app.ts", "added": 1, "deleted": 0, "binary": False, "untracked": False}],
-                "totals": {"files": 1, "added": 1, "deleted": 0, "binary": 0, "unknown": 0}}
-    if path == "providers/usage":
-        return {"providers": []}
-    if path.startswith("providers/"):
-        return {"provider": "claude", "live": False, "connection_ms": None, "error": "", "quota": [], "usage": {}}
-    if path == "connect":
-        return {"rows": [], "settings": {"survey": False}, "hub": {"name": "fixture", "needed": False, "refused": ""}}
-    if path == "work/settings":
-        return {"bypass": False}
-    if path.endswith("events"):
-        async def idle():
-            yield b"data: null\n\n"
-            await asyncio.sleep(60)
-        return StreamingResponse(idle(), media_type="text/event-stream")
-    if method == "POST" and path.startswith("say/"):
-        return StreamingResponse(iter([b'data: {"kind":"done","text":"Synthetic sent reply.","seq":0}\n\n']),
-                                 media_type="text/event-stream")
-    return {}
 
 
 def inspect_desktop(page, capture):

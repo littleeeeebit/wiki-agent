@@ -61,8 +61,15 @@ COMMANDS = {
 # Exact CLI and PowerShell examples in current and historical documentation.
 # These are an inventory, not permission to execute a research example.
 DOCUMENTED = (
+    'adb -s <serial> install -r raw/android/wiki-agent.apk',
+    'adb -s emulator-5586 install -r raw/android/wiki-agent.apk',
+    'pwsh -File tool/build_android.ps1',
+    'pwsh -NoProfile -File tool/build_android_rust.ps1',
+    'python -m pytest -q tool/test_android_shell.py tool/test_mobile.py tool/test_mobile_transport.py',
     'python web/tests/packaged_desktop.py --image raw/desktop/releases/<version> --out raw/desktop/acceptance/<version>',
     'python tool/build_desktop.py --version 0.1.0 --updater-public-key "C:/private/wiki-agent-update.key.pub"',
+    'python tool/build_public_release.py prepare --revision $releaseSha --version 0.1.18 --updater-public-key $updatePublicKey',
+    'python tool/build_public_release.py verify-public --version 0.1.18 --receipt-sha256 $approvedReceiptSha256',
     "$map = @{ powershell = 'value' }",
     "$map = @{ pwsh -NoProfile = 'value' }",
     '$program = ({value}); Write-Output $program',
