@@ -200,3 +200,14 @@ def test_a_spec_switch_lets_a_design_revision_run_on_the_new_spec_model(world, l
     oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")
     assert o()["design_author"] is None
     assert oneshot.role_config("design", oneshot_tell.authored(oneshot_spec.store("budget")))["model"] == "codex:gpt-6.2-sol"
+
+
+def test_a_spec_switch_sends_a_builds_escalation_to_the_new_spec_model_and_keeps_the_recorded_author(world, logins):
+    from main import handoff
+    stopped(stage="build", design_head="0" * 40)
+    oneshot_spec.saved("budget", author={"model": "fable", "effort": "high"})   # pinned at the R1 approval
+    spec = specs.load("budget", oneshot.BRANCH)
+    assert handoff.author_of(spec)["model"] == "fable"
+    oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")
+    spec = specs.load("budget", oneshot.BRANCH)
+    assert (handoff.author_of(spec), spec["author"]["model"]) == (AFTER["spec"], "fable")

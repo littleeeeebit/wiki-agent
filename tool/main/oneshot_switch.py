@@ -143,10 +143,10 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
         # The stop as it was: `[재개]` clears it before the first turn reads the handoff.
         stop = (spec or {}).get("stopped") if current.get("stage") == "done" else current.get("stopped")
         fields = {"models": models, "switched": {"ts": time.time(), "roles": roles, "stopped": stop},
-                  # a design revision runs on the model that wrote the design (`oneshot_tell.authored`), never
-                  # on one the owner switched away from
-                  **({"design_author": None} if oneshot.GROUPS["design"] in changed and current.get("design_author")
-                     else {})}
+                  # A design revision runs on the design's author (`oneshot_tell.authored`) and a build's escalation
+                  # asks the spec's (`handoff.author_of`): after a spec switch both take the new spec model, while
+                  # the recorded `author` stays as written.
+                  **({"design_author": None, "spec_switched": True} if oneshot.GROUPS["design"] in changed else {})}
         if spec_repo:   # the work cell and the Review Loop's reviewer follow (`work.session`, `loop.cell`)
             return oneshot_spec.saved(spec_repo, cell={**models["build"], "fast": False}, reviewer=models["review"],
                                       oneshot=fields)["oneshot"]

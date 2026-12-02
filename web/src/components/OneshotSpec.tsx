@@ -118,6 +118,17 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     on.forEach((name) => window.addEventListener(name, again))
     return () => on.forEach((name) => window.removeEventListener(name, again))
   }, [read])
+  // A turn starting or ending in this spec's worktree opens or shuts the model switch (`ending`): read again.
+  const tree = view?.worktree && same(view.worktree)
+  useEffect(() => {
+    if (!tree) return
+    const turned = (e: Event) => {
+      const path = (e as CustomEvent<{ path?: string }>).detail?.path
+      if (path && same(path) === tree) read(false)
+    }
+    window.addEventListener('work-turn', turned)
+    return () => window.removeEventListener('work-turn', turned)
+  }, [read, tree])
 
   /** Whether the server took it: a refused answer stays in its box to be sent again. */
   async function act(fn: () => Promise<SpecView>) {
@@ -448,6 +459,9 @@ function Conversation({ talk, requirements, stack, android, kinds, halt, busy, s
 // -- The gate sheet ---------------------------------------------------------------------
 
 /** The sheet's Markdown split at its `<details>` blocks: `[text, null]` is shown, `[text, summary]` folds. */
+/** One spelling of a Windows path: the feed and the spec may write the same folder with other slashes or case. */
+const same = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+
 function parts(text: string): [string, string | null][] {
   const out: [string, string | null][] = []
   const fold = /<details><summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/g

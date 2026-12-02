@@ -203,11 +203,15 @@ def found(blocks: list[dict]) -> list[dict]:
 def author_of(spec: dict) -> dict:
     """Who wrote the spec. An unfinished oneshot whose design was approved (`design_head`) before the approval
     kept it asks the design's author, else the spec model the run pinned at its start by name. A CLI default
-    names no model that wrote it: the person decides, as for a card with no author."""
+    names no model that wrote it: the person decides, as for a card with no author. A oneshot whose owner switched
+    the spec model while stopped asks the model now in place (plan 21a): the author it recorded may be gone."""
 
+    o = spec.get("oneshot") or {}
+    if o.get("spec_switched"):
+        now = (o.get("models") or {}).get("spec") or {}
+        return now if now.get("model") else {}
     if got := spec.get("author") or (spec.get("source") or {}).get("author"):
         return got
-    o = spec.get("oneshot") or {}
     if o.get("stage") in (None, "done") or not o.get("design_head"):
         return {}
     pinned = o.get("design_author") or (o.get("models") or {}).get("spec") or {}
