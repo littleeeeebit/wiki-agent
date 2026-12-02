@@ -210,9 +210,11 @@ def author_of(spec: dict) -> dict:
     o = spec.get("oneshot") or {}
     if not (switched := o.get("spec_switched")):
         return written(spec)
+    # ponytail: an earlier build of this change saved `True`; read as routed, though the route was not recorded.
     # The switch rewrote the fields the route is read from: the route as it was then (`routed`), or an author
     # recorded since (a design approved after the switch).
-    if switched.get("routed") or spec.get("author") or (spec.get("source") or {}).get("author"):
+    if (switched.get("routed") if isinstance(switched, dict) else True) or spec.get("author") \
+            or (spec.get("source") or {}).get("author"):
         return (o.get("models") or {}).get("spec") or {"model": "", "effort": ""}
     return {}
 
@@ -326,7 +328,18 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
                       "상위 모델의 답에 이 세션의 비밀 값이 있어 쓰지 않는다")
     if run.halt.is_set():   # a Stop pressed while the author answered: nothing of the answer takes effect
         return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped", "text": answer[-2000:]}}])
-    return applied(repo, path, run, specs.load(spec["repo"], spec["id"]) or spec, past, entry, answer, took)
+    result = applied(repo, path, run, specs.load(spec["repo"], spec["id"]) or spec, past, entry, answer)
+    if served(specs.load(spec["repo"], spec["id"]) or spec, entry["ts"]):
+        took()
+    return result
+
+
+def served(spec: dict, ts: float) -> bool:
+    """Whether the escalation at `ts` left an answer, or a proposal held for the person, on record: a switched spec
+    model's handoff has then served. Refused, failed or stopped, the next spec turn carries it again."""
+
+    mine = [e for e in spec.get("escalations") or [] if e.get("ts") == ts]
+    return bool(mine) and (mine[-1].get("answer") or {}).get("kind") not in ("refused", "failed", "stopped")
 
 
 
@@ -382,16 +395,14 @@ def person(spec: dict, run, history: list[dict], reason: str):
     return ended(spec, run, reason)
 
 
-def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: dict, answer: str, took=lambda: None):
-    """The author's answer put into effect, and the implementer's next turn. `took` marks a switched spec model's
-    handoff taken once its answer is one this reads; a refused or stopped one leaves it owed."""
+def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: dict, answer: str):
+    """The author's answer put into effect, and the implementer's next turn."""
 
     from . import specs
     got = [b for b in specs.blocks(answer)[1] if b["name"] in ANSWERS]
     if len(got) != 1 or "error" in got[0]:
         return person(spec, run, [*past, {**entry, "answer": {"kind": "refused", "text": answer[-2000:]}}],
                       f"상위 모델이 {', '.join(ANSWERS)} 중 하나로 답하지 않았다")
-    took()
     name, value = got[0]["name"], got[0]["value"]
     history = [*past, {**entry, "answer": {"kind": name, "value": value}}]
     held = [*past, {**entry, "answer": {"kind": "person", "proposed": name, "value": value}}]   # the person decides it

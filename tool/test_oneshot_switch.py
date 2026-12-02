@@ -224,10 +224,12 @@ def test_a_legacy_approved_spec_keeps_the_route_it_had_and_a_refused_answer_keep
                           "budget")
     spec = specs.load("budget", oneshot.BRANCH)
     assert handoff.author_of(spec) == {"model": "", "effort": ""}   # the route it had, on the CLI default
-    taken = []
-    with patch.object(handoff, "person", lambda *a, **k: "person"):
-        assert handoff.applied(world, world, None, spec, [], {"ts": 1}, "no answer block", lambda: taken.append(1)) == "person"
-    assert taken == []   # refused: the handoff stays owed
+    record = lambda kind: {"escalations": [{"ts": 1, "answer": {"kind": kind}}]}   # noqa: E731
+    assert [handoff.served(record(k), 1) for k in ("refused", "stopped", "failed", "guidance", "person")] == \
+        [False, False, False, True, True]   # only a recorded answer or proposal takes the handoff
+    assert handoff.served({}, 1) is False
+    earlier = {**spec, "oneshot": {**spec["oneshot"], "spec_switched": True}}   # an earlier build's saved flag
+    assert handoff.author_of(earlier) == {"model": "", "effort": ""}
 
 
 def test_a_legacy_spec_with_no_route_gets_none_from_a_switch(world, logins):
