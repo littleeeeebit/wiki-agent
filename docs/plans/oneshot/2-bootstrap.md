@@ -127,8 +127,7 @@ its worker before letting go of the hub.
    was picked, so a later settings change moves nothing. A picked empty
    effort is the CLI's default before and after the PR. The start refuses
    a model or effort the model's own list does not hold
-   (`channels.efforts_of`), and a Codex critic until a Codex session
-   carries images (step 21b). `work.session` holds the worktree's cell to `build`,
+   (`channels.efforts_of`). `work.session` holds the worktree's cell to `build`,
    as it holds a refactoring card's, and the Review Loop's start never
    fills it from the screen. A run from before this choice has no `models`
    and reads the window's `next` model on each turn.

@@ -261,13 +261,14 @@ first:
 
 - `say` gains an optional list of image files. The Claude path serializes
   them as base64 image content blocks in the same stream-json user message as
-  the text; that is the one provider supported for the critic. A session on a
-  provider without image input refuses a turn with images instead of dropping
-  them.
+  the text. A Codex `app-server` session sends each as a `localImage` input
+  item of `turn/start`, before the text (plan 21b). A session without image
+  input, the isolated Codex `exec`, refuses a turn with images instead of
+  dropping them.
 - The images belong to the turn, so a retry of that turn (the session's
   overflow or transport retries) resends the same round's images.
-- The critic runs on Claude (role `critic`: `opus` at `high` effort). A
-  Codex critic, or a refused or failed image turn, stops the run with
+- The critic runs on the run's `critic` model, `opus` at `high` effort by
+  default, Claude or Codex. A refused or failed image turn stops the run with
   `critique`; it is never treated as a critique that saw nothing wrong.
 - The turn carries the latest round's shots, every screen's `full` state
   first, then `empty`, `error` and `loading`, at most 24 images, each named
