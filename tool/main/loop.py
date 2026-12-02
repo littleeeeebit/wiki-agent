@@ -1064,7 +1064,10 @@ def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
             loop.run = None
             release()
             return None
-        work.begin(path, run.chat, text, release, run)
+        from . import oneshot_switch  # it imports `oneshot_spec`, which imports this module's neighbours
+        lead, took = oneshot_switch.carried(spec)   # a oneshot whose build model changed: the handoff, once
+        work.begin(path, run.chat, lead + text, release, run)
+        took()
     except BaseException:
         loop.run = None
         release()

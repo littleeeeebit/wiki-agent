@@ -1200,7 +1200,7 @@ def test_shutdown_starts_no_new_step_and_refuses_new_workers(world):
 # -- The three models ---------------------------------------------------------------------
 
 MODELS = {"spec": {"model": "opus", "effort": "high"}, "build": {"model": "sonnet", "effort": "medium"},
-          "review": {"model": "codex:gpt-6.1-sol", "effort": "xhigh"}}
+          "review": {"model": "codex:gpt-6.1-sol", "effort": "xhigh"}, "critic": {"model": "", "effort": ""}}
 REGISTERED = {"review": lambda: {"model": "codex:loop-default", "effort": "low"},
               "critic": lambda: {"model": "opus", "effort": "high"}}
 
@@ -1291,6 +1291,24 @@ def test_a_listed_or_typed_model_and_its_own_effort_are_taken(world, role):
     with patch.object(oneshot, "launch", lambda *a, **f: None):
         rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부", models={**MODELS, "build": role}))["id"]
     assert oneshot.load(rid)["models"]["build"] == role
+
+
+def test_a_handoff_still_owed_and_who_did_the_steps_go_on_into_the_spec(world):
+    owed = {"ts": 1, "roles": ["build"], "stopped": {"reason": "block", "detail": "구독이 끝났다"}}
+    did = {"intake": {"model": "opus", "effort": "high"}}
+    finished(world, made(world, models=MODELS, switched=owed, answering=did))
+    o = specs.load("budget-tracker", oneshot.BRANCH)["oneshot"]
+    assert (o["switched"], o["answering"]) == (owed, did)
+
+
+def test_a_resumed_bootstrap_carries_a_switch_saved_after_it_made_the_spec(world):
+    run = finished(world, made(world, models=MODELS))
+    other = {**MODELS, "build": {"model": "codex:gpt-6.2-sol", "effort": ""}}
+    owed = {"ts": 1, "roles": ["build"], "stopped": None}
+    oneshot.s_spec({**run, "models": other, "switched": owed})   # the step reruns: a stop left it unrecorded
+    spec = specs.load("budget-tracker", oneshot.BRANCH)
+    assert (spec["oneshot"]["models"], spec["oneshot"]["switched"]) == (other, owed)
+    assert spec["cell"] == {**other["build"], "fast": False}
 
 
 def test_the_spec_holds_the_runs_models_and_its_work_cell_never_moves(world):

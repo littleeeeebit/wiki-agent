@@ -32,12 +32,16 @@ export type Brief = {
   pictures?: Record<string, string[]>
 }
 export type Talk ={ role: 'owner' | 'agent'; text: string; choices?: ChoiceQuestion | { questions: ChoiceQuestion[] } | null }
-/** The three models a run fixes at its start (`tool/main/oneshot.py` `Models`); a run from before them has none. */
-export type Models = Record<'spec' | 'build' | 'review', { model: string; effort: string }>
-export const ROLE = { spec: '명세', build: '구현', review: '리뷰' } as const
-/** An empty model is the role's default: Claude's CLI for writing, the Review Loop settings for review. */
-export const modelName = (role: keyof Models, m: { model: string; effort: string }) =>
-  `${m.model || (role === 'review' ? '리뷰 설정 따름' : 'Claude 기본')}${m.effort ? ` · ${m.effort}` : ''}`
+/** The models a run picks at its start and may change while stopped (`tool/main/oneshot.py` `Models`); a run from
+ *  before them has none, and one from before plan 21 has no `critic`. */
+export type Role = { model: string; effort: string }
+export type Models = Record<'spec' | 'build' | 'review' | 'critic', Role>
+export const ROLE = { spec: '명세', build: '구현', review: '리뷰', critic: '화면 비평' } as const
+export const NO_ROLE: Role = { model: '', effort: '' }
+/** An empty model is the role's default: Claude's CLI for writing, the Review Loop settings for review, opus for
+ *  the critic. */
+export const modelName = (role: keyof Models, m: Role = NO_ROLE) =>
+  `${m.model || (role === 'review' ? '리뷰 설정 따름' : role === 'critic' ? 'opus · high (기본)' : 'Claude 기본')}${m.effort ? ` · ${m.effort}` : ''}`
 export type SpecSummary = {
   repo: string; stage: string; working: string | null; waits: boolean; kind?: string; kinds?: string[]
   /** `counted`: the critiques a cap stop reached (`oneshot_critique`); `turn`: the work-log turn that asked. */
@@ -176,8 +180,14 @@ export type SpecView = SpecSummary & {
   limits?: { attempts: number; refusals: number; critiques: number }
   /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
   proposal?: { ts: number; text: string; condition: string } | null
+  /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
+  switchable?: boolean
+  /** Stopped, with a worker still ending or a turn holding the worktree: the switch waits, so the screen reads on. */
+  ending?: boolean
   oneshot: {
-    sentence: string; models?: Models; talk?: Talk[]; attempts?: number; critiques?: Critique[]
+    sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
+    /** The model each role's last accepted turn ran on. */
+    answering?: Record<string, Role | null>
     /** Why a build turn repairs the run: at the measurement, a repair that stays there (plan 13). */
     fix?: string | null
     /** How many measurements there were when an input last changed: one before it was of an older value. */
@@ -270,6 +280,8 @@ export const api = {
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),
   resume: (repo: string) => post(`${base(repo)}/resume`, {}).then(answer),
+  // A stopped run's models (plan 21a): the next turn of each changed role starts from the server's handoff.
+  switchModels: (repo: string, models: Models) => post(`${base(repo)}/models`, models).then(answer),
   board: (repo: string, frequency: Record<string, Freq>, first_screen: string | Record<string, string>) =>
     post(`${base(repo)}/board`, { frequency, first_screen }).then(answer),
   decide: (repo: string, gate: string, body: object) => post(`${base(repo)}/${gate}`, body).then(answer),
