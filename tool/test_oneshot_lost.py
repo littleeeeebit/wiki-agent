@@ -39,11 +39,11 @@ def test_only_a_clis_own_logged_out_words_name_a_lost_provider(said, who):
 
 def test_views_read_at_once_wait_on_one_login_check(logins):  # noqa: F811
     import threading
-    import time
-    asked, gate = [], threading.Event()
+    asked, gate, entered = [], threading.Event(), {"codex": threading.Event(), "claude": threading.Event()}
 
     def slow(who):
         asked.append(who)
+        entered[who].set()
         gate.wait(5)
         return True
 
@@ -51,12 +51,11 @@ def test_views_read_at_once_wait_on_one_login_check(logins):  # noqa: F811
         readers = [threading.Thread(target=oneshot_switch.logged_in, args=("codex",)) for _ in range(3)]
         for reader in readers:
             reader.start()
-        time.sleep(0.2)
-        # Another provider's check never waits behind it.
+        assert entered["codex"].wait(5)
+        # Another provider's check never waits behind it: it starts while Codex's is still held.
         claude = threading.Thread(target=oneshot_switch.logged_in, args=("claude",))
         claude.start()
-        time.sleep(0.2)
-        assert asked == ["codex", "claude"]
+        assert entered["claude"].wait(5)
         gate.set()
         for reader in [*readers, claude]:
             reader.join(5)

@@ -43,9 +43,12 @@ export const ROLE = { spec: '명세', build: '구현', review: '리뷰', critic:
 export type Lost = { provider: string; roles: string[]; other: string | null; suggested: Record<string, Role> }
 export const NO_ROLE: Role = { model: '', effort: '' }
 /** An empty model is the role's default: Claude's CLI for writing, the Review Loop settings for review, opus for
- *  the critic. */
+ *  the critic, the deep search's settings for the deep search. */
+const DEFAULT_NAME: Partial<Record<keyof Models, string>> = {
+  review: '리뷰 설정 따름', critic: 'opus · high (기본)', research: '딥서칭 설정 따름',
+}
 export const modelName = (role: keyof Models, m: Role = NO_ROLE) =>
-  `${m.model || (role === 'review' ? '리뷰 설정 따름' : role === 'critic' ? 'opus · high (기본)' : 'Claude 기본')}${m.effort ? ` · ${m.effort}` : ''}`
+  `${m.model || DEFAULT_NAME[role] || 'Claude 기본'}${m.effort ? ` · ${m.effort}` : ''}`
 export type SpecSummary = {
   repo: string; stage: string; working: string | null; waits: boolean; kind?: string; kinds?: string[]
   /** `counted`: the critiques a cap stop reached (`oneshot_critique`); `turn`: the work-log turn that asked. */
