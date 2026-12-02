@@ -169,6 +169,12 @@ def test_no_count_of_author_answers_stops_the_task(task):
         assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
     assert config.call_args[0] == ("next", "proj") and ask.call_args[0][1] == picked
     assert not specs.load("proj", sid).get("fault")
+    for focus in ("pr", "release"):   # an adopted PR's or a release repair's card names no channel: `next` answers
+        specs.update("proj", sid, source={"focus": focus}, escalations=[], fault=None)
+        with patch("main.query.config", return_value={"repo": "proj", **picked}) as config, \
+             patch.object(handoff, "ask", return_value=block("guidance", {"text": "Go on."})):
+            assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
+        assert config.call_args[0] == ("next", "proj")
     from fastapi import HTTPException
     specs.update("proj", sid, escalations=[], fault=None)
     with patch("main.query.config", side_effect=HTTPException(503, "codex list")), patch.object(handoff, "ask") as ask:

@@ -227,9 +227,10 @@ def configured(spec: dict) -> dict:
         return {}
     from fastapi import HTTPException
 
-    from . import query
+    from . import channels, query
+    focus = (spec.get("source") or {}).get("focus")   # an adopted PR's "pr" or a release repair's is no channel
     try:
-        cfg = query.config((spec.get("source") or {}).get("focus") or "next", spec["repo"])
+        cfg = query.config(focus if focus in channels.BY_ID else "next", spec["repo"])
     except HTTPException:   # the Codex list unreadable: the person, as before
         return {}
     return {"model": cfg.get("model") or "", "effort": cfg.get("effort") or ""}
