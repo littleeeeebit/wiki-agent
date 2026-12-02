@@ -5,7 +5,7 @@ import { Fault, GO, Halt, Split, Title, Top } from '@/components/OneshotSpec'
 import { HubMove } from '@/components/Rewire'
 import { browseFolder, get, getLoopSettings, json, post, type HubPlan } from '@/lib/api'
 import { remote } from '@/lib/mobile'
-import { KINDS, kindLabel, NO_ROLE, type Models, type Role } from '@/lib/oneshot'
+import { KINDS, kindLabel, NO_ROLE, type Lost, type Models, type Role } from '@/lib/oneshot'
 import { cn } from '@/lib/utils'
 
 type OneshotField = {
@@ -15,13 +15,14 @@ export type OneshotRun = {
   id: string
   state: 'intake' | 'environment' | 'bootstrap' | 'spec'
   working: string | null
-  stopped: { reason: 'block' | 'folder' | 'github' | 'connect' | 'restart' | 'kind' | 'kinds'; detail: string; state: string } | null
+  stopped: { reason: 'block' | 'folder' | 'github' | 'connect' | 'restart' | 'kind' | 'kinds' | 'provider'; detail: string; state: string } | null
   sentence: string
   models?: Partial<Models>
   /** The model each step's last accepted turn ran on; no turn runs and the switch is open (plan 21a). */
   answering?: Record<string, Role | null>
   switchable?: boolean
   ending?: boolean   // a worker still ending after its stop: the card reads again until the switch opens
+  lost?: Lost | null   // a `provider` stop: the models offered in place of the lost provider's (plan 21c)
   picked: string
   intent: { restated: string; kind: string; kinds?: string[]; name: string; users: string; first_screen: string
     unsupported?: boolean } | null
@@ -81,6 +82,7 @@ const STEP: Record<string, string> = {
 export const STOP: Record<string, string> = {
   block: '모델 답을 쓸 수 없었다', folder: '폴더나 이름 문제', github: 'GitHub 문제', connect: '연결을 확인해야 한다',
   restart: '서버가 다시 켜져 멈췄다', kind: '이 종류는 여기까지', kinds: '이 실행은 이어 갈 수 없다',
+  provider: '모델 제공자 로그인이 끊겼다',
 }
 const WORKING: Record<string, string> = {
   intake: '하고 싶은 것을 다시 정리하는 중…', profile: '환경 카드를 채우는 중…', bootstrap: '저장소를 만드는 중…',
@@ -234,7 +236,7 @@ function Stopped({ run, busy, act }: { run: OneshotRun; busy: boolean; act: Act 
         </Btn>
       )}
       {run.switchable && (
-        <SwitchModels current={run.models} busy={busy} save={(m) => act(() => api.switchModels(run.id, m))} />
+        <SwitchModels current={run.models} lost={run.lost} busy={busy} save={(m) => act(() => api.switchModels(run.id, m))} />
       )}
     </Halt>
   )

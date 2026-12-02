@@ -813,6 +813,30 @@ def test_a_capacity_wait_ends_on_halt_and_other_errors_pass_through(monkeypatch)
     assert [e.text for e in chat.say("x", threading.Event())] == ["프로세스가 닫혔다."] and len(sent) == 1
 
 
+# What Codex 0.172's `exec` printed to a turn with no login (2026-12-03): its own retries as `error` events, then the
+# failure. The turn ends on that failure, in the CLI's words, never on the first retry notice as `None`.
+CODEX_EXEC_OUT = '''import json, sys
+sys.stdin.read()
+said = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"
+for n in (1, 5):
+    print(json.dumps({"type": "error", "message": f"Reconnecting... {n}/5 ({said})"}), flush=True)
+print(json.dumps({"type": "error", "message": said}), flush=True)
+print(json.dumps({"type": "turn.failed", "error": {"message": said}}), flush=True)
+'''
+
+
+@pytest.mark.parametrize("closing", [True, False])
+def test_a_logged_out_codex_exec_turn_fails_with_the_clis_words_after_its_retries(tree, closing):
+    # Without the closing `error`, the turn ends on `turn.failed`, whatever its words start with.
+    fixture = CODEX_EXEC_OUT if closing else CODEX_EXEC_OUT.replace(
+        'print(json.dumps({"type": "error", "message": said}), flush=True)\n', "").replace(
+        '"error": {"message": said}', '"error": {"message": "Reconnecting... " + said}')
+    _, events = run(ChatSession(tree, model="codex:m", isolated=True), fixture, tree)
+    said = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"
+    assert [(e.kind, e.text) for e in events if e.kind == "error"] == [
+        ("error", said if closing else f"Reconnecting... {said}")]
+
+
 CODEX_PICTURES = CODEX_START + '''open(sys.argv[2], "w", encoding="utf-8").write(json.dumps(m["params"]["input"]))
 say({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "seen"}}})
 say({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})

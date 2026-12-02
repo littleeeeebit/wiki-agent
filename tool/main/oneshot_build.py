@@ -28,8 +28,8 @@ from common import errorlog, masked
 from common.powershell_syntax import syntax
 from fastapi import HTTPException
 
-from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_needs,
-               oneshot_owner_data, oneshot_spec, oneshot_switch, refactor_run, runtime, specs, work)
+from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
+               oneshot_needs, oneshot_owner_data, oneshot_spec, oneshot_switch, refactor_run, runtime, specs, work)
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -88,14 +88,18 @@ class Turn(work.Run):
             return
         self.ended.set()
         done = next((e for e in self.events if e["kind"] == "done"), None) or {}
-        error = next((e["text"] for e in reversed(self.events) if e["kind"] == "error"), "") or "완료된 답이 없다"
+        # A failed Claude result comes as `done` with `error` (a logged-out CLI's too); a refusal's carries an answer.
+        error = next((e["text"] for e in reversed(self.events) if e["kind"] == "error" or e["kind"] == "done" and (
+            e.get("meta") or {}).get("error") and not e["meta"].get("refused")), "") or "완료된 답이 없다"
         store = oneshot_spec.store(self.repo)
         with oneshot._lock:
             current = store.get()
             mine = (current.get("inflight") or {}).get("turn") == self.token
+            own = getattr(self, "stop_detail", None)   # a check's own; else the turn's failure, a lost provider's too
             stop = {"working": None, "stopped": {   # in the same save as its charge: never one without the other
-                "reason": "restart" if runtime.stopping.is_set() else "block",
-                "detail": getattr(self, "stop_detail", None) or f"작업 턴이 멈췄다 — {error}",   # a check's own
+                **({"reason": "restart"} if runtime.stopping.is_set() else
+                   {"reason": "block"} if own else oneshot_lost.reason(error)),
+                "detail": own or f"작업 턴이 멈췄다 — {error}",
                 "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
             store.put(**({"inflight": None} if mine else {}), **stop,
                       spend=charged(current.get("spend"), self.stage, self.codex,

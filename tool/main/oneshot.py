@@ -34,7 +34,7 @@ from common import masked, swap, worktree_home
 from common.paths import DATA, RAW, RESOURCES
 from workspace import TASK, create
 
-from . import channels, connect, oneshot_android, prerequisite_review, runtime, specs
+from . import channels, connect, oneshot_android, oneshot_lost, prerequisite_review, runtime, specs
 from .oneshot_files import as_planned, git, planned, tracked  # noqa: F401 — `tracked` is read by tests
 from .oneshot_kept import Journal, answer_kept
 from .oneshot_profile import (DEVICES, SUPPORTED_KINDS, charged, cut, kinds_of, ledger, problems, proposal,
@@ -67,7 +67,7 @@ _workers: dict[str, threading.Thread] = {}
 ROLES: dict = {}   # a role whose model is not `next`'s, as its module registers it: `{role: () -> {model, effort}}`
 # Which of the models the owner picks at the start, and may change on a stopped run (plan 21), a role's turns run on.
 GROUPS = {"intake": "spec", "profile": "spec", "spec": "spec", "design": "spec", "split": "spec", "frontend": "spec",
-          "build": "build", "review": "review", "critic": "critic"}
+          "build": "build", "review": "review", "critic": "critic", "research": "research"}
 
 
 # -- Run records ------------------------------------------------------------------
@@ -380,8 +380,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                 return cut_short(store, role, name, text, files.get("streamed") or files["final"], exc, hide)
             if runtime.stopping.is_set():
                 store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
-            else:
-                store.stop("block", masked(f"모델 턴이 실패했다 — {exc}", hide) + where_kept)
+            else:   # a lost provider is its own stop (plan 21c)
+                store.stop(detail=masked(f"모델 턴이 실패했다 — {exc}", hide) + where_kept, **oneshot_lost.reason(str(exc)))
             return None
         with _lock:
             store.put(inflight=None, spend=charged(store.get().get("spend"), role, codex, meta.get("cost_usd"),
@@ -463,7 +463,7 @@ def cut_short(store: Store, role: str, name: str, text: str, path: str, exc: Exc
     if runtime.stopping.is_set():
         store.stop("restart", f"서버가 꺼지는 중이라 멈췄다 — {said}")
     else:
-        store.stop("block", masked(f"모델 턴이 실패했다 — {exc}. {said}", hide))
+        store.stop(detail=masked(f"모델 턴이 실패했다 — {exc}. {said}", hide), **oneshot_lost.reason(str(exc)))
     return None
 
 
@@ -1061,6 +1061,7 @@ class Models(BaseModel):
     build: Role = Role()    # the work session's turns in the worktree, and the Review Loop's repairs after the PR
     review: Role = Role()   # the review before the PR, and the Review Loop's reviewer after it
     critic: Role = Role()   # the turns that judge screenshots and windows; empty: `oneshot_critique.critic`
+    research: Role = Role()  # the deep search; empty: its settings (`oneshot_research.researcher`), set on a lost provider
 
 
 class Start(BaseModel):

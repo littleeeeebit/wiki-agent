@@ -92,11 +92,20 @@ A real call verified it once, with two real screenshots of the realtime-screen-t
 
 ### 21c — A lost provider
 
-A turn whose failure text matches the CLI's logged-out or no-subscription messages stops with reason `provider` and the provider's name, instead of `block`. The patterns are taken from the real messages each CLI prints, recorded in the tests.
+A turn whose failure text starts with the CLI's own logged-out words stops with reason `provider` and the provider's name, instead of `block` (`oneshot_lost`). Only a turn's failure text is read, from its start, never a model's answer, which may quote anything: a turn Claude refused carries its notice first and the answer after it. A failed Claude result arrives as `done` with `error`, and the work session's turn reads it as well as an `error` event: the model turn in `oneshot.turned`, the work session's turn in `oneshot_build.Turn`, and the automatic deep search whose failure stops the run (`oneshot_escalate.resumed`). The words were read on 2026-12-03 by running each CLI against an empty config folder, so the owner's own logins were never touched:
 
-The view of a `provider` stop carries `suggested`. For every role on the lost provider, it names the default model of a provider still logged in, by the same login check as the switch. When no provider is logged in, `suggested` is empty and the card says so.
+| CLI | What it said |
+| --- | --- |
+| Claude Code 2.1.334 | `Not logged in · Please run /login` |
+| Codex 0.172, `app-server` and `exec` | `unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, …` |
 
-When the deep search's model is on the lost provider, the card also shows a deep-search field. Its value is written to `oneshot.models.research`, which `GROUPS` maps so that `role_config("research")` takes it over the settings.
+What a CLI says when the login stays but the subscription has ended could not be produced here, so it is not recognised yet: such a turn still stops as `block`, and its words go into `oneshot_lost.SAID` once a real one is seen.
+
+Reading Codex's words showed that `exec` reported a logged-out turn as `None`. It prints its own retries first as `error` events (`Reconnecting... 1/5 (…)`), and the session ended the turn on the first of them while reading the message from the wrong field. The session now skips the `error` events that are retries and ends on the first failure that is not one. In the run read here, that was the closing `error`, followed by `turn.failed` with the same words.
+
+The view of a `provider` stop carries `lost` (`oneshot_switch.lost`): the provider gone, the run's roles on it, the provider still logged in, and `suggested`, which names for each of those roles that provider's model (Opus for Claude, Codex's own default for Codex). The logins are the switch's own check, read again at most once a minute while the card polls, with views read at the same time waiting on one check of the same provider. When no provider is logged in, `suggested` is empty and the card says to log in to either one. When one is logged in but its model list could not be read, `suggested` is empty too, and the card says the models were not filled in. Once every role has moved off the lost provider, the card says so and leaves `[재개]`.
+
+The card says which provider was lost and that its roles were filled in. `[모델 바꾸기]` opens on the suggested models, and the owner still presses `[바꾸기]`. When the deep search's model is on the lost provider too, or the run already holds a deep-search model, the picker also shows a deep-search row, so a later switch never drops it unseen. Its value is saved as `oneshot.models.research`, which `GROUPS` maps so that `role_config("research")` takes it over the settings. An empty row is not saved, and the deep search then reads its settings as before; emptying a row set earlier is a change on its own. A row holding only an effort is kept and shown the same way. Emptying it is refused with the reason when the settings' model cannot be named, for example when Codex's model list cannot be read. A deep search starts from its own dossier, so a change to it carries no handoff.
 
 ## Steps
 
@@ -104,4 +113,4 @@ When the deep search's model is on the lost provider, the card also shows a deep
 | --- | --- | --- |
 | 21a | `critic` in `Models`; the switch endpoints on both stores; the login check; the server-written handoff sent once per changed group; each stage's model on the screen; this plan | Done (#488) |
 | 21b | Codex sessions take images; the critic can run on Codex; one real call | Done |
-| 21c | The `provider` stop with prefilled models from the provider still logged in; the deep-search field when its provider is lost | Not started |
+| 21c | The `provider` stop with prefilled models from the provider still logged in; the deep-search field when its provider is lost | Done; an ended subscription's own words are not recognised yet |

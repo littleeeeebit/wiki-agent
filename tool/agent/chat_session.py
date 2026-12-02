@@ -1159,11 +1159,13 @@ class ChatSession:
                                    "cache_read": usage.get("cached_input_tokens")},
                     })
                     return
-                elif kind in ("turn.failed", "error"):
-                    error = ev.get("error") or {}
-                    yield Event("error", str(error.get("message") if isinstance(error, dict) else error)
-                                or str(ev.get("message") or "Codex 요청 실패"))
-                    return
+                elif kind in ("turn.failed", "error"):   # `error` carries `message` itself; `turn.failed` nests it
+                    error = ev.get("error")
+                    said = str((error.get("message") if isinstance(error, dict) else error) or ev.get("message")
+                               or "Codex 요청 실패")
+                    if not (kind == "error" and said.startswith("Reconnecting...")):   # the CLI's own retries
+                        yield Event("error", said)
+                        return
                 continue
 
             if kind == "system" and ev.get("subtype") == "init":
