@@ -14,6 +14,9 @@ from urllib.request import urlopen
 from urllib.parse import quote, urljoin, urlsplit
 import zipfile
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from agent import cli_command
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,19 +129,28 @@ def verify_publisher(file: Path, publisher: str, thumbprint: str = "") -> None:
         raise ValueError(f"Embedded Windows publisher signature, identity or timestamp failed for {file.name}") from exc
 
 
-def updater_signature(signature: Path, key: str, version: str) -> str:
+def updater_signature(installer: Path, signature: Path, key: str, version: str) -> str:
     value = signature.read_text(encoding="utf-8").strip()
     try:
-        pub = base64.b64decode(key, validate=True).splitlines()
-        sig = base64.b64decode(value, validate=True).splitlines()
-        public_data = base64.b64decode(pub[1], validate=True)
-        signed_data = base64.b64decode(sig[1], validate=True)
-        if (len(public_data) == 42 and len(signed_data) == 74 and public_data[2:10] == signed_data[2:10]
-                and f"version:{version}".encode("ascii") in sig[2].split(b"\t")):
-            return value
-    except (ValueError, IndexError):
-        pass
-    raise ValueError("The Tauri signature must use the configured update key and include the artifact's release version")
+        _, public_line = base64.b64decode(key, validate=True).decode("utf-8").replace("\r\n", "\n").removesuffix("\n").split("\n")
+        _, signature_line, trusted, global_line = (
+            base64.b64decode(value, validate=True).decode("utf-8").replace("\r\n", "\n").removesuffix("\n").split("\n")
+        )
+        public_data = base64.b64decode(public_line, validate=True)
+        signed_data = base64.b64decode(signature_line, validate=True)
+        if (len(public_data) != 42 or public_data[:2] != b"Ed" or len(signed_data) != 74
+                or signed_data[:10] != b"ED" + public_data[2:10] or not trusted.startswith("trusted comment: ")):
+            raise ValueError("Invalid Tauri signature format or key ID")
+        verifier = Ed25519PublicKey.from_public_bytes(public_data[10:])
+        comment = trusted.removeprefix("trusted comment: ")
+        with installer.open("rb") as stream:
+            verifier.verify(signed_data[10:], hashlib.file_digest(stream, "blake2b").digest())
+        verifier.verify(base64.b64decode(global_line, validate=True), signed_data[10:] + comment.encode("utf-8"))
+    except (ValueError, InvalidSignature) as exc:
+        raise ValueError("The Tauri signature must verify the installer and trusted comment with the configured update key") from exc
+    if [field for field in comment.split("\t") if field.startswith("version:")] != [f"version:{version}"]:
+        raise ValueError("The trusted Tauri signature must name the artifact's release version exactly once")
+    return value
 
 
 def stage(destination: Path, version: str, revision: str, screen: Path | None = None) -> Path:
@@ -267,7 +279,7 @@ def main() -> None:
             verify_publisher(file, args.publisher, windows_signing.get("certificateThumbprint", ""))
     revision_of(revision, allow_dirty=args.allow_dirty)
     (out / "latest.json").write_text(json.dumps({"version": args.version, "notes": history[0]["notes"], "releases": history,
-        "platforms": {"windows-x86_64": {"signature": updater_signature(out / signature.name, updater_key, args.version),
+        "platforms": {"windows-x86_64": {"signature": updater_signature(out / installer.name, out / signature.name, updater_key, args.version),
             "url": update_asset_url(args.update_feed, args.version, installer.name)}}}, indent=2) + "\n", encoding="utf-8")
     print(f"Installer ready: {out / installer.name}")
 

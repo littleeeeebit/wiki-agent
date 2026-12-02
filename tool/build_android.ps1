@@ -56,6 +56,9 @@ $previousPassword = $env:WIKI_ANDROID_KEY_PASSWORD
 $previousReleaseVersion = $env:WIKI_ANDROID_RELEASE_VERSION
 $previousVersionCode = $env:WIKI_ANDROID_RELEASE_CODE
 $previousFeed = $env:WIKI_ANDROID_UPDATE_FEED
+$buildState = Join-Path $repo 'raw/android'
+New-Item -Path $buildState -ItemType Directory -Force | Out-Null
+$buildLock = [IO.File]::Open((Join-Path $buildState 'build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
     $env:WIKI_ANDROID_RELEASE_VERSION = $ReleaseVersion
     $env:WIKI_ANDROID_RELEASE_CODE = $VersionCode
@@ -140,6 +143,7 @@ try {
     Write-Host "APK: $artifact"
     Write-Host "AAB: $bundle"
 } finally {
+    $buildLock.Dispose()
     $env:WIKI_ANDROID_KEYSTORE = $previousKeystore
     $env:WIKI_ANDROID_KEY_PASSWORD = $previousPassword
     $env:WIKI_ANDROID_RELEASE_VERSION = $previousReleaseVersion

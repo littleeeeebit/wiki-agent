@@ -1,11 +1,33 @@
 import base64
+import hashlib
 import json
 from argparse import Namespace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import build_desktop as desktop
 import build_public_release as public
+
+
+KEY_ID = b"test-key"
+
+
+def public_key(key):
+    return base64.b64encode(b"untrusted comment: minisign public key:\n" +
+                            base64.b64encode(b"Ed" + KEY_ID + key.public_key().public_bytes_raw())).decode()
+
+
+def sign(key, content, comment):
+    signature = key.sign(hashlib.blake2b(content).digest())
+    return [
+        b"untrusted comment: signature",
+        base64.b64encode(b"ED" + KEY_ID + signature),
+        b"trusted comment: " + comment,
+        base64.b64encode(key.sign(signature + comment)),
+    ]
 
 
 @pytest.fixture
@@ -16,20 +38,22 @@ def candidate(tmp_path):
     windows.mkdir()
     exe, signature, latest, apk, _ = public.names(version)
     (out / "android" / apk).write_bytes(b"signed APK fixture")
-    for name in (exe, "wiki-agent.exe", signature):
+    for name in (exe, "wiki-agent.exe"):
         (windows / name).write_bytes(name.encode())
+    key = Ed25519PrivateKey.generate()
+    encoded = base64.b64encode(b"\n".join(sign(key, (windows / exe).read_bytes(), f"version:{version}".encode()))).decode()
+    (windows / signature).write_text(encoded, encoding="utf-8")
     public.write_json(windows / latest, {"version": version, "notes": "Release notes",
         "platforms": {"windows-x86_64": {"url": desktop.update_asset_url(desktop.DEFAULT_UPDATE_FEED, version, exe),
-                                       "signature": signature}}})
-    return version, out, windows
+                                       "signature": encoded}}})
+    return version, out, windows, public_key(key)
 
 
 @pytest.mark.parametrize("publisher", [None, "Publisher"])
-def test_candidate_contains_only_versioned_assets_and_anonymous_reads_verify_every_digest(candidate, monkeypatch, publisher):
-    version, out, windows = candidate
-    public.write_candidate(out, windows, version, 1018, "a" * 40, publisher, True, desktop.DEFAULT_UPDATE_FEED)
+def test_candidate_records_only_publishable_assets_and_publisher_status(candidate, publisher):
+    version, out, windows, updater_key = candidate
+    public.write_candidate(out, windows, version, 1018, "a" * 40, publisher, True, desktop.DEFAULT_UPDATE_FEED, updater_key)
     assets = out / "assets"
-    receipt_digest = public.digest(assets / "release.json")
     assert set(p.name for p in assets.iterdir()) == {*public.names(version), "release.json"}
     receipt = json.loads((assets / "release.json").read_text(encoding="utf-8"))
     assert receipt["revision"] == "a" * 40
@@ -39,35 +63,103 @@ def test_candidate_contains_only_versioned_assets_and_anonymous_reads_verify_eve
     apk = assets / f"wiki-agent-{version}.apk"
     phone = json.loads((assets / "android-update.json").read_text(encoding="utf-8"))
     assert (phone["version"], phone["versionCode"], phone["size"], phone["sha256"]) == (version, 1018, apk.stat().st_size, public.digest(apk))
-    seen = []
-
-    def receive(url, size):
-        seen.append(url)
-        saved = assets / url.rsplit("/", 1)[-1]
-        assert saved.stat().st_size == size
-        return public.digest(saved)
-
-    monkeypatch.setattr(public, "anonymous_digest", receive)
-    monkeypatch.setattr(public, "anonymous_revision", lambda _: "a" * 40)
-    public.verify_public(out, version, receipt_digest)
-    assert {url for url in seen if "/latest/" in url} == {
-        public.RELEASES + "latest/download/latest.json", public.RELEASES + "latest/download/android-update.json"}
-    apk.write_bytes(b"swapped APK")
-    with pytest.raises(ValueError, match="Local artifact changed"):
-        public.verify_public(out, version, receipt_digest)
-    monkeypatch.setattr(public, "anonymous_revision", lambda _: "b" * 40)
-    with pytest.raises(ValueError, match="approved source commit"):
-        public.verify_public(out, version, receipt_digest)
-    with pytest.raises(ValueError, match="approved SHA-256"):
-        public.verify_public(out, version, "c" * 64)
 
 
 def test_assembly_never_exposes_a_candidate_with_mismatched_windows_metadata(candidate):
-    version, out, windows = candidate
+    version, out, windows, updater_key = candidate
     (windows / public.names(version)[1]).write_text("another signature", encoding="utf-8")
     with pytest.raises(ValueError, match="metadata must match"):
-        public.write_candidate(out, windows, version, 1018, "a" * 40, "Publisher", True, desktop.DEFAULT_UPDATE_FEED)
+        public.write_candidate(out, windows, version, 1018, "a" * 40, "Publisher", True, desktop.DEFAULT_UPDATE_FEED, updater_key)
     assert not (out / "assets").exists()
+
+
+def test_assembly_rejects_changed_installer_before_approvable_assets_exist(candidate):
+    version, out, windows, updater_key = candidate
+    (windows / public.names(version)[0]).write_bytes(b"changed installer")
+    with pytest.raises(ValueError, match="verify the installer"):
+        public.write_candidate(out, windows, version, 1018, "a" * 40, None, True, desktop.DEFAULT_UPDATE_FEED, updater_key)
+    assert not (out / "assets").exists()
+
+
+@pytest.mark.parametrize("shape", ["extra", "missing", "replacement", "duplicate", "incomplete"])
+def test_public_verifier_rejects_any_inventory_other_than_the_approved_six(candidate, monkeypatch, shape):
+    version, out, windows, updater_key = candidate
+    public.write_candidate(out, windows, version, 1018, "a" * 40, None, True, desktop.DEFAULT_UPDATE_FEED, updater_key)
+    filenames = [*public.names(version), "release.json"]
+    assets = [{"name": filename, "state": "uploaded"} for filename in filenames]
+    additional = {"name": "attachment.txt", "state": "uploaded"}
+    if shape == "extra":
+        assets.append(additional)
+    elif shape == "missing":
+        assets.pop()
+    elif shape == "replacement":
+        assets[-1] = additional
+    elif shape == "duplicate":
+        assets[-1] = assets[0]
+    else:
+        assets[-1]["state"] = "new"
+    def api(path):
+        return {
+            f"/commits/v{version}": {"sha": "a" * 40},
+            f"/releases/tags/v{version}": {"tag_name": f"v{version}", "draft": False, "prerelease": False, "id": 21},
+            "/releases/21/assets?per_page=100": assets,
+        }[path]
+    monkeypatch.setattr(public, "anonymous_api", api)
+    monkeypatch.setattr(public, "anonymous_digest", lambda *_: pytest.fail("Downloaded before checking inventory"))
+    with pytest.raises(ValueError, match="inventory does not match"):
+        public.verify_public(out, version, public.digest(out / "assets/release.json"))
+
+
+def test_public_verifier_uses_anonymous_http_for_inventory_and_both_feeds(candidate, monkeypatch):
+    version, out, windows, updater_key = candidate
+    public.write_candidate(out, windows, version, 1018, "a" * 40, None, True, desktop.DEFAULT_UPDATE_FEED, updater_key)
+    files = {entry.name: entry.read_bytes() for entry in (out / "assets").iterdir()}
+    routes = {
+        f"/commits/v{version}": {"sha": "a" * 40},
+        f"/releases/tags/v{version}": {"tag_name": f"v{version}", "draft": False, "prerelease": False, "id": 42},
+        "/releases/42/assets?per_page=100": [{"name": name, "state": "uploaded"} for name in files],
+    }
+    bodies = {path: json.dumps(value).encode() for path, value in routes.items()}
+    bodies.update({f"/releases/download/v{version}/{name}": body for name, body in files.items()})
+    bodies.update({f"/releases/latest/download/{name}": files[name] for name in ("latest.json", "android-update.json")})
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            if self.path not in bodies:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(bodies[self.path])
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setattr(public, "REPOSITORY_API", base)
+        monkeypatch.setattr(public, "RELEASES", f"{base}/releases/")
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            receipt_digest = public.digest(out / "assets/release.json")
+            public.verify_public(out, version, receipt_digest)
+            assert len(seen) == len(bodies) and set(seen) == {(path, None) for path in bodies}
+            android_feed = "/releases/latest/download/android-update.json"
+            bodies[android_feed] = bytes(len(bodies[android_feed]))
+            with pytest.raises(ValueError, match="Public artifact does not match"):
+                public.verify_public(out, version, receipt_digest)
+            bodies[android_feed] = files["android-update.json"]
+            (out / "assets" / public.names(version)[3]).write_bytes(b"changed APK")
+            with pytest.raises(ValueError, match="Local artifact changed"):
+                public.verify_public(out, version, receipt_digest)
+            bodies[f"/commits/v{version}"] = json.dumps({"sha": "b" * 40}).encode()
+            with pytest.raises(ValueError, match="approved source commit"):
+                public.verify_public(out, version, receipt_digest)
+            with pytest.raises(ValueError, match="approved SHA-256"):
+                public.verify_public(out, version, "c" * 64)
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 @pytest.mark.parametrize("mode", ["optional", "configured", "missing-publisher", "missing-config"])
@@ -103,19 +195,32 @@ def test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_build
         assert windows[-4:] == ["--windows-signing", config, "--publisher", "Publisher"]
     else:
         assert "--windows-signing" not in windows and "--publisher" not in windows
-    assert receipts[0][-3:] == (args.publisher, True, desktop.DEFAULT_UPDATE_FEED)
+    assert receipts[0][-4:] == (args.publisher, True, desktop.DEFAULT_UPDATE_FEED, "update public key")
 
 
-def test_updater_signature_requires_configured_key_and_release_version(tmp_path):
-    key_id = b"key-id00"
-    key = base64.b64encode(b"untrusted comment: minisign public key:\n" + base64.b64encode(b"Ed" + key_id + bytes(32)))
-    body = b"untrusted comment: signature\n" + base64.b64encode(b"ED" + key_id + bytes(64))
-    path = tmp_path / "signature"
-    value = base64.b64encode(body + b"\ntrusted comment: timestamp:0\tfile:setup.exe\tversion:0.1.18\n")
-    path.write_bytes(value)
-    assert desktop.updater_signature(path, key, "0.1.18") == value.decode()
-    with pytest.raises(ValueError, match="artifact's release version"):
-        desktop.updater_signature(path, key, "0.1.17")
-    wrong_key = base64.b64encode(b"comment\n" + base64.b64encode(b"Ed" + b"otherkey" + bytes(32)))
-    with pytest.raises(ValueError, match="configured update key"):
-        desktop.updater_signature(path, wrong_key, "0.1.18")
+@pytest.mark.parametrize("form", ["valid", "other-key", "installer", "signature", "comment", "missing-global", "version", "two-versions"])
+def test_updater_signature_requires_authentic_installer_and_unambiguous_version(tmp_path, form):
+    key = Ed25519PrivateKey.generate()
+    verifier = Ed25519PrivateKey.generate() if form == "other-key" else key
+    content = b"installer bytes"
+    comment = b"timestamp:0\tfile:setup.exe\tversion:0.1.18"
+    if form == "two-versions":
+        comment += b"\tversion:0.1.17"
+    lines = sign(key, content, comment)
+    if form == "signature":
+        lines[1] = base64.b64encode(b"ED" + KEY_ID + bytes(64))
+    elif form == "comment":
+        lines[2] += b"\tnote:edited"
+    elif form == "missing-global":
+        lines.pop()
+    installer, signature = tmp_path / "setup.exe", tmp_path / "setup.exe.sig"
+    installer.write_bytes(content if form != "installer" else b"changed installer")
+    value = base64.b64encode(b"\n".join(lines)).decode()
+    signature.write_text(value, encoding="utf-8")
+    version = "0.1.17" if form == "version" else "0.1.18"
+    if form == "valid":
+        assert desktop.updater_signature(installer, signature, public_key(verifier), version) == value
+    else:
+        hint = "release version" if form in {"version", "two-versions"} else "verify the installer"
+        with pytest.raises(ValueError, match=hint):
+            desktop.updater_signature(installer, signature, public_key(verifier), version)

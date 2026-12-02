@@ -17,7 +17,7 @@ from main import release
 from verify import Pending, locked
 
 RELEASES = f"https://github.com/{desktop.REPOSITORY}/releases/"
-TAG_COMMIT = f"https://api.github.com/repos/{desktop.REPOSITORY}/commits/v"
+REPOSITORY_API = f"https://api.github.com/repos/{desktop.REPOSITORY}"
 MAX_APK = 160 * 1024 * 1024
 
 
@@ -36,7 +36,7 @@ def names(version: str) -> tuple[str, ...]:
 
 
 def write_candidate(out: Path, windows: Path, version: str, code: int, revision: str,
-                    publisher: str | None, production: bool, feed: str) -> None:
+                    publisher: str | None, production: bool, feed: str, updater_key: str) -> None:
     installer, signature, latest, apk, android_feed = names(version)
     manifest = json.loads((windows / latest).read_text(encoding="utf-8"))
     payload = manifest["platforms"]["windows-x86_64"]
@@ -52,6 +52,8 @@ def write_candidate(out: Path, windows: Path, version: str, code: int, revision:
     stage.mkdir()
     for name in (installer, signature, latest):
         shutil.copyfile(windows / name, stage / name)
+    if payload["signature"] != desktop.updater_signature(stage / installer, stage / signature, updater_key, version):
+        raise ValueError("Staged Windows update signature changed during preparation")
     shutil.copyfile(android, stage / apk)
     write_json(stage / android_feed, {"version": version, "versionCode": code, "size": size,
                                      "sha256": digest(stage / apk), "notes": manifest["notes"]})
@@ -72,7 +74,7 @@ def prepare(out: Path, args) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
         raise ValueError("Supply a full, lowercase source commit SHA")
     desktop.revision_of(args.revision)
-    desktop.public_key(args.updater_public_key)
+    updater_key = desktop.public_key(args.updater_public_key)
     desktop.signing_config(args.windows_signing, args.publisher)
     if not Path(os.environ.get("TAURI_SIGNING_PRIVATE_KEY", "")).is_file():
         raise ValueError("Set TAURI_SIGNING_PRIVATE_KEY to the protected desktop update key file")
@@ -103,7 +105,7 @@ def prepare(out: Path, args) -> None:
         desktop.run(cmd)
         desktop.revision_of(args.revision)
         windows = desktop.ROOT / "raw/desktop/releases" / args.version
-        write_candidate(out, windows, args.version, code, args.revision, args.publisher, production, feed)
+        write_candidate(out, windows, args.version, code, args.revision, args.publisher, production, feed, updater_key)
     print(f"Signed release candidate prepared at {out / 'assets'}")
 
 
@@ -130,9 +132,27 @@ def anonymous_digest(url: str, size: int) -> str:
     return checksum.hexdigest()
 
 
+def anonymous_api(path: str) -> dict | list:
+    with build_opener(PublicRedirects()).open(REPOSITORY_API + path, timeout=45) as response:
+        return json.loads(response.read(2 * 1024 * 1024))
+
+
 def anonymous_revision(version: str) -> str:
-    with build_opener(PublicRedirects()).open(TAG_COMMIT + version, timeout=45) as response:
-        return json.loads(response.read(2 * 1024 * 1024))["sha"]
+    return anonymous_api(f"/commits/v{version}")["sha"]
+
+
+def public_inventory(version: str, expected: set[str]) -> None:
+    release = anonymous_api(f"/releases/tags/v{version}")
+    if (not isinstance(release, dict) or release.get("tag_name") != f"v{version}" or release.get("draft") is not False
+            or release.get("prerelease") is not False or type(release.get("id")) is not int or release["id"] <= 0):
+        raise ValueError("Expected a public stable release for the approved tag")
+    # A page fits all six approved files. Any additional asset makes this page fail.
+    assets = anonymous_api(f"/releases/{release['id']}/assets?per_page=100")
+    if (not isinstance(assets, list) or len(assets) != len(expected)
+            or any(not isinstance(asset, dict) or asset.get("state") != "uploaded"
+                   or not isinstance(asset.get("name"), str) for asset in assets)
+            or {asset["name"] for asset in assets} != expected):
+        raise ValueError("Public release asset inventory does not match the approved filenames")
 
 
 def verify_public(out: Path, version: str, approved_receipt: str) -> None:
@@ -145,6 +165,7 @@ def verify_public(out: Path, version: str, approved_receipt: str) -> None:
         raise ValueError("Use the complete local production candidate for this public verification")
     if anonymous_revision(version) != receipt["revision"]:
         raise ValueError(f"Public tag v{version} does not resolve to the approved source commit")
+    public_inventory(version, {*names(version), "release.json"})
     for name in (*names(version), "release.json"):
         saved = assets / name
         checksum = approved_receipt if name == "release.json" else digest(saved)
