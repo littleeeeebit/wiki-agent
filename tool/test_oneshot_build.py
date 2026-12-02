@@ -407,13 +407,23 @@ def test_a_restart_between_a_refusal_and_its_resend_leaves_the_stage_resumable(b
     assert o()["stopped"]["reason"] == "restart"
 
 
-def test_the_third_refusal_stops_the_stage(built_world):
+def test_the_same_refusal_at_the_cap_is_researched_then_stops_only_if_it_holds_after(built_world):
+    from main import oneshot_research
     tree, sent = built_world
     # The contract-test turn is counted on the HEAD it started on too: only the backend build is exempt.
-    oneshot_spec.saved("budget", oneshot={"attempts": 2, "turn_head": git(tree, "rev-parse", "HEAD")})
+    oneshot_spec.saved("budget", oneshot={"turn_head": git(tree, "rev-parse", "HEAD")})
     write(tree, "app.py", APP)
-    assert check(tree) is None and not sent
-    assert o()["stopped"]["reason"] == "tests" and o()["working"] is None
+    begun = []
+    with patch.object(oneshot_research, "begin", lambda repo, chk: begun.append(chk(o()))):
+        for n in range(1, oneshot_build.MAX_ATTEMPTS + 1):   # the same reason, counted on
+            assert check(tree) is None or n < oneshot_build.MAX_ATTEMPTS
+            assert o()["attempts"] == n
+    assert begun and o()["working"] == "research" and not o().get("stopped") and not sent
+    assert o()["research"]["auto"]["stage"] == "tests" and o()["research"]["auto"]["stop"] == "tests"
+    oneshot_spec.saved("budget", oneshot={"attempts": oneshot_build.MAX_ATTEMPTS - 1, "working": "tests"})
+    with patch.object(oneshot_research, "begin", lambda *a: pytest.fail("researched twice")):
+        assert check(tree) is None and not sent   # the same reason after its research: the owner's stop
+    assert o()["stopped"]["reason"] == "tests" and "딥서칭 뒤에도" in o()["stopped"]["detail"]
 
 
 # -- The build ----------------------------------------------------------------------
@@ -504,7 +514,7 @@ def test_a_build_without_a_measurement_plan_or_whose_backend_never_answers_is_re
     (tree / ".wiki/measure.json").unlink()
     git(tree, "commit", "-am", "no plan")
     check(tree, "만들었다.\n" + report())()
-    assert o()["attempts"] == 2 and "measure.json` 가 없다" in sent[-1][2]
+    assert o()["attempts"] == 1 and "measure.json` 가 없다" in sent[-1][2]   # a new reason is progress: counted afresh
 
 
 @pytest.mark.parametrize("weaken, said", [
@@ -656,7 +666,7 @@ def test_a_build_without_its_report_or_with_a_red_gate_is_refused(built_world):
     to_build(tree, sent)
     assert check(tree, "다 했다.")() is None and "완료 보고" in sent[-1][2]
     check(tree, "만들었다.\n" + report())()
-    assert "게이트 실패" in sent[-1][2] and o()["attempts"] == 2
+    assert "게이트 실패" in sent[-1][2] and o()["attempts"] == 1   # a new reason is progress: counted afresh
     # A resend can open a new conversation, so it carries the machine's section and its short-launch rule again.
     assert "## This machine is shared" in sent[-1][2] and "fetched once in the turn" in sent[-1][2]
 

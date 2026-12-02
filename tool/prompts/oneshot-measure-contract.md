@@ -227,6 +227,25 @@ These hold in every turn, whether or not the owner says them.
   A worker process writes its own log and its output reaches the program's
   log. A failure whose log does not show where and why it stopped is itself a
   defect: fix the logging in the same turn as the failure.
+- The PC program keeps `{data}/oneshot-state.json`, written whole to a new
+  file and moved into place, from before it answers `health` to its end:
+  `{"ready": <bool>, "tasks": [{"id": "<step>", "state": "running" | "done"
+  | "failed", "attempt": <n from 1>, "pid": <the process doing it, or
+  null>, "progress": <a count of work done that grows while it works>,
+  "error": "<the original error, when failed>"}]}`. `ready` is true once
+  first-run setup is over. Every step it runs is listed: each setup check,
+  download and install, each worker, each pipeline stage. `failed` means it
+  gave up on that step. The server enforces this; it is not advice:
+  - a launch with no valid file fails the build check and the measurement;
+  - the build check waits, with no time limit, until `ready` is true, on the
+    data folder already set up. A repair is proven by that run, never by
+    your report;
+  - while the program runs, a `failed` step, a running step whose process is
+    gone, a file that stays unreadable, and a running step whose `progress`
+    and own processes stand still for 5 minutes each end the measurement at
+    once and come back to you with the reason, however busy the rest of the
+    program is. In the server's own measurement, the program and the script
+    both doing nothing for 5 minutes does the same.
 - Rebuild only what changed. A repair changes the code it must and
   rebuilds with the toolchain's incremental build. Never clean the build
   output or its caches, never delete or download again a runtime, a model or

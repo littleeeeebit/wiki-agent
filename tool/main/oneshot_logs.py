@@ -7,13 +7,16 @@ is kept whole, and one with a new identity was created or replaced and is kept w
 the start under another name was rotated away and is not kept. Newest first, up to `LIMIT` bytes in all, masked as
 the output is. A reparse point, a file with a second link, and a name that shows a secret are not copied.
 
-The copies go to `%TEMP%\\wiki-agent-oneshot\\<repo>\\<trial or measurement>-<n>\\`, which the build can read; the
-note names them, and they are removed when a build turn after that note ends checked (`removed`).
+The copies go to `%TEMP%\\wiki-agent-oneshot\\<repo>\\<trial or measurement>-<n>-<start>\\`, which the build can
+read; the note names them, and they are removed when a build turn after that note ends checked (`removed`). The
+measurement keeps its own copy in its folder (`program-logs`), which nothing removes.
 """
 
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import stat
 import tempfile
 from pathlib import Path
@@ -23,6 +26,7 @@ from common import masked
 from .oneshot_kept import plain, removed as gone, spelled, staged
 
 NAMES = (".log", ".txt", ".jsonl")
+SECRETISH = re.compile(r"token|secret|cred|key|auth|cookie|session", re.I)   # a state file that may hold one
 LIMIT = 5 * 1024 * 1024
 
 
@@ -37,8 +41,9 @@ def _files(data: Path):
         return
     for top, dirs, names in os.walk(data):
         dirs[:] = [d for d in dirs if plain(Path(top) / d, stat.S_IFDIR)]
-        for name in names:
-            if name.lower().endswith(NAMES):
+        for name in names:   # a state file at the top too: a failure the program kept only there (12-02)
+            if name.lower().endswith(NAMES) or Path(top) == data and name.lower().endswith(".json") \
+                    and not SECRETISH.search(name):
                 p = Path(top) / name
                 yield p.relative_to(data).as_posix(), p, os.lstat(p)
 
@@ -91,6 +96,20 @@ def kept(data: Path, start: dict[str, list[int]], hide: dict[str, str], into: Pa
         except OSError as exc:
             said.append(f"- `{rel}`: could not be copied ({type(exc).__name__})")
     return said
+
+
+def measured(data: Path, start: dict[str, list[int]], hide: dict[str, str], repo: str, record: dict,
+             out: Path) -> list[str]:
+    """`kept` for a measurement: the build's copy, removed when its turn ends, and the measurement's own in `out`
+    (`program-logs`), which stays with its record."""
+
+    lines = kept(data, start, hide, copies := root(repo) / f"measurement-{record['n']}-{int(record['ts'])}")
+    try:
+        if copies.is_dir() and out.is_dir():
+            shutil.copytree(copies, out / "program-logs", dirs_exist_ok=True)
+    except OSError as exc:   # the build's copy still stands
+        lines.append(f"- the measurement's own copy failed ({type(exc).__name__})")
+    return lines
 
 
 def note(lines: list[str]) -> str:

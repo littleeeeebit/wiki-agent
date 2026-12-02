@@ -81,20 +81,29 @@ def prepare(repo, path, settings):
         destination.chmod(0o600)
 
 
-def gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None, hide=None):
+def gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None, hide=None, log=None, stalled=None):
     """`idle` replaces `IDLE_SECONDS` for a child that is quiet while it works, such as an installer. The output
-    and the cut reason show no value of `hide`, such as a secret in `env` (`common.masked`)."""
+    and the cut reason show no value of `hide`, such as a secret in `env` (`common.masked`). `log` is a file the
+    child's output is written to as it runs, kept after, with `<log>.times` saying when it grew; it is not masked:
+    it belongs in a folder only a masking copy reads (`oneshot_kept.kept_from`). `stalled(pid)`, asked about once
+    a second with the child's pid, returns why to cut it, or empty."""
 
-    code, out, cut = _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, argv=argv, idle=idle)
+    code, out, cut = _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, argv=argv, idle=idle, log=log,
+                           stalled=stalled)
     return code, masked(out, hide), masked(cut, hide)
 
 
-def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None):
+def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None, log=None, stalled=None):
     budget = verification_budget.get()
     timeout = min(timeout, budget.left()) if budget else timeout
     if halt.is_set() or timeout <= 0:
         return None, "", "사람이 멈춤" if halt.is_set() else "검증 실행 시간 제한을 넘었다"
     deadline = time.monotonic() + timeout
+    if log is not None:   # on disk while it runs: a server that dies mid-run still leaves what the child said
+        with open(log, "w+", encoding="utf-8", errors="replace") as output, open(log, "rb") as reader, \
+                open(f"{log}.times", "a", encoding="utf-8") as times:
+            return _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader, gate_output.get(),
+                             direct=argv, idle=idle, times=times, stalled=stalled)
     scratch = os.environ.get("TEMP") if os.name == "nt" else None
     if seen := gate_output.get():
         # The child shares the capture handle's file position: reading through it would move where the
@@ -115,9 +124,15 @@ def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=Non
 
 
 def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=None, seen=None, *, direct=None,
-              idle=None):
-    """`gate`'s run into `output`; `seen` gets the last 4 KB of `reader` about once a second.
+              idle=None, times=None, stalled=None):
+    """`gate`'s run into `output`; `seen` gets the last 4 KB of `reader` about once a second; `times` gets a line
+    `HH:MM:SS <bytes>` each second `output` grew, and when the child ends or is cut.
     Python writes to a file in blocks: unbuffered, each test's mark reaches `output` as it passes."""
+
+    def mark(what: str = "") -> None:
+        if times is not None:
+            times.write(f"{time.strftime('%H:%M:%S')} {os.fstat(output.fileno()).st_size}{what}\n")
+            times.flush()
 
     cut, shown = "", time.monotonic()
     size, grew = 0, shown
@@ -149,18 +164,21 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
                     shown = now
                     if (now_size := os.fstat(output.fileno()).st_size) != size:
                         size, grew = now_size, now
+                        mark()
                     if seen:
                         reader.seek(max(0, os.fstat(reader.fileno()).st_size - 4096))
                         seen(reader.read())
                 stuck = now - grew > (IDLE_SECONDS if idle is None else idle)
-                if halt.is_set() or now > deadline or stuck:
-                    cut = "사람이 멈춤" if halt.is_set() else STUCK if stuck else "검증 실행 시간 제한을 넘었다"
+                still = stalled(proc.pid) if stalled and not (halt.is_set() or stuck) else ""
+                if halt.is_set() or now > deadline or stuck or still:
+                    cut = "사람이 멈춤" if halt.is_set() else STUCK if stuck else still or "검증 실행 시간 제한을 넘었다"
                     process.killed(job) if job else kill(proc)
                     try:
                         proc.wait(timeout=1)
                     except subprocess.TimeoutExpired:
                         proc.kill()
                     break
+        mark(f" cut: {cut}" if cut else f" ended {proc.returncode}")
         output.seek(0)
         return None if cut else proc.returncode, output.read(), cut
     finally:

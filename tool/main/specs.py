@@ -1234,9 +1234,9 @@ def kill(proc: subprocess.Popen) -> None:
 
 def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *, timeout: float | None = None,
          owned_jobs: list | None = None, argv: list[str] | None = None, idle: float | None = None,
-         hide: dict[str, str] | None = None) -> tuple[int | None, str, str]:
+         hide: dict[str, str] | None = None, log: Path | None = None, stalled=None) -> tuple[int | None, str, str]:
     """Run the adapter's shell command as `(code, output, cut reason)`; `idle` replaces runtime's quiet limit.
-    Check cancellation and the deadline during execution and after completion. The output shows no `hide` value."""
+    Check cancellation and the deadline during and after it. The output shows no `hide` value; `log` keeps it."""
 
     env = python_environment(env)
     if os.name == "nt":
@@ -1246,7 +1246,7 @@ def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *,
         scratch = Path(env.get("TEMP") or tempfile.gettempdir()) / "wiki-agent-gate"
         scratch.mkdir(exist_ok=True)
         env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(scratch)
-    direct = {k: v for k, v in (("argv", argv), ("idle", idle), ("hide", hide)) if v is not None}
+    direct = {k: v for k, v in dict(argv=argv, idle=idle, hide=hide, log=log, stalled=stalled).items() if v is not None}
     return runtime.gate(cmd, cwd, halt, env, GATE_SECONDS if timeout is None else timeout, owned_jobs, kill, **direct)
 
 
