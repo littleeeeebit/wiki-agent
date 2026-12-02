@@ -4,9 +4,8 @@
 `.wiki/measure.json` (`PLAN`):
 - how to start the backend headless (`serve`), or, in a run that builds a PC app, the program itself (`app`, plan 13);
 - the script that measures it against the real services (`measure`);
-- what the owner gives it (`inputs`), each with the steps that get it, window by window;
-- what the owner does while it runs (`during`);
-- each metric with its threshold.
+- what the owner gives it (`inputs`), each with the steps that get it, window by window, and does while it runs
+  (`during`); each metric with its threshold.
 
 The server checks the plan (`oneshot_measure_plan`) and opens pull request #1 as a draft (`published`). It starts
 the backend in a job of its own, runs the script with the owner's inputs, and keeps the report and the clips. It
@@ -123,22 +122,24 @@ def serve_check(path: Path, run, spec: dict) -> str:
         oneshot_owner_data.also(spec["repo"], hide)   # a measurement's secret it launches with: the watch masks it
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
-            with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
-                    product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
-                                    holder=holder):
-                oneshot_state.settled(run.halt)   # a PC program's first-run setup, run to its end by the server
+            for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
+                with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
+                        product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
+                                        holder=holder):
+                    oneshot_state.settled(run.halt, again)
+                if not getattr(run.halt, "members", None):
+                    break   # a backend keeps no setup to do again
         finally:
             error = None
             for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly
                 try:
                     shutil.rmtree(log.parent)
+                    break
                 except FileNotFoundError:
                     break
                 except OSError as exc:
                     error = exc
                     time.sleep(0.25)
-                if not log.parent.exists():
-                    break
             if log.parent.exists():   # never left quietly: the owner's, not the build's (`RuntimeError`)
                 raise RuntimeError(f"빌드 검사의 임시 로그 폴더 `{log.parent}` 를 지우지 못했다"
                                    f"{f' ({type(error).__name__}: {error})' if error else ''} — 손으로 지운 뒤 [재개]를 누른다")
@@ -151,9 +152,8 @@ def serve_check(path: Path, run, spec: dict) -> str:
 
 
 def waiting(record: dict | None) -> bool:
-    """Whether `record` is the owner's own measurement, waiting for their verdict. A result from before plan 13,
-    which has no `mode`, is never one: it never had the server's own pass, so the server measures again. An
-    approval the owner gave before plan 13 stands, as the plan says."""
+    """Whether `record` is the owner's measurement, waiting for their verdict. A pre-plan-13 result (no `mode`) never
+    is: the server measures again. An approval the owner gave before plan 13 stands, as the plan says."""
 
     return bool(record) and record["status"] == "owner" and record.get("mode") == "owner" and not record.get("owner")
 

@@ -528,6 +528,42 @@ def test_a_gate_log_that_cannot_be_removed_stops_for_the_owner(at_measure):  # n
         assert measure.serve_check(tree, run, spec()) == "" and len(tries) == 2
 
 
+def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_twice(at_measure, tmp_path):  # noqa: F811
+    """Owner, 2026-12-02: every first-run setup removed and installed six Python environments again (50 minutes).
+    The check starts the program a second time on the folder the first start set up; that start must set up
+    nothing. A start that writes its log and state is fine; one that installs again is refused, naming where."""
+
+    tree, _ = at_measure
+    data, starts = tmp_path / "data", []
+    data.mkdir()
+    run = types.SimpleNamespace(halt=measure.Halted(), put=lambda *a, **k: None,
+                                chat=types.SimpleNamespace(id="c", parent_id=None))
+
+    def program_that(reinstalls: bool):
+        @contextlib.contextmanager
+        def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):   # as `running` leaves it on `halt`
+            halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, data
+            starts.append(mode)
+            (data / "app.log").write_text(f"start {len(starts)}\n", encoding="utf-8")
+            if len(starts) == 1 or reinstalls:   # first-run setup: an environment of many files
+                venv = data / "runtime" / "venv" / "Lib"
+                shutil.rmtree(data / "runtime", ignore_errors=True)
+                venv.mkdir(parents=True)
+                for i in range(1200):
+                    (venv / f"m{i}.py").write_text("x", encoding="utf-8")
+            (data / "oneshot-state.json").write_text('{"ready": true, "tasks": []}', encoding="utf-8")
+            yield None
+        return started
+
+    with patch.object(product, "started", program_that(reinstalls=False)):
+        assert measure.serve_check(tree, run, spec()) == "" and starts == ["auto", "auto"]
+    starts.clear()
+    time.sleep(0.05)   # what the first check wrote is older than any start that follows
+    with patch.object(product, "started", program_that(reinstalls=True)):
+        why = measure.serve_check(tree, run, spec())
+    assert "준비를 또 했다" in why and "`runtime/venv/Lib`" in why and starts == ["auto", "auto"]
+
+
 def test_the_builds_check_and_the_servers_measurement_launch_on_their_own_desktop_and_keep_the_logs(
         with_person, tmp_path, monkeypatch):
     """Both launch on the owner's desktop, muted only by the owner's setting (the launch test above)."""

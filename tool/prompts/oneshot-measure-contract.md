@@ -240,6 +240,12 @@ These hold in every turn, whether or not the owner says them.
   - the build check waits, with no time limit, until `ready` is true, on the
     data folder already set up. A repair is proven by that run, never by
     your report;
+  - the build check then starts the program once more on that folder. With
+    nothing changed, that start must reach `ready` without setting anything
+    up again: one that writes 100 MB or 1,000 files and folders under
+    `{data}` fails the check. Keep what is installed; when a requirement
+    changes, change only that in place (add or remove the package), and make
+    an environment afresh only when its Python changed or it no longer runs;
   - while the program runs, a `failed` step, a running step whose process is
     gone, a file that stays unreadable, and a running step whose `progress`
     and own processes stand still for 5 minutes each end the measurement at

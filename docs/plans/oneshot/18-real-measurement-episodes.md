@@ -112,6 +112,12 @@ hold, so the server checks for itself (`oneshot_state`).
 - The build check waits until `ready`, with no time limit, on the data
   folder already set up. A repair is proven by that run, not by the
   build's report. On a folder already set up it returns at once.
+- The build check then starts the program a second time on that folder.
+  Nothing changed, so that start must set nothing up again. A start that
+  makes or changes 100 MB or 1,000 files and folders under `{data}` fails
+  the check, naming where (`oneshot_state.redone`). On 2026-12-02 each
+  setup run removed and installed six Python environments again, fifty
+  minutes each time.
 - `Watch` reads the file every 30 seconds while the program runs. It ends
   the run at once on a `failed` step, on a running step whose process is
   gone, or on a file unreadable twice in a row. It also ends the run when a
@@ -120,7 +126,8 @@ hold, so the server checks for itself (`oneshot_state`).
   measurement it ends the run when the program and the script together do
   nothing for 5 minutes. Slow work is never cut: any work in a sample
   starts the count again.
-- These four stops are the ones a run showed. No other check is added.
+- These stops and the second start are the ones a run showed. No other
+  check is added.
 
 ### A repair that keeps failing is corrected, not parked
 

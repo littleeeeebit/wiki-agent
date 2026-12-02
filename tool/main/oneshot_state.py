@@ -23,6 +23,7 @@ work done (bytes, items) that grows while it works; `failed` means the program g
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -31,6 +32,7 @@ STATES = ("running", "done", "failed")
 QUIET_SECONDS = 5 * 60   # nothing at all happening this long is a stop, however long the work may take
 SAMPLE_SECONDS = 30
 BUSY_CPU, BUSY_IO = 0.05, 1024 * 1024   # a share of one core, and bytes read or written, in one sample
+REDONE_BYTES, REDONE_ENTRIES = 100 * 1024 * 1024, 1000   # a set-up folder's start: logs and state, never an install
 
 
 def read(data: Path) -> tuple[dict | None, str]:
@@ -148,12 +150,46 @@ class Watch:
                 "프로세스 없음) — 프로그램이 실패를 알리지 않고 멈췄거나 스크립트가 오지 않을 일을 기다린다")
 
 
-def settled(halt) -> None:
+def settled(halt, again: bool = False) -> None:
     """The build check's: `ready` for the PC program the launch left on `halt` (`oneshot_measure_app.running`);
-    nothing for a backend, which keeps no state file."""
+    nothing for a backend, which keeps no state file. `again`, a second launch on the folder the first one set up:
+    setup that wrote anything like an install since that launch started is refused (`redone`)."""
 
     if getattr(halt, "members", None):
         ready(halt, halt.members, halt.finished, halt.data)
+        if again and (why := redone(halt.data, halt.started)):
+            raise ValueError(why)
+
+
+def redone(data: Path, since: float) -> str:
+    """Why a start on a folder already set up did setup's work again, or empty (owner, 2026-12-02: every setup
+    removed and installed six Python environments again, fifty minutes each time). Files and folders under `data`
+    made or changed since `since` are counted, a folder by when it was made: a hard-linked install keeps its
+    files' times, not its folders'."""
+
+    count, size, where, stack = 0, 0, {}, [data]
+    while stack:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                st, folder = e.stat(follow_symlinks=False), e.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if folder:
+                stack.append(Path(e.path))
+            if max(0 if folder else st.st_mtime, getattr(st, "st_birthtime", st.st_ctime)) < since:
+                continue
+            count, size = count + 1, size + (0 if folder else st.st_size)
+            top = "/".join(Path(e.path).relative_to(data).parts[:3])
+            where[top] = where.get(top, 0) + 1
+    if size < REDONE_BYTES and count < REDONE_ENTRIES:
+        return ""
+    most = ", ".join(f"`{k}` {n}개" for k, n in sorted(where.items(), key=lambda kv: -kv[1])[:5])
+    return (f"첫 실행 준비가 끝난 데이터 폴더로 다시 띄웠더니 준비를 또 했다: 파일·폴더 {count}개, {size // 2**20} MB를 "
+            f"새로 쓰거나 바꿨다 ({most}) — 바뀐 것이 없으면 설치·다운로드 없이 바로 ready 가 돼야 한다")
 
 
 def ready(halt, members, finished, data: Path) -> None:
