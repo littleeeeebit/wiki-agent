@@ -1,0 +1,13 @@
+{
+  "versions": [
+    "0.1.16",
+    "0.1.17"
+  ],
+  "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+  "windowsImagesMatchedReceipts": true,
+  "olderClosedCleanly": true,
+  "newerStarted": true,
+  "settingsSurvived": true,
+  "taskRecordSurvived": true,
+  "installerInvoked": false
+}

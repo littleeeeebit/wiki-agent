@@ -1,7 +1,8 @@
 {
   "evidenceType": "Implementation-captured, allowlisted execution data for local review",
   "testedHead": "175d20a4208ba295ae6a43148f50aa75919a58ca",
-  "laterCommitScope": "Only the two review evidence JSON files change after testedHead",
+  "laterCommitScope": "The round 2 evidence commit changed only the two evidence records.",
+  "round3InspectionArtifacts": "docs/release-review/round3/index.json",
   "releaseSource": "217e498c1e354d0cb5594028845b1180d058421c",
   "executionOwnership": "The local server runs the declared round gate. Registered runtime execution is Cloud-only; these captures are not server attestations.",
   "impactComparison": {
@@ -228,8 +229,7 @@
         }
       ],
       "frontendJavaScriptFiles": 97,
-      "frontendJavaScriptInventorySha256": "25a6debe6b5079fe1b5ee656054e784c80a3532c038d3e39b435deecc136b7d1",
-      "localTraceSha256": "8aa3fe149d2a0baaf60d5cc25edaafa189410bb0c65120a1d9e0ac7c45fb3a43"
+      "frontendJavaScriptInventorySha256": "25a6debe6b5079fe1b5ee656054e784c80a3532c038d3e39b435deecc136b7d1"
     },
     "windowsDesktop": {
       "sourceCommit": "175d20a4208ba295ae6a43148f50aa75919a58ca",
