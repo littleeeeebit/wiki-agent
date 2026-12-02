@@ -71,6 +71,12 @@ directories to a release. The asset list below is complete.
 
 ## Accept and publish
 
+For `v0.1.18`, the owner waived fresh-install acceptance on clean Windows
+and on a separate Android phone or profile. Rehearse the Windows upgrade with
+disposable data and the Android upgrade on an existing paired phone. Record
+the omitted fresh-install checks in the acceptance evidence. The in-app
+upgrade, recovery, data preservation and publication checks still apply.
+
 1. Build `0.1.16` and `0.1.17` from the same revision with `prepare`, supplying
    both `--windows-test-feed` (ending in `/latest.json`) and
    `--android-test-feed` (ending in `/android-update.json`). Use isolated HTTPS
