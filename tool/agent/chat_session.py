@@ -1163,7 +1163,7 @@ class ChatSession:
                     error = ev.get("error")
                     said = str((error.get("message") if isinstance(error, dict) else error) or ev.get("message")
                                or "Codex 요청 실패")
-                    if not said.startswith("Reconnecting..."):   # the CLI retries on its own; its last is `turn.failed`
+                    if not (kind == "error" and said.startswith("Reconnecting...")):   # the CLI's own retries
                         yield Event("error", said)
                         return
                 continue

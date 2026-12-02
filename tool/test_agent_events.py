@@ -825,10 +825,16 @@ print(json.dumps({"type": "turn.failed", "error": {"message": said}}), flush=Tru
 '''
 
 
-def test_a_logged_out_codex_exec_turn_fails_with_the_clis_words_after_its_retries(tree):
-    _, events = run(ChatSession(tree, model="codex:m", isolated=True), CODEX_EXEC_OUT, tree)
+@pytest.mark.parametrize("closing", [True, False])
+def test_a_logged_out_codex_exec_turn_fails_with_the_clis_words_after_its_retries(tree, closing):
+    # Without the closing `error`, the turn ends on `turn.failed`, whatever its words start with.
+    fixture = CODEX_EXEC_OUT if closing else CODEX_EXEC_OUT.replace(
+        'print(json.dumps({"type": "error", "message": said}), flush=True)\n', "").replace(
+        '"error": {"message": said}', '"error": {"message": "Reconnecting... " + said}')
+    _, events = run(ChatSession(tree, model="codex:m", isolated=True), fixture, tree)
+    said = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"
     assert [(e.kind, e.text) for e in events if e.kind == "error"] == [
-        ("error", "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header")]
+        ("error", said if closing else f"Reconnecting... {said}")]
 
 
 CODEX_PICTURES = CODEX_START + '''open(sys.argv[2], "w", encoding="utf-8").write(json.dumps(m["params"]["input"]))

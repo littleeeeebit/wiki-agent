@@ -25,11 +25,37 @@ def fresh_logins():
     oneshot_switch._logins.clear()
 
 
-@pytest.mark.parametrize("said, who", [(CLAUDE_OUT, "claude"), (CODEX_OUT, "codex"),
+# A turn Claude refused fails with its notice first and the model's answer after it (`ChatSession._drain`).
+REFUSED = ("A response was blocked by our safety systems (stop_reason: refusal); the turn went on without it.\n\n"
+           f"The app's login test failed: {CODEX_OUT}. {CLAUDE_OUT}")
+
+
+@pytest.mark.parametrize("said, who", [(CLAUDE_OUT, "claude"), (CODEX_OUT, "codex"), (REFUSED, None),
                                        ("Selected model is at capacity.", None), ("완료된 답이 없다", None)])
 def test_only_a_clis_own_logged_out_words_name_a_lost_provider(said, who):
-    assert oneshot_lost.lost(f"모델 턴이 실패했다 — {said}") == who
+    assert oneshot_lost.lost(said) == who
     assert oneshot_lost.reason(said) == ({"reason": "provider", "provider": who} if who else {"reason": "block"})
+
+
+def test_views_read_at_once_wait_on_one_login_check(logins):  # noqa: F811
+    import threading
+    import time
+    asked, gate = [], threading.Event()
+
+    def slow(who):
+        asked.append(who)
+        gate.wait(5)
+        return True
+
+    with patch.object(oneshot_switch.setup_chat, "logged_in", slow):
+        readers = [threading.Thread(target=oneshot_switch.logged_in, args=("codex",)) for _ in range(3)]
+        for reader in readers:
+            reader.start()
+        time.sleep(0.2)
+        gate.set()
+        for reader in readers:
+            reader.join(5)
+    assert asked == ["codex"]
 
 
 def failing(said: str):
@@ -87,9 +113,9 @@ def test_the_deep_search_model_set_on_the_card_is_the_runs_own_and_carries_no_ha
     assert o()["models"]["research"] == opus and o()["switched"]["roles"] == ["review"]
     from main import oneshot_research   # registers the deep search's default
     assert oneshot.role_config("research", oneshot_research.store("budget")) == opus
-    # Left empty, nothing is kept and the deep search reads its settings as before.
-    oneshot_switch.switch_spec("budget", oneshot.Models(**BEFORE))
-    assert "research" not in o()["models"]
+    # Emptied alone, it is a change: nothing is kept and the deep search reads its settings as before.
+    oneshot_switch.switch_spec("budget", oneshot.Models(**{**BEFORE, "review": opus}))
+    assert "research" not in o()["models"] and o()["models"]["review"] == opus
 
 
 def test_an_auto_deep_search_whose_codex_was_lost_stops_the_run_as_provider(world, logins):  # noqa: F811

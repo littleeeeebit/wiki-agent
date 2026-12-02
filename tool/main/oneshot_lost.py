@@ -9,13 +9,15 @@ import re
 # What each CLI said to a turn with no login, read on 2026-12-03 with empty config folders (Claude Code 2.1.334,
 # Codex 0.172): "Not logged in · Please run /login", and from both `app-server` and `exec`
 # "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: …".
-SAID = {"claude": re.compile(r"Please run /login"), "codex": re.compile(r"\b401 Unauthorized\b")}
+# Each is the whole failure from its start: a turn Claude refused carries its notice first and the model's answer
+# after it (`ChatSession._drain`), so words an answer quotes never match.
+SAID = {"claude": re.compile(r"[^\n]{0,80}Please run /login\.?"), "codex": re.compile(r"unexpected status 401 Unauthorized\b")}
 
 
 def lost(text: str) -> str | None:
     """The provider a turn's failure `text` names as gone, or `None`."""
 
-    return next((who for who, said in SAID.items() if said.search(text or "")), None)
+    return next((who for who, said in SAID.items() if said.match((text or "").strip())), None)
 
 
 def reason(text: str, otherwise: str = "block") -> dict:

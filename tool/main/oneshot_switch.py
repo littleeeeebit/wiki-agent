@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import threading
 import time
 from types import SimpleNamespace
 
@@ -27,6 +28,7 @@ ROLE_OF = {"spec": "spec", "build": "build", "review": "review", "critic": "crit
            "research": "research"}
 LOGIN_TTL = 60   # a `provider` stop's card reads the logins on every poll, the CLIs at most once a minute
 _logins: dict[str, tuple[float, bool]] = {}
+_login_lock = threading.Lock()
 
 
 def provider_ready(model: str) -> str:
@@ -107,14 +109,15 @@ def logged_in(who: str) -> bool:
     """`setup_chat.logged_in`, the switch's own check, read again at most once in `LOGIN_TTL`; a CLI that cannot
     say counts as logged out."""
 
-    at, ok = _logins.get(who, (float("-inf"), False))
-    if time.monotonic() - at > LOGIN_TTL:
-        try:
-            ok = bool(setup_chat.logged_in(who))
-        except Exception:  # noqa: BLE001 -- a CLI missing or broken offers nothing
-            ok = False
-        _logins[who] = (time.monotonic(), ok)
-    return ok
+    with _login_lock:   # views read at once wait on one check, never start a second
+        at, ok = _logins.get(who, (float("-inf"), False))
+        if time.monotonic() - at > LOGIN_TTL:
+            try:
+                ok = bool(setup_chat.logged_in(who))
+            except Exception:  # noqa: BLE001 -- a CLI missing or broken offers nothing
+                ok = False
+            _logins[who] = (time.monotonic(), ok)
+        return ok
 
 
 def default_of(who: str) -> str:
@@ -172,7 +175,8 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
     with oneshot._lock:
         current = store.get()
         before = current.get("models") or {}
-    changed = [g for g in models if models[g] != before.get(g, {"model": "", "effort": ""})]
+    none = {"model": "", "effort": ""}   # a group a run holds no entry for: a deep search cleared to its settings too
+    changed = [g for g in oneshot.Models.model_fields if models.get(g, none) != before.get(g, none)]
     if not changed:
         raise HTTPException(400, "바뀐 모델이 없다")
     probe = SimpleNamespace(get=lambda: {"models": models})   # what each changed group's turns will run on

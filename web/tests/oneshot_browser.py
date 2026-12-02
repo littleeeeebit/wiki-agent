@@ -462,6 +462,11 @@ def main():
         expect(page.get_by_role("button", name="모델 바꾸기")).to_be_visible()
         assert posted[-1][2]["review"]["model"] == "opus" and posted[-1][2]["research"]["model"] == "opus", posted[-1]
         assert posted[-1][2]["build"]["model"] == "opus", posted[-1]   # the roles not lost stay as they were
+        # Once the run holds a deep-search model, a later switch shows its row too, so a save never drops it unseen.
+        views["stopped-demo"]["lost"] = None
+        page.get_by_role("button", name="모델 바꾸기").click()
+        expect(page.get_by_role("group", name="딥서칭 모델").get_by_role("combobox", name="모델")).to_contain_text("Opus")
+        page.get_by_role("button", name="취소").click()
         page.get_by_role("button", name="재개", exact=True).click()
         expect(lead.get_by_role("status")).to_contain_text("진행 중")
         expect(lead).to_contain_text("화면 비평")

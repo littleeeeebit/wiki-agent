@@ -106,17 +106,21 @@ export function SwitchModels({ current, lost, busy, save }: {
   // Kept with the models it opened on: once the run holds others, the switch went through and it shows closed.
   const [draft, setDraft] = useState<{ on: string; models: Models } | null>(null)
   const open = draft?.on === held ? draft.models : null
-  const research = !!lost?.roles.includes('research')
+  // The deep search's row: where its provider is the one lost, and wherever the run already holds one, so a save
+  // never drops it unseen (the server keeps the models it is sent).
+  const research = !!lost?.roles.includes('research') || !!current?.research?.model
   // A lost provider's roles open on the model offered in its place (plan 21c); the owner still presses [바꾸기].
   const first = () => ({
     ...Object.fromEntries(ROLES.map((k) => [k, lost?.suggested[k] ?? current?.[k] ?? NO_ROLE])),
     ...(research ? { research: lost?.suggested.research ?? current?.research ?? NO_ROLE } : {}),
   }) as Models
   const gone = lost && (PROVIDER[lost.provider] ?? lost.provider)
-  const note = lost && (lost.other
+  const other = lost?.other && (PROVIDER[lost.other] ?? lost.other)
+  const note = lost && (Object.keys(lost.suggested).length
     ? `${gone} 로그인이 끊겼다. ${lost.roles.map((k) => NAME[k as Group] ?? k).join(', ')} 을(를) `
-      + `${PROVIDER[lost.other] ?? lost.other} 모델로 채워 두었다 — 확인하고 [바꾸기] 한 뒤 [재개]`
-    : `${gone} 로그인이 끊겼고, 로그인된 다른 제공자가 없다 — 어느 쪽이든 로그인한 뒤 [재개]`)
+      + `${other} 모델로 채워 두었다 — 확인하고 [바꾸기] 한 뒤 [재개]`
+    : other ? `${gone} 로그인이 끊겼다. ${other} 에는 로그인돼 있지만 모델 목록을 읽지 못해 채워 두지 못했다 — 직접 고르고 [바꾸기] 한 뒤 [재개]`
+      : `${gone} 로그인이 끊겼고, 로그인된 다른 제공자가 없다 — 어느 쪽이든 로그인한 뒤 [재개]`)
   if (!open) {
     const button = (
       <Btn disabled={busy} title="멈춘 동안에만 바꾼다. 바뀐 역할의 다음 턴은 서버가 실행 기록으로 쓴 인계를 받고 시작한다"
