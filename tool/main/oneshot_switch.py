@@ -158,8 +158,8 @@ def routed(o: dict, spec: dict | None) -> bool:
     """Whether a build's escalation had a model to go to before this switch rewrote what that is read from: the
     first switch's answer stands for every later one."""
 
-    if earlier := o.get("spec_switched"):   # `True` from an earlier build of this change reads as routed, as there
-        return bool(earlier.get("routed")) if isinstance(earlier, dict) else True
+    if earlier := o.get("spec_switched"):   # `True`, from an earlier build, recorded no route: a recorded author routes
+        return isinstance(earlier, dict) and bool(earlier.get("routed"))
     return bool(spec and handoff.written(spec))
 
 

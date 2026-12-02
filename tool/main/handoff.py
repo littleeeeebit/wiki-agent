@@ -210,10 +210,9 @@ def author_of(spec: dict) -> dict:
     o = spec.get("oneshot") or {}
     if not (switched := o.get("spec_switched")):
         return written(spec)
-    # ponytail: an earlier build of this change saved `True`; read as routed, though the route was not recorded.
     # The switch rewrote the fields the route is read from: the route as it was then (`routed`), or an author
-    # recorded since (a design approved after the switch).
-    if (switched.get("routed") if isinstance(switched, dict) else True) or spec.get("author") \
+    # recorded since (a design approved after the switch). `True`, saved by an earlier build, recorded no route.
+    if (isinstance(switched, dict) and switched.get("routed")) or spec.get("author") \
             or (spec.get("source") or {}).get("author"):
         return (o.get("models") or {}).get("spec") or {"model": "", "effort": ""}
     return {}
@@ -339,7 +338,11 @@ def served(spec: dict, ts: float) -> bool:
     model's handoff has then served. Refused, failed or stopped, the next spec turn carries it again."""
 
     mine = [e for e in spec.get("escalations") or [] if e.get("ts") == ts]
-    return bool(mine) and (mine[-1].get("answer") or {}).get("kind") not in ("refused", "failed", "stopped")
+    answer = (mine[-1].get("answer") or {}) if mine else {}
+    if answer.get("kind") == "person" and answer.get("proposed") == "guidance":   # held for the person unchecked
+        value = answer.get("value")
+        return isinstance(value, dict) and isinstance(value.get("text"), str) and bool(value["text"].strip())
+    return bool(mine) and answer.get("kind") not in ("refused", "failed", "stopped")
 
 
 
