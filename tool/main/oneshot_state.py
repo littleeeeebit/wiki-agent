@@ -23,6 +23,7 @@ work done (bytes, items) that grows while it works; `failed` means the program g
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -31,6 +32,7 @@ STATES = ("running", "done", "failed")
 QUIET_SECONDS = 5 * 60   # nothing at all happening this long is a stop, however long the work may take
 SAMPLE_SECONDS = 30
 BUSY_CPU, BUSY_IO = 0.05, 1024 * 1024   # a share of one core, and bytes read or written, in one sample
+REDONE_BYTES, REDONE_ENTRIES = 100 * 1024 * 1024, 1000   # a set-up folder's start: logs and state, never an install
 
 
 def read(data: Path) -> tuple[dict | None, str]:
@@ -46,7 +48,7 @@ def read(data: Path) -> tuple[dict | None, str]:
             or not isinstance(tasks := value.get("tasks"), list):
         return None, f"`{STATE}` 는 ready(true/false)와 tasks(목록)를 담은 객체다"
     for t in tasks:
-        if not (isinstance(t, dict) and isinstance(t.get("id"), str) and 0 < len(t["id"]) <= 120
+        if not (isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"].strip()
                 and t.get("state") in STATES and type(t.get("attempt")) is int and t["attempt"] >= 1
                 and (t.get("pid") is None or type(t.get("pid")) is int) and type(t.get("progress")) is int
                 and t["progress"] >= 0 and (t["state"] != "failed" or isinstance(t.get("error"), str)
@@ -100,6 +102,7 @@ class Watch:
         self.tasks: dict[str, tuple] = {}   # id -> (progress, attempt, counters, quiet since)
         self.since = None
         self.state: dict | None = None
+        self.gone: set[tuple[str, int]] = set()   # running tasks whose process was missing at the last sample
 
     def __call__(self, script: int | None = None) -> str:
         now = time.monotonic()
@@ -112,14 +115,19 @@ class Watch:
             return why if self.bad >= 2 else ""
         self.bad, self.state = 0, state
         import psutil
-        seen = {}
+        seen, gone = {}, set()
         for t in state["tasks"]:
             if t["state"] == "failed":
                 return f"PC 프로그램이 작업 `{t['id']}` 이 {t['attempt']}번째 시도에서 실패했다고 적었다: {t['error'].strip()}"
             if t["state"] != "running":
                 continue
             if t["pid"] is not None and not psutil.pid_exists(t["pid"]):
-                return f"PC 프로그램이 작업 `{t['id']}` 을 하고 있다고 적었지만 그 프로세스 {t['pid']} 가 없다"
+                # One sample is a race (vtuber-ko-dub 12-02 15:38: uv had just exited, the step not yet moved on, and
+                # cutting it there cost a 50-minute install); still named a sample later, the process is gone.
+                if (t["id"], t["pid"]) in self.gone:
+                    return f"PC 프로그램이 작업 `{t['id']}` 을 하고 있다고 적었지만 그 프로세스 {t['pid']} 가 없다"
+                gone.add((t["id"], t["pid"]))
+                continue
             counters = _counters(_tree(t["pid"])) if t["pid"] is not None else {}
             was = self.tasks.get(t["id"])
             moved = was is None or (t["progress"], t["attempt"]) != was[:2]
@@ -129,7 +137,7 @@ class Watch:
             if now - quiet >= QUIET_SECONDS:
                 return (f"PC 프로그램의 작업 `{t['id']}` 이 {QUIET_SECONDS // 60}분 동안 진행값({t['progress']})도 "
                         f"그 프로세스의 일({said})도 없다 — 다른 작업이 돌아도 이 작업은 멈췄다")
-        self.tasks = seen
+        self.tasks, self.gone = seen, gone
         return self.tree(script, now, span) if self.whole else ""
 
     def tree(self, script: int | None, now: float, span: float) -> str:
@@ -148,12 +156,46 @@ class Watch:
                 "프로세스 없음) — 프로그램이 실패를 알리지 않고 멈췄거나 스크립트가 오지 않을 일을 기다린다")
 
 
-def settled(halt) -> None:
+def settled(halt, again: bool = False) -> None:
     """The build check's: `ready` for the PC program the launch left on `halt` (`oneshot_measure_app.running`);
-    nothing for a backend, which keeps no state file."""
+    nothing for a backend, which keeps no state file. `again`, a second launch on the folder the first one set up:
+    setup that wrote anything like an install since that launch started is refused (`redone`)."""
 
     if getattr(halt, "members", None):
         ready(halt, halt.members, halt.finished, halt.data)
+        if again and (why := redone(halt.data, halt.started)):
+            raise ValueError(why)
+
+
+def redone(data: Path, since: float) -> str:
+    """Why a start on a folder already set up did setup's work again, or empty (owner, 2026-12-02: every setup
+    removed and installed six Python environments again, fifty minutes each time). Files and folders under `data`
+    made or changed since `since` are counted, a folder by when it was made: a hard-linked install keeps its
+    files' times, not its folders'."""
+
+    count, size, where, stack = 0, 0, {}, [data]
+    while stack:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                st, folder = e.stat(follow_symlinks=False), e.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if folder:
+                stack.append(Path(e.path))
+            if max(0 if folder else st.st_mtime, getattr(st, "st_birthtime", st.st_ctime)) < since:
+                continue
+            count, size = count + 1, size + (0 if folder else st.st_size)
+            top = "/".join(Path(e.path).relative_to(data).parts[:3])
+            where[top] = where.get(top, 0) + 1
+    if size < REDONE_BYTES and count < REDONE_ENTRIES:
+        return ""
+    most = ", ".join(f"`{k}` {n}개" for k, n in sorted(where.items(), key=lambda kv: -kv[1])[:5])
+    return (f"첫 실행 준비가 끝난 데이터 폴더로 다시 띄웠더니 준비를 또 했다: 파일·폴더 {count}개, {size // 2**20} MB를 "
+            f"새로 쓰거나 바꿨다 ({most}) — 바뀐 것이 없으면 설치·다운로드 없이 바로 ready 가 돼야 한다")
 
 
 def ready(halt, members, finished, data: Path) -> None:

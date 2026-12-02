@@ -1037,6 +1037,11 @@ def test_a_program_and_script_doing_nothing_are_cut_and_slow_work_never_is(monke
         wrote(False, ("setup/b", "running", busy.pid))   # a step at work, however long, is never a stop
         assert first(state.Watch(lambda: [{"pid": busy.pid}], tmp_path, tree=True), seconds=3) == ""
         wrote(False, ("setup/c", "running", 999_999_9))   # its process is gone
+        racing = state.Watch(members, tmp_path, tree=False)
+        assert first(racing, seconds=0.1) == ""   # one sample: the installer just ended, the step not yet moved on
+        wrote(False, ("setup/c", "done", None))
+        assert first(racing, seconds=1) == ""   # and it did move on: never a stop
+        wrote(False, ("setup/c", "running", 999_999_9))   # still named a sample later: gone
         assert "없다" in first(state.Watch(members, tmp_path, tree=False), seconds=1)
         (tmp_path / state.STATE).write_text("{", encoding="utf-8")   # torn once is forgiven, twice is not
         assert "읽지 못했다" in first(state.Watch(members, tmp_path, tree=False), seconds=2)
@@ -1047,6 +1052,9 @@ def test_a_program_and_script_doing_nothing_are_cut_and_slow_work_never_is(monke
             state.ready(threading.Event(), members, lambda: True, tmp_path)
         with pytest.raises(ValueError, match="아무 일도"):   # not ready and doing nothing waits for nothing
             state.ready(threading.Event(), members, lambda: False, tmp_path)
+        # A step named by the path of what it sets up is any length: 123 characters once refused a setup mid-install.
+        wrote(False, ("setup:item:" + "models--facebook--w2v-bert-2.0/snapshots/" * 6 + "config.json", "done", None))
+        assert state.problem(tmp_path) == ""
         (tmp_path / state.STATE).unlink()
         assert "쓰지 않았다" in state.problem(tmp_path)
     finally:

@@ -439,6 +439,7 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
         with desktop_session.look(root / "looks", f"measure-{mode}-{uuid.uuid4().hex[:12]}", disposable=True) as look:
             if quiet:
                 watch = look_watch.Watch(look)
+            halt.started = time.time()   # whatever this start writes into `data` is newer (`oneshot_state.redone`)
             try:
                 try:
                     look.start("app", argv, copy / launch["cwd"], extra, halt=halt, output=output.writer,
