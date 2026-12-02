@@ -133,7 +133,8 @@ export function OneshotWindow() {
   const open = specs.filter((s) => s.stage !== 'done')
   const early = runs.filter((r) => r.state !== 'spec')
   // The server announces no S1 change on the feed: while one runs, the list reads again on its own.
-  const running = early.some((r) => r.working)
+  // A stop saved while its worker still ends is not switchable yet: read on until it is (plan 21a).
+  const running = early.some((r) => r.working || (r.stopped && r.switchable === false))
   useEffect(() => {
     if (!running) return
     const timer = window.setInterval(readRuns, 3000)

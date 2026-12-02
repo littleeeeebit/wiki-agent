@@ -103,9 +103,10 @@ def test_the_handoff_keeps_the_stop_after_resume_clears_it_and_lists_the_runs_co
     oneshot_spec.saved("budget", start_head=base)
     oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
     oneshot_spec.saved("budget", oneshot={"stopped": None,   # `[재개]` clears the stop before the build reads it
-                                          "front": {"screens": [{"id": "S1", "name": "장부", "route": "/"}]}})
+                                          "front_head": base,   # R2 approved: the screens as the parser saves them
+                                          "front": {"screens": [{"id": "S1", "route": "/", "purpose": "한 달 지출을 본다"}]}})
     text = oneshot_switch.lead(oneshot_spec.store("budget"), "build")
-    for line in ("Claude 구독이 끝났다", "add the ledger", "- `S1` 장부 /", "Stage now: `build`"):
+    for line in ("Claude 구독이 끝났다", "add the ledger", "- `S1` `/`: 한 달 지출을 본다", "Stage now: `build`"):
         assert line in text, line
 
 
@@ -143,3 +144,31 @@ def test_a_review_loop_repair_carries_the_handoff_once_and_another_spec_none(wor
     took()
     assert oneshot_switch.carried(specs.load("budget", oneshot.BRANCH))[0] == ""
     assert oneshot_switch.carried({"repo": "other"})[0] == ""
+
+
+def test_a_proposal_is_not_handed_over_as_approved_and_a_failing_history_leaves_the_handoff_whole(world, logins):
+    stopped(stage="build", design={"kind": "web"})   # a design with no `design_head` is still a proposal
+    oneshot_spec.saved("budget", start_head="0" * 40)
+    oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")   # the stub renders no view
+    with patch.object(oneshot_switch, "git", side_effect=OSError("the folder is gone")):
+        text = oneshot_switch.lead(oneshot_spec.store("budget"), "build")
+    assert "approved design" not in text and "Stage now: `build`" in text and "Claude 구독이 끝났다" in text
+
+
+def test_a_switch_waits_for_the_owners_worktree_turn_and_a_failed_acknowledgement_stays_owed(world, logins):
+    from main import work
+    stopped()
+    tree = str(specs.load("budget", oneshot.BRANCH)["worktree"])
+    with patch.dict(work._busy, {tree: object()}), pytest.raises(HTTPException) as busy:
+        oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
+    assert busy.value.status_code == 409 and not o().get("switched")
+    oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
+    store = oneshot_spec.store("budget")
+    with patch.object(store, "put", side_effect=OSError("disk full")):
+        oneshot_switch.taken(store, "build")   # logged, never raised into the sent turn's cleanup
+    assert "build" in o()["switched"]["roles"]
+
+
+def test_a_run_record_whose_bootstrap_made_the_spec_takes_no_switch():
+    assert oneshot_switch.switchable({"stopped": {"reason": "restart"}, "steps": {}}, "r-none") is True
+    assert oneshot_switch.switchable({"stopped": {"reason": "restart"}, "steps": {"spec": 1}}, "r-none") is False

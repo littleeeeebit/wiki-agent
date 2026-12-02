@@ -13,9 +13,11 @@ from fastapi import APIRouter, HTTPException
 
 import setup_chat
 from agent import deepseek
+from common import errorlog
 
-from . import channels, oneshot, oneshot_sheet, oneshot_spec, specs
+from . import channels, oneshot, oneshot_screens, oneshot_sheet, oneshot_spec, specs
 from .oneshot_files import git
+from .query import _lock as work_lock, hold
 
 router = APIRouter()
 MAX_FINDINGS = 30
@@ -71,6 +73,10 @@ def switchable(o: dict, key: str, spec: dict | None = None) -> bool:
         return False
     if o.get("working") or o.get("inflight") or (o.get("research") or {}).get("state") in ("dossier", "research", "rebut"):
         return False
+    # A run record whose bootstrap already made the spec: the spec took its models, and `[재개]` only commits,
+    # so a switch saved here would be lost. It is made on the spec once the run moves.
+    if (o.get("steps") or {}).get("spec"):
+        return False
     if o.get("stopped"):
         return True
     return bool(spec and o.get("stage") == "done" and spec.get("stopped"))
@@ -88,6 +94,19 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
     for group in changed:
         if why := provider_ready(str(oneshot.role_config(ROLE_OF[group], probe).get("model") or "")):
             raise HTTPException(409, why)
+    # The worktree is held while the switch saves, as a turn holds it, so the owner's own turn there (`work.chat`)
+    # and this save never overlap; one already running refuses the switch.
+    from . import work   # it imports this module's neighbours
+    tree = oneshot_spec.spec_of(spec_repo).get("worktree") if spec_repo else ""
+    release = hold(work._busy, work_lock, str(tree), "작업트리에서 턴이 돌고 있다 — 끝난 뒤 바꾼다") if tree else None
+    try:
+        return saving(store, models, before, changed, spec_repo)
+    finally:
+        if release:
+            release()
+
+
+def saving(store: oneshot.Store, models: dict, before: dict, changed: list, spec_repo: str) -> dict:
     # Read again, as one step with the Review Loop's own move of the spec (`loop.kick` holds `specs._files`):
     # a `[재개]` pressed during the login check wins, and so does another switch saved meanwhile.
     with oneshot._lock, specs._files:
@@ -131,13 +150,17 @@ def lead(store: oneshot.Store, role: str) -> str:
 
 
 def taken(store: oneshot.Store, role: str) -> None:
-    """A turn of `role`'s group went through on the new model: it carries the handoff no more."""
+    """A turn of `role`'s group went through on the new model: it carries the handoff no more. Called after the
+    turn is sent, so it never raises into the send's cleanup: a save that fails leaves the handoff owed, logged."""
 
     group = oneshot.GROUPS.get(role, "")
-    with oneshot._lock:
-        switched = store.get().get("switched") or {}
-        if group in (switched.get("roles") or []):
-            store.put(switched={**switched, "roles": [r for r in switched["roles"] if r != group]})
+    try:
+        with oneshot._lock:
+            switched = store.get().get("switched") or {}
+            if group in (switched.get("roles") or []):
+                store.put(switched={**switched, "roles": [r for r in switched["roles"] if r != group]})
+    except Exception as exc:  # noqa: BLE001
+        errorlog.record("oneshot-switch-taken", exc, key=store.key, role=role)
 
 
 def cut(text: str) -> str:
@@ -166,17 +189,22 @@ def document(store: oneshot.Store) -> str:
                 *(f"- Done when: {d}" for d in spec.get("done") or []), *(f"- Out of scope: {d}" for d in spec.get("out") or [])]
         if o.get("gate"):
             out += ["", "## Contract tests", f"Gate command: `{o['gate']}`", *(f"- `{c}`" for c in o.get("contract") or [])]
-        if o.get("design"):   # the approved design as the owner read it on the R1 sheet
+        # A design or screens still under review are proposals: only what the owner approved (R1 sets
+        # `design_head`, R2 `front_head`) is handed over as approved; a proposal is the stop's to redo.
+        if o.get("design") and o.get("design_head"):   # as the owner read it on the R1 sheet
             try:
                 out += ["", "## The approved design", clip(oneshot_sheet.sheet(spec), MAX_SHEET)]
             except Exception:  # noqa: BLE001 -- a sheet this version cannot render: the design stays in the files
                 out += ["", "## The approved design", "Read it from the spec record; it could not be rendered here."]
-        if screens := (o.get("front") or {}).get("screens"):
-            out += ["", "## The approved screens", *(f"- `{s.get('id')}` {s.get('name') or ''} {s.get('route') or ''}".rstrip()
+        if o.get("front_head") and (screens := (o.get("front") or {}).get("screens")):
+            out += ["", "## The approved screens", *(f"- `{s.get('id')}` {oneshot_screens.place(s)}: {cut(s.get('purpose'))}"
                                                      for s in screens)]
         pr = spec.get("pr") or o.get("pr")
-        done = git(Path(spec["worktree"]), "log", "--oneline", "-30", f"{spec['start_head']}..HEAD", timeout=15) \
-            if spec.get("worktree") and spec.get("start_head") else None
+        try:   # the commits are optional context: a gone folder or a slow git leaves them out, never the turn
+            done = git(Path(spec["worktree"]), "log", "--oneline", "-30", f"{spec['start_head']}..HEAD", timeout=15) \
+                if spec.get("worktree") and spec.get("start_head") else None
+        except Exception:  # noqa: BLE001
+            done = None
         out += ["", "## Progress", f"Stage now: `{o.get('stage')}`", *([f"Pull request: #{pr['number']}"] if pr else []),
                 *(["Commits on the run's branch so far, newest first:", *(f"- {c}" for c in done.stdout.splitlines())]
                   if done is not None and not done.returncode and done.stdout.strip() else []),
