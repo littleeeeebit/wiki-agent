@@ -1,0 +1,259 @@
+{
+  "testedCheckout": "3656fdf629d72c329886ddf9c2b7a7fdb081cc68",
+  "specRevision": 4,
+  "reviewedInputComparison": {
+    "reusedOfflineApiBrowserAndWindowsFrom": "docs/release-review/round5/index.json",
+    "backendAndPhoneAppSourceAtPcBuild": "217e498c1e354d0cb5594028845b1180d058421c",
+    "androidSourceTreeUnchangedFromPcBuild": true
+  },
+  "pc": {
+    "version": "0.1.18",
+    "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+    "backendPid": 27840,
+    "backendStartMarker": 300538258255900,
+    "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+    "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+    "releasedWindowsExecutableSha256": "b21be1c12302778fc7169de185221bbd455220cff4303c88b6771bd79ae31191",
+    "disposableData": true,
+    "stateOriginSha256": "c900a3978f0284bd072502cd2eb9f901cdc3fff1ce733f506628d59f146504c1",
+    "tunnelPid": 40160,
+    "tunnelParentMatchesBackend": true,
+    "portOwnerMatchesBackend": true
+  },
+  "phone": {
+    "model": "SM-G996N",
+    "android": "15",
+    "webView": "157.0.8103.50",
+    "signerSha256": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b",
+    "baseline": {
+      "at": "2026-12-02T09:53:38.215331+00:00",
+      "startedAt": "2026-12-02T09:53:31.214223+00:00",
+      "phoneModel": "SM-G996N",
+      "version": "0.1.18",
+      "versionCode": 1018,
+      "apkSha256": "2ef1abafcb0ed0129ddd7acaa7afa4d64f4a2bc5f3109d5d13c2e83a3af51cd9",
+      "adbInPlaceInstall": "Success",
+      "pcPid": 27840,
+      "pcRevision": "217e498c1e354d0cb5594028845b1180d058421c"
+    },
+    "installed": {
+      "checkedAt": "2026-12-02T10:15:48.219303+00:00",
+      "version": "0.1.19",
+      "code": 1019,
+      "installedSha256": "f06c8e898cec7c77869924fa756ab5bd9a6b73890f6fc9a69d1a4ba72fe74a3e",
+      "installedAt": "2026-12-02T10:15:09+00:00",
+      "installerPackage": "com.google.android.packageinstaller",
+      "originatingPackage": "dev.wikiagent.mobile"
+    }
+  },
+  "artifacts": {
+    "nativeLibrariesReusedByteForByteFrom": "v0.1.18",
+    "rehearsalBaselineKeepsAppIdentityAndVersion": true,
+    "baselineUsesRehearsalFeed": true,
+    "targetReturnsToPublicUpdateFeed": true,
+    "buildCommand": "Android Gradle testReleaseUnitTest lintRelease assembleRelease --offline for 0.1.18 and 0.1.19",
+    "buildResult": "Both builds succeeded. Each passed v2/v3 signer, update feed, app identity, permissions, four native library digests and 16KB alignment checks."
+  },
+  "feed": {
+    "verifiedAt": "2026-12-02T10:00:16.613833+00:00",
+    "deploymentId": "89c383c7-f257-4f52-8f9f-188bd00065af",
+    "targetVersion": "0.1.19",
+    "targetCode": 1019,
+    "targetSha256": "f06c8e898cec7c77869924fa756ab5bd9a6b73890f6fc9a69d1a4ba72fe74a3e",
+    "targetBytes": 29616650,
+    "verifiedWithoutAuthorization": true,
+    "windowsFeedCount": 2
+  },
+  "authenticatedBaseline": [
+    {
+      "event": "task-list",
+      "at": "2026-12-02T09:58:42.307883+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T09:58:43.788825+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    }
+  ],
+  "authenticatedAfterInstall": [
+    {
+      "event": "companion-status",
+      "at": "2026-12-02T10:15:14.199746+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T10:15:15.366488+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T10:15:16.797758+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T10:15:29.578080+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T10:15:30.240449+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    }
+  ],
+  "networkBeforeSwitch": {
+    "at": "2026-12-02T10:00:08.051804+00:00",
+    "defaultNetwork": "wifi",
+    "networkHandle": "414",
+    "wikiAgentForeground": false
+  },
+  "networkAfterSwitch": {
+    "checkedAt": "2026-12-02T10:20:54.347629+00:00",
+    "defaultNetwork": "cellular",
+    "activeHandle": "416",
+    "wikiAgentForeground": true
+  },
+  "authenticatedAfterSwitch": [
+    {
+      "event": "companion-status",
+      "at": "2026-12-02T10:19:58.775227+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "companion-status",
+      "at": "2026-12-02T10:20:12.456335+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T10:20:14.228862+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T10:20:15.848791+00:00",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "version": "0.1.18",
+      "pid": 27840,
+      "startMarker": 300538258255900,
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "paired": true,
+      "status": 200
+    }
+  ],
+  "phoneTaskObservation": {
+    "taskCreatedAt": "2026-12-02T10:23:21.683609+00:00",
+    "observedAt": "2026-12-02T10:24:06.622536+00:00",
+    "pcTaskId": "paired-pc-check-917",
+    "visibleOnPhone": true,
+    "network": "cellular",
+    "networkHandle": "416",
+    "phoneRotation": "0",
+    "savedPairingPromptAbsent": true,
+    "pairedPcTaskRequests": [
+      {
+        "event": "task-list",
+        "at": "2026-12-02T10:24:03.995365+00:00",
+        "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+        "version": "0.1.18",
+        "pid": 27840,
+        "startMarker": 300538258255900,
+        "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+        "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+        "paired": true,
+        "status": 200
+      },
+      {
+        "event": "task-list",
+        "at": "2026-12-02T10:24:05.570822+00:00",
+        "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+        "version": "0.1.18",
+        "pid": 27840,
+        "startMarker": 300538258255900,
+        "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+        "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+        "paired": true,
+        "status": 200
+      }
+    ]
+  },
+  "ownerReports": [
+    "The owner confirmed scanning the QR, completing Android's install, and following the Wi-Fi-to-cellular instructions."
+  ],
+  "machineObservations": "ADB reports the baseline and target device APK digests and Android system installer source. The PC log identifies matching authenticated requests. ADB accessibility output identified the new PC-owned task on cellular without a new pairing prompt.",
+  "scope": "Focused paired in-app upgrade and reconnection. The prior failed attempts remain in historical-join.json. This run records the observed portrait rotation after reconnect.",
+  "redactions": "Live origin, QR fragment, phone serial, credentials, local paths and unrelated UI text are absent."
+}

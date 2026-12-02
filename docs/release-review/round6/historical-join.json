@@ -125,5 +125,13 @@
   },
   "ownerReports": ["The owner reported completing the phone step."],
   "ownerAuthorizations": ["Use a physical test phone", "Advance the existing rehearsal feed and open a temporary HTTPS connection"],
-  "acceptance": "Pending. Android installed the signed target package through wiki-agent. The run lacks an authenticated pre-update phone baseline and cannot demonstrate retained pairing through the upgrade."
+  "earlierRunAcceptance": "The 0.1.17-to-0.1.18 run installed the signed target through wiki-agent. Its pre-update phone pairing remained unverified.",
+  "pairedForwardResult": {
+    "checkoutUnderTest": "3656fdf629d72c329886ddf9c2b7a7fdb081cc68",
+    "receipt": "docs/release-review/round6/paired-forward.json",
+    "receiptSha256": "f2ffe77e840364e658f0db8b23ce857bcbb6e27a7e2d8cd1fa7baa4bb66a100f",
+    "checks": "docs/release-review/round6/paired-forward-checks.xml",
+    "checksSha256": "2c025703134c96d6d9083debd4c81e1debe37f2b18c7c5d3039528e9e313bda9",
+    "acceptance": "The physical phone upgraded from signed rehearsal 0.1.18 to 0.1.19 and reconnected on cellular to the same packaged PC process. It displayed the new PC-owned test task using its saved pairing."
+  }
 }
