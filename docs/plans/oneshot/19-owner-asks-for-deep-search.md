@@ -91,4 +91,4 @@ download ceiling of [step 17](17-download-cap.md).
 
 | # | Step | Status |
 | --- | --- | --- |
-| 19 | The 딥서칭 요청 choice, the dossier, research and rebut roles in the loop settings, the round loop to convergence or four rounds, and [설계에 넣기] | In progress |
+| 19 | The 딥서칭 요청 choice, the dossier, research and rebut roles in the loop settings, the round loop to convergence or four rounds, and [설계에 넣기] | Done (#480) |

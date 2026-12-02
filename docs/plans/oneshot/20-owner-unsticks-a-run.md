@@ -70,4 +70,4 @@ The screen shows `[멈춤]` on the card of a work turn, not on a one-shot model 
 
 | Step | What | Status |
 | --- | --- | --- |
-| 20 | The tests turn names changed items and rewrites contradicted tests; contract words take the tests turn; the held proposal with `[제안 적용]`; `[멈춤]` for a work turn | In progress |
+| 20 | The tests turn names changed items and rewrites contradicted tests; contract words take the tests turn; the held proposal with `[제안 적용]`; `[멈춤]` for a work turn | Done (#482) |
