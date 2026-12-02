@@ -283,15 +283,15 @@ def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
         run.put({"kind": kind, "text": said, "meta": {}, "session_id": run.chat.id, "parent_id": run.chat.parent_id})
 
     # A tool line is a clipped preview (`_tool_brief`, a result's first 4,000 characters) and a CLI's failure its
-    # last lines: `edged` masks a secret cut at the edge. A command's output comes in chunks (`item_id`), where a
-    # middle chunk can lie wholly inside a secret: those never go.
+    # last lines: on a turn with values to hide they show by name only (`clipped`). A command's output comes in
+    # chunks (`item_id`), which `Run.put`'s whole-value mask cannot cover: those never go.
     hide = getattr(run.chat, "hide", None)
     final, failed = "", ""
     try:
         for ev in chat.say(text_, run.halt):
             meta = ev.meta or {}
             if ev.kind == "tool" and ev.text.strip() and not meta.get("item_id"):
-                show("tool", f"{who} · {edged(ev.text, hide)}")
+                show("tool", f"{who} · {clipped(ev.text, hide, str(meta.get('tool') or '도구'))}")
             elif ev.kind == "progress" and ev.text.strip():
                 # Whole text, so the mask holds. As `said`: a `progress` after the implementer's answer would
                 # empty that answer on the live screen.
@@ -304,11 +304,11 @@ def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
             elif ev.kind == "error":
                 failed = ev.text
     except Exception as exc:   # the CLI did not start: shown, and still the person's to settle (`escalated`)
-        show("said", f"{who}의 턴이 실패했다 — {edged(str(exc), hide)}")
+        show("said", f"{who}의 턴이 실패했다 — {clipped(str(exc), hide, type(exc).__name__)}")
         raise
     else:
         if failed:
-            show("said", f"{who}의 턴이 실패했다 — {edged(failed, hide)}")
+            show("said", f"{who}의 턴이 실패했다 — {clipped(failed, hide, 'CLI 오류')}")
     finally:
         over.set()
         chat.close()
@@ -347,6 +347,8 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     # and its lines land in this turn's record.
     specs.note(run, f"충돌을 명세를 쓴 모델 `{author.get('model') or '기본 모델'}` 에게 넘긴다 "
                     f"(명세 {spec['rev']}판)")
+    from common import masked
+
     hide = getattr(getattr(run, "chat", None), "hide", None)   # a oneshot's secrets: never saved or sent on
     from . import oneshot_owner_data   # a build turn's data watch, read again once the author is done
 
@@ -359,7 +361,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
             return refused[0]
         if run.halt.is_set():
             return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
-        error = edged(str(exc), hide)   # a CLI's failure is its stderr's last lines, which can start inside a secret
+        error = masked(str(exc), hide)
         return person(spec, run, [*past, {**entry, "answer": {"kind": "failed", "error": error[:500]}}],
                       f"상위 모델 왕복이 실패했다 — {error}")
     from . import oneshot_needs
@@ -400,28 +402,11 @@ def turn_for(path: Path, spec: dict, owed: dict) -> str:
             "Continue the task under this revision.")
 
 
-EDGE = 4   # ponytail: a cut-off piece shorter than this stays shown; 3 characters of a key give nothing away
-
-
-def edged(text: str, hide: dict[str, str] | None) -> str:
-    """`text` masked, and a hidden value cut off at either edge masked too. A clipped text (a tool's preview, its
-    output's first characters, a CLI's last lines of stderr) can end inside a value or start inside one, and then
-    `masked`, which needs the whole value, leaves that piece. A piece inside a text, cut at neither edge, cannot
-    come from one clip: chunked output, cut at both, is never shown (`ask`)."""
-    from common import masked
-
-    text = masked(text, hide)
-    for value, label in (hide or {}).items():
-        v = value.lower()
-        for n in range(len(v) - 1, EDGE - 1, -1):
-            if text.lower().endswith(v[:n]):
-                text = text[:-n] + label
-                break
-        for n in range(len(v) - 1, EDGE - 1, -1):
-            if text.lower().startswith(v[-n:]):
-                text = label + text[n:]
-                break
-    return text
+def clipped(text: str, hide: dict[str, str] | None, plain: str) -> str:
+    """A text the CLI adapter clipped before anyone could mask it — a tool's preview, a CLI's last lines of stderr
+    under its own diagnostic — or, on a turn with values to hide, `plain`, which names it and holds none. `masked`
+    needs the whole value, and a clip can cut one anywhere in the text (PR #495 rounds 2–4)."""
+    return plain if hide else text
 
 
 def safe(run, reason: str) -> str:

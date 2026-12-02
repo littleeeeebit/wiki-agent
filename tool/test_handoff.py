@@ -168,20 +168,21 @@ def test_the_authors_turn_shows_in_the_implementers_turn():
         handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
     assert run.events[-1]["text"] == "명세 작성 모델 `opus`의 턴이 실패했다 — CLI unavailable"
 
-    # A clipped tool preview that ends inside a hidden value, and a CLI failure (stderr's last lines) that starts
-    # inside one: the piece is masked, the rest shows.
+    # A turn with values to hide: a clipped tool preview or CLI failure could cut one anywhere, past the
+    # whole-value mask, so each shows by name only; the author's own words and answer still show whole.
     class Clipped(Chat):
         def say(self, text, halt):
-            yield SimpleNamespace(kind="tool", text="Read · " + "x" * 77 + "FIXTUREPREFIX", meta={"tool": "Read"})
-            yield SimpleNamespace(kind="error", text="prefix-suffix exited 1", meta={})
+            yield SimpleNamespace(kind="tool", text="Read · " + "x" * 77 + "fixtureprefix", meta={"tool": "Read"})
+            yield SimpleNamespace(kind="progress", text="Checking the grounding reply", meta={})
+            yield SimpleNamespace(kind="error", text="codex exited: prefix-suffix trace", meta={})
 
     run = Run()
     run.chat.hide = {"fixtureprefix-suffix": "[N1]"}
     with patch("agent.ChatSession", Clipped), pytest.raises(RuntimeError):
         handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
-    assert run.events[0]["text"] == "명세 작성 모델 `opus` · Read · " + "x" * 77 + "[N1]"
-    assert run.events[1]["text"] == "명세 작성 모델 `opus`의 턴이 실패했다 — [N1] exited 1"
-    assert handoff.edged("xx fix", run.chat.hide) == "xx fix"   # three characters stay: they give nothing away
+    assert [e["text"] for e in run.events] == ["명세 작성 모델 `opus` · Read",
+                                               "명세 작성 모델 `opus` · Checking the grounding reply",
+                                               "명세 작성 모델 `opus`의 턴이 실패했다 — CLI 오류"]
 
 
 def test_the_author_revises_the_spec_and_its_handoff(task):
