@@ -38,7 +38,11 @@ def turns(*answers):
 
 def requested(text="원음 문제를 딥서칭해라"):
     with patch.object(oneshot_research, "run", lambda repo: None):   # the record written, no worker turns
-        return oneshot_research.ask("budget", oneshot_research.Ask(text=text))
+        answer = oneshot_research.ask("budget", oneshot_research.Ask(text=text))
+        # The no-op worker can still be alive on a loaded runner, and the next `begin` would read it as a running
+        # research (CI of #485, twice).
+        oneshot._workers["research:budget"].join()
+        return answer
 
 
 @pytest.fixture
