@@ -37,13 +37,14 @@ from common.process import Halt
 import gpu_queue
 import owner_data
 
-from . import (oneshot, oneshot_build, oneshot_measure_app as product, oneshot_measure_episodes, oneshot_needs,
-               oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release, runtime, specs, work)
+from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as product, oneshot_measure_episodes,
+               oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release, runtime, specs, work)
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    checked, planned, step_problem)
+from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside  # noqa: F401
 from .oneshot_publish import commented
 from .query import _lock as work_lock, hold
 
@@ -125,7 +126,7 @@ def serve_check(path: Path, run, spec: dict) -> str:
             with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
                     product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
                                     holder=holder):
-                pass   # only its health address is read; a PC program on a desktop of its own, muted (plan 15b)
+                oneshot_state.settled(run.halt)   # a PC program's first-run setup, run to its end by the server
         finally:
             error = None
             for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly
@@ -239,11 +240,12 @@ def measure(repo: str, mode: str | None = None) -> None:
             env[product.MODE] = how   # the script and the program both know whose measurement it is
         out = store.folder / "measure" / f"m{n}-{o['built_head'][:12]}"
         raw = out.with_name(out.name + ".raw")   # what the script writes; only `kept_from` copies leave it
-        if why := fresh(out, raw):   # made only once the run goes ahead: an early stop leaves no folder
+        if why := fresh(out, raw, hide):   # made only once the run goes ahead: an early stop leaves no folder
             store.stop("measure", why)
             return None
         record, failed = {"n": n, "head": o["built_head"], "ts": time.time(), "folder": out.name, "mode": how}, None
         ran: list[str] = []   # the episodes run: only their metrics are read and judged
+        code, text, cut, found = None, "", "", {}   # what an end that raised before the run said
         watch = oneshot_owner_data.measured(tree)   # the owner's real folders, over the whole measurement
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
@@ -274,33 +276,36 @@ def measure(repo: str, mode: str | None = None) -> None:
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
                 if data:
-                    record["logs"] = oneshot_logs.kept(data, logs, hide, oneshot_logs.root(repo) / f"measurement-{n}")
+                    record["logs"] = oneshot_logs.measured(data, logs, hide, repo, record, out)
         halt.seen = seen   # this attempt's (`halt` is fresh per start): every later stop of it says it (`halted`)
         if seen:   # whatever ends this measurement (a stop, a hand-over, a moved tree), the next build turn is told,
             was = store.get().get("owner_note")   # after what an earlier retry's watch saw
             store.put(owner_note=was if was and seen in was else "; ".join(filter(None, [was, seen])))
+        # Every end below that judges nothing still keeps what ran (owner, 2026-12-02: a cause is never unknown);
+        # a stop says what the watch saw too.
+        def unjudged(why: str, stop: bool = True) -> None:
+            set_aside(store, record, out, why, text, found)
+            if stop:
+                store.stop("measure", "; ".join(filter(None, [why, seen])))
+
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
-            store.stop("measure", "; ".join(filter(None, [left, seen])))   # a change it saw is said too
-            return None
+            return unjudged(left)
         told = halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set()
         if failed and told:   # the owner's defect stopped it: a teardown that failed never holds their repair back
             errorlog.record("measure-told-teardown", failed, repo=repo)
+            unjudged(TOLD, stop=False)
             return lambda: decided(repo, store, record, since, hide)
         if failed:   # unforeseen, a launch error naming an input included: its text masked like every other reason
-            store.stop("measure", "; ".join(filter(None, [
-                f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}", seen])))
-            return None
+            return unjudged(f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}")
         if found.get("io"):   # the report could not be read off the disk: the owner's, the build is not charged
-            store.stop("measure", "; ".join(filter(None, [found["io"], seen])))
-            return None
+            return unjudged(found["io"])
         record["tail"] = (text or "").strip()[-3000:]
-        if halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set():
+        if told:
+            unjudged(TOLD, stop=False)
             return lambda: decided(repo, store, record, since, hide)   # the owner spoke: the words are taken in
         if halt.is_set():
-            store.stop("measure", "; ".join(filter(None, [masked(
-                "사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
-                else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), seen])))
-            return None
+            return unjudged(masked("사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
+                                   else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
         found = found if not cut else {"error": cut}
         if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
             found = {k: v for k, v in found.items() if k != "input_error"} \
@@ -405,12 +410,12 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         oneshot_spec.saved(repo, oneshot={"measures": runs, **at})
         store.stop("measure-input", masked(record["input_error"]["asked"], hide))
         return None
-    fails = int(o.get("measure_fails") or 0) + 1
-    if fails >= oneshot_review.cap():   # sent by `start`, the owner's retry
-        oneshot_spec.saved(repo, oneshot={"measures": runs, "measure_fails": fails, **at})
-        store.stop("measure", masked(f"실측이 {fails}번 실패했다 — {failure(record)}", hide))   # masked whole, as shown
-        return None
-    return repair(repo, {"measures": runs, "measure_fails": fails, **at})
+    count = oneshot_escalate.counted(o, "measure_fails", masked(failure(record), hide))   # a new failure is progress
+    if (fails := count["measure_fails"]) >= oneshot_review.cap():   # the same failure: researched, never parked
+        oneshot_spec.saved(repo, oneshot={"measures": runs, **count, **at})
+        why = masked(f"실측이 {fails}번 실패했다 — {failure(record)}", hide)   # masked whole, as shown
+        return lambda: oneshot_escalate.stuck(repo, store, "measure", "build", why, "measure")
+    return repair(repo, {"measures": runs, **count, **at})
 
 
 def whole(repo: str) -> None:

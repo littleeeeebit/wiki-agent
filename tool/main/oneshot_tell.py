@@ -390,7 +390,7 @@ def mend(repo: str):
 
     from . import oneshot_measure   # it imports this module's neighbours
     spec = oneshot_spec.saved(repo, oneshot={"fix": "measure", "attempts": 0, "working": "build", "stopped": None})
-    text = oneshot_measure.fixing(spec) or oneshot_build.build_text(spec)
+    text = oneshot_measure.fixing(spec) or oneshot_measure.cut_text(spec) + oneshot_build.build_text(spec)
     return lambda: oneshot_build.send(repo, "build", text)
 
 

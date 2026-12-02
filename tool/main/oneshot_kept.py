@@ -169,9 +169,11 @@ def removed(folder: Path) -> str:
     return ""
 
 
-def fresh(out: Path, raw: Path) -> str:
-    """Every leftover raw folder beside `out`, and `out`, removed, then `raw` made empty for the script; or why
-    not. A folder that cannot be listed says so: a leftover it hides is never taken for none."""
+def fresh(out: Path, raw: Path, hide: dict[str, str]) -> str:
+    """Every leftover raw folder beside `out` kept as `kept_from` keeps one, under a name of its own, then `raw` made
+    empty for the script; or why not. A server that died mid-run left that folder: what its script printed stays
+    readable. An `out` from a run cut before it was recorded is set aside the same way, never removed. A folder
+    that cannot be listed says so: a leftover it hides is never taken for none."""
 
     try:
         olds = [Path(e.path) for e in os.scandir(out.parent) if e.name.endswith(".raw")]
@@ -179,9 +181,15 @@ def fresh(out: Path, raw: Path) -> str:
         olds = []   # the first measurement of this run
     except OSError as exc:
         return f"실측 폴더를 읽지 못했다 ({type(exc).__name__}) — 그 폴더를 확인하고 [실측 시작]을 누른다"
-    for old in [*olds, out]:   # an earlier run's leftover first
-        if why := removed(old):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for old in olds:   # an earlier run's leftover first
+        if why := kept_from(old, old.with_name(f"{old.name[:-4]}-left-{stamp}"), hide):
             return why
+    if os.path.lexists(out):
+        try:
+            os.replace(out, out.with_name(f"{out.name}-before-{stamp}"))
+        except OSError as exc:
+            return f"이전 실측 폴더를 옮기지 못했다 ({type(exc).__name__}) — 그 폴더를 확인하고 [실측 시작]을 누른다"
     raw.mkdir(parents=True)
     return ""
 
@@ -247,6 +255,9 @@ def kept_from(raw: Path, out: Path, hide: dict[str, str]) -> str:
                     written(out / "report.json", text)
             if plain(log := raw / "serve.log"):
                 written(out / "serve.log", masked(log.read_text(encoding="utf-8", errors="replace"), hide))
+            for log in sorted(raw.glob(SCRIPT_LOG.format("*"))) + sorted(raw.glob(SCRIPT_LOG.format("*") + ".times")):
+                if plain(log):   # what the measuring script printed, and when: every end keeps it (owner, 12-02)
+                    written(out / log.name, masked(log.read_text(encoding="utf-8", errors="replace"), hide))
             if names := clips_of(raw, hide):
                 (out / "clips").mkdir()
                 for name in names:
@@ -312,6 +323,7 @@ def keep_given(record: dict, out: Path) -> None:
 
 
 GIVEN = "given.txt"
+SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in `{out}`, as it ran (`runtime.gate`)
 
 
 # -- The screen -------------------------------------------------------------------------------------------

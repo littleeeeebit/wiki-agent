@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 from common import Veil, masked, process, shell
 from common.host import PROXY
 
-from . import oneshot_build, oneshot_desktop, oneshot_needs, oneshot_spec
+from . import oneshot_build, oneshot_desktop, oneshot_needs, oneshot_spec, oneshot_state
 from .oneshot_kept import spelled, tail
 
 MODE = "ONESHOT_MEASURE"   # `auto`: the server's measurement, no person; `owner`: the owner's, on their screen
@@ -448,6 +448,8 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
                 finally:
                     output.writer.close()   # the program holds its own end now
                 job = look.jobs["app"]
+                # The program's processes and data, for the watch on what it does (`oneshot_state`).
+                halt.members, halt.finished, halt.data = job.members, job.finished, data
                 deadline = time.monotonic() + app["seconds"]
                 while True:
                     if halt.is_set():
@@ -466,6 +468,12 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
                         raise ValueError(f"PC 프로그램이 {app['seconds']}초 안에 `{app['health']}` 에 200 으로 답하지 "
                                          f"않았다 — {output.text()[-1500:].strip() or '(출력 없음)'}")
                     time.sleep(1)
+                for _ in range(10):   # a program up keeps its state file: a moment to write it, never an excuse
+                    if not (why := oneshot_state.problem(data)):
+                        break
+                    time.sleep(1)
+                else:
+                    raise ValueError(why)
                 yield build
             finally:
                 look.observe()

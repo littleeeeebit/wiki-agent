@@ -189,6 +189,9 @@ def session(tmp_path: Path, job: Job, seen: dict):
             seen["evidence"] = self.folder / "evidence"
             seen.update(key=key, argv=argv, cwd=cwd, extra=extra)
             self.jobs[key] = job
+            if "--data" in argv and not seen.get("stateless"):   # a program up keeps its state file (`oneshot_state`)
+                (Path(argv[argv.index("--data") + 1]) / "oneshot-state.json").write_text(
+                    '{"ready": true, "tasks": []}', encoding="utf-8")
             if ready is not None and seen.get("ready"):   # the root suspended: what runs before it does
                 self.record["jobs"].setdefault(key, {"root": {"pid": 4242}, "members": []})
                 ready()
@@ -341,6 +344,15 @@ def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_pa
             patch.object(product, "vouched", lambda pids, url, status=False: next(statuses) if status else True), \
             patch.object(product.time, "sleep", lambda s: None):
         with product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "e.log", {}, "auto") as build:
+            pass
+    (product.folder(s) / "data" / "oneshot-state.json").unlink()
+    answers = iter([None, 200])   # up and answering, but keeping no state file: refused, the build's to fix
+    with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"stateless": True})), \
+            patch.object(product, "answers", lambda url: next(answers)), \
+            patch.object(product, "vouched", lambda pids, url, status=False: True), \
+            patch.object(product.time, "sleep", lambda s: None):
+        with pytest.raises(ValueError, match="oneshot-state.json"), \
+                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "e2.log", {}, "auto"):
             pass
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"refuse": "program"})), \
             patch.object(product, "answers", lambda url: None):
@@ -542,8 +554,11 @@ def test_the_builds_check_and_the_servers_measurement_launch_on_their_own_deskto
         given(url="https://example.test/other")   # the measurement fails: the repair goes to the build
         started_once()
     assert modes == ["auto", "auto"]
-    copy = oneshot_logs.root("budget") / f"measurement-{o()['measures'][-1]['n']}" / "app.log"
+    last = o()["measures"][-1]
+    copy = oneshot_logs.root("budget") / f"measurement-{last['n']}-{int(last['ts'])}" / "app.log"
     assert KEY not in copy.read_text(encoding="utf-8") and str(copy) in sent[-1][2]
+    kept = oneshot_spec.store("budget").folder / "measure" / last["folder"] / "program-logs" / "app.log"
+    assert KEY not in kept.read_text(encoding="utf-8")   # the record's own copy stays with the measurement
 
 
 def test_the_programs_output_reaches_the_disk_only_masked(at_measure, tmp_path):  # noqa: F811 — the imported fixture

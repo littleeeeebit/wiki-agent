@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from common import errorlog
 
-from . import channels, loop, oneshot, oneshot_spec, oneshot_tell, runtime, specs
+from . import channels, loop, oneshot, oneshot_escalate, oneshot_spec, oneshot_tell, runtime, specs
 
 router = APIRouter()
 
@@ -169,6 +169,7 @@ def run(repo: str) -> None:
             rounds = [*rounds, {**entry, "verdict": judged, "rebut": meta.get("asked")}]
             if judged["converged"] or n >= MAX_ROUNDS:
                 s.put(state="done", rounds=rounds, converged=judged["converged"], error=None)
+                oneshot_escalate.resumed(repo)   # one the server asked for sends the build on with its answer
                 return
     except Exception as exc:   # a stop by the server is resumable; anything else is shown with its reason
         if runtime.stopping.is_set():
@@ -176,6 +177,7 @@ def run(repo: str) -> None:
         else:
             errorlog.record("oneshot-research", exc, repo=repo)
             s.put(state="failed", error=str(exc)[:500])
+            oneshot_escalate.resumed(repo)   # one the server asked for stops the run with why, never silently
 
 
 def begin(repo: str, check=lambda r: None) -> None:

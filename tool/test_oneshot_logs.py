@@ -16,9 +16,11 @@ def test_the_logs_written_during_a_measurement_are_cut_kept_whole_or_left_out_as
     (data / "logs" / "shrunk.txt").write_text("a long earlier session\n", encoding="utf-8")
     (data / "replaced.jsonl").write_text('{"old": 1}\n', encoding="utf-8")
     (data / "rotating.log").write_text("before rotation\n", encoding="utf-8")
-    (data / "settings.json").write_text("{}", encoding="utf-8")   # not a log
+    (data / "settings.json").write_text("{}", encoding="utf-8")   # a state file at the top: kept like a log
+    (data / "logs" / "package.json").write_text("{}", encoding="utf-8")   # deeper: a package's, not the program's
+    (data / "oauth-token.json").write_text('{"t": 1}', encoding="utf-8")   # a name that may hold a secret
     start = oneshot_logs.at_start(data)
-    assert set(start) == {"app.log", "logs/shrunk.txt", "replaced.jsonl", "rotating.log"}
+    assert set(start) == {"app.log", "logs/shrunk.txt", "replaced.jsonl", "rotating.log", "settings.json"}
     first = (data / "app.log").stat().st_size
 
     time.sleep(0.05)

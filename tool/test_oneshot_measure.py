@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -112,9 +113,11 @@ def test_a_measurement_runs_the_backend_and_its_script_with_the_inputs_and_the_o
     assert KEY not in json.dumps(o(), ensure_ascii=False) and f"[{ENV}]" in run["notes"]
     assert release.secret_read(oneshot_needs.name("budget", ENV)) == KEY
     folder = oneshot_spec.store("budget").folder / "measure" / run["folder"]   # what is kept shows no secret
-    assert sorted(p.name for p in folder.iterdir()) == ["clips", "report.json", "serve.log"]
+    assert sorted(p.name for p in folder.iterdir()) == ["clips", "oneshot-script-total.log",
+                                                         "oneshot-script-total.log.times", "report.json", "serve.log"]
     assert sorted(p.name for p in folder.parent.iterdir()) == [run["folder"]]   # the script's own folder is gone
-    assert not any(KEY in p.read_text(encoding="utf-8", errors="replace") for p in folder.rglob("*.json"))
+    assert not any(KEY in p.read_text(encoding="utf-8", errors="replace") for p in folder.rglob("*.*"))
+    assert " ended 0" in (folder / "oneshot-script-total.log.times").read_text(encoding="utf-8")
     assert o()["measure_given"]["BUDGET_URL"]["value"] == "https://example.test/live"
     assert str(measure.clip("budget", run["n"], "sample.wav").path).endswith("sample.wav")
     shown = oneshot_spec.view(spec())["measure"]
@@ -227,10 +230,27 @@ def test_every_metric_sits_in_exactly_one_episode_whose_minutes_only_guard_a_han
 def test_a_failure_at_the_round_cap_goes_to_the_build_agent_when_the_owner_starts_again(at_measure):
     tree, sent = at_measure
     given(url="https://example.test/other")
-    from main import oneshot_review
-    oneshot_spec.saved("budget", oneshot={"measure_fails": oneshot_review.cap() - 1})
-    measure.measure("budget", "owner")
-    assert o()["stage"] == "measure" and o()["stopped"] and o()["measures"][-1]["status"] == "failed"
+    from main import oneshot_escalate, oneshot_research, oneshot_review
+    measure.measure("budget", "owner")   # the first failure: a reason new since the count started
+    assert o()["measure_fails"] == 1 and len(o()["measure_fails_seen"]) == 1
+    oneshot_spec.saved("budget", oneshot={"measure_fails": oneshot_review.cap() - 1, "fix": None, "working": None})
+    begun = []
+    with patch.object(oneshot_research, "begin", lambda repo, check: begun.append(check(o()))):
+        measure.measure("budget", "owner")   # the same failure at the cap: its cause researched, never parked
+    assert begun and o()["working"] == "research" and not o().get("stopped")
+    assert o()["research"]["auto"]["kind"] == "measure" and "total_ok" in o()["research"]["direction"]
+    oneshot_spec.saved("budget", oneshot={"research": {**o()["research"], "state": "done", "rounds": [
+        {"n": 1, "word": "원인: 주소가 방송이 아니다"}]}})
+    with patch.object(measure.oneshot_build, "send", lambda *a: sent.append(a)):
+        oneshot_escalate.resumed("budget")   # the answer goes to the build, the count started again
+    assert sent[-1][1] == "build" and "원인: 주소가 방송이 아니다" in sent[-1][2] and o()["measure_fails"] == 0
+    oneshot_spec.saved("budget", oneshot={"measure_fails": oneshot_review.cap() - 1, "fix": None, "working": None})
+    with patch.object(oneshot_research, "begin", lambda *a: pytest.fail("researched twice")):
+        measure.measure("budget", "owner")   # the same failure after its research: the owner's, with the evidence
+    assert o()["stage"] == "measure" and "딥서칭 뒤에도" in o()["stopped"]["detail"]
+    assert o()["measures"][-1]["status"] == "failed"
+    assert oneshot_escalate.counted({"x": 2, "x_seen": ["a"]}, "x", "b") == {"x": 1, "x_seen": ["a", "b"]}
+    assert oneshot_escalate.counted({"x": 2, "x_seen": ["a #"]}, "x", "a 7")["x"] == 3   # digits are no progress
     runs = len(o()["measures"])
     with patch.object(measure.oneshot_build, "send", lambda *a: sent.append(a)):
         measure.start("budget", measure.Start(head=o()["built_head"], n=runs))
@@ -909,7 +929,7 @@ def test_a_failed_copy_still_removes_the_scripts_folder_and_leaves_no_partial_re
         assert "지우지 못했다" in oneshot_kept.removed(raw)
     (tmp_path / "measure").mkdir()
     with patch.object(oneshot_kept.os, "scandir", lambda *a: (_ for _ in ()).throw(PermissionError("listing"))):
-        why = oneshot_kept.fresh(tmp_path / "measure" / "m4", tmp_path / "measure" / "m4.raw")
+        why = oneshot_kept.fresh(tmp_path / "measure" / "m4", tmp_path / "measure" / "m4.raw", {})
     assert "읽지 못했다" in why and not (tmp_path / "measure" / "m4.raw").exists()   # never taken for no leftover
     raw = wrote(tmp_path, {"report.json": '{"metrics": {}}'})
     with patch.object(oneshot_kept.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("disk full"))):
@@ -939,6 +959,99 @@ def test_a_defect_reported_mid_measurement_reaches_the_repair_even_when_the_tear
     with patch.object(measure.oneshot_build, "send", lambda repo, stage, text, held=None: sent.append(stage)):
         measure.start("budget", measure.Start(head=o()["built_head"]))   # never the same build measured again
     assert sent == ["build"] and o()["fix"] == "measure" and o()["working"] == "build"
+
+
+def test_every_end_without_a_verdict_keeps_what_the_script_printed(at_measure, tmp_path):
+    # vtuber-ko-dub 12-02 10:03–10:19: a defect report cut the run, its script's output was dropped and the same
+    # number's next run replaced its folder: what those 16 minutes did could not be read.
+    from main import oneshot_tell
+    given()
+    real = measure.oneshot_measure_episodes.specs.gate
+
+    def cut_mid(*a, **k):   # the script runs and prints, then the owner reports a defect
+        said = real(*a, **k)
+        measure.HALTS["budget"].told = True
+        measure.HALTS["budget"].flag()
+        return said
+
+    handed = []
+    for _ in range(2):   # the same build cut twice: two numbers' worth of folders, neither replaced
+        with patch.dict(measure.HALTS, {"budget": measure.Halted()}), \
+                patch.object(measure.oneshot_measure_episodes.specs, "gate", cut_mid), \
+                patch.object(oneshot_tell, "handoff", lambda store: handed.append(store.key) or True):
+            measure.measure("budget", "owner")
+    cuts, root = o()["cut_measures"], oneshot_spec.store("budget").folder / "measure"
+    assert len(handed) == 2 and not o().get("measures") and [c["n"] for c in cuts] == [1, 1]
+    assert cuts[0]["why"] == measure.TOLD and cuts[0]["tail"] and cuts[0]["folder"] != cuts[1]["folder"]
+    for c in cuts:
+        log = root / c["folder"] / "oneshot-script-total.log"
+        assert log.read_text(encoding="utf-8").strip() and KEY not in log.read_text(encoding="utf-8")
+        assert " ended 0" in (root / c["folder"] / "oneshot-script-total.log.times").read_text(encoding="utf-8")
+    text = measure.cut_text(oneshot_spec.spec_of("budget"))   # the repair reads why, and what the script printed
+    assert measure.TOLD in text and cuts[-1]["tail"][-200:] in text
+    # A server that died mid-run left the script's own folder: the next run keeps it, masked, never removes it.
+    left = root / "m1-dead.raw"
+    left.mkdir()
+    (left / "oneshot-script-total.log").write_text(f"10:03 setup failed {KEY}\n", encoding="utf-8")
+    assert measure.fresh(root / "m1-x", root / "m1-x.raw", {KEY: "[K]"}) == ""
+    kept = next(root.glob("m1-dead-left-*")) / "oneshot-script-total.log"
+    assert kept.read_text(encoding="utf-8") == "10:03 setup failed [K]\n" and not left.exists()
+
+
+def test_a_program_and_script_doing_nothing_are_cut_and_slow_work_never_is(monkeypatch, tmp_path):
+    # vtuber-ko-dub 12-02 10:53: setup failed three times, the program kept saying `running` and sat still, and the
+    # script waited on it with no bound: half an hour of nothing, ended only by the owner.
+    from main import oneshot_state as state
+    monkeypatch.setattr(state, "SAMPLE_SECONDS", 0.2)
+    monkeypatch.setattr(state, "QUIET_SECONDS", 1.0)
+    asleep = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    busy = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+
+    def wrote(ready=False, *tasks):
+        (tmp_path / state.STATE).write_text(json.dumps({"ready": ready, "tasks": [
+            {"id": i, "state": s, "attempt": 1, "pid": p, "progress": 0, **({"error": "ImportError: umap"} if s ==
+                                                                            "failed" else {})}
+            for i, s, p in tasks]}), encoding="utf-8")
+
+    def first(watch, script=None, seconds=5.0):   # the first reason within `seconds`, or empty
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if why := watch(script):
+                return why
+            time.sleep(0.05)
+        return ""
+
+    try:
+        wrote(False, ("setup/dbs", "done", None))
+        members = lambda: [{"pid": asleep.pid}]   # noqa: E731 — the program's job, sitting still
+        code, out, cut = specs.gate(f'"{sys.executable}" -c "import time; time.sleep(120)"', tmp_path,
+                                    threading.Event(), timeout=60, log=tmp_path / "script.log",
+                                    stalled=state.Watch(members, tmp_path, tree=True))
+        assert code is None and "아무 일도 하지 않았다" in cut   # cut long before the script's own end
+        assert "cut: PC 프로그램과" in (tmp_path / "script.log.times").read_text(encoding="utf-8")
+        wrote(False, ("setup/runner-speaker3d", "failed", None))   # a step the program gave up on: at once
+        assert "ImportError: umap" in first(state.Watch(members, tmp_path, tree=False), seconds=1)
+        # Step A stands still while step B works hard: A is the stop, however busy the program is.
+        wrote(False, ("setup/a", "running", asleep.pid), ("setup/b", "running", busy.pid))
+        assert "`setup/a`" in first(state.Watch(lambda: [{"pid": busy.pid}], tmp_path, tree=True))
+        wrote(False, ("setup/b", "running", busy.pid))   # a step at work, however long, is never a stop
+        assert first(state.Watch(lambda: [{"pid": busy.pid}], tmp_path, tree=True), seconds=3) == ""
+        wrote(False, ("setup/c", "running", 999_999_9))   # its process is gone
+        assert "없다" in first(state.Watch(members, tmp_path, tree=False), seconds=1)
+        (tmp_path / state.STATE).write_text("{", encoding="utf-8")   # torn once is forgiven, twice is not
+        assert "읽지 못했다" in first(state.Watch(members, tmp_path, tree=False), seconds=2)
+        wrote(True)
+        state.ready(threading.Event(), members, lambda: False, tmp_path)   # ready: the build check goes on
+        wrote(False)
+        with pytest.raises(ValueError, match="끝났다"):
+            state.ready(threading.Event(), members, lambda: True, tmp_path)
+        with pytest.raises(ValueError, match="아무 일도"):   # not ready and doing nothing waits for nothing
+            state.ready(threading.Event(), members, lambda: False, tmp_path)
+        (tmp_path / state.STATE).unlink()
+        assert "쓰지 않았다" in state.problem(tmp_path)
+    finally:
+        asleep.kill()
+        busy.kill()
 
 
 def test_an_unforeseen_failure_of_the_run_still_says_why_its_folder_remains(at_measure, tmp_path):

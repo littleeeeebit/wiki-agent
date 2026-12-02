@@ -28,8 +28,8 @@ from common import errorlog, masked
 from common.powershell_syntax import syntax
 from fastapi import HTTPException
 
-from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_logs, oneshot_needs, oneshot_owner_data,
-               oneshot_spec, refactor_run, runtime, specs, work)
+from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_needs,
+               oneshot_owner_data, oneshot_spec, refactor_run, runtime, specs, work)
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -833,10 +833,15 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     specs.note(run, why)
     run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
     was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
-    attempts = int(was.get("attempts") or 0) + (type(why) is str and (stage != "build" or was.get("turn_head") != now))
-    store.put(attempts=attempts)   # `working` stays until the turn goes: a restart in between is recovered
-    if attempts >= MAX_ATTEMPTS or run.halt.is_set():
+    count = oneshot_escalate.counted(was, "attempts", why) if type(why) is str and (
+        stage != "build" or was.get("turn_head") != now) else {"attempts": int(was.get("attempts") or 0)}
+    attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
+    store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
+    if run.halt.is_set():
         store.stop(stop, why)
+        return None
+    if attempts >= MAX_ATTEMPTS:   # the same reason: its cause researched and the build sent on, never parked
+        oneshot_escalate.stuck(repo, store, "check", stage, why, stop)
         return None
     from . import oneshot_answers as sent   # it imports this module
     due, more = sent.carried(was, run)   # the refusal this turn was sent, bound now while it holds the tree
