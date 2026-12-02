@@ -160,10 +160,28 @@ def test_no_count_of_author_answers_stops_the_task(task):
             assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
     spec = specs.load("proj", sid)
     assert ask.call_count == len(answers) and spec["rev"] == 2 and not spec.get("fault")
-    specs.update("proj", sid, author={}, source={}, escalations=[], fault=None)
-    with patch.object(handoff, "ask") as ask:
-        assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
-    assert not ask.called and "기록돼 있지 않다" in specs.load("proj", sid)["fault"]
+    # A card older than the author's record: the spec model the settings pick answers, never a fault with no cell
+    # to answer in (video-translate-overlay-2 playlist-recommendations).
+    specs.update("proj", sid, author={}, source={"focus": "next"}, escalations=[], fault=None)
+    picked = {"model": "codex:gpt-6.2-sol", "effort": "high"}
+    with patch("main.query.config", return_value={"repo": "proj", **picked}) as config, \
+         patch.object(handoff, "ask", return_value=block("guidance", {"text": "Go on."})) as ask:
+        assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
+    assert config.call_args[0] == ("next", "proj") and ask.call_args[0][1] == picked
+    assert not specs.load("proj", sid).get("fault")
+    for focus in ("pr", "release"):   # an adopted PR's or a release repair's card names no channel: `next` answers
+        specs.update("proj", sid, source={"focus": focus}, escalations=[], fault=None)
+        with patch("main.query.config", return_value={"repo": "proj", **picked}) as config, \
+             patch.object(handoff, "ask", return_value=block("guidance", {"text": "Go on."})):
+            assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
+        assert config.call_args[0] == ("next", "proj")
+    from fastapi import HTTPException
+    # The Codex list unreadable, or a saved pick malformed (`"model": null`): the person, as before.
+    for unreadable in (HTTPException(503, "codex list"), AttributeError("'NoneType' object has no attribute")):
+        specs.update("proj", sid, escalations=[], fault=None)
+        with patch("main.query.config", side_effect=unreadable), patch.object(handoff, "ask") as ask:
+            assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
+        assert not ask.called and "기록돼 있지 않다" in specs.load("proj", sid)["fault"]
     # An unfinished oneshot approved before its approval kept the author asks the spec model its run pinned, and
     # only from a turn its stage's check owns: never a person's turn, never one at an owner gate.
     fixed, approved = {"model": "fable", "effort": "high"}, {"stage": "build", "design_head": "abc"}
