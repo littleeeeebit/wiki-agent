@@ -36,7 +36,7 @@ def names(version: str) -> tuple[str, ...]:
 
 
 def write_candidate(out: Path, windows: Path, version: str, code: int, revision: str,
-                    publisher: str, production: bool, feed: str) -> None:
+                    publisher: str | None, production: bool, feed: str) -> None:
     installer, signature, latest, apk, android_feed = names(version)
     manifest = json.loads((windows / latest).read_text(encoding="utf-8"))
     payload = manifest["platforms"]["windows-x86_64"]
@@ -59,7 +59,12 @@ def write_candidate(out: Path, windows: Path, version: str, code: int, revision:
         "windowsPublisher": publisher, "windowsExeSha256": digest(windows / "wiki-agent.exe"),
         "androidVersionCode": code, "androidSignerSha256": (desktop.ROOT / "android/release-signing.sha256").read_text(encoding="utf-8").strip(),
         "sha256": {name: digest(stage / name) for name in names(version)}})
-    (out / "release-notes.md").write_text(manifest["notes"] + "\n", encoding="utf-8")
+    notes = manifest["notes"]
+    if publisher is None:
+        notes += ("\n\nThe Windows installer does not have an Authenticode publisher signature. "
+                  "Windows or your organization's security policy may warn or block installation. "
+                  "Check the installer SHA-256 in `release.json`. The app verifies in-app updates with its Tauri update key.")
+    (out / "release-notes.md").write_text(notes + "\n", encoding="utf-8")
     stage.rename(out / "assets")
 
 
@@ -86,9 +91,11 @@ def prepare(out: Path, args) -> None:
         raise ValueError("Android versionCode must advance beyond the existing signed app")
     with locked(out.parent / "build.lock"):
         out.mkdir(exist_ok=False)
-        desktop.run([sys.executable, "tool/build_desktop.py", "--version", args.version, "--revision", args.revision,
-                     "--updater-public-key", args.updater_public_key, "--windows-signing", args.windows_signing,
-                     "--publisher", args.publisher, "--update-feed", feed])
+        windows_cmd = [sys.executable, "tool/build_desktop.py", "--version", args.version, "--revision", args.revision,
+                       "--updater-public-key", args.updater_public_key, "--update-feed", feed]
+        if args.windows_signing is not None:
+            windows_cmd.extend(["--windows-signing", args.windows_signing, "--publisher", args.publisher])
+        desktop.run(windows_cmd)
         cmd = ["pwsh", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "tool/build_android.ps1",
                "-ReleaseVersion", args.version, "-VersionCode", code, "-OutputDirectory", out / "android"]
         if not production:
@@ -158,8 +165,8 @@ def main() -> None:
     build = commands.add_parser("prepare")
     build.add_argument("--version", required=True)
     build.add_argument("--revision", required=True)
-    build.add_argument("--windows-signing", type=Path, required=True)
-    build.add_argument("--publisher", required=True)
+    build.add_argument("--windows-signing", type=Path, help="Optional Authenticode configuration, paired with --publisher")
+    build.add_argument("--publisher", help="Expected Windows certificate display name")
     build.add_argument("--updater-public-key", type=Path, required=True)
     build.add_argument("--windows-test-feed", type=desktop.https_feed)
     build.add_argument("--android-test-feed", type=desktop.https_feed)

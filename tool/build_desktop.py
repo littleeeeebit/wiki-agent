@@ -83,9 +83,13 @@ def revision_of(expected: str | None = None, *, allow_dirty: bool = False) -> st
     return revision
 
 
-def signing_config(path: Path, publisher: str) -> dict:
+def signing_config(path: Path | None, publisher: str | None) -> dict:
+    if path is None and publisher is None:
+        return {}
+    if path is None or not publisher or not publisher.strip():
+        raise ValueError("Supply --windows-signing and --publisher together")
     config = json.loads(path.read_text(encoding="utf-8"))
-    if not publisher.strip() or not isinstance(config, dict):
+    if not isinstance(config, dict):
         raise ValueError("Supply a Windows signing configuration and the expected publisher name")
     if set(config) == {"signCommand"}:
         command = config["signCommand"]
@@ -212,16 +216,17 @@ def main() -> None:
     args = parser.parse_args()
     if os.name != "nt" or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", args.version):
         parser.error("Use Windows x64 and a numeric MAJOR.MINOR.PATCH version")
-    if args.update_feed == DEFAULT_UPDATE_FEED and (args.allow_dirty or not (args.revision and args.windows_signing and args.publisher)):
-        parser.error("Production needs clean source, --revision, --windows-signing and --publisher. Use an isolated feed for development.")
-    if bool(args.windows_signing) != bool(args.publisher):
-        parser.error("Supply --windows-signing and --publisher together")
+    if args.update_feed == DEFAULT_UPDATE_FEED and (args.allow_dirty or not args.revision):
+        parser.error("Production needs clean source and --revision. Use an isolated feed for development.")
+    try:
+        windows_signing = signing_config(args.windows_signing, args.publisher)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     if not os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
         parser.error("Set TAURI_SIGNING_PRIVATE_KEY to the ignored update key path (not a Windows signing certificate)")
     updater_key = public_key(args.updater_public_key)
     history = release_history(args.version, include_rehearsals=args.update_feed != DEFAULT_UPDATE_FEED)
     revision = revision_of(args.revision, allow_dirty=args.allow_dirty)
-    windows_signing = signing_config(args.windows_signing, args.publisher) if args.windows_signing else {}
     out = ROOT / "raw/desktop/releases" / args.version
     if out.exists():
         parser.error(f"Version output already exists: {out}; use a new version")

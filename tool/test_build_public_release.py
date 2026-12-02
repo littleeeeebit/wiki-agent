@@ -1,5 +1,6 @@
 import base64
 import json
+from argparse import Namespace
 
 import pytest
 
@@ -23,13 +24,18 @@ def candidate(tmp_path):
     return version, out, windows
 
 
-def test_candidate_contains_only_versioned_assets_and_anonymous_reads_verify_every_digest(candidate, monkeypatch):
+@pytest.mark.parametrize("publisher", [None, "Publisher"])
+def test_candidate_contains_only_versioned_assets_and_anonymous_reads_verify_every_digest(candidate, monkeypatch, publisher):
     version, out, windows = candidate
-    public.write_candidate(out, windows, version, 1018, "a" * 40, "Publisher", True, desktop.DEFAULT_UPDATE_FEED)
+    public.write_candidate(out, windows, version, 1018, "a" * 40, publisher, True, desktop.DEFAULT_UPDATE_FEED)
     assets = out / "assets"
     receipt_digest = public.digest(assets / "release.json")
     assert set(p.name for p in assets.iterdir()) == {*public.names(version), "release.json"}
-    assert json.loads((assets / "release.json").read_text(encoding="utf-8"))["revision"] == "a" * 40
+    receipt = json.loads((assets / "release.json").read_text(encoding="utf-8"))
+    assert receipt["revision"] == "a" * 40
+    assert receipt["windowsPublisher"] == publisher
+    notes = (out / "release-notes.md").read_text(encoding="utf-8")
+    assert ("may warn or block installation" in notes) == (publisher is None)
     apk = assets / f"wiki-agent-{version}.apk"
     phone = json.loads((assets / "android-update.json").read_text(encoding="utf-8"))
     assert (phone["version"], phone["versionCode"], phone["size"], phone["sha256"]) == (version, 1018, apk.stat().st_size, public.digest(apk))
@@ -62,6 +68,42 @@ def test_assembly_never_exposes_a_candidate_with_mismatched_windows_metadata(can
     with pytest.raises(ValueError, match="metadata must match"):
         public.write_candidate(out, windows, version, 1018, "a" * 40, "Publisher", True, desktop.DEFAULT_UPDATE_FEED)
     assert not (out / "assets").exists()
+
+
+@pytest.mark.parametrize("mode", ["optional", "configured", "missing-publisher", "missing-config"])
+def test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_builder(tmp_path, monkeypatch, mode):
+    key = tmp_path / "key"
+    key.touch()
+    monkeypatch.setenv("TAURI_SIGNING_PRIVATE_KEY", str(key))
+    config = tmp_path / "signing.json"
+    public.write_json(config, {"certificateThumbprint": "a" * 40, "digestAlgorithm": "sha256",
+                               "timestampUrl": "https://timestamp.example", "tsp": True})
+    args = Namespace(version="0.1.18", revision="a" * 40, updater_public_key=key,
+                     windows_signing=config if mode in {"configured", "missing-publisher"} else None,
+                     publisher="Publisher" if mode in {"configured", "missing-config"} else None,
+                     windows_test_feed=None, android_test_feed=None)
+    monkeypatch.setattr(desktop, "revision_of", lambda revision: revision)
+    monkeypatch.setattr(desktop, "public_key", lambda _: "update public key")
+    commands = []
+    monkeypatch.setattr(desktop, "run", commands.append)
+    receipts = []
+    monkeypatch.setattr(public, "write_candidate", lambda *values: receipts.append(values))
+    out = tmp_path / "candidate"
+    if mode.startswith("missing"):
+        with pytest.raises(ValueError, match="Supply --windows-signing and --publisher together"):
+            public.prepare(out, args)
+        assert not commands and not out.exists()
+        return
+    public.prepare(out, args)
+    windows, android = commands
+    assert "tool/build_desktop.py" in windows and "tool/build_android.ps1" in android
+    assert windows[windows.index("--update-feed") + 1] == desktop.DEFAULT_UPDATE_FEED
+    assert "--revision" in windows and "--updater-public-key" in windows
+    if mode == "configured":
+        assert windows[-4:] == ["--windows-signing", config, "--publisher", "Publisher"]
+    else:
+        assert "--windows-signing" not in windows and "--publisher" not in windows
+    assert receipts[0][-3:] == (args.publisher, True, desktop.DEFAULT_UPDATE_FEED)
 
 
 def test_updater_signature_requires_configured_key_and_release_version(tmp_path):

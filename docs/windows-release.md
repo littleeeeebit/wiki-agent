@@ -40,8 +40,8 @@ Run the `tool/build_desktop.py` Python script with these arguments:
 | `--version` | `0.1.18` | The release version with matching release notes |
 | `--updater-public-key` | `"C:/private/wiki-agent-update.key.pub"` | The generated public-key file; quote paths that contain spaces |
 | `--revision` | Full Git commit SHA | Required for a production build |
-| `--windows-signing` | `"C:/private/windows-signing.json"` | Required Windows signing configuration for production |
-| `--publisher` | Certificate display name | Expected publisher on the application and setup |
+| `--windows-signing` | `"C:/private/windows-signing.json"` | Optional Authenticode configuration, paired with `--publisher` |
+| `--publisher` | Certificate display name | Expected publisher on the application and setup when using Authenticode |
 
 Each version gets a new directory under `raw/desktop/releases/<version>/`.
 Add that version's user-facing notes to `docs/windows-releases.json` before
@@ -99,7 +99,7 @@ on the same port. If Windows installation itself fails after process exit,
 reopen the app or run a verified setup. Check the installed version and records
 after restart before recording success. The app reports an unfinished install
 when it reopens below the attempted version. If the program and packaged backend
-have different versions, the startup screen asks you to rerun the signed setup.
+have different versions, the startup screen directs you to the official release and its installer checksum.
 
 ## Required acceptance
 
@@ -125,8 +125,9 @@ not authorize the implementation agent to start metered sessions.
    shutdown of backend and child processes.
 5. Produce records, restart and confirm persistence. Import a stopped source
    fixture and compare backup hashes and original bytes; test interrupted import.
-6. Upgrade between two publisher-signed installers with version-bound Tauri
-   signatures. Test unavailable and interrupted downloads, malformed metadata
+6. Upgrade between two installers with version-bound Tauri signatures. Use the
+   production Authenticode mode and record any Windows publisher warning or block.
+   Test unavailable and interrupted downloads, malformed metadata
    and a wrong signature, then retry and confirm a valid installation. Keep
    test update metadata on an isolated feed.
 7. Uninstall through Windows and verify that conversations, task state, settings,

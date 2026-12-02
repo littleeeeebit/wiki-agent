@@ -280,7 +280,7 @@ fn package_recovery(app: AppHandle) -> Option<String> {
     if version.parse().ok().is_some_and(|expected| *running >= expected) {
         return None;
     }
-    Some(format!("{version} 설치 뒤 새 버전이 시작되지 않았습니다. 업데이트를 다시 받거나 서명된 설치 파일을 실행하세요."))
+    Some(format!("{version} 설치 뒤 새 버전이 시작되지 않았습니다. 업데이트를 다시 받거나 공식 릴리스의 설치 파일과 SHA-256을 확인한 뒤 다시 실행하세요."))
 }
 
 #[tauri::command]
@@ -506,7 +506,7 @@ fn main() {
                 let version = app.package_info().version.to_string();
                 if payload.as_ref().and_then(|value| value["version"].as_str()) != Some(version.as_str()) {
                     app.manage(ServerPort(0));
-                    window(app.handle(), "main", failure("설치가 끝나지 않았습니다. 서명된 설치 파일을 다시 실행하세요.", &log))?;
+                    window(app.handle(), "main", failure("설치가 끝나지 않았습니다. 공식 릴리스의 설치 파일과 SHA-256을 확인한 뒤 다시 실행하세요.", &log))?;
                     return Ok(());
                 }
             }
