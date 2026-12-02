@@ -89,7 +89,41 @@
       "verifiedSharedSignerSha256": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b"
     }
   },
-  "ownerReports": [],
+  "forwardInstallObservation": {
+    "testedCheckout": "eea1fef1",
+    "ownerReport": "The owner reported completing the phone step.",
+    "phone": {
+      "fromVersion": "0.1.17",
+      "installedVersion": "0.1.18",
+      "installedVersionCode": 1018,
+      "installedAt": "2026-12-02T18:25:53+09:00",
+      "observedAt": "2026-12-02T09:27:39.915120+00:00",
+      "installedApkSha256": "9392f0876d6524f0927f007f5bf1d1dcee8e8411fad5605bc13d8322f2f36e47",
+      "installerPackage": "com.google.android.packageinstaller",
+      "originatingPackage": "dev.wikiagent.mobile"
+    },
+    "pc": {
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "processId": 27840,
+      "successfulPairedPhoneRequestsCapturedBeforeInstall": 0,
+      "successfulPairedPhoneRequestsCapturedAtFirstPostInstallCheck": 0,
+      "pairRejectionsBeforeInstall": [
+        "2026-12-02T09:21:28.364057+00:00",
+        "2026-12-02T09:24:09.455102+00:00",
+        "2026-12-02T09:24:27.999388+00:00"
+      ],
+      "pairRejectionHttpStatus": 401
+    },
+    "separateDiagnostic": {
+      "test": "Fresh code succeeds once over the real HTTPS tunnel",
+      "client": "Synthetic test client",
+      "freshCodeHttpStatus": 200,
+      "authenticatedStatusHttpStatus": 200,
+      "reusedCodeHttpStatus": 401,
+      "pairedPhoneEvidence": false
+    }
+  },
+  "ownerReports": ["The owner reported completing the phone step."],
   "ownerAuthorizations": ["Use a physical test phone", "Advance the existing rehearsal feed and open a temporary HTTPS connection"],
-  "acceptance": "Pending. The live test origin and signed update are ready. The physical phone has yet to send an authenticated request to the identified disposable PC build, and its installed version remains 0.1.17."
+  "acceptance": "Pending. Android installed the signed target package through wiki-agent. The run lacks an authenticated pre-update phone baseline and cannot demonstrate retained pairing through the upgrade."
 }
