@@ -9,6 +9,15 @@
     "checksSha256": "2c025703134c96d6d9083debd4c81e1debe37f2b18c7c5d3039528e9e313bda9",
     "acceptance": "The physical Samsung SM-G996N on Android 15 upgraded in-app from signed rehearsal 0.1.18 to 0.1.19. It reconnected on cellular to packaged PC 0.1.18 at revision 217e498c1e354d0cb5594028845b1180d058421c, process 27840, and displayed the new PC-owned test task using its saved pairing."
   },
+  "physicalApprovalReconnectResult": {
+    "status": "observed",
+    "checkoutUnderTest": "97ddcf52bf435d34680945adee0416f6f35999bb",
+    "receipt": "docs/release-review/round8/phone-approval-reconnect.json",
+    "receiptSha256": "fa84629914ba5b9e2a6ae2e05a06a5cb1ecbb8dd69bb7e536e93212654197af8",
+    "checks": "docs/release-review/round8/phone-approval-checks.xml",
+    "checksSha256": "977670a0b09658dfa44b724cfd7fe3bff2ca26d6737540cf3f0b7a944ed2bd70",
+    "acceptance": "The same SM-G996N on the signed 0.1.19 rehearsal APK accepted one approval through the packaged 0.1.18 PC backend. The phone went offline and joined a new Wi-Fi connection. The same authenticated task stream reattached, the draft remained editable, and the PC recorded one approval delivery and zero draft sends."
+  },
   "historicalScope": "The remaining entries document earlier attempts. The pending preflight result at eea1fef1 and the round 5 open acceptance describe those attempts. The completed run is linked above.",
   "examinedHead": "8d118884448f04e2b119257c3868475bb17c6285",
   "specRevision": 4,
