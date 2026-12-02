@@ -29,7 +29,7 @@ from common.powershell_syntax import syntax
 from fastapi import HTTPException
 
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_needs,
-               oneshot_owner_data, oneshot_spec, refactor_run, runtime, specs, work)
+               oneshot_owner_data, oneshot_spec, oneshot_switch, refactor_run, runtime, specs, work)
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -275,8 +275,10 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         cfg = oneshot.role_config("build", store)
         chat = work.session(path, cfg["model"], cfg["effort"], False, "build")   # a build session, marked (plan 15a)
         turn = Turn(chat, repo, stage, codex)
+        lead = oneshot_switch.lead(store, "build")   # read while the stop it names is still saved (plan 21a)
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
-            store.put(working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
+            store.put(answering={**(store.get().get("answering") or {}), "build": {"model": cfg["model"], "effort": cfg["effort"]}},
+                      working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
                       inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
                       sent_refusal=due and {**due, "turn": turn.token}, owner_note=None,
                       **({"defects_pending": []} if stage in ("build", "build-front") else {}))   # carried (`told`)
@@ -284,7 +286,8 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat)   # watched from the send on
-        work.begin(path, chat, text, release, turn)
+        work.begin(path, chat, lead + text, release, turn)
+        oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
         try:
             if turn is not None:
