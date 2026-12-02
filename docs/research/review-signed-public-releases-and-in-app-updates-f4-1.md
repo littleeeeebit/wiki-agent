@@ -183,7 +183,7 @@ First verify the head and spec revision the next review will freeze, and confirm
 
 ## Result
 
-pending — the fix records what it observed here, with the tests and the commit.
+At `eebfd8a9`, which has the same executable and test inputs as `70c022e1`, the Android shell, public-release and mobile pytest files passed 38 tests. The isolated release CLI completed 11 anonymous requests for the approved inventory and both feeds, then refused each of three negative controls. The preferences browser test completed 12 traced actions against the rebuilt frontend. All 110 files matched the published Windows bundle, and the dry comparison rejected both a stale head and a different frontend digest. In Windows WebView2, the first close timed out. A fresh-profile rerun with explicit window labels exercised both native refusal paths twice and preserved a saved setting and sample task record across manual restart from the receipt-matched 0.1.16 to 0.1.17 package. The paired phone still held the verified 0.1.17 APK, and all three rehearsal and public APKs verified with the same signer. The historical phone upgrade receipts omit the paired PC build, so that part of acceptance remains open. The captured outputs and reuse limits are in `docs/release-review/round5/index.json`.
 
 ## Unresolved limits
 

@@ -1,0 +1,227 @@
+{
+  "testedCheckout": "eebfd8a9291195606f1efd97f519e8986d180ddf",
+  "packageSource": "217e498c1e354d0cb5594028845b1180d058421c",
+  "newWindowsRun": {
+    "environment": "Windows 10.0.26200, disposable profile, WebView2, process-scoped loopback proxy for external requests",
+    "command": "python artifacts/f4-native/rehearse.py",
+    "priorAttempt": "The first attempt timed out after 15 seconds waiting for the older app to close.",
+    "successfulAttempt": "A fresh profile and explicit window label closed both apps with code zero. The real Updates window refused both requests twice while the backend remained available.",
+    "exitCode": 0,
+    "stdout": [
+      "0.1.16 saved setting and read sample record, then exited cleanly.",
+      "{\"versions\": [\"0.1.16\", \"0.1.17\"], \"revision\": \"217e498c1e354d0cb5594028845b1180d058421c\", \"windowsImagesMatchedReceipts\": true, \"olderClosedCleanly\": true, \"newerStarted\": true, \"settingsSurvived\": true, \"taskRecordSurvived\": true, \"installerInvoked\": false, \"actualWebViews\": {\"0.1.16\": {\"webview\": \"158.0.4370.45\", \"indexSha256\": \"da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d\", \"executableSha256\": \"0d9070583d44a31b494c1cc63b5c6b89113e5b16f5e53f8046a89e82f7aca8f5\", \"repeatedRejectedNativeRequests\": [\"\\uc124\\uce58\\ub41c \\ubc84\\uc804\\ubcf4\\ub2e4 \\uc0c8 \\ubc84\\uc804\\uc744 \\uc120\\ud0dd\\ud558\\uc138\\uc694\", \"\\uac80\\uc99d\\ub41c \\ub2e4\\uc6b4\\ub85c\\ub4dc\\uac00 \\uc5c6\\ub2e4. \\uc5c5\\ub370\\uc774\\ud2b8\\ub97c \\ub2e4\\uc2dc \\ubc1b\\uc73c\\uc138\\uc694\"]}, \"0.1.17\": {\"webview\": \"158.0.4370.45\", \"indexSha256\": \"da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d\", \"executableSha256\": \"d9230d39a937bab239c8f08b5e6f080a5c4c529faabbccae9cd53fc3ac1eb989\"}}}"
+    ],
+    "receipt": {
+      "versions": [
+        "0.1.16",
+        "0.1.17"
+      ],
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "windowsImagesMatchedReceipts": true,
+      "olderClosedCleanly": true,
+      "newerStarted": true,
+      "settingsSurvived": true,
+      "taskRecordSurvived": true,
+      "installerInvoked": false,
+      "actualWebViews": {
+        "0.1.16": {
+          "webview": "158.0.4370.45",
+          "indexSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+          "executableSha256": "0d9070583d44a31b494c1cc63b5c6b89113e5b16f5e53f8046a89e82f7aca8f5",
+          "repeatedRejectedNativeRequests": [
+            "\uc124\uce58\ub41c \ubc84\uc804\ubcf4\ub2e4 \uc0c8 \ubc84\uc804\uc744 \uc120\ud0dd\ud558\uc138\uc694",
+            "\uac80\uc99d\ub41c \ub2e4\uc6b4\ub85c\ub4dc\uac00 \uc5c6\ub2e4. \uc5c5\ub370\uc774\ud2b8\ub97c \ub2e4\uc2dc \ubc1b\uc73c\uc138\uc694"
+          ]
+        },
+        "0.1.17": {
+          "webview": "158.0.4370.45",
+          "indexSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+          "executableSha256": "d9230d39a937bab239c8f08b5e6f080a5c4c529faabbccae9cd53fc3ac1eb989"
+        }
+      }
+    }
+  },
+  "historicalWindowsRehearsal": {
+    "download": {
+      "installedVersion": "0.1.16",
+      "availableVersion": "0.1.17",
+      "source": "217e498c1e354d0cb5594028845b1180d058421c",
+      "executableSha256": "0d9070583d44a31b494c1cc63b5c6b89113e5b16f5e53f8046a89e82f7aca8f5",
+      "verifiedDownload": true,
+      "backendAvailable": true
+    },
+    "interrupted": {
+      "environment": "Windows relocated package with process-only fault relay",
+      "source": "217e498c1e354d0cb5594028845b1180d058421c",
+      "from": "0.1.16",
+      "target": "0.1.17",
+      "encryptedResponseBytesBeforeCut": 524288,
+      "interruptReported": true,
+      "backendSurvived": true,
+      "retryVerified": true
+    },
+    "cancel": {
+      "environment": "relocated Windows package with disposable profile",
+      "source": "217e498c1e354d0cb5594028845b1180d058421c",
+      "installedVersion": "0.1.16",
+      "offeredVersion": "0.1.17",
+      "windowWithTerminalSurvived": true,
+      "sharedBackendSurvived": true,
+      "confirmationDismissed": true,
+      "confirmation": "\ud130\ubbf8\ub110 1\uac1c\uac00 \uba48\ucd98\ub2e4.\n\ubaa8\ub4e0 \ucc3d\uc774 \ub2eb\ud799\ub2c8\ub2e4. \uc785\ub825\uacfc \uc124\uc815\uc744 \uc800\uc7a5\ud55c \ub4a4 0.1.17 \ubc84\uc804\uc744 \uc124\uce58\ud558\uace0 \ub2e4\uc2dc \uc2dc\uc791\ud560\uae4c\uc694?"
+    }
+  },
+  "localArtifactVerification": {
+    "command": "build_desktop.updater_signature with the configured Tauri public key, actual installer and sidecar. Compare each manifest and receipted digest.",
+    "exitCode": 0,
+    "versions": {
+      "0.1.16": {
+        "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+        "installer": "5512e2e5a5e8549d13f4c75984532bfa8936598e8a4a6eea6a06c10569fab88c",
+        "receipt": "d1bcf235b198e0b873dec800b801e25af88077f07b0d855a172f19d4461e5e70",
+        "androidSigner": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b",
+        "inventory": {
+          "wiki-agent_0.1.16_x64-setup.exe": "5512e2e5a5e8549d13f4c75984532bfa8936598e8a4a6eea6a06c10569fab88c",
+          "wiki-agent_0.1.16_x64-setup.exe.sig": "62f584bb446312f740a218f5f46116b023a51a3a00bcba1313c33181825fb159",
+          "latest.json": "278080be4c0e15263db9ed9c5cff902296b8057ed1a190efcfac50ad7e8bed6e",
+          "wiki-agent-0.1.16.apk": "78e24d81c5ee7670543037d7c098cf06d77c89b6d58bd9f9fc5bec0a187fb71d",
+          "android-update.json": "dc0df0298e2c7169467dc1a8a1fdd9f84be3c086dc3d02755f181a051fee9232"
+        },
+        "windowsApplication": "0d9070583d44a31b494c1cc63b5c6b89113e5b16f5e53f8046a89e82f7aca8f5",
+        "publisher": null,
+        "production": false,
+        "verifiedTauriVersion": "0.1.16"
+      },
+      "0.1.17": {
+        "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+        "installer": "066754fde352b46ce35c022df352528e714178f584714e95d3e670504eac3b82",
+        "receipt": "05b4d2cc8ebc304988b90aa29729ab17ba7ced1fa7b315f85196ea1da854ec52",
+        "androidSigner": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b",
+        "inventory": {
+          "wiki-agent_0.1.17_x64-setup.exe": "066754fde352b46ce35c022df352528e714178f584714e95d3e670504eac3b82",
+          "wiki-agent_0.1.17_x64-setup.exe.sig": "ec6f3baff586c9eed457a9420203307dcf9962127cbe55e82ac4bc91ff541f6d",
+          "latest.json": "39fb5403abd2bf9eeb75f79d058649169aea4ef4c434b03d06eadad81c035197",
+          "wiki-agent-0.1.17.apk": "72d49a4876d1e26e4e820b6785c12b31480baf72bc4409ec476e18e9fa6ecf34",
+          "android-update.json": "869d3dcf1fb0d355e73918b1b67441c0b8691e1026a2699a8e76374dee3b4ba4"
+        },
+        "windowsApplication": "d9230d39a937bab239c8f08b5e6f080a5c4c529faabbccae9cd53fc3ac1eb989",
+        "publisher": null,
+        "production": false,
+        "verifiedTauriVersion": "0.1.17"
+      },
+      "0.1.18": {
+        "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+        "installer": "7646fe2f3f632afd60bcb1649e18a5865fb79b3c9913f72022d5b9e8e01e096a",
+        "receipt": "5ad854847fcacca6cb1cc48563a37e358bbba6cb10c305bc7ed6f8db4e5db253",
+        "androidSigner": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b",
+        "inventory": {
+          "wiki-agent_0.1.18_x64-setup.exe": "7646fe2f3f632afd60bcb1649e18a5865fb79b3c9913f72022d5b9e8e01e096a",
+          "wiki-agent_0.1.18_x64-setup.exe.sig": "672c8947240d2c98ab1983ec15fd6f250e98321bd45548d515aeebfae3cf5dfc",
+          "latest.json": "d676b5cf98de1541c23e9d8a4b29464de47c8380aa6336c05f94866d614ec53f",
+          "wiki-agent-0.1.18.apk": "9392f0876d6524f0927f007f5bf1d1dcee8e8411fad5605bc13d8322f2f36e47",
+          "android-update.json": "e4bc3d387323139bdf0333f9251b1b1ecf9875bf66a3b653c0c6ff15c70eab72"
+        },
+        "windowsApplication": "b21be1c12302778fc7169de185221bbd455220cff4303c88b6771bd79ae31191",
+        "publisher": null,
+        "production": true,
+        "verifiedTauriVersion": "0.1.18"
+      }
+    }
+  },
+  "physicalAndroid": {
+    "environment": {
+      "model": "SM-G996N",
+      "android": "15",
+      "abi": "arm64-v8a",
+      "webView": "com.google.android.webview, 157.0.8103.50"
+    },
+    "historicalRehearsalSource": "217e498c1e354d0cb5594028845b1180d058421c",
+    "historicalObservations": {
+      "after-0.1.16": {
+        "version": "0.1.16",
+        "code": 1016,
+        "lastUpdate": "2026-12-02 14:11:35",
+        "sha256": "78e24d81c5ee7670543037d7c098cf06d77c89b6d58bd9f9fc5bec0a187fb71d",
+        "savedConnection": true,
+        "landscape": true
+      },
+      "after-0.1.17": {
+        "version": "0.1.17",
+        "code": 1017,
+        "lastUpdate": "2026-12-02 14:17:00",
+        "sha256": "72d49a4876d1e26e4e820b6785c12b31480baf72bc4409ec476e18e9fa6ecf34",
+        "source": "217e498c1e354d0cb5594028845b1180d058421c",
+        "systemInstallerPromptShown": true,
+        "samsungPerInstallWarningShown": true,
+        "savedConnection": true,
+        "landscape": true,
+        "ui": {
+          "menu": true,
+          "webview": true,
+          "networkErrors": [],
+          "loading": false,
+          "taskOrRecords": true,
+          "signIn": false,
+          "pairingPrompt": false
+        }
+      },
+      "cancelled-install": {
+        "installed": "0.1.16",
+        "systemInstallerOffered": true,
+        "cancelled": true,
+        "savedConnection": true,
+        "landscape": true
+      },
+      "interrupted-download": {
+        "installed": "0.1.16",
+        "downloadTapped": true,
+        "downloadProgressToastSeen": true,
+        "stoppedWithinSeconds": 1.04,
+        "interruption": "app process stopped",
+        "savedConnection": true,
+        "landscape": true
+      },
+      "verified-download": {
+        "installed": "0.1.16",
+        "verifiedDownload": "0.1.17",
+        "reachedInstallReady": true
+      },
+      "production-apk-on-device": {
+        "file": "wiki-agent-0.1.18.apk",
+        "source": "217e498c1e354d0cb5594028845b1180d058421c",
+        "deviceSha256": "9392f0876d6524f0927f007f5bf1d1dcee8e8411fad5605bc13d8322f2f36e47",
+        "installedVersion": "0.1.17",
+        "productionInstalled": false
+      }
+    },
+    "newReadOnlyAdbObservation": "SM-G996N 15 ['versionCode=1017 minSdk=26 targetSdk=36', 'versionName=0.1.17'] 72d49a4876d1e26e4e820b6785c12b31480baf72bc4409ec476e18e9fa6ecf34",
+    "newSigningVerification": {
+      "tool": "Android build-tools 36.0.0 apksigner verify --verbose --print-certs",
+      "versions": [
+        "0.1.16",
+        "0.1.17",
+        "0.1.18"
+      ],
+      "exitCodes": [
+        0,
+        0,
+        0
+      ],
+      "v2AndV3": true,
+      "sameSingleCertificate": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b"
+    },
+    "pairedPcBuildDuringHistoricalUpgrade": null
+  },
+  "historicalPublicDiscovery": {
+    "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+    "windowsCurrent": "0.1.18",
+    "windowsProductionFeed": true,
+    "signedOutBrowserStatus": 200,
+    "release": "https://github.com/littleeeeebit/wiki-agent/releases/tag/v0.1.18"
+  },
+  "ownerReports": [],
+  "ownerDecisions": [
+    "Approved publication of v0.1.18 from 217e498c.",
+    "Waived fresh Windows and Android installation and live Windows installer execution and automatic restart for v0.1.18."
+  ]
+}
