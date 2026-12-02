@@ -47,7 +47,7 @@ from common import settings
 from common.paths import DATA, RAW
 
 __all__ = ("translate", "english", "parts", "retire", "usage", "glossary", "KO_EN", "EN_KO", "checked", "added",
-           "api_key", "HANGUL_WORD", "version", "MODEL", "watching")
+           "api_key", "keys", "HANGUL_WORD", "version", "MODEL", "watching")
 
 HERE = Path(__file__).resolve().parents[1]  # `tool/`
 ROOT = HERE.parent
