@@ -893,7 +893,7 @@ class ChatSession:
         exists; one asked for while the process is still starting is caught
         here, once it has started and before anything is sent to it. A turn the
         provider refuses as full waits, then goes again or continues, until `halt` or `end` (`chat_busy`).
-        `images` are files sent beside the text, the same ones on every retry; only Claude takes them.
+        `images` are files sent beside the text, the same ones on every retry; Claude and Codex's app-server take them.
         """
 
         def mark(event: Event) -> Event:
@@ -904,8 +904,8 @@ class ChatSession:
         yield from chat_busy.patiently(lambda again: self._say(text, halt, again and not self.isolated, images), over, mark)
 
     def _say(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = ()):
-        if images and self.is_codex:   # a turn's images are never dropped: one Codex cannot carry is refused
-            yield Event("error", "이 세션은 그림을 받지 못한다 — 그림이 든 턴은 Claude 세션으로만 보낸다.")
+        if images and self.is_codex and not self.app:   # a turn's images are never dropped: `exec` carries none
+            yield Event("error", "이 세션은 그림을 받지 못한다 — 그림이 든 턴은 Claude 나 Codex app-server 세션으로만 보낸다.")
             return
         if not self._turn.acquire(blocking=False):
             yield Event("error", "앞 턴이 아직 안 끝났다.")
@@ -936,8 +936,9 @@ class ChatSession:
             # holds a start event is not drained.
             self._turn_id = ""
             if self.app:
+                pictures = [{"type": "localImage", "path": str(Path(p).resolve())} for p in images]   # as Claude's: first
                 start = self._request("turn/start", {
-                    "threadId": self.session_id, "input": [{"type": "text", "text": text}],
+                    "threadId": self.session_id, "input": [*pictures, {"type": "text", "text": text}],
                     "serviceTier": "priority" if self.fast else "default",
                     **({"approvalPolicy": "never", "sandboxPolicy": {
                         "type": "workspaceWrite", "writableRoots": [str(self.repo.resolve()), str(self.verification)],

@@ -59,8 +59,6 @@ def checked(body: oneshot.Models) -> dict:
         raise
     except Exception as exc:   # listing Codex's models starts Codex
         raise HTTPException(503, f"모델 목록을 확인하지 못했다 — {exc}") from exc
-    if models["critic"]["model"].startswith("codex:"):   # a Codex session refuses images (`ChatSession._say`)
-        raise HTTPException(400, "화면 비평은 그림을 읽어야 해서 아직 Claude 모델만 받는다")
     return models
 
 

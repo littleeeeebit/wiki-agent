@@ -41,7 +41,7 @@ end on the other one:
 
 ### 21a — The switch and the handoff
 
-`Models` gains `critic`, empty meaning today's default (`oneshot_critique.critic`). `GROUPS` maps `critic` to it. Until 21b a Codex critic is refused with a 400.
+`Models` gains `critic`, empty meaning today's default (`oneshot_critique.critic`). `GROUPS` maps `critic` to it. A Codex critic is taken like any other model (21b).
 
 The start's model validation moves into one function that the start and the switch both call.
 
@@ -86,9 +86,9 @@ A saved partial or refused answer (`Partial`, `saved_again`) goes on as it does 
 
 ### 21b — The critic on Codex
 
-`ChatSession.say(images=...)` on a Codex session sends each image as a local image input item of the app-server turn, instead of refusing it. The critic's prompt and the parsing of its findings stay as they are. The default critic stays Opus.
+`ChatSession.say(images=...)` on a Codex `app-server` session sends each image as a `{"type": "localImage", "path": ...}` input item of `turn/start`, before the text, as Claude's turn carries them first; the item is the one the app-server schema that Codex 0.172 generates for itself lists (`LocalImageUserInput` in `v2/TurnStartParams.json`). The isolated Codex (`exec`) still refuses a turn with images. The switch, the start screen and `critique` no longer refuse a Codex critic. The critic's prompt and the parsing of its findings stay as they are. The default critic stays Opus.
 
-A real call verifies it once, with one built run's screenshots: the critique has to name something visible only in an image. Its output is recorded in the PR body.
+A real call verified it once, with two real screenshots of the realtime-screen-translator run (`build/r1`, `S1-desktop-full.png` and `S3-desktop-error.png`), on `codex:gpt-6.2-sol` at `high` through the session `oneshot.ask` builds for a Codex critic. The text named only the files. The answer quoted the "번역 끄기" button, the error text "저장된 키를 읽지 못했습니다. 앱과 연결하지 못했습니다. 잠시 뒤 다시 해 주세요." word for word, and found that the stored key shows "없음" right above that error, all visible only in the images, and closed with a well-formed `oneshot-critique` block.
 
 ### 21c — A lost provider
 
@@ -102,6 +102,6 @@ When the deep search's model is on the lost provider, the card also shows a deep
 
 | Step | What | Status |
 | --- | --- | --- |
-| 21a | `critic` in `Models`; the switch endpoints on both stores; the login check; the server-written handoff sent once per changed group; each stage's model on the screen; this plan | In progress |
-| 21b | Codex sessions take images; the critic can run on Codex; one real call | Not started |
+| 21a | `critic` in `Models`; the switch endpoints on both stores; the login check; the server-written handoff sent once per changed group; each stage's model on the screen; this plan | Done (#488) |
+| 21b | Codex sessions take images; the critic can run on Codex; one real call | Done |
 | 21c | The `provider` stop with prefilled models from the provider still logged in; the deep-search field when its provider is lost | Not started |

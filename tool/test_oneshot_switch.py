@@ -55,11 +55,12 @@ def test_a_switch_is_refused_while_a_turn_runs_with_nothing_changed_or_on_a_logg
     logins["codex"] = False
     with pytest.raises(HTTPException) as out:
         oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
-    with pytest.raises(HTTPException) as critic:   # a Codex session cannot carry the screenshots yet
-        oneshot_switch.switch_spec("budget", oneshot.Models(**{**BEFORE, "critic": {"model": "codex:gpt-6.2-sol", "effort": ""}}))
-    assert (running.value.status_code, same.value.status_code, out.value.status_code, critic.value.status_code) == (409, 400, 409, 400)
+    assert (running.value.status_code, same.value.status_code, out.value.status_code) == (409, 400, 409)
     assert "Codex 에 로그인돼 있지 않다" in out.value.detail
     assert o()["models"] == BEFORE and not o().get("switched")
+    logins["codex"] = True   # a Codex critic: its session carries the screenshots (plan 21b)
+    oneshot_switch.switch_spec("budget", oneshot.Models(**{**BEFORE, "critic": {"model": "codex:gpt-6.2-sol", "effort": ""}}))
+    assert o()["models"]["critic"]["model"] == "codex:gpt-6.2-sol" and o()["switched"]["roles"] == ["critic"]
 
 
 def test_the_new_model_gets_the_record_once_and_the_next_turn_goes_on_without_it(world, logins):  # noqa: F811

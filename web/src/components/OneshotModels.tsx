@@ -63,10 +63,10 @@ export function ModelPicker({ value, busy, legend, onChange }: {
       { id: '', label: '리뷰 설정 따름', note: '리뷰 루프 설정의 모델로 정한다', efforts: codex?.efforts ?? [] },
       ...options.models.filter((m) => m.id),
     ] },
-    // A Codex session cannot carry the screenshots yet (plan 21b): Claude's models only.
+    // Claude and Codex both read the screenshots (plan 21b); the empty choice is the critic's default.
     critic: options && { ...options, models: [
       { id: '', label: 'opus · high (기본)', note: '그림을 읽는 기본 비평 모델' },
-      ...options.models.filter((m) => m.id && !m.id.startsWith('codex:')),
+      ...options.models.filter((m) => m.id),
     ] },
   }
   return (
