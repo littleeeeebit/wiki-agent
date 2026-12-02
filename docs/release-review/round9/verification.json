@@ -1,0 +1,68 @@
+{
+  "testedCommit": "03443964a6632887a52fec3710cea84fc2c9dacc",
+  "basePhysicalAcceptance": "b18f671f7fe0331428ee5f2a454c092603e2f472",
+  "host": "Windows-11-10.0.26200-SP0",
+  "androidReleaseBuild": {
+    "gradleVersion": "8.11.1",
+    "jdk": "17.0.21.0.2+1",
+    "androidSdk": 36,
+    "tasks": "testReleaseUnitTest lintRelease assembleRelease",
+    "mode": "Isolated offline release assembly from the tracked Android tree. The four unchanged Tauri libraries matched the published v0.1.18 archive byte for byte. The separate cold build finished arm64-v8a and armeabi-v7a and was stopped when the verified release assembly and runtime probe passed.",
+    "stdout": "BUILD SUCCESSFUL in 1m 34s",
+    "testsPassed": 8,
+    "updaterTests": [
+      "retryReclaimsAbandonedPartialsAndPreservesInstallerOnFailure",
+      "overlappingRetryWaitsForTheActivePartial"
+    ]
+  },
+  "signedArtifactAndRestartProbe": {
+    "apkSha256": "66ce2bf28ba2337ffcf48fe515598f5ff9460f8b8fc7b428d5f5f45715382732",
+    "apkSize": 29616654,
+    "signerSha256": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b",
+    "package": "dev.wikiagent.mobile",
+    "version": "0.1.20",
+    "versionCode": 1020,
+    "signerSchemes": [
+      "v2",
+      "v3"
+    ],
+    "zipAlignmentKiB": 16,
+    "source": "03443964a6632887a52fec3710cea84fc2c9dacc",
+    "nativeLibrariesReusedFrom": "217e498c",
+    "nativeSha256ByAbi": {
+      "arm64-v8a": "274b976debe98d3e267b1f957b9b388290152e5f9b69e86e71f6707715b759f4",
+      "armeabi-v7a": "7af02bfcc37ffe20f8281c985fd29a810f95e7f38e2a41dafbc41f23f098e578",
+      "x86_64": "775f92b24db9ac16eb5315379407937eb582ddc9e7d950bc752c3d57574ab541",
+      "x86": "93442fa67bd4dee1eaa97e0ea1d7f1b044a4ba59dadb937986911394b2209212"
+    },
+    "androidRuntime": "Read-only API 36 x86_64 emulator running ART",
+    "harness": "app_process loaded the storage staging code from the signed APK. The harness supplies synthetic transfer bytes and kills only its own process.",
+    "probeSha256": "c614e653434f64d976863c41f90f59257d7d31493080864603e95ba98b5f4c6d",
+    "interruptExitCode": 137,
+    "interruptOutput": "Interrupted transfer wrote 12320768 bytes",
+    "staleBytes": 12320768,
+    "retryExitCode": 0,
+    "retryOutput": "PASS: fresh Android process reclaimed the orphan before completing a 12582912-byte retry",
+    "retryBytes": 12582912
+  },
+  "publicReleaseVerification": {
+    "python": "3.13.9",
+    "command": "python -m pytest -q -n 0 tool/test_build_public_release.py tool/test_android_shell.py tool/test_mobile.py",
+    "stdout": "48 passed in 10.16s",
+    "feedBoundary": {
+      "justBelowAccepted": 65535,
+      "maximumAccepted": 65536,
+      "justAboveRefused": 65537,
+      "encodings": [
+        "ASCII",
+        "multibyte UTF-8",
+        "JSON escapes"
+      ]
+    },
+    "checks": {
+      "test_assembly_limits_the_entire_serialized_android_feed": "9 passed. Oversize cases remained in staging without an approvable assets directory.",
+      "test_public_verifier_refuses_an_oversize_legacy_feed_before_network_io": "1 passed. A matching local receipt did not permit any API calls."
+    }
+  },
+  "scope": "The Android probe exercises storage staging from the signed APK with a synthetic transfer on ART. Physical handset, Windows and published-release results retain the older build identities in rounds 5, 6 and 8. The 0.1.20 artifact is local only."
+}
