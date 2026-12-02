@@ -217,6 +217,26 @@ def test_a_spec_switch_sends_a_builds_escalation_to_the_new_spec_model_and_keeps
     assert handoff.author_of({**spec, "oneshot": {**spec["oneshot"], "models": {**AFTER, "spec": default}}}) == default
 
 
+def test_a_legacy_approved_spec_keeps_the_route_it_had_and_a_refused_answer_keeps_the_handoff(world, logins):
+    from main import handoff
+    stopped(stage="build", design_head="0" * 40, design_author={"model": "fable", "effort": "high"})   # no `author`
+    oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**{**AFTER, "spec": {"model": "", "effort": ""}}),
+                          "budget")
+    spec = specs.load("budget", oneshot.BRANCH)
+    assert handoff.author_of(spec) == {"model": "", "effort": ""}   # the route it had, on the CLI default
+    taken = []
+    with patch.object(handoff, "person", lambda *a, **k: "person"):
+        assert handoff.applied(world, world, None, spec, [], {"ts": 1}, "no answer block", lambda: taken.append(1)) == "person"
+    assert taken == []   # refused: the handoff stays owed
+
+
+def test_a_legacy_spec_with_no_route_gets_none_from_a_switch(world, logins):
+    from main import handoff
+    stopped(stage="build", design_head="0" * 40, models={**BEFORE, "spec": {"model": "", "effort": ""}})
+    oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")
+    assert handoff.author_of(specs.load("budget", oneshot.BRANCH)) == {}
+
+
 def test_a_spec_switch_gives_no_route_to_a_finished_task_that_had_none(world, logins):
     from main import handoff
     stopped(stage="done")

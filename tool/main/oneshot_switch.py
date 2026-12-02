@@ -16,7 +16,7 @@ import setup_chat
 from agent import deepseek
 from common import errorlog
 
-from . import channels, oneshot, oneshot_screens, oneshot_sheet, oneshot_spec, specs
+from . import channels, handoff, oneshot, oneshot_screens, oneshot_sheet, oneshot_spec, specs
 from .oneshot_files import git
 
 router = APIRouter()
@@ -146,11 +146,21 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
                   # A design revision runs on the design's author (`oneshot_tell.authored`) and a build's escalation
                   # asks the spec's (`handoff.author_of`): after a spec switch both take the new spec model, while
                   # the recorded `author` stays as written.
-                  **({"design_author": None, "spec_switched": True} if oneshot.GROUPS["design"] in changed else {})}
+                  **({"design_author": None, "spec_switched": {"routed": routed(current, spec)}}
+                     if oneshot.GROUPS["design"] in changed else {})}
         if spec_repo:   # the work cell and the Review Loop's reviewer follow (`work.session`, `loop.cell`)
             return oneshot_spec.saved(spec_repo, cell={**models["build"], "fast": False}, reviewer=models["review"],
                                       oneshot=fields)["oneshot"]
         return store.put(**fields)
+
+
+def routed(o: dict, spec: dict | None) -> bool:
+    """Whether a build's escalation had a model to go to before this switch rewrote what that is read from: the
+    first switch's answer stands for every later one."""
+
+    if isinstance(o.get("spec_switched"), dict):
+        return bool(o["spec_switched"].get("routed"))
+    return bool(spec and handoff.written(spec))
 
 
 def carried(spec: dict, role: str = "build"):

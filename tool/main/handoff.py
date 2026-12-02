@@ -207,11 +207,14 @@ def author_of(spec: dict) -> dict:
     the spec model while stopped keeps that route, pointed at the spec model now in place, its default included
     (plan 21a): the author it recorded may be gone. A task with no route still goes to the person."""
 
-    route = written(spec)
     o = spec.get("oneshot") or {}
-    if route and o.get("spec_switched"):
-        return (o.get("models") or {}).get("spec") or route
-    return route
+    if not (switched := o.get("spec_switched")):
+        return written(spec)
+    # The switch rewrote the fields the route is read from: the route as it was then (`routed`), or an author
+    # recorded since (a design approved after the switch).
+    if switched.get("routed") or spec.get("author") or (spec.get("source") or {}).get("author"):
+        return (o.get("models") or {}).get("spec") or {"model": "", "effort": ""}
+    return {}
 
 
 def written(spec: dict) -> dict:
@@ -302,11 +305,10 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     hide = getattr(getattr(run, "chat", None), "hide", None)   # a oneshot's secrets: never saved or sent on
     from . import oneshot_owner_data   # a build turn's data watch, read again once the author is done
 
-    from . import oneshot_switch   # a spec model switched in: its first turn carries the handoff, kept on failure
+    from . import oneshot_switch   # a spec model switched in: its first turn carries the handoff (taken in `applied`)
     lead, took = oneshot_switch.carried(spec, "spec")
     try:
         answer = ask(path, author, PROMPT, lead + question(spec, value), run)
-        took()
     except Exception as exc:   # an unanswered round trip is the person's to settle, never a silent retry
         if refused := oneshot_owner_data.after_author(path, run, spec, final):
             return refused[0]
@@ -324,7 +326,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
                       "상위 모델의 답에 이 세션의 비밀 값이 있어 쓰지 않는다")
     if run.halt.is_set():   # a Stop pressed while the author answered: nothing of the answer takes effect
         return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped", "text": answer[-2000:]}}])
-    return applied(repo, path, run, specs.load(spec["repo"], spec["id"]) or spec, past, entry, answer)
+    return applied(repo, path, run, specs.load(spec["repo"], spec["id"]) or spec, past, entry, answer, took)
 
 
 
@@ -380,14 +382,16 @@ def person(spec: dict, run, history: list[dict], reason: str):
     return ended(spec, run, reason)
 
 
-def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: dict, answer: str):
-    """The author's answer put into effect, and the implementer's next turn."""
+def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: dict, answer: str, took=lambda: None):
+    """The author's answer put into effect, and the implementer's next turn. `took` marks a switched spec model's
+    handoff taken once its answer is one this reads; a refused or stopped one leaves it owed."""
 
     from . import specs
     got = [b for b in specs.blocks(answer)[1] if b["name"] in ANSWERS]
     if len(got) != 1 or "error" in got[0]:
         return person(spec, run, [*past, {**entry, "answer": {"kind": "refused", "text": answer[-2000:]}}],
                       f"상위 모델이 {', '.join(ANSWERS)} 중 하나로 답하지 않았다")
+    took()
     name, value = got[0]["name"], got[0]["value"]
     history = [*past, {**entry, "answer": {"kind": name, "value": value}}]
     held = [*past, {**entry, "answer": {"kind": "person", "proposed": name, "value": value}}]   # the person decides it
