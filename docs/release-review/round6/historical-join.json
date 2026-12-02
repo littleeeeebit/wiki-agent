@@ -51,6 +51,45 @@
     "stdoutLastLine": "6 passed in 0.68s",
     "exitCode": 0
   },
+  "authorizedRehearsalPreflight": {
+    "testedCheckout": "c8d934db2efb0daa29cdf2cc54809ce32cf0e26a",
+    "backend": {
+      "version": "0.1.18",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "pid": 27840,
+      "startedAt": "2026-12-02T09:11:47.111783+00:00",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "disposableProfile": true
+    },
+    "transport": {
+      "originSha256": "c900a3978f0284bd072502cd2eb9f901cdc3fff1ce733f506628d59f146504c1",
+      "tunnelPid": 40160,
+      "tunnelParentPid": 27840,
+      "targetPortOwnerMatched": true,
+      "unpairedPublicProbeStatus": 200,
+      "authenticatedPhoneRequests": 0
+    },
+    "feed": {
+      "deployment": "d120dda9-881a-4207-9095-63d11a103496",
+      "targetVersion": "0.1.18",
+      "targetVersionCode": 1018,
+      "apkSha256": "9392f0876d6524f0927f007f5bf1d1dcee8e8411fad5605bc13d8322f2f36e47",
+      "apkSize": 29616650,
+      "apkDownloadedWithAuthorization": false,
+      "unchangedWindowsFeeds": 2
+    },
+    "device": {
+      "model": "SM-G996N",
+      "android": "15",
+      "webView": "157.0.8103.50",
+      "observedVersion": "0.1.17",
+      "versionCode": 1017,
+      "apkSha256": "72d49a4876d1e26e4e820b6785c12b31480baf72bc4409ec476e18e9fa6ecf34",
+      "verifiedSharedSignerSha256": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b"
+    }
+  },
   "ownerReports": [],
-  "acceptance": "Pending. The local archive could not bind the phone run to a serving build. The ADB check read device state and did not install a package or change the pairing."
+  "ownerAuthorizations": ["Use a physical test phone", "Advance the existing rehearsal feed and open a temporary HTTPS connection"],
+  "acceptance": "Pending. The live test origin and signed update are ready. The physical phone has yet to send an authenticated request to the identified disposable PC build, and its installed version remains 0.1.17."
 }
