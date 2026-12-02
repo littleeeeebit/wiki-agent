@@ -5,6 +5,7 @@ model call. The switch never resumes: `[재개]` does, as on any stop."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import time
 from types import SimpleNamespace
@@ -72,16 +73,38 @@ def ending(key: str, spec: dict | None = None) -> bool:
     keys = (key, *([f"research:{spec['repo']}"] if spec else []))
     if any((t := oneshot._workers.get(k)) is not None and t.is_alive() for k in keys):
         return True
+    if not (spec and spec.get("worktree")):
+        return False
+    # The same directory however a holder spelled it (the worktree picker resolves, the bootstrap builds).
     # ponytail: read without the worktree lock, whose waiters take the spec lock this save holds; a turn starting
     # in the instant between this read and the save runs on the models it read, and the next turn on the new ones.
-    return bool(spec and spec.get("worktree") and str(Path(spec["worktree"])) in work._busy)
+    tree = same(spec["worktree"])
+    return any(same(k) == tree for k in list(work._busy))
 
 
-def switchable(o: dict, key: str, spec: dict | None = None) -> bool:
-    """A run no turn runs in: stopped before its PR, or past it with the work stopped, and nothing `ending`.
-    The screen and the switch both ask this."""
+def same(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
 
-    if ending(key, spec):
+
+def stopped(o: dict, spec: dict | None = None) -> bool:
+    """Stopped as the switch reads it: the run's own stop, or past the PR the Review Loop's on the spec."""
+
+    return bool(o.get("stopped") or spec and o.get("stage") == "done" and spec.get("stopped"))
+
+
+def state(o: dict, key: str, spec: dict | None = None) -> dict:
+    """What a view carries, from one read of what runs: whether the switch is open, and `ending` — stopped with a
+    turn still ending, so the screen reads again until the switch opens."""
+
+    busy = ending(key, spec)
+    return {"switchable": switchable(o, key, spec, busy), "ending": busy and stopped(o, spec)}
+
+
+def switchable(o: dict, key: str, spec: dict | None = None, busy: bool | None = None) -> bool:
+    """A run no turn runs in: stopped before its PR, or past it with the work stopped, and nothing `ending`
+    (`busy`, when the caller already read it). The screen and the switch both ask this."""
+
+    if o.get("committed") or (ending(key, spec) if busy is None else busy):   # a committed run's turns are the spec's
         return False
     if o.get("working") or o.get("inflight") or (o.get("research") or {}).get("state") in ("dossier", "research", "rebut"):
         return False
@@ -89,9 +112,7 @@ def switchable(o: dict, key: str, spec: dict | None = None) -> bool:
     # so a switch saved here would be lost. It is made on the spec once the run moves.
     if (o.get("steps") or {}).get("spec"):
         return False
-    if o.get("stopped"):
-        return True
-    return bool(spec and o.get("stage") == "done" and spec.get("stopped"))
+    return stopped(o, spec)
 
 
 def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> dict:
@@ -121,7 +142,11 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
         roles = sorted({*(held.get("roles") or []), *changed})
         # The stop as it was: `[재개]` clears it before the first turn reads the handoff.
         stop = (spec or {}).get("stopped") if current.get("stage") == "done" else current.get("stopped")
-        fields = {"models": models, "switched": {"ts": time.time(), "roles": roles, "stopped": stop}}
+        fields = {"models": models, "switched": {"ts": time.time(), "roles": roles, "stopped": stop},
+                  # a design revision runs on the model that wrote the design (`oneshot_tell.authored`), never
+                  # on one the owner switched away from
+                  **({"design_author": None} if oneshot.GROUPS["design"] in changed and current.get("design_author")
+                     else {})}
         if spec_repo:   # the work cell and the Review Loop's reviewer follow (`work.session`, `loop.cell`)
             return oneshot_spec.saved(spec_repo, cell={**models["build"], "fast": False}, reviewer=models["review"],
                                       oneshot=fields)["oneshot"]
@@ -233,8 +258,7 @@ def document(store: oneshot.Store) -> str:
     return "\n".join(out)
 
 
-oneshot_spec.VIEWS.append(lambda spec: {"switchable": switchable(spec["oneshot"], f"spec:{spec['repo']}", spec),
-                                        "ending": ending(f"spec:{spec['repo']}", spec)})
+oneshot_spec.VIEWS.append(lambda spec: state(spec["oneshot"], f"spec:{spec['repo']}", spec))
 
 
 @router.post("/api/oneshot/{rid}/models")

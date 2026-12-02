@@ -100,9 +100,10 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   useEffect(() => { if (view) onView?.(view) }, [view, onView])
   // An answer to the agent's question can wait for its turn to let go before the rewrite starts (`answered`).
   // A stop saved while its worker is still ending, or the owner's turn holding the worktree, keeps the switch
-  // shut until it ends: read on while it lasts (`ending`), not on a stop only the owner can move.
+  // shut until it ends: read on while it lasts (`ending`, the Review Loop's stop past the PR too), not on a stop
+  // only the owner can move.
   const working = !!view?.working || (view?.stopped?.reason === 'asked' && !!view.oneshot.tell_pending?.some((w) => w.answers))
-    || (!!view?.stopped && !!view.ending)
+    || !!view?.ending
   useEffect(() => {
     if (!working) return
     const timer = window.setInterval(() => read(true), 1500)

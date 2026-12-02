@@ -134,7 +134,7 @@ export function OneshotWindow() {
   const early = runs.filter((r) => r.state !== 'spec')
   // The server announces no S1 change on the feed: while one runs, the list reads again on its own.
   // A stop saved while its worker still ends is not switchable yet: read on until it ends (plan 21a).
-  const running = early.some((r) => r.working || (r.stopped && r.ending))
+  const running = early.some((r) => r.working || r.ending)
   useEffect(() => {
     if (!running) return
     const timer = window.setInterval(readRuns, 3000)
@@ -383,7 +383,7 @@ function RunPane({ id, onRun }: { id: string; onRun: (run: OneshotRun) => void }
   const { fault, setFault, busy, act } = useAct(setRun)
   useEffect(() => { read().catch((err) => setFault(String(err instanceof Error ? err.message : err))) }, [read, setFault])
   const working = !!run?.working || !!run?.hub?.checking   // the card's hub move, read in the background
-    || (!!run?.stopped && !!run.ending)   // a stop whose worker still ends: the switch opens once it has
+    || !!run?.ending   // a stop whose worker still ends: the switch opens once it has
   useEffect(() => {
     if (!working) return
     const timer = window.setInterval(() => { read().catch(() => {}) }, 1500)

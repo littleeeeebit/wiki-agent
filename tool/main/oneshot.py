@@ -1044,8 +1044,7 @@ def view(run: dict) -> dict:
         hub = {"hub": wiring.hub_seen()}
     from . import oneshot_switch   # it imports this module
     return {**{k: v for k, v in run.items() if k != "license_text"}, "profile": current(run.get("profile")),
-            "switchable": not run.get("committed") and oneshot_switch.switchable(run, run["id"]),
-            "ending": oneshot_switch.ending(run["id"]),
+            **oneshot_switch.state(run, run["id"]),
             "errors": errors, "warnings": warnings, "schema": schema(kinds), "steps_order": list(STEPS), **hub,
             **({"devices": DEVICES, "toolchain": oneshot_android.status()} if "android" in kinds else {})}
 

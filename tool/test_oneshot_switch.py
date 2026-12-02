@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -160,7 +161,8 @@ def test_a_switch_waits_for_the_owners_worktree_turn_and_a_failed_acknowledgemen
     from main import work
     stopped()
     tree = str(Path(specs.load("budget", oneshot.BRANCH)["worktree"]))
-    with patch.dict(work._busy, {tree: object()}):
+    spelled = tree.upper() if os.name == "nt" else tree   # the picker's spelling of the same directory
+    with patch.dict(work._busy, {spelled: object()}):
         view = oneshot_spec.view(oneshot_spec.spec_of("budget"))
         assert (view["switchable"], view["ending"]) == (False, True)   # the screen reads on until the turn ends
         with pytest.raises(HTTPException) as busy:
@@ -178,3 +180,23 @@ def test_a_run_record_whose_bootstrap_made_the_spec_takes_no_switch():
     assert oneshot_switch.switchable({"stopped": {"reason": "restart"}, "steps": {}}, "r-none") is True
     assert oneshot_switch.switchable({"stopped": {"reason": "restart"}, "steps": {"spec": 1}}, "r-none") is False
     assert oneshot_switch.ending("r-none") is False   # only the owner's `[재개]` moves it: the screen polls nothing
+
+
+def test_past_the_pr_the_review_loops_stop_reads_on_while_a_turn_holds_the_tree(world, logins):
+    from main import work
+    stopped(stage="done", stopped=None)
+    oneshot_spec.saved("budget", stopped={"reason": "review", "detail": "리뷰어가 멈췄다"})
+    tree = str(Path(specs.load("budget", oneshot.BRANCH)["worktree"]))
+    with patch.dict(work._busy, {tree: object()}):
+        view = oneshot_spec.view(oneshot_spec.spec_of("budget"))
+    assert (view["switchable"], view["ending"]) == (False, True)
+    view = oneshot_spec.view(oneshot_spec.spec_of("budget"))
+    assert (view["switchable"], view["ending"]) == (True, False)
+
+
+def test_a_spec_switch_lets_a_design_revision_run_on_the_new_spec_model(world, logins):
+    from main import oneshot_tell
+    stopped(design_author={"model": "fable", "effort": "high"})
+    oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")
+    assert o()["design_author"] is None
+    assert oneshot.role_config("design", oneshot_tell.authored(oneshot_spec.store("budget")))["model"] == "codex:gpt-6.2-sol"
