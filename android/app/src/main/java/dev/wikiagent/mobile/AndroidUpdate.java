@@ -33,6 +33,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -41,6 +42,7 @@ public final class AndroidUpdate {
     private static final String PRODUCTION_FEED = RELEASES + "latest/download/android-update.json";
     private static final int MAX_ANDROID_FEED_BYTES = 64 * 1024;
     private static final int MAX_APK = 160 * 1024 * 1024;
+    private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
 
     public static final class Provider extends FileProvider {}
 
@@ -88,7 +90,7 @@ public final class AndroidUpdate {
         }
         run("업데이트를 다운로드하는 중…", "다운로드에 실패했습니다. 연결과 저장 공간을 확인하고 다시 받아 보세요.", () -> {
             var folder = new File(activity.getCacheDir(), "release-update");
-            var apk = stageDownload(folder.toPath(), partial -> {
+            var apk = stageDownload(folder.toPath(), release.sha256, partial -> {
                 var digest = MessageDigest.getInstance("SHA-256");
                 try (var output = new DigestOutputStream(Files.newOutputStream(partial), digest)) {
                     if (transfer(release.apkUrl(), output, release.size) != release.size) throw new IOException("APK size");
@@ -108,7 +110,8 @@ public final class AndroidUpdate {
     }
 
     // A recreated activity can start while the old worker still owns its partial.
-    static synchronized Path stageDownload(Path folder, Download download) throws Exception {
+    static synchronized Path stageDownload(Path folder, String sha256, Download download) throws Exception {
+        if (!SHA256.matcher(sha256).matches()) throw new IOException("Update SHA-256");
         Files.createDirectories(folder);
         try (var entries = Files.newDirectoryStream(folder, "download-*.apk")) {
             for (Path entry : entries) {
@@ -121,7 +124,8 @@ public final class AndroidUpdate {
         var partial = Files.createTempFile(folder, "download-", ".apk");
         try {
             download.writeVerified(partial);
-            return Files.move(partial, folder.resolve("update.apk"),
+            // An open dialog may still hold this path, so only identical verified bytes can replace it.
+            return Files.move(partial, folder.resolve("update-" + sha256 + ".apk"),
                     StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } finally {
             Files.deleteIfExists(partial);
@@ -222,7 +226,7 @@ public final class AndroidUpdate {
                     || !(data.get("sha256") instanceof String)
                     || !(data.get("versionCode") instanceof Integer) || !(data.get("size") instanceof Integer)
                     || code <= 6 || code != versionCode(version) || size <= 0 || size > MAX_APK
-                    || !sha256.matches("[0-9a-f]{64}") || notes.trim().isEmpty()) {
+                    || !SHA256.matcher(sha256).matches() || notes.trim().isEmpty()) {
                 throw new IOException("Invalid update metadata");
             }
         }
