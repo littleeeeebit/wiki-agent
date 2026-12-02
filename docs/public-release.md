@@ -31,7 +31,9 @@ directories to a release. The asset list below is complete.
    Android uses `major * 1000000 + minor * 1000 + patch`, above the migrated APK's
    code 6. Reserve `0.1.16` and `0.1.17` for rehearsal. `0.1.18` is the proposed
    first public version.
-2. Check out the exact candidate SHA in a dedicated clean release checkout.
+2. Check out the exact candidate SHA in a dedicated clean release checkout
+   at a short Windows path. NSIS must be able to open the longest bundled
+   Python dependency path within the legacy Windows path limit.
    Prepare the [Windows tools](windows-release.md) and [Android tools](mobile.md).
    Install `requirements-dev.txt` and run `npm --prefix web ci`. Configure the
    SDK, JDK and signing credentials in the release process environment. Keep
