@@ -46,7 +46,7 @@ def read(data: Path) -> tuple[dict | None, str]:
             or not isinstance(tasks := value.get("tasks"), list):
         return None, f"`{STATE}` 는 ready(true/false)와 tasks(목록)를 담은 객체다"
     for t in tasks:
-        if not (isinstance(t, dict) and isinstance(t.get("id"), str) and 0 < len(t["id"]) <= 120
+        if not (isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"].strip()
                 and t.get("state") in STATES and type(t.get("attempt")) is int and t["attempt"] >= 1
                 and (t.get("pid") is None or type(t.get("pid")) is int) and type(t.get("progress")) is int
                 and t["progress"] >= 0 and (t["state"] != "failed" or isinstance(t.get("error"), str)

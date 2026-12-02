@@ -1047,6 +1047,9 @@ def test_a_program_and_script_doing_nothing_are_cut_and_slow_work_never_is(monke
             state.ready(threading.Event(), members, lambda: True, tmp_path)
         with pytest.raises(ValueError, match="아무 일도"):   # not ready and doing nothing waits for nothing
             state.ready(threading.Event(), members, lambda: False, tmp_path)
+        # A step named by the path of what it sets up is any length: 123 characters once refused a setup mid-install.
+        wrote(False, ("setup:item:" + "models--facebook--w2v-bert-2.0/snapshots/" * 6 + "config.json", "done", None))
+        assert state.problem(tmp_path) == ""
         (tmp_path / state.STATE).unlink()
         assert "쓰지 않았다" in state.problem(tmp_path)
     finally:
