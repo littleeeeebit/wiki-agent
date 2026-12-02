@@ -28,7 +28,7 @@ router = APIRouter(prefix="/api/onboarding")
 FILE = DATA / "onboarding.json"
 PACKAGES = {"git": "Git.Git", "pwsh": "Microsoft.PowerShell", "gh": "GitHub.cli",
             "claude": "Anthropic.ClaudeCode", "fd": "sharkdp.fd", "jq": "jqlang.jq"}
-KEYS = {"GEMINI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
+KEYS = {"GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
 _lock = threading.RLock()
 _thread: threading.Thread | None = None
 _halt = threading.Event()

@@ -76,6 +76,19 @@ ENDPOINT = (
 PRICE_IN = 0.25
 PRICE_OUT = 1.50
 
+# The translation models with their key and prices (US dollars per million
+# tokens, from each provider's model page on 2026-12-02). `_ask` tries them in
+# this order, and the first one with a key that answers is used. The cache key
+# keeps naming `MODEL`, so a fallback's translation is cached as Gemini's.
+PROVIDERS = (
+    ("GEMINI_API_KEY", MODEL, PRICE_IN, PRICE_OUT),
+    ("TRANSLATE_CLAUDE_API_KEY", "claude-haiku-5-5", 0.10, 0.50),
+    ("TRANSLATE_OPENAI_API_KEY", "gpt-6-luna", 0.10, 0.50),
+)
+# Claude and OpenAI answer a JSON object, not a bare array.
+WRAPPED = {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "string"}}},
+           "required": ["items"], "additionalProperties": False}
+
 # How much longer than its caller a request that goes to the shared cache may
 # keep reading. The caller stops waiting at its deadline; the answer still lands
 # in the cache, so a passage too long to translate within one turn's seconds is
@@ -328,10 +341,17 @@ def setting(name: str) -> str | None:
     return settings.pick(found, name)[0]
 
 
-def api_key() -> str:
-    """The key to spend on one request, or `""` when there is none to spend."""
+def keys() -> list[str]:
+    """Every translation key that is set, in `PROVIDERS` order."""
 
-    return setting("GEMINI_API_KEY") or ""
+    return [key for name, *_ in PROVIDERS if (key := setting(name))]
+
+
+def api_key() -> str:
+    """The first key to spend on, or `""` when there is none to spend."""
+
+    found = keys()
+    return found[0] if found else ""
 
 
 def limit() -> float | None:
@@ -424,13 +444,75 @@ def usage() -> dict:
     return {"month": month(), "usd": usd, "limit": limit()}
 
 
+def _request(name: str, model: str, key: str, system: str, text: str, most: int) -> tuple[str, dict, dict]:
+    """URL, body and auth header of one request to provider `name`."""
+
+    if name == "TRANSLATE_CLAUDE_API_KEY":
+        return "https://api.anthropic.com/v1/messages", {
+            "model": model, "max_tokens": most, "system": system, "thinking": {"type": "disabled"},
+            "messages": [{"role": "user", "content": text}],
+            "output_config": {"format": {"type": "json_schema", "schema": WRAPPED}},
+        }, {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    if name == "TRANSLATE_OPENAI_API_KEY":
+        return "https://api.openai.com/v1/chat/completions", {
+            "model": model, "max_completion_tokens": most, "reasoning_effort": "none",
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
+            "response_format": {"type": "json_schema",
+                                "json_schema": {"name": "translations", "strict": True, "schema": WRAPPED}},
+        }, {"Authorization": f"Bearer {key}"}
+    return ENDPOINT, {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [
+            {"role": "user", "parts": [{"text": text}]}
+        ],
+        # A declared response schema is what makes batching safe: the answer
+        # is an array or it is nothing, so a homegrown separator protocol
+        # that the model could quietly break never has to exist.
+        "generationConfig": {
+            "temperature": 0,
+            "maxOutputTokens": most,
+            "responseMimeType": "application/json",
+            "responseSchema": {"type": "ARRAY", "items": {"type": "STRING"}},
+        },
+    }, {"x-goog-api-key": key}
+
+
+def _billed(name: str, parsed: dict, price_in: float, price_out: float) -> float:
+    if name == "GEMINI_API_KEY":
+        return cost(parsed.get("usageMetadata") or {})
+    used = parsed.get("usage") or {}
+    tokens_in = int(used.get("input_tokens") or used.get("prompt_tokens") or 0)
+    tokens_out = int(used.get("output_tokens") or used.get("completion_tokens") or 0)
+    return (tokens_in * price_in + tokens_out * price_out) / 1_000_000
+
+
+def _answer(name: str, parsed: dict):
+    if name == "GEMINI_API_KEY":
+        parts = parsed["candidates"][0]["content"]["parts"]
+        return json.loads("".join(str(p.get("text") or "") for p in parts))
+    if name == "TRANSLATE_OPENAI_API_KEY":
+        return json.loads(parsed["choices"][0]["message"]["content"])["items"]
+    return json.loads("".join(b.get("text") or "" for b in parsed["content"] if b.get("type") == "text"))["items"]
+
+
 def _ask(system: str, batch: list[str], seconds: float, same_length: bool = True) -> list[str] | None:
-    """One request. `None` for every failure, so callers keep their originals.
-    An answer is an array as long as `batch`, unless `same_length` is off."""
+    """One request, to the first model in `PROVIDERS` with a key that answers.
+    `None` when none did, so callers keep their originals. An answer is an
+    array as long as `batch`, unless `same_length` is off."""
 
     started = time.monotonic()
-    key = api_key()
-    if not key or seconds <= 0 or not batch or not room():
+    for name, model, price_in, price_out in PROVIDERS:
+        key = setting(name)
+        left = seconds - (time.monotonic() - started)
+        if key and (out := _one(name, model, price_in, price_out, key, system, batch, left, same_length)) is not None:
+            return out
+    return None
+
+
+def _one(name: str, model: str, price_in: float, price_out: float, key: str,
+         system: str, batch: list[str], seconds: float, same_length: bool) -> list[str] | None:
+    started = time.monotonic()
+    if seconds <= 0 or not batch or not room():
         return None
     text = json.dumps(batch, ensure_ascii=False)
     # A token is at least a character, so twice the input in characters is
@@ -438,42 +520,23 @@ def _ask(system: str, batch: list[str], seconds: float, same_length: bool = True
     # parse and the originals are kept; the cap is what makes the hold below
     # a ceiling rather than a guess.
     most = 2 * len(text) + 64
-    body = json.dumps(
-        {
-            "systemInstruction": {"parts": [{"text": system}]},
-            "contents": [
-                {"role": "user", "parts": [{"text": text}]}
-            ],
-            # A declared response schema is what makes batching safe: the answer
-            # is an array or it is nothing, so a homegrown separator protocol
-            # that the model could quietly break never has to exist.
-            "generationConfig": {
-                "temperature": 0,
-                "maxOutputTokens": most,
-                "responseMimeType": "application/json",
-                "responseSchema": {"type": "ARRAY", "items": {"type": "STRING"}},
-            },
-        }
-    ).encode("utf-8")
-    request = urllib.request.Request(
-        ENDPOINT,
-        data=body,
-        headers={"Content-Type": "application/json", "x-goog-api-key": key},
-    )
+    url, payload, auth = _request(name, model, key, system, text, most)
+    body = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **auth})
     # Written before the request, not after. A charge recorded after the
     # answer could fail on a lock — the hook and the screen share this file —
     # and the money would be spent with nothing on the books; every later
     # request would then be judged against a month that looked cheaper than
-    # it was. Every byte sent counts as an input token and `maxOutputTokens`
-    # as output — `MODEL` does not think, so nothing else is billed — which
-    # makes the hold the most this request can cost. Not written means not
-    # sent.
+    # it was. Every byte sent counts as an input token and the output cap
+    # as output — no provider's model thinks here, so nothing else is billed —
+    # which makes the hold the most this request can cost. Not written means
+    # not sent.
     #
     # One month for the hold and whatever follows it. A request held on the
     # 30th and settled on the 1st would otherwise leave the hold in the old
     # month and a negative difference in the new one — headroom nobody paid for.
     at = month()
-    held = (len(body) * PRICE_IN + most * PRICE_OUT) / 1_000_000
+    held = (len(body) * price_in + most * price_out) / 1_000_000
     if not charge(held, at):
         return None
     # The hold may have waited on a lock, and that wait came out of the
@@ -500,9 +563,8 @@ def _ask(system: str, batch: list[str], seconds: float, same_length: bool = True
         return None  # it answered, so it was billed; the hold stands
     try:
         # A settlement that fails leaves the hold in place.
-        charge(cost(parsed.get("usageMetadata") or {}) - held, at)
-        parts = parsed["candidates"][0]["content"]["parts"]
-        out = json.loads("".join(str(p.get("text") or "") for p in parts))
+        charge(_billed(name, parsed, price_in, price_out) - held, at)
+        out = _answer(name, parsed)
     except Exception:
         return None
     if not isinstance(out, list) or (same_length and len(out) != len(batch)):

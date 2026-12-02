@@ -174,6 +174,31 @@ def test_a_missing_key_returns_the_input_unchanged(
     assert ko("훅이 조용히 죽는다") == "훅이 조용히 죽는다"
 
 
+def test_a_refused_gemini_falls_to_the_next_model_with_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-02: Gemini's credit ran out and the overlay stopped translating; the next key answers."""
+
+    monkeypatch.setenv("TRANSLATE_CLAUDE_API_KEY", "claude-test-key")
+    monkeypatch.setenv("TRANSLATE_OPENAI_API_KEY", "openai-test-key")
+    sent: list[str] = []
+
+    def http(request, timeout):
+        sent.append(request.full_url)
+        if "googleapis" in request.full_url:
+            raise T.urllib.error.HTTPError(request.full_url, 429, "credit", {}, None)
+        body = json.loads(request.data)
+        assert body["model"] == "claude-haiku-5-5" and request.get_header("X-api-key") == "claude-test-key"
+        batch = json.loads(body["messages"][0]["content"])
+        reply = {"items": ["EN"] * len(batch)}
+        return io.BytesIO(json.dumps({"usage": {"input_tokens": 1_000_000, "output_tokens": 1_000_000},
+                                      "content": [{"type": "text", "text": json.dumps(reply)}]}).encode())
+
+    monkeypatch.setattr(T.urllib.request, "urlopen", http)
+    assert ko("훅이 조용히 죽는다") == "EN"
+    assert [u.split("/")[2] for u in sent] == ["generativelanguage.googleapis.com", "api.anthropic.com"]
+    assert T.usage()["usd"] == pytest.approx(0.10 + 0.50), "billed at Claude's prices; the refused hold is returned"
+    assert T.keys() == ["test-key-not-used", "claude-test-key", "openai-test-key"]
+
+
 def test_the_env_file_outranks_the_variable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
