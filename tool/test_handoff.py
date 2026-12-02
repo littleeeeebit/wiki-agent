@@ -168,6 +168,19 @@ def test_the_authors_turn_shows_in_the_implementers_turn():
         handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
     assert run.events[-1]["text"] == "명세 작성 모델 `opus`의 턴이 실패했다 — CLI unavailable"
 
+    # A turn with values to hide: a clipped tool preview could end mid-secret, so only the tool's name shows.
+    class Clipped(Chat):
+        def say(self, text, halt):
+            yield SimpleNamespace(kind="tool", text="Read · " + "x" * 77 + "fixtureprefix", meta={"tool": "Read"})
+            yield SimpleNamespace(kind="done", text="Go on.", meta={})
+
+    run = Run()
+    run.chat.hide = {"fixtureprefix-suffix": "[N1]"}
+    with patch("agent.ChatSession", Clipped):
+        handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
+    assert run.events[0]["text"] == "명세 작성 모델 `opus` · Read"
+    assert not any("fixtureprefix" in e["text"] for e in run.events)
+
 
 def test_the_author_revises_the_spec_and_its_handoff(task):
     repo, sid = task

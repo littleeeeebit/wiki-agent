@@ -282,14 +282,20 @@ def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
     def show(kind: str, said: str) -> None:
         run.put({"kind": kind, "text": said, "meta": {}, "session_id": run.chat.id, "parent_id": run.chat.parent_id})
 
+    # A tool line is a clipped preview (`_tool_brief`, a result's first 4,000 characters) and a command's output
+    # comes in chunks (`item_id`): a secret cut at either edge passes `Run.put`'s whole-value mask. A turn with
+    # values to hide shows only the tool's name; chunks never go.
+    hidden = bool(getattr(run.chat, "hide", None))
     final, failed = "", ""
     try:
         for ev in chat.say(text_, run.halt):
-            # A command's output streams in chunks (`item_id`): a secret split across two would pass `Run.put`'s
-            # per-event mask, so only whole steps go: what it ran or changed, what it says, its answer. Its words
-            # go as `said`: a `progress` after the implementer's answer empties that answer on the live screen.
-            if ev.kind in ("tool", "progress") and ev.text.strip() and not (ev.meta or {}).get("item_id"):
-                show("tool" if ev.kind == "tool" else "said", f"{who} · {ev.text}")
+            meta = ev.meta or {}
+            if ev.kind == "tool" and ev.text.strip() and not meta.get("item_id"):
+                show("tool", f"{who} · {meta.get('tool') or '도구'}" if hidden else f"{who} · {ev.text}")
+            elif ev.kind == "progress" and ev.text.strip():
+                # Whole text, so the mask holds. As `said`: a `progress` after the implementer's answer would
+                # empty that answer on the live screen.
+                show("said", f"{who} · {ev.text}")
             elif ev.kind == "done":
                 final = ev.text
                 failed = (final or "완료된 답이 없다") if (ev.meta or {}).get("error") else ""
