@@ -81,6 +81,48 @@ def test_assembly_rejects_changed_installer_before_approvable_assets_exist(candi
     assert not (out / "assets").exists()
 
 
+@pytest.mark.parametrize("character", ["a", "\uac00", '"'], ids=["ascii", "utf8", "json-escape"])
+@pytest.mark.parametrize("size", [65_535, 65_536, 65_537])
+def test_assembly_limits_the_entire_serialized_android_feed(candidate, tmp_path, character, size):
+    version, out, windows, updater_key = candidate
+    _, _, latest, apk, feed = public.names(version)
+    apk_path = out / "android" / apk
+    probe = tmp_path / "empty-notes.json"
+    public.write_json(probe, {"version": version, "versionCode": 1018, "size": apk_path.stat().st_size,
+                             "sha256": public.digest(apk_path), "notes": ""})
+    per_character = len(json.dumps(character, ensure_ascii=False).encode("utf-8")) - 2
+    count, remainder = divmod(size - probe.stat().st_size, per_character)
+    manifest = json.loads((windows / latest).read_bytes())
+    manifest["notes"] = character * count + "a" * remainder
+    public.write_json(windows / latest, manifest)
+    args = out, windows, version, 1018, "a" * 40, None, True, desktop.DEFAULT_UPDATE_FEED, updater_key
+    if size > 65_536:
+        with pytest.raises(ValueError, match="65,536-byte limit"):
+            public.write_candidate(*args)
+        assert (out / "staging" / feed).stat().st_size == size
+        assert not (out / "assets").exists()
+    else:
+        public.write_candidate(*args)
+        assert (out / "assets" / feed).stat().st_size == size
+
+
+def test_public_verifier_refuses_an_oversize_legacy_feed_before_network_io(candidate, monkeypatch):
+    version, out, windows, updater_key = candidate
+    public.write_candidate(out, windows, version, 1018, "a" * 40, None, True, desktop.DEFAULT_UPDATE_FEED, updater_key)
+    assets = out / "assets"
+    path = assets / "android-update.json"
+    feed = json.loads(path.read_bytes())
+    feed["notes"] = "a" * 65_536
+    public.write_json(path, feed)
+    receipt_path = assets / "release.json"
+    receipt = json.loads(receipt_path.read_bytes())
+    receipt["sha256"][path.name] = public.digest(path)
+    public.write_json(receipt_path, receipt)
+    monkeypatch.setattr(public, "anonymous_api", lambda *_: pytest.fail("Contacted the public API before validating the feed"))
+    with pytest.raises(ValueError, match="65,536-byte limit"):
+        public.verify_public(out, version, public.digest(receipt_path))
+
+
 @pytest.mark.parametrize("shape", ["extra", "missing", "replacement", "duplicate", "incomplete"])
 def test_public_verifier_rejects_any_inventory_other_than_the_approved_six(candidate, monkeypatch, shape):
     version, out, windows, updater_key = candidate

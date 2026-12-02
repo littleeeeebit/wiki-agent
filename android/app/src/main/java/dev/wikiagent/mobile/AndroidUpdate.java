@@ -24,6 +24,8 @@ import java.io.OutputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
@@ -37,6 +39,7 @@ import javax.net.ssl.HttpsURLConnection;
 public final class AndroidUpdate {
     private static final String RELEASES = "https://github.com/littleeeeebit/wiki-agent/releases/";
     private static final String PRODUCTION_FEED = RELEASES + "latest/download/android-update.json";
+    private static final int MAX_ANDROID_FEED_BYTES = 64 * 1024;
     private static final int MAX_APK = 160 * 1024 * 1024;
 
     public static final class Provider extends FileProvider {}
@@ -56,7 +59,7 @@ public final class AndroidUpdate {
     void check() {
         run("업데이트를 확인하는 중…", "릴리스 정보를 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도하세요.", () -> {
             var bytes = new ByteArrayOutputStream();
-            transfer(new URL(BuildConfig.UPDATE_FEED), bytes, 64 * 1024);
+            transfer(new URL(BuildConfig.UPDATE_FEED), bytes, MAX_ANDROID_FEED_BYTES);
             Release release;
             try { release = new Release(new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8))); }
             catch (JSONException | IOException error) {
@@ -85,10 +88,7 @@ public final class AndroidUpdate {
         }
         run("업데이트를 다운로드하는 중…", "다운로드에 실패했습니다. 연결과 저장 공간을 확인하고 다시 받아 보세요.", () -> {
             var folder = new File(activity.getCacheDir(), "release-update");
-            Files.createDirectories(folder.toPath());
-            var partial = Files.createTempFile(folder.toPath(), "download-", ".apk");
-            var apk = new File(folder, "update.apk");
-            try {
+            var apk = stageDownload(folder.toPath(), partial -> {
                 var digest = MessageDigest.getInstance("SHA-256");
                 try (var output = new DigestOutputStream(Files.newOutputStream(partial), digest)) {
                     if (transfer(release.apkUrl(), output, release.size) != release.size) throw new IOException("APK size");
@@ -97,17 +97,35 @@ public final class AndroidUpdate {
                     throw new Rejected("다운로드한 파일이 릴리스 정보와 다릅니다. 앱을 유지하고 다시 확인하세요.");
                 }
                 verifyArchive(partial.toFile(), release);
-                Files.move(partial, apk.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } finally {
-                Files.deleteIfExists(partial);
-            }
-            var uri = FileProvider.getUriForFile(activity, BuildConfig.APPLICATION_ID + ".updates", apk);
+            });
+            var uri = FileProvider.getUriForFile(activity, BuildConfig.APPLICATION_ID + ".updates", apk.toFile());
             return () -> new AlertDialog.Builder(activity).setTitle("설치 준비 완료")
                     .setMessage(release.version + " APK의 서명을 확인했습니다.")
                     .setNegativeButton("나중에", null).setPositiveButton("설치", (dialog, which) ->
                             launch(new Intent(Intent.ACTION_INSTALL_PACKAGE, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)))
                     .show();
         });
+    }
+
+    // A recreated activity can start while the old worker still owns its partial.
+    static synchronized Path stageDownload(Path folder, Download download) throws Exception {
+        Files.createDirectories(folder);
+        try (var entries = Files.newDirectoryStream(folder, "download-*.apk")) {
+            for (Path entry : entries) {
+                if (entry.getFileName().toString().matches("download-[0-9]+\\.apk")
+                        && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.deleteIfExists(entry);
+                }
+            }
+        }
+        var partial = Files.createTempFile(folder, "download-", ".apk");
+        try {
+            download.writeVerified(partial);
+            return Files.move(partial, folder.resolve("update.apk"),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(partial);
+        }
     }
 
     private void verifyArchive(File file, Release release) throws Exception {
@@ -216,6 +234,7 @@ public final class AndroidUpdate {
         }
     }
 
+    interface Download { void writeVerified(Path partial) throws Exception; }
     private interface Action { Runnable perform() throws Exception; }
 
     private static final class Rejected extends IOException {

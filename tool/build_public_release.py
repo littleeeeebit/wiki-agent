@@ -18,6 +18,8 @@ from verify import Pending, locked
 
 RELEASES = f"https://github.com/{desktop.REPOSITORY}/releases/"
 REPOSITORY_API = f"https://api.github.com/repos/{desktop.REPOSITORY}"
+# AndroidUpdate applies this limit to the whole serialized feed body.
+MAX_ANDROID_FEED_BYTES = 64 * 1024
 MAX_APK = 160 * 1024 * 1024
 
 
@@ -33,6 +35,11 @@ def digest(path: Path) -> str:
 def names(version: str) -> tuple[str, ...]:
     installer = f"wiki-agent_{version}_x64-setup.exe"
     return installer, f"{installer}.sig", "latest.json", f"wiki-agent-{version}.apk", "android-update.json"
+
+
+def check_android_feed(path: Path) -> None:
+    if path.stat().st_size > MAX_ANDROID_FEED_BYTES:
+        raise ValueError(f"Android update feed exceeds the phone's {MAX_ANDROID_FEED_BYTES:,}-byte limit. Shorten the release notes.")
 
 
 def write_candidate(out: Path, windows: Path, version: str, code: int, revision: str,
@@ -57,6 +64,7 @@ def write_candidate(out: Path, windows: Path, version: str, code: int, revision:
     shutil.copyfile(android, stage / apk)
     write_json(stage / android_feed, {"version": version, "versionCode": code, "size": size,
                                      "sha256": digest(stage / apk), "notes": manifest["notes"]})
+    check_android_feed(stage / android_feed)
     write_json(stage / "release.json", {"version": version, "revision": revision, "production": production,
         "windowsPublisher": publisher, "windowsExeSha256": digest(windows / "wiki-agent.exe"),
         "androidVersionCode": code, "androidSignerSha256": (desktop.ROOT / "android/release-signing.sha256").read_text(encoding="utf-8").strip(),
@@ -163,6 +171,7 @@ def verify_public(out: Path, version: str, approved_receipt: str) -> None:
     receipt = json.loads(receipt_bytes)
     if receipt["version"] != version or receipt["production"] is not True or set(receipt["sha256"]) != set(names(version)):
         raise ValueError("Use the complete local production candidate for this public verification")
+    check_android_feed(assets / "android-update.json")
     if anonymous_revision(version) != receipt["revision"]:
         raise ValueError(f"Public tag v{version} does not resolve to the approved source commit")
     public_inventory(version, {*names(version), "release.json"})
