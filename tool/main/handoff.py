@@ -285,8 +285,11 @@ def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
     final, failed = "", ""
     try:
         for ev in chat.say(text_, run.halt):
-            if ev.kind in ("tool", "progress") and ev.text.strip():
-                show(ev.kind, f"{who} · {ev.text}")
+            # A command's output streams in chunks (`item_id`): a secret split across two would pass `Run.put`'s
+            # per-event mask, so only whole steps go: what it ran or changed, what it says, its answer. Its words
+            # go as `said`: a `progress` after the implementer's answer empties that answer on the live screen.
+            if ev.kind in ("tool", "progress") and ev.text.strip() and not (ev.meta or {}).get("item_id"):
+                show("tool" if ev.kind == "tool" else "said", f"{who} · {ev.text}")
             elif ev.kind == "done":
                 final = ev.text
                 failed = (final or "완료된 답이 없다") if (ev.meta or {}).get("error") else ""
@@ -294,6 +297,10 @@ def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
                     show("said", f"{who}의 답\n\n{final}")
             elif ev.kind == "error":
                 failed = ev.text
+    except Exception as exc:   # the CLI did not start: shown, and still the person's to settle (`escalated`)
+        show("said", f"{who}의 턴이 실패했다 — {exc}")
+        raise
+    else:
         if failed:
             show("said", f"{who}의 턴이 실패했다 — {failed}")
     finally:
