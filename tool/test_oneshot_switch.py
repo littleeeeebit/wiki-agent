@@ -35,7 +35,7 @@ def stopped(**more) -> None:
     oneshot_spec.store("budget").stop("block", "모델 턴이 실패했다 — Claude 구독이 끝났다")
 
 
-def test_a_stopped_run_takes_new_models_and_its_work_cell_and_reviewer_follow(world, logins):
+def test_a_stopped_run_takes_new_models_and_its_work_cell_and_reviewer_follow(world, logins):  # noqa: F811
     stopped()
     oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
     spec = specs.load("budget", oneshot.BRANCH)
@@ -45,7 +45,7 @@ def test_a_stopped_run_takes_new_models_and_its_work_cell_and_reviewer_follow(wo
     assert spec["oneshot"]["stopped"]["reason"] == "block"   # the switch never resumes: `[재개]` does
 
 
-def test_a_switch_is_refused_while_a_turn_runs_with_nothing_changed_or_on_a_logged_out_cli(world, logins):
+def test_a_switch_is_refused_while_a_turn_runs_with_nothing_changed_or_on_a_logged_out_cli(world, logins):  # noqa: F811
     oneshot_spec.saved("budget", oneshot={"models": BEFORE, "working": "build"})
     with pytest.raises(HTTPException) as running:
         oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
@@ -62,7 +62,7 @@ def test_a_switch_is_refused_while_a_turn_runs_with_nothing_changed_or_on_a_logg
     assert o()["models"] == BEFORE and not o().get("switched")
 
 
-def test_the_new_model_gets_the_record_once_and_the_next_turn_goes_on_without_it(world, logins):
+def test_the_new_model_gets_the_record_once_and_the_next_turn_goes_on_without_it(world, logins):  # noqa: F811
     stopped(gate="pytest -q", contract=["tests/test_budget.py"],
             reviews=[{"verdict": "changes", "findings": [{"severity": "P1", "location": "app.py:3", "reason": "합계가 틀린다"}]}])
     oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
@@ -86,7 +86,7 @@ def test_the_new_model_gets_the_record_once_and_the_next_turn_goes_on_without_it
     assert o()["answering"]["split"] == AFTER["spec"]
 
 
-def test_a_run_past_its_pr_switches_only_while_its_work_is_stopped(world, logins):
+def test_a_run_past_its_pr_switches_only_while_its_work_is_stopped(world, logins):  # noqa: F811
     oneshot_spec.saved("budget", oneshot={"models": BEFORE, "stage": "done"})
     with pytest.raises(HTTPException):
         oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
@@ -97,7 +97,7 @@ def test_a_run_past_its_pr_switches_only_while_its_work_is_stopped(world, logins
     assert specs.load("budget", oneshot.BRANCH)["reviewer"] == AFTER["review"]
 
 
-def test_the_handoff_keeps_the_stop_after_resume_clears_it_and_lists_the_runs_commits(world, logins):
+def test_the_handoff_keeps_the_stop_after_resume_clears_it_and_lists_the_runs_commits(world, logins):  # noqa: F811
     import subprocess
     base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=world, capture_output=True, text=True).stdout.strip()
     subprocess.run(["git", "commit", "--allow-empty", "-m", "add the ledger"], cwd=world, check=True, capture_output=True)
@@ -112,7 +112,7 @@ def test_the_handoff_keeps_the_stop_after_resume_clears_it_and_lists_the_runs_co
         assert line in text, line
 
 
-def test_a_switch_saved_meanwhile_or_a_live_deep_search_refuses_the_switch(world, logins):
+def test_a_switch_saved_meanwhile_or_a_live_deep_search_refuses_the_switch(world, logins):  # noqa: F811
     import threading
     stopped()
 
@@ -136,7 +136,7 @@ def test_a_switch_saved_meanwhile_or_a_live_deep_search_refuses_the_switch(world
     assert busy.value.status_code == 409
 
 
-def test_a_review_loop_repair_carries_the_handoff_once_and_another_spec_none(world, logins):
+def test_a_review_loop_repair_carries_the_handoff_once_and_another_spec_none(world, logins):  # noqa: F811
     stopped(stage="done")
     oneshot_spec.saved("budget", stopped={"reason": "review", "detail": "리뷰어가 멈췄다"})
     oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
@@ -148,7 +148,7 @@ def test_a_review_loop_repair_carries_the_handoff_once_and_another_spec_none(wor
     assert oneshot_switch.carried({"repo": "other"})[0] == ""
 
 
-def test_a_proposal_is_not_handed_over_as_approved_and_a_failing_history_leaves_the_handoff_whole(world, logins):
+def test_a_proposal_is_not_handed_over_as_approved_and_a_failing_history_leaves_the_handoff_whole(world, logins):  # noqa: F811
     stopped(stage="build", design={"kind": "web"})   # a design with no `design_head` is still a proposal
     oneshot_spec.saved("budget", start_head="0" * 40)
     oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")   # the stub renders no view
@@ -157,7 +157,7 @@ def test_a_proposal_is_not_handed_over_as_approved_and_a_failing_history_leaves_
     assert "approved design" not in text and "Stage now: `build`" in text and "Claude 구독이 끝났다" in text
 
 
-def test_a_switch_waits_for_the_owners_worktree_turn_and_a_failed_acknowledgement_stays_owed(world, logins):
+def test_a_switch_waits_for_the_owners_worktree_turn_and_a_failed_acknowledgement_stays_owed(world, logins):  # noqa: F811
     from main import work
     stopped()
     tree = str(Path(specs.load("budget", oneshot.BRANCH)["worktree"]))
@@ -182,7 +182,7 @@ def test_a_run_record_whose_bootstrap_made_the_spec_takes_no_switch():
     assert oneshot_switch.ending("r-none") is False   # only the owner's `[재개]` moves it: the screen polls nothing
 
 
-def test_past_the_pr_the_review_loops_stop_reads_on_while_a_turn_holds_the_tree(world, logins):
+def test_past_the_pr_the_review_loops_stop_reads_on_while_a_turn_holds_the_tree(world, logins):  # noqa: F811
     from main import work
     stopped(stage="done", stopped=None)
     oneshot_spec.saved("budget", stopped={"reason": "review", "detail": "리뷰어가 멈췄다"})
@@ -194,7 +194,7 @@ def test_past_the_pr_the_review_loops_stop_reads_on_while_a_turn_holds_the_tree(
     assert (view["switchable"], view["ending"]) == (True, False)
 
 
-def test_a_spec_switch_lets_a_design_revision_run_on_the_new_spec_model(world, logins):
+def test_a_spec_switch_lets_a_design_revision_run_on_the_new_spec_model(world, logins):  # noqa: F811
     from main import oneshot_tell
     stopped(design_author={"model": "fable", "effort": "high"})
     oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")
@@ -202,7 +202,7 @@ def test_a_spec_switch_lets_a_design_revision_run_on_the_new_spec_model(world, l
     assert oneshot.role_config("design", oneshot_tell.authored(oneshot_spec.store("budget")))["model"] == "codex:gpt-6.2-sol"
 
 
-def test_a_spec_switch_sends_a_builds_escalation_to_the_new_spec_model_and_keeps_the_recorded_author(world, logins):
+def test_a_spec_switch_sends_a_builds_escalation_to_the_new_spec_model_and_keeps_the_recorded_author(world, logins):  # noqa: F811
     from main import handoff
     stopped(stage="build", design_head="0" * 40)
     oneshot_spec.saved("budget", author={"model": "fable", "effort": "high"})   # pinned at the R1 approval
@@ -217,7 +217,7 @@ def test_a_spec_switch_sends_a_builds_escalation_to_the_new_spec_model_and_keeps
     assert handoff.author_of({**spec, "oneshot": {**spec["oneshot"], "models": {**AFTER, "spec": default}}}) == default
 
 
-def test_a_legacy_approved_spec_keeps_the_route_it_had_and_a_refused_answer_keeps_the_handoff(world, logins):
+def test_a_legacy_approved_spec_keeps_the_route_it_had_and_a_refused_answer_keeps_the_handoff(world, logins):  # noqa: F811
     from main import handoff
     stopped(stage="build", design_head="0" * 40, design_author={"model": "fable", "effort": "high"})   # no `author`
     oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**{**AFTER, "spec": {"model": "", "effort": ""}}),
@@ -232,14 +232,14 @@ def test_a_legacy_approved_spec_keeps_the_route_it_had_and_a_refused_answer_keep
     assert handoff.author_of(earlier) == {} and handoff.author_of({**earlier, "author": {"model": "fable"}}) == {"model": "", "effort": ""}
 
 
-def test_a_legacy_spec_with_no_route_gets_none_from_a_switch(world, logins):
+def test_a_legacy_spec_with_no_route_gets_none_from_a_switch(world, logins):  # noqa: F811
     from main import handoff
     stopped(stage="build", design_head="0" * 40, models={**BEFORE, "spec": {"model": "", "effort": ""}})
     oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")
     assert handoff.author_of(specs.load("budget", oneshot.BRANCH)) == {}
 
 
-def test_a_spec_switch_gives_no_route_to_a_finished_task_that_had_none(world, logins):
+def test_a_spec_switch_gives_no_route_to_a_finished_task_that_had_none(world, logins):  # noqa: F811
     from main import handoff
     stopped(stage="done")
     oneshot_spec.saved("budget", stopped={"reason": "review", "detail": "리뷰어가 멈췄다"})
