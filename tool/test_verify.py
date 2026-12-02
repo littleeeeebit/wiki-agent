@@ -164,9 +164,10 @@ def test_a_request_recorded_for_a_workflow_without_dispatch_runs_the_local_check
         with pytest.raises(ci.Pending, match="이미 기록"):
             ci.final(hosted_repo, "main")
     monkeypatch.setattr(ci, "triggers", read)
-    judged = []
-    proof = ci.final(hosted_repo, "main", judge=lambda *_: judged.append(1) or {"ok": True, "head": HEAD})
-    assert proof["backend"] == "local" and judged and len(dispatches) == 1
+    with pytest.raises(ci.Failure):
+        ci.final(hosted_repo, "main", judge=lambda *_: {"ok": False, "code": 1})
+    proof = ci.final(hosted_repo, "main", again=("failed",), judge=lambda *_: {"ok": True, "head": HEAD})
+    assert proof["backend"] == "local" and len(dispatches) == 1   # the retry kept the request's mark
     monkeypatch.setattr(ci, "identity", lambda *_: (HEAD, BASE, "a record changed"))   # a new receipt, same request
     with pytest.raises(ci.Pending, match="이미 기록"):
         ci.final(hosted_repo, "main")
@@ -244,7 +245,7 @@ def test_unchanged_round_is_reused_and_changed_environment_is_not(hosted_repo, m
     ("PRIVATE", True, "workflow_dispatch", "local"), ("PUBLIC", False, "workflow_dispatch", "local"),
     ("PUBLIC", True, "workflow_dispatch", "ci"), ("PUBLIC", True, "[push, pull_request]", "local"),
     ("PUBLIC", True, "[push, pull_request]  # workflow_dispatch disabled", "local"),
-    ("PUBLIC", True, '"workflow\\u005fdispatch"', "ci"), ("PUBLIC", True, "{push: {}, workflow_dispatch: {inputs: {}}}", "ci")])
+    ("PUBLIC", True, '"workflow\\u005fdispatch"', "ci"), ("PUBLIC", True, "[[push]]", "local"), ("PUBLIC", True, "{push: {}, workflow_dispatch: {inputs: {}}}", "ci")])
 def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path, monkeypatch, visibility, active, on,
                                                                         expected):
     calls = []

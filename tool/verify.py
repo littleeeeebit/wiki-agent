@@ -163,7 +163,8 @@ def triggers(path):
         events = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader).get("on")
     except (OSError, yaml.YAMLError, AttributeError):
         return None
-    return {events} if isinstance(events, str) else set(events or ())
+    names = [events] if isinstance(events, str) else list(events or ())
+    return set(names) if all(isinstance(name, str) for name in names) else None
 
 
 def dispatchable(path):
@@ -419,7 +420,8 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
             # Keep the original attempt; a recorded reason is required for an intentional retry.
             history = [*record.get("history", []), {k: v for k, v in record.items() if k != "history"}]
             record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local",
-                      "history": history, "retry_reason": retry_reason}
+                      "history": history, "retry_reason": retry_reason,
+                      **({"requested": record["requested"]} if record.get("requested") else {})}
         if halt.is_set() or time.monotonic() >= deadline:
             raise Pending("최종 검사 시작 전에 중단됐습니다")
         if noted:
