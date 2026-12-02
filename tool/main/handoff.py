@@ -334,15 +334,12 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
 
 
 def served(spec: dict, ts: float) -> bool:
-    """Whether the escalation at `ts` left an answer, or a proposal held for the person, on record: a switched spec
-    model's handoff has then served. Refused, failed or stopped, the next spec turn carries it again."""
+    """Whether the escalation at `ts` left an applied answer on record: a switched spec model's handoff has then
+    served. Refused, failed, stopped or held for the person, the next spec turn carries it again."""
 
     mine = [e for e in spec.get("escalations") or [] if e.get("ts") == ts]
-    answer = (mine[-1].get("answer") or {}) if mine else {}
-    if answer.get("kind") == "person" and answer.get("proposed") == "guidance":   # held for the person unchecked
-        value = answer.get("value")
-        return isinstance(value, dict) and isinstance(value.get("text"), str) and bool(value["text"].strip())
-    return bool(mine) and answer.get("kind") not in ("refused", "failed", "stopped")
+    # Only an answer `applied` put into effect: a proposal held for the person is unchecked, so the handoff waits.
+    return bool(mine) and (mine[-1].get("answer") or {}).get("kind") in ("guidance", "spec-update")
 
 
 

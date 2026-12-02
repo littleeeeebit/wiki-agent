@@ -225,11 +225,9 @@ def test_a_legacy_approved_spec_keeps_the_route_it_had_and_a_refused_answer_keep
     spec = specs.load("budget", oneshot.BRANCH)
     assert handoff.author_of(spec) == {"model": "", "effort": ""}   # the route it had, on the CLI default
     record = lambda kind: {"escalations": [{"ts": 1, "answer": {"kind": kind}}]}   # noqa: E731
-    assert [handoff.served(record(k), 1) for k in ("refused", "stopped", "failed", "guidance", "person")] == \
-        [False, False, False, True, True]   # only a recorded answer or proposal takes the handoff
+    assert [handoff.served(record(k), 1) for k in ("refused", "stopped", "failed", "person", "guidance", "spec-update")] \
+        == [False, False, False, False, True, True]   # only an applied answer takes the handoff
     assert handoff.served({}, 1) is False
-    blank = {"escalations": [{"ts": 1, "answer": {"kind": "person", "proposed": "guidance", "value": {"text": " "}}}]}
-    assert handoff.served(blank, 1) is False   # an empty proposal held for the owner serves nothing
     earlier = {**spec, "oneshot": {**spec["oneshot"], "spec_switched": True}}   # an earlier build's flag: no route
     assert handoff.author_of(earlier) == {} and handoff.author_of({**earlier, "author": {"model": "fable"}}) == {"model": "", "effort": ""}
 
