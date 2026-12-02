@@ -225,13 +225,14 @@ def configured(spec: dict) -> dict:
 
     if spec.get("oneshot"):
         return {}
-    from fastapi import HTTPException
+    from common import errorlog
 
     from . import channels, query
     focus = (spec.get("source") or {}).get("focus")   # an adopted PR's "pr" or a release repair's is no channel
     try:
         cfg = query.config(focus if focus in channels.BY_ID else "next", spec["repo"])
-    except HTTPException:   # the Codex list unreadable: the person, as before
+    except Exception as exc:  # noqa: BLE001 — the Codex list or a malformed saved pick: the person, as before
+        errorlog.record("handoff.configured", exc)
         return {}
     return {"model": cfg.get("model") or "", "effort": cfg.get("effort") or ""}
 

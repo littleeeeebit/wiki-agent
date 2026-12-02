@@ -176,10 +176,12 @@ def test_no_count_of_author_answers_stops_the_task(task):
             assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
         assert config.call_args[0] == ("next", "proj")
     from fastapi import HTTPException
-    specs.update("proj", sid, escalations=[], fault=None)
-    with patch("main.query.config", side_effect=HTTPException(503, "codex list")), patch.object(handoff, "ask") as ask:
-        assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
-    assert not ask.called and "기록돼 있지 않다" in specs.load("proj", sid)["fault"]
+    # The Codex list unreadable, or a saved pick malformed (`"model": null`): the person, as before.
+    for unreadable in (HTTPException(503, "codex list"), AttributeError("'NoneType' object has no attribute")):
+        specs.update("proj", sid, escalations=[], fault=None)
+        with patch("main.query.config", side_effect=unreadable), patch.object(handoff, "ask") as ask:
+            assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
+        assert not ask.called and "기록돼 있지 않다" in specs.load("proj", sid)["fault"]
     # An unfinished oneshot approved before its approval kept the author asks the spec model its run pinned, and
     # only from a turn its stage's check owns: never a person's turn, never one at an owner gate.
     fixed, approved = {"model": "fable", "effort": "high"}, {"stage": "build", "design_head": "abc"}
