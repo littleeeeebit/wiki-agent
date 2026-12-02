@@ -52,10 +52,15 @@ def test_views_read_at_once_wait_on_one_login_check(logins):  # noqa: F811
         for reader in readers:
             reader.start()
         time.sleep(0.2)
+        # Another provider's check never waits behind it.
+        claude = threading.Thread(target=oneshot_switch.logged_in, args=("claude",))
+        claude.start()
+        time.sleep(0.2)
+        assert asked == ["codex", "claude"]
         gate.set()
-        for reader in readers:
+        for reader in [*readers, claude]:
             reader.join(5)
-    assert asked == ["codex"]
+    assert asked == ["codex", "claude"]
 
 
 def failing(said: str):
@@ -116,6 +121,14 @@ def test_the_deep_search_model_set_on_the_card_is_the_runs_own_and_carries_no_ha
     # Emptied alone, it is a change: nothing is kept and the deep search reads its settings as before.
     oneshot_switch.switch_spec("budget", oneshot.Models(**{**BEFORE, "review": opus}))
     assert "research" not in o()["models"] and o()["models"]["review"] == opus
+    # Cleared to settings whose Codex default needs a model list that cannot be read: refused with why, kept as is.
+    oneshot_switch.switch_spec("budget", oneshot.Models(**{**BEFORE, "review": opus, "research": opus}))
+    with patch.object(oneshot_research, "settings", lambda: {"deep_model": "", "deep_effort": ""}), \
+            patch.object(oneshot_research.channels, "codex_models", side_effect=RuntimeError("catalogue down")), \
+            pytest.raises(oneshot_switch.HTTPException) as refused:
+        oneshot_switch.switch_spec("budget", oneshot.Models(**{**BEFORE, "review": opus}))
+    assert refused.value.status_code == 409 and "catalogue down" in refused.value.detail
+    assert o()["models"]["research"] == opus
 
 
 def test_an_auto_deep_search_whose_codex_was_lost_stops_the_run_as_provider(world, logins):  # noqa: F811

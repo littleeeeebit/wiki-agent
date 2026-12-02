@@ -458,12 +458,14 @@ def main():
         page.get_by_role("button", name="모델 바꾸기").click()
         expect(page.get_by_role("group", name="리뷰 모델").get_by_role("combobox", name="모델")).to_contain_text("Opus")
         expect(page.get_by_role("group", name="딥서칭 모델").get_by_role("combobox", name="모델")).to_contain_text("Opus")
+        views["stopped-demo"]["lost"] = None   # the view this save answers with no longer offers anything
         page.get_by_role("button", name="바꾸기", exact=True).click()
         expect(page.get_by_role("button", name="모델 바꾸기")).to_be_visible()
         assert posted[-1][2]["review"]["model"] == "opus" and posted[-1][2]["research"]["model"] == "opus", posted[-1]
         assert posted[-1][2]["build"]["model"] == "opus", posted[-1]   # the roles not lost stay as they were
-        # Once the run holds a deep-search model, a later switch shows its row too, so a save never drops it unseen.
-        views["stopped-demo"]["lost"] = None
+        # Once the run holds a deep-search model, a later switch shows its row too, so a save never drops it unseen;
+        # the note gone first shows the view read is the one without the offer.
+        expect(page.get_by_role("status").filter(has_text="로그인이 끊겼다")).to_have_count(0)
         page.get_by_role("button", name="모델 바꾸기").click()
         expect(page.get_by_role("group", name="딥서칭 모델").get_by_role("combobox", name="모델")).to_contain_text("Opus")
         page.get_by_role("button", name="취소").click()

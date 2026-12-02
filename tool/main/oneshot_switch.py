@@ -28,7 +28,7 @@ ROLE_OF = {"spec": "spec", "build": "build", "review": "review", "critic": "crit
            "research": "research"}
 LOGIN_TTL = 60   # a `provider` stop's card reads the logins on every poll, the CLIs at most once a minute
 _logins: dict[str, tuple[float, bool]] = {}
-_login_lock = threading.Lock()
+_login_locks: dict[str, threading.Lock] = {}
 
 
 def provider_ready(model: str) -> str:
@@ -109,7 +109,7 @@ def logged_in(who: str) -> bool:
     """`setup_chat.logged_in`, the switch's own check, read again at most once in `LOGIN_TTL`; a CLI that cannot
     say counts as logged out."""
 
-    with _login_lock:   # views read at once wait on one check, never start a second
+    with _login_locks.setdefault(who, threading.Lock()):   # views read at once wait on one check per provider
         at, ok = _logins.get(who, (float("-inf"), False))
         if time.monotonic() - at > LOGIN_TTL:
             try:
@@ -181,7 +181,11 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
         raise HTTPException(400, "바뀐 모델이 없다")
     probe = SimpleNamespace(get=lambda: {"models": models})   # what each changed group's turns will run on
     for group in changed:
-        if why := provider_ready(str(oneshot.role_config(ROLE_OF[group], probe).get("model") or "")):
+        try:
+            model = str(oneshot.role_config(ROLE_OF[group], probe).get("model") or "")
+        except Exception as exc:  # noqa: BLE001 -- a model list unread (a cleared deep search's Codex default) is a reason
+            raise HTTPException(409, f"{group} 모델을 정하지 못했다 — {exc}") from exc
+        if why := provider_ready(model):
             raise HTTPException(409, why)
     # Read again, as one step with the Review Loop's own move of the spec (`loop.kick` holds `specs._files`):
     # a `[재개]` pressed during the login check wins, and so does another switch saved meanwhile.
