@@ -17,7 +17,6 @@ from common import errorlog
 
 from . import channels, oneshot, oneshot_screens, oneshot_sheet, oneshot_spec, specs
 from .oneshot_files import git
-from .query import _lock as work_lock, hold
 
 router = APIRouter()
 MAX_FINDINGS = 30
@@ -64,12 +63,25 @@ def checked(body: oneshot.Models) -> dict:
     return models
 
 
-def switchable(o: dict, key: str, spec: dict | None = None) -> bool:
-    """A run no turn runs in: stopped before its PR, or past it with the work stopped. A live worker of the run or
-    of its deep search (started before its state moves) is a turn too. The screen and the switch both ask this."""
+def ending(key: str, spec: dict | None = None) -> bool:
+    """A turn the record's marks do not show: a live worker of the run or of its deep search (started before its
+    state moves, or still ending after it saved a stop), or a turn holding the spec's worktree (the owner's own,
+    `work.chat`). Only its end clears it, so the screen reads again while it lasts."""
 
+    from . import work   # it imports this module's neighbours
     keys = (key, *([f"research:{spec['repo']}"] if spec else []))
     if any((t := oneshot._workers.get(k)) is not None and t.is_alive() for k in keys):
+        return True
+    # ponytail: read without the worktree lock, whose waiters take the spec lock this save holds; a turn starting
+    # in the instant between this read and the save runs on the models it read, and the next turn on the new ones.
+    return bool(spec and spec.get("worktree") and str(Path(spec["worktree"])) in work._busy)
+
+
+def switchable(o: dict, key: str, spec: dict | None = None) -> bool:
+    """A run no turn runs in: stopped before its PR, or past it with the work stopped, and nothing `ending`.
+    The screen and the switch both ask this."""
+
+    if ending(key, spec):
         return False
     if o.get("working") or o.get("inflight") or (o.get("research") or {}).get("state") in ("dossier", "research", "rebut"):
         return False
@@ -94,19 +106,6 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
     for group in changed:
         if why := provider_ready(str(oneshot.role_config(ROLE_OF[group], probe).get("model") or "")):
             raise HTTPException(409, why)
-    # The worktree is held while the switch saves, as a turn holds it, so the owner's own turn there (`work.chat`)
-    # and this save never overlap; one already running refuses the switch.
-    from . import work   # it imports this module's neighbours
-    tree = oneshot_spec.spec_of(spec_repo).get("worktree") if spec_repo else ""
-    release = hold(work._busy, work_lock, str(tree), "작업트리에서 턴이 돌고 있다 — 끝난 뒤 바꾼다") if tree else None
-    try:
-        return saving(store, models, before, changed, spec_repo)
-    finally:
-        if release:
-            release()
-
-
-def saving(store: oneshot.Store, models: dict, before: dict, changed: list, spec_repo: str) -> dict:
     # Read again, as one step with the Review Loop's own move of the spec (`loop.kick` holds `specs._files`):
     # a `[재개]` pressed during the login check wins, and so does another switch saved meanwhile.
     with oneshot._lock, specs._files:
@@ -234,7 +233,8 @@ def document(store: oneshot.Store) -> str:
     return "\n".join(out)
 
 
-oneshot_spec.VIEWS.append(lambda spec: {"switchable": switchable(spec["oneshot"], f"spec:{spec['repo']}", spec)})
+oneshot_spec.VIEWS.append(lambda spec: {"switchable": switchable(spec["oneshot"], f"spec:{spec['repo']}", spec),
+                                        "ending": ending(f"spec:{spec['repo']}", spec)})
 
 
 @router.post("/api/oneshot/{rid}/models")

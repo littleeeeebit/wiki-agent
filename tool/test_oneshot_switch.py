@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -158,11 +159,15 @@ def test_a_proposal_is_not_handed_over_as_approved_and_a_failing_history_leaves_
 def test_a_switch_waits_for_the_owners_worktree_turn_and_a_failed_acknowledgement_stays_owed(world, logins):
     from main import work
     stopped()
-    tree = str(specs.load("budget", oneshot.BRANCH)["worktree"])
-    with patch.dict(work._busy, {tree: object()}), pytest.raises(HTTPException) as busy:
-        oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
+    tree = str(Path(specs.load("budget", oneshot.BRANCH)["worktree"]))
+    with patch.dict(work._busy, {tree: object()}):
+        view = oneshot_spec.view(oneshot_spec.spec_of("budget"))
+        assert (view["switchable"], view["ending"]) == (False, True)   # the screen reads on until the turn ends
+        with pytest.raises(HTTPException) as busy:
+            oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
     assert busy.value.status_code == 409 and not o().get("switched")
     oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
+    assert tree not in work._busy   # the switch never takes the tree, so no queued instruction waits on it
     store = oneshot_spec.store("budget")
     with patch.object(store, "put", side_effect=OSError("disk full")):
         oneshot_switch.taken(store, "build")   # logged, never raised into the sent turn's cleanup
@@ -172,3 +177,4 @@ def test_a_switch_waits_for_the_owners_worktree_turn_and_a_failed_acknowledgemen
 def test_a_run_record_whose_bootstrap_made_the_spec_takes_no_switch():
     assert oneshot_switch.switchable({"stopped": {"reason": "restart"}, "steps": {}}, "r-none") is True
     assert oneshot_switch.switchable({"stopped": {"reason": "restart"}, "steps": {"spec": 1}}, "r-none") is False
+    assert oneshot_switch.ending("r-none") is False   # only the owner's `[재개]` moves it: the screen polls nothing

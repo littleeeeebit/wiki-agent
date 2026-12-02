@@ -21,6 +21,7 @@ export type OneshotRun = {
   /** The model each step's last accepted turn ran on; no turn runs and the switch is open (plan 21a). */
   answering?: Record<string, Role | null>
   switchable?: boolean
+  ending?: boolean   // a worker still ending after its stop: the card reads again until the switch opens
   picked: string
   intent: { restated: string; kind: string; kinds?: string[]; name: string; users: string; first_screen: string
     unsupported?: boolean } | null

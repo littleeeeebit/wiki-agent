@@ -1301,6 +1301,16 @@ def test_a_handoff_still_owed_and_who_did_the_steps_go_on_into_the_spec(world):
     assert (o["switched"], o["answering"]) == (owed, did)
 
 
+def test_a_resumed_bootstrap_carries_a_switch_saved_after_it_made_the_spec(world):
+    run = finished(world, made(world, models=MODELS))
+    other = {**MODELS, "build": {"model": "codex:gpt-6.2-sol", "effort": ""}}
+    owed = {"ts": 1, "roles": ["build"], "stopped": None}
+    oneshot.s_spec({**run, "models": other, "switched": owed})   # the step reruns: a stop left it unrecorded
+    spec = specs.load("budget-tracker", oneshot.BRANCH)
+    assert (spec["oneshot"]["models"], spec["oneshot"]["switched"]) == (other, owed)
+    assert spec["cell"] == {**other["build"], "fast": False}
+
+
 def test_the_spec_holds_the_runs_models_and_its_work_cell_never_moves(world):
     rid = made(world, models=MODELS)
     finished(world, rid)

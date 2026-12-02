@@ -182,6 +182,8 @@ export type SpecView = SpecSummary & {
   proposal?: { ts: number; text: string; condition: string } | null
   /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
   switchable?: boolean
+  /** A worker still ending, or a turn holding the worktree: the switch waits for it, so the screen reads on. */
+  ending?: boolean
   oneshot: {
     sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
     /** The model each role's last accepted turn ran on. */

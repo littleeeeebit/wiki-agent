@@ -891,6 +891,9 @@ def s_spec(run: dict) -> None:
                                 **({"models": run["models"]} if run.get("models") else {}),
                                 # a handoff still owed and who did the steps so far go on with the run (plan 21a)
                                 **{k: run[k] for k in ("switched", "answering") if run.get(k)}}})
+    elif run.get("models"):   # made before a stop that left the step unrecorded: a switch saved since goes in too
+        specs.save({**spec, "cell": {**run["models"]["build"], "fast": False}, "reviewer": run["models"]["review"],
+                    "oneshot": {**spec["oneshot"], **{k: run[k] for k in ("models", "switched", "answering") if run.get(k)}}})
 
 
 SUBSTEPS = {"recheck": s_recheck, "folder": s_folder, "files": s_files, "commit": s_commit, "register": s_register,
@@ -1042,6 +1045,7 @@ def view(run: dict) -> dict:
     from . import oneshot_switch   # it imports this module
     return {**{k: v for k, v in run.items() if k != "license_text"}, "profile": current(run.get("profile")),
             "switchable": not run.get("committed") and oneshot_switch.switchable(run, run["id"]),
+            "ending": oneshot_switch.ending(run["id"]),
             "errors": errors, "warnings": warnings, "schema": schema(kinds), "steps_order": list(STEPS), **hub,
             **({"devices": DEVICES, "toolchain": oneshot_android.status()} if "android" in kinds else {})}
 

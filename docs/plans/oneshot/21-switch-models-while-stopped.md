@@ -52,14 +52,14 @@ Two endpoints, one per store, both taking `Models`:
 
 Both refuse with 409 unless no turn runs (`oneshot_switch.switchable`):
 
-- No worker of the run, and no deep-search worker, is alive. A deep search is a worker before its state moves.
+- Nothing is `ending` (`oneshot_switch.ending`): no worker of the run or of its deep search is alive (a deep search is a worker before its state moves), and no turn holds the spec's worktree, such as the owner's own turn there. The switch never takes the worktree itself, so an instruction queued for it is dispatched as before.
 - Before the PR, the run is stopped, nothing is `working`, no `inflight` charge is pending and no deep search runs.
 - Past the PR (`stage` `done`), the spec's own work is stopped.
-- A run record whose bootstrap already made the spec is not switchable: the spec took its models, and `[재개]` only commits. The switch is made on the spec once the run moves.
+- A run record whose bootstrap recorded the spec step is not switchable: the spec took its models, and `[재개]` only commits. The switch is made on the spec once the run moves. A bootstrap stopped after making the spec but before recording the step runs the step again, and that run writes the run's models, `switched` and `answering` into the spec it made.
 
-A spec's switch holds its worktree while it saves, as a turn holds it, so the owner's own turn in that worktree and the save never overlap; a turn already running there refuses the switch. The second read and the save hold `oneshot._lock` and `specs._files`, the lock the Review Loop moves the spec under, so a `[재개]` there wins. A switch saved by another window during the login check also wins: models that differ from the first read are refused.
+The second read and the save hold `oneshot._lock` and `specs._files`, the lock the Review Loop moves the spec under, so a `[재개]` there wins. A switch saved by another window during the login check also wins: models that differ from the first read are refused.
 
-Both views carry `switchable`, and the screen shows `[모델 바꾸기]` only then: on the stopped card before the commit point, on a spec's stopped card, on the held board, on the measurement screen and on the summary past the PR. A stop saved while its worker is still ending reads as not switchable, so the screen reads again until it is. A run record past its commit point refuses the run-store switch, since its turns are the spec's.
+Both views carry `switchable` and `ending`, and the screen shows `[모델 바꾸기]` only when switchable: on the stopped card before the commit point, on a spec's stopped card, on the held board, on the measurement screen and on the summary past the PR. While a stopped run is `ending`, the list and the open card read again until it ends; a stop only the owner can move is not read again. A run record past its commit point refuses the run-store switch, since its turns are the spec's.
 
 Before writing, each changed group's model, as `role_config` resolves it, must have its CLI report a login (`setup_chat.logged_in`: `claude auth status`, `codex login status`). A Codex model must also be in the model list. Neither check calls a model. A DeepSeek model runs on the relay's key and is not checked. A subscription that ended while the CLI stays logged in passes this check, and the first turn stops as in 21c.
 
