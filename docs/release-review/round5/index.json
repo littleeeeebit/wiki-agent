@@ -38,22 +38,23 @@
     "node": "24.18.0",
     "exitCode": 0
   },
+  "artifactDigests": "SHA-256 of the committed Git blob bytes, with LF line endings.",
   "artifacts": {
     "api.json": {
       "path": "docs/release-review/round5/api.json",
-      "sha256": "50af946a5ebd5c78353bc8c768caf41bf3d4deca157a886c05b6949e970daf43"
+      "sha256": "32e15ded7fb8f8e84ac0d667e1ca9488ddcba8df87504dda8ba96d325ca48248"
     },
     "browser.json": {
       "path": "docs/release-review/round5/browser.json",
-      "sha256": "a23ec566739a7184562a840fd373e2fdecefacc7d802d3c53374d6057adb9e5c"
+      "sha256": "66d2210fb99fc92415e68b80723abdd53cdcbdf2e11643daf9efb78ff30e8e46"
     },
     "native.json": {
       "path": "docs/release-review/round5/native.json",
-      "sha256": "7de98f891454882d93ccf892d17526bb6a961383eb76c4c6229f482a54422b80"
+      "sha256": "fd56bce3a3d62d63b3adbadf37ad048ea6874e6ea027b028f460501538e7301c"
     },
     "pytest.xml": {
       "path": "docs/release-review/round5/pytest.xml",
-      "sha256": "8e78940d762e34f5017bd3c25e34c1a3d2ce3963fe4076dd9b0ab45279c9a608"
+      "sha256": "34e1b6885ec1c5c4bc100cf7a7658bba8ed59560317fec0efae1c2e9d49b8734"
     }
   },
   "openAcceptance": [
