@@ -356,6 +356,51 @@ def test_two_local_final_runs_cannot_overlap(tmp_path):
                 pytest.fail("A second final run acquired the same repository lock")
 
 
+def test_ci_can_check_another_head_but_refuses_the_same_receipt(hosted_repo, monkeypatch):
+    other = hosted_repo / "worktree"
+    other.mkdir()
+    (other / ci.POLICY).write_bytes((hosted_repo / ci.POLICY).read_bytes())
+    heads = {hosted_repo: HEAD, other: "c" * 40}
+    monkeypatch.setattr(ci, "locked", LOCKED)
+    monkeypatch.setattr(ci, "run", lambda *_: str(hosted_repo))
+    monkeypatch.setattr(ci, "identity", lambda repo, _: (heads[repo], BASE, ""))
+
+    def while_polling(_):
+        with pytest.raises(ci.Pending, match="중복 실행하지"):
+            ci.final(hosted_repo, "main")
+        assert ci.final(other, "main")["head"] == heads[other]
+
+    pending = completed(status="in_progress", conclusion="")
+    rows = iter([pending, pending, completed()])
+    monkeypatch.setattr(ci, "latest", lambda repo, *_: next(rows) if repo == hosted_repo else completed(headSha=heads[repo]))
+    halt = SimpleNamespace(is_set=lambda: False, wait=while_polling)
+    assert ci.final(hosted_repo, "main", halt=halt)["head"] == HEAD
+
+
+def test_ci_cannot_dispatch_twice_from_different_receipts_for_the_same_head_and_base(hosted_repo, monkeypatch):
+    monkeypatch.setattr(ci, "locked", LOCKED)
+    monkeypatch.setattr(ci, "latest", lambda *_: None)
+    branch_reads = []
+
+    def run(args, repo):
+        if args[-1] == "--git-common-dir":
+            return str(repo)
+        if "symbolic-ref" in args:
+            branch_reads.append(args)
+            if len(branch_reads) == 1:
+                with pytest.raises(ci.Pending, match="중복 실행하지"):
+                    ci.final(hosted_repo, "main", local_command="other-check")
+            return "topic"
+        if "ls-remote" in args:
+            return f"{HEAD}\trefs/heads/topic"
+        raise subprocess.TimeoutExpired(args, 30)
+
+    monkeypatch.setattr(ci, "run", run)
+    with pytest.raises(ci.Pending, match="CI 통신이 중단"):
+        ci.final(hosted_repo, "main")
+    assert len(branch_reads) == 1
+
+
 def test_a_final_run_in_one_repository_does_not_hold_up_another(hosted_repo, monkeypatch):
     """The lock is the repository's (its git common dir): a second run of the same one is refused, another
     repository's final run goes on beside it."""
@@ -370,8 +415,8 @@ def test_a_final_run_in_one_repository_does_not_hold_up_another(hosted_repo, mon
     def judge(repo, command, env, halt, timeout):
         if repo == hosted_repo:   # while the first repository's final run is under way
             beside.append(ci.final(other, "main", judge=judge)["backend"])
-            with pytest.raises(RuntimeError, match="중복 실행하지"):
-                ci.final(hosted_repo, "main", judge=judge)
+            with pytest.raises(ci.Pending, match="중복 실행하지"):
+                ci.final(hosted_repo, "main", local_command="other-check", judge=lambda *_: pytest.fail("Overlapping local run"))
         return {"ok": True, "head": HEAD}
 
     assert ci.final(hosted_repo, "main", judge=judge)["backend"] == "local" and beside == ["local"]
