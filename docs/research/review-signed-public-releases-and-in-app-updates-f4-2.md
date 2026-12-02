@@ -193,7 +193,7 @@ First check the historical run's local receipts for a defensible join between th
 
 ## Result
 
-pending — the fix records what it observed here, with the tests and the commit.
+At `8d118884`, the archive check matched the physical phone's 14:17 local install time to its original 0.1.17 receipt. The ten available backend log files supplied no time-matched authenticated request or tunnel-to-process record. The identified Windows restart rehearsal log was written after the phone observations. A read-only device query confirmed the same installation. The synthetic `test_pair_evidence_requires_same_authenticated_service_event` passed six cases and rejected missing identity, a different process, an out-of-window event, missing authentication and an unrelated task with the same hostname and APK. The archive does not identify the serving PC build. The paired upgrade remains pending until contemporaneous serving records are supplied or an authorized in-app rehearsal captures both sides. See `docs/release-review/round6/historical-join.json`.
 
 ## Unresolved limits
 

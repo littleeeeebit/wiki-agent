@@ -1,0 +1,56 @@
+{
+  "examinedHead": "8d118884448f04e2b119257c3868475bb17c6285",
+  "specRevision": 4,
+  "previousReviewHead": "d3f0b094d6e7eade43edd85ec69bb0d0a71ec2eb",
+  "historicalPhoneRun": {
+    "deviceModel": "Samsung SM-G996N",
+    "android": "15",
+    "recordedWebView": "157.0.8103.50",
+    "apkSource": "217e498c1e354d0cb5594028845b1180d058421c",
+    "zone": "Asia/Seoul",
+    "fromVersion": "0.1.16",
+    "fromInstall": "2026-12-02T14:11:35+09:00",
+    "targetVersion": "0.1.17",
+    "targetInstall": "2026-12-02T14:17:00+09:00",
+    "finalObservationFileTime": "2026-12-02T14:18:16+09:00",
+    "reusedPhoneReceipt": "docs/release-review/round5/native.json",
+    "reusedObservation": "The previous phone run recorded a retained connection and app mode after the signed upgrade."
+  },
+  "localArchiveSearch": {
+    "examined": [
+      "Original physical-phone receipts",
+      "Maintenance checkout backend logs",
+      "Installed application profile backend logs",
+      "Windows rehearsal profile backend logs"
+    ],
+    "backendLogFilesChecked": 10,
+    "timeMatchedAuthenticatedRequests": 0,
+    "historicalTunnelToProcessRecordFound": false,
+    "historicalPairedPcRevision": null,
+    "observed": "The available backend logs contained no API or mobile request entries. The identified Windows restart rehearsal log was written at 14:37 local time, after the phone observation files."
+  },
+  "newReadOnlyPhoneObservation": {
+    "method": "ADB package and device properties",
+    "version": "0.1.17",
+    "versionCode": 1017,
+    "lastUpdate": "2026-12-02T14:17:00+09:00",
+    "deviceModel": "SM-G996N",
+    "android": "15"
+  },
+  "negativeControl": {
+    "test": "test_pair_evidence_requires_same_authenticated_service_event",
+    "environment": "Synthetic Python 3.13.9 pytest fixture",
+    "scope": "Same hostname and APK identifiers across controls. The only accepted case links a full PC revision to the matching process, request window and authenticated task event.",
+    "rejectedCases": [
+      "Missing PC revision",
+      "Different process",
+      "Event outside the observation window",
+      "Unauthenticated event",
+      "Unrelated task"
+    ],
+    "stdoutLastLine": "6 passed in 0.68s",
+    "exitCode": 0
+  },
+  "ownerReports": [],
+  "acceptance": "Pending. The local archive could not bind the phone run to a serving build. The ADB check read device state and did not install a package or change the pairing."
+}
