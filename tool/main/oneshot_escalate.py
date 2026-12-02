@@ -18,7 +18,7 @@ import time
 
 from fastapi import HTTPException
 
-from . import oneshot_spec
+from . import oneshot_lost, oneshot_spec
 
 DIGITS = re.compile(r"\d+")
 MAX_SEEN = 10
@@ -76,7 +76,8 @@ def resumed(repo: str) -> None:
         return
     store = oneshot_spec.store(repo)
     if r.get("state") != "done" or not r.get("rounds"):
-        store.stop(auto["stop"], f"{auto['why']} — 자동 딥서칭이 끝나지 않았다: {r.get('error') or r.get('state')}")
+        store.stop(detail=f"{auto['why']} — 자동 딥서칭이 끝나지 않았다: {r.get('error') or r.get('state')}",
+                   **oneshot_lost.reason(r.get("error") or "", auto["stop"]))   # its provider lost (plan 21c)
         return
     said = (f"The server's checks refused this run several times for the same reason:\n\n{auto['why']}\n\nA deep "
             f"search looked for the cause outside what was tried. Its answer:\n\n{r['rounds'][-1]['word']}\n\nUse it: "

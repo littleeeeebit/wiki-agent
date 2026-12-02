@@ -23,7 +23,10 @@ router = APIRouter()
 MAX_FINDINGS = 30
 MAX_TEXT = 600
 MAX_SHEET = 12_000
-ROLE_OF = {"spec": "spec", "build": "build", "review": "review", "critic": "critic"}   # each group's own role
+ROLE_OF = {"spec": "spec", "build": "build", "review": "review", "critic": "critic",   # each group's own role
+           "research": "research"}
+LOGIN_TTL = 60   # a `provider` stop's card reads the logins on every poll, the CLIs at most once a minute
+_logins: dict[str, tuple[float, bool]] = {}
 
 
 def provider_ready(model: str) -> str:
@@ -45,6 +48,8 @@ def checked(body: oneshot.Models) -> dict:
     """The owner's models as a run keeps them, each refused with why: the start's and a stopped run's switch."""
 
     models = {name: {k: v.strip() for k, v in role.items()} for name, role in body.model_dump().items()}
+    if not any(models["research"].values()):   # kept only once a lost provider's card set it (plan 21c)
+        del models["research"]
     try:
         if not models["review"]["model"]:   # "the Review Loop's model" is named now, so a later settings change moves nothing
             from . import loop   # it imports `specs`, which imports this module's neighbours
@@ -95,7 +100,56 @@ def state(o: dict, key: str, spec: dict | None = None) -> dict:
     turn still ending, so the screen reads again until the switch opens."""
 
     busy = ending(key, spec)
-    return {"switchable": switchable(o, key, spec, busy), "ending": busy and stopped(o, spec)}
+    return {"switchable": switchable(o, key, spec, busy), "ending": busy and stopped(o, spec), "lost": lost(o, spec)}
+
+
+def logged_in(who: str) -> bool:
+    """`setup_chat.logged_in`, the switch's own check, read again at most once in `LOGIN_TTL`; a CLI that cannot
+    say counts as logged out."""
+
+    at, ok = _logins.get(who, (float("-inf"), False))
+    if time.monotonic() - at > LOGIN_TTL:
+        try:
+            ok = bool(setup_chat.logged_in(who))
+        except Exception:  # noqa: BLE001 -- a CLI missing or broken offers nothing
+            ok = False
+        _logins[who] = (time.monotonic(), ok)
+    return ok
+
+
+def default_of(who: str) -> str:
+    """The model a role moved to `who` is offered: Claude's strongest, or Codex's own default."""
+
+    if who == "claude":
+        return "opus"
+    from . import loop   # it imports `specs`, which imports this module's neighbours
+    return loop.review_model("")
+
+
+def lost(o: dict, spec: dict | None = None) -> dict | None:
+    """A `provider` stop (plan 21c): the provider gone, the run's roles on it (`roles`), and for each a model of a
+    provider still logged in (`suggested`, empty when none is). The deep search is among them only when its model is
+    on that provider too: its field shows on the card then, and only then."""
+
+    stop = (spec.get("stopped") if spec and o.get("stage") == "done" else None) or o.get("stopped") or {}
+    if stop.get("reason") != "provider":
+        return None
+    gone, probe = stop.get("provider"), SimpleNamespace(get=lambda: o)
+
+    def on_it(role: str) -> bool:
+        try:
+            return deepseek.provider(str(oneshot.role_config(role, probe).get("model") or "")) == gone
+        except Exception:  # noqa: BLE001 -- the deep search's default is listed by Codex, which may be the one gone
+            return role == "research" and gone == "codex"
+
+    roles = [group for group, role in ROLE_OF.items() if on_it(role)]
+    other = next((who for who in ("claude", "codex") if who != gone and logged_in(who)), None)
+    try:
+        model = default_of(other) if other else ""
+    except Exception:  # noqa: BLE001 -- no list, no offer: the owner still picks by hand
+        model = ""
+    return {"provider": gone, "roles": roles, "other": other,
+            "suggested": {group: {"model": model, "effort": ""} for group in roles} if model else {}}
 
 
 def switchable(o: dict, key: str, spec: dict | None = None, busy: bool | None = None) -> bool:
@@ -135,6 +189,7 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
         if not switchable(current, store.key, spec):
             raise HTTPException(409, "멈춘 실행에서만 모델을 바꾼다 — 지금은 턴이 돌고 있다")
         held = current.get("switched") or {}
+        changed = [g for g in changed if g != "research"]   # each deep search starts from its own dossier: no handoff
         if current.get("stage") == "done":   # each Review Loop round's instruction is whole: no reviewer handoff
             changed = [g for g in changed if g != "review"]
         roles = sorted({*(held.get("roles") or []), *changed})

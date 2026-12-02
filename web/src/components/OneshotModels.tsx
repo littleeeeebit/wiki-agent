@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Toolbar } from '@/components/Toolbar'
 import { watchOptions, type Options } from '@/lib/api'
-import { modelName, NO_ROLE, ROLE, type Models, type Role } from '@/lib/oneshot'
+import { modelName, NO_ROLE, ROLE, type Lost, type Models, type Role } from '@/lib/oneshot'
 import { cn } from '@/lib/utils'
 
 /** The turns' own names, for "who did it" (`answering`: each role's last accepted turn). */
@@ -22,9 +22,13 @@ export function ModelsList({ models, answering, className }: {
   return (
     <div className={cn('flex flex-col gap-1 text-[12px] text-faint', className)}>
       <dl className={grid}>
-        {(Object.keys(ROLE) as (keyof Models)[]).map((k) => [
+        {(Object.keys(ROLE) as (keyof typeof ROLE)[]).map((k) => [
           <dt key={`${k}-t`}>{ROLE[k]}</dt>, <dd key={`${k}-d`} className="text-muted-foreground">{modelName(k, models[k])}</dd>,
         ])}
+        {models.research?.model && [   // set only on a lost provider's card (plan 21c)
+          <dt key="research-t">딥서칭</dt>,
+          <dd key="research-d" className="text-muted-foreground">{modelName('research', models.research)}</dd>,
+        ]}
       </dl>
       {did.length > 0 && (
         <details>
@@ -40,15 +44,20 @@ export function ModelsList({ models, answering, className }: {
   )
 }
 
-const HINT: Record<keyof Models, string> = {
+type Group = keyof Models
+const HINT: Record<Group, string> = {
   spec: '요구 대화, 백엔드·화면 설계', build: '코드를 쓰는 작업 세션, PR 뒤의 수정',
   review: 'PR 전 리뷰, PR 뒤 리뷰 루프', critic: '스크린샷과 창을 보고 판정한다',
+  research: '막힌 원인을 밖에서 찾는 딥서칭',
 }
-const ROLES = Object.keys(ROLE) as (keyof Models)[]
+const NAME: Record<Group, string> = { ...ROLE, research: '딥서칭' }
+const ROLES = Object.keys(ROLE) as Group[]
+const PROVIDER: Record<string, string> = { claude: 'Claude', codex: 'Codex' }
 
-/** One picker per role, on the CLIs' live model list: the start's, and a stopped run's switch (plan 21). */
-export function ModelPicker({ value, busy, legend, onChange }: {
-  value: Models; busy: boolean; legend: string; onChange: (models: Models) => void
+/** One picker per role, on the CLIs' live model list: the start's, and a stopped run's switch (plan 21). The deep
+ *  search's row shows only where its provider is the one lost (`research`, plan 21c). */
+export function ModelPicker({ value, busy, legend, research = false, onChange }: {
+  value: Models; busy: boolean; legend: string; research?: boolean; onChange: (models: Models) => void
 }) {
   const [options, setOptions] = useState<Options | null>(null)
   useEffect(() => {
@@ -57,8 +66,12 @@ export function ModelPicker({ value, busy, legend, onChange }: {
     return () => stop.abort()
   }, [])
   const codex = options?.models.find((m) => m.id.startsWith('codex:') && m.is_default)
-  const choices: Record<keyof Models, Options | null> = {
+  const choices: Record<Group, Options | null> = {
     spec: options, build: options,
+    research: options && { ...options, models: [
+      { id: '', label: '딥서칭 설정 따름', note: '딥서칭 설정의 모델로 정한다', efforts: codex?.efforts ?? [] },
+      ...options.models.filter((m) => m.id),
+    ] },
     review: options && { ...options, models: [
       { id: '', label: '리뷰 설정 따름', note: '리뷰 루프 설정의 모델로 정한다', efforts: codex?.efforts ?? [] },
       ...options.models.filter((m) => m.id),
@@ -72,10 +85,10 @@ export function ModelPicker({ value, busy, legend, onChange }: {
   return (
     <fieldset className="flex flex-col gap-1.5">
       <legend className="font-semibold">{legend}</legend>
-      {ROLES.map((k) => (
-        <div key={k} role="group" aria-label={`${ROLE[k]} 모델`} className="flex flex-wrap items-center gap-2">
-          <span className="w-16 font-medium">{ROLE[k]}</span>
-          <Toolbar options={choices[k]} value={value[k]} busy={busy}
+      {(research ? [...ROLES, 'research' as const] : ROLES).map((k) => (
+        <div key={k} role="group" aria-label={`${NAME[k]} 모델`} className="flex flex-wrap items-center gap-2">
+          <span className="w-16 font-medium">{NAME[k]}</span>
+          <Toolbar options={choices[k]} value={value[k] ?? NO_ROLE} busy={busy}
             onChange={(c) => onChange({ ...value, [k]: { model: c.model, effort: c.effort } })} />
           <span className="text-[12px] text-muted-foreground">{HINT[k]}</span>
         </div>
@@ -86,25 +99,43 @@ export function ModelPicker({ value, busy, legend, onChange }: {
 
 /** `[모델 바꾸기]` on a stopped run: the picker opens on the run's models, and closes once the run holds new ones.
  *  The switch never resumes; `[재개]` does. */
-export function SwitchModels({ current, busy, save }: {
-  current?: Partial<Models>; busy: boolean; save: (models: Models) => Promise<unknown>
+export function SwitchModels({ current, lost, busy, save }: {
+  current?: Partial<Models>; lost?: Lost | null; busy: boolean; save: (models: Models) => Promise<unknown>
 }) {
   const held = JSON.stringify(current ?? {})
   // Kept with the models it opened on: once the run holds others, the switch went through and it shows closed.
   const [draft, setDraft] = useState<{ on: string; models: Models } | null>(null)
   const open = draft?.on === held ? draft.models : null
+  const research = !!lost?.roles.includes('research')
+  // A lost provider's roles open on the model offered in its place (plan 21c); the owner still presses [바꾸기].
+  const first = () => ({
+    ...Object.fromEntries(ROLES.map((k) => [k, lost?.suggested[k] ?? current?.[k] ?? NO_ROLE])),
+    ...(research ? { research: lost?.suggested.research ?? current?.research ?? NO_ROLE } : {}),
+  }) as Models
+  const gone = lost && (PROVIDER[lost.provider] ?? lost.provider)
+  const note = lost && (lost.other
+    ? `${gone} 로그인이 끊겼다. ${lost.roles.map((k) => NAME[k as Group] ?? k).join(', ')} 을(를) `
+      + `${PROVIDER[lost.other] ?? lost.other} 모델로 채워 두었다 — 확인하고 [바꾸기] 한 뒤 [재개]`
+    : `${gone} 로그인이 끊겼고, 로그인된 다른 제공자가 없다 — 어느 쪽이든 로그인한 뒤 [재개]`)
   if (!open) {
-    return (
+    const button = (
       <Btn disabled={busy} title="멈춘 동안에만 바꾼다. 바뀐 역할의 다음 턴은 서버가 실행 기록으로 쓴 인계를 받고 시작한다"
-        onClick={() => setDraft({ on: held, models: Object.fromEntries(ROLES.map((k) => [k, current?.[k] ?? NO_ROLE])) as Models })}>
+        onClick={() => setDraft({ on: held, models: first() })}>
         모델 바꾸기
       </Btn>
     )
+    return note ? (
+      <div className="flex w-full flex-col items-start gap-2">
+        <p role="status" className="text-[13px] text-muted-foreground">{note}</p>
+        {button}
+      </div>
+    ) : button
   }
   const setOpen = (models: Models | null) => setDraft(models && { on: held, models })
   return (
     <div className="flex w-full flex-col gap-3 rounded-md border border-border bg-card px-4 py-3">
-      <ModelPicker value={open} busy={busy} onChange={setOpen}
+      {note && <p role="status" className="text-[13px] text-muted-foreground">{note}</p>}
+      <ModelPicker value={open} busy={busy} onChange={setOpen} research={research}
         legend="바꿀 모델 — 이 실행에만, 바뀐 역할의 다음 턴부터" />
       <div className="flex gap-2">
         <Btn tone="primary" disabled={busy} onClick={() => void save(open)}>바꾸기</Btn>

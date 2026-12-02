@@ -686,17 +686,22 @@ def test_a_build_without_its_report_or_with_a_red_gate_is_refused(built_world):
 
 # -- Turns, the hand-over and resuming -----------------------------------------------
 
-def test_a_turn_that_ends_without_its_check_stops_the_stage_and_is_charged(built_world):
+@pytest.mark.parametrize("said, reason", [
+    ("사람이 멈춤", {"reason": "block"}),
+    # Codex 0.172's words to a turn with no login (plan 21c): the provider is lost, not the turn
+    ("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header", {"reason": "provider",
+                                                                                              "provider": "codex"})])
+def test_a_turn_that_ends_without_its_check_stops_the_stage_and_is_charged(built_world, said, reason):
     tree, _ = built_world
     chat = SimpleNamespace(id="c", parent_id=None, repo=str(tree))
     with patch.object(work, "notice", lambda *a: None):
         turn = oneshot_build.Turn(chat, "budget", "tests", False)
         oneshot_spec.saved("budget", oneshot={"inflight": {"role": "tests", "turn": turn.token}})   # as `send` writes it
-        turn.put({"kind": "error", "text": "사람이 멈춤", "meta": {}})
+        turn.put({"kind": "error", "text": said, "meta": {}})
         real, saves = oneshot_spec.saved, []
         with patch.object(oneshot_spec, "saved", lambda repo, **f: saves.append(f) or real(repo, **f)):
             elsewhere(turn.finish)
-    assert o()["stopped"] == {**o()["stopped"], "reason": "block"} and "사람이 멈춤" in o()["stopped"]["detail"]
+    assert o()["stopped"] == {**o()["stopped"], **reason} and said in o()["stopped"]["detail"]
     assert o()["spend"]["calls"] == 1 and o()["spend"]["unknown"] == 1
     # its charge, its cleared mark and its stop in one save: a failure leaves all three or none
     assert [set(s["oneshot"]) >= {"spend", "inflight", "stopped", "working"} for s in saves if "spend" in s.get("oneshot", {})] == [True]

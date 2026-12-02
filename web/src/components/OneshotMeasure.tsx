@@ -49,7 +49,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
         <p role="alert" className="rounded-md bg-wait/10 px-3 py-2">{view.stopped.detail}</p>
       )}
       {view.switchable && (   // a repair after this stop may want another build model (plan 21a)
-        <div className="flex"><SwitchModels current={view.oneshot.models} busy={busy}
+        <div className="flex"><SwitchModels current={view.oneshot.models} lost={view.lost} busy={busy}
           save={(models) => act(() => api.switchModels(repo, models))} /></div>
       )}
       {m.error && (

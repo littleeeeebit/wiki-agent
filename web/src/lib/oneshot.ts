@@ -35,8 +35,12 @@ export type Talk ={ role: 'owner' | 'agent'; text: string; choices?: ChoiceQuest
 /** The models a run picks at its start and may change while stopped (`tool/main/oneshot.py` `Models`); a run from
  *  before them has none, and one from before plan 21 has no `critic`. */
 export type Role = { model: string; effort: string }
-export type Models = Record<'spec' | 'build' | 'review' | 'critic', Role>
+/** `research`, the deep search, is set only on a lost provider's card; empty, it is its settings' model. */
+export type Models = Record<'spec' | 'build' | 'review' | 'critic', Role> & { research?: Role }
 export const ROLE = { spec: '명세', build: '구현', review: '리뷰', critic: '화면 비평' } as const
+/** A `provider` stop (plan 21c, `oneshot_switch.lost`): the provider gone, the run's roles on it, the provider
+ *  still logged in (`other`, null when none is) and, for each of those roles, a model of it. */
+export type Lost = { provider: string; roles: string[]; other: string | null; suggested: Record<string, Role> }
 export const NO_ROLE: Role = { model: '', effort: '' }
 /** An empty model is the role's default: Claude's CLI for writing, the Review Loop settings for review, opus for
  *  the critic. */
@@ -184,6 +188,7 @@ export type SpecView = SpecSummary & {
   switchable?: boolean
   /** Stopped, with a worker still ending or a turn holding the worktree: the switch waits, so the screen reads on. */
   ending?: boolean
+  lost?: Lost | null
   oneshot: {
     sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
     /** The model each role's last accepted turn ran on. */
@@ -348,7 +353,7 @@ export const STOP: Record<string, string> = {
   gate: '빌드가 검사를 통과하지 못했다', review: '백엔드 리뷰가 라운드 상한까지 거절했다', critique: '화면 비평이 멈췄다',
   kind: '이 종류는 여기까지', rekind: '고른 종류로는 만들 수 없는 요구', toolchain: '쓰기로 한 도구가 이 PC 에 없다',
   measure: '실측이 멈췄다', 'measure-input': '실측에 넣은 값이 틀렸다', fake: '고정한 계약 테스트에 가짜가 있다',
-  asked: '구현 에이전트가 묻는다',
+  asked: '구현 에이전트가 묻는다', provider: '모델 제공자 로그인이 끊겼다',
 }
 /** The kinds the owner picks on the start screen (`tool/main/oneshot.py` `Start.kinds`); `soon` ones are shown off,
  *  and a `host` one only once the server says this host builds it (`oneshot_profile.HOST_ONLY`). */

@@ -153,7 +153,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const idle = !view.working && !view.stopped
   // A `kind` stop waits for this kind's next stage to ship: no resume reaches it.
   const switching = view.switchable && (
-    <SwitchModels current={o.models} busy={busy} save={(m) => act(() => api.switchModels(repo, m))} />)
+    <SwitchModels current={o.models} lost={view.lost} busy={busy} save={(m) => act(() => api.switchModels(repo, m))} />)
   const resume = <>
     {!['kind', 'rekind', 'fake'].includes(view.stopped?.reason ?? '') && (
       <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}

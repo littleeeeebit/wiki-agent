@@ -442,10 +442,26 @@ def main():
         expect(page.get_by_role("group", name="리뷰 모델").get_by_role("combobox", name="모델")).to_contain_text("GPT-6.1-Sol")
         build.get_by_role("combobox", name="모델").click()
         page.get_by_role("option", name="Opus").click()
+        # Read again after this save: the run then stops on a lost Codex (plan 21c).
+        views["stopped-demo"] |= {
+            "stopped": {"reason": "provider", "provider": "codex",
+                        "detail": "모델 턴이 실패했다 — unexpected status 401 Unauthorized"},
+            "lost": {"provider": "codex", "roles": ["review", "research"], "other": "claude",
+                     "suggested": {"review": {"model": "opus", "effort": ""}, "research": {"model": "opus", "effort": ""}}}}
         page.get_by_role("button", name="바꾸기", exact=True).click()
         expect(page.get_by_role("button", name="모델 바꾸기")).to_be_visible()
         assert posted[-1][:2] == ("stopped-demo", "models") and posted[-1][2]["build"]["model"] == "opus", posted[-1]
         assert posted[-1][2]["review"] == {"model": "codex:gpt-6.1-sol", "effort": "high"}, posted[-1]
+        # The lost provider's card names it, and the picker opens on the models offered in its place, the deep
+        # search's row among them because it ran on Codex too; the owner still presses [바꾸기].
+        expect(page.get_by_role("status").filter(has_text="Codex 로그인이 끊겼다")).to_contain_text("리뷰, 딥서칭")
+        page.get_by_role("button", name="모델 바꾸기").click()
+        expect(page.get_by_role("group", name="리뷰 모델").get_by_role("combobox", name="모델")).to_contain_text("Opus")
+        expect(page.get_by_role("group", name="딥서칭 모델").get_by_role("combobox", name="모델")).to_contain_text("Opus")
+        page.get_by_role("button", name="바꾸기", exact=True).click()
+        expect(page.get_by_role("button", name="모델 바꾸기")).to_be_visible()
+        assert posted[-1][2]["review"]["model"] == "opus" and posted[-1][2]["research"]["model"] == "opus", posted[-1]
+        assert posted[-1][2]["build"]["model"] == "opus", posted[-1]   # the roles not lost stay as they were
         page.get_by_role("button", name="재개", exact=True).click()
         expect(lead.get_by_role("status")).to_contain_text("진행 중")
         expect(lead).to_contain_text("화면 비평")
