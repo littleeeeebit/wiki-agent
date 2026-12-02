@@ -141,6 +141,26 @@ def test_a_dispatch_github_refused_is_not_recorded_as_a_request(hosted_repo, mon
     assert len(dispatches) == 2 and not list(hosted_repo.glob("wiki-verification-*.json"))
 
 
+def test_a_server_error_naming_a_refusal_later_is_still_a_request_that_may_exist(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda _: RuntimeError(
+        "could not create workflow dispatch event: HTTP 503: upstream returned HTTP 422"))
+    with pytest.raises(ci.Pending, match="HTTP 503"):
+        ci.final(hosted_repo, "main")
+    with pytest.raises(ci.Pending, match="이미 기록"):
+        ci.final(hosted_repo, "main")
+    assert len(dispatches) == 1
+
+
+def test_a_request_recorded_for_a_workflow_without_dispatch_runs_the_local_check(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda args: subprocess.TimeoutExpired(args, 30))
+    with pytest.raises(ci.Pending):   # the receipt shape a refused dispatch left before backend read the trigger
+        ci.final(hosted_repo, "main")
+    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    judged = []
+    proof = ci.final(hosted_repo, "main", judge=lambda *_: judged.append(1) or {"ok": True, "head": HEAD})
+    assert proof["backend"] == "local" and judged and len(dispatches) == 1
+
+
 def test_one_dispatch_waits_then_reuses_the_completed_run(hosted_repo, monkeypatch):
     rows = iter([None, completed(status="in_progress", conclusion=""), completed()])
     monkeypatch.setattr(ci, "latest", lambda *_: next(rows))
@@ -210,7 +230,9 @@ def test_unchanged_round_is_reused_and_changed_environment_is_not(hosted_repo, m
 
 @pytest.mark.parametrize("visibility,active,on,expected", [
     ("PRIVATE", True, "workflow_dispatch", "local"), ("PUBLIC", False, "workflow_dispatch", "local"),
-    ("PUBLIC", True, "workflow_dispatch", "ci"), ("PUBLIC", True, "[push, pull_request]", "local")])
+    ("PUBLIC", True, "workflow_dispatch", "ci"), ("PUBLIC", True, "[push, pull_request]", "local"),
+    ("PUBLIC", True, "[push, pull_request]  # workflow_dispatch disabled", "local"),
+    ("PUBLIC", True, '"workflow\\u005fdispatch"', "ci"), ("PUBLIC", True, "{push: {}, workflow_dispatch: {inputs: {}}}", "ci")])
 def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path, monkeypatch, visibility, active, on,
                                                                         expected):
     calls = []
