@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 import improvement
 
-from . import refactor, release_repair, specs, ui_candidates, ui_improve
+from . import refactor, release_repair, specs, ui_candidates, ui_improve, ui_live
 from .query import current_repo
 
 LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for the screen `{name}` at `{path}`. Its change is "
@@ -77,6 +77,7 @@ def adopt(rid: str, cid: int) -> dict:
 
     repo = current_repo()
     run, item = owned(repo, rid, cid)
+    ui_live.stop(rid, cid)   # its worktree holds the branch the task replaces
     screen = ui_candidates.screen_of(run)
     source = {"focus": "ui", "run": rid, "candidate": cid, "screen": screen["path"], "plan": None}
     name = specs.slugged(f"ui-{screen['name']}-{item['preset']}") or f"ui-{item['preset']}"
@@ -124,6 +125,7 @@ def drop(rid: str, cid: int) -> dict:
     """A candidate set aside: its branch goes; its record and pictures stay."""
 
     repo = current_repo()
+    ui_live.stop(rid, cid)   # its worktree holds the branch
     with ui_improve._files:
         run, item = ui_candidates.finished(repo, rid, cid)
         specs.sh(["git", "branch", "-D", ui_candidates.branch_of(rid, item)], repo, 30)

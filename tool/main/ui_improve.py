@@ -281,6 +281,9 @@ def installed(repo: Path, path: Path) -> None:
 def removed(repo: Path, rid: str) -> None:
     """The run's worktrees, the base commit's and any candidate's; a candidate's branch stays."""
 
+    from . import ui_live   # it reads this module's records
+
+    ui_live.stop(rid)
     for path in [place(repo, rid), *worktree_home(repo).glob(f"ui-cand-{rid}-*")]:
         if path.exists():
             specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
