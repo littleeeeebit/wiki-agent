@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from common import masked
@@ -116,13 +117,15 @@ def window(key: str, folder: Path, w: dict, context: dict) -> dict:
     try:
         text = "".join(p.get("text", "") for p in r["candidates"][0]["content"]["parts"] if not p.get("thought"))
         answer = json.loads(text)
-    except (KeyError, IndexError, TypeError, ValueError):
-        raise Deaf(f"귀가 {clock(w['start'])} 창에 답을 내지 않았다"
+        # An answer the ear cannot read is no verdict: never taken for "nothing heard" (an empty list is one).
+        if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list) \
+                or not all(isinstance(f, dict) for f in answer["findings"]):
+            raise ValueError
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+        raise Deaf(f"귀가 {clock(w['start'])} 창에 판정을 내지 않았다"
                    f"{' (' + str(r['promptFeedback'].get('blockReason')) + ')' if r.get('promptFeedback') else ''}") from None
     found = []
-    for f in (answer.get("findings") if isinstance(answer, dict) else None) or []:
-        if not isinstance(f, dict):
-            continue
+    for f in answer["findings"]:
         try:
             a = min(max(float(f.get("start") or 0), 0), 60)
             b = min(max(float(f.get("end") or a), a), 60)
@@ -133,7 +136,7 @@ def window(key: str, folder: Path, w: dict, context: dict) -> dict:
         found.append({"start": round(w["start"] + a, 1), "end": round(w["start"] + b, 1), "kind": kind,
                       "severity": "major" if f.get("severity") == "major" and kind != "scope" else "minor",
                       **said, "evidence": bool(said["original"] and said["output"])})
-    scores = answer.get("scores") if isinstance(answer, dict) and isinstance(answer.get("scores"), dict) else {}
+    scores = answer["scores"] if isinstance(answer.get("scores"), dict) else {}
     return {"start": w["start"], "scores": scores, "findings": found, "usd": usd}
 
 
@@ -154,11 +157,24 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt) -> dict |
                "requirements": json.dumps(spec.get("requirements") or [], ensure_ascii=False),
                "speakers": json.dumps(pairs.get("speakers") or [], ensure_ascii=False)}
 
+    failed = threading.Event()   # this ear's own failure, told apart from the owner's stop (`halt`)
+
     def one(w: dict) -> dict | None:
-        return None if halt.is_set() else window(key, folder, w, context)
+        if halt.is_set() or failed.is_set():
+            return None
+        try:
+            return window(key, folder, w, context)
+        except BaseException:
+            failed.set()   # before this thread takes another window: none is asked after a failure
+            raise
 
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        windows = list(pool.map(one, pairs["windows"]))
+        futures = [pool.submit(one, w) for w in pairs["windows"]]
+        done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+        if bad := next((f.exception() for f in done if f.exception()), None):
+            pool.shutdown(cancel_futures=True)
+            raise bad
+        windows = [f.result() for f in futures]
     if halt.is_set() or None in windows:
         return None
     findings = [f for w in windows for f in w["findings"]]

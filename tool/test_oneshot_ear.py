@@ -5,6 +5,8 @@ writing the ear's windows too; Gemini is not reached (`oneshot_ear.ask` is repla
 """
 
 import json
+import math
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -12,7 +14,7 @@ import pytest
 import translate
 from main import oneshot_ear, oneshot_spec
 from main import oneshot_measure as measure
-from main.oneshot_kept import listen_of
+from main.oneshot_kept import MAX_WINDOW, listen_of
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
 from test_oneshot_measure import SCRIPT, at_measure, given  # noqa: F401 — `at_measure` is a fixture
@@ -105,6 +107,56 @@ def test_a_plan_with_listen_and_no_windows_fails_with_its_reason(listening):
     oneshot_spec.saved("budget", oneshot={"working": None})
     measure.measure("budget")
     assert o()["measures"][-1]["status"] == "failed" and "귀가 들을 짝이 없다" in o()["measures"][-1]["error"]
+
+
+def test_a_defect_reported_while_the_ear_listens_reaches_the_repair(listening):
+    from main import oneshot_tell
+    halt, handed = measure.Halted(), []
+
+    def told(key, parts):   # the owner's defect lands while Gemini is answering
+        halt.told = True
+        halt.flag()
+        return answered()[0](key, parts)
+
+    with patch.dict(measure.HALTS, {"budget": halt}), patch.object(oneshot_ear, "ask", told), \
+            patch.object(oneshot_tell, "handoff", lambda store: handed.append(store.key) or True):
+        measure.measure("budget")
+    assert handed and not o().get("stopped")
+
+
+def windows_in(folder, n):
+    (folder / "listen").mkdir()
+    (folder / "listen" / "a.mp3").write_bytes(b"ID3")
+    pairs = {"windows": [{"start": 30 * i, "original": "a.mp3", "output": "a.mp3"} for i in range(n)]}
+    (folder / "listen" / "pairs.json").write_text(json.dumps(pairs), encoding="utf-8")
+    return folder / "listen"
+
+
+def test_an_answer_that_is_not_a_verdict_is_deaf_never_a_pass(tmp_path):
+    folder, plan = windows_in(tmp_path, 1), {"listen": {"what": "더빙"}}
+    for text in ("{}", "[]", '{"findings": "cannot assess"}', '{"findings": 1}', '{"findings": ["x"]}'):
+        reply = {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+        with patch.object(oneshot_ear, "ask", lambda key, parts: reply), pytest.raises(oneshot_ear.Deaf, match="판정"):
+            oneshot_ear.heard(folder, {}, plan, "k", threading.Event())
+    with patch.object(oneshot_ear, "ask", answered()[0]):   # an empty list is a verdict: nothing wrong was heard
+        assert oneshot_ear.heard(folder, {}, plan, "k", threading.Event())["majors"] == 0
+
+
+def test_no_window_is_asked_after_one_fails(tmp_path):
+    asked = []
+
+    def refused(key, parts):
+        asked.append(1)
+        raise oneshot_ear.Deaf("Gemini 가 귀의 요청을 거절했다 (HTTP 400)")
+
+    with patch.object(oneshot_ear, "ask", refused), pytest.raises(oneshot_ear.Deaf, match="400"):
+        oneshot_ear.heard(windows_in(tmp_path, 40), {}, {"listen": {"what": "더빙"}}, "k", threading.Event())
+    assert len(asked) <= oneshot_ear.AT_ONCE
+
+
+def test_two_windows_of_the_largest_size_fit_one_request():
+    encoded = 2 * 4 * math.ceil(MAX_WINDOW / 3)   # base64 of the original and the output
+    assert encoded + 100_000 < 20_000_000   # Gemini's inline request bound, with room for the prompt
 
 
 def test_the_plan_and_the_windows_are_read_strictly(tmp_path, listening):

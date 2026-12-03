@@ -201,7 +201,7 @@ script drives, so the window shows what the script does.
    "gender": "여성", "at": 75.0}]}`.
    - Each window is the real original and the output over the same span,
      second N of one being second N of the other, 30 s each (60 s at most,
-     8 MB a file at most; mono mp3 is enough), the files directly in
+     6 MB a file at most; mono mp3 is enough), the files directly in
      `{out}/listen/`. Together they cover the whole output; `start` is the
      window's second on the input's timeline.
    - The original never passes through the product's code: the script

@@ -245,7 +245,6 @@ def measure(repo: str, mode: str | None = None) -> None:
         if why := fresh(out, raw, hide):   # made only once the run goes ahead: an early stop leaves no folder
             store.stop("measure", why)
             return None
-        listen: dict | None = None   # the ear's windows the script wrote (plan 23)
         record, failed = {"n": n, "head": o["built_head"], "ts": time.time(), "folder": out.name, "mode": how}, None
         ran: list[str] = []   # the episodes run: only their metrics are read and judged
         code, text, cut, found = None, "", "", {}   # what an end that raised before the run said
@@ -309,10 +308,11 @@ def measure(repo: str, mode: str | None = None) -> None:
                 and not {"error", "input_error"} & found.keys():
             try:
                 record |= {"ear": e} if (e := ear_.hear(out / "listen", now, plan, halt, hide)) else {}
-            except ear_.Deaf as exc:   # Gemini's, never the build's: the owner's stop
-                return unjudged(str(exc))
+            except ear_.Deaf as exc:   # Gemini's, never the build's: the owner's stop, unless they spoke meanwhile
+                if not getattr(halt, "told", False):
+                    return unjudged(str(exc))
         record["tail"] = (text or "").strip()[-3000:]
-        if told:
+        if halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set():   # the ear's wait too
             unjudged(TOLD, stop=False)
             return lambda: decided(repo, store, record, since, hide)   # the owner spoke: the words are taken in
         if halt.is_set():

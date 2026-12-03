@@ -64,7 +64,7 @@ The measuring script then writes `{out}/listen/pairs.json`:
 
 - Each window is the real original and the product's output over the same
   span, second N of one being second N of the other: 30 s each (60 s at
-  most, 8 MB a file at most), mono is enough. Together they cover the whole
+  most, 6 MB a file at most, so both fit one request), mono is enough. Together they cover the whole
   output, never a sample. `start` is where the window begins on the input's
   timeline, so the ear's times read as the owner's. The script cuts them,
   so the server needs no audio tool of its own.
@@ -93,9 +93,11 @@ before the record's status is decided, in every mode:
   none, the measurement stops for the owner with `Gemini 키가 없어 귀가
   듣지 못한다`, never counted against the build.
 - A server error or a dropped connection is retried once. A window still
-  without an answer, or a refused request, stops the measurement for the
-  owner with the reason, as a missing key does: the ear's failure is never
-  the build's.
+  without an answer, an answer that is not the verdict's shape, or a
+  refused request stops the measurement for the owner with the reason, as a
+  missing key does: the ear's failure is never the build's. No window is
+  asked after one fails. A defect the owner reports while the ear listens
+  goes to the repair as one reported at any other moment does.
 
 The ear answers, per window, scores 1–5 for naturalness, speaker match,
 emotion, timing, completeness and cleanness, and its findings:

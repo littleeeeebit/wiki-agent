@@ -233,8 +233,9 @@ def tail(log: Path, hide: dict, size: int = 1500) -> str:
 
 
 LISTEN = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4"}
-# One window's file: a request carries two, and Gemini takes 20 MB inline. 30 s of 48 kHz stereo WAV is 5.8 MB.
-MAX_WINDOW, MAX_WINDOWS, MAX_SPEAKERS = 8 * 1024 * 1024, 600, 40
+# One window's file: a request carries two, base64 (4/3), under Gemini's 20 MB inline, with room for the prompt.
+# 30 s of 48 kHz stereo 16-bit WAV is 5.8 MB.
+MAX_WINDOW, MAX_WINDOWS, MAX_SPEAKERS = 6 * 1024 * 1024, 600, 40
 NO_PAIRS = "귀가 들을 짝이 없다 — `{out}/listen/pairs.json`"
 
 
