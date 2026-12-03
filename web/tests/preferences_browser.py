@@ -71,11 +71,16 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     measurements = []
     update_observations = []
-    native = {"prepared": None, "actions": []}
+    native = {"prepared": None, "pending": None, "prepareCalls": 0, "actions": []}
 
     def update_action(command, version):
         native["prepared"] = version if command == "package_prepare" else None
+        native["pending"] = None
         native["actions"].append(command)
+
+    def start_prepare(version):
+        native["pending"] = version
+        native["prepareCalls"] += 1
 
     with served(fake) as port, sync_playwright() as p:
         browser = p.chromium.launch()
@@ -83,6 +88,7 @@ def main():
         context = browser.new_context(viewport={"width": 1040, "height": 760})
         context.expose_function("__fixtureNativeState", lambda: native)
         context.expose_function("__fixtureUpdateAction", update_action)
+        context.expose_function("__fixtureStartPrepare", start_prepare)
         page = page_of(context, errors)
         page.context.tracing.start(screenshots=False, snapshots=True, sources=False)
         origin = f"http://127.0.0.1:{port}"
@@ -142,9 +148,21 @@ def main():
         context.add_init_script("""window.__fixtureAvailable = false;
           window.__fixtureError = new URLSearchParams(location.search).has('offline'); window.__fixtureDownloadError = true;
           window.__fixtureVersion = '0.1.7'; window.__fixtureChecks = 0;
+          const callbacks = new Map(), listeners = new Map(); let callbackId = 0;
+          window.__fixtureEmitPrepared = () => {
+            for(const [id,event] of listeners) if(event==='package-prepared') callbacks.get(id)?.({event,id,payload:null});
+          };
+          window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener:(_event,id)=>listeners.delete(id)};
           window.__TAURI_INTERNALS__ = {metadata:{currentWindow:{label:'updates'},currentWebview:{label:'updates'}},
-            transformCallback:()=>1, unregisterCallback:()=>{}, invoke:async (command,args)=> {
+            transformCallback:(fn)=>{callbacks.set(++callbackId,fn); return callbackId},
+            unregisterCallback:(id)=>callbacks.delete(id), invoke:async (command,args)=> {
               (window.__updateCalls ??= []).push({command,args});
+              if(command==='plugin:event|listen') {
+                if(args.event==='package-prepared' && new URLSearchParams(location.search).has('hold-listener'))
+                  await new Promise(resolve => window.__resolvePreparedListener = resolve);
+                listeners.set(args.handler,args.event); return args.handler;
+              }
+              if(command==='plugin:event|unlisten') { listeners.delete(args.eventId); return null; }
               if(command==='package_update') {
                 const id = ++window.__fixtureChecks;
                 const value = {packaged:true,current:'0.1.6',version:window.__fixtureAvailable?window.__fixtureVersion:'0.1.6',available:window.__fixtureAvailable,
@@ -157,15 +175,20 @@ def main():
               }
               if(command==='package_prepared') {
                 const value = (await window.__fixtureNativeState()).prepared;
-                if(new URLSearchParams(location.search).has('hold-prepared')) {
+                if(new URLSearchParams(location.search).has('hold-prepared') && !window.__resolvePrepared) {
                   await new Promise(resolve => window.__resolvePrepared = resolve);
                 }
                 return value;
               }
               if(command==='package_prepare' || command==='package_install') {
+                if(command==='package_prepare') {
+                  await window.__fixtureStartPrepare(args.version);
+                  if(window.__fixtureHoldPrepare) await new Promise(resolve => window.__resolveDownload = resolve);
+                }
                 if(command==='package_prepare' && window.__fixtureDownloadError) throw Error('fixture signature failure');
                 (window.__updateActions ??= []).push(command);
                 await window.__fixtureUpdateAction(command,args.version);
+                window.__fixtureEmitPrepared();
                 return null;
               }
               if(command==='package_terminals') return 2;
@@ -311,12 +334,69 @@ def main():
             page = page_of(context, errors)
             page.goto(origin + "/?page=updates&offline=1")
             page.get_by_role("alert").filter(has_text="fixture network failure").wait_for()
+        for ordering in ("after-snapshot", "during-subscription"):
+            native["prepared"] = None
+            page.close()
+            page = page_of(context, errors)
+            page.goto(origin + "/?page=updates")
+            page.evaluate("window.__fixtureAvailable = true; window.__fixtureDownloadError = false; window.__fixtureHoldPrepare = true")
+            page.get_by_role("button", name="업데이트 확인", exact=True).click()
+            before = native["prepareCalls"]
+            page.get_by_role("button", name="업데이트 다운로드", exact=True).click()
+            page.wait_for_function("typeof window.__resolveDownload === 'function'")
+            assert native["pending"] == "0.1.7" and native["prepared"] is None
+            page.close()
+            page = page_of(context, errors)
+            suffix = "&hold-listener=1" if ordering == "during-subscription" else ""
+            page.goto(origin + "/?page=updates&offline=1" + suffix)
+            page.get_by_role("alert").filter(has_text="fixture network failure").wait_for()
+            if ordering == "during-subscription":
+                page.wait_for_function("typeof window.__resolvePreparedListener === 'function'")
+            else:
+                page.wait_for_function("window.__updateCalls.some(c => c.command === 'package_prepared')")
+            expect(page.get_by_role("button", name="업데이트 설치", exact=True)).to_have_count(0)
+            update_action("package_prepare", native["pending"])
+            page.evaluate("window.__fixtureEmitPrepared()")
+            if ordering == "during-subscription":
+                page.evaluate("window.__resolvePreparedListener()")
+            expect(page.get_by_role("button", name="업데이트 설치", exact=True)).to_be_enabled()
+            expect(page.get_by_role("status").filter(has_text="서명 확인을 마친 0.1.7")).to_be_visible()
+            assert native["prepareCalls"] == before + 1
+            update_observations.append({"verificationAcrossReopen": ordering, "preparedVersion": native["prepared"],
+                                        "discoveryOffline": True, "additionalDownloads": 0, "installEnabled": True})
+        page.evaluate("window.__fixtureError = false; window.__fixtureAvailable = true; window.__fixtureVersion = '0.1.8'")
+        page.get_by_role("button", name="업데이트 확인", exact=True).click()
+        replacement = page.get_by_role("button", name="새 버전 0.1.8 다운로드", exact=True)
+        expect(replacement).to_be_enabled()
+        expect(page.get_by_role("button", name="업데이트 설치", exact=True)).to_be_enabled()
+        page.evaluate("window.__fixtureDownloadError = true")
+        replacement.click()
+        page.get_by_role("alert").filter(has_text="fixture signature failure").wait_for()
+        assert native["prepared"] == "0.1.7"
+        expect(page.get_by_role("button", name="업데이트 설치", exact=True)).to_be_enabled()
+        expect(page.get_by_role("status").filter(has_text="서명 확인을 마친 0.1.7")).to_be_visible()
+        page.evaluate("window.__fixtureDownloadError = false")
+        replacement.click()
+        expect(page.get_by_role("status").filter(has_text="서명 확인을 마친 0.1.8")).to_be_visible()
+        expect(replacement).to_have_count(0)
+        assert native["prepared"] == "0.1.8"
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        with page.expect_event("dialog") as prompt:
+            page.get_by_role("button", name="업데이트 설치", exact=True).click()
+        assert "0.1.8" in prompt.value.message and "도는 작업 1개" in prompt.value.message
+        assert native["prepared"] == "0.1.8"
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.get_by_role("button", name="업데이트 설치", exact=True).click()
+        page.wait_for_function("async () => (await window.__fixtureNativeState()).prepared === null")
+        assert page.evaluate("window.__updateCalls.filter(c => c.command === 'package_install').map(c => c.args.version)") == ["0.1.8"]
+        update_observations.append({"replacementChoice": "0.1.8", "failedReplacementKept": "0.1.7",
+                                    "retryPrepared": "0.1.8", "cancelKept": "0.1.8", "installedVersion": "0.1.8", "workContinued": True})
         assert not errors, errors
         page.context.tracing.stop(path=str(OUT / "preferences-trace.zip"))
         browser.close()
     (OUT / "measurements.json").write_text(json.dumps(measurements, indent=2) + "\n", encoding="utf-8")
     (OUT / "update-observations.json").write_text(json.dumps(update_observations, indent=2) + "\n", encoding="utf-8")
-    print("PASS: settings, verified-download reopening, eight overlapping-check outcomes, late prepared replies, manual/hourly feed failures, cancellation and version-bound install")
+    print("PASS: settings, verification across reopening, newer-release replacement and retry, eight overlapping checks, late replies, feed failures and version-bound confirmation")
 
 
 if __name__ == "__main__":

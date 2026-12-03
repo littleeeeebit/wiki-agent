@@ -1,4 +1,5 @@
 use super::*;
+use tauri::Listener;
 
 #[test]
 fn prepared_version_reads_preserve_the_native_cache_offline() {
@@ -28,13 +29,27 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
     let update = tauri::async_runtime::block_on(updater.check()).unwrap().unwrap();
     serving.join().unwrap();
 
-    // Seed synthetic bytes after metadata parsing to exercise the reader independently of downloads.
-    app.state::<PreparedUpdate>().0.lock().unwrap().replace((update, b"fixture payload".to_vec()));
+    // Seed synthetic bytes after metadata parsing to exercise cache notifications independently of downloads.
+    let (sent, received) = std::sync::mpsc::channel();
+    let reader = app.handle().clone();
+    let listener = app.listen("package-prepared", move |_| {
+        sent.send(package_prepared(reader.clone())).unwrap();
+    });
+    let mut newer = update.clone();
+    replace_prepared(app.handle(), Some((update, b"fixture payload".to_vec())));
+    assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), Some("9.0.1".into()));
     for _ in 0..2 {
         assert_eq!(package_prepared(app.handle().clone()), Some("9.0.1".into()));
     }
-    let (update, bytes) = app.state::<PreparedUpdate>().0.lock().unwrap().take().unwrap();
+    newer.version = "9.0.2".into();
+    let (update, bytes) = replace_prepared(app.handle(), Some((newer, b"new fixture payload".to_vec()))).unwrap();
     assert_eq!(update.version, "9.0.1");
     assert_eq!(bytes, b"fixture payload");
+    assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), Some("9.0.2".into()));
+    assert_eq!(package_prepared(app.handle().clone()), Some("9.0.2".into()));
+    let (_, bytes) = replace_prepared(app.handle(), None).unwrap();
+    assert_eq!(bytes, b"new fixture payload");
+    assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), None);
     assert_eq!(package_prepared(app.handle().clone()), None);
+    app.unlisten(listener);
 }

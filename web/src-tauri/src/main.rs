@@ -308,6 +308,12 @@ fn package_prepared(app: AppHandle) -> Option<String> {
         .map(|(update, _)| update.version.clone())
 }
 
+fn replace_prepared(app: &AppHandle, value: Option<(Update, Vec<u8>)>) -> Option<(Update, Vec<u8>)> {
+    let previous = std::mem::replace(&mut *app.state::<PreparedUpdate>().0.lock().unwrap(), value);
+    let _ = app.emit("package-prepared", ());
+    previous
+}
+
 #[tauri::command]
 async fn package_update(app: AppHandle) -> Result<serde_json::Value, String> {
     if !cfg!(desktop_bundle) { return Ok(serde_json::json!({"packaged": false})); }
@@ -334,7 +340,6 @@ async fn package_prepare(app: AppHandle, version: String) -> Result<(), String> 
         if version.parse().ok().is_none_or(|requested| *current >= requested) {
             return Err("설치된 버전보다 새 버전을 선택하세요".into());
         }
-        app.state::<PreparedUpdate>().0.lock().unwrap().take();
         let closing = app.clone();
         let updater = app.updater_builder().timeout(Duration::from_secs(600))
             .on_before_exit(move || { stop_children(&closing); })
@@ -347,7 +352,7 @@ async fn package_prepare(app: AppHandle, version: String) -> Result<(), String> 
             received += length as u64;
             let _ = app.emit("package-download", serde_json::json!({"received": received, "total": total}));
         }, || {}).await.map_err(|e| e.to_string())?;
-        app.state::<PreparedUpdate>().0.lock().unwrap().replace((update, bytes));
+        replace_prepared(&app, Some((update, bytes)));
         Ok(())
     }.await;
     UPDATING.store(false, Ordering::SeqCst);
@@ -358,7 +363,7 @@ async fn package_prepare(app: AppHandle, version: String) -> Result<(), String> 
 async fn package_install(app: AppHandle, version: String) -> Result<(), String> {
     if UPDATING.swap(true, Ordering::SeqCst) { return Err("다른 창에서 업데이트 중이다".into()); }
     let result = (|| {
-        let (update, bytes) = app.state::<PreparedUpdate>().0.lock().unwrap().take()
+        let (update, bytes) = replace_prepared(&app, None)
             .filter(|(update, _)| update.version == version)
             .ok_or("검증된 다운로드가 없다. 업데이트를 다시 받으세요")?;
         let path = pending_update(&app);

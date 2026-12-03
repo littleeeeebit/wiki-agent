@@ -110,6 +110,19 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
   const generation = useRef(0)
   const checking = useRef(0)
   const preparedRead = useRef(0)
+  async function readPrepared(mine: number) {
+    if (mine !== generation.current) return
+    const ticket = ++preparedRead.current
+    try {
+      const value = await invoke<string | null>('package_prepared')
+      if (mine === generation.current && ticket === preparedRead.current) {
+        setPrepared(value ?? '')
+        if (value) setProgress('다운로드와 서명 확인을 마쳤습니다.')
+      }
+    } catch (err) {
+      if (mine === generation.current && ticket === preparedRead.current) setError(`준비된 업데이트 확인 실패: ${String(err)}. 업데이트 창을 다시 여세요.`)
+    }
+  }
   useEffect(() => {
     const mine = ++generation.current
     let timer: ReturnType<typeof setTimeout>
@@ -122,13 +135,12 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
       finally { if (mine === generation.current) timer = setTimeout(load, 3_600_000) }
     }
     void load()
-    const preparedTicket = ++preparedRead.current
-    void invoke<string | null>('package_prepared').then((value) => {
-      if (mine === generation.current && preparedTicket === preparedRead.current && value) {
-        setPrepared(value); setProgress('다운로드와 서명 확인을 마쳤습니다.')
-      }
+    // Subscribe before the snapshot so verification finishing during registration cannot be missed.
+    const preparedListening = listen('package-prepared', () => { void readPrepared(mine) })
+    void preparedListening.then(() => {
+      if (mine === generation.current) void readPrepared(mine)
     }).catch((err) => {
-      if (mine === generation.current && preparedTicket === preparedRead.current) setError(`준비된 업데이트 확인 실패: ${String(err)}. 업데이트 창을 다시 여세요.`)
+      if (mine === generation.current) setError(`준비된 업데이트 확인 실패: ${String(err)}. 업데이트 창을 다시 여세요.`)
     })
     void invoke<string | null>('package_recovery').then((value) => {
       if (mine === generation.current) setRecovery(value)
@@ -136,7 +148,10 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
     const listening = listen<{ received: number; total?: number }>('package-download', ({ payload }) => {
       if (mine === generation.current) setProgress(payload.total ? `${Math.round(payload.received / payload.total * 100)}%` : `${Math.round(payload.received / 1024 / 1024)} MB`)
     })
-    return () => { generation.current = mine + 1; clearTimeout(timer); void listening.then((unlisten) => unlisten()) }
+    return () => {
+      generation.current = mine + 1; clearTimeout(timer)
+      for (const pending of [listening, preparedListening]) void pending.then((unlisten) => unlisten(), () => undefined)
+    }
   }, [])
   async function check() {
     const mine = generation.current
@@ -154,7 +169,7 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
     setBusy(true); setError(''); setProgress('다운로드 시작…')
     try {
       await invoke('package_prepare', { version: update.version })
-      if (mine === generation.current) { setPrepared(update.version); setProgress('다운로드와 서명 확인을 마쳤습니다.') }
+      if (mine === generation.current) await readPrepared(mine)
     } catch (err) {
       if (mine === generation.current) { setProgress(''); setError(`다운로드 실패: ${String(err)}. 다시 받아 보세요.`) }
     } finally { if (mine === generation.current) setBusy(false) }
@@ -188,9 +203,10 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
         {prepared ? `서명 확인을 마친 ${prepared} 버전을 설치할 수 있다` : !update ? (error ? '릴리스 정보를 확인할 수 없습니다' : '업데이트를 확인하는 중…') : !update.packaged ? '개발 실행에서는 소스 업데이트를 사용하세요'
           : update.available ? `새 버전 ${update.version}을 설치할 수 있다` : update.current === update.version ? '최신 버전을 사용하고 있다' : '게시된 새 업데이트가 없습니다'}</h2>
         <p className="text-muted-foreground">다운로드한 뒤 설치 시점을 선택하세요. 설치하면 모든 창이 닫힙니다. 저장한 설정과 기록은 유지됩니다.</p>
-        {prepared
-          ? <Btn tone="primary" disabled={busy} onClick={() => void install()}>업데이트 설치</Btn>
-          : update?.available && <Btn tone="primary" disabled={busy} onClick={() => void download()}>업데이트 다운로드</Btn>}
+        {prepared && <Btn tone="primary" disabled={busy} onClick={() => void install()}>업데이트 설치</Btn>}
+        {update?.available && update.version !== prepared && <Btn tone="primary" disabled={busy} onClick={() => void download()}>
+          {prepared ? `새 버전 ${update.version} 다운로드` : '업데이트 다운로드'}
+        </Btn>}
         {progress && <p role="status" className="tabular-nums">{progress}</p>}
         {recovery && <p role="status" className="text-destructive">{recovery}</p>}
         {error && <p role="alert" className="break-all text-destructive">{error}</p>}
