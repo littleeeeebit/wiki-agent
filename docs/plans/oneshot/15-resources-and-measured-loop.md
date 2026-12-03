@@ -886,4 +886,4 @@ The full gate passes once after the reviewer allows the merge.
 | 15a | The machine line, the load line, the two GPU-job kinds, the session's own processes and the refusal behind them, the queue on Claude, DeepSeek and Codex, a build turn's GPU jobs ended at its boundary, the lease and the queue's order shared with the server's launches, the runner, the owner's data folder refused and watched over every build turn and server launch, the prompt section | Done (#456) |
 | 15b1 | The build's own measurement refused | Done (#461) |
 | 15b2 | The logs for the next note, the server's own launches muted | Done (#462) |
-| 15c | A gap alone in a terminated job's proof releases the lease, recorded in `gaps.jsonl`; a failed proof keeps its reasons in the note and the stop's line; a failed termination or port read never clears the note | In progress |
+| 15c | A gap alone in a terminated job's proof releases the lease, recorded in `gaps.jsonl`; a failed proof keeps its reasons in the note and the stop's line; a failed termination or port read never clears the note | Done (#499) |
