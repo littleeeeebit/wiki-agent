@@ -1,0 +1,56 @@
+{
+  "testedCommit": "03c0874264af61287bb228645f6cb2b1347ed720",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "web-lint",
+      "argv": [
+        "C:\\Program Files\\nodejs\\npm.CMD",
+        "--prefix",
+        "web",
+        "run",
+        "lint"
+      ],
+      "startedAt": "2026-12-03T22:03:12.270127+00:00",
+      "finishedAt": "2026-12-03T22:03:13.347355+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round20/web-lint.log",
+      "stdoutSha256": "8d585d08307044fdf155f8669e8cc207f6b81b0d744502e102ea2c705a786b64"
+    },
+    {
+      "name": "web-build",
+      "argv": [
+        "C:\\Program Files\\nodejs\\npm.CMD",
+        "--prefix",
+        "web",
+        "run",
+        "build"
+      ],
+      "startedAt": "2026-12-03T22:03:13.347626+00:00",
+      "finishedAt": "2026-12-03T22:03:20.256601+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round20/web-build.log",
+      "stdoutSha256": "9aef17329c18361b6c5e007180f358735d3d655a17af28c3de82f566a9d31239"
+    },
+    {
+      "name": "preferences-browser",
+      "argv": [
+        "<python>\\python.exe",
+        "-c",
+        "import runpy,sys; runpy.run_path('tool/conftest.py'); sys.path.insert(0,'web/tests'); runpy.run_path('web/tests/preferences_browser.py',run_name='__main__')"
+      ],
+      "startedAt": "2026-12-03T22:03:21.016972+00:00",
+      "finishedAt": "2026-12-03T22:03:37.319441+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round20/preferences-browser.log",
+      "stdoutSha256": "f0fcb8a87f517043cbba42c2e5e4af235eafc85a0e7c384c5850bd3adc457059"
+    }
+  ],
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "node": "v24.18.0",
+  "scope": "Production frontend built from the tested commit, isolated loopback API fixture, headless Chromium and persistent simulated native state shared by newly created browser pages. The trace records four install settlement outcomes on the production frontend: busy refusal with retained bytes and later replacement failure, replacement completing before refusal delivery, stale confirmation after replacement, and an error after consumption. Recreated windows stay offline, reread authoritative state, retain the error and retry only the reconciled version without extra preparation or discovery. Earlier reopening, overlap and stale-read cases remain included. Native IPC, contention and cache mutation are simulated in process-owned fixture state.",
+  "redactions": "Repository/Python installation paths replaced. Text uses UTF-8, LF and normalized trailing whitespace. Native bytes and browser account records are synthetic."
+}

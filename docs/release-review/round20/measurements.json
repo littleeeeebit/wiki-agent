@@ -1,0 +1,122 @@
+[
+  {
+    "screen": "settings",
+    "viewport": [
+      1920,
+      1080
+    ],
+    "documentHeight": 1080,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 1027,
+    "contentWidth": 1920
+  },
+  {
+    "screen": "settings",
+    "viewport": [
+      1440,
+      900
+    ],
+    "documentHeight": 900,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 847,
+    "contentWidth": 1440
+  },
+  {
+    "screen": "settings",
+    "viewport": [
+      1040,
+      760
+    ],
+    "documentHeight": 760,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 707,
+    "contentWidth": 1040
+  },
+  {
+    "screen": "settings",
+    "viewport": [
+      800,
+      560
+    ],
+    "documentHeight": 560,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 507,
+    "contentWidth": 800
+  },
+  {
+    "screen": "settings",
+    "viewport": [
+      400,
+      800
+    ],
+    "documentHeight": 800,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 700.25,
+    "contentWidth": 400
+  },
+  {
+    "screen": "onboarding",
+    "viewport": [
+      1920,
+      1080
+    ],
+    "documentHeight": 1080,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 1027,
+    "contentWidth": 1920
+  },
+  {
+    "screen": "onboarding",
+    "viewport": [
+      1440,
+      900
+    ],
+    "documentHeight": 900,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 847,
+    "contentWidth": 1440
+  },
+  {
+    "screen": "onboarding",
+    "viewport": [
+      1040,
+      760
+    ],
+    "documentHeight": 760,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 707,
+    "contentWidth": 1040
+  },
+  {
+    "screen": "onboarding",
+    "viewport": [
+      800,
+      560
+    ],
+    "documentHeight": 560,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 507,
+    "contentWidth": 800
+  },
+  {
+    "screen": "onboarding",
+    "viewport": [
+      400,
+      800
+    ],
+    "documentHeight": 800,
+    "overflow": false,
+    "clipped": 0,
+    "actionTop": 700.25,
+    "contentWidth": 400
+  }
+]
