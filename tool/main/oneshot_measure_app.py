@@ -421,7 +421,8 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     def unended() -> None:   # a started job whose proof the holder never got: what the look learned stays noted
         if holder is not None and holder.proof is None and look is not None and look.record["jobs"]:
             jobs = look.record["jobs"]
-            holder.ended({**((jobs.get("app") or {}).get("proof") or {"total": None, "joined": 0}), "clean": False},
+            import gpu_queue   # no proof read: the unread proof, with its reason
+            holder.ended({**((jobs.get("app") or {}).get("proof") or gpu_queue.UNREAD), "clean": False},
                          [m for entry in jobs.values() for m in entry["members"]])
     quiet, watch = mode == "auto" and muted(), None
 

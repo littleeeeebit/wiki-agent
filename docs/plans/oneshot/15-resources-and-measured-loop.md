@@ -328,9 +328,11 @@ One protocol serves the runners and the server alike, in
   clears the note only after the end the next section proves; an end it
   cannot prove replaces the note's processes with those not proven to have
   exited. When the proof itself failed, the note says `inconclusive`: the
-  job was not terminated (or the proof does not say it was), its count or
-  its messages could not be read, a root refused at start is not proven
-  ended, or a member the job held by handle has not exited. That holds even
+  job was not terminated (or the proof does not say it was), its count
+  could not be read or is below the members that joined, its messages
+  could not be read, a root refused at start is not proven ended, or a
+  member the job held by handle (a root by its creation handle, whether or
+  not its join message came) has not exited. That holds even
   when the same proof also names known processes; they stay in the note for
   diagnosis, but their exit never clears it. The note keeps the proof's
   reasons and numbers (`proof`: the reasons, the count, the members that
@@ -341,7 +343,8 @@ One protocol serves the runners and the server alike, in
   no proven exit, while the job was terminated and every member it held
   has exited. Such an end releases the lease, appends the gap and the
   proof's numbers to `gpu\gaps.jsonl` before it does, and says so in its
-  output. No Windows or NVIDIA interface tells this server that a process
+  output. While that record cannot be written, the holder keeps the lease
+  and tries again, as for its note. No Windows or NVIDIA interface tells this server that a process
   it never saw has finished its GPU work: the driver's process list shows
   running processes, not completed submissions, and a process it cannot
   open would hold the lease for good. So the lease guarantees one admitted

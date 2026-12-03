@@ -283,6 +283,17 @@ def test_a_termination_windows_refused_never_gives_a_clean_proof(job, monkeypatc
     assert proof["terminated"] is False
 
 
+def test_a_root_whose_join_message_was_lost_is_still_held_by_its_creation_handle(job, tmp_path, monkeypatch):
+    monkeypatch.setattr(job, "_messages", lambda wait_ms, most=64: [])   # no join message ever arrives
+    started(job, tmp_path, SLEEP)
+    monkeypatch.setattr(job.k, "TerminateJobObject", lambda *_: 1)   # reported done, the root still running
+
+    proof = job.end(0.5)
+
+    assert proof["joined"] == 0 and proof["held_left"] == 1
+    assert f"no exit proven for root pid {job.roots[0]['pid']}" in proof["reasons"]
+
+
 def test_a_port_that_cannot_be_read_is_never_taken_for_a_quiet_one(job, monkeypatch):
     assert job._messages(0) == [] and job.port_error is None   # an empty port: its timeout, nothing kept
     with monkeypatch.context() as patch:

@@ -392,6 +392,32 @@ def test_a_gap_alone_after_a_terminated_job_releases_the_lease_and_is_recorded(q
     assert order == ["next"]
 
 
+def test_a_gap_whose_record_cannot_be_written_holds_the_lease_until_it_is(queue):
+    (queue / "gaps.jsonl").mkdir(parents=True)   # the record's write fails as a real PermissionError
+    lines = Lines()
+
+    def first():
+        with gpu_queue.held("first", floor=False, say=lines) as holder:
+            holder.root({"pid": 999999, "created": 1, "exe": "gone.exe"})
+            holder.ended({"clean": False, "terminated": True, "total": 2, "joined": 1, "unnamed": 0, "members": []})
+    t = threading.Thread(target=first, daemon=True)
+    t.start()
+    until(lambda: any("gap record could not be written" in line for line in lines))
+    order = []
+    nxt, _ = background("next", order=order, floor=False)
+    time.sleep(1)
+    assert order == []   # the lease is still held
+    (queue / "gaps.jsonl").rmdir()
+    t.join(30)
+    nxt.join(30)
+    assert order == ["next"] and json.loads((queue / "gaps.jsonl").read_text(encoding="utf-8"))["label"] == "first"
+
+
+def test_a_count_below_the_members_that_joined_is_a_failed_proof():
+    proof = {"clean": False, "terminated": True, "total": 0, "joined": 1, "unnamed": 0, "members": []}
+    assert gpu_queue.unproven(proof, [])[1] is True
+
+
 def test_a_failed_termination_keeps_the_note_with_its_reason(queue, monkeypatch):
     import ctypes
     import owned_job

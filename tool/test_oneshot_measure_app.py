@@ -411,7 +411,7 @@ def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at
         with pytest.raises(OSError, match="record not written"), \
                 product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "o.log", {}, "auto", holder=holder):
             pass
-    assert proofs == [({"total": None, "joined": 0, "clean": False}, [member])]
+    assert proofs == [(gpu_queue.UNREAD, [member])]
     proofs.clear()   # a desktop refused before any job was made: nothing to account for, nothing noted
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"refuse": "host"})), \
             patch.object(product, "answers", lambda url: None):

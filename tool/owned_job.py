@@ -353,7 +353,7 @@ class Job:
         deadline = time.monotonic() + wait
         while True:
             count = self._count()
-            if all(self._gone(entry) for entry in self.joined) and not self._strays() \
+            if all(self._gone(entry) for entry in self.joined) and not self._strays() and not self._roots_left() \
                     and not isinstance(count, int) and count.total == len(self.joined):
                 break
             remaining = deadline - time.monotonic()
@@ -364,6 +364,9 @@ class Job:
         read = not isinstance(accounting, int)
         left = [entry["identity"] or {"pid": entry["pid"]} for entry in self.joined if not self._gone(entry)]
         reasons = [f"no exit proven for pid {member['pid']}" for member in left]
+        # A root's creation handle is held whether or not its join message came: its exit is proven by it alone.
+        roots_left = [pid for pid in self._roots_left() if all(member["pid"] != pid for member in left)]
+        reasons += [f"no exit proven for root pid {pid}" for pid in roots_left]
         strays = self._strays()
         if strays:
             reasons.append(f"{strays} root(s) refused at start not proven ended")
@@ -382,7 +385,13 @@ class Job:
                 "members": [entry["identity"] for entry in self.joined if entry["identity"]],
                 "terminated": bool(terminated), "terminate_error": failure,
                 "count_error": None if read else accounting, "port_error": self.port_error, "strays": strays,
-                "held_left": sum(1 for entry in self.joined if entry["handle"] and not self._gone(entry))}
+                "held_left": sum(1 for entry in self.joined if entry["handle"] and not self._gone(entry))
+                + len(roots_left)}
+
+    def _roots_left(self) -> list[int]:
+        """The pids of the roots whose creation handle has not signalled."""
+
+        return [root["pid"] for root in self.roots if self.k.WaitForSingleObject(root["handle"], 0) != 0]
 
     def _strays(self) -> int:
         """How many roots refused at start are still not proven ended."""
