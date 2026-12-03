@@ -47,6 +47,20 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
     assert_eq!(bytes, b"fixture payload");
     assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), Some("9.0.2".into()));
     assert_eq!(package_prepared(app.handle().clone()), Some("9.0.2".into()));
+    UPDATING.store(true, Ordering::SeqCst);
+    let refused = tauri::async_runtime::block_on(package_install(app.handle().clone(), "9.0.2".into()));
+    UPDATING.store(false, Ordering::SeqCst);
+    assert_eq!(refused, Err("다른 창에서 업데이트 중이다".into()));
+    assert_eq!(package_prepared(app.handle().clone()), Some("9.0.2".into()));
+    assert_eq!(app.state::<PreparedUpdate>().0.lock().unwrap().as_ref().unwrap().1, b"new fixture payload");
+    assert_eq!(received.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    for requested in ["9.0.1", "9.0.3", "", "version"] {
+        assert!(tauri::async_runtime::block_on(package_install(app.handle().clone(), requested.into())).is_err());
+        assert_eq!(package_prepared(app.handle().clone()), Some("9.0.2".into()));
+        assert_eq!(app.state::<PreparedUpdate>().0.lock().unwrap().as_ref().unwrap().1, b"new fixture payload");
+        assert_eq!(received.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        assert!(!UPDATING.load(Ordering::SeqCst));
+    }
     let (_, bytes) = replace_prepared(app.handle(), None).unwrap();
     assert_eq!(bytes, b"new fixture payload");
     assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), None);
