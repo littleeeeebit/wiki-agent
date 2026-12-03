@@ -4,14 +4,12 @@ import ast
 import json
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 from markdown_it import MarkdownIt
 
-from common.process import background_options
 from common.shell import seven_only
-from common.shell_catalogue import COMMANDS, Command
+from common.shell_catalogue import COMMANDS, Command, native
 
 ROOT = Path(__file__).resolve().parents[1]
 START = re.compile(
@@ -64,6 +62,28 @@ def normalized(line: str) -> str:
     return re.sub(r"\s+", " ", line.split(" #", 1)[0]).strip()
 
 
+def catalogue(root: Path) -> dict[str, Command]:
+    """The catalogue of the tree under check: merge preparation lints a PR's checkout from the
+    running app, whose imported `COMMANDS` lacks the entries that PR adds. The checkout's file is
+    read as data and never executed."""
+    path = root / "tool/common/shell_catalogue.py"
+    if root.resolve() == ROOT or not path.is_file():
+        return COMMANDS
+    # ponytail: only the DOCUMENTED and REQUIRES_SEVEN literals; a new named entry lands after its merge.
+    literals = {}
+    try:
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id in ("DOCUMENTED", "REQUIRES_SEVEN")):
+                literals[node.targets[0].id] = ast.literal_eval(node.value)
+        return {**COMMANDS,
+                **{line: native(line) for line in literals.get("DOCUMENTED", ())},
+                **{line: Command("", line, None, tuple(features))
+                   for line, features in literals.get("REQUIRES_SEVEN", ())}}
+    except (SyntaxError, ValueError, TypeError):
+        return COMMANDS   # an unreadable catalogue leaves the app's: its lines are reported, not a crash
+
+
 def catalogued(line: str, commands: dict[str, Command] = COMMANDS) -> bool:
     for entry in commands.values():
         for form in (entry.pwsh7, entry.ps5, entry.example):
@@ -78,24 +98,6 @@ def catalogued(line: str, commands: dict[str, Command] = COMMANDS) -> bool:
             if re.fullmatch(pattern, normalized(line)):
                 return True
     return False
-
-
-def catalogue(root: Path) -> dict[str, Command]:
-    path = root.resolve() / "tool/common/shell_catalogue.py"
-    if root.resolve() == ROOT or not path.is_file():
-        return COMMANDS
-    # A linked PR tree owns its forms. Load them outside the running app's module state.
-    export = (
-        "import dataclasses,json,runpy,sys; "
-        "commands = runpy.run_path(sys.argv[1])['COMMANDS']; "
-        "print(json.dumps({name: dataclasses.asdict(entry) for name, entry in commands.items()}))"
-    )
-    result = subprocess.run(
-        [sys.executable, "-I", "-c", export, str(path)],
-        cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=30, check=True,
-        **background_options(),
-    )
-    return {name: Command(**entry) for name, entry in json.loads(result.stdout).items()}
 
 
 def check(root: Path = ROOT) -> list[tuple[str, str]]:

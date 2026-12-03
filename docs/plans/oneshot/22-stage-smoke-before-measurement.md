@@ -143,5 +143,5 @@ cap (`oneshot_escalate.counted`), as a gate failure does.
 
 | Step | What | Status |
 | --- | --- | --- |
-| 22a | `smoke` in the plan, its keys and reuse, the check in `built`, the turns' text, tests; one pull request | In progress |
-| 22b | `vtuber-ko-dub` declares its `smoke`: its first build check after 22a is live refuses the plan until it does | Not started — after 22a is merged and the app restarted |
+| 22a | `smoke` in the plan, its keys and reuse, the check in `built`, the turns' text, tests; one pull request | Done (#490) |
+| 22b | `vtuber-ko-dub` declares its `smoke`: its first build check after 22a is live refuses the plan until it does | Done — seen live on 2026-12-03: input, receive and dub passed their smoke before the measurement |

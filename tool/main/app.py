@@ -42,7 +42,8 @@ from common import settings as settings_file
 from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_research, oneshot_spec, oneshot_stuck, oneshot_switch, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
 from .runtime import server_owner
 from . import onboarding
-from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, verify_main
+from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, ui_improve, verify_main
+from . import ui_candidates  # noqa: F401 — its phases and routes join ui_improve's before the router is included
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
 # `text/plain`. The browser then refuses `<script type="module">` silently:
@@ -82,6 +83,7 @@ async def lifespan(application: FastAPI):
         oneshot.recover()
         oneshot_spec.recover()
         refactor.recover()
+        ui_improve.recover()
         survey.recover()
         release_api.recover()
         for repo, sid in resume:
@@ -134,6 +136,7 @@ def close_turns() -> None:
     # are dead: closing stdin waits on a prompt write a stalled provider blocks.
     threads = [*loop.close_all(wait=False), *planning.close_all(wait=False), *oneshot.close_all(wait=False)]
     refactor.close_all()
+    ui_improve.close_all()
     release_api.close_all()   # a test build's checkout and keys go before the server lets go of its data
     threads += work.close_all(wait=False)
     agent.end_all()
@@ -187,6 +190,7 @@ app.include_router(oneshot_switch.router)
 app.include_router(oneshot_phone.router)
 app.include_router(oneshot_pc.router)
 app.include_router(refactor_api.router)
+app.include_router(ui_improve.router)
 app.include_router(release_api.router)
 app.include_router(improvements.router)
 app.include_router(connect.router)
@@ -485,7 +489,8 @@ IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 def picture(repo: str, path: str) -> FileResponse:
     """An image an agent's answer or question names, such as a before and after of a design it asks to approve.
 
-    Only an image file, inside that checkout or the temporary folder agents capture screens into."""
+    Only an image file, inside that checkout, the temporary folder agents capture screens into, or that
+    repository's `[화면 개선]` shots."""
 
     base = channels.repo_for(repo) or (work.known(repo) if Path(repo).is_absolute() else None)
     if base is None:
@@ -493,7 +498,7 @@ def picture(repo: str, path: str) -> FileResponse:
     path = unquote(path).replace("\\", "/").removeprefix("file://")
     if re.match(r"^/[A-Za-z]:/", path):
         path = path[1:]
-    target = inside(base, path) or inside(Path(tempfile.gettempdir()), path)
+    target = inside(base, path) or inside(Path(tempfile.gettempdir()), path) or inside(ui_improve.RUNS / base.name, path)
     if target is None or target.suffix.lower() not in IMAGES:
         raise HTTPException(404, f"보여 줄 수 있는 그림이 아니다 — {path}")
     if target.stat().st_size > 20_000_000:

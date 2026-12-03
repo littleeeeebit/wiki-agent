@@ -1,8 +1,6 @@
 """A worktree's documentation and shell forms belong to the same revision."""
 
 import json
-from pathlib import Path
-import subprocess
 
 import pytest
 
@@ -14,20 +12,17 @@ import shell_lint
 def worktree(tmp_path):
     catalogue = tmp_path / "tool/common/shell_catalogue.py"
     catalogue.parent.mkdir(parents=True)
-    source = Path(shell_lint.__file__).parent / "common/shell_catalogue.py"
-    catalogue.write_bytes(source.read_bytes())
-    with catalogue.open("a", encoding="utf-8", newline="\n") as stream:
-        stream.write('\nCOMMANDS["fixture"] = native("Get-BranchCommand -Fixture")\n')
+    catalogue.write_text('DOCUMENTED = ("Get-BranchCommand -Fixture",)\n', encoding="utf-8")
     return tmp_path
 
 
 @pytest.mark.parametrize("relative", ["docs/check.md", "docs/check.json", "tool/main/check.py"])
-def test_worktree_forms_are_used_without_leaking_the_app_catalogue(worktree, monkeypatch, relative):
+def test_worktree_forms_are_used_without_mutating_the_app_catalogue(worktree, monkeypatch, relative):
     host_command = "Get-HostCommand -Fixture"
     monkeypatch.setitem(shell_lint.COMMANDS, "host", Command("", host_command, host_command))
     path = worktree / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = "Run `Get-BranchCommand -Fixture` and `Get-HostCommand -Fixture`."
+    text = "Run `Get-BranchCommand -Fixture`, `Get-HostCommand -Fixture` and `Get-UnlistedCommand -Fixture`."
     if path.suffix == ".json":
         text = json.dumps({"command": text})
     if path.suffix == ".py":
@@ -38,7 +33,8 @@ def test_worktree_forms_are_used_without_leaking_the_app_catalogue(worktree, mon
     findings = shell_lint.check(worktree)
 
     assert len(findings) == 1
-    assert host_command in findings[0][1]
+    assert "Get-UnlistedCommand -Fixture" in findings[0][1]
+    assert host_command not in findings[0][1]
     assert "Get-BranchCommand" not in findings[0][1]
     assert shell_lint.catalogued(host_command), "the app's runtime catalogue stays intact"
     assert not shell_lint.catalogued("Get-BranchCommand -Fixture")
@@ -49,17 +45,27 @@ def test_worktree_catalogue_is_reloaded_and_its_ps5_forms_are_validated(worktree
     assert shell_lint.check(worktree) == []
     catalogue = worktree / "tool/common/shell_catalogue.py"
     with catalogue.open("a", encoding="utf-8", newline="\n") as stream:
-        stream.write('\nCOMMANDS["unsafe"] = Command("", "Get-Error", "Get-Error", ("Get-Error",))\n')
+        stream.write('\nDOCUMENTED = ("Get-Error",)\n')
+
+    findings = shell_lint.check(worktree)
+
+    assert len(findings) == 2
+    assert any("Get-Error: ps5" in message for _, message in findings)
+    assert any("Get-Error: seven_only" in message for _, message in findings)
+    with catalogue.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write('\nREQUIRES_SEVEN = (("Get-Error", ("Get-Error",)),)\n')
+    assert shell_lint.check(worktree) == []
+
+
+@pytest.mark.parametrize("source", ["DOCUMENTED = (", 'DOCUMENTED = tuple(["Get-BranchCommand -Fixture"])'])
+def test_unreadable_worktree_catalogue_still_reports_unknown_instructions(worktree, source):
+    catalogue = worktree / "tool/common/shell_catalogue.py"
+    catalogue.write_text(source + "\n", encoding="utf-8")
+    doc = worktree / "docs/check.json"
+    doc.parent.mkdir()
+    doc.write_text(json.dumps({"command": "Get-BranchCommand -Fixture"}), encoding="utf-8")
 
     findings = shell_lint.check(worktree)
 
     assert len(findings) == 1
-    assert "unsafe: ps5" in findings[0][1]
-
-
-def test_broken_worktree_catalogue_cannot_fall_back_to_the_app(worktree):
-    catalogue = worktree / "tool/common/shell_catalogue.py"
-    catalogue.write_text("raise RuntimeError('invalid catalogue')\n", encoding="utf-8")
-
-    with pytest.raises(subprocess.CalledProcessError):
-        shell_lint.check(worktree)
+    assert "Get-BranchCommand -Fixture" in findings[0][1]

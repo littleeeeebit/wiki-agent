@@ -88,7 +88,7 @@ class Host:
         self.model_name = Host.model
         Host.made.append(self)
 
-    def say(self, text, halt=None):
+    def say(self, text, halt=None, images=()):
         self.text, system = text, self.rest["system"]
         if "block was refused" in text:   # the same block again unless `repair` fixes it
             tag = text.split("Your `", 1)[1].split("`", 1)[0]

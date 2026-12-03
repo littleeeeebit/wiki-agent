@@ -1,0 +1,157 @@
+import { useState } from 'react'
+import { Btn } from '@/components/Modal'
+import { Picture } from '@/components/Picture'
+import { Questions } from '@/components/Questions'
+import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
+import { cn } from '@/lib/utils'
+
+// `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
+type Tier = 'floor' | 'reflex' | 'finish'
+type Finding = { source: string; tier: Tier; what: string; widths: number[] }
+type Screen = { name: string; path: string; shots: Record<string, string>; findings: Finding[] }
+type Request = { text: string; pins: Pin[]; drawn?: string[] }
+// A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
+type Round = { n: number; commit: string; summary: string; answers: number[]; request: Request | null
+  shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[] }
+export type Item = { id: number; preset: string; brief: string; state: 'queued' | 'built' | 'repair' | 'revise' | 'done'
+  repairs: number; commit?: string; branch?: string; summary?: string; answers?: number[]; problems?: string[]
+  shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
+  request?: Request; rounds?: Round[] }
+export type Candidates = { screen: string; depth: string; identity: string; items: Item[] }
+type Act = (path: string, body?: unknown, method?: string) => Promise<void>
+
+const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
+const select = 'rounded-md border border-input bg-background px-2 py-1 text-[12.5px]'
+const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', typography: '글꼴 체계',
+  colour: '색 전략', density: '밀도', decomposition: '구조 나누기', quieter: '차분하게', bolder: '과감하게',
+  distill: '덜어내기', typeset: '조판 다듬기' }
+const DEPTH: Record<string, string> = { polish: '다듬기 — 발견된 것만', restyle: '스타일 — 배치는 그대로',
+  full: '전면 — 구성까지' }
+const STATE: Record<Item['state'], string> = { queued: '차례 기다림', built: '촬영·대조 중', repair: '다시 고치는 중',
+  revise: '요청대로 고치는 중', done: '완료' }
+const SHOWN = 1440   // the width a question's previews compare at
+const TIERS: [Tier, string][] = [['floor', '바닥 기준'], ['reflex', '생성형 기본값'], ['finish', '마감']]
+
+/** Where the person picks the screen and the depth of a finished diagnosis's candidates. */
+export function CandidateStart({ screens, working, onAct, runId }: {
+  screens: Screen[]; working: boolean; onAct: Act; runId: string
+}) {
+  const [screen, setScreen] = useState(screens[0]?.name ?? '')
+  const [depth, setDepth] = useState('polish')
+  return <div className={box}>
+    <div className="font-heading text-[13px] font-semibold">후보 만들기</div>
+    <p className="mt-1 text-muted-foreground">화면 하나를 골라, 서로 다른 축 세 개로 고친 후보를 하나씩 만든다. 후보마다
+      자기 브랜치에 커밋되고, 같은 폭으로 찍어 전후를 나란히 보여 준다. 프로젝트의 작업 폴더는 바뀌지 않는다.</p>
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <label>화면 <select className={select} value={screen} onChange={(e) => setScreen(e.target.value)} disabled={working}>
+        {screens.map((s) => <option key={s.name} value={s.name}>{s.name} · {s.path}</option>)}</select></label>
+      <label>깊이 <select className={select} value={depth} onChange={(e) => setDepth(e.target.value)} disabled={working}>
+        {Object.entries(DEPTH).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+      <Btn tone="primary" disabled={working || !screen}
+        onClick={() => void onAct(`/api/ui/runs/${runId}/candidates`, { screen, depth })}>후보 만들기</Btn>
+    </div>
+  </div>
+}
+
+/** The screen's identity and its candidates, each before and after at the same width. */
+export function CandidateList({ runId, done, candidates, screen, widths, working, onAct, t, korean }: {
+  runId: string; done: boolean; candidates: Candidates; screen: Screen; widths: number[]; working: boolean
+  onAct: Act; t: (s: string) => string; korean: boolean
+}) {
+  const unused = Object.keys(PRESET).filter((p) => !candidates.items.some((i) => i.preset === p))
+  const [preset, setPreset] = useState(unused[0] ?? '')
+  const [focus, setFocus] = useState<number | null>(null)
+  const finished = done && candidates.items.length > 0 && candidates.items.every((i) => i.state === 'done')
+  const picture = (path: string | undefined, alt: string) => path ? `![${alt}](<${path.replaceAll('\\', '/')}>)` : ''
+  return <section aria-label="후보" className="space-y-3">
+    <div className={box}>
+      <div className="font-heading text-[13px] font-semibold">후보 · {candidates.screen}
+        <span className="font-normal text-muted-foreground"> · {DEPTH[candidates.depth] ?? candidates.depth}</span></div>
+      {candidates.identity
+        ? <p className="mt-1">정체성 — {t(candidates.identity)}</p>
+        : <p className="mt-1 text-faint">화면의 정체성과 축을 고르는 중…</p>}
+      {done && unused.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-2">
+        <select className={select} value={preset} onChange={(e) => setPreset(e.target.value)} disabled={working}>
+          {unused.map((p) => <option key={p} value={p}>{PRESET[p]} ({p})</option>)}</select>
+        <Btn disabled={working || !preset}
+          onClick={() => void onAct(`/api/ui/runs/${runId}/candidates/more`, { preset })}>이 축으로 하나 더</Btn>
+      </div>}
+    </div>
+    {finished && <div className={box}>
+      <Questions korean={korean} disabled={working} allowCustom={false} questions={[{
+        header: '후보 고르기', question: '어느 후보로 갈까? 고른 후보의 카드에서 그림에 핀을 찍고 요청을 적어 고친다.',
+        options: candidates.items.map((i) => ({ label: `후보 ${i.id} · ${PRESET[i.preset] ?? i.preset}`,
+          description: i.summary ?? '', preview: [picture(screen.shots[String(SHOWN)], `전 · ${SHOWN}px`),
+            picture(i.shots?.[String(SHOWN)], `후 · ${SHOWN}px`)].join(' ') })) }]}
+        onSubmit={(_, picks) => setFocus(candidates.items[picks[0]?.[0] ?? -1]?.id ?? null)} />
+    </div>}
+    {candidates.items.map((item) => <CandidateCard key={item.id} item={item} screen={screen} widths={widths} t={t}
+      focused={finished && focus === item.id} working={working}
+      onRevise={(body) => void onAct(`/api/ui/runs/${runId}/candidates/${item.id}/revise`, body)} />)}
+  </section>
+}
+
+function CandidateCard({ item, screen, widths, t, focused, working, onRevise }: {
+  item: Item; screen: Screen; widths: number[]; t: (s: string) => string; focused: boolean; working: boolean
+  onRevise: (body: { text: string; pins: Pin[] }) => void
+}) {
+  const [width, setWidth] = useState(widths.includes(SHOWN) ? SHOWN : widths[0])
+  const [pins, setPins] = useState<Pin[]>([])
+  const rounds = item.rounds ?? []
+  const [picked, setPicked] = useState<number | null>(null)   // a round's number; none is the latest
+  const round = picked === null ? null : rounds[picked]
+  const shown = round ?? item
+  const current = round ?? rounds[rounds.length - 1]
+  const asked = shown.request
+  const before = screen.findings.filter((f) => f.source !== 'critic')
+  const count = (list: Finding[], tier: Tier) => list.filter((f) => f.tier === tier).length
+  const pinning = focused && round === null
+  const pair = [['before', '전', screen.shots[String(width)]], ['after', '후', shown.shots?.[String(width)]]] as const
+  return <section aria-label={`후보 ${item.id}`} className={cn(box, focused && 'border-primary')}>
+    <div className="flex flex-wrap items-baseline gap-2">
+      <h3 className="font-heading text-[14px] font-semibold">후보 {item.id} · {PRESET[item.preset] ?? item.preset}</h3>
+      <span role="status" className="text-muted-foreground">{STATE[item.state]}{item.repairs > 0 && ` · 고침 ${item.repairs}번`}</span>
+      {item.commit && <span className="ml-auto font-mono text-[10.5px] text-faint">{item.branch} · {item.commit.slice(0, 10)}</span>}
+    </div>
+    {item.brief && <p className="mt-1 text-muted-foreground">{t(item.brief)}</p>}
+    {item.summary && <p className="mt-1">{t(item.summary)}</p>}
+    {item.state === 'repair' && !!item.problems?.length && <ul className="mt-2 list-disc pl-5 text-wait">
+      {item.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+    {rounds.length > 1 && <div role="tablist" aria-label="회차" className="mt-2 flex flex-wrap gap-1">
+      {rounds.map((r) => <button key={r.n} type="button" role="tab" aria-selected={r === current}
+        onClick={() => setPicked(r.n === rounds.length - 1 ? null : r.n)}
+        className={cn('rounded-md border px-2 py-1 text-[11.5px]',
+          r === current ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>
+        {r.n === 0 ? '0 만듦' : `${r.n} 수정`}</button>)}
+    </div>}
+    {asked && <div className="mt-2 text-muted-foreground">
+      <div>{round ? `${round.n}회차` : '마지막'} 요청 — {asked.text || '핀만'}</div>
+      {!!asked.pins.length && <ol className="list-decimal pl-5">{asked.pins.map((p, n) =>
+        <li key={n}>{p.side === 'before' ? '전' : '후'} · {p.width}px — {p.note || '(메모 없음)'}</li>)}</ol>}
+    </div>}
+    {item.state === 'done' && shown.shots && <>
+      <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
+        {widths.map((w) => <button key={w} type="button" role="tab" aria-selected={w === width} onClick={() => setWidth(w)}
+          className={cn('rounded-md border px-2 py-1 font-mono text-[11.5px]',
+            w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{w}</button>)}
+      </div>
+      <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
+        {pair.map(([side, label, src]) => <div key={side}>{pinning
+          ? <PinBoard src={src} alt={`${label} · ${width}px`} side={side} width={width} pins={pins}
+            onPin={(p) => setPins([...pins, p])} />
+          : src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />}</div>)}
+      </div>
+      <p className="mt-2 text-faint">검사 발견 {TIERS.map(([tier, label]) =>
+        `${label} ${count(before, tier)} → ${count(shown.findings ?? [], tier)}`).join(' · ')}</p>
+      {!!shown.answers?.length && <div className="mt-2">
+        <div className="font-heading text-[12px] font-semibold">답한 발견</div>
+        <ul className="mt-1 list-disc pl-5">{shown.answers.map((n) => screen.findings[n - 1] &&
+          <li key={n}>{t(screen.findings[n - 1].what)}</li>)}</ul></div>}
+      {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
+      {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}
+      {!!shown.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{shown.files.join(' · ')}</p>}
+      {pinning && <RevisionForm pins={pins} setPins={setPins} working={working}
+        onSend={(text) => { onRevise({ text, pins }); setPins([]) }} />}
+    </>}
+  </section>
+}

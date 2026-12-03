@@ -18,6 +18,7 @@ OPEN = 0x1000 | 0x00100000 | 0x0001   # PROCESS_QUERY_LIMITED_INFORMATION | SYNC
 NO_PROCESS = 87   # ERROR_INVALID_PARAMETER: what `OpenProcess` answers for a pid no process has
 ELEVATION_REQUIRED = 740
 DRAIN = 64   # batches of 64 messages one read handles before it returns to its caller
+WAIT_TIMEOUT = 258   # what a read of an empty port answers when its wait runs out
 
 
 class Refused(ValueError):
@@ -118,6 +119,7 @@ class Job:
         # rollback confirmed, whatever the port says.
         self.roots: list[dict] = []   # {"pid", "identity", "handle"}
         self.ended = False
+        self.port_error: int | None = None   # the first failed read of the port other than its timeout
 
     def _create(self, argv, cwd, env, desktop, handles):
         """`CreateProcessW` inside the job, suspended, inheriting only `handles` (its stdin and log), never
@@ -216,13 +218,17 @@ class Job:
 
     def _messages(self, wait_ms: int, most: int = 64):
         """Up to `most` messages the port holds now, waiting up to `wait_ms` for the first: (message, pid).
-        The bound keeps a backlog from holding `end` past its deadline."""
+        The bound keeps a backlog from holding `end` past its deadline. A read that fails for any reason but its
+        timeout is kept in `port_error`, never taken for a quiet port: the messages after it are unknown."""
 
         found = []
         while len(found) < most:
             message, key, pid = w.DWORD(), ctypes.c_size_t(), ctypes.c_void_p()
             if not self.k.GetQueuedCompletionStatus(self.port, ctypes.byref(message), ctypes.byref(key),
                                                     ctypes.byref(pid), wait_ms):
+                error = ctypes.get_last_error()
+                if error != WAIT_TIMEOUT and self.port_error is None:
+                    self.port_error = error
                 return found
             found.append((message.value, pid.value or 0))
             wait_ms = 0
@@ -263,7 +269,8 @@ class Job:
         self._drain()
         count = self._count()
         return (bool(self.joined) and all(self._gone(entry) for entry in self.joined) and not self._strays()
-                and not isinstance(count, int) and count.total == len(self.joined) and count.active == 0)
+                and not isinstance(count, int) and count.total == len(self.joined) and count.active == 0
+                and self.port_error is None)
 
     def code(self, root: dict) -> int | None:
         """The exit code of the root `start` returned as `root`, read from its creation handle once that handle
@@ -346,7 +353,7 @@ class Job:
         deadline = time.monotonic() + wait
         while True:
             count = self._count()
-            if all(self._gone(entry) for entry in self.joined) and not self._strays() \
+            if all(self._gone(entry) for entry in self.joined) and not self._strays() and not self._roots_left() \
                     and not isinstance(count, int) and count.total == len(self.joined):
                 break
             remaining = deadline - time.monotonic()
@@ -357,6 +364,11 @@ class Job:
         read = not isinstance(accounting, int)
         left = [entry["identity"] or {"pid": entry["pid"]} for entry in self.joined if not self._gone(entry)]
         reasons = [f"no exit proven for pid {member['pid']}" for member in left]
+        # A root's creation handle is held whether or not its join message came: its exit is proven by it alone.
+        # Left out only when a joined member holds that same process by its own handle and is already counted.
+        held = {entry["pid"] for entry in self.joined if entry["handle"] and not self._gone(entry)}
+        roots_left = [pid for pid in self._roots_left() if pid not in held]
+        reasons += [f"no exit proven for root pid {pid}" for pid in roots_left]
         strays = self._strays()
         if strays:
             reasons.append(f"{strays} root(s) refused at start not proven ended")
@@ -366,10 +378,22 @@ class Job:
             reasons.append(f"cannot read the job's count: Windows error {accounting}")
         elif accounting.total != len(self.joined):
             reasons.append(f"the job counted {accounting.total} processes; {len(self.joined)} were followed")
+        if self.port_error is not None:
+            reasons.append(f"cannot read the job's messages: Windows error {self.port_error}")
+        # The proof's own failures, apart from a gap in what it followed: `gpu_queue.unproven` tells them apart.
         return {"clean": not reasons, "reasons": reasons, "joined": len(self.joined),
                 "unnamed": sum(1 for member in left if "created" not in member),   # not proven gone, never held
                 "total": accounting.total if read else None, "active": accounting.active if read else None,
-                "members": [entry["identity"] for entry in self.joined if entry["identity"]]}
+                "members": [entry["identity"] for entry in self.joined if entry["identity"]],
+                "terminated": bool(terminated), "terminate_error": failure,
+                "count_error": None if read else accounting, "port_error": self.port_error, "strays": strays,
+                "held_left": sum(1 for entry in self.joined if entry["handle"] and not self._gone(entry))
+                + len(roots_left)}
+
+    def _roots_left(self) -> list[int]:
+        """The pids of the roots whose creation handle has not signalled."""
+
+        return [root["pid"] for root in self.roots if self.k.WaitForSingleObject(root["handle"], 0) != 0]
 
     def _strays(self) -> int:
         """How many roots refused at start are still not proven ended."""

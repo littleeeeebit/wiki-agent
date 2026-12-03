@@ -1,0 +1,531 @@
+"""ui_improve — the `[화면 개선]` diagnosis, step 1 of `docs/plans/ui-improve/0-overview.md`.
+
+A run reads one repository at one base commit and changes nothing in it: a read-only turn proposes the screen
+profile, the person confirms it, the server starts the app from a detached worktree of the base commit and shoots
+every route at Hallmark's eight widths, records what each page carries (the kept record a later candidate is held
+to), runs `impeccable detect` against each page, and a read-only critic judges the shots. Findings land in
+Hallmark's three tiers.
+
+The record is `raw/ui/runs/<repo>/<rid>.json`, its pictures and kept record beside it in `<rid>/`. A worker drives
+a run through read-only turns as the refactoring survey's does (`refactor.turn`); a restart stops a running run and
+`[재개]` continues from its phase.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+import improvement
+from common import process, worktree_home
+from common.paths import RAW
+
+from . import oneshot_look, refactor, refactor_survey, runtime, specs
+from .query import ROOT, _lock, current_repo
+
+RUNS = RAW / "ui" / "runs"
+REQUEST = refactor.REQUEST
+WIDTHS = (320, 375, 414, 768, 1024, 1280, 1440, 1920)   # Hallmark's `sloplint-render.mjs`
+HEIGHT = 800
+SEEN = (1440, 375)   # the widths the critic sees: a desktop page and a phone
+KEPT_AT = 1280       # the width whose record the screen counts
+MAX_IMAGES = 24
+MAX_ROUTES = 12
+TIERS = ("floor", "reflex", "finish")
+IMPECCABLE = "impeccable@4.13.1"   # pinned: a new rule set would move every finding between two runs
+DETECT_SECONDS = 180
+# Detector rules that are Hallmark's Floor whatever their severity: contrast, a page that does not render,
+# content that cannot be read where it sits.
+FLOOR = frozenset({"script-error", "content-hidden-at-rest", "low-contrast", "gray-on-color", "text-occlusion",
+                   "text-overflow", "broken-image"})
+ROLE = {"model": "opus", "effort": "high"}   # the oneshot critic's default
+SYSTEM = (ROOT / "tool/prompts/ui-critic.md").read_text(encoding="utf-8")
+
+router = APIRouter()
+_files = refactor._files   # the lock `update` writes under: a check-then-create holds it too
+_workers: dict[tuple[str, str], "Worker"] = {}
+
+
+# -- The record ----------------------------------------------------------------
+
+# The refactoring survey's records, in this folder; read at each call, so a test's folder is the one used.
+
+def file_of(repo: str, rid: str) -> Path:
+    return refactor.file_of(repo, rid, RUNS)
+
+
+def folder_of(repo: str, rid: str) -> Path:
+    return RUNS / repo / rid
+
+
+def load(repo: str, rid: str) -> dict | None:
+    return refactor.load(repo, rid, RUNS)
+
+
+def update(repo: str, rid: str, **fields) -> dict:
+    return refactor.update(repo, rid, runs=RUNS, **fields)
+
+
+def listing(repo: str) -> list[dict]:
+    return refactor.listing(repo, RUNS)
+
+
+class Worker(refactor.Worker):
+    """The refactoring survey's worker, `refactor.turn`, `drive` and `launch` included, on this module's records,
+    phases and workers."""
+
+    home = sys.modules[__name__]
+    area = "ui_improve"
+    busy = "이 진단은 이미 돌고 있다"
+
+    def admit(self, run: dict) -> None:
+        pass
+
+    def ended(self, stop: refactor.Stop) -> None:
+        if stop.reason == "cancelled" and not runtime.stopping.is_set():
+            removed(self.repo, self.rid)   # a person's stop; after a restart the worktree waits for `[재개]`
+
+
+# -- Shapes --------------------------------------------------------------------
+
+def _text(value, what: str, limit: int = 400) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ValueError(f"`{what}` 는 {limit}자 이하의 비지 않은 글이다")
+    return value.strip()
+
+
+def profile_shape(value) -> dict:
+    """How to start the app and which screens it serves. A route is a path on the app's own origin."""
+
+    if not isinstance(value, dict):
+        raise ValueError("화면 프로필은 객체다")
+    command = _text(value.get("command"), "command")
+    if "\n" in command:
+        raise ValueError("`command` 는 한 줄이다")
+    routes = value.get("routes")
+    if not isinstance(routes, list) or not 1 <= len(routes) <= MAX_ROUTES:
+        raise ValueError(f"`routes` 는 화면 1~{MAX_ROUTES}개의 목록이다")
+    out, seen = [], set()
+    for n, r in enumerate(routes, 1):
+        if not isinstance(r, dict):
+            raise ValueError(f"{n}번째 화면은 `name` 과 `path` 를 가진 객체다")
+        name, path = _text(r.get("name"), f"routes[{n}].name", 80), _text(r.get("path"), f"routes[{n}].path", 200)
+        if not path.startswith("/") or path.startswith("//") or re.search(r"\s", path):
+            raise ValueError(f"{n}번째 화면의 `path` 는 공백 없이 `/` 로 시작하는 앱 안의 경로다")
+        if name in seen or path in seen:   # a name keys the critic's findings, a path the shots
+            raise ValueError(f"`{name if name in seen else path}` 가 두 번 나온다")
+        seen |= {name, path}
+        out.append({"name": name, "path": path})
+    note = value.get("note")
+    return {"command": command, "routes": out, "note": note.strip() if isinstance(note, str) else ""}
+
+
+def critique_shape(value, names: set[str]) -> list[dict]:
+    if not isinstance(value, list):
+        raise ValueError("`ui-critique` 는 발견의 목록이다 (없으면 빈 목록)")
+    out = []
+    for n, f in enumerate(value, 1):
+        if not isinstance(f, dict) or f.get("tier") not in TIERS:
+            raise ValueError(f"{n}번째 발견의 `tier` 는 floor, reflex, finish 중 하나다")
+        if f.get("screen") not in names or f.get("width") not in WIDTHS:
+            raise ValueError(f"{n}번째 발견의 `screen`·`width` 가 찍은 화면에 없다")
+        out.append({"source": "critic", "tier": f["tier"], "screen": f["screen"], "widths": [f["width"]],
+                    "what": _text(f.get("what"), f"{n}.what", 600), "fix": _text(f.get("fix"), f"{n}.fix", 600)})
+    return out
+
+
+def tier(rule: str, severity: str) -> str:
+    return "floor" if severity == "error" or rule in FLOOR else "finish" if severity == "advisory" else "reflex"
+
+
+def merged(found: list[dict]) -> list[dict]:
+    """One finding for what several widths share, with every width it showed at, Floor first."""
+
+    by: dict[tuple, dict] = {}
+    for f in found:
+        key = (f["source"], f.get("rule", ""), f["what"], f.get("where", ""))
+        if key in by:
+            by[key]["widths"] = sorted({*by[key]["widths"], *f["widths"]})
+        else:
+            by[key] = dict(f)
+    return sorted(by.values(), key=lambda f: (TIERS.index(f["tier"]), f["source"], f["what"]))
+
+
+# -- The page ------------------------------------------------------------------
+
+# What a candidate must keep (plan: "Kept check"): every element a script or a test reads, as `[key, filled]`.
+# The key is what finds it — an href, a name, an id, a test id, else its place among its kind — and `filled` is
+# whether its value or text is there. Wording may change; an element gone, or emptied, is lost. Hidden elements
+# count too: a menu folded on a phone is still the page's. `text` is the visible lines, counted, never compared.
+KEPT = """() => {
+  const all = s => [...document.querySelectorAll(s)];
+  const said = e => (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\\s+/g, ' ').trim();
+  const key = (e, i, ...own) => own.find(Boolean) || e.id || '#' + (i + 1);
+  const lines = (document.body ? document.body.innerText : '').split('\\n').map(l => l.trim()).filter(Boolean);
+  return {
+    links: all('a[href]').map(a => [a.getAttribute('href'), !!said(a)]),
+    fields: all('input, select, textarea').map((e, i) => [key(e, i, e.name), !!e.value]),
+    buttons: all('button, [role=button], input[type=submit]').map((e, i) =>
+      [key(e, i, e.getAttribute('data-testid'), e.name), !!said(e)]),
+    testids: all('[data-testid]').map(e => [e.getAttribute('data-testid'), !!said(e)]),
+    headings: all('h1, h2, h3, h4, h5, h6').map((e, i) => [key(e, i), !!said(e)]),
+    text: [...new Set(lines)].slice(0, 2000),
+  };
+}"""
+KINDS = {"links": "링크", "fields": "입력칸", "buttons": "버튼", "testids": "테스트 id", "headings": "제목"}
+
+
+def lost(before: dict, after: dict) -> list[str]:
+    """What `after` lost of `before`'s kept record: an element gone, or one whose value or text went empty."""
+
+    out = []
+    for kind, label in KINDS.items():
+        had, has = Counter(k for k, _ in before.get(kind, [])), Counter(k for k, _ in after.get(kind, []))
+        full = Counter(k for k, f in before.get(kind, []) if f)
+        still = Counter(k for k, f in after.get(kind, []) if f)
+        out += [f"{label} `{k}` 이(가) 사라졌다" for k in had if has[k] < had[k]]
+        out += [f"{label} `{k}` 이(가) 비었다" for k in full if has[k] >= had[k] and still[k] < full[k]]
+    return out
+
+
+def shoot(browser, url: str, route: str, width: int, picture: Path) -> tuple[dict, list[str], bool]:
+    """One page at one width as launched: its picture, its kept record, its uncaught errors, whether it
+    overflows sideways."""
+
+    errors: list[str] = []
+    page = browser.new_page(viewport={"width": width, "height": HEIGHT})
+    try:
+        page.on("console", lambda m: m.type == "error" and errors.append(f"콘솔 오류 {m.text[:200]}"))
+        page.on("pageerror", lambda e: errors.append(f"페이지 오류 {str(e)[:200]}"))
+        page.goto(url + route, wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
+        try:
+            page.wait_for_load_state("networkidle", timeout=oneshot_look.PAGE_MS)
+        except Exception:   # a page that keeps polling is shot as it stands  # noqa: BLE001
+            pass
+        page.wait_for_timeout(oneshot_look.SETTLE_MS)
+        page.screenshot(path=str(picture), full_page=True)
+        kept = page.evaluate(KEPT)
+        wide = page.evaluate("document.documentElement.scrollWidth") > width
+    finally:
+        page.close()
+    return kept, list(dict.fromkeys(errors)), wide
+
+
+def detected(where: Path, url: str, width: int) -> list[dict]:
+    """`impeccable detect` on the rendered page at `width`, run from the base worktree so the project's own
+    DESIGN.md and detector ignores apply. Exit 2 means findings; anything else but 0 is a scan that failed."""
+
+    npx = shutil.which("npx")
+    if not npx:
+        raise refactor.Stop("detect", "Node 의 `npx` 가 없어 Impeccable 검사를 돌리지 못했다 — Node 18.19 이상을 깔아라")
+    argv = [npx, "--yes", IMPECCABLE, "detect", "--json", "--viewport", f"{width}x{HEIGHT}", url]
+    try:
+        done = subprocess.run(argv, cwd=where, env={**os.environ, "DO_NOT_TRACK": "1"}, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=DETECT_SECONDS,
+                              **process.background_options())
+    except subprocess.TimeoutExpired as exc:
+        raise refactor.Stop("detect", f"Impeccable 검사가 {DETECT_SECONDS}초 안에 끝나지 않았다 — {url}") from exc
+    try:
+        found = json.loads(done.stdout or "[]") if done.returncode in (0, 2) else None
+    except ValueError:
+        found = None
+    if not isinstance(found, list):
+        raise refactor.Stop("detect", f"Impeccable 검사가 실패했다 ({done.returncode}) — {(done.stderr or done.stdout)[-400:]}")
+    return [{"source": "detect", "tier": tier(f.get("antipattern", ""), f.get("severity", "")),
+             "rule": f.get("antipattern", ""), "name": f.get("name", ""), "what": f.get("description", ""),
+             "where": f.get("snippet", ""), "widths": [width]} for f in found if isinstance(f, dict)]
+
+
+# -- The phases ----------------------------------------------------------------
+
+def place(repo: Path, rid: str) -> Path:
+    return worktree_home(repo) / f"ui-survey-{rid}"
+
+
+def checkout(w: Worker, run: dict) -> Path:
+    """The detached linked worktree of the base commit every phase reads and the app runs from."""
+
+    path = place(w.repo, w.rid)
+    if not path.exists():
+        refactor.git(w.repo, "worktree", "add", "--detach", str(path), run["base"])
+    if refactor.git(path, "rev-parse", "HEAD") != run["base"]:
+        raise refactor.Stop("worktree", f"`{path}` 이 진단 기준 커밋이 아니다 — 치운 뒤 [재개] 하라")
+    installed(w.repo, path)
+    return path
+
+
+def installed(repo: Path, path: Path) -> None:
+    """The checkout's installed `node_modules` beside each tracked `package.json`, copied into the worktree `path`:
+    its app starts on what is installed, never on a fresh install. A link let the app write into the checkout: on
+    2026-12-03 the diagnosis of ai-generation rewrote its `node_modules/.vite/deps`. A copy of 295 MB took 17 s."""
+
+    listed = specs.sh(["git", "ls-files", "--", "package.json", "*/package.json"], path, 60).stdout.splitlines()
+    for parent in {Path(p).parent for p in listed}:
+        src, dst = repo / parent / "node_modules", path / parent / "node_modules"
+        if src.is_dir() and not dst.exists():
+            shutil.copytree(src, dst, symlinks=False)
+
+
+def removed(repo: Path, rid: str) -> None:
+    """The run's worktrees, the base commit's and any candidate's; a candidate's branch stays."""
+
+    for path in [place(repo, rid), *worktree_home(repo).glob(f"ui-cand-{rid}-*")]:
+        if path.exists():
+            specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
+
+
+def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = (), where: Path | None = None,
+          system: str = SYSTEM, **write):
+    """One turn and its block, shaped; a refused block goes back once with the reason. Read-only in the base
+    worktree, unless `where` and `write` (`refactor.turn`'s) name a candidate's."""
+
+    path = where or checkout(w, run)
+    w.phase = phase
+    said = refactor.turn(w, run, text, system, path, images, **write)
+    try:
+        return shape(refactor.fenced(tag, said))
+    except ValueError as exc:
+        again = refactor_survey.REPAIR.format(tag=tag, reason=exc, block=refactor.block(tag, said))
+    w.phase = f"{phase}:repair"
+    return shape(refactor.fenced(tag, refactor.turn(w, run, again, system, path, images, **write)))
+
+
+PROFILE_PROMPT = (
+    "Propose how this repository's web frontend is started for screenshots, and which screens it has. Read the "
+    "package manifests, the dev or preview scripts, the router and the README; do not run anything.\n\n"
+    "The server runs `command` from the repository root in PowerShell on Windows. It must start the app so that it "
+    "listens on the port given in the environment variable `PORT` (`$env:PORT`) and answers `GET /` with 200, "
+    "for example Vite's dev script given the flags --port $env:PORT --strictPort. Install steps do not belong in "
+    "it: the worktree takes the checkout's installed node_modules.\n\n"
+    "List up to " + str(MAX_ROUTES) + " screens a person actually uses, each as a short plain `name` and the "
+    "`path` it is served at on that port (`/`, `/settings`). A route that needs an id takes one that the app shows "
+    "with no data of its own, or is left out and named in `note`.\n\n"
+    "End with a fenced block labelled `ui-profile`:\n\n"
+    '```ui-profile\n{"command": "...", "routes": [{"name": "...", "path": "/"}], "note": "what you could not '
+    'settle, or empty"}\n```'
+)
+
+
+def based(w: Worker, run: dict) -> dict:
+    if not run.get("base"):
+        run = w.note(base=refactor.git(w.repo, "rev-parse", "HEAD"),
+                     branch=refactor.git(w.repo, "branch", "--show-current"))
+    checkout(w, run)
+    return w.note(phase="profile")
+
+
+def profiled(w: Worker, run: dict) -> dict:
+    value = asked(w, run, "profile", PROFILE_PROMPT, "ui-profile", profile_shape)
+    return w.note(proposed=value, phase="confirm", state="waiting")
+
+
+@contextlib.contextmanager
+def opened(w: Worker, path: Path, command: str):
+    """The app of the worktree `path` started by `command`, and a browser on the owner's screen, as the oneshot look
+    is; yields `take(route, picture)`, which shoots one route at every width."""
+
+    from playwright.sync_api import sync_playwright
+
+    try:
+        with tempfile.TemporaryDirectory() as data, sync_playwright() as p:
+            browser = p.chromium.launch(headless=False)
+            try:
+                with oneshot_look.served(path, command, Path(data), w.halt.is_set) as url:
+                    yield lambda route, picture: taken(w, browser, url, path, route, picture)
+            finally:
+                browser.close()
+    except ValueError as exc:   # the harness refused to start or keep the app, or saw the halt
+        raise refactor.Stop("cancelled" if w.halt.is_set() else "app", str(exc)) from exc
+
+
+def taken(w: Worker, browser, url: str, path: Path, route: dict, picture) -> tuple[dict, list[dict], dict]:
+    """One route at every width: `(shots, findings, kept)`, the shots at `picture(width)`, the kept record by width,
+    the page's own findings and `impeccable detect`'s."""
+
+    shots, found, kept = {}, [], {}
+    for width in WIDTHS:
+        if w.halt.is_set():
+            raise refactor.Stop("cancelled")
+        w.phase = f"shoot {route['path']} {width}"
+        record, errors, wide = shoot(browser, url, route["path"], width, picture(width))
+        shots[str(width)], kept[str(width)] = str(picture(width)), record
+        found += [{"source": "page", "tier": "floor", "what": e, "widths": [width]} for e in errors]
+        if wide:
+            found.append({"source": "page", "tier": "floor", "widths": [width],
+                          "what": "가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)"})
+        w.phase = f"detect {route['path']} {width}"
+        found += detected(path, url + route["path"], width)
+    return shots, merged(found), kept
+
+
+def shot(w: Worker, run: dict) -> dict:
+    """Every route at every width, as launched; the kept record and `impeccable detect` beside each shot."""
+
+    path, profile = checkout(w, run), run["profile"]
+    folder = folder_of(w.repo.name, w.rid)
+    shutil.rmtree(folder, ignore_errors=True)
+    (folder / "shots").mkdir(parents=True)
+    screens, kept = [], {}
+    with opened(w, path, profile["command"]) as take:
+        for n, route in enumerate(profile["routes"], 1):
+            shots, found, kept[route["name"]] = take(route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png")
+            at = kept[route["name"]][str(KEPT_AT)]
+            screens.append({**route, "shots": shots, "findings": found, "kept": {k: len(v) for k, v in at.items()}})
+    improvement.atomic(folder / "kept.json", kept)
+    return w.note(screens=screens, phase="critique")
+
+
+def critique_text(screens: list[dict], shown: list[tuple[str, int, Path]]) -> str:
+    mechanical = [{"screen": s["name"], **{k: f[k] for k in ("tier", "what", "widths")}}
+                  for s in screens for f in s["findings"]]
+    return ("Judge these screens of an existing app from their screenshots, attached in this order:\n\n"
+            + "\n".join(f"{i}. screen `{name}` at {width}px" for i, (name, width, _) in enumerate(shown, 1))
+            + "\n\nThe screens and their paths: "
+            + json.dumps([{"name": s["name"], "path": s["path"]} for s in screens], ensure_ascii=False)
+            + "\n\nWhat the detector and the page checks already found (settled; do not repeat them):\n\n"
+            + json.dumps(mechanical, ensure_ascii=False)
+            + "\n\nEnd with a fenced block labelled `ui-critique`: a JSON list of "
+            '{"screen": "<name>", "width": <one of ' + ", ".join(map(str, SEEN)) + '>, "tier": "floor | reflex | '
+            'finish", "what": "...", "fix": "..."}, empty when nothing is left.\n')
+
+
+def critiqued(w: Worker, run: dict) -> dict:
+    screens = run["screens"]
+    shown = [(s["name"], width, Path(s["shots"][str(width)])) for s in screens for width in SEEN][:MAX_IMAGES]
+    found = asked(w, run, "critique", critique_text(screens, shown), "ui-critique",
+                  lambda v: critique_shape(v, {s["name"] for s in screens}), tuple(p for *_, p in shown))
+    screens = [{**s, "findings": merged([*s["findings"], *(f for f in found if f["screen"] == s["name"])])}
+               for s in screens]
+    removed(w.repo, w.rid)
+    return w.note(screens=screens, phase="done", state="done")
+
+
+PHASES = {"base": based, "profile": profiled, "shoot": shot, "critique": critiqued}
+
+
+def launch(repo: Path, run: dict) -> None:
+    refactor.launch(repo, run, Worker)
+
+
+def close_all() -> None:
+    for w in list(_workers.values()):   # a copy: each worker leaves the table as it ends
+        w.cancel()
+
+
+def recover() -> None:
+    """At start: a run left running is stopped, for `[재개]`."""
+
+    for folder in RUNS.glob("*"):
+        for run in listing(folder.name):
+            if run["state"] == "running":
+                update(folder.name, run["id"], state="stopped",
+                       stopped={"reason": "restart", "detail": "서버가 다시 시작됐다 — [재개] 로 잇는다", "ts": time.time()})
+
+
+# -- The routes ----------------------------------------------------------------
+
+class Start(BaseModel):
+    request_id: str
+
+
+class Profile(BaseModel):
+    command: str
+    routes: list[dict]
+    note: str = ""
+
+
+def mine(repo: Path, rid: str) -> dict:
+    run = load(repo.name, rid) if REQUEST.fullmatch(rid) else None
+    if run is None:
+        raise HTTPException(404, "그런 화면 진단이 없다")
+    return run
+
+
+def live(repo: Path, run: dict) -> dict:
+    with _lock:
+        w = _workers.get((repo.name, run["id"]))
+    return {**run, "live": w.live() or {"phase": w.phase}} if w else run
+
+
+@router.get("/api/ui/runs")
+def runs() -> dict:
+    repo = current_repo()
+    return {"repo": repo.name, "widths": list(WIDTHS), "runs": [live(repo, r) for r in listing(repo.name)]}
+
+
+@router.post("/api/ui/runs")
+def start(body: Start) -> dict:
+    """A new diagnosis; the same request twice is one run. One open run a repository: a second waits for it."""
+
+    repo = current_repo()
+    if not REQUEST.fullmatch(body.request_id):
+        raise HTTPException(400, "요청 id 가 올바르지 않다")
+    with _files:
+        if run := load(repo.name, body.request_id):
+            return run
+        if any(r["state"] in ("running", "waiting") for r in listing(repo.name)):
+            raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
+        run = {"id": body.request_id, "repo": repo.name, "created": time.time(), "updated": time.time(),
+               "state": "stopped", "phase": "base", "role": dict(ROLE),
+               "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}}
+        improvement.atomic(file_of(repo.name, run["id"]), run)
+    launch(repo, run)
+    return load(repo.name, run["id"])
+
+
+@router.put("/api/ui/runs/{rid}/profile")
+def confirm(rid: str, body: Profile) -> dict:
+    """The person's profile, the proposal as they left it; the shots start from it."""
+
+    repo = current_repo()
+    with _files:
+        run = mine(repo, rid)
+        if run["phase"] != "confirm":
+            raise HTTPException(409, "프로필을 확인할 단계가 아니다")
+        try:
+            profile = profile_shape(body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped")
+    launch(repo, run)
+    return load(repo.name, rid)
+
+
+@router.post("/api/ui/runs/{rid}/resume")
+def resume(rid: str) -> dict:
+    repo = current_repo()
+    run = mine(repo, rid)
+    if run["state"] != "stopped" or run["phase"] not in PHASES:
+        raise HTTPException(409, "멈춘 진단만 잇는다")
+    launch(repo, run)
+    return load(repo.name, rid)
+
+
+@router.post("/api/ui/runs/{rid}/cancel")
+def cancel(rid: str) -> dict:
+    """Stops a running run where it is, or ends one waiting on its profile; the worktree goes either way."""
+
+    repo = current_repo()
+    run = mine(repo, rid)
+    with _lock:
+        w = _workers.get((repo.name, rid))
+    if w:
+        w.cancel()   # its worker removes the worktree once the turn or the app has let go of it
+        return run
+    if run["state"] == "waiting":
+        update(repo.name, rid, state="stopped",
+               stopped={"reason": "cancelled", "detail": "프로필 확인 전에 멈췄다", "ts": time.time()})
+    removed(repo, rid)
+    return load(repo.name, rid)

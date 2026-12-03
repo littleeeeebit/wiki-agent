@@ -208,9 +208,10 @@ receives another independent review and final gate before the clicked request
 continues. Failure blocks merge and preserves the edits. Completed preparation
 is reused for that exact head; no scan writes into the base after merge.
 PowerShell instruction lint uses the PR worktree's command catalogue when that
-worktree supplies one. A separate Python process loads those forms, so catalogue
-changes are checked alongside their documentation without replacing the running
-app's forms. A catalogue that fails to load blocks the check.
+worktree supplies one. It reads the documented command and PowerShell 7 requirement
+lists as literal data alongside the running app's forms. Catalogue code is never
+executed. If the file cannot be parsed, the app's existing catalogue still applies
+and any unregistered instructions are reported.
 Five-second polling only reads saved documents. Repositories without `.omm`
 retain explicit creation through Add .omm. The wiki and evidence maps keep
 their own purposes.
