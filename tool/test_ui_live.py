@@ -94,10 +94,9 @@ def test_one_candidate_runs_live_at_a_time_and_its_worktree_goes_when_it_stops(r
     monkeypatch.setattr(ui_live, "IDLE", 2)
     web.post("/api/ui/runs/run-0001/candidates/1/live")
     url = waited("ready")["url"]
-    deadline = time.monotonic() + 30
-    while ui_live._now is not None:   # nobody reads its status: it goes idle
-        assert time.monotonic() < deadline
-        time.sleep(0.5)
+    idle = ui_live._now["thread"]
+    idle.join(30)   # nobody reads its status: it goes idle, and its worktree with it
+    assert not idle.is_alive() and ui_live._now is None
     assert not (trees / "cand-1").exists()
     with pytest.raises(OSError):
         page(url)
