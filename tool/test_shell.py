@@ -25,8 +25,9 @@ def windows(monkeypatch, *modules):
     ({"pwsh": "7.5.3"}, "pwsh"),
     ({"pwsh": "7.5.3", "powershell": "5.1.19041.1"}, "pwsh"),
 ])
-def test_version_is_probed_once_and_the_preferred_executable_is_exposed(monkeypatch, versions, expected):
+def test_version_is_probed_once_and_the_preferred_executable_is_exposed(monkeypatch, tmp_path, versions, expected):
     calls = []
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.setattr(shell, "_detected", None)
     monkeypatch.setattr(shutil, "which", lambda name: name if name in versions else None)
 
@@ -69,7 +70,8 @@ def test_version_probes_overlap_and_finish_before_cached_detection_returns(monke
 
 
 @pytest.mark.parametrize("failure", ["wrong-version", "exit-failure", "timeout", "missing"])
-def test_a_name_or_failed_probe_is_not_a_version(monkeypatch, failure):
+def test_a_name_or_failed_probe_is_not_a_version(monkeypatch, tmp_path, failure):
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.setattr(shell, "_detected", None)
     monkeypatch.setattr(shutil, "which", lambda name: name if failure != "missing" else None)
 
@@ -155,7 +157,8 @@ def test_cache_cannot_override_the_resolved_executable(monkeypatch, tmp_path, pr
     assert argv[0] == paths[0] and not use_shell and sorted(calls) == sorted(paths)
 
 
-def test_a_removed_installation_fallback_is_not_recalled_by_a_new_process(monkeypatch, tmp_path, probe_files):
+@pytest.mark.parametrize("still_installed", [True, False], ids=["present", "removed"])
+def test_a_fresh_process_revalidates_the_installation_fallback(monkeypatch, tmp_path, probe_files, still_installed):
     _, exes = probe_files
     installed = tmp_path / "program-files" / "PowerShell" / "7" / "pwsh.exe"
     installed.parent.mkdir(parents=True)
@@ -171,10 +174,14 @@ def test_a_removed_installation_fallback_is_not_recalled_by_a_new_process(monkey
 
     monkeypatch.setattr(subprocess, "run", run)
     assert [item.executable for item in shell.detect(refresh=True)] == [str(installed), classic]
-    installed.unlink()
+    if not still_installed:
+        installed.unlink()
     calls.clear()
     monkeypatch.setattr(shell, "_detected", None)
-    assert shell.chosen().executable == classic and calls == [classic]
+    if still_installed:
+        assert shell.chosen().executable == str(installed) and calls == []
+    else:
+        assert shell.chosen().executable == classic and calls == [classic]
 
 
 @pytest.mark.parametrize("failure", ["timeout", "launch-error", "nonzero", "invalid-output"])

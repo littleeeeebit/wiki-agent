@@ -120,10 +120,10 @@ def detect(*, refresh: bool = False) -> tuple[PowerShell, ...]:
         if _detected is not None and not refresh:
             return _detected
         paths = [shutil.which(name) for name in NAMES]
-        if not paths[0] and refresh and os.name == "nt":
-            # An installer cannot change its parent's PATH.
+        if not paths[0] and os.name == "nt":
+            # Fresh hooks inherit the app's PATH from before installation.
             installed = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "PowerShell/7/pwsh.exe"
-            paths[0] = str(installed) if installed.is_file() else None
+            paths[0] = str(installed) if installed.is_absolute() and installed.is_file() else None
         stamps = _stamps(paths)
         cache = _probe_cache() if stamps is not None else None
         if stamps is not None and cache is not None and not refresh and (recalled := _recalled(cache, stamps)) is not None:
