@@ -327,12 +327,31 @@ One protocol serves the runners and the server alike, in
   and start time, and the job's root process's pid and start time. It
   clears the note only after the end the next section proves; an end it
   cannot prove replaces the note's processes with those not proven to have
-  exited. When the proof cannot cover every process, the note says
-  `inconclusive`: the count is above the members the job reported joining,
-  the count could not be read, or a member has no usable identity (a root
-  rolled back before its identity was taken). That holds even when the same
-  proof also names known processes; they stay in the note for diagnosis,
-  but their exit never clears it. Only the lease's owner ever writes or
+  exited. When the proof itself failed, the note says `inconclusive`: the
+  job was not terminated (or the proof does not say it was), its count
+  could not be read or is below the members that joined, its messages
+  could not be read, a root refused at start is not proven ended, or a
+  member the job held by handle (a root by its creation handle, whether or
+  not its join message came) has not exited. That holds even
+  when the same proof also names known processes; they stay in the note for
+  diagnosis, but their exit never clears it. The note keeps the proof's
+  reasons and numbers (`proof`: the reasons, the count, the members that
+  joined, the termination, count and message errors), and the stop's line
+  names those reasons.
+  A gap alone in what the proof followed is not `inconclusive`: the job
+  counted more processes than reported joining, or a member never held has
+  no proven exit, while the job was terminated and every member it held
+  has exited. Such an end releases the lease, appends the gap and the
+  proof's numbers to `gpu\gaps.jsonl` before it does, and says so in its
+  output. While that record cannot be written, the holder keeps the lease
+  and tries again, as for its note. No Windows or NVIDIA interface tells this server that a process
+  it never saw has finished its GPU work: the driver's process list shows
+  running processes, not completed submissions, and a process it cannot
+  open would hold the lease for good. So the lease guarantees one admitted
+  job at a time, not that the last job's unseen work is done. The owner
+  chose this on 2026-12-03, after a 43-minute stop on a gap alone (an
+  agent's smoke that ended with exit 0): an unseen member's last GPU work
+  may overlap the next job's start. Only the lease's owner ever writes or
   clears the note. An unproven end's note is written before the lease is
   released; while the write fails, the holder keeps the lease and tries
   again, so the next holder never reads the start's note in its place
@@ -417,7 +436,7 @@ One protocol serves the runners and the server alike, in
   one of them. Only then does it clear the holder note, release the lease
   and drop its place. If the proof does not come, it writes the processes
   not proven to have exited into the note, marked `inconclusive` when the
-  proof could not cover every process, then releases the lease and drops
+  proof itself failed (above), then releases the lease and drops
   its place, and its output names them. The next holder waits on
   them as on any leftover note, visibly, and nothing is timed out. So no
   thread has to stay alive holding the lease for a job it could not end.
@@ -867,3 +886,4 @@ The full gate passes once after the reviewer allows the merge.
 | 15a | The machine line, the load line, the two GPU-job kinds, the session's own processes and the refusal behind them, the queue on Claude, DeepSeek and Codex, a build turn's GPU jobs ended at its boundary, the lease and the queue's order shared with the server's launches, the runner, the owner's data folder refused and watched over every build turn and server launch, the prompt section | Done (#456) |
 | 15b1 | The build's own measurement refused | Done (#461) |
 | 15b2 | The logs for the next note, the server's own launches muted | Done (#462) |
+| 15c | A gap alone in a terminated job's proof releases the lease, recorded in `gaps.jsonl`; a failed proof keeps its reasons in the note and the stop's line; a failed termination or port read never clears the note | In progress |

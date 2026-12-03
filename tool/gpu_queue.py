@@ -212,19 +212,38 @@ def gone(member: dict) -> bool:
     return native_process.exited(member)
 
 
-def unproven(proof: dict | None, members: list[dict]) -> tuple[list[dict], bool]:
-    """After a job's end: (the members not proven to have exited, whether the proof cannot cover every process).
-    Inconclusive when the job counted more processes than reported joining, the count was unread, or a joined
-    member with no identity (never held, or a root rolled back before its identity was taken) is not proven gone."""
+PROVEN = ("reasons", "total", "joined", "active", "unnamed", "terminated", "terminate_error", "count_error",
+          "port_error", "strays", "held_left")
+
+
+def proven(proof: dict | None) -> dict | None:
+    """What a note keeps of an end proof: its reasons and numbers, never its member identities."""
+
+    return None if proof is None else {k: proof.get(k) for k in PROVEN}
+
+
+def unproven(proof: dict | None, members: list[dict]) -> tuple[list[dict], bool, list[str]]:
+    """After a job's end: (the members not proven to have exited, whether the proof itself failed, its gap).
+
+    Inconclusive only when the proof failed: the job was not terminated (or the proof does not say it was), its
+    count could not be read or is below the members that joined, its messages could not be read, a root refused at start is not proven ended, or a member it held (by
+    handle, named or not) has not exited. A gap in what it
+    followed (the job counted more processes than reported joining, or a member never held has no proven exit) is
+    not: once the job was terminated and every member it held has exited, the lease goes, the gap recorded. No
+    Windows or driver interface proves an unseen member's GPU work done, so the owner accepted on 2026-12-03 that
+    such a member's last work may overlap the next job's start (plan 15)."""
 
     left = [m for m in members if not gone(m)]
     if proof is None:
-        return left, False
+        return left, False, []
     total, joined = proof.get("total"), int(proof.get("joined") or 0)
     # A member never held counts only while its exit is unproven (`unnamed`); a proof without it, every such member.
-    blind = total is None or total > joined or proof.get("unnamed", joined - len(proof.get("members") or [])) > 0 \
-        or any("refused at start" in r for r in proof.get("reasons") or [])
-    return left, blind
+    unnamed = proof.get("unnamed", joined - len(proof.get("members") or []))
+    gap = [f"the job counted {total} processes; {joined} were followed"] if total is not None and total > joined else []
+    gap += [f"{unnamed} member(s) never held have no proven exit"] if unnamed > 0 else []
+    blind = total is None or total < joined or not proof.get("terminated") or proof.get("port_error") is not None \
+        or bool(proof.get("strays")) or bool(proof.get("held_left"))
+    return left, blind, gap
 
 
 # -- One participant --------------------------------------------------------------------------------------------------
@@ -409,7 +428,8 @@ class Holder:
             except (OSError, ValueError):
                 left = {"inconclusive": True, "processes": []}
             if left.get("inconclusive"):
-                line = f"{INCONCLUSIVE}: `{note}`"
+                why = (left.get("proof") or {}).get("reasons") or ["이유 기록 없음"]
+                line = f"{INCONCLUSIVE} ({'; '.join(why)}): `{note}`"
                 self._waiting(line)
             else:
                 alive = [p for p in left.get("processes") or [] if not gone(p)]
@@ -442,10 +462,25 @@ class Holder:
         note = self.folder / "holder"
         part = note.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
         part.write_text(json.dumps({"label": self.label, "holder": self.me, "root": self.root_identity,
-                                    "processes": [p for p in processes if p], "inconclusive": inconclusive}),
+                                    "processes": [p for p in processes if p], "inconclusive": inconclusive,
+                                    "proof": proven(self.proof)}),
                         encoding="utf-8")
         os.replace(part, note)
         self.noted = True
+
+    def _record_gap(self, gap: list[str]) -> None:
+        """One line in `gpu\\gaps.jsonl` for an end released with a gap: what it was and the proof's numbers. A tail
+        an earlier write left cut short is dropped first, so every line the file keeps reads as JSON."""
+
+        line = json.dumps({"at": time.time(), "label": self.label, "holder": self.me, "root": self.root_identity,
+                           "gap": gap, "proof": proven(self.proof)})
+        with open(self.folder / "gaps.jsonl", "a+b") as log:   # ponytail: reads the whole file; gaps are rare
+            log.seek(0)
+            kept = log.read()
+            whole = kept.rfind(b"\n") + 1
+            if whole != len(kept):
+                log.truncate(whole)
+            log.write(line.encode("utf-8") + b"\n")
 
     # What the caller reports about its job.
     def root(self, identity: dict) -> None:
@@ -471,11 +506,15 @@ class Holder:
                     (self.folder / "holder").unlink(missing_ok=True)
                 else:
                     members = self.members or [m for m in [self.root_identity] if m]
-                    left, blind = unproven(self.proof, members)
+                    left, blind, gap = unproven(self.proof, members)
+                    if gap and not blind:   # kept before the lease goes; the start's note stays until it is
+                        self._holding(lambda: self._record_gap(gap), "gap record")
+                        self.say(f"GPU job ended with a gap in what it followed, not holding the lease: {'; '.join(gap)}")
                     self._end_note(left, blind)
                     if left or blind:
                         self.say("GPU job's end not proven" + (" (inconclusive)" if blind else "") + ": "
-                                 + ", ".join(f"{Path(p.get('exe') or '?').name} {p['pid']}" for p in left))
+                                 + ", ".join(f"{Path(p.get('exe') or '?').name} {p['pid']}" for p in left)
+                                 + f" — {'; '.join((self.proof or {}).get('reasons') or ['no reason recorded'])}")
                     else:
                         (self.folder / "holder").unlink(missing_ok=True)
         finally:
@@ -492,18 +531,23 @@ class Holder:
         (`unwritten`), retried every `POLL`, so the next holder never reads the start's note in its place. An
         exit before it is written leaves the lease to Windows, as a crash does."""
 
+        self._holding(lambda: self._write_note(processes, inconclusive), "end note")
+
+    def _holding(self, write, what: str) -> None:
+        """`write` retried every `POLL` until it goes through, the lease held (`unwritten`) meanwhile."""
+
         self.unwritten = True
         said = False
         while True:
             try:
-                self._write_note(processes, inconclusive)
+                write()
                 self.unwritten = False
                 return
             except OSError as error:
                 if not said:
                     said = True
                     try:   # a closed output (a session gone) never ends the retry
-                        self.say(f"GPU job's end note could not be written ({error}); the lease stays held until it is")
+                        self.say(f"GPU job's {what} could not be written ({error}); the lease stays held until it is")
                     except Exception:  # noqa: BLE001
                         pass
                 time.sleep(POLL)
