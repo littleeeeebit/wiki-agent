@@ -277,15 +277,20 @@ class Holder:
     def _pause(self, seconds: float = POLL) -> None:
         self._wait([], seconds)
 
-    def _locked(self, step):
+    def _locked(self, step, *, cleanup=False):
         """`step()` under the queue mutex, taken by this thread and released after."""
 
         mutex = K.CreateMutexW(None, False, self.queue_name)
         if not mutex:
             raise Refused(f"cannot open the queue mutex: Windows error {ctypes.get_last_error()}")
         try:
-            while self._wait([mutex], None) is None:
-                pass
+            if cleanup:   # a stop ends the job, but its place still has to be cleared
+                result = K.WaitForMultipleObjects(1, (w.HANDLE * 1)(mutex), False, INFINITE)
+                if result not in (0, 0x80):
+                    raise Refused(f"cannot wait for the queue mutex: Windows error {ctypes.get_last_error()}")
+            else:
+                while self._wait([mutex], None) is None:
+                    pass
             try:
                 return step()
             finally:
@@ -508,16 +513,24 @@ class Holder:
                 time.sleep(POLL)
 
     def drop(self) -> None:
-        if self.stop_handle is not None:
-            K.CloseHandle(self.stop_handle)
-            self.stop_handle = None
-        if self.place is not None:
+        def dropped():
             K.CloseHandle(self.place)   # deleted on close
             self.place = None
             try:
                 (self.folder / "queue" / f"{self.counter}.who").unlink(missing_ok=True)
             except OSError:
                 pass
+
+        try:
+            if self.place is not None:
+                self._locked(dropped, cleanup=True)
+        finally:
+            if self.place is not None:   # a failed mutex wait still releases the exclusive file handle
+                K.CloseHandle(self.place)
+                self.place = None
+            if self.stop_handle is not None:
+                K.CloseHandle(self.stop_handle)
+                self.stop_handle = None
 
 
 def probe(path: Path) -> str:

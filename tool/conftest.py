@@ -14,10 +14,23 @@ import pytest
 # Loaded on its own too (`test_verification_runtime` runs it with `runpy`), where pytest has not put `tool` on the path.
 if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
-from common import process  # noqa: E402
+from common import process, shell  # noqa: E402
 
 # A test worker has no console of its own: every console child it started flashed a window on the owner's screen.
 process.hide_child_consoles()
+
+
+@pytest.fixture(autouse=True)
+def _no_bare_powershell_left():
+    """A test that patches `shutil.which` to return a bare name and reaches `shell.detect` cached `pwsh` with no
+    path; every later test on that worker launched it inside an owned job, where `CreateProcessW` does not search
+    PATH (CI run 46385397151: Windows error 2 in 24 tests on one worker). Such a cache goes back to what the
+    worker had; a real detection, all absolute paths, is kept, so the next test does not probe again."""
+
+    before = shell._detected
+    yield
+    if any(not os.path.isabs(found.executable) for found in shell._detected or ()):
+        shell._detected = before
 
 
 @pytest.hookimpl(optionalhook=True)
