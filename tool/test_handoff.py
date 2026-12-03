@@ -369,12 +369,14 @@ def test_a_oneshot_escalation_holding_a_secret_never_reaches_the_author_or_the_c
         assert specs._check(repo, run, block("escalation", {**ESCALATION, "question": "tok-31415926?"})) is None
     assert leaked.called and checked.called and not ask.called
     assert "tok-31415926" not in json.dumps(specs.load("proj", sid), ensure_ascii=False)
-    # A clean escalation goes on; what the author's turn returns or raises is masked before it is kept.
+    # A clean escalation goes on. What the author's turn raises is a CLI's clipped stderr, which can start or end
+    # inside the value, past the whole-value mask: the card keeps only the error's type.
     with patch("main.oneshot_needs.leaked", return_value=""), patch("main.oneshot_spec.store"), \
-         patch.object(handoff, "ask", side_effect=RuntimeError("quoted tok-31415926")):
+         patch.object(handoff, "ask", side_effect=RuntimeError("codex exited: 31415926 trace")):
         specs._check(repo, run, block("escalation", ESCALATION))
     saved = specs.load("proj", sid)
-    assert "tok-31415926" not in json.dumps(saved, ensure_ascii=False) and "[N1]" in saved["fault"]
+    assert "31415926" not in json.dumps(saved, ensure_ascii=False)
+    assert saved["fault"] == "상위 모델 왕복이 실패했다 — RuntimeError"
     # An author reply whose decoded value holds it is used for nothing: not saved, not sent on.
     escaped = "Here.\n\n```guidance\n{\"text\": \"use \\u0074ok-31415926\"}\n```\n"   # JSON's \u0074 is "t"
     assert "tok-31415926" not in escaped and "tok-31415926" in needs.decoded(escaped)
