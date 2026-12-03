@@ -235,6 +235,22 @@ def test_lint_rejects_uncatalogued_instructions_and_incompatible_ps5(tmp_path, m
     assert any("unsafe: ps5" in message for _, message in shell_lint.check(tmp_path))
 
 
+def test_lint_of_another_tree_reads_that_trees_catalogue(tmp_path):
+    """Merge preparation lints a PR checkout from the running app; entries the PR adds count."""
+    import shell_lint
+
+    catalogue = tmp_path / "tool/common/shell_catalogue.py"
+    catalogue.parent.mkdir(parents=True)
+    source = (Path(shell_lint.__file__).parent / "common/shell_catalogue.py").read_text(encoding="utf-8")
+    catalogue.write_text("raise RuntimeError('a checked tree is never executed')\n" + source.replace("DOCUMENTED = (\n", "DOCUMENTED = (\n    'pwsh -NoProfile -File tool/added.ps1',\n", 1),
+                         encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/evidence.json").write_text('{"command": "pwsh -NoProfile -File tool/added.ps1"}', encoding="utf-8")
+    assert shell_lint.check(tmp_path) == []
+    catalogue.unlink()
+    assert len(shell_lint.check(tmp_path)) == 1
+
+
 def test_native_arguments_and_legacy_quoted_executables_are_powershell_forms(monkeypatch):
     windows(monkeypatch)
     monkeypatch.setattr(shell, "_detected", (shell.PowerShell("powershell", "5.1.19041.1", 5),))

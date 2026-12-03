@@ -8,7 +8,7 @@ import re
 from markdown_it import MarkdownIt
 
 from common.shell import seven_only
-from common.shell_catalogue import COMMANDS
+from common.shell_catalogue import COMMANDS, Command, native
 
 ROOT = Path(__file__).resolve().parents[1]
 START = re.compile(
@@ -61,8 +61,30 @@ def normalized(line: str) -> str:
     return re.sub(r"\s+", " ", line.split(" #", 1)[0]).strip()
 
 
-def catalogued(line: str) -> bool:
-    for entry in COMMANDS.values():
+def catalogue(root: Path) -> dict:
+    """The catalogue of the tree under check: merge preparation lints a PR's checkout from the
+    running app, whose imported `COMMANDS` lacks the entries that PR adds. The checkout's file is
+    read as data and never executed."""
+    path = root / "tool/common/shell_catalogue.py"
+    if root.resolve() == ROOT or not path.is_file():
+        return COMMANDS
+    # ponytail: only the DOCUMENTED and REQUIRES_SEVEN literals; a new named entry lands after its merge.
+    literals = {}
+    try:
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id in ("DOCUMENTED", "REQUIRES_SEVEN")):
+                literals[node.targets[0].id] = ast.literal_eval(node.value)
+        return {**COMMANDS,
+                **{line: native(line) for line in literals.get("DOCUMENTED", ())},
+                **{line: Command("", line, None, tuple(features))
+                   for line, features in literals.get("REQUIRES_SEVEN", ())}}
+    except (SyntaxError, ValueError, TypeError):
+        return COMMANDS   # an unreadable catalogue leaves the app's: its lines are reported, not a crash
+
+
+def catalogued(line: str, commands: dict = COMMANDS) -> bool:
+    for entry in commands.values():
         for form in (entry.pwsh7, entry.ps5, entry.example):
             if not form or any(field in form for field in ("{command}", "{ps5_command}", "{argv}")):
                 continue
@@ -78,8 +100,8 @@ def catalogued(line: str) -> bool:
 
 
 def check(root: Path = ROOT) -> list[tuple[str, str]]:
-    findings = []
-    for name, entry in COMMANDS.items():
+    findings, commands = [], catalogue(root)
+    for name, entry in commands.items():
         # Angle-bracket argument placeholders are documentation, not redirection.
         ps5 = re.sub(r"<[^>\n]+>", "placeholder", entry.ps5 or "")
         if entry.ps5 is not None and (features := seven_only(ps5)):
@@ -105,7 +127,7 @@ def check(root: Path = ROOT) -> list[tuple[str, str]]:
                 texts = [text]
             for command in dict.fromkeys(command for text in texts
                                          for command in instructions(text, raw=path.suffix != ".md")):
-                if not catalogued(command):
+                if not catalogued(command, commands):
                     findings.append(("PowerShell 목록", f"{path.relative_to(root).as_posix()}: 미등록 명령 — {command}"))
     return findings
 
