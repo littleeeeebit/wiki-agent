@@ -189,33 +189,37 @@ script drives, so the window shows what the script does.
    for everything.
    `minutes` (1–60) cuts a stage that prints nothing for that long. The
    smoke judges no metric: a stage passes when its command exits 0.
-8. `listen`, whenever the product makes sound a person hears:
-   `{"what": "<Korean: what the output is, beside what original>"}`. The
-   server's ear, a model that hears audio, then listens to the whole output
-   beside the real original, and what it hears is the measurement's main
-   judgement: a major fault it hears fails the server's own measurement and
-   comes back to you quoted, with the metrics as support. The script writes
-   `{out}/listen/pairs.json`:
-   `{"windows": [{"start": 63, "original": "listen/o-0063.mp3",
-   "output": "listen/d-0063.mp3"}], "speakers": [{"name": "Gigi",
-   "gender": "여성", "at": 75.0}]}`.
-   - Each window is the real original and the output over the same span,
-     second N of one being second N of the other, 30 s each (60 s at most,
-     6 MB a file at most; mono mp3 is enough), the files directly in
-     `{out}/listen/`. Together they cover the whole output; `start` is the
-     window's second on the input's timeline.
-   - The original never passes through the product's code: the script
-     fetches it itself (a video from its address, with its own downloader)
-     into the folder `ONESHOT_LISTEN_CACHE` names, which the server keeps
-     across measurements, and fetches it only when it is not there. A track
-     the product kept of its input is not the original.
-   - `speakers` is who speaks, as the script knows it without the owner
-     marking anything: a name, the gender where it is known from the
-     source and never from the voice's pitch, and a second where they
-     speak. Leave it out when nothing is known.
+8. `listen`, required of every plan with `clips`: the product makes sound or
+   video a person hears, and the server's ear, a model that hears audio,
+   listens to all of it. What it hears is the measurement's main judgement:
+   a major fault it hears fails the server's own measurement and comes back
+   to you quoted, with the metrics as support. wiki-agent does the listening
+   itself; the product and its design never carry any of it.
+   `{"what": "<Korean: what the output is>", "output": "listen/dub.mp3",
+   "source": {"input": "M1", "start": 0}}`.
+   - The script writes the product's whole output sound, as one file, at
+     `{out}/<output>` (`listen/` directly; `.wav`, `.mp3`, `.flac`, `.ogg`,
+     `.m4a`). The server cuts it into windows itself.
+   - `source`, when the output is made from an original sound: `input` is
+     the id of the text input that holds the original's address (or the
+     full path of the owner's file), and `start` is the second of the
+     original that the output's second 0 matches. The server fetches the
+     original itself through the download ceiling and keeps it across the
+     run's measurements, so the original never passes through the
+     product's code. Leave `source` out when there is no original (speech
+     made from text): the ear then hears the output alone.
+   - Optional, beside the output: `{out}/listen/speakers.json`
+     (`{"speakers": [{"name": "Gigi", "gender": "여성", "at": 75.0}]}`, who
+     speaks as the script knows it without the owner marking anything; a
+     gender only where the source says it, never from the voice's pitch) and
+     `{out}/listen/text.txt` (the text the output should say, for speech made
+     from text).
    - The ear reads the requirements: a part they do not cover (another
      language the product does not convert yet) is out of scope for it,
-     never a fault, so do not cut such parts out of the windows.
+     never a fault, so do not cut such parts out of the output.
+   - A product whose output makes no sound at all writes
+     `{"silent": "<Korean: why there is no sound>"}` instead; the owner
+     sees that reason.
 
 ## The guides the owner follows
 

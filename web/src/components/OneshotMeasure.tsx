@@ -77,7 +77,10 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
           </> : (
             <p>{m.plan.app ? '서버가 이 PC 에서 PC 프로그램을 띄워 사람이 필요 없는 항목을 혼자 잰다. 프로그램 창이 wiki-agent 가 도는 PC 화면에 뜨고 소리가 난다.'
               : '서버가 이 PC 에서 백엔드를 띄워 사람이 필요 없는 항목을 혼자 잰다.'}
-              {' '}통과하지 못한 항목은 이 단계 안에서 빌드 에이전트가 고치고, 서버가 다시 잰다. 모두 통과하면 주인 실측을 한 번 부른다.</p>
+              {' '}통과하지 못한 항목은 이 단계 안에서 빌드 에이전트가 고치고, 서버가 다시 잰다. 모두 통과하면 주인 실측을 한 번 부른다.
+              {m.plan.listen && ('silent' in m.plan.listen
+                ? ` 결과물에 소리가 없어 귀가 듣지 않는다 — ${m.plan.listen.silent}`
+                : ' 결과물의 소리는 서버의 귀가 처음부터 끝까지 듣고, 귀가 들은 큰 문제도 실패로 센다.')}</p>
           )}
           <p className="text-muted-foreground">진짜 서비스로 실제 입력 전체를 잰다. 에피소드 {m.plan.episodes.length}개를 차례로 돌고,
             실패한 에피소드에서 멈춘다. 고친 뒤에는 그 에피소드부터 다시 재고, 끝까지 통과하면 처음부터 한 번 더 잰다.

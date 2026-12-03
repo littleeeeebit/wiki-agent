@@ -1,14 +1,20 @@
 """oneshot step 23: the ear — a model that hears the product's output beside the real original.
 
 `docs/plans/oneshot/23-the-agent-listens.md` is the design.
-The measuring script writes the windows (`listened`), and the measurement keeps them in `{out}/listen/`.
-It then calls `hear`, whose major findings fail the server's own measurement and lead the repair (`text`).
+The measuring script leaves the product's whole output (`listened`), and the measurement keeps it in `{out}/listen/`.
+`hear` then fetches the original itself, cuts both into windows and asks Gemini window by window.
+Its major findings fail the server's own measurement and lead the repair (`text`).
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import shutil
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -16,11 +22,12 @@ import urllib.request
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from common import masked
+from common import masked, process
 
-from .oneshot_kept import LISTEN, NO_PAIRS, listen_of, written
+from .oneshot_kept import LISTEN, listen_of, written
 
-CACHE = "ONESHOT_LISTEN_CACHE"   # where the script keeps the real original it fetched, across the run's measurements
+WINDOW = 30   # seconds of sound in one request: the trial's size (2026-12-03)
+FETCH_SECONDS, CUT_SECONDS = 60 * 60, 20 * 60
 
 # The owner's pick (2026-12-03): right on 83 of 89 findings and every spot any model got right, on vtuber-ko-dub m43.
 MODEL = "gemini-4-hydrogen"
@@ -36,9 +43,15 @@ KINDS = ("naturalness", "speaker_match", "emotion", "timing", "completeness", "c
 AT_ONCE, SECONDS = 4, 300
 SHOWN = 40   # major findings the record keeps; every finding stays in `listen/ear.json`
 
-PROMPT = """You are the ear of a product under test. Two time-aligned audio files follow: ORIGINAL, the real
-source, and OUTPUT, what the product made of the same span; second N of one is second N of the other. This
-window starts {start} into the input.
+PAIRED = """Two time-aligned audio files follow: ORIGINAL, the real source, and OUTPUT, what the product made of
+the same span; second N of one is second N of the other. This window starts {start} into the input."""
+ALONE = """One audio file follows: OUTPUT, what the product made; there is no original sound to compare. This
+window starts {start} into the output. The text the output should say, from the measurement (may be empty; this
+window covers only part of it):
+{text}
+
+Where the instructions below say ORIGINAL, read what the output should say: this text, or the requirements."""
+PROMPT = """You are the ear of a product under test. {setup}
 
 What the output is: {what}
 
@@ -105,8 +118,11 @@ def ask(key: str, parts: list) -> dict:
 def window(key: str, folder: Path, w: dict, context: dict) -> dict:
     """One window heard: its scores, and each finding on the input's timeline, `evidence` when it quotes both."""
 
-    parts = [{"text": PROMPT.format(start=clock(w["start"]), **context)}]
+    setup = (PAIRED if w.get("original") else ALONE).format(start=clock(w["start"]), text=context["text"] or "(none)")
+    parts = [{"text": PROMPT.format(setup=setup, **context)}]
     for label, side in (("ORIGINAL:", "original"), ("OUTPUT:", "output")):
+        if not w.get(side):
+            continue
         p = folder / w[side]
         parts += [{"text": label}, {"inline_data": {"mime_type": LISTEN[p.suffix.lower()],
                                                     "data": base64.b64encode(p.read_bytes()).decode()}}]
@@ -153,9 +169,10 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt) -> dict |
     if not key:
         raise Deaf("Gemini 키가 없어 귀가 듣지 못한다 — `.env` 에 GEMINI_API_KEY 를 넣고 [실측 시작]을 누른다")
     pairs = json.loads((folder / "pairs.json").read_text(encoding="utf-8"))
-    context = {"what": plan["listen"]["what"],
+    given = json.loads((folder / "heard.json").read_text(encoding="utf-8"))   # what the script left (`listen_of`)
+    context = {"what": plan["listen"]["what"], "text": given.get("text") or "",
                "requirements": json.dumps(spec.get("requirements") or [], ensure_ascii=False),
-               "speakers": json.dumps(pairs.get("speakers") or [], ensure_ascii=False)}
+               "speakers": json.dumps(given.get("speakers") or [], ensure_ascii=False)}
 
     failed = threading.Event()   # this ear's own failure, told apart from the owner's stop (`halt`)
 
@@ -184,33 +201,124 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt) -> dict |
             "minor": len(findings) - len(big), "usd": round(sum(w["usd"] for w in windows), 4)}
 
 
-def cache(store_folder: Path) -> str:
-    """The folder `CACHE` names for the script, made if it is not there."""
+NO_OUTPUT = "귀가 들을 출력이 없다 — `listen.output`"
 
-    (folder := store_folder / "listen-cache").mkdir(exist_ok=True)
-    return str(folder)
+
+def hears(plan: dict) -> bool:
+    """Whether the ear must hear this plan's measurement: one with `listen` that is not silent."""
+
+    return bool(plan.get("listen")) and "silent" not in plan["listen"]
 
 
 def listened(raw: Path, plan: dict, hide: dict[str, str]) -> dict | None:
-    """The windows a `listen` plan's script wrote (`listen_of`), `{"error": ...}` when there are none to hear, and
-    `None` for a plan without `listen`."""
+    """The output a `listen` plan's script left (`listen_of`), `{"error": ...}` when there is none to hear, and
+    `None` for a plan without `listen` or a silent one."""
 
-    if "listen" not in plan:
+    if not hears(plan):
         return None
     try:
-        return listen_of(raw, hide)
+        return listen_of(raw, plan["listen"], hide)
     except OSError as exc:
-        return {"error": f"{NO_PAIRS} 를 읽지 못했다 ({type(exc).__name__})"}
+        return {"error": f"귀가 들을 출력을 읽지 못했다 ({type(exc).__name__})"}
 
 
-def hear(folder: Path, spec: dict, plan: dict, halt, hide: dict[str, str]) -> dict:
-    """`heard` with the app's own Gemini key (`.env` beside the repository); `{}` when `halt` stopped it. Every
-    way it fails is `Deaf`, its reason masked."""
+def ran(command: list[str], halt, seconds: int, what: str) -> bool:
+    """`command` run to its end; `False` when `halt` stopped it, `Deaf` with `what` when it failed or overran."""
+
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
+                                **process.background_options())
+        ends = time.monotonic() + seconds
+        while proc.poll() is None:
+            if halt.is_set() or time.monotonic() > ends:
+                proc.kill()
+                proc.wait()
+                if halt.is_set():
+                    return False
+                raise Deaf(f"{what} — {seconds // 60}분 안에 끝나지 않았다")
+            time.sleep(0.5)
+        if proc.returncode:
+            err.seek(0)
+            raise Deaf(f"{what} — {err.read().decode(errors='replace').strip()[-300:]}")
+    return True
+
+
+def fetched(url: str, cache: Path, halt) -> Path | None:
+    """The original at `url` (or the file at that full path), fetched once by wiki-agent itself (`yt-dlp`, through the download ceiling's proxy the
+    server's environment names) and kept in `cache` for the run's later measurements; `None` when `halt` stopped it."""
+
+    if Path(url).is_absolute() and Path(url).is_file():   # the owner's own copy, read where it is
+        return Path(url)
+    if not url.startswith(("http://", "https://")):
+        raise Deaf("원본 입력이 http(s) 주소도, 있는 파일의 전체 경로도 아니라 귀가 원본을 받지 못한다")
+    key = hashlib.sha256(url.encode()).hexdigest()[:16]
+    cache.mkdir(parents=True, exist_ok=True)
+
+    def kept() -> list[Path]:   # a finished download only: yt-dlp writes `.part` until it is whole
+        return [p for p in cache.glob(f"{key}.*") if p.suffix not in (".part", ".ytdl")]
+
+    if not kept():
+        if not ran([sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-playlist", "--match-filter",
+                    "!is_live", "-f", "bestaudio/best", "-o", str(cache / f"{key}.%(ext)s"), url],
+                   halt, FETCH_SECONDS, "귀가 원본을 받지 못했다"):
+            return None
+        if not kept():
+            raise Deaf("귀가 원본을 받지 못했다 — 생방송이거나 받을 소리가 없다")
+    return kept()[0]
+
+
+def cut(source: Path, prefix: Path, start: float, halt) -> bool:
+    """`source` from `start` on, cut into `WINDOW`-second mono windows `<prefix>-000.mp3`, … ."""
+
+    if not (ffmpeg := shutil.which("ffmpeg")):
+        raise Deaf("ffmpeg 가 없어 귀가 들을 구간을 자르지 못한다 — ffmpeg 를 설치하고 PATH 에 둔다")
+    prefix.parent.mkdir(exist_ok=True)
+    return ran([ffmpeg, "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(source), "-vn", "-ac", "1",
+                "-ar", "24000", "-b:a", "48k", "-f", "segment", "-segment_time", str(WINDOW), "-reset_timestamps", "1",
+                f"{prefix}-%03d.mp3"], halt, CUT_SECONDS, "귀가 들을 구간을 자르지 못했다")
+
+
+def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt) -> bool:
+    """`pairs.json` in `folder`: the output the script left cut into windows, each beside the same span of the
+    original when the plan names one, the whole output removed once its windows stand for it; `False` when `halt`
+    stopped it."""
+
+    listen, cuts = plan["listen"], folder / "windows"
+    output = folder / json.loads((folder / "heard.json").read_text(encoding="utf-8"))["output"]
+    if not cut(output, cuts / "d", 0, halt):
+        return False
+    outs = sorted(cuts.glob("d-*.mp3"))
+    start = 0.0
+    if source := listen.get("source"):
+        name = next(x["env"] for x in plan["inputs"] if x["id"] == source["input"])
+        if (original := fetched(env.get(name) or "", cache, halt)) is None \
+                or not cut(original, cuts / "o", source["start"], halt):
+            return False
+        start = source["start"]
+        for extra in sorted(cuts.glob("o-*.mp3"))[len(outs):]:   # the original runs on past the output
+            extra.unlink()
+    windows = [{"start": start + WINDOW * i, "output": f"windows/{d.name}",
+                **({"original": f"windows/{o.name}"} if (o := cuts / f"o-{i:03d}.mp3").exists() else {})}
+               for i, d in enumerate(outs)]
+    if not windows:
+        raise Deaf("귀가 들을 구간이 하나도 나오지 않았다 — 출력에 소리가 있는지 확인한다")
+    output.unlink()
+    written(folder / "pairs.json", json.dumps({"windows": windows}, ensure_ascii=False, indent=1))
+    return True
+
+
+def hear(folder: Path, spec: dict, plan: dict, env: dict, cache: Path, halt, hide: dict[str, str]) -> dict:
+    """The output in `folder` (`{out}/listen`) prepared and heard with the app's own Gemini key (`.env` beside the
+    repository); `{}` when `halt` stopped it. Every way it fails is `Deaf`, its reason masked."""
 
     import translate   # the app's keys; imported here, as the measurement is the only reader
 
     try:
-        return heard(folder, spec, plan, translate.setting("GEMINI_API_KEY"), halt) or {}
+        if not (key := translate.setting("GEMINI_API_KEY")):   # before any download: no key, nothing fetched
+            raise Deaf("Gemini 키가 없어 귀가 듣지 못한다 — `.env` 에 GEMINI_API_KEY 를 넣고 [실측 시작]을 누른다")
+        if not prepared(folder, plan, env, cache, halt):
+            return {}
+        return heard(folder, spec, plan, key, halt) or {}
     except Deaf as exc:
         raise Deaf(masked(str(exc), hide)) from None
     except (OSError, ValueError) as exc:

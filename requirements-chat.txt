@@ -9,3 +9,5 @@ certifi==2026.7.22
 langfuse==4.15.6
 # The oneshot measurement checks that its health address is answered by the backend it started (`oneshot_measure.owned`).
 psutil==7.0.0
+# The oneshot ear fetches a measurement's original itself, never through the product (`oneshot_ear.fetched`).
+yt-dlp==2026.11.23
