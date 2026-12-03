@@ -7,6 +7,7 @@ stand-ins; Git runs in a temporary worktree.
 import json
 import os
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,7 +15,8 @@ import pytest
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
-from main import handoff, oneshot, oneshot_profile, oneshot_sheet as sheet, oneshot_spec, specs
+import owner_data
+from main import handoff, oneshot, oneshot_owner_data, oneshot_profile, oneshot_sheet as sheet, oneshot_spec, specs
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 
 PROFILE = {"auth": "none", "visibility": "private", "docs_language": "ko"}
@@ -55,6 +57,19 @@ def answer(design=DESIGN, extra: str = "") -> str:
     return "설계했다.\n\n" + "".join(fenced(k, v) for k, v in design.items()) + extra
 
 
+@contextmanager
+def owner_profile(tmp_path):
+    """Watch disposable folders and close any watch left by a stand-in turn."""
+    appdata = [tmp_path / "profile" / "AppData" / name for name in ("Roaming", "Local")]
+    for base in appdata:
+        base.mkdir(parents=True)
+    with patch.object(owner_data, "bases", lambda: appdata):
+        try:
+            yield
+        finally:
+            oneshot_owner_data.cleared("budget")
+
+
 @pytest.fixture
 def world(tmp_path):
     tree = tmp_path / "tree"
@@ -72,7 +87,7 @@ def world(tmp_path):
         with patch.object(oneshot, "RUNS", tmp_path / "oneshot"), patch.object(oneshot, "codex_role", lambda role="", store=None: False), \
              patch("main.oneshot_build.begin", lambda repo: None), \
              patch.object(oneshot_spec, "start", lambda repo, work, *a, **f: oneshot_spec.store(repo).put(
-                 **f, working=work, stopped=None)):
+                 **f, working=work, stopped=None)), owner_profile(tmp_path):
             yield tree
 
 
