@@ -173,13 +173,16 @@ def git(repo: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = ()) -> str:
+def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
+         tools: str = "Read,Glob,Grep") -> str:
     """One read-only native turn in the worktree `where`, shown in the agent
     pane like any work turn; usage is recorded without a ceiling. It gets read
     tools only — no shell — and must leave HEAD and the tree as it found them.
     Every message of the turn comes back, not the last alone: a hook that has
     the model go on after its report leaves the report's block in an earlier one.
-    `images` travel with the text: the `[화면 개선]` critic's screenshots."""
+    `images` travel with the text: the `[화면 개선]` critic's screenshots. With
+    `write`, the `[화면 개선]` candidate builder's turn: `tools` and no more, the
+    tree is its to change, and the server commits what it leaves."""
 
     try:
         w.budget.call()
@@ -195,8 +198,9 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
     before = state()
     if w.halt.is_set():
         raise Stop("cancelled")
-    chat = ChatSession(where, write=False, bypass=False, system=system, model=role["model"] or None,
-                       effort=role["effort"] or None, tools="Read,Glob,Grep")
+    chat = ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
+                       effort=role["effort"] or None, tools=tools)
+    chat.tools = tools   # a write session's own default carries the shell
     active = work.Run(chat)
     w.active = active
     if w.halt.is_set():
@@ -212,6 +216,9 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
                 active.halt.set()
                 chat.stop(active.halt)
             active.put({"kind": ev.kind, "text": ev.text, "meta": ev.meta, "session_id": chat.id, "parent_id": None})
+            if write and ev.kind == "approval" and "answer" not in ev.meta:
+                # The session already refused a write outside `where`; what waits is an edit inside it.
+                chat.answer(ev.meta["id"], ev.meta.get("tool") in ("Edit", "Write"))
             if ev.kind == "progress":
                 said.append(ev.text)
             if ev.kind == "done":
@@ -231,7 +238,7 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
         w.budget.charge({"input_tokens": tokens["in"], "output_tokens": tokens["out"]})
     if failed or active.halt.is_set():
         raise Stop("cancelled" if w.halt.is_set() else "host", failed or "턴이 끊겼다")
-    if state() != before:
+    if not write and state() != before:
         raise Stop("read_only_wrote", "읽기 전용 턴이 저장소를 바꿨다 — 그 상태 위에서는 이어가지 않는다")
     return "\n\n".join([*said, final])
 

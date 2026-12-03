@@ -1,0 +1,138 @@
+"""`[화면 개선]` candidates (`docs/plans/ui-improve/0-overview.md`, step 2): the identity and candidate blocks, the
+kept check, and three candidates built, committed on their own branches, shot and repaired until nothing they must
+keep is lost."""
+
+import json
+import re
+import subprocess
+import sys
+from unittest.mock import patch
+
+import pytest
+
+from main import query, ui_candidates, ui_improve
+from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
+from test_ui_improve import PAGE, SERVE
+
+
+def test_an_identity_names_three_different_axes_and_a_candidate_answers_known_findings():
+    axes = [{"axis": a, "brief": "b"} for a in ("hierarchy", "density", "colour")]
+    assert ui_candidates.identity_shape({"identity": " A dark gallery ", "axes": axes})["identity"] == "A dark gallery"
+    for bad in ({"identity": "", "axes": axes}, {"identity": "x", "axes": axes[:2]},
+                {"identity": "x", "axes": [*axes[:2], {"axis": "hierarchy", "brief": "b"}]},
+                {"identity": "x", "axes": [*axes[:2], {"axis": "quieter", "brief": "b"}]}):   # a move is not an axis
+        with pytest.raises(ValueError):
+            ui_candidates.identity_shape(bad)
+    assert ui_candidates.candidate_shape({"summary": "s", "answers": [2, 1, 2]}, 2) == {"summary": "s", "answers": [1, 2]}
+    with pytest.raises(ValueError):
+        ui_candidates.candidate_shape({"summary": "s", "answers": [3]}, 2)
+
+
+def test_an_element_is_lost_when_it_is_gone_or_empty_never_when_its_wording_changes():
+    before = {"buttons": [["go", True], ["#2", True]], "fields": [["q", False]], "headings": [["#1", True]],
+              "text": ["Orders", "Search"]}
+    reworded = {"buttons": [["go", True], ["#2", True]], "fields": [["q", False]], "headings": [["#1", True]],
+                "text": ["Your orders", "Find"]}
+    assert ui_improve.lost(before, reworded) == []
+    assert ui_improve.lost(before, {**reworded, "buttons": [["#2", True]]}) == ["버튼 `go` 이(가) 사라졌다"]
+    assert ui_improve.lost(before, {**reworded, "headings": [["#1", False]]}) == ["제목 `#1` 이(가) 비었다"]
+
+
+BUTTON = '<button data-testid="go">Search</button>'
+
+
+def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_they_keep_everything(tmp_path):
+    """The base commit's diagnosis, then the identity turn and three builder turns. The first builder drops the
+    search button and edits a test; the test file is put back and the candidate goes back until the button is on
+    the page again, reworded. The model and the detector are stand-ins; git, the app and the browser are real."""
+
+    repo = _repo(tmp_path)
+    (repo / "index.html").write_text(PAGE, encoding="utf-8")
+    (repo / "serve.py").write_text(SERVE, encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "page.test.js").write_text("// the page's test\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "page"], check=True)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    calls = []
+
+    def turn(w, run, text, system, where, images=(), write=False, tools=""):
+        calls.append({"write": write, "tools": tools, "images": len(images), "where": where.name})
+        if "ui-identity" in text:
+            return '```ui-identity\n' + json.dumps({"identity": "A plain order search page", "axes": [
+                {"axis": a, "brief": f"{a} brief"} for a in ("hierarchy", "density", "typography")]}) + "\n```"
+        page = (where / "index.html").read_text(encoding="utf-8")
+        if where.name.endswith("-1") and "not finished" not in text:
+            page = page.replace(BUTTON, "")
+            (where / "tests" / "page.test.js").write_text("// loosened\n", encoding="utf-8")
+        elif where.name.endswith("-1"):
+            page = page.replace("</body>", '<button data-testid="go">Find</button></body>')
+        else:
+            page = page.replace("<h1>", f'<h1 style="letter-spacing:{where.name[-1]}px">')
+        (where / "index.html").write_text(page, encoding="utf-8")
+        return '```ui-candidate\n{"answers": [1], "summary": "changed"}\n```'
+
+    run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
+           "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "detected", return_value=[]), \
+         patch.object(ui_improve, "WIDTHS", (375, 1280, 1440)), \
+         patch.object(ui_improve.refactor, "turn", side_effect=turn), \
+         patch.object(ui_improve, "place", lambda r, rid: tmp_path / "wt" / rid), \
+         patch.object(ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}"):
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
+        w = ui_improve.Worker(repo, run)
+        run = ui_improve.based(w, ui_improve.load(repo.name, run["id"]))
+        ui_improve.update(repo.name, run["id"], phase="shoot", profile={
+            "command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/"}], "note": ""})
+        run = ui_improve.shot(w, ui_improve.load(repo.name, run["id"]))
+        run = ui_improve.update(repo.name, run["id"], phase="identity", candidates={
+            "screen": "Orders", "depth": "polish", "identity": "", "items": []})
+        run = ui_candidates.identified(w, run)
+        while run["phase"] == "build":
+            run = ui_candidates.built(w, run)
+    assert run["state"] == "done" and run["candidates"]["identity"] == "A plain order search page"
+    first, *rest = run["candidates"]["items"]
+    assert [i["preset"] for i in run["candidates"]["items"]] == ["hierarchy", "density", "typography"]
+    assert first["repairs"] == 1 and first["reverted"] == ["tests/page.test.js"] and first["problems"] == []
+    shown = subprocess.run(["git", "-C", str(repo), "show", f"{first['branch']}:index.html"], capture_output=True,
+                           text=True).stdout
+    assert "Find" in shown and "Search" not in shown   # reworded, kept
+    assert subprocess.run(["git", "-C", str(repo), "show", f"{first['branch']}:tests/page.test.js"],
+                          capture_output=True, text=True).stdout == "// the page's test\n"
+    for item in run["candidates"]["items"]:
+        assert item["state"] == "done" and item["files"] == ["index.html"] and item["structural"] == []
+        assert sorted(map(int, item["shots"])) == [375, 1280, 1440]
+        assert all(ui_improve.Path(p).is_file() for p in item["shots"].values())
+        assert re.fullmatch(r"ui-improve/run-0001/\d-\w+", item["branch"])
+    writes = [c for c in calls if c["write"]]
+    assert len(writes) == 4 and all(c["tools"] == ui_candidates.TOOLS and c["images"] == 2 for c in writes)
+    assert not any((tmp_path / "wt").iterdir())   # every worktree went; the branches stay
+    assert subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
+                          text=True).stdout.strip() == head
+
+
+def test_candidates_start_on_a_finished_diagnosis_once_and_more_takes_an_unused_preset(tmp_path):
+    repo = _repo(tmp_path)
+    web = client()
+    screens = [{"name": "Home", "path": "/", "shots": {}, "findings": [], "kept": {}}]
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
+         patch.object(query, "current_repo", return_value=repo), \
+         patch.object(ui_candidates, "current_repo", return_value=repo):
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, "run-0001"), {
+            "id": "run-0001", "created": 0, "state": "running", "phase": "shoot", "screens": screens})
+        url = "/api/ui/runs/run-0001/candidates"
+        assert web.post(url, json={"screen": "Home"}).status_code == 409   # the diagnosis is not done
+        ui_improve.update(repo.name, "run-0001", state="done", phase="done")
+        assert web.post(url, json={"screen": "Nope"}).status_code == 400
+        assert web.post(url, json={"screen": "Home", "depth": "loud"}).status_code == 400
+        assert web.post(url + "/more", json={"preset": "bolder"}).status_code == 409   # no set yet
+        got = web.post(url, json={"screen": "Home", "depth": "restyle"}).json()
+        assert got["phase"] == "identity" and got["candidates"]["depth"] == "restyle" and launch.call_count == 1
+        assert web.post(url, json={"screen": "Home"}).status_code == 409   # still building
+        ui_improve.update(repo.name, "run-0001", state="done", phase="done", candidates={
+            **got["candidates"], "items": [{"id": 1, "preset": "hierarchy", "state": "done"}]})
+        assert web.post(url, json={"screen": "Home"}).status_code == 409   # one set a diagnosis
+        assert web.post(url + "/more", json={"preset": "hierarchy"}).status_code == 400
+        more = web.post(url + "/more", json={"preset": "bolder"}).json()
+        assert more["phase"] == "build" and more["candidates"]["items"][-1]["preset"] == "bolder"
+        assert launch.call_count == 2

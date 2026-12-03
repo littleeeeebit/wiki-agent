@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
+import { CandidateList, CandidateStart, type Candidates } from '@/components/UiCandidates'
 import * as api from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
 import { PictureRoot } from '@/lib/picture'
@@ -14,13 +15,13 @@ type Route = { name: string; path: string }
 type Profile = { command: string; routes: Route[]; note: string }
 type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number> }
 type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
-  proposed?: Profile; profile?: Profile; screens?: Screen[]; live?: { phase: string }
+  proposed?: Profile; profile?: Profile; screens?: Screen[]; live?: { phase: string }; candidates?: Candidates
   stopped?: { reason: string; detail: string } | null }
 
 const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
 const STATE: Record<string, string> = { running: '진행 중', waiting: '확인 대기', stopped: '멈춤', done: '완료' }
 const PHASE: Record<string, string> = { base: '기준 커밋', profile: '화면 프로필 제안', confirm: '화면 프로필 확인',
-  shoot: '촬영·검사', critique: '비평', done: '끝' }
+  shoot: '촬영·검사', critique: '비평', identity: '정체성·축 고르기', build: '후보 만들기', done: '끝' }
 const TIER: Record<Tier, { label: string; note: string }> = {
   floor: { label: '바닥 기준', note: '고치기 전에는 내보내지 않는다' },
   reflex: { label: '생성형 기본값', note: '근거를 남기면 둘 수 있다' },
@@ -84,7 +85,10 @@ function Report({ run, widths, korean, working, onAct }: {
   onAct: (path: string, body?: unknown, method?: string) => Promise<void>
 }) {
   const findings = (run.screens ?? []).flatMap((s) => s.findings)
-  const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '']), run.proposed?.note ?? '']
+  const items = run.candidates?.items ?? []
+  const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '']), run.proposed?.note ?? '',
+    run.candidates?.identity ?? '', ...items.flatMap((i) => [i.brief, i.summary ?? ''])]
+  const chosen = run.screens?.find((s) => s.name === run.candidates?.screen)
   const translated = useOverlay(originals, korean)
   const overlay = new Map(originals.map((text, i) => [text, translated[i]]))
   const t = (text: string) => overlay.get(text) ?? text
@@ -109,6 +113,10 @@ function Report({ run, widths, korean, working, onAct }: {
     {run.state === 'waiting' && run.phase === 'confirm' && run.proposed &&
       <ProfileForm proposed={run.proposed} note={t(run.proposed.note)} working={working}
         onConfirm={(profile) => void onAct(`/api/ui/runs/${run.id}/profile`, profile, 'PUT')} />}
+    {run.state === 'done' && !run.candidates && !!run.screens?.length &&
+      <CandidateStart screens={run.screens} runId={run.id} working={working} onAct={onAct} />}
+    {run.candidates && chosen && <CandidateList runId={run.id} done={run.state === 'done'} candidates={run.candidates}
+      screen={chosen} widths={widths} working={working} onAct={onAct} t={t} />}
     {(run.screens ?? []).map((s) => <ScreenReport key={s.path} screen={s} widths={widths} t={t} />)}
   </section>
 }
