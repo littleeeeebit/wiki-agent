@@ -265,8 +265,8 @@ def marked(items: list[str], comments: dict, reach: list[str], old: dict, new: d
     return marks, {k: v for k, v in decisions.items() if k not in marks and v.get("approve")}
 
 
-def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None = None):
-    found = blocks(final)
+def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None = None, merge=None):
+    found = merge(blocks(final)) if merge else blocks(final)   # a rewrite's changes laid over the stored design
     reqs, glossary = spec.get("requirements") or [], spec["oneshot"].get("glossary") or []
     if partial is not None and "oneshot-spec" in found:
         reqs, glossary = kept(spec, found["oneshot-spec"], f"R1 {spec['oneshot']['r1']['round']}회차 고침")

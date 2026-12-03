@@ -485,6 +485,47 @@ def retell(repo: str) -> None:
 _cuts: dict[str, threading.Event] = {}   # repo -> the running rewrite's turn, which a word `tell` takes in cuts
 
 
+REMOVED = "oneshot-removed"
+
+
+def by_change(spec: dict, found: dict, kind) -> dict:
+    """A rewrite's answer, which carries only what changes, as the full blocks a design turn checks. Each item it
+    gives replaces the stored item with its id or is added after the rest; each id in `oneshot-removed` goes;
+    every other item stays exactly as stored. Requirements likewise, in `oneshot-spec` (its glossary, when given,
+    whole). A design too large to write out whole in one answer still takes the owner's words (2026-12-03)."""
+
+    o, reqs = spec["oneshot"], spec.get("requirements") or []
+    named = {block for block, _, _ in sheet.table(kind).values()} | {"oneshot-spec", REMOVED}
+    if not named & set(found):   # an answer that wrote nothing is no answer, never "nothing changes"
+        raise ValueError(f"설계 블록이 하나도 없다 — 바뀌는 게 없으면 빈 `{REMOVED}` 블록([])만 낸다")
+    gone = found.get(REMOVED, [])
+    if not isinstance(gone, list) or not all(isinstance(i, str) for i in gone):
+        raise ValueError(f"`{REMOVED}` 는 지울 id 의 목록이다")
+    if unknown := [i for i in gone if i not in sheet.every(o["design"], reqs)]:
+        raise ValueError(f"`{REMOVED}` 에 지금 설계에 없는 id 가 있다: {', '.join(unknown)}")
+
+    def merged(old: list[dict], given, block: str) -> list[dict]:
+        if not isinstance(given, list) or not all(isinstance(i, dict) and isinstance(i.get("id"), str) for i in given):
+            raise ValueError(f"`{block}` 는 바뀌거나 새로 생긴 항목의 목록이다")
+        new = {i["id"]: i for i in given}
+        if len(new) != len(given):
+            raise ValueError(f"`{block}`: 같은 id 를 두 번 냈다")
+        if both := sorted(set(new) & set(gone)):
+            raise ValueError(f"`{block}`: 바꾸면서 지웠다 — {', '.join(both)}")
+        return [new.pop(i["id"], i) for i in old if i["id"] not in gone] + list(new.values())
+
+    out = {block: merged(o["design"].get(name) or [], found.get(block, []), block)
+           for name, (block, _, _) in sheet.table(kind).items()}
+    value = found.get("oneshot-spec")
+    if value is not None or any(r["id"] in gone for r in reqs):
+        value = {} if value is None else value
+        if not isinstance(value, dict):
+            raise ValueError("`oneshot-spec` 는 `requirements` 와 `glossary` 를 가진 객체다")
+        out["oneshot-spec"] = {"requirements": merged(reqs, value.get("requirements") or [], "oneshot-spec"),
+                               "glossary": value["glossary"] if "glossary" in value else o.get("glossary") or []}
+    return out
+
+
 def rewritten(repo: str) -> tuple[str, str] | None:
     """`retell`'s rewrite: the stage and text of the turn that follows, or `None` when it stopped or had nothing.
     A word said while its design turn runs ends that turn, and the turn starts again with every word said by then:
@@ -508,13 +549,19 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                     "\n\nWhile the product was being built, the owner said this, in their own words. An entry with `answering` "
                     "answers the build agent's questions: each with its chapter, its options as the owner saw them, and the "
                     f"answer chosen.\n\n{json.dumps(said, ensure_ascii=False)}\n\nChange the design where these words change it: a requirement, "
-                    "a component, a choice such as the model a part runs, and every item built on what changed. Keep every "
-                    "other item exactly as it is. Return every design block in full, and an `oneshot-spec` block in full when "
-                    "a requirement changes.\n")
+                    "a component, a choice such as the model a part runs, and every item built on what changed. Here, "
+                    "unlike the instructions above about returning blocks whole, return only what changes: in each "
+                    "design block, only the items that change or are new, each whole with its id; leave out a block "
+                    "where nothing changes. Every item you leave out stays exactly as it is. List the ids of items to "
+                    f"delete in an `{REMOVED}` block (a JSON list of ids; leave it out when none; when nothing in the "
+                    "design changes, that block alone, empty). When a requirement changes or is added, an "
+                    "`oneshot-spec` block with `requirements` holding only those requirements, whole, and `glossary` "
+                    "whole only when it changes.\n")
             every = set(sheet.every(o["design"], reqs))
             found = oneshot.turned(authored(store), "design", oneshot_spec.design_prompt(kind), text,
-                                   sheet.blocks(kind) + ",oneshot-spec",
-                                   lambda final, attempt: oneshot_spec.design_turn(final, attempt, spec, every),
+                                   sheet.blocks(kind) + ",oneshot-spec," + REMOVED,
+                                   lambda final, attempt: oneshot_spec.design_turn(
+                                       final, attempt, spec, every, merge=lambda found: by_change(spec, found, kind)),
                                    Path(spec["worktree"]), halt=cut)
         finally:
             if _cuts.get(repo) is cut:

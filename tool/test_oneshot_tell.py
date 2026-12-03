@@ -869,6 +869,29 @@ def test_a_result_waiting_for_the_owners_verdict_is_set_aside_by_a_rewrite(world
     assert o()["measures"][-1]["status"] == "stale" and "다시 잰다" in o()["measures"][-1]["error"]
 
 
+def test_a_rewrite_answers_only_what_changes_and_every_other_item_stays_as_stored(world):  # noqa: F811 — the imported fixture, requested by name
+    # Seen on 12-03: vtuber's design (106 tests) was too long to write out whole, and the rewrite gave no blocks.
+    from test_oneshot_spec import fenced
+    at("build")
+    spec = specs.load("budget", oneshot.BRANCH)
+    design, reqs = spec["oneshot"]["design"], spec["requirements"]
+    every = set(sheet.every(design, reqs))
+    kind = oneshot_spec.kinds_of(spec["oneshot"])
+    turn = lambda final: oneshot_spec.design_turn(   # noqa: E731
+        final, 1, spec, every, merge=lambda found: oneshot_tell.by_change(spec, found, kind))
+    test = {**design["tests"][0], "then": design["tests"][0]["then"] + " 끝까지 확인한다."}
+    added = {"id": "A9", "what": "새 가정", "why": "주인의 말", "rejected": "다른 방법", "depends_on": []}
+    made, kept, _, _ = turn(fenced("oneshot-tests", [test]) + fenced("oneshot-assumptions", [added]))
+    assert made["tests"][1:] == design["tests"][1:] and made["tests"][0]["then"].endswith("끝까지 확인한다.") and made["assumptions"][-1]["id"] == "A9"
+    assert made["assumptions"][:-1] == design["assumptions"] and made["api"] == design["api"] and kept == reqs
+    made, _, _, _ = turn(fenced(oneshot_tell.REMOVED, []))   # nothing changes: said so, not by silence
+    assert made == design
+    for final, why in (("이 답에는 블록이 없다", "하나도 없다"), (fenced(oneshot_tell.REMOVED, ["T999"]), "없는 id"),
+                       (fenced("oneshot-tests", [test]) + fenced(oneshot_tell.REMOVED, [test["id"]]), "지웠다")):
+        with pytest.raises(ValueError, match=why):
+            turn(final)
+
+
 def test_words_that_change_no_item_go_straight_to_the_build_and_a_late_run_to_the_frontend_build(world):  # noqa: F811 — the imported fixture, requested by name
     sent, recorded, _ = retold(sheet.parsed(DESIGN), REQS)
     assert not recorded and sent == [("budget", "build", "BUILD")] and o()["retold"][0]["changed"] == []
