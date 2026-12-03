@@ -299,7 +299,7 @@ def main():
         expect(page.get_by_role("button", name="업데이트 설치", exact=True)).to_have_count(0)
         assert native["prepared"] is None
         update_observations.append({"reopenedAfterConsumption": True, "installVisible": False})
-        for phase in ("prepare", "install"):
+        for phase in ("prepare", "install", "failed-prepare"):
             page.evaluate("window.__fixtureError = false; window.__fixtureAvailable = true; window.__fixtureDownloadError = false")
             page.get_by_role("button", name="업데이트 확인", exact=True).click()
             baseline_download = page.get_by_role("button", name="업데이트 다운로드", exact=True)
@@ -311,25 +311,30 @@ def main():
             page.goto(origin + "/?page=updates&hold-prepared=1")
             page.wait_for_function("typeof window.__resolvePrepared === 'function'")
             page.evaluate("window.__fixtureAvailable = true; window.__fixtureDownloadError = false; window.__fixtureVersion = '0.1.8'")
+            if phase == "failed-prepare":
+                page.evaluate("window.__fixtureDownloadError = true")
             page.get_by_role("button", name="업데이트 확인", exact=True).click()
             page.get_by_role("button", name="업데이트 다운로드", exact=True).click()
             newer_install = page.get_by_role("button", name="업데이트 설치", exact=True)
             expect(newer_install).to_be_enabled()
-            expect(page.get_by_role("status").filter(has_text="서명 확인을 마친 0.1.8")).to_be_visible()
+            expected = "0.1.7" if phase == "failed-prepare" else "0.1.8"
+            if phase == "failed-prepare":
+                page.get_by_role("alert").filter(has_text="fixture signature failure").wait_for()
+            expect(page.get_by_role("status").filter(has_text=f"서명 확인을 마친 {expected}")).to_be_visible()
             if phase == "install":
                 page.once("dialog", lambda dialog: dialog.accept())
                 newer_install.click()
                 page.wait_for_function("async () => (await window.__fixtureNativeState()).prepared === null")
             page.evaluate("window.__resolvePrepared()")
             page.clock.run_for(50)
-            if phase == "prepare":
-                expect(page.get_by_role("status").filter(has_text="서명 확인을 마친 0.1.8")).to_be_visible()
+            if phase != "install":
+                expect(page.get_by_role("status").filter(has_text=f"서명 확인을 마친 {expected}")).to_be_visible()
                 page.once("dialog", lambda dialog: dialog.accept())
                 newer_install.click()
                 page.wait_for_function("async () => (await window.__fixtureNativeState()).prepared === null")
             expect(newer_install).to_have_count(0)
             update_observations.append({"latePreparedReplyAfter": phase, "staleVersion": "0.1.7",
-                                        "newerPreparedVersion": "0.1.8", "staleReplyIgnored": True})
+                                        "preparedAfterAttempt": expected, "staleReplyIgnored": True})
             page.close()
             page = page_of(context, errors)
             page.goto(origin + "/?page=updates&offline=1")

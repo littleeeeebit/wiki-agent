@@ -117,7 +117,7 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
       const value = await invoke<string | null>('package_prepared')
       if (mine === generation.current && ticket === preparedRead.current) {
         setPrepared(value ?? '')
-        if (value) setProgress('다운로드와 서명 확인을 마쳤습니다.')
+        setProgress(value ? '다운로드와 서명 확인을 마쳤습니다.' : '')
       }
     } catch (err) {
       if (mine === generation.current && ticket === preparedRead.current) setError(`준비된 업데이트 확인 실패: ${String(err)}. 업데이트 창을 다시 여세요.`)
@@ -169,10 +169,11 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
     setBusy(true); setError(''); setProgress('다운로드 시작…')
     try {
       await invoke('package_prepare', { version: update.version })
-      if (mine === generation.current) await readPrepared(mine)
     } catch (err) {
       if (mine === generation.current) { setProgress(''); setError(`다운로드 실패: ${String(err)}. 다시 받아 보세요.`) }
-    } finally { if (mine === generation.current) setBusy(false) }
+    } finally {
+      if (mine === generation.current) { await readPrepared(mine); setBusy(false) }
+    }
   }
   async function install() {
     const mine = generation.current
