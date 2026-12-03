@@ -144,7 +144,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         # The link, the field and the button are inline: one rendered line between the heading and the box.
         assert screen["kept"] == {"links": 1, "fields": 1, "buttons": 1, "testids": 1, "headings": 1, "text": 3}
         kept = json.loads((runs / repo.name / "run-0001" / "kept.json").read_text(encoding="utf-8"))
-        assert kept["Orders"]["375"]["testids"] == ["go"] and kept["Orders"]["375"]["links"] == ["/new"]
+        assert kept["Orders"]["375"]["testids"] == [["go", True]] and kept["Orders"]["375"]["links"] == [["/new", True]]
         assert [f["widths"] for f in screen["findings"] if "가로로 넘친다" in f["what"]] == [[320]]
         run = ui_improve.critiqued(w, run)
     assert [len(images) for images in sent] == [2]   # 1440 and 375

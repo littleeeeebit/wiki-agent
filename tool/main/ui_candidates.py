@@ -1,0 +1,291 @@
+"""ui_candidates — step 2 of `docs/plans/ui-improve/0-overview.md`: candidates for one diagnosed screen.
+
+A diagnosed run's person picks a screen and a depth. A read-only turn writes the screen's identity sentence and
+picks three different primary axes; then, one at a time, each candidate is built on its own branch from the run's
+base commit in its own worktree by a turn with read and edit tools and no shell. The server commits what the turn
+left (test files put back), starts that worktree's app, shoots the screen at every width, and holds it to the
+kept record: an element a script or a test reads that went missing or empty sends the same candidate back to be
+repaired, as often as it takes, and nothing is refused. A candidate is a preview of its axis; the person may ask
+for another on any axis or named move. Its record is the manifest the screen reads: base and candidate commits,
+the shots by width, the findings it answers, the files it changed and the structural changes among them.
+
+The phases join `ui_improve.PHASES`, so `[재개]`, the stop and a restart work as they do for the diagnosis.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from fastapi import HTTPException
+from pydantic import BaseModel
+
+from common import worktree_home
+
+from . import refactor, specs, ui_improve
+from .query import ROOT, current_repo
+
+AXES = {
+    "hierarchy": "what reads first, second and last: size, weight and position of the screen's parts",
+    "layout": "where the parts sit: the grid, the columns, alignment and the order of regions",
+    "typography": "the type system: families, a size scale, weights, line height and measure",
+    "colour": "the colour strategy: surfaces, contrast, one accent used for meaning, not decoration",
+    "density": "how much fits: spacing rhythm, padding and the gaps between groups",
+    "decomposition": "how the screen is cut into parts: which groups merge, split or fold away",
+}
+MOVES = {
+    "quieter": "tone everything down: fewer colours, borders and weights, so the content leads",
+    "bolder": "commit to a stronger contrast of size and weight where the screen's main task is",
+    "distill": "take away what does not help the task: redundant labels, wrappers, decoration",
+    "typeset": "set the text well: scale, line length, spacing, alignment, nothing else",
+}
+PRESETS = {**AXES, **MOVES}
+DEPTHS = {
+    "polish": "change only what the findings name; the layout and the system stay",
+    "restyle": "the layout stays; the visual system (type, colour, spacing, surfaces) may change",
+    "full": "the composition may change too; the content, the wiring and the brand stay",
+}
+TOOLS = "Read,Glob,Grep,Edit,Write"
+TESTS = re.compile(r"(^|/)(tests?|__tests__|e2e|specs?)/|\.(test|spec)\.[^/]+$")
+BUILDER = (ROOT / "tool/prompts/ui-builder.md").read_text(encoding="utf-8")
+
+
+def identity_shape(value) -> dict:
+    if not isinstance(value, dict) or not isinstance(value.get("identity"), str) or not value["identity"].strip():
+        raise ValueError("`identity` 는 비지 않은 문장이어야 한다")
+    axes = value.get("axes")
+    if not isinstance(axes, list) or len(axes) != 3 or not all(isinstance(a, dict) for a in axes):
+        raise ValueError("`axes` 는 세 개여야 한다")
+    names = [a.get("axis") for a in axes]
+    if any(n not in AXES for n in names) or len(set(names)) != 3:
+        raise ValueError("축은 " + ", ".join(AXES) + " 가운데 서로 다른 셋이어야 한다")
+    if not all(isinstance(a.get("brief"), str) and a["brief"].strip() for a in axes):
+        raise ValueError("축마다 `brief` 가 있어야 한다")
+    return {"identity": value["identity"].strip()[:600],
+            "axes": [{"axis": a["axis"], "brief": a["brief"].strip()[:800]} for a in axes]}
+
+
+def candidate_shape(value, count: int) -> dict:
+    if not isinstance(value, dict) or not isinstance(value.get("summary"), str) or not value["summary"].strip():
+        raise ValueError("`summary` 가 있어야 한다")
+    answers = value.get("answers", [])
+    if not isinstance(answers, list) or not all(type(n) is int and 1 <= n <= count for n in answers):
+        raise ValueError(f"`answers` 는 1..{count} 의 발견 번호여야 한다")
+    return {"summary": value["summary"].strip()[:1200], "answers": sorted(set(answers))}
+
+
+# -- The texts -----------------------------------------------------------------
+
+def screen_of(run: dict) -> dict:
+    return next(s for s in run["screens"] if s["name"] == run["candidates"]["screen"])
+
+
+def seen(screen: dict) -> tuple[Path, ...]:
+    return tuple(Path(screen["shots"][str(width)]) for width in ui_improve.SEEN)
+
+
+def numbered(screen: dict) -> str:
+    return "\n".join(f"{n}. [{f['tier']}] {f['what']}" + (f" — fix: {f['fix']}" if f.get("fix") else "")
+                     for n, f in enumerate(screen["findings"], 1)) or "(none)"
+
+
+def where(screen: dict) -> str:
+    return (f"the screen `{screen['name']}` at `{screen['path']}`, attached as it is now at "
+            + " and ".join(f"{w}px" for w in ui_improve.SEEN))
+
+
+def identity_text(screen: dict, depth: str) -> str:
+    return (f"Read {where(screen)}, and its source in this worktree.\n\n"
+            "First write the identity: one sentence of what is actually on this screen and how it looks — its "
+            "purpose, its type, its colour, its density — that every candidate must still match.\n\n"
+            f"Then pick the three primary axes that would most improve it at depth `{depth}` ({DEPTHS[depth]}), "
+            "three different ones from:\n\n" + "\n".join(f"- `{k}`: {v}" for k, v in AXES.items())
+            + "\n\nFor each, a brief of two or three sentences: what to change on this screen along that axis and "
+            "why.\n\nThe diagnosis's findings on this screen:\n\n" + numbered(screen)
+            + '\n\nEnd with a fenced block labelled `ui-identity`: {"identity": "...", "axes": [{"axis": "...", '
+            '"brief": "..."}, ...]} with exactly three axes.\n')
+
+
+def build_text(run: dict, screen: dict, item: dict, kept: dict) -> str:
+    c = run["candidates"]
+    must = {kind: sorted({k for k, _ in kept.get(kind, [])}) for kind in ui_improve.KINDS}
+    return (f"Build candidate {item['id']} for {where(screen)}.\n\n"
+            f"Identity, which this candidate keeps: {c['identity']}\n\n"
+            f"Depth `{c['depth']}`: {DEPTHS[c['depth']]}.\n\n"
+            f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item["brief"] or "") + "\n\n"
+            "The diagnosis's findings on this screen, numbered:\n\n" + numbered(screen)
+            + "\n\nThese stay on the page, each with its value or text (their wording may change):\n\n"
+            + "\n".join(f"- {label}: {', '.join(must[kind]) or '(none)'}" for kind, label in ui_improve.KINDS.items())
+            + '\n\nEdit the source in this worktree. End with a fenced block labelled `ui-candidate`: {"answers": '
+            '[the numbers of the findings this candidate addresses], "summary": "what changed and why, two or three '
+            'sentences, naming any file split, changed props or moved state"}.\n')
+
+
+def repair_text(item: dict) -> str:
+    return ("This candidate is not finished:\n\n" + "\n".join(f"- {p}" for p in item["problems"])
+            + "\n\nFix that in this worktree and keep the rest of the change along the same axis. End with the "
+            "same `ui-candidate` block, for the candidate as it now stands.\n")
+
+
+# -- The phases ----------------------------------------------------------------
+
+def place(repo: Path, rid: str, item: dict) -> Path:
+    return worktree_home(repo) / f"ui-cand-{rid}-{item['id']}"
+
+
+def branch_of(rid: str, item: dict) -> str:
+    return f"ui-improve/{rid}/{item['id']}-{item['preset']}"
+
+
+def put(w: ui_improve.Worker, run: dict, item: dict, **fields) -> tuple[dict, dict]:
+    c = run["candidates"]
+    item = {**item, **fields}
+    run = w.note(candidates={**c, "items": [item if i["id"] == item["id"] else i for i in c["items"]]})
+    return run, item
+
+
+def identified(w: ui_improve.Worker, run: dict) -> dict:
+    screen, c = screen_of(run), run["candidates"]
+    value = ui_improve.asked(w, run, "identity", identity_text(screen, c["depth"]), "ui-identity", identity_shape,
+                             seen(screen))
+    ui_improve.removed(w.repo, w.rid)
+    items = [{"id": n, "preset": a["axis"], "brief": a["brief"], "state": "queued", "repairs": 0}
+             for n, a in enumerate(value["axes"], 1)]
+    return w.note(candidates={**c, "identity": value["identity"], "items": items}, phase="build")
+
+
+def checkout(w: ui_improve.Worker, run: dict, item: dict) -> Path:
+    """The candidate's worktree on its own branch from the run's base commit, with the checkout's install."""
+
+    path, branch = place(w.repo, w.rid, item), branch_of(w.rid, item)
+    if not path.exists():
+        made = specs.sh(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], w.repo, 30).returncode == 0
+        refactor.git(w.repo, "worktree", "add", *([str(path), branch] if made else ["-b", branch, str(path),
+                                                                                    run["base"]]))
+    ui_improve.installed(w.repo, path)
+    return path
+
+
+def committed(path: Path, item: dict) -> tuple[str, list[str]]:
+    """What the turn left, committed on the candidate's branch: `(commit, test files put back)`; the commit is empty
+    when nothing else changed."""
+
+    refactor.git(path, "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**")
+    staged = refactor.git(path, "diff", "--cached", "--name-only").splitlines()
+    back = [p for p in staged if TESTS.search(p)]
+    for name in back:
+        refactor.git(path, "reset", "-q", "--", name)
+        if specs.sh(["git", "cat-file", "-e", f"HEAD:{name}"], path, 30).returncode == 0:
+            refactor.git(path, "checkout", "HEAD", "--", name)
+        else:
+            (path / name).unlink(missing_ok=True)
+    if len(back) == len(staged):
+        return "", back
+    refactor.git(path, "commit", "-q", "-m", f"ui-improve candidate {item['id']}: {item['preset']}")
+    return refactor.git(path, "rev-parse", "HEAD"), back
+
+
+def built(w: ui_improve.Worker, run: dict) -> dict:
+    """The next candidate not done, to the end: its turn, its commit, its shots, its kept check — repaired until
+    nothing it must keep is lost."""
+
+    c = run["candidates"]
+    item = next((i for i in c["items"] if i["state"] != "done"), None)
+    if item is None:
+        return w.note(phase="done", state="done")
+    screen = screen_of(run)
+    kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
+    kept = kept[screen["name"]]
+    path = checkout(w, run, item)
+    count = len(screen["findings"])
+    while item["state"] != "done":
+        if item["state"] in ("queued", "repair"):
+            text = build_text(run, screen, item, kept[str(ui_improve.KEPT_AT)]) if item["state"] == "queued" \
+                else repair_text(item)
+            value = ui_improve.asked(w, run, f"build {item['id']}", text, "ui-candidate",
+                                     lambda v: candidate_shape(v, count), seen(screen), where=path, system=BUILDER,
+                                     write=True, tools=TOOLS)
+            commit, back = committed(path, item)
+            head = refactor.git(path, "rev-parse", "HEAD")
+            if head == run["base"]:
+                run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1, problems=[
+                    "화면 소스에 바뀐 것이 없다 — 이 축으로 화면을 바꿔라"
+                    + (f" (테스트 파일은 되돌렸다: {', '.join(back)})" if back else "")])
+                continue
+            run, item = put(w, run, item, state="built", commit=head, branch=branch_of(w.rid, item),
+                            reverted=sorted({*item.get("reverted", []), *back}), **value)
+        shots_dir = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"])
+        shots_dir.mkdir(parents=True, exist_ok=True)
+        with ui_improve.opened(w, path, run["profile"]["command"]) as take:
+            shots, found, record = take(screen, lambda width: shots_dir / f"{width}.png")
+        gone = list(dict.fromkeys(p for width in ui_improve.WIDTHS
+                                  for p in ui_improve.lost(kept[str(width)], record[str(width)])))
+        if gone:
+            run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1,
+                            problems=[f"지켜야 할 것을 잃었다: {p}" for p in gone])
+            continue
+        changes = refactor.git(path, "diff", "--name-status", "--find-renames", run["base"], "HEAD").splitlines()
+        run, item = put(w, run, item, state="done", problems=[], shots=shots, findings=found,
+                        kept={k: len(v) for k, v in record[str(ui_improve.KEPT_AT)].items()},
+                        files=[line.split("\t")[-1] for line in changes],
+                        structural=[line.replace("\t", " ") for line in changes if line[:1] in "ADR"])
+    specs.sh(["git", "worktree", "remove", "--force", str(path)], w.repo, 120)
+    return run
+
+
+ui_improve.PHASES.update(identity=identified, build=built)
+
+
+# -- The routes ----------------------------------------------------------------
+
+class Pick(BaseModel):
+    screen: str
+    depth: str = "polish"
+
+
+class More(BaseModel):
+    preset: str
+
+
+def ready(repo: Path, rid: str) -> dict:
+    run = ui_improve.mine(repo, rid)
+    if run["state"] != "done":
+        raise HTTPException(409, "진단이 끝난 뒤, 후보가 다 만들어진 뒤에만 시작한다")
+    return run
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates")
+def start(rid: str, body: Pick) -> dict:
+    """Three candidates for one screen of a finished diagnosis, at one depth."""
+
+    repo = current_repo()
+    with ui_improve._files:
+        run = ready(repo, rid)
+        if run.get("candidates"):
+            raise HTTPException(409, "이 진단에는 이미 후보가 있다")
+        if body.screen not in {s["name"] for s in run["screens"]} or body.depth not in DEPTHS:
+            raise HTTPException(400, "진단한 화면과 polish·restyle·full 가운데 하나를 골라라")
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="identity", stopped=None,
+                                candidates={"screen": body.screen, "depth": body.depth, "identity": "", "items": []})
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/more")
+def more(rid: str, body: More) -> dict:
+    """One more candidate on an axis or a named move none of this screen's candidates took."""
+
+    repo = current_repo()
+    with ui_improve._files:
+        run = ready(repo, rid)
+        c = run.get("candidates")
+        if not c or not c["items"]:
+            raise HTTPException(409, "먼저 후보 셋을 만든다")
+        if body.preset not in PRESETS or body.preset in {i["preset"] for i in c["items"]}:
+            raise HTTPException(400, "아직 쓰지 않은 축이나 동작을 골라라")
+        item = {"id": len(c["items"]) + 1, "preset": body.preset, "brief": "", "state": "queued", "repairs": 0}
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
+                                candidates={**c, "items": [*c["items"], item]})
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)

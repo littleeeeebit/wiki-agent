@@ -13,6 +13,7 @@ a run through read-only turns as the refactoring survey's does (`refactor.turn`)
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -163,21 +165,39 @@ def merged(found: list[dict]) -> list[dict]:
 
 # -- The page ------------------------------------------------------------------
 
-# What a candidate must keep (plan: "Kept check"): the wiring a script or a test reads, the headings and the
-# visible text. Hidden elements count too: a menu folded on a phone is still the page's.
+# What a candidate must keep (plan: "Kept check"): every element a script or a test reads, as `[key, filled]`.
+# The key is what finds it — an href, a name, an id, a test id, else its place among its kind — and `filled` is
+# whether its value or text is there. Wording may change; an element gone, or emptied, is lost. Hidden elements
+# count too: a menu folded on a phone is still the page's. `text` is the visible lines, counted, never compared.
 KEPT = """() => {
   const all = s => [...document.querySelectorAll(s)];
-  const said = e => (e.getAttribute('aria-label') || e.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+  const said = e => (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\\s+/g, ' ').trim();
+  const key = (e, i, ...own) => own.find(Boolean) || e.id || '#' + (i + 1);
   const lines = (document.body ? document.body.innerText : '').split('\\n').map(l => l.trim()).filter(Boolean);
   return {
-    links: all('a[href]').map(a => a.getAttribute('href')),
-    fields: all('input, select, textarea').map(e => e.name || e.id || e.type || e.tagName.toLowerCase()),
-    buttons: all('button, [role=button], input[type=submit]').map(said),
-    testids: all('[data-testid]').map(e => e.getAttribute('data-testid')),
-    headings: all('h1, h2, h3, h4, h5, h6').map(said),
+    links: all('a[href]').map(a => [a.getAttribute('href'), !!said(a)]),
+    fields: all('input, select, textarea').map((e, i) => [key(e, i, e.name), !!e.value]),
+    buttons: all('button, [role=button], input[type=submit]').map((e, i) =>
+      [key(e, i, e.getAttribute('data-testid'), e.name), !!said(e)]),
+    testids: all('[data-testid]').map(e => [e.getAttribute('data-testid'), !!said(e)]),
+    headings: all('h1, h2, h3, h4, h5, h6').map((e, i) => [key(e, i), !!said(e)]),
     text: [...new Set(lines)].slice(0, 2000),
   };
 }"""
+KINDS = {"links": "링크", "fields": "입력칸", "buttons": "버튼", "testids": "테스트 id", "headings": "제목"}
+
+
+def lost(before: dict, after: dict) -> list[str]:
+    """What `after` lost of `before`'s kept record: an element gone, or one whose value or text went empty."""
+
+    out = []
+    for kind, label in KINDS.items():
+        had, has = Counter(k for k, _ in before.get(kind, [])), Counter(k for k, _ in after.get(kind, []))
+        full = Counter(k for k, f in before.get(kind, []) if f)
+        still = Counter(k for k, f in after.get(kind, []) if f)
+        out += [f"{label} `{k}` 이(가) 사라졌다" for k in had if has[k] < had[k]]
+        out += [f"{label} `{k}` 이(가) 비었다" for k in full if has[k] >= had[k] and still[k] < full[k]]
+    return out
 
 
 def shoot(browser, url: str, route: str, width: int, picture: Path) -> tuple[dict, list[str], bool]:
@@ -242,34 +262,44 @@ def checkout(w: Worker, run: dict) -> Path:
         refactor.git(w.repo, "worktree", "add", "--detach", str(path), run["base"])
     if refactor.git(path, "rev-parse", "HEAD") != run["base"]:
         raise refactor.Stop("worktree", f"`{path}` 이 진단 기준 커밋이 아니다 — 치운 뒤 [재개] 하라")
-    # The checkout's installed `node_modules` beside each tracked `package.json`, copied: the base commit's app starts
-    # on what is installed, never on a fresh install. A link let the app write into the checkout: on 2026-12-03 the
-    # diagnosis of ai-generation rewrote its `node_modules/.vite/deps`. A copy of 295 MB took 17 s.
-    listed = specs.sh(["git", "ls-files", "--", "package.json", "*/package.json"], path, 60).stdout.splitlines()
-    for parent in {Path(p).parent for p in listed}:
-        src, dst = w.repo / parent / "node_modules", path / parent / "node_modules"
-        if src.is_dir() and not dst.exists():
-            shutil.copytree(src, dst, symlinks=False)
+    installed(w.repo, path)
     return path
 
 
+def installed(repo: Path, path: Path) -> None:
+    """The checkout's installed `node_modules` beside each tracked `package.json`, copied into the worktree `path`:
+    its app starts on what is installed, never on a fresh install. A link let the app write into the checkout: on
+    2026-12-03 the diagnosis of ai-generation rewrote its `node_modules/.vite/deps`. A copy of 295 MB took 17 s."""
+
+    listed = specs.sh(["git", "ls-files", "--", "package.json", "*/package.json"], path, 60).stdout.splitlines()
+    for parent in {Path(p).parent for p in listed}:
+        src, dst = repo / parent / "node_modules", path / parent / "node_modules"
+        if src.is_dir() and not dst.exists():
+            shutil.copytree(src, dst, symlinks=False)
+
+
 def removed(repo: Path, rid: str) -> None:
-    if place(repo, rid).exists():
-        specs.sh(["git", "worktree", "remove", "--force", str(place(repo, rid))], repo, 120)
+    """The run's worktrees, the base commit's and any candidate's; a candidate's branch stays."""
+
+    for path in [place(repo, rid), *worktree_home(repo).glob(f"ui-cand-{rid}-*")]:
+        if path.exists():
+            specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
 
 
-def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = ()):
-    """One read-only turn and its block, shaped; a refused block goes back once with the reason."""
+def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = (), where: Path | None = None,
+          system: str = SYSTEM, **write):
+    """One turn and its block, shaped; a refused block goes back once with the reason. Read-only in the base
+    worktree, unless `where` and `write` (`refactor.turn`'s) name a candidate's."""
 
-    path = checkout(w, run)
+    path = where or checkout(w, run)
     w.phase = phase
-    said = refactor.turn(w, run, text, SYSTEM, path, images)
+    said = refactor.turn(w, run, text, system, path, images, **write)
     try:
         return shape(refactor.fenced(tag, said))
     except ValueError as exc:
         again = refactor_survey.REPAIR.format(tag=tag, reason=exc, block=refactor.block(tag, said))
     w.phase = f"{phase}:repair"
-    return shape(refactor.fenced(tag, refactor.turn(w, run, again, SYSTEM, path, images)))
+    return shape(refactor.fenced(tag, refactor.turn(w, run, again, system, path, images, **write)))
 
 
 PROFILE_PROMPT = (
@@ -301,43 +331,58 @@ def profiled(w: Worker, run: dict) -> dict:
     return w.note(proposed=value, phase="confirm", state="waiting")
 
 
-def shot(w: Worker, run: dict) -> dict:
-    """Every route at every width, as launched; the kept record and `impeccable detect` beside each shot."""
+@contextlib.contextmanager
+def opened(w: Worker, path: Path, command: str):
+    """The app of the worktree `path` started by `command`, and a browser on the owner's screen, as the oneshot look
+    is; yields `take(route, picture)`, which shoots one route at every width."""
 
     from playwright.sync_api import sync_playwright
+
+    try:
+        with tempfile.TemporaryDirectory() as data, sync_playwright() as p:
+            browser = p.chromium.launch(headless=False)
+            try:
+                with oneshot_look.served(path, command, Path(data), w.halt.is_set) as url:
+                    yield lambda route, picture: taken(w, browser, url, path, route, picture)
+            finally:
+                browser.close()
+    except ValueError as exc:   # the harness refused to start or keep the app, or saw the halt
+        raise refactor.Stop("cancelled" if w.halt.is_set() else "app", str(exc)) from exc
+
+
+def taken(w: Worker, browser, url: str, path: Path, route: dict, picture) -> tuple[dict, list[dict], dict]:
+    """One route at every width: `(shots, findings, kept)`, the shots at `picture(width)`, the kept record by width,
+    the page's own findings and `impeccable detect`'s."""
+
+    shots, found, kept = {}, [], {}
+    for width in WIDTHS:
+        if w.halt.is_set():
+            raise refactor.Stop("cancelled")
+        w.phase = f"shoot {route['path']} {width}"
+        record, errors, wide = shoot(browser, url, route["path"], width, picture(width))
+        shots[str(width)], kept[str(width)] = str(picture(width)), record
+        found += [{"source": "page", "tier": "floor", "what": e, "widths": [width]} for e in errors]
+        if wide:
+            found.append({"source": "page", "tier": "floor", "widths": [width],
+                          "what": "가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)"})
+        w.phase = f"detect {route['path']} {width}"
+        found += detected(path, url + route["path"], width)
+    return shots, merged(found), kept
+
+
+def shot(w: Worker, run: dict) -> dict:
+    """Every route at every width, as launched; the kept record and `impeccable detect` beside each shot."""
 
     path, profile = checkout(w, run), run["profile"]
     folder = folder_of(w.repo.name, w.rid)
     shutil.rmtree(folder, ignore_errors=True)
     (folder / "shots").mkdir(parents=True)
     screens, kept = [], {}
-    try:
-        with tempfile.TemporaryDirectory() as data, sync_playwright() as p:
-            browser = p.chromium.launch(headless=False)   # on the owner's screen, as the oneshot look is
-            try:
-                with oneshot_look.served(path, profile["command"], Path(data), w.halt.is_set) as url:
-                    for n, route in enumerate(profile["routes"], 1):
-                        shots, found, kept[route["name"]] = {}, [], {}
-                        for width in WIDTHS:
-                            if w.halt.is_set():
-                                raise refactor.Stop("cancelled")
-                            w.phase = f"shoot {route['path']} {width}"
-                            picture = folder / "shots" / f"{n}-{width}.png"
-                            record, errors, wide = shoot(browser, url, route["path"], width, picture)
-                            shots[str(width)], kept[route["name"]][str(width)] = str(picture), record
-                            found += [{"source": "page", "tier": "floor", "what": e, "widths": [width]} for e in errors]
-                            if wide:
-                                found.append({"source": "page", "tier": "floor", "widths": [width],
-                                              "what": "가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)"})
-                            w.phase = f"detect {route['path']} {width}"
-                            found += detected(path, url + route["path"], width)
-                        at = kept[route["name"]][str(KEPT_AT)]
-                        screens.append({**route, "shots": shots, "findings": merged(found),
-                                        "kept": {k: len(v) for k, v in at.items()}})
-            finally:
-                browser.close()
-    except ValueError as exc:   # the harness refused to start or keep the app, or saw the halt
-        raise refactor.Stop("cancelled" if w.halt.is_set() else "app", str(exc)) from exc
+    with opened(w, path, profile["command"]) as take:
+        for n, route in enumerate(profile["routes"], 1):
+            shots, found, kept[route["name"]] = take(route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png")
+            at = kept[route["name"]][str(KEPT_AT)]
+            screens.append({**route, "shots": shots, "findings": found, "kept": {k: len(v) for k, v in at.items()}})
     improvement.atomic(folder / "kept.json", kept)
     return w.note(screens=screens, phase="critique")
 

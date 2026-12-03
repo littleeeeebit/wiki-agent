@@ -43,6 +43,7 @@ from . import architecture, channels, connect, improvements, loop, mobile, onesh
 from .runtime import server_owner
 from . import onboarding
 from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, ui_improve, verify_main
+from . import ui_candidates  # noqa: F401 — its phases and routes join ui_improve's before the router is included
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
 # `text/plain`. The browser then refuses `<script type="module">` silently:
