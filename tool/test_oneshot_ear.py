@@ -83,7 +83,7 @@ def listening(at_measure, tmp_path):  # noqa: F811 — the imported fixture, by 
 
     with patch.object(translate, "setting", lambda name: "gemini-key" if name == "GEMINI_API_KEY" else None), \
             patch.object(oneshot_ear, "fetched", fetched), patch.object(oneshot_ear, "cut", windows(2, 2)), \
-            patch.object(oneshot_ear, "seconds", lambda source: 35.0):
+            patch.object(oneshot_ear, "seconds", lambda source, halt: 35.0):
         yield tree, sent, fetches
 
 
@@ -290,4 +290,7 @@ def test_ffmpeg_cuts_the_original_over_the_outputs_span_only(tmp_path):
     assert [p.name for p in sorted((tmp_path / "w").iterdir())] == ["o-000.mp3", "o-001.mp3", "o-002.mp3"]
     assert oneshot_ear.cut(source, tmp_path / "v" / "o", 5, threading.Event(), 35.0)   # an output of 35 s
     last = sorted((tmp_path / "v").iterdir())
-    assert len(last) == 2 and abs(oneshot_ear.seconds(last[1]) - 5) < 0.5   # ends where the output does
+    assert len(last) == 2 and abs(oneshot_ear.seconds(last[1], threading.Event()) - 5) < 0.5   # ends with the output
+    stopped = threading.Event()
+    stopped.set()   # the owner's stop ends the length's read as it ends a cut, and it is no failure
+    assert oneshot_ear.seconds(source, stopped) is None and not oneshot_ear.cut(source, tmp_path / "u" / "o", 0, stopped)
