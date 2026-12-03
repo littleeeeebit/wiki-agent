@@ -347,8 +347,6 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     # and its lines land in this turn's record.
     specs.note(run, f"충돌을 명세를 쓴 모델 `{author.get('model') or '기본 모델'}` 에게 넘긴다 "
                     f"(명세 {spec['rev']}판)")
-    from common import masked
-
     hide = getattr(getattr(run, "chat", None), "hide", None)   # a oneshot's secrets: never saved or sent on
     from . import oneshot_owner_data   # a build turn's data watch, read again once the author is done
 
@@ -361,7 +359,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
             return refused[0]
         if run.halt.is_set():
             return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
-        error = masked(str(exc), hide)
+        error = clipped(str(exc), hide, type(exc).__name__)   # a CLI's failure: its stderr's last lines
         return person(spec, run, [*past, {**entry, "answer": {"kind": "failed", "error": error[:500]}}],
                       f"상위 모델 왕복이 실패했다 — {error}")
     from . import oneshot_needs
@@ -405,8 +403,11 @@ def turn_for(path: Path, spec: dict, owed: dict) -> str:
 def clipped(text: str, hide: dict[str, str] | None, plain: str) -> str:
     """A text the CLI adapter clipped before anyone could mask it — a tool's preview, a CLI's last lines of stderr
     under its own diagnostic — or, on a turn with values to hide, `plain`, which names it and holds none. `masked`
-    needs the whole value, and a clip can cut one anywhere in the text (PR #495 rounds 2–4)."""
-    return plain if hide else text
+    needs the whole value, and a clip can cut one anywhere in the text (PR #495 rounds 2–4). `plain` is masked
+    too: a hidden value can be any text, a tool's or an exception's name as well."""
+    from common import masked
+
+    return masked(plain, hide) if hide else text
 
 
 def safe(run, reason: str) -> str:
