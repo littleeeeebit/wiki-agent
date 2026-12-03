@@ -6,8 +6,12 @@ import json
 import subprocess
 import urllib.request
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from main import ui_improve, ui_live, ui_variants
+import pytest
+from fastapi import HTTPException
+
+from main import ui_candidates, ui_improve, ui_live, ui_variants
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_adopt import PAGE, committed, stood
 from test_ui_candidates import diagnosed
@@ -95,3 +99,65 @@ def test_three_variants_of_a_picked_element_switch_live_and_one_becomes_a_round(
             assert git(tree, "symbolic-ref", "--short", "HEAD") == item["branch"]
         finally:
             ui_live.stop()
+
+
+def standing(tmp_path):
+    """A candidate branch `cand` with one commit, and its worktree; no app, no browser."""
+
+    repo = _repo(tmp_path)
+    committed(repo, "style.css", "h1 { color: black }\n", "style")
+    git(repo, "branch", "cand")
+    tree = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", str(tree), "cand")
+    item = {"id": 1, "preset": "quieter", "commit": git(tree, "rev-parse", "HEAD"), "rounds": [{}],
+            "shots": {str(width): f"{width}.png" for width in ui_improve.SEEN}, "summary": "", "state": "variants",
+            "variants": {**ASK, "items": [], "shown": None}}
+    return repo, tree, item
+
+
+def test_discard_that_git_refuses_keeps_the_variants(tmp_path):
+    repo, tree, item = standing(tmp_path)
+    (tree / "style.css").write_text("h1 { color: red }\n", encoding="utf-8")
+    git(tree, "commit", "-qam", "variant 1")
+    variant = git(tree, "rev-parse", "HEAD")
+    git(tree, "checkout", "-q", "--detach", variant)
+    git(repo, "branch", "-f", "cand", item["commit"])
+    (tree / "style.css").write_text("h1 { color: blue }\n", encoding="utf-8")   # the dev server wrote it, say
+    with patch.object(ui_variants, "current_repo", return_value=repo), \
+         patch.object(ui_candidates, "finished", return_value=({}, item)), \
+         patch.object(ui_candidates, "place", return_value=tree), \
+         patch.object(ui_candidates, "branch_of", return_value="cand"), \
+         patch.object(ui_live, "held", return_value=True), patch.object(ui_variants, "changed") as changed:
+        with pytest.raises(HTTPException) as refused:
+            ui_variants.discard("run-0001", 1)
+    assert refused.value.status_code == 409 and not changed.called
+    assert git(tree, "rev-parse", "HEAD") == variant
+
+
+def test_a_variant_whose_turns_change_nothing_stops_the_run_and_keeps_those_made(tmp_path):
+    repo, tree, item = standing(tmp_path)
+    turns = []
+
+    def asked(w, run, label, text, *rest, **kw):
+        turns.append(label)
+        if label.endswith(".1"):
+            (tree / "style.css").write_text("h1 { color: red }\n", encoding="utf-8")
+        return {"summary": label, "answers": []}
+
+    folder = tmp_path / "runs"
+    folder.mkdir()
+    (folder / "kept.json").write_text(json.dumps({"s": {str(ui_improve.KEPT_AT): {}}}), encoding="utf-8")
+    saved = {}
+
+    def put(w, run, item, **kw):
+        saved.update(kw)
+        return run, {**item, **kw}
+
+    with patch.object(ui_improve, "folder_of", return_value=folder), patch.object(ui_improve, "asked", asked), \
+         patch.object(ui_candidates, "screen_of", return_value={"name": "s", "path": "/", "findings": []}), \
+         patch.object(ui_candidates, "put", put):
+        with pytest.raises(ui_improve.refactor.Stop) as stopped:
+            ui_variants.varied(SimpleNamespace(repo=repo, rid="run-0001"), {"candidates": {"identity": "x"}}, item,
+                               tree)
+    assert stopped.value.reason == "variant" and turns == ["variant 1.1", "variant 1.2", "variant 1.2"]
+    assert [m["k"] for m in saved["variants"]["items"]] == [1]   # `[재개]` goes on from variant 2

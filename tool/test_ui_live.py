@@ -1,6 +1,7 @@
 """`[화면 개선]` step 5, Live A (`docs/plans/ui-improve/0-overview.md`): a candidate's worktree runs its dev server,
 one at a time, until it is stopped, replaced, dropped or idle; its worktree goes with it."""
 
+import socket
 import subprocess
 import sys
 import threading
@@ -177,3 +178,36 @@ def test_a_frame_is_refused_only_where_the_app_refuses_this_origin():
     assert not ui_live.allows({"Content-Security-Policy": "frame-ancestors 'self'"}, parent)
     assert not ui_live.allows({"Content-Security-Policy": "frame-ancestors 'none'"}, "")
     assert not ui_live.allows({"X-Frame-Options": "SAMEORIGIN"}, parent)
+
+
+def test_an_event_stream_passes_the_relay_as_it_comes_and_a_page_carries_the_picker():
+    """The relay holds only a page whole; an answer that stays open reaches the frame part by part."""
+
+    release, upstream = threading.Event(), socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                conn, _ = upstream.accept()
+            except OSError:
+                return
+            with conn:
+                if b"/events" in conn.recv(65536).split(b"\r\n")[0]:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: ready\n\n")
+                    release.wait(10)
+                else:
+                    body = b"<html><head></head><body>hi</body></html>"
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n"
+                                 % len(body) + body)
+
+    threading.Thread(target=serve, daemon=True).start()
+    relay = ui_live.Relay(f"http://127.0.0.1:{upstream.getsockname()[1]}")
+    try:
+        with urllib.request.urlopen(relay.origin + "/events", timeout=3) as answer:
+            assert answer.readline() == b"data: ready\n"   # while the upstream still holds its connection
+        release.set()
+        assert ui_live.SCRIPT.decode() in page(relay.origin + "/")
+    finally:
+        release.set()
+        relay.close()
+        upstream.close()

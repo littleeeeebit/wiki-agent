@@ -89,8 +89,8 @@ def framed(url: str, parent: str) -> bool:
 # -- The relay -----------------------------------------------------------------
 # Between the frame and the dev server: each page it serves carries the picker (`ui_pick.js`), so the card can ask
 # which element a person clicked. A WebSocket, the dev server's reload channel, passes through untouched; every
-# other request goes upstream as `Connection: close` and uncompressed, so an answer is read whole and its HTML
-# changed in one place.
+# other request goes upstream as `Connection: close` and uncompressed, so a page is read whole and changed in one
+# place; any other answer, an event stream too, passes on as it arrives.
 
 PICK = (Path(__file__).with_name("ui_pick.js")).read_bytes()
 SCRIPT = b'<script src="/__ui_pick.js"></script>'
@@ -186,8 +186,14 @@ class Relayed(socketserver.BaseRequestHandler):
             while len(rest) < length and (chunk := self.request.recv(65536)):
                 rest += chunk
                 up.sendall(chunk)
-            answer = b""
-            while chunk := up.recv(65536):
+            answer = received(up)
+            if b"text/html" not in answer.partition(b"\r\n\r\n")[0].lower():
+                up.settimeout(None)   # an event stream stays open: each part goes on as it comes
+                self.request.sendall(answer)
+                while chunk := up.recv(65536):
+                    self.request.sendall(chunk)
+                return
+            while chunk := up.recv(65536):   # only a page is held whole, to carry the picker
                 answer += chunk
             self.request.sendall(injected(answer))
 

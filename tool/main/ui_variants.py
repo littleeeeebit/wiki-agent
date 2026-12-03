@@ -59,7 +59,9 @@ def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dic
             if commit:
                 break
             problem = "\n\nYou already tried this and the source did not change: change the element this time.\n"
-        made.append({"k": k, "commit": commit or item["commit"], "summary": value["summary"],
+        else:   # the variants made so far stay; `[재개]` makes this one again
+            raise refactor.Stop("variant", f"변형 {k} 의 두 턴이 모두 소스를 바꾸지 않았다 — [재개] 하면 다시 만든다")
+        made.append({"k": k, "commit": commit, "summary": value["summary"],
                      "answers": value["answers"]})
         run, item = ui_candidates.put(w, run, item, variants={**v, "items": made})
     refactor.git(path, "checkout", "-q", "--detach", made[0]["commit"])
@@ -125,7 +127,10 @@ def discard(rid: str, cid: int) -> dict:
         run, item = ui_candidates.finished(repo, rid, cid)
         path = ui_candidates.place(repo, rid, item)
         if ui_live.held(rid, cid) and path.exists():
-            specs.sh(["git", "checkout", "-q", ui_candidates.branch_of(rid, item)], path, 60)
+            back = specs.sh(["git", "checkout", "-q", ui_candidates.branch_of(rid, item)], path, 60)
+            if back.returncode:   # the variants stay, so the frame and the record still agree
+                raise HTTPException(409, f"후보로 되돌리지 못했다 — 작업트리의 바뀐 파일을 치운 뒤 다시 한다: "
+                                         f"{specs.said(back)[-300:]}")
         return changed(repo, rid, run, {**item, "variants": None})
 
 
