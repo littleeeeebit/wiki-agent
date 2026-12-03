@@ -1,0 +1,55 @@
+{
+  "testedCommit": "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "pytest": "8.3.5",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "web-lint",
+      "argv": [
+        "C:\\Program Files\\nodejs\\npm.CMD",
+        "--prefix",
+        "web",
+        "run",
+        "lint"
+      ],
+      "startedAt": "2026-12-03T10:17:48.001225+00:00",
+      "finishedAt": "2026-12-03T10:17:48.753332+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round17/web-lint.log",
+      "stdoutSha256": "3dad8d157542d4e163abd2ebea1267155b51c8c74c3b9473d1a631271a30e8df"
+    },
+    {
+      "name": "web-build",
+      "argv": [
+        "C:\\Program Files\\nodejs\\npm.CMD",
+        "--prefix",
+        "web",
+        "run",
+        "build"
+      ],
+      "startedAt": "2026-12-03T10:17:48.753956+00:00",
+      "finishedAt": "2026-12-03T10:17:56.716598+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round17/web-build.log",
+      "stdoutSha256": "067bac0430a6f260b566f092ca776c83fb1a4d2d46516fd0b58a58caf43ad473"
+    },
+    {
+      "name": "preferences-browser",
+      "argv": [
+        "<python>\\python.exe",
+        "-c",
+        "import runpy,sys; runpy.run_path('tool/conftest.py'); sys.path.insert(0,'web/tests'); runpy.run_path('web/tests/preferences_browser.py',run_name='__main__')"
+      ],
+      "startedAt": "2026-12-03T10:17:56.965386+00:00",
+      "finishedAt": "2026-12-03T10:18:02.857550+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round17/preferences-browser.log",
+      "stdoutSha256": "8b5c0885c488fa9998e7ca88e375697bb440498655a09ab4374f68b3ba8e7043"
+    }
+  ],
+  "redactions": "Repository and Python installation prefixes replaced in logs and trace metadata. JUnit hostname removed. Synthetic fixture records retained.",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36"
+}

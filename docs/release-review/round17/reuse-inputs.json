@@ -1,0 +1,615 @@
+{
+  "groups": [
+    {
+      "flow": "anonymous release verification",
+      "from": "9ee8bbc17ee41a911eb8310bae64bcbdb75ca3b1",
+      "throughReviewedHead": "644e45872007d5a922068036b7b199d1ecb368ed",
+      "throughTestedHead": "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5",
+      "receipt": "docs/release-review/round13/api.json",
+      "scope": "Reuses the four isolated CLI cases and their request log. All selected executable, fixture and dependency inputs are identical. Historical public requests remain tied to v0.1.18, not a fresh external request.",
+      "inputs": [
+        {
+          "path": "requirements-chat.txt",
+          "previousBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214",
+          "reviewedBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214",
+          "testedBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214",
+          "testedSha256": "319927ba4e9d5586b05ea27b1f6454f3a1f741ec42d58fb1ae17e55155e18108"
+        },
+        {
+          "path": "requirements-dev.txt",
+          "previousBlob": "6eee0a18eeb948b2154c33d28e2e1fb31bf677b5",
+          "reviewedBlob": "6eee0a18eeb948b2154c33d28e2e1fb31bf677b5",
+          "testedBlob": "6eee0a18eeb948b2154c33d28e2e1fb31bf677b5",
+          "testedSha256": "ad1b797ca4f91a9f97282029f8546e561552a6b2de1218d926fcff1b70d0da72"
+        },
+        {
+          "path": "tool/build_desktop.py",
+          "previousBlob": "61b4bcc4e160a9e632938c69de4f708a37c41568",
+          "reviewedBlob": "61b4bcc4e160a9e632938c69de4f708a37c41568",
+          "testedBlob": "61b4bcc4e160a9e632938c69de4f708a37c41568",
+          "testedSha256": "3b8b688c652c8992b60c19d9e745d9ffd834628a7b38b9ddad6898fe431b44f2"
+        },
+        {
+          "path": "tool/build_public_release.py",
+          "previousBlob": "7883941b570ed3b4234ebeaeefae241f9fbc21b9",
+          "reviewedBlob": "7883941b570ed3b4234ebeaeefae241f9fbc21b9",
+          "testedBlob": "7883941b570ed3b4234ebeaeefae241f9fbc21b9",
+          "testedSha256": "b3552d35296bbdcd8efc790dd76ace58ecd13b67de12ce9a804fd29f6dbd41bd"
+        },
+        {
+          "path": "tool/common/process.py",
+          "previousBlob": "00dafdd1be3b2227464a9b1ce84274067ab863c9",
+          "reviewedBlob": "00dafdd1be3b2227464a9b1ce84274067ab863c9",
+          "testedBlob": "00dafdd1be3b2227464a9b1ce84274067ab863c9",
+          "testedSha256": "ac3191edb270fc194673b5e1ae9ac6f1216558129d4748866ceee4dd4c1acbca"
+        },
+        {
+          "path": "tool/main/release.py",
+          "previousBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c",
+          "reviewedBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c",
+          "testedBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c",
+          "testedSha256": "b7aab4c18129767a10d69ffc09ff021a0bf4d3f093cef74ca022c1fae823c263"
+        },
+        {
+          "path": "tool/test_build_public_release.py",
+          "previousBlob": "7a38c8784b0a9fc9520c1bab4f556db9218c5836",
+          "reviewedBlob": "7a38c8784b0a9fc9520c1bab4f556db9218c5836",
+          "testedBlob": "7a38c8784b0a9fc9520c1bab4f556db9218c5836",
+          "testedSha256": "425a91de45da65feec0edb01eb6b2e4d4bc5969200991060f7f7724e33f853dc"
+        },
+        {
+          "path": "tool/verify.py",
+          "previousBlob": "39c712e6509d05f0bb193c3675830370df5dd823",
+          "reviewedBlob": "39c712e6509d05f0bb193c3675830370df5dd823",
+          "testedBlob": "39c712e6509d05f0bb193c3675830370df5dd823",
+          "testedSha256": "5056b810c876b0b9426f7d67df113e24e63df8bf2f88092d4ac8ba4b44769fc3"
+        }
+      ],
+      "changedThroughReviewedHead": [],
+      "changedSinceReviewedHead": []
+    },
+    {
+      "flow": "Windows native updater handlers and build inputs",
+      "from": "9ee8bbc17ee41a911eb8310bae64bcbdb75ca3b1",
+      "throughReviewedHead": "644e45872007d5a922068036b7b199d1ecb368ed",
+      "throughTestedHead": "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5",
+      "receipt": "docs/release-review/round13/index.json",
+      "scope": "The native updater inputs retain their round 13 bytes. The actual signed-package download, interrupted transfer, retry and manual restart observations remain in round5/native.json at their original 217e498c package identities. The changed frontend is covered by the new browser trace, and no new native installation is claimed.",
+      "inputs": [
+        {
+          "path": "requirements-chat.txt",
+          "previousBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214",
+          "reviewedBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214",
+          "testedBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214",
+          "testedSha256": "319927ba4e9d5586b05ea27b1f6454f3a1f741ec42d58fb1ae17e55155e18108"
+        },
+        {
+          "path": "tool/main/release.py",
+          "previousBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c",
+          "reviewedBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c",
+          "testedBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c",
+          "testedSha256": "b7aab4c18129767a10d69ffc09ff021a0bf4d3f093cef74ca022c1fae823c263"
+        },
+        {
+          "path": "web/package-lock.json",
+          "previousBlob": "9c35bd8cba24f9b6f5159135b14b8c144c2c8a72",
+          "reviewedBlob": "9c35bd8cba24f9b6f5159135b14b8c144c2c8a72",
+          "testedBlob": "9c35bd8cba24f9b6f5159135b14b8c144c2c8a72",
+          "testedSha256": "c1fbb68e18ff240890ef1f7026122372868468dbca3a745fe7472ff5d6e4efca"
+        },
+        {
+          "path": "web/package.json",
+          "previousBlob": "045a42f6baecd76012d6f3302a1003ff4eb8de87",
+          "reviewedBlob": "045a42f6baecd76012d6f3302a1003ff4eb8de87",
+          "testedBlob": "045a42f6baecd76012d6f3302a1003ff4eb8de87",
+          "testedSha256": "d2fbb4c81f27e0f1850acf204ca446d830f558568874c8082afdb3f0964ca122"
+        },
+        {
+          "path": "web/src-tauri/Cargo.lock",
+          "previousBlob": "18616072020397c43afe429b696699443fbf22bb",
+          "reviewedBlob": "18616072020397c43afe429b696699443fbf22bb",
+          "testedBlob": "18616072020397c43afe429b696699443fbf22bb",
+          "testedSha256": "37e0061bb625a524550c53b94ba17d3ed39864773b58c1b42c02b99f8c14c3c2"
+        },
+        {
+          "path": "web/src-tauri/Cargo.toml",
+          "previousBlob": "3fcbef709ada5ab7bd89ce8693c6904b8b84bf64",
+          "reviewedBlob": "3fcbef709ada5ab7bd89ce8693c6904b8b84bf64",
+          "testedBlob": "3fcbef709ada5ab7bd89ce8693c6904b8b84bf64",
+          "testedSha256": "b069fe93ee85ba9b627cb097546634efa02a51bbfe5a3d5b510928a26c725342"
+        },
+        {
+          "path": "web/src-tauri/build.rs",
+          "previousBlob": "8e637915aaff74ca2c81e86512e831e2b1061232",
+          "reviewedBlob": "8e637915aaff74ca2c81e86512e831e2b1061232",
+          "testedBlob": "8e637915aaff74ca2c81e86512e831e2b1061232",
+          "testedSha256": "460ec8cd55a4b35b1845dfcbb70ec69291028b56d9cf06c68506e74aa2f1d58f"
+        },
+        {
+          "path": "web/src-tauri/capabilities/default.json",
+          "previousBlob": "5775c3d36a66348750fddbec8e8f8f6a9ebd268e",
+          "reviewedBlob": "5775c3d36a66348750fddbec8e8f8f6a9ebd268e",
+          "testedBlob": "5775c3d36a66348750fddbec8e8f8f6a9ebd268e",
+          "testedSha256": "2f7bf6282401337cfaf04518dcbf9453d0b82300f0e89caf5fccbec891e68486"
+        },
+        {
+          "path": "web/src-tauri/capabilities/update-install.json",
+          "previousBlob": "9221e9ed6d306572722939bf8ca5a05ad455973a",
+          "reviewedBlob": "9221e9ed6d306572722939bf8ca5a05ad455973a",
+          "testedBlob": "9221e9ed6d306572722939bf8ca5a05ad455973a",
+          "testedSha256": "158a9174bfde35905d8fb4502750fd8526ddff7d81734dcf09f50134393536c3"
+        },
+        {
+          "path": "web/src-tauri/icons/128x128.png",
+          "previousBlob": "f4fda8f64cc4d238ccaa6a73e54b6227b089d4f4",
+          "reviewedBlob": "f4fda8f64cc4d238ccaa6a73e54b6227b089d4f4",
+          "testedBlob": "f4fda8f64cc4d238ccaa6a73e54b6227b089d4f4",
+          "testedSha256": "c85ad934a49bd47e39c1fc1ee10509ff7ac22296815805a4552b7288a113bb8f"
+        },
+        {
+          "path": "web/src-tauri/icons/32x32.png",
+          "previousBlob": "0ca6ef0fd99de25e99f608ffaab99f2f9feb453a",
+          "reviewedBlob": "0ca6ef0fd99de25e99f608ffaab99f2f9feb453a",
+          "testedBlob": "0ca6ef0fd99de25e99f608ffaab99f2f9feb453a",
+          "testedSha256": "c9a9d2b11c1c746aab243ae6db26b19a49e56a31be67f319baa21187cf7c76fc"
+        },
+        {
+          "path": "web/src-tauri/icons/icon.ico",
+          "previousBlob": "862c03b123d70b55da93518c5d05fbff1bfefbe3",
+          "reviewedBlob": "862c03b123d70b55da93518c5d05fbff1bfefbe3",
+          "testedBlob": "862c03b123d70b55da93518c5d05fbff1bfefbe3",
+          "testedSha256": "a79087bb811f4e6ea0956ae924f8ab34e0932c3df03433d3c91d321a40e32707"
+        },
+        {
+          "path": "web/src-tauri/icons/icon.png",
+          "previousBlob": "fb3fa39be1b64accdc4978836b2359b3c7598393",
+          "reviewedBlob": "fb3fa39be1b64accdc4978836b2359b3c7598393",
+          "testedBlob": "fb3fa39be1b64accdc4978836b2359b3c7598393",
+          "testedSha256": "2dbb332c4066d71c21cc011630c173666373abdea7b3fe7ab815d1d03a4cd19b"
+        },
+        {
+          "path": "web/src-tauri/src/main.rs",
+          "previousBlob": "d5c559e9ef0d796e3f65a336b14054cc2d847747",
+          "reviewedBlob": "d5c559e9ef0d796e3f65a336b14054cc2d847747",
+          "testedBlob": "d5c559e9ef0d796e3f65a336b14054cc2d847747",
+          "testedSha256": "2d91b4b7cbac125a100d35a1fc7a34c984179900088dc5ea20d2a39a727f3d69"
+        },
+        {
+          "path": "web/src-tauri/tauri.conf.json",
+          "previousBlob": "70778817d9890e532ac2a4c22386f813e2129311",
+          "reviewedBlob": "70778817d9890e532ac2a4c22386f813e2129311",
+          "testedBlob": "70778817d9890e532ac2a4c22386f813e2129311",
+          "testedSha256": "1bfaf6f8289660273576c5150c204ba1c9cb39ae99912bc0644ad2a960c7ffbd"
+        }
+      ],
+      "changedThroughReviewedHead": [],
+      "changedSinceReviewedHead": []
+    },
+    {
+      "flow": "Android staged APK identity and interrupted-transfer recovery",
+      "from": "92e5c0085c16362bf00be339d996db3a6deb78b9",
+      "throughReviewedHead": "644e45872007d5a922068036b7b199d1ecb368ed",
+      "throughTestedHead": "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5",
+      "receipt": "docs/release-review/round10/verification.json",
+      "scope": "Reuses the signed 0.1.21 APK staging and FileProvider probe with its original APK digest and signer. Android code and its tracked build inputs are identical.",
+      "inputs": [
+        {
+          "path": "android/app/build.gradle",
+          "previousBlob": "e3c180acc60930453407c4827752c1d939fca93c",
+          "reviewedBlob": "e3c180acc60930453407c4827752c1d939fca93c",
+          "testedBlob": "e3c180acc60930453407c4827752c1d939fca93c",
+          "testedSha256": "55a6c5c10d5ce4a87123d57697036821b1ec8860185518502206a8fb3c55a739"
+        },
+        {
+          "path": "android/app/src/main/AndroidManifest.xml",
+          "previousBlob": "7e8b18c758b553e91a23af0a7bb1488fb43d1458",
+          "reviewedBlob": "7e8b18c758b553e91a23af0a7bb1488fb43d1458",
+          "testedBlob": "7e8b18c758b553e91a23af0a7bb1488fb43d1458",
+          "testedSha256": "774c002dfeccdc2a7c8d866b3f430aff30144bece6c215caa5c123f378f92b35"
+        },
+        {
+          "path": "android/app/src/main/java/dev/wikiagent/mobile/AndroidUpdate.java",
+          "previousBlob": "80acb495680dbcc59a44e14cbf7532d584ea3ea0",
+          "reviewedBlob": "80acb495680dbcc59a44e14cbf7532d584ea3ea0",
+          "testedBlob": "80acb495680dbcc59a44e14cbf7532d584ea3ea0",
+          "testedSha256": "c28ce74fc6da5694bd01df902963efcb2937a89184a6a35bca69da912c8e4981"
+        },
+        {
+          "path": "android/app/src/main/java/dev/wikiagent/mobile/MainActivity.java",
+          "previousBlob": "61fda43716f6e1a7d7827b96a7ee7a9a574653b2",
+          "reviewedBlob": "61fda43716f6e1a7d7827b96a7ee7a9a574653b2",
+          "testedBlob": "61fda43716f6e1a7d7827b96a7ee7a9a574653b2",
+          "testedSha256": "bea8c68717227c3df75b60dccf1f63fd4825d348e5154344f3257fed7ecf848c"
+        },
+        {
+          "path": "android/app/src/main/java/dev/wikiagent/mobile/PairingLink.java",
+          "previousBlob": "4c7c8f56d9a1dae5d0a11670f06205a53478370d",
+          "reviewedBlob": "4c7c8f56d9a1dae5d0a11670f06205a53478370d",
+          "testedBlob": "4c7c8f56d9a1dae5d0a11670f06205a53478370d",
+          "testedSha256": "46f4e0b8d94aba47c445e13a1ec032717c29f407dc0e70f42f10e48253f9d102"
+        },
+        {
+          "path": "android/app/src/main/java/dev/wikiagent/mobile/ScreenMode.java",
+          "previousBlob": "e10650262609caa6dbcbfcc23a6affce53fcdf0a",
+          "reviewedBlob": "e10650262609caa6dbcbfcc23a6affce53fcdf0a",
+          "testedBlob": "e10650262609caa6dbcbfcc23a6affce53fcdf0a",
+          "testedSha256": "501353f82b38111252a1b16c9a902eaf2f90fe0a5351e73947ee5d270f82d9ca"
+        },
+        {
+          "path": "android/app/src/main/res/drawable-nodpi/app_icon.png",
+          "previousBlob": "63e0320052943ece0fc4a019df32a40741b99a53",
+          "reviewedBlob": "63e0320052943ece0fc4a019df32a40741b99a53",
+          "testedBlob": "63e0320052943ece0fc4a019df32a40741b99a53",
+          "testedSha256": "28a392540ca4c52e6746d97f198be2197b66aac7ad22264a1a39e66400d50ee9"
+        },
+        {
+          "path": "android/app/src/main/res/values/styles.xml",
+          "previousBlob": "f431c23fa7c2453b86313f3f1de7175aeb102fa4",
+          "reviewedBlob": "f431c23fa7c2453b86313f3f1de7175aeb102fa4",
+          "testedBlob": "f431c23fa7c2453b86313f3f1de7175aeb102fa4",
+          "testedSha256": "2ec864a96ea079314ad239704126b9edb730cc2ed2d5a37e04b1f1d263b3af6d"
+        },
+        {
+          "path": "android/app/src/main/res/xml/data_extraction_rules.xml",
+          "previousBlob": "b853a8d2452fe340b2e07d1899f3437e49fb123b",
+          "reviewedBlob": "b853a8d2452fe340b2e07d1899f3437e49fb123b",
+          "testedBlob": "b853a8d2452fe340b2e07d1899f3437e49fb123b",
+          "testedSha256": "cb029b35db0e976c087100424e16e14a6256b46962398887520e51508c3b5842"
+        },
+        {
+          "path": "android/app/src/main/res/xml/update_paths.xml",
+          "previousBlob": "b13ea54a8e3298cde71eea97d564590ac8f3a3fe",
+          "reviewedBlob": "b13ea54a8e3298cde71eea97d564590ac8f3a3fe",
+          "testedBlob": "b13ea54a8e3298cde71eea97d564590ac8f3a3fe",
+          "testedSha256": "5d9fac0edbb4dcc2a3ad4bc145e020a19f8009f65bccdd37f107554d5c76fb16"
+        },
+        {
+          "path": "android/app/src/test/java/dev/wikiagent/mobile/AndroidUpdateTest.java",
+          "previousBlob": "3c2e67cd0f0fa4a88235c1c54c57f136cfb170a1",
+          "reviewedBlob": "3c2e67cd0f0fa4a88235c1c54c57f136cfb170a1",
+          "testedBlob": "3c2e67cd0f0fa4a88235c1c54c57f136cfb170a1",
+          "testedSha256": "2edcc003245fcd80dc94e9bc4deb72f9ef6a1abf279146cb85201344b7c2e726"
+        },
+        {
+          "path": "android/app/src/test/java/dev/wikiagent/mobile/PairingLinkTest.java",
+          "previousBlob": "206f80bc3005c68992ddfa0c9d36ab9e9cf93c68",
+          "reviewedBlob": "206f80bc3005c68992ddfa0c9d36ab9e9cf93c68",
+          "testedBlob": "206f80bc3005c68992ddfa0c9d36ab9e9cf93c68",
+          "testedSha256": "83a66ca6df6ca4edd5a367e581844c101c6735bad7590f7fdeba3b7206b6f3ed"
+        },
+        {
+          "path": "android/app/src/test/java/dev/wikiagent/mobile/ScreenModeTest.java",
+          "previousBlob": "89e7ba230e42586085ff4da032f98d55d1b68114",
+          "reviewedBlob": "89e7ba230e42586085ff4da032f98d55d1b68114",
+          "testedBlob": "89e7ba230e42586085ff4da032f98d55d1b68114",
+          "testedSha256": "7e3ff987939cd2275f01100134b6e0468b8eee458e1fd290d403db1775dae69a"
+        },
+        {
+          "path": "android/build.gradle",
+          "previousBlob": "13fb356d6fb6eadbc183503609afa46dfa58d7f7",
+          "reviewedBlob": "13fb356d6fb6eadbc183503609afa46dfa58d7f7",
+          "testedBlob": "13fb356d6fb6eadbc183503609afa46dfa58d7f7",
+          "testedSha256": "5a1659a59d8f2907c8f1cd4c19ead953b647afe78c28046f46a8bd53b5b879c1"
+        },
+        {
+          "path": "android/gradle.properties",
+          "previousBlob": "18825f968c6a47c3e86e7dea7949d0f3f842bab2",
+          "reviewedBlob": "18825f968c6a47c3e86e7dea7949d0f3f842bab2",
+          "testedBlob": "18825f968c6a47c3e86e7dea7949d0f3f842bab2",
+          "testedSha256": "b331e3e3df27b8f664de897cdc2856e0e73a1a41a1c5741e018423dc167927c0"
+        },
+        {
+          "path": "android/gradle/wrapper/gradle-wrapper.jar",
+          "previousBlob": "a4b76b9530d66f5e68d973ea569d8e19de379189",
+          "reviewedBlob": "a4b76b9530d66f5e68d973ea569d8e19de379189",
+          "testedBlob": "a4b76b9530d66f5e68d973ea569d8e19de379189",
+          "testedSha256": "2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046"
+        },
+        {
+          "path": "android/gradle/wrapper/gradle-wrapper.properties",
+          "previousBlob": "9715a887c231e07811ca44c3fa367faac26604a4",
+          "reviewedBlob": "9715a887c231e07811ca44c3fa367faac26604a4",
+          "testedBlob": "9715a887c231e07811ca44c3fa367faac26604a4",
+          "testedSha256": "1b9cd6961ee86eea17b2f912bddb22030492db23fc6dff07da6c30eccaaab0c4"
+        },
+        {
+          "path": "android/gradlew",
+          "previousBlob": "f5feea6d6b116baaca5a2642d4d9fa1f47d574a7",
+          "reviewedBlob": "f5feea6d6b116baaca5a2642d4d9fa1f47d574a7",
+          "testedBlob": "f5feea6d6b116baaca5a2642d4d9fa1f47d574a7",
+          "testedSha256": "a3648413b47ef77af21d5ebc36c687c7d103aaef3e17f33de7d4f080a6f300a3"
+        },
+        {
+          "path": "android/gradlew.bat",
+          "previousBlob": "9d21a21834d5195c278ba17baec3115b2aaab06e",
+          "reviewedBlob": "9d21a21834d5195c278ba17baec3115b2aaab06e",
+          "testedBlob": "9d21a21834d5195c278ba17baec3115b2aaab06e",
+          "testedSha256": "2209f919a22528af59a2af2ad97e8d056cca18e39f7d87aa3fd549a73b180150"
+        },
+        {
+          "path": "android/release-signing.sha256",
+          "previousBlob": "f9b229c933a23f14730d578d53e46fe1d2fdf773",
+          "reviewedBlob": "f9b229c933a23f14730d578d53e46fe1d2fdf773",
+          "testedBlob": "f9b229c933a23f14730d578d53e46fe1d2fdf773",
+          "testedSha256": "12684b4f8779b48e926db3f19c36095add68faf8d291b142799a89feab173c84"
+        },
+        {
+          "path": "android/settings.gradle",
+          "previousBlob": "20ab747fbf53dd1334831af1ac7786751b8feb9f",
+          "reviewedBlob": "20ab747fbf53dd1334831af1ac7786751b8feb9f",
+          "testedBlob": "20ab747fbf53dd1334831af1ac7786751b8feb9f",
+          "testedSha256": "e2f3e03f0ebb7a4d8cd6cd4d2b5fb6f5bd91ce5eff20dea5743049612af56920"
+        },
+        {
+          "path": "android/tauri/Cargo.lock",
+          "previousBlob": "d39b5c70700c6c0c5bd4166a44f9aea197da10a3",
+          "reviewedBlob": "d39b5c70700c6c0c5bd4166a44f9aea197da10a3",
+          "testedBlob": "d39b5c70700c6c0c5bd4166a44f9aea197da10a3",
+          "testedSha256": "02f4f2e510fd48bb0fef39f554ead9945986ae094c75eabdfc071e47039bec74"
+        },
+        {
+          "path": "android/tauri/Cargo.toml",
+          "previousBlob": "41403d97ea9b2196df5052169541f55c308ef4ec",
+          "reviewedBlob": "41403d97ea9b2196df5052169541f55c308ef4ec",
+          "testedBlob": "41403d97ea9b2196df5052169541f55c308ef4ec",
+          "testedSha256": "25cd78d07b151416d04299cedbe7fc585ce697e0f98d0c0431c16d4cc6f6f274"
+        },
+        {
+          "path": "android/tauri/build.rs",
+          "previousBlob": "99530f0704f7a5039ef8efd24075c5d07e5b08a4",
+          "reviewedBlob": "99530f0704f7a5039ef8efd24075c5d07e5b08a4",
+          "testedBlob": "99530f0704f7a5039ef8efd24075c5d07e5b08a4",
+          "testedSha256": "0211e39e6e0b3761fa5ec5026d364ec36b54ef31193cd211ae2d7799c5fc9d52"
+        },
+        {
+          "path": "android/tauri/src/lib.rs",
+          "previousBlob": "04b9ba5833f9668ecaff7a386995f7c0c3282850",
+          "reviewedBlob": "04b9ba5833f9668ecaff7a386995f7c0c3282850",
+          "testedBlob": "04b9ba5833f9668ecaff7a386995f7c0c3282850",
+          "testedSha256": "8333d415db9fa10918f5363b96bc6949f31256d033d04da1696e589fbb612b69"
+        },
+        {
+          "path": "android/tauri/tauri.conf.json",
+          "previousBlob": "f442b19b58a5a4464f32dd4bde01449c39f89ec2",
+          "reviewedBlob": "f442b19b58a5a4464f32dd4bde01449c39f89ec2",
+          "testedBlob": "f442b19b58a5a4464f32dd4bde01449c39f89ec2",
+          "testedSha256": "3795f3a0b2d90e6e249f0540e9496cd73e6727bf9d370a4bb7aa218abb520cc1"
+        },
+        {
+          "path": "tool/build_android.ps1",
+          "previousBlob": "741164b2fa444f04b2fc9b077b3bd897647a1f31",
+          "reviewedBlob": "741164b2fa444f04b2fc9b077b3bd897647a1f31",
+          "testedBlob": "741164b2fa444f04b2fc9b077b3bd897647a1f31",
+          "testedSha256": "0fdc863bc0bc39b19a757514baac11ecf11f3c226fb0ecc18bf6c9d7588acab5"
+        },
+        {
+          "path": "tool/build_android_rust.ps1",
+          "previousBlob": "215ba28a50354db831419d20616fef7ec08fb4e9",
+          "reviewedBlob": "215ba28a50354db831419d20616fef7ec08fb4e9",
+          "testedBlob": "215ba28a50354db831419d20616fef7ec08fb4e9",
+          "testedSha256": "2f94f0745499396e25684cf566c04ff17bfb0f5685a223e04860a163d838d8fe"
+        }
+      ],
+      "changedThroughReviewedHead": [],
+      "changedSinceReviewedHead": []
+    },
+    {
+      "flow": "Windows watcher teardown",
+      "from": "4295c6d78e34812c151e240a6737570a03b16051",
+      "throughReviewedHead": "644e45872007d5a922068036b7b199d1ecb368ed",
+      "throughTestedHead": "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5",
+      "receipt": "docs/release-review/round15/index.json",
+      "scope": "Reuses the disposable AppData watcher receipt and raw JUnit. Every selected watch and teardown input is identical.",
+      "inputs": [
+        {
+          "path": "tool/main/oneshot_owner_data.py",
+          "previousBlob": "14831101341b70b6d9e05065790bb9ceb847bc14",
+          "reviewedBlob": "14831101341b70b6d9e05065790bb9ceb847bc14",
+          "testedBlob": "14831101341b70b6d9e05065790bb9ceb847bc14",
+          "testedSha256": "106f477be92ff7722edccc27a96b3c8408279b378ccb811baf4da5643a7f750e"
+        },
+        {
+          "path": "tool/owner_data.py",
+          "previousBlob": "b7e9055503b0557bc336c04cc76a15b88f92c56b",
+          "reviewedBlob": "b7e9055503b0557bc336c04cc76a15b88f92c56b",
+          "testedBlob": "b7e9055503b0557bc336c04cc76a15b88f92c56b",
+          "testedSha256": "bc797e4ffba0b44a3a489f054cc685693628588bf28c8ce019867db51fb23e99"
+        },
+        {
+          "path": "tool/test_oneshot_build.py",
+          "previousBlob": "782abdab9d416519f19654903bfe9ff9e9270e5c",
+          "reviewedBlob": "782abdab9d416519f19654903bfe9ff9e9270e5c",
+          "testedBlob": "782abdab9d416519f19654903bfe9ff9e9270e5c",
+          "testedSha256": "cb76e6f0156475d55a67bcbd2e15f979ff8c625e4d8c770f58b009bd6ad5e142"
+        },
+        {
+          "path": "tool/test_oneshot_front_build.py",
+          "previousBlob": "9db4204fc42c252d60a3878b1076def22af0b1a1",
+          "reviewedBlob": "9db4204fc42c252d60a3878b1076def22af0b1a1",
+          "testedBlob": "9db4204fc42c252d60a3878b1076def22af0b1a1",
+          "testedSha256": "e0138c0114052a159a6ee0a6fd96e0d7a22a6dd5a2ab8725ec965194e9d36a95"
+        },
+        {
+          "path": "tool/test_oneshot_owner_data.py",
+          "previousBlob": "c037fdeff6bc84a05cb9bde76d3d89a4393a0f1f",
+          "reviewedBlob": "c037fdeff6bc84a05cb9bde76d3d89a4393a0f1f",
+          "testedBlob": "c037fdeff6bc84a05cb9bde76d3d89a4393a0f1f",
+          "testedSha256": "c9fdfdd2c7f9b5c7de444f47fdf0e08d3f7ad68c46c35ef066590902ba1d8910"
+        },
+        {
+          "path": "tool/test_oneshot_spec.py",
+          "previousBlob": "68af406120103ac01ec9287f61eb246bcfdf7a1c",
+          "reviewedBlob": "68af406120103ac01ec9287f61eb246bcfdf7a1c",
+          "testedBlob": "68af406120103ac01ec9287f61eb246bcfdf7a1c",
+          "testedSha256": "7731db85fb76c97cd797925b9a876d7a38a8afd48778094189cc8c7b24ba8978"
+        }
+      ],
+      "changedThroughReviewedHead": [],
+      "changedSinceReviewedHead": []
+    },
+    {
+      "flow": "physical-phone transport and draft input",
+      "from": "97ddcf52bf435d34680945adee0416f6f35999bb",
+      "throughReviewedHead": "644e45872007d5a922068036b7b199d1ecb368ed",
+      "throughTestedHead": "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5",
+      "receipt": "docs/release-review/round8/phone-approval-reconnect.json",
+      "scope": "Reuses the physical SM-G996N observations at PC 0.1.18 and phone 0.1.19, including one approval write, no draft posts and an unchanged draft. The current run changes desktop update UI only. It does not claim a new physical-phone run. The shared API file added maintenance intake fields and settings helpers. Its transport prefix and approval request are compared separately below, and the complete file diff is attached.",
+      "inputs": [
+        {
+          "path": "tool/main/mobile.py",
+          "previousBlob": "986f24bd145067bdb9e5e657b2aa3d20c71e4455",
+          "reviewedBlob": "986f24bd145067bdb9e5e657b2aa3d20c71e4455",
+          "testedBlob": "986f24bd145067bdb9e5e657b2aa3d20c71e4455",
+          "testedSha256": "4058eb9b9731c28ea53bacd06bbdb88a294d7e0111ad332aa8ae4f77215f8c4a"
+        },
+        {
+          "path": "tool/main/mobile_transport.py",
+          "previousBlob": "5939587d60157c477782936319662475cd2cb504",
+          "reviewedBlob": "5939587d60157c477782936319662475cd2cb504",
+          "testedBlob": "5939587d60157c477782936319662475cd2cb504",
+          "testedSha256": "836e96553d16a7a5ce74bf02a48c104beef3d36c8fb464af606f072a4b9dd08a"
+        },
+        {
+          "path": "web/src/components/Composer.tsx",
+          "previousBlob": "4d6ad2dd98b5ad8934efd11bded9e60e3df1ee59",
+          "reviewedBlob": "4d6ad2dd98b5ad8934efd11bded9e60e3df1ee59",
+          "testedBlob": "4d6ad2dd98b5ad8934efd11bded9e60e3df1ee59",
+          "testedSha256": "9d798fae14d20715820593905bf808fb9a696477f60f07214a726df60608b477"
+        },
+        {
+          "path": "web/src/lib/api.ts",
+          "previousBlob": "8858b255ccdeed84b201b9aa7113bb8a6ab7065e",
+          "reviewedBlob": "6acbbc175da535759b72bf43b5fbb70d0149d0c7",
+          "testedBlob": "6acbbc175da535759b72bf43b5fbb70d0149d0c7",
+          "testedSha256": "1b7f1e6c11ff6db5a00d7cb799b909f833015ad53fa0ebaa037a30214b531e5a"
+        },
+        {
+          "path": "web/src/lib/mobile.ts",
+          "previousBlob": "f20a618cef1b24891abf54367e61b7b88e437e0d",
+          "reviewedBlob": "f20a618cef1b24891abf54367e61b7b88e437e0d",
+          "testedBlob": "f20a618cef1b24891abf54367e61b7b88e437e0d",
+          "testedSha256": "cff50526f0da4ef308ac016249977058e57fae3c2f9908a7f0c6805cdcf4d045"
+        }
+      ],
+      "changedThroughReviewedHead": [
+        "web/src/lib/api.ts"
+      ],
+      "changedSinceReviewedHead": []
+    },
+    {
+      "flow": "worktree catalogue regression inputs",
+      "from": "644e45872007d5a922068036b7b199d1ecb368ed",
+      "throughReviewedHead": "644e45872007d5a922068036b7b199d1ecb368ed",
+      "throughTestedHead": "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5",
+      "receipt": "docs/release-review/round17/shell-pytest.xml",
+      "scope": "New Windows execution includes both unreadable-catalogue fallback cases. These inputs also match the reviewed head.",
+      "inputs": [
+        {
+          "path": "conftest.py",
+          "previousBlob": "ec29f8f1d546837928ba39256fbfa7850c52785f",
+          "reviewedBlob": "ec29f8f1d546837928ba39256fbfa7850c52785f",
+          "testedBlob": "ec29f8f1d546837928ba39256fbfa7850c52785f",
+          "testedSha256": "fe9b2ff634d3fa122114e0e4d8455d47e6217af6e9d6e7d36505e3e72829c700"
+        },
+        {
+          "path": "pytest.ini",
+          "previousBlob": "60f655ac8c1ce77c03e40854cd783ca8c9660ba4",
+          "reviewedBlob": "60f655ac8c1ce77c03e40854cd783ca8c9660ba4",
+          "testedBlob": "60f655ac8c1ce77c03e40854cd783ca8c9660ba4",
+          "testedSha256": "12255a5acdfaa151c7c8164f88efc98d3ccc3218f2e8765490e3a3cb70c096df"
+        },
+        {
+          "path": "tool/common/powershell_syntax.py",
+          "previousBlob": "5ee5e19ce105e21be6c3390cbc43ae1625ade629",
+          "reviewedBlob": "5ee5e19ce105e21be6c3390cbc43ae1625ade629",
+          "testedBlob": "5ee5e19ce105e21be6c3390cbc43ae1625ade629",
+          "testedSha256": "311f9de612856e6cb76f82adf115364049d84bea3341bd0be4851c1be191cb01"
+        },
+        {
+          "path": "tool/common/shell.py",
+          "previousBlob": "352af1d5cf812492abddb6a1a5dbc8f1094cebe4",
+          "reviewedBlob": "352af1d5cf812492abddb6a1a5dbc8f1094cebe4",
+          "testedBlob": "352af1d5cf812492abddb6a1a5dbc8f1094cebe4",
+          "testedSha256": "837527cb7140d586def3028a371e53377730a78972c9d26f083c645af50b2efc"
+        },
+        {
+          "path": "tool/common/shell_catalogue.py",
+          "previousBlob": "554107867f92352668346ac257b31f6d08237d3b",
+          "reviewedBlob": "554107867f92352668346ac257b31f6d08237d3b",
+          "testedBlob": "554107867f92352668346ac257b31f6d08237d3b",
+          "testedSha256": "e3951bea0b84b0eaa4dae13796f300321829aca8eb7ad052db0ca2462f5abaa7"
+        },
+        {
+          "path": "tool/conftest.py",
+          "previousBlob": "cdaf042781bbb78731a5efc8b1b040c6ced6b471",
+          "reviewedBlob": "cdaf042781bbb78731a5efc8b1b040c6ced6b471",
+          "testedBlob": "cdaf042781bbb78731a5efc8b1b040c6ced6b471",
+          "testedSha256": "ee7725415be5bf08b4136462e6d47a097d187053fb2f8de228e1e82100efc1d0"
+        },
+        {
+          "path": "tool/shell_lint.py",
+          "previousBlob": "5612365b3be2c2fd236b55ac348dd54a8ce79026",
+          "reviewedBlob": "5612365b3be2c2fd236b55ac348dd54a8ce79026",
+          "testedBlob": "5612365b3be2c2fd236b55ac348dd54a8ce79026",
+          "testedSha256": "9c6254bd695fbb1a696550983b61a2cff810e7e6c7a0d4d82a4fd32d2c95c2d6"
+        },
+        {
+          "path": "tool/test_shell_lint.py",
+          "previousBlob": "8bafaac83be3dad3bea32caf9b0014150cb2cc25",
+          "reviewedBlob": "8bafaac83be3dad3bea32caf9b0014150cb2cc25",
+          "testedBlob": "8bafaac83be3dad3bea32caf9b0014150cb2cc25",
+          "testedSha256": "33acf1c8c4ccbab3ec3071b22f6cc2071e01a9c1213de8e34ae121ff5e5e9489"
+        }
+      ],
+      "changedThroughReviewedHead": [],
+      "changedSinceReviewedHead": []
+    }
+  ],
+  "approvalUnits": [
+    {
+      "path": "tool/main/work.py",
+      "unit": "answer",
+      "sha256ByCommit": {
+        "97ddcf52bf435d34680945adee0416f6f35999bb": "1a586d966f50062f1406bc9ba3ba4ea6bff2df4beb0f60c2b06b6a7f13f70044",
+        "644e45872007d5a922068036b7b199d1ecb368ed": "1a586d966f50062f1406bc9ba3ba4ea6bff2df4beb0f60c2b06b6a7f13f70044",
+        "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5": "1a586d966f50062f1406bc9ba3ba4ea6bff2df4beb0f60c2b06b6a7f13f70044"
+      }
+    },
+    {
+      "path": "tool/agent/chat_session.py",
+      "unit": "ChatSession.answer",
+      "sha256ByCommit": {
+        "97ddcf52bf435d34680945adee0416f6f35999bb": "bb19dbf632de35ff63baf22127f6b0632948a94a0bd39d571ed24a2ca706887f",
+        "644e45872007d5a922068036b7b199d1ecb368ed": "bb19dbf632de35ff63baf22127f6b0632948a94a0bd39d571ed24a2ca706887f",
+        "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5": "bb19dbf632de35ff63baf22127f6b0632948a94a0bd39d571ed24a2ca706887f"
+      }
+    },
+    {
+      "path": "tool/agent/chat_session.py",
+      "unit": "ChatSession._send",
+      "sha256ByCommit": {
+        "97ddcf52bf435d34680945adee0416f6f35999bb": "997ef062cb1d26e9f51d853845fdef5744dfe6ec063cd5911ae907aef4833bbb",
+        "644e45872007d5a922068036b7b199d1ecb368ed": "997ef062cb1d26e9f51d853845fdef5744dfe6ec063cd5911ae907aef4833bbb",
+        "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5": "997ef062cb1d26e9f51d853845fdef5744dfe6ec063cd5911ae907aef4833bbb"
+      }
+    },
+    {
+      "path": "web/src/lib/api.ts",
+      "unit": "scoped transport and JSON response handling",
+      "sha256ByCommit": {
+        "97ddcf52bf435d34680945adee0416f6f35999bb": "9dc48aa66a251a9dd5345696bfc487a0a71c133254b517cb030fe971c825fca3",
+        "644e45872007d5a922068036b7b199d1ecb368ed": "9dc48aa66a251a9dd5345696bfc487a0a71c133254b517cb030fe971c825fca3",
+        "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5": "9dc48aa66a251a9dd5345696bfc487a0a71c133254b517cb030fe971c825fca3"
+      }
+    },
+    {
+      "path": "web/src/lib/api.ts",
+      "unit": "phone approval request",
+      "sha256ByCommit": {
+        "97ddcf52bf435d34680945adee0416f6f35999bb": "1f7fe7179f9f744c098f9209dceb860c287ec3a9a175fcb4295f30de4bca4492",
+        "644e45872007d5a922068036b7b199d1ecb368ed": "1f7fe7179f9f744c098f9209dceb860c287ec3a9a175fcb4295f30de4bca4492",
+        "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5": "1f7fe7179f9f744c098f9209dceb860c287ec3a9a175fcb4295f30de4bca4492"
+      }
+    }
+  ]
+}
