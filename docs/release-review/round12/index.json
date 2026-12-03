@@ -1,0 +1,144 @@
+{
+  "testedCommit": "4bd18a58ba4de02e86edcdfdf051afb3c95719dd",
+  "previousReviewedCommit": "c849de3cb00cae3b0ced0a2a500cf3d7289603e9",
+  "specRevision": 4,
+  "testedCodeAndTests": [
+    "tool/common/shell.py",
+    "tool/test_shell.py"
+  ],
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "pytest": "8.3.5",
+  "detectedShells": ["PowerShell 7.7.0 (Store)", "Windows PowerShell 5.1.26100.9818"],
+  "evidenceProducer": "Local Windows implementation run. The evidence-only follow-up commit leaves the tested programs, fixtures and tests byte identical.",
+  "focusedWindows": {
+    "command": "python -m pytest -q -n 0 tool/test_shell.py tool/test_shell_install.py tool/test_gpu_queue.py tool/test_guard.py::test_the_hook_subprocess_adds_a_bounded_latency tool/test_build_public_release.py tool/test_android_shell.py tool/test_mobile.py tool/test_oneshot_desktop_front.py::test_a_pc_apps_preview_runs_on_the_owners_desktop_and_r2_shows_its_window_shots tool/test_oneshot_measure.py::test_the_plan_names_each_step_its_copied_value_and_every_outside_call --junitxml artifacts/review-round12/pytest.xml",
+    "exitCode": 0,
+    "lastLine": "131 passed in 99.21s (0:01:39)",
+    "casesByModule": {
+      "tool.test_android_shell": 4,
+      "tool.test_build_public_release": 32,
+      "tool.test_gpu_queue": 26,
+      "tool.test_guard": 1,
+      "tool.test_mobile": 12,
+      "tool.test_oneshot_desktop_front": 1,
+      "tool.test_oneshot_measure": 1,
+      "tool.test_shell": 48,
+      "tool.test_shell_install": 6
+    },
+    "nativeAssertions": [
+      "The native launch cases preserved UTF-8 output and exit code 13 through Windows PowerShell 5.1 and refused the Store executable for an owned verification job.",
+      "The native competing thread could not acquire the queue mutex during stopped-holder cleanup. The racing-taker test observed a maximum of one holder and an empty queue after all eight threads exited.",
+      "An owned native shell displayed two preview screens in a visible window, produced both captures and proved teardown. The measurement fixture ran a backend in its own Windows job and verified the loopback health response."
+    ],
+    "redactions": "JUnit hostname removed. The testcase names, times and suite counts are retained."
+  },
+  "build": {
+    "command": "npm --prefix web run build",
+    "node": "24.18.0",
+    "exitCode": 0,
+    "lastLine": "✓ built in 2.56s",
+    "inventorySha256": "a4712ceee90a2846c9cd94ce80eb8f45721dd6a0aa0d94ad0c54b22ad275bcd2"
+  },
+  "currentApi": {
+    "stdout": "PASS: 4 CLI cases; approved inventory and both feeds use 11 anonymous requests",
+    "scope": "The previous isolated runner was reused at the new commit. It redirected the real CLI entry point to a loopback HTTP fixture with a synthetic receipt."
+  },
+  "currentBrowser": {
+    "stdout": "PASS: settings, version history, verified-download handoff, all-window confirmation, cancel, install request and retry",
+    "scope": "Headless Chromium and the freshly built frontend in the loopback preferences fixture. Native requests are simulated in this fixture."
+  },
+  "inputComparisonsThroughPreviousReview": {
+    "api": {
+      "from": "eebfd8a9291195606f1efd97f519e8986d180ddf",
+      "paths": [
+        "tool/build_public_release.py",
+        "tool/test_build_public_release.py",
+        "tool/build_desktop.py",
+        "tool/main/release.py",
+        "tool/verify.py",
+        "requirements-chat.txt",
+        "requirements-dev.txt"
+      ],
+      "changed": [
+        "tool/build_public_release.py",
+        "tool/test_build_public_release.py"
+      ],
+      "decision": "The serialized Android feed limit changed. The API was rerun at the current code revision."
+    },
+    "browser": {
+      "from": "eebfd8a9291195606f1efd97f519e8986d180ddf",
+      "paths": [
+        "web"
+      ],
+      "changed": [],
+      "decision": "The browser, test fixture and build inputs stayed byte identical. The new browser run also matched all 110 files in the published frontend."
+    },
+    "nativeWindows": {
+      "from": "217e498c1e354d0cb5594028845b1180d058421c",
+      "paths": [
+        "web/src-tauri",
+        "tool/main",
+        "tool/common",
+        "tool/gpu_queue.py",
+        "requirements-chat.txt",
+        "web/package.json",
+        "web/package-lock.json"
+      ],
+      "changed": [
+        "tool/common/shell.py",
+        "tool/common/shell_catalogue.py",
+        "tool/gpu_queue.py"
+      ],
+      "decision": "The Tauri updater, desktop service source, build locks and frontend bytes agree with the rehearsal. The shell probe and GPU queue changed and are covered by the new focused Windows runs. The installed package observations remain tied to the original signed builds."
+    },
+    "nativeAndroid": {
+      "from": "92e5c0085c16362bf00be339d996db3a6deb78b9",
+      "paths": [
+        "android",
+        "tool/build_android.ps1",
+        "tool/build_android_rust.ps1",
+        "web/src",
+        "web/package-lock.json"
+      ],
+      "changed": [],
+      "sincePhysicalApprovalRun": [
+        "android/app/src/main/java/dev/wikiagent/mobile/AndroidUpdate.java",
+        "android/app/src/test/java/dev/wikiagent/mobile/AndroidUpdateTest.java"
+      ],
+      "decision": "The physical transport and approval observations are reused at their original 0.1.18 PC and 0.1.19 APK identities. New APK staging behavior was verified separately on the signed 0.1.21 build in round 10."
+    }
+  },
+  "historicalEvidence": {
+    "releaseSource": "217e498c1e354d0cb5594028845b1180d058421c",
+    "publishedVersion": "0.1.18",
+    "retainedAssetSha256": {
+      "android-update.json": "e4bc3d387323139bdf0333f9251b1b1ecf9875bf66a3b653c0c6ff15c70eab72",
+      "latest.json": "d676b5cf98de1541c23e9d8a4b29464de47c8380aa6336c05f94866d614ec53f",
+      "release.json": "5ad854847fcacca6cb1cc48563a37e358bbba6cb10c305bc7ed6f8db4e5db253",
+      "wiki-agent-0.1.18.apk": "9392f0876d6524f0927f007f5bf1d1dcee8e8411fad5605bc13d8322f2f36e47",
+      "wiki-agent_0.1.18_x64-setup.exe": "7646fe2f3f632afd60bcb1649e18a5865fb79b3c9913f72022d5b9e8e01e096a",
+      "wiki-agent_0.1.18_x64-setup.exe.sig": "672c8947240d2c98ab1983ec15fd6f250e98321bd45548d515aeebfae3cf5dfc"
+    },
+    "publicApiAndSignedOutBrowser": "docs/release-review-evidence.json:58-65",
+    "windowsUpdateAndManualRestart": "docs/release-review/round5/native.json",
+    "physicalUpgradeAndReconnection": "docs/release-review/round6/paired-forward.json",
+    "physicalApprovalAndDraft": "docs/release-review/round8/phone-approval-reconnect.json",
+    "signedUriRegression": "docs/release-review/round10/verification.json",
+    "ownerReports": "The owner approved publication and waived fresh installations and live Windows installer and restart for v0.1.18. The owner also confirmed pairing, system installation and network switching in the physical upgrade."
+  },
+  "artifacts": [
+    {
+      "path": "docs/release-review/round12/pytest.xml",
+      "sha256": "d2f2e38db5e60fbd4611ad8c4d056dfcefc96cbf4d9323ebc0acedc9c98ef006"
+    },
+    {
+      "path": "docs/release-review/round12/api.json",
+      "sha256": "fd83dcea7cc9e44c67b4260270cbc5e2148a9845ee37866dac38e4189c19be83"
+    },
+    {
+      "path": "docs/release-review/round12/browser.json",
+      "sha256": "048fc00f9e0f1ee361e32660c823fe5ca1753d0f33498e405199520bd764d9f4"
+    }
+  ]
+}

@@ -1,0 +1,180 @@
+{
+  "testedHead": "4bd18a58ba4de02e86edcdfdf051afb3c95719dd",
+  "runtime": "3.13.9",
+  "environment": "loopback, no proxies",
+  "cliSha256": "b3552d35296bbdcd8efc790dd76ace58ecd13b67de12ce9a804fd29f6dbd41bd",
+  "fixtureReceipt": "2835bd1f7c958d2b40fa97bc1b61f46ea5f26cf1b4cf8bfd899574e1a15ee197",
+  "cases": [
+    {
+      "case": "approved",
+      "exitCode": 0,
+      "output": "Anonymous downloads and both latest update feeds match the v0.1.18 candidate",
+      "requests": [
+        {
+          "method": "GET",
+          "route": "/commits/v0.1.18",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/tags/v0.1.18",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/42/assets?per_page=100",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/wiki-agent_0.1.18_x64-setup.exe",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/wiki-agent_0.1.18_x64-setup.exe.sig",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/latest.json",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/latest/download/latest.json",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/wiki-agent-0.1.18.apk",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/android-update.json",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/latest/download/android-update.json",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/release.json",
+          "status": 200,
+          "authorizationHeader": false
+        }
+      ]
+    },
+    {
+      "case": "inventory",
+      "exitCode": 1,
+      "output": "Release verify-public failed: Public release asset inventory does not match the approved filenames",
+      "requests": [
+        {
+          "method": "GET",
+          "route": "/commits/v0.1.18",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/tags/v0.1.18",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/42/assets?per_page=100",
+          "status": 200,
+          "authorizationHeader": false
+        }
+      ]
+    },
+    {
+      "case": "changed feed",
+      "exitCode": 1,
+      "output": "Release verify-public failed: Public artifact does not match the approved candidate: <loopback>/releases/latest/download/android-update.json",
+      "requests": [
+        {
+          "method": "GET",
+          "route": "/commits/v0.1.18",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/tags/v0.1.18",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/42/assets?per_page=100",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/wiki-agent_0.1.18_x64-setup.exe",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/wiki-agent_0.1.18_x64-setup.exe.sig",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/latest.json",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/latest/download/latest.json",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/wiki-agent-0.1.18.apk",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/download/v0.1.18/android-update.json",
+          "status": 200,
+          "authorizationHeader": false
+        },
+        {
+          "method": "GET",
+          "route": "/releases/latest/download/android-update.json",
+          "status": 200,
+          "authorizationHeader": false
+        }
+      ]
+    },
+    {
+      "case": "wrong receipt",
+      "exitCode": 1,
+      "output": "Release verify-public failed: The local release receipt does not match the approved SHA-256",
+      "requests": []
+    }
+  ]
+}
