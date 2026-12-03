@@ -2,22 +2,27 @@ import { useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Questions } from '@/components/Questions'
+import { LiveView } from '@/components/UiLive'
 import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
+import { useLive, type Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
 
 // `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: string; tier: Tier; what: string; widths: number[] }
 type Screen = { name: string; path: string; shots: Record<string, string>; findings: Finding[] }
-type Request = { text: string; pins: Pin[]; drawn?: string[] }
+type Request = { text: string; pins: Pin[]; drawn?: string[]; back?: number }
 // A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
 type Round = { n: number; commit: string; summary: string; answers: number[]; request: Request | null
   shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[] }
-export type Item = { id: number; preset: string; brief: string; state: 'queued' | 'built' | 'repair' | 'revise' | 'done'
+export type Item = { id: number; preset: string; brief: string
+  state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'done' | 'dropped'
   repairs: number; commit?: string; branch?: string; summary?: string; answers?: number[]; problems?: string[]
   shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
-  request?: Request; rounds?: Round[] }
-export type Candidates = { screen: string; depth: string; identity: string; items: Item[] }
+  request?: Request; rounds?: Round[]; since?: number }
+// `adopted`: the candidate that became an ordinary task, and the task that reverts it once merged.
+export type Candidates = { screen: string; depth: string; identity: string; items: Item[]
+  adopted?: { id: number; task: string; revert?: string } }
 type Act = (path: string, body?: unknown, method?: string) => Promise<void>
 
 const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
@@ -28,7 +33,8 @@ const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', 
 const DEPTH: Record<string, string> = { polish: '다듬기 — 발견된 것만', restyle: '스타일 — 배치는 그대로',
   full: '전면 — 구성까지' }
 const STATE: Record<Item['state'], string> = { queued: '차례 기다림', built: '촬영·대조 중', repair: '다시 고치는 중',
-  revise: '요청대로 고치는 중', done: '완료' }
+  revise: '요청대로 고치는 중', restore: '지난 회차로 돌아가는 중', rebuild: '최신 기준으로 옮기는 중', done: '완료',
+  dropped: '버림' }
 const SHOWN = 1440   // the width a question's previews compare at
 const TIERS: [Tier, string][] = [['floor', '바닥 기준'], ['reflex', '생성형 기본값'], ['finish', '마감']]
 
@@ -54,14 +60,18 @@ export function CandidateStart({ screens, working, onAct, runId }: {
 }
 
 /** The screen's identity and its candidates, each before and after at the same width. */
-export function CandidateList({ runId, done, candidates, screen, widths, working, onAct, t, korean }: {
+export function CandidateList({ runId, done, candidates, screen, widths, working, onAct, t, korean, stale, task }: {
   runId: string; done: boolean; candidates: Candidates; screen: Screen; widths: number[]; working: boolean
-  onAct: Act; t: (s: string) => string; korean: boolean
+  onAct: Act; t: (s: string) => string; korean: boolean; stale?: { tip: string; files: string[] }; task?: string
 }) {
   const unused = Object.keys(PRESET).filter((p) => !candidates.items.some((i) => i.preset === p))
   const [preset, setPreset] = useState(unused[0] ?? '')
   const [focus, setFocus] = useState<number | null>(null)
-  const finished = done && candidates.items.length > 0 && candidates.items.every((i) => i.state === 'done')
+  const [live, onLive] = useLive()
+  const adopted = candidates.adopted
+  const open = done && !adopted   // the set still takes requests, rounds back, drops and an adoption
+  const kept = candidates.items.filter((i) => i.state !== 'dropped')
+  const finished = open && kept.length > 0 && kept.every((i) => i.state === 'done')
   const picture = (path: string | undefined, alt: string) => path ? `![${alt}](<${path.replaceAll('\\', '/')}>)` : ''
   return <section aria-label="후보" className="space-y-3">
     <div className={box}>
@@ -70,30 +80,46 @@ export function CandidateList({ runId, done, candidates, screen, widths, working
       {candidates.identity
         ? <p className="mt-1">정체성 — {t(candidates.identity)}</p>
         : <p className="mt-1 text-faint">화면의 정체성과 축을 고르는 중…</p>}
-      {done && unused.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-2">
+      {open && unused.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-2">
         <select className={select} value={preset} onChange={(e) => setPreset(e.target.value)} disabled={working}>
           {unused.map((p) => <option key={p} value={p}>{PRESET[p]} ({p})</option>)}</select>
         <Btn disabled={working || !preset}
           onClick={() => void onAct(`/api/ui/runs/${runId}/candidates/more`, { preset })}>이 축으로 하나 더</Btn>
       </div>}
     </div>
+    {open && stale && <div role="alert" className={cn(box, 'border-wait')}>
+      <p>기준 브랜치에서 후보가 고친 파일이 바뀌었다 — {stale.files.join(', ')} ({stale.tip.slice(0, 10)}). 채택과 수정은
+        최신 위로 옮긴 뒤에 한다. 옮기면 최신 화면을 다시 찍고, 후보마다 커밋을 옮겨 심고, 충돌한 후보는 다시 만든다.</p>
+      <Btn tone="primary" className="mt-2" disabled={working}
+        onClick={() => void onAct(`/api/ui/runs/${runId}/rebuild`)}>최신에서 다시 만들기</Btn>
+    </div>}
+    {adopted && <div className={box}>
+      <p>후보 {adopted.id} 을(를) 채택했다 — 작업 <span className="font-mono">{adopted.task}</span>
+        {task && ` · ${task}`}. 게이트, PR, 리뷰는 그 작업에서 이어진다.</p>
+      {adopted.revert
+        ? <p className="mt-1 text-muted-foreground">되돌림 작업 <span className="font-mono">{adopted.revert}</span></p>
+        : task === '머지됨' && <Btn className="mt-2" disabled={working}
+          onClick={() => void onAct(`/api/ui/runs/${runId}/revert`)}>머지 되돌리기</Btn>}
+    </div>}
     {finished && <div className={box}>
       <Questions korean={korean} disabled={working} allowCustom={false} questions={[{
-        header: '후보 고르기', question: '어느 후보로 갈까? 고른 후보의 카드에서 그림에 핀을 찍고 요청을 적어 고친다.',
-        options: candidates.items.map((i) => ({ label: `후보 ${i.id} · ${PRESET[i.preset] ?? i.preset}`,
+        header: '후보 고르기', question: '어느 후보로 갈까? 고른 후보의 카드에서 그림에 핀을 찍어 고치거나 채택한다.',
+        options: kept.map((i) => ({ label: `후보 ${i.id} · ${PRESET[i.preset] ?? i.preset}`,
           description: i.summary ?? '', preview: [picture(screen.shots[String(SHOWN)], `전 · ${SHOWN}px`),
             picture(i.shots?.[String(SHOWN)], `후 · ${SHOWN}px`)].join(' ') })) }]}
-        onSubmit={(_, picks) => setFocus(candidates.items[picks[0]?.[0] ?? -1]?.id ?? null)} />
+        onSubmit={(_, picks) => setFocus(kept[picks[0]?.[0] ?? -1]?.id ?? null)} />
     </div>}
     {candidates.items.map((item) => <CandidateCard key={item.id} item={item} screen={screen} widths={widths} t={t}
-      focused={finished && focus === item.id} working={working}
-      onRevise={(body) => void onAct(`/api/ui/runs/${runId}/candidates/${item.id}/revise`, body)} />)}
+      focused={finished && focus === item.id} open={open} working={working}
+      live={live.rid === runId && live.cid === item.id && live.state !== 'off' ? live : null}
+      onLive={(on) => onLive(on ? `/api/ui/runs/${runId}/candidates/${item.id}/live` : '/api/ui/live/stop')}
+      act={(tail, body) => void onAct(`/api/ui/runs/${runId}/candidates/${item.id}/${tail}`, body)} />)}
   </section>
 }
 
-function CandidateCard({ item, screen, widths, t, focused, working, onRevise }: {
-  item: Item; screen: Screen; widths: number[]; t: (s: string) => string; focused: boolean; working: boolean
-  onRevise: (body: { text: string; pins: Pin[] }) => void
+function CandidateCard({ item, screen, widths, t, focused, open, working, live, onLive, act }: {
+  item: Item; screen: Screen; widths: number[]; t: (s: string) => string; focused: boolean; open: boolean
+  working: boolean; live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => void
 }) {
   const [width, setWidth] = useState(widths.includes(SHOWN) ? SHOWN : widths[0])
   const [pins, setPins] = useState<Pin[]>([])
@@ -107,14 +133,24 @@ function CandidateCard({ item, screen, widths, t, focused, working, onRevise }: 
   const count = (list: Finding[], tier: Tier) => list.filter((f) => f.tier === tier).length
   const pinning = focused && round === null
   const pair = [['before', '전', screen.shots[String(width)]], ['after', '후', shown.shots?.[String(width)]]] as const
+  const pictured = ([side, label, src]: (typeof pair)[number]) => pinning
+    ? <PinBoard src={src} alt={`${label} · ${width}px`} side={side} width={width} pins={pins}
+      onPin={(p) => setPins([...pins, p])} />
+    : src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />
+  const framed = live?.state === 'starting' || live?.state === 'ready'   // the frame stands in for the pictures
+  const since = item.since ?? 0   // rounds before it stand on an older base and are kept to read only
+  const label = (r: Round) => r.n === 0 ? '0 만듦' : r.request?.back !== undefined ? `${r.n} ←${r.request.back}`
+    : r.n === since ? `${r.n} 옮김` : `${r.n} 수정`
+  if (item.state === 'dropped') return <section aria-label={`후보 ${item.id}`} className={cn(box, 'text-faint')}>
+    후보 {item.id} · {PRESET[item.preset] ?? item.preset} · 버림</section>
   return <section aria-label={`후보 ${item.id}`} className={cn(box, focused && 'border-primary')}>
     <div className="flex flex-wrap items-baseline gap-2">
       <h3 className="font-heading text-[14px] font-semibold">후보 {item.id} · {PRESET[item.preset] ?? item.preset}</h3>
       <span role="status" className="text-muted-foreground">{STATE[item.state]}{item.repairs > 0 && ` · 고침 ${item.repairs}번`}</span>
-      {item.commit && <span className="ml-auto font-mono text-[10.5px] text-faint">{item.branch} · {item.commit.slice(0, 10)}</span>}
+      {shown.commit && <span className="ml-auto font-mono text-[10.5px] text-faint">{item.branch} · {shown.commit.slice(0, 10)}</span>}
     </div>
     {item.brief && <p className="mt-1 text-muted-foreground">{t(item.brief)}</p>}
-    {item.summary && <p className="mt-1">{t(item.summary)}</p>}
+    {shown.summary && <p className="mt-1">{t(shown.summary)}</p>}
     {item.state === 'repair' && !!item.problems?.length && <ul className="mt-2 list-disc pl-5 text-wait">
       {item.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
     {rounds.length > 1 && <div role="tablist" aria-label="회차" className="mt-2 flex flex-wrap gap-1">
@@ -122,25 +158,28 @@ function CandidateCard({ item, screen, widths, t, focused, working, onRevise }: 
         onClick={() => setPicked(r.n === rounds.length - 1 ? null : r.n)}
         className={cn('rounded-md border px-2 py-1 text-[11.5px]',
           r === current ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>
-        {r.n === 0 ? '0 만듦' : `${r.n} 수정`}</button>)}
+        {label(r)}</button>)}
+      {open && item.state === 'done' && round && round.n >= since && <Btn disabled={working}
+        onClick={() => { act('restore', { round: round.n }); setPicked(null) }}>{round.n}회차로 돌아가기</Btn>}
     </div>}
     {asked && <div className="mt-2 text-muted-foreground">
       <div>{round ? `${round.n}회차` : '마지막'} 요청 — {asked.text || '핀만'}</div>
       {!!asked.pins.length && <ol className="list-decimal pl-5">{asked.pins.map((p, n) =>
         <li key={n}>{p.side === 'before' ? '전' : '후'} · {p.width}px — {p.note || '(메모 없음)'}</li>)}</ol>}
     </div>}
+    {live && <LiveView live={live} widths={widths} width={width} setWidth={setWidth} onStop={() => onLive(false)}
+      before={pictured(pair[0])} />}
     {item.state === 'done' && shown.shots && <>
-      <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
-        {widths.map((w) => <button key={w} type="button" role="tab" aria-selected={w === width} onClick={() => setWidth(w)}
-          className={cn('rounded-md border px-2 py-1 font-mono text-[11.5px]',
-            w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{w}</button>)}
-      </div>
-      <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
-        {pair.map(([side, label, src]) => <div key={side}>{pinning
-          ? <PinBoard src={src} alt={`${label} · ${width}px`} side={side} width={width} pins={pins}
-            onPin={(p) => setPins([...pins, p])} />
-          : src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />}</div>)}
-      </div>
+      {!framed && <>
+        <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
+          {widths.map((w) => <button key={w} type="button" role="tab" aria-selected={w === width} onClick={() => setWidth(w)}
+            className={cn('rounded-md border px-2 py-1 font-mono text-[11.5px]',
+              w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{w}</button>)}
+        </div>
+        <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
+          {pair.map((one) => <div key={one[0]}>{pictured(one)}</div>)}
+        </div>
+      </>}
       <p className="mt-2 text-faint">검사 발견 {TIERS.map(([tier, label]) =>
         `${label} ${count(before, tier)} → ${count(shown.findings ?? [], tier)}`).join(' · ')}</p>
       {!!shown.answers?.length && <div className="mt-2">
@@ -151,7 +190,13 @@ function CandidateCard({ item, screen, widths, t, focused, working, onRevise }: 
       {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}
       {!!shown.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{shown.files.join(' · ')}</p>}
       {pinning && <RevisionForm pins={pins} setPins={setPins} working={working}
-        onSend={(text) => { onRevise({ text, pins }); setPins([]) }} />}
+        onSend={(text) => { act('revise', { text, pins }); setPins([]) }} />}
+      {open && <div className="mt-3 flex flex-wrap gap-2">
+        {focused && <Btn tone="primary" disabled={working} onClick={() => act('adopt')}>이 후보 채택</Btn>}
+        {focused && !live && <Btn disabled={working} title="이 후보의 작업 트리에서 개발 서버를 띄워 카드 안에 보여 준다 — 한 번에 하나"
+          onClick={() => onLive(true)}>실시간 보기</Btn>}
+        <Btn tone="ghost" disabled={working} onClick={() => act('drop')}>버리기</Btn>
+      </div>}
     </>}
   </section>
 }

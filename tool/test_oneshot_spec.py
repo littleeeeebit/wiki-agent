@@ -725,12 +725,10 @@ def test_a_cycle_among_the_requirements_is_refused_in_the_conversation_where_it_
     with replies(cyclic, fenced("oneshot-spec", {"stack": STACK, "requirements": REQS, "glossary": GLOSSARY})):
         oneshot_spec.talk("budget")   # refused: saved, never thrown away, and stopped with no new call
         assert o()["stage"] == "spec" and "돌고 돈다" in o()["stopped"]["detail"] and o()["pending_answer"]
+        assert "걸린 블록만 고쳐 받는다" in o()["stopped"]["detail"]
         oneshot_spec.saved("budget", oneshot={"stopped": None})
-        oneshot_spec.talk("budget")   # `[재개]`: the saved answer checked again with no model call, still refused
-        assert "다시 [재개]하면" in o()["stopped"]["detail"]
-        oneshot_spec.saved("budget", oneshot={"stopped": None})
-        oneshot_spec.talk("budget")   # the owner resumed again, told it asks anew
-    assert o()["stage"] == "design"
+        oneshot_spec.talk("budget")   # `[재개]`: checked again, still refused, so the refused block alone is rewritten
+    assert o()["stage"] == "design", o().get("stopped")
 
 
 def test_a_design_file_that_is_a_link_stops_the_approval_before_anything_is_written(world, tmp_path):

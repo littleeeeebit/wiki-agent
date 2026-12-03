@@ -1,0 +1,258 @@
+"""oneshot step 23: the ear — a model that hears the product's output beside the real original.
+
+`docs/plans/oneshot/23-the-agent-listens.md` is the design.
+The measuring script writes the windows (`listened`), and the measurement keeps them in `{out}/listen/`.
+It then calls `hear`, whose major findings fail the server's own measurement and lead the repair (`text`).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from pathlib import Path
+
+from common import masked
+
+from .oneshot_kept import LISTEN, NO_PAIRS, listen_of, written
+
+CACHE = "ONESHOT_LISTEN_CACHE"   # where the script keeps the real original it fetched, across the run's measurements
+
+# The owner's pick (2026-12-03): right on 83 of 89 findings and every spot any model got right, on vtuber-ko-dub m43.
+MODEL = "gemini-4-hydrogen"
+# US dollars per million tokens (input, output with thinking), the standard tier as third-party price pages gave
+# it on 2026-12-03; Google's own page did not list the model yet.
+PRICE = (1.50, 7.50)
+URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+# The owner's rule for every Gemini call: no safety filter, thinking fixed at medium.
+SAFETY_OFF = [{"category": c, "threshold": "OFF"} for c in (
+    "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+    "HARM_CATEGORY_DANGEROUS_CONTENT", "HARM_CATEGORY_CIVIC_INTEGRITY")]
+KINDS = ("naturalness", "speaker_match", "emotion", "timing", "completeness", "clean", "scope")
+AT_ONCE, SECONDS = 4, 300
+SHOWN = 40   # major findings the record keeps; every finding stays in `listen/ear.json`
+
+PROMPT = """You are the ear of a product under test. Two time-aligned audio files follow: ORIGINAL, the real
+source, and OUTPUT, what the product made of the same span; second N of one is second N of the other. This
+window starts {start} into the input.
+
+What the output is: {what}
+
+The product's requirements (judge only against these):
+{requirements}
+
+The speakers the measurement knows (may be empty):
+{speakers}
+
+Listen to both and judge the OUTPUT as its user would hear it. Score 1-5 each: naturalness (sounds like a
+person), speaker_match (each voice matches its speaker in the original), emotion (laughter, excitement, tone
+carried over), timing (lines start and end with the original's), completeness (every line the requirements
+cover is converted; nothing left in the original language, nothing missing), clean (no glitches, cut-off words,
+doubled voices or noise).
+
+List every problem you actually hear:
+- `start`/`end`: seconds from the start of these files.
+- `original`: the exact words spoken in the ORIGINAL there. `output`: the exact words in the OUTPUT there, or
+  "무음" when it is silent. A finding without both is not evidence.
+- `kind`: one of naturalness, speaker_match, emotion, timing, completeness, clean; or `scope` for speech or a
+  part the requirements do not cover (another language, music), which is never a fault.
+- `severity`: `major` when a user would notice it: a line lost, left in the original language, a wrong
+  speaker's voice, a sound defect; else `minor`.
+- `heard`: in Korean, concretely, who says what and what is wrong.
+Pitch never tells a speaker's gender, and women with low voices are common: name a speaker from the list, or
+as 화자 A, 화자 B; never by a gender guessed from the voice. Report only what you hear. An empty list is fine.
+
+Answer JSON only:
+{{"scores": {{"naturalness": n, "speaker_match": n, "emotion": n, "timing": n, "completeness": n, "clean": n}},
+ "findings": [{{"start": s, "end": s, "kind": "...", "severity": "major|minor", "original": "...",
+ "output": "...", "heard": "..."}}]}}"""
+
+
+class Deaf(Exception):
+    """The ear could not hear: no key, or Gemini refused or did not answer. Never the build's fault."""
+
+
+def clock(t: float) -> str:
+    return f"{int(t) // 60}:{int(t) % 60:02d}"
+
+
+def ask(key: str, parts: list) -> dict:
+    """One `generateContent` call, retried once on a server error or a dropped connection. `Deaf` when the key
+    or the request is refused, or no answer comes."""
+
+    body = json.dumps({"contents": [{"role": "user", "parts": parts}], "safetySettings": SAFETY_OFF,
+                       "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
+                                            "thinkingConfig": {"thinkingLevel": "medium"}}}).encode()
+    req = urllib.request.Request(URL, data=body, headers={"x-goog-api-key": key, "content-type": "application/json"})
+    for attempt in (0, 1):
+        try:
+            with urllib.request.urlopen(req, timeout=SECONDS) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 and exc.code != 429 or attempt:
+                raise Deaf(f"Gemini 가 귀의 요청을 거절했다 (HTTP {exc.code})") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt:
+                raise Deaf(f"Gemini 에 닿지 못했다 ({type(exc).__name__})") from None
+        time.sleep(10)
+    raise Deaf("Gemini 가 답하지 않았다")
+
+
+def window(key: str, folder: Path, w: dict, context: dict) -> dict:
+    """One window heard: its scores, and each finding on the input's timeline, `evidence` when it quotes both."""
+
+    parts = [{"text": PROMPT.format(start=clock(w["start"]), **context)}]
+    for label, side in (("ORIGINAL:", "original"), ("OUTPUT:", "output")):
+        p = folder / w[side]
+        parts += [{"text": label}, {"inline_data": {"mime_type": LISTEN[p.suffix.lower()],
+                                                    "data": base64.b64encode(p.read_bytes()).decode()}}]
+    r = ask(key, parts)
+    u = r.get("usageMetadata") or {}
+    usd = (u.get("promptTokenCount", 0) * PRICE[0]
+           + (u.get("candidatesTokenCount", 0) + u.get("thoughtsTokenCount", 0)) * PRICE[1]) / 1e6
+    try:
+        text = "".join(p.get("text", "") for p in r["candidates"][0]["content"]["parts"] if not p.get("thought"))
+        answer = json.loads(text)
+        # An answer the ear cannot read is no verdict: never taken for "nothing heard" (an empty list is one).
+        if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list) \
+                or not all(isinstance(f, dict) for f in answer["findings"]):
+            raise ValueError
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+        raise Deaf(f"귀가 {clock(w['start'])} 창에 판정을 내지 않았다"
+                   f"{' (' + str(r['promptFeedback'].get('blockReason')) + ')' if r.get('promptFeedback') else ''}") from None
+    found = []
+    for f in answer["findings"]:
+        try:
+            a = min(max(float(f.get("start") or 0), 0), 60)
+            b = min(max(float(f.get("end") or a), a), 60)
+        except (TypeError, ValueError):
+            a = b = 0.0
+        kind = f.get("kind") if f.get("kind") in KINDS else "naturalness"
+        said = {k: str(f.get(k) or "").strip()[:300] for k in ("original", "output", "heard")}
+        found.append({"start": round(w["start"] + a, 1), "end": round(w["start"] + b, 1), "kind": kind,
+                      "severity": "major" if f.get("severity") == "major" and kind != "scope" else "minor",
+                      **said, "evidence": bool(said["original"] and said["output"])})
+    scores = answer["scores"] if isinstance(answer.get("scores"), dict) else {}
+    return {"start": w["start"], "scores": scores, "findings": found, "usd": usd}
+
+
+def major(f: dict) -> bool:
+    """A finding that fails the server's measurement: major, quoted on both sides, and within the requirements."""
+
+    return f["severity"] == "major" and f["evidence"] and f["kind"] != "scope"
+
+
+def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt) -> dict | None:
+    """Every window in `folder` (`{out}/listen`) heard, kept whole in `ear.json` beside them; the record's summary
+    returned, or `None` when `halt` stopped it. `Deaf` when it could not hear, which stops the run for the owner."""
+
+    if not key:
+        raise Deaf("Gemini 키가 없어 귀가 듣지 못한다 — `.env` 에 GEMINI_API_KEY 를 넣고 [실측 시작]을 누른다")
+    pairs = json.loads((folder / "pairs.json").read_text(encoding="utf-8"))
+    context = {"what": plan["listen"]["what"],
+               "requirements": json.dumps(spec.get("requirements") or [], ensure_ascii=False),
+               "speakers": json.dumps(pairs.get("speakers") or [], ensure_ascii=False)}
+
+    failed = threading.Event()   # this ear's own failure, told apart from the owner's stop (`halt`)
+
+    def one(w: dict) -> dict | None:
+        if halt.is_set() or failed.is_set():
+            return None
+        try:
+            return window(key, folder, w, context)
+        except BaseException:
+            failed.set()   # before this thread takes another window: none is asked after a failure
+            raise
+
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        futures = [pool.submit(one, w) for w in pairs["windows"]]
+        done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+        if bad := next((f.exception() for f in done if f.exception()), None):
+            pool.shutdown(cancel_futures=True)
+            raise bad
+        windows = [f.result() for f in futures]
+    if halt.is_set() or None in windows:
+        return None
+    findings = [f for w in windows for f in w["findings"]]
+    written(folder / "ear.json", json.dumps({"model": MODEL, "windows": windows}, ensure_ascii=False, indent=1))
+    big = [f for f in findings if major(f)]
+    return {"model": MODEL, "windows": len(windows), "major": big[:SHOWN], "majors": len(big),
+            "minor": len(findings) - len(big), "usd": round(sum(w["usd"] for w in windows), 4)}
+
+
+def cache(store_folder: Path) -> str:
+    """The folder `CACHE` names for the script, made if it is not there."""
+
+    (folder := store_folder / "listen-cache").mkdir(exist_ok=True)
+    return str(folder)
+
+
+def listened(raw: Path, plan: dict, hide: dict[str, str]) -> dict | None:
+    """The windows a `listen` plan's script wrote (`listen_of`), `{"error": ...}` when there are none to hear, and
+    `None` for a plan without `listen`."""
+
+    if "listen" not in plan:
+        return None
+    try:
+        return listen_of(raw, hide)
+    except OSError as exc:
+        return {"error": f"{NO_PAIRS} 를 읽지 못했다 ({type(exc).__name__})"}
+
+
+def hear(folder: Path, spec: dict, plan: dict, halt, hide: dict[str, str]) -> dict:
+    """`heard` with the app's own Gemini key (`.env` beside the repository); `{}` when `halt` stopped it. Every
+    way it fails is `Deaf`, its reason masked."""
+
+    import translate   # the app's keys; imported here, as the measurement is the only reader
+
+    try:
+        return heard(folder, spec, plan, translate.setting("GEMINI_API_KEY"), halt) or {}
+    except Deaf as exc:
+        raise Deaf(masked(str(exc), hide)) from None
+    except (OSError, ValueError) as exc:
+        raise Deaf(f"귀가 듣지 못했다 ({type(exc).__name__}: {masked(str(exc), hide)[:200]}) — "
+                   "[실측 시작]으로 다시 잰다") from None
+
+
+def failing(record: dict) -> str:
+    """The ear's reason a server's own measurement failed, or empty: the owner's verdict stands over the ear."""
+
+    return reason(record["ear"]) if record.get("mode") == "auto" and (record.get("ear") or {}).get("majors") else ""
+
+
+def said(f: dict) -> str:
+    return (f"- {clock(f['start'])}–{clock(f['end'])} [{f['kind']}] original «{f['original']}» / output "
+            f"«{f['output']}» — {f['heard']}")
+
+
+def reason(ear: dict) -> str:
+    """The failure the owner and the counter see: how many, and the first two in the ear's words."""
+
+    first = "; ".join(f"{clock(f['start'])} {f['heard']}" for f in ear["major"][:2])
+    return f"귀가 큰 문제 {ear['majors']}개를 들었다 — {first}"
+
+
+def text(measures: Path, record: dict) -> str:
+    """What a repair reads of `record`'s ear, its folder under `measures`: every major finding quoted, then the minor
+    ones, from `ear.json`; empty for a measurement the ear did not hear."""
+
+    if not (ear := record.get("ear")):
+        return ""
+    folder = measures / record["folder"] / "listen"
+    try:
+        windows = json.loads((folder / "ear.json").read_text(encoding="utf-8"))["windows"]
+    except (OSError, ValueError, KeyError):
+        windows = []
+    findings = [f for w in windows for f in w["findings"]] or ear["major"]
+    big = [f for f in findings if major(f)]
+    small = [f for f in findings if not major(f) and f["kind"] != "scope"]
+    return (f"The ear ({ear['model']}) listened to the whole output beside the real original, window by window. "
+            "What it heard is the main judgement of this measurement; the metrics further down back it up. Each "
+            "finding quotes the original and the output at its time on the input's timeline.\n\n"
+            f"Major ({len(big)}):\n" + "\n".join(said(f) for f in big[:80])
+            + (f"\n\nMinor or without both quotes ({len(small)}, the first 40):\n" + "\n".join(said(f) for f in small[:40])
+               if small else "") + "\n\n")

@@ -43,7 +43,7 @@ from . import architecture, channels, connect, improvements, loop, mobile, onesh
 from .runtime import server_owner
 from . import onboarding
 from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, ui_improve, verify_main
-from . import ui_candidates  # noqa: F401 — its phases and routes join ui_improve's before the router is included
+from . import ui_adopt, ui_candidates, ui_live  # noqa: F401 — their phases and routes join ui_improve's before the router is included
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
 # `text/plain`. The browser then refuses `<script type="module">` silently:
@@ -137,6 +137,7 @@ def close_turns() -> None:
     threads = [*loop.close_all(wait=False), *planning.close_all(wait=False), *oneshot.close_all(wait=False)]
     refactor.close_all()
     ui_improve.close_all()
+    ui_live.stop()   # its dev server's process tree and worktree
     release_api.close_all()   # a test build's checkout and keys go before the server lets go of its data
     threads += work.close_all(wait=False)
     agent.end_all()

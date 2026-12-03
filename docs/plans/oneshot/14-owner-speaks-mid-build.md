@@ -123,8 +123,23 @@ measurement hands the words on only once it has let go of the worktree.
 `retell` runs one design turn with the model and effort that wrote the
 design (`design_author`, whatever the window's model is now). It gets the
 current design and the owner's words, may change any item, and must keep
-every item the words do not touch. The same check as R1's (`design_turn`)
-accepts it.
+every item the words do not touch. It answers only what changes: each
+changed or new item whole, under its block, and the ids to delete in an
+`oneshot-removed` block. When nothing changes, it gives that block alone,
+empty, and an answer with no block at all is refused. The server lays
+these over the stored design and requirements (`oneshot_tell.by_change`).
+Every item left out stays as stored, and the same check as R1's
+(`design_turn`) accepts the result. A design with 106 tests was too long to
+write out whole in one answer, and the rewrite stopped without taking in the
+owner's words (vtuber-ko-dub, 2026-12-03).
+
+A refused answer is kept and the run stops. `[재개]` first checks the saved
+answer again with no call. If it is still refused, the same `[재개]` gives the
+model the saved answer and the reason and asks for only the blocks that must
+change, each block whole (`oneshot.Fix`). Those blocks are laid over the saved
+answer and checked and kept as one answer. The changes-only rewrite above was
+refused because five new tests named no module in `depends_on`, and asking for
+the whole design turn again could make the same slip.
 
 - When an item changed, the design files are written from the new design
   and committed by `oneshot_spec.design_committed`, the helper R1's approval

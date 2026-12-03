@@ -232,13 +232,59 @@ def tail(log: Path, hide: dict, size: int = 1500) -> str:
         return "(출력 없음)"
 
 
-def kept_from(raw: Path, out: Path, hide: dict[str, str]) -> str:
+LISTEN = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4"}
+# One window's file: a request carries two, base64 (4/3), under Gemini's 20 MB inline, with room for the prompt.
+# 30 s of 48 kHz stereo 16-bit WAV is 5.8 MB.
+MAX_WINDOW, MAX_WINDOWS, MAX_SPEAKERS = 6 * 1024 * 1024, 600, 40
+NO_PAIRS = "귀가 들을 짝이 없다 — `{out}/listen/pairs.json`"
+
+
+def listen_of(raw: Path, hide: dict[str, str]) -> dict:
+    """`{out}/listen/pairs.json` the script wrote (plan 23), read strictly: each window's start on the input's
+    timeline and its two files, the real original and the product's output, beside it in `listen/`; and the
+    speakers the script knows. `{"error": <Korean>}` for anything the ear cannot take as given."""
+
+    folder = raw / "listen"
+    try:
+        if not plain(folder, stat.S_IFDIR) or not plain(folder / "pairs.json"):
+            return {"error": NO_PAIRS}
+        value = strict((folder / "pairs.json").read_text(encoding="utf-8"))
+    except (ValueError, RecursionError) as exc:
+        return {"error": f"{NO_PAIRS} 를 읽지 못했다 — {masked(str(exc), hide)}"}
+    windows = value.get("windows") if isinstance(value, dict) else None
+    if not isinstance(windows, list) or not 0 < len(windows) <= MAX_WINDOWS:
+        return {"error": f"`pairs.json` 의 windows 는 1–{MAX_WINDOWS}개의 창이다"}
+    kept = []
+    for w in windows:
+        if not isinstance(w, dict) or isinstance(w.get("start"), bool) or not isinstance(w.get("start"), (int, float)) \
+                or w["start"] < 0:
+            return {"error": "`pairs.json` 의 창마다 start(입력 시간축의 초, 0 이상), original, output 이 있다"}
+        files = {}
+        for side in ("original", "output"):
+            name = w.get(side)
+            p = folder / name[len("listen/"):] if isinstance(name, str) and name.startswith("listen/") else None
+            if p is None or p.parent != folder or p.suffix.lower() not in LISTEN or masked(p.name, hide) != p.name \
+                    or not plain(p) or not 0 < p.stat().st_size <= MAX_WINDOW:
+                return {"error": f"`pairs.json` 의 `{masked(str(name), hide)[:80]}` 는 `listen/` 바로 아래의 소리 파일"
+                                 f"({', '.join(LISTEN)}, {MAX_WINDOW // 1024 // 1024} MB 이하)이 아니다"}
+            files[side] = p.name
+        kept.append({"start": float(w["start"]), **files})
+    speakers = value.get("speakers") or []
+    if not isinstance(speakers, list) or len(speakers) > MAX_SPEAKERS \
+            or not all(isinstance(s, dict) and isinstance(s.get("name"), str) and s["name"].strip() for s in speakers):
+        return {"error": f"`pairs.json` 의 speakers 는 이름(name)이 있는 화자 {MAX_SPEAKERS}명 이하의 목록이다"}
+    said = [{k: masked(str(s[k]), hide)[:200] for k in ("name", "gender", "at", "note") if s.get(k) not in (None, "")}
+            for s in speakers]
+    return {"windows": sorted(kept, key=lambda w: w["start"]), "speakers": said}
+
+
+def kept_from(raw: Path, out: Path, hide: dict[str, str], listen: dict | None = None) -> str:
     """What a measurement keeps, copied from the folder the script wrote (`raw`) into a new one (`out`): the
     report, decoded strictly, each field masked, written once (one that is not UTF-8 JSON is not kept); the
-    backend's log, masked as text in each spelling JSON escaping gives too; and the clips `clips_of` accepts.
-    Nothing else is copied, a linked `raw` is never read through, and `raw` is removed on every exit, a failed
-    copy included. Returns why the run cannot keep its result (the copy failed, or `raw` is still there), or
-    empty."""
+    backend's log, masked as text in each spelling JSON escaping gives too; the clips `clips_of` accepts; and the
+    ear's windows `listen_of` read (`listen`), with their `pairs.json`. Nothing else is copied, a linked `raw` is
+    never read through, and `raw` is removed on every exit, a failed copy included. Returns why the run cannot
+    keep its result (the copy failed, or `raw` is still there), or empty."""
 
     why = ""
     try:
@@ -263,6 +309,12 @@ def kept_from(raw: Path, out: Path, hide: dict[str, str]) -> str:
                 for name in names:
                     staged(out / "clips" / name, lambda part, name=name: shutil.copyfile(
                         raw / "clips" / name, part, follow_symlinks=False))
+            if listen and listen.get("windows"):
+                (out / "listen").mkdir()
+                for name in {w[side] for w in listen["windows"] for side in ("original", "output")}:
+                    staged(out / "listen" / name, lambda part, name=name: shutil.copyfile(
+                        raw / "listen" / name, part, follow_symlinks=False))
+                written(out / "listen" / "pairs.json", json.dumps(listen, ensure_ascii=False, indent=1))
     except Exception as exc:   # a failed disk read or write, or anything unforeseen: `raw` is removed all the same
         why = f"실측 결과를 보관하지 못했다 ({type(exc).__name__}) — 디스크를 확인하고 [실측 시작]을 누른다"
     return removed(raw) or why
