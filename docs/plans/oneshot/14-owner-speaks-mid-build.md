@@ -133,6 +133,14 @@ Every item left out stays as stored, and the same check as R1's
 write out whole in one answer, and the rewrite stopped without taking in the
 owner's words (vtuber-ko-dub, 2026-12-03).
 
+A refused answer is kept and the run stops. `[재개]` first checks the saved
+answer again with no call. If it is still refused, the same `[재개]` gives the
+model the saved answer and the reason and asks for only the blocks that must
+change, each block whole (`oneshot.Fix`). Those blocks are laid over the saved
+answer and checked and kept as one answer. The changes-only rewrite above was
+refused because five new tests named no module in `depends_on`, and asking for
+the whole design turn again could make the same slip.
+
 - When an item changed, the design files are written from the new design
   and committed by `oneshot_spec.design_committed`, the helper R1's approval
   now uses too, and only then does the run's record take the new design and
