@@ -3,8 +3,10 @@ one at a time, until it is stopped, replaced, dropped or idle; its worktree goes
 
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from types import SimpleNamespace
 
 import pytest
 
@@ -47,22 +49,23 @@ def run(tmp_path, monkeypatch):
         git(repo, "branch", item["branch"], base)
         tree = tmp_path / f"made-{n}"
         git(repo, "worktree", "add", "-q", str(tree), item["branch"])
-        (tree / "index.html").write_text(f"<h1>Candidate {n}</h1>\n", encoding="utf-8")
-        git(tree, "commit", "-qam", f"candidate {n}")
+        (tree / "orders.html").write_text(f"<h1>Candidate {n}</h1>\n", encoding="utf-8")
+        git(tree, "add", "orders.html")
+        git(tree, "commit", "-qm", f"candidate {n}")
         item["commit"] = git(tree, "rev-parse", "HEAD")
         git(repo, "worktree", "remove", str(tree))
         items.append(item)
     ui_improve.improvement.atomic(ui_improve.file_of(repo.name, "run-0001"), {
         "id": "run-0001", "created": 0, "state": "done", "phase": "done", "base": base, "branch": "main",
-        "profile": {"command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/"}]},
-        "screens": [{"name": "Orders", "path": "/", "shots": {}, "findings": [], "kept": {}}],
+        "profile": {"command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/orders.html"}]},
+        "screens": [{"name": "Orders", "path": "/orders.html", "shots": {}, "findings": [], "kept": {}}],
         "candidates": {"screen": "Orders", "depth": "polish", "identity": "A plain page", "items": items}})
     yield repo, tmp_path / "wt"
     ui_live.stop()
 
 
 def page(url: str) -> str:
-    with urllib.request.urlopen(url + "/index.html", timeout=10) as answer:
+    with urllib.request.urlopen(url, timeout=10) as answer:
         return answer.read().decode()
 
 
@@ -73,7 +76,7 @@ def test_one_candidate_runs_live_at_a_time_and_its_worktree_goes_when_it_stops(r
     first = web.post("/api/ui/runs/run-0001/candidates/1/live").json()
     assert first["state"] == "starting" and first["cid"] == 1
     url = waited("ready")["url"]
-    assert "Candidate 1" in page(url) and ui_live.held("run-0001", 1)
+    assert url.endswith("/orders.html") and "Candidate 1" in page(url) and ui_live.held("run-0001", 1)
 
     web.post("/api/ui/runs/run-0001/candidates/2/live")   # the second replaces the first
     second = waited("ready")
@@ -98,3 +101,78 @@ def test_one_candidate_runs_live_at_a_time_and_its_worktree_goes_when_it_stops(r
     assert not (trees / "cand-1").exists()
     with pytest.raises(OSError):
         page(url)
+
+
+def test_a_revision_accepted_while_the_live_server_stops_keeps_its_worktree(run, monkeypatch):
+    """The stop reads the candidate as finished and waits; meanwhile a revision starts and its builder edits."""
+
+    repo, trees = run
+    web, real, loaded = client(), ui_improve.load, threading.Event()
+
+    def load(name, rid):
+        found = real(name, rid)
+        if threading.current_thread().name.startswith("ui-live-"):
+            loaded.set()
+            time.sleep(1.5)
+        return found
+
+    web.post("/api/ui/runs/run-0001/candidates/1/live")
+    waited("ready")
+    monkeypatch.setattr(ui_improve, "load", load)
+    monkeypatch.setattr(ui_improve, "launch", lambda repo, run: None)
+    stopping = threading.Thread(target=ui_live.stop)
+    stopping.start()
+    assert loaded.wait(30)
+    now = ui_candidates.revise("run-0001", 1, ui_candidates.Revision(text="calmer"))
+    item = now["candidates"]["items"][0]
+    assert item["state"] == "revise"
+    tree = ui_candidates.checkout(SimpleNamespace(repo=repo, rid="run-0001"), now, item)   # the round's builder
+    (tree / "pending.txt").write_text("the builder's edit\n", encoding="utf-8")
+    stopping.join()
+    assert (tree / "pending.txt").exists()
+
+
+def test_two_starts_at_once_leave_one_server_and_a_stop_ends_it(run, monkeypatch):
+    repo, trees = run
+    real = ui_live.stopping
+
+    def slow(*args):
+        real(*args)
+        time.sleep(1)   # where the other start used to find nothing to stop as well
+
+    monkeypatch.setattr(ui_live, "stopping", slow)
+    starts = [threading.Thread(target=ui_live.start, args=("run-0001", n, SimpleNamespace(headers={})))
+              for n in (1, 2)]
+    for thread in starts:
+        thread.start()
+    for thread in starts:
+        thread.join()
+    waited("ready")
+    ui_live.stop()
+    deadline = time.monotonic() + 30
+    while any(t.name.startswith("ui-live-") for t in threading.enumerate()):
+        assert time.monotonic() < deadline, [t.name for t in threading.enumerate()]
+        time.sleep(0.3)
+    assert not any(trees.iterdir())
+
+
+def test_a_dev_server_that_exits_is_a_failure_not_ready(run):
+    repo, trees = run
+    command = f'& "{sys.executable}" -c "import threading, os; threading.Timer(3, os._exit, [0]).start(); exec(open(\'serve.py\').read())"'
+    profile = {**ui_improve.load(repo.name, "run-0001")["profile"], "command": command}
+    ui_improve.update(repo.name, "run-0001", profile=profile)
+    client().post("/api/ui/runs/run-0001/candidates/1/live")
+    waited("ready")
+    failed = waited("failed", 40)
+    assert "멈췄다" in failed["detail"] and not (trees / "cand-1").exists()
+
+
+def test_a_frame_is_refused_only_where_the_app_refuses_this_origin():
+    parent = "http://127.0.0.1:8790"
+    assert ui_live.allows({}, parent)
+    assert ui_live.allows({"Content-Security-Policy": "default-src 'self'; frame-ancestors *"}, parent)
+    assert ui_live.allows({"Content-Security-Policy": f"frame-ancestors {parent}"}, parent)
+    assert ui_live.allows({"Content-Security-Policy": "frame-ancestors http:"}, parent)
+    assert not ui_live.allows({"Content-Security-Policy": "frame-ancestors 'self'"}, parent)
+    assert not ui_live.allows({"Content-Security-Policy": "frame-ancestors 'none'"}, "")
+    assert not ui_live.allows({"X-Frame-Options": "SAMEORIGIN"}, parent)
