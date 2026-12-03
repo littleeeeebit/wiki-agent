@@ -1,0 +1,105 @@
+# ui-improve — diagnose a project's existing screens and let a person compare, revise and apply improvements
+
+What was decided with the owner is under "Decided with the owner"; the text
+follows those decisions.
+
+## Why
+
+A project's screens drift into the defaults a model falls into: the eyebrow
+over every heading, tracked capitals, one coloured word in a headline, cards
+in cards, grey text on colour, a cramped or uneven rhythm. The owner wants
+those tells gone and readability, information hierarchy, whitespace,
+typography and consistency improved, while the features, the content, the
+data and the API contracts stay as they are. A person has to see why each
+change is proposed and what it changes, side by side, and ask for another
+round as often as needed.
+
+Three kinds of work touch the same screens and are kept apart:
+
+| Axis | What it changes | Where it lives |
+| --- | --- | --- |
+| UI improvement (this plan) | Markup and styles of existing screens | `[화면 개선]` |
+| Running and shipping (Tauri, installers) | How the app starts and is delivered | `docs/plans/release`, `docs/plans/native-webview` |
+| Language or framework replacement | The stack under the screens | Its own plan, not started |
+| Maintenance refactoring and app restructuring | Code structure, not appearance | `[리팩터링]` (`docs/plans/refactor/7-purpose-modes.md`) |
+
+There is one improvement pipeline. Platforms and presets are data it reads,
+never copies of it, and no long-lived branch exists per platform or preset.
+
+## What the two reference repositories offer
+
+Read on 2026-12-03 from `Nutlope/hallmark` (MIT) and `pbakaus/impeccable`
+(Apache 2.0).
+
+| Source | Taken as a principle | Called as a tool |
+| --- | --- | --- |
+| Hallmark | Three gate tiers: Floor never ships (contrast, focus, reduced motion, invented facts, a broken phone layout), Reflex may be overruled on the record, Finish never blocks. Three redesign depths that never blend: `polish` (only what a gate names), `restyle` (the layout stays, the system changes), `full` (the composition changes too). A redesign keeps the content, the wiring, the files and the brand. `--before`/`--kept`: record every link, field, handler, test hook, heading and queried selector, and fail when one goes missing. A fresh-context reviewer. Eight render widths | Nothing |
+| Impeccable | Identity extraction before variation: one sentence of what is actually on screen, and every variant must read as the same brand. Three variants on three different primary axes (hierarchy, layout topology, typographic system, colour strategy, density, structural decomposition). Named moves (`quieter`, `bolder`, `distill`, `typeset`, `layout`, `polish`). Critique heuristics and P0–P3 audit. Live mode's pick-an-element, hot-swap and accept-to-source loop | `impeccable detect --json <url>`: 62 deterministic rules, no model, rendered-page rules when given a URL |
+
+## Decided with the owner
+
+Decided on 2026-12-03.
+
+| What | Decided |
+| --- | --- |
+| Entrance | A new focus, `[화면 개선]`, shaped like the refactoring survey: a read-only diagnosis, then candidates, then an adopted candidate runs as an ordinary task |
+| Unit | One screen (route) at a time; the diagnosis lists the screens and the person picks |
+| Depth | `polish` (default), `restyle`, `full`, chosen per task; a depth never blends into another, and a polish that finds the concept wrong recommends a deeper run instead of making one |
+| What a candidate may change | Typography, spacing and whitespace; colour, contrast and surfaces; information hierarchy and layout; copy and the empty, error and loading states the screen already has logic for. Terms and consent text are never reworded |
+| Diagnosis evidence | `impeccable detect --json` against each running route, its version pinned, telemetry off (`DO_NOT_TRACK=1`); the screenshots come from the existing harness |
+| Critic | The existing read-only critique turn (`oneshot_critique`): screenshots travel in the turn, the builder's reasoning does not |
+| Kept check | Implemented here: the rendered DOM's links, fields, buttons, test ids, headings and visible text are recorded per screen and state; a candidate that loses one is refused. The API stays held by the project's own gate and tests; no test file may change to make a candidate pass |
+| Gate tiers | Hallmark's: Floor blocks, Reflex may be waived with a recorded reason, Finish is reported only. At `polish` and `restyle` the layout gates are notes |
+| Before and after | The shooting harness (`oneshot_look`) shoots the base commit and the candidate commit at the same routes, widths, states and seed; a base shot is reused by its commit hash |
+| Widths | Eight, as Hallmark renders |
+| Where images show | Both in a question's option preview (the existing `Picture` through `/api/image`) and on a candidate card with width tabs, evidence and the diff |
+| Image to candidate | A candidate manifest: candidate id, base and candidate commits, screen, width and state keys, image paths, the finding ids it answers, the files it changed. The screen reads only the manifest |
+| Presets | No theme catalogue. A preset is a variation axis or a named move; each shows a preview of the person's own screen with that axis applied before it is picked |
+| Preset preview | The chosen screen with the axis applied, shot in a temporary worktree; cached by base commit, preset and screen |
+| Candidates per screen | Three, on three different primary axes, all inside the identity sentence; three that rhyme are redone |
+| Revision requests | Text plus pins on the before or after image; a pin's coordinates are kept in the manifest, and the next turn receives the image with the pins drawn on it |
+| Live editing | First A: the candidate's worktree runs its dev server with HMR and the app shows the running screen, so a request, a commit and a shot are one path. B, picking an element on the running screen, is a later step |
+| Candidate storage | One branch per candidate from the same base commit, with a temporary worktree only while it is built and shot; revisions are commits on that branch; the branch is deleted when adopted or dropped |
+| Apply and roll back | An adopted candidate becomes an ordinary task (gate, pull request, review loop). Before merge a round is undone with a revert commit, and each round is a checkpoint; after merge, a revert pull request. `git reset --hard` is never used |
+| Concurrency | Each candidate records its base commit and the files it touches; adopting or revising one whose files changed on the base branch since is refused with an offer to rebuild on the latest. One active improvement per screen. A worktree's turns stay single through `work._busy`. A late shot or turn result is checked against the candidate's generation and dropped if it is not current |
+| Structural change | A candidate that splits files, changes props or moves state is allowed, with a warning on its card naming what changed |
+| Links to the other axes | Three shared contracts only: the screen profile (how to start the app, its routes and seed), which the running axis fills; the identity sentence and tokens kept framework-neutral, which a replacement reads; and the kept record, which a replacement reuses as its contract check. A Tauri window is the same front build and is verified on the release axis |
+| First pull request | This plan and step 1, the read-only diagnosis |
+| Language | Progress, options and results in Korean (Orca) |
+
+## The screen profile
+
+A project's adapter has a `live_cmd` slot, but outside oneshot it holds a
+sentence for a person, not a command. The harness needs a command, a port,
+routes and, optionally, a seed. The diagnosis's first read-only turn proposes
+a profile from the project's files (the dev script, the router, an existing
+seed or fixtures); the person confirms or edits it on the card; it is stored
+under this app's `raw/`, never written into the project during diagnosis.
+
+| Field | Meaning |
+| --- | --- |
+| `command` | Starts the app; `PORT` is given in its environment |
+| `routes` | The screens, each with a name and a path |
+| `seed` | Optional API calls that fill the `full` state, in `e2e/seed.json`'s shape |
+| `states` | `as launched` always; `empty`, `full`, `loading` and `error` only where the profile supports them |
+
+## Steps
+
+| # | Step | Deliverable | Status |
+| --- | --- | --- | --- |
+| 1 | Plan and read-only diagnosis | This plan. The `[화면 개선]` focus with a repository picker. The screen profile proposal and confirmation. The base shot at eight widths through the harness. The kept record per screen and state. `impeccable detect --json` per route. The critique turn. A per-screen report on the card with its images and findings by tier. No file in the project changes | Not started |
+| 2 | Candidates | Depth and preset choice with previews of the person's own screen; the identity sentence; three candidates on three axes, each on its own branch; the manifest; the kept check; before and after pairs; the structural-change warning | Not started |
+| 3 | Compare and revise | The question preview and the candidate card; pins and text as a revision request; rounds as checkpoints | Not started |
+| 4 | Adopt and roll back | Adoption as an ordinary task; the stale-base refusal and rebuild offer; one active improvement per screen; revert of a round and revert pull request | Not started |
+| 5 | Live A | The candidate worktree's dev server with HMR shown in the app; a request lands as a commit and a fresh shot | Not started |
+| 6 | Live B | Picking an element on the running screen, three variants in place, accept to source; whether to build the overlay or call Impeccable's live mode is decided at the start of this step | Not started |
+
+## Reused and added
+
+| Part | Reused | Added |
+| --- | --- | --- |
+| Showing images | `Picture`, `/api/image`, an option's `preview` in `Questions` | The candidate card with width tabs and pins |
+| Shooting | `oneshot_look`: an owned process tree, seeded states, routes and widths | A profile for an existing project instead of oneshot's own conventions; shots keyed by commit |
+| Review | `oneshot_critique`: a read-only turn with screenshots | Hallmark's tiers in its rubric |
+| Task control | `work._busy`, the refactoring survey's stale-base refusal, specs that run as ordinary tasks | The candidate manifest and its generation check; one active improvement per screen |
+| Diagnosis | Nothing | `impeccable detect` run against a route; the kept DOM record |
