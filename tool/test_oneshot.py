@@ -288,6 +288,42 @@ def test_a_design_turn_cut_by_a_usage_limit_is_continued_on_resume_never_written
     assert Path(saved["streamed"]).exists() and not oneshot.load(rid).get("pending_answer")
 
 
+def test_a_refused_design_on_resume_has_only_the_refused_block_rewritten_over_the_saved_answer(world):
+    """vtuber-ko-dub, 2026-12-03: a rewrite was refused for one test's `depends_on`. Asking the whole design turn
+    again would make the same slip; `[재개]` checks the saved answer, then has the model fix only that block."""
+
+    def needs_m(answer, attempt):
+        modules, api = two_blocks(answer, attempt)
+        if modules.get("m") != 2:
+            raise ValueError("M1 을 고쳐라")
+        return modules, api
+
+    first = MODULES + "```oneshot-api\n{\"a\": 1}\n```\n"
+    fixes = ["```oneshot-modules\n{\"m\": 3}\n```\n", "```oneshot-modules\n{\"m\": 2}\n```\n"]
+    asked = []
+
+    def script(text):
+        asked.append(text)
+        reply = first if len(asked) == 1 else fixes[len(asked) - 2]
+        yield SimpleNamespace(kind="delta", text=reply, meta={})
+        yield SimpleNamespace(kind="done", text=reply, meta={"cost_usd": 1.0})
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", needs_m) is None
+        assert "걸린 블록만 고쳐 받는다" in oneshot.load(rid)["stopped"]["detail"] and len(asked) == 1
+        # The fix is refused too: kept whole, the saved blocks with the fixed one over them.
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", needs_m) is None
+        kept = Path(oneshot.load(rid)["pending_answer"]["streamed"]).read_text(encoding="utf-8")
+        assert oneshot.block(oneshot.whole(kept), "oneshot-modules") == {"m": 3}
+        assert oneshot.block(oneshot.whole(kept), "oneshot-api") == {"a": 1}
+        got = oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", needs_m)
+    assert got == ({"m": 2}, {"a": 1}) and len(asked) == 3
+    assert "M1 을 고쳐라" in asked[1] and "Do not write it again whole" in asked[1] and oneshot.whole(first) in asked[1]
+    assert "{\"m\": 3}" in asked[2]   # the next fix starts from the last kept answer
+    assert len(oneshot.load(rid)["answers_saved"]) == 2 and not oneshot.load(rid).get("pending_answer")
+
+
 def test_a_cut_copy_the_earlier_build_left_unlisted_is_adopted_once_and_continued(world):
     """The 2026-11-30 build kept the cut answer as `refused-design-1-<time>-streamed.txt` without listing it: the next
     design turn continues from it, and lists it, so it is never taken twice."""
