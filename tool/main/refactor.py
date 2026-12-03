@@ -270,10 +270,10 @@ def launch(repo: Path, run: dict, make: type[Worker] = Worker) -> None:
     threading.Thread(target=drive, args=(w,), daemon=True).start()
 
 
-def close_all(workers: dict | None = None) -> None:
+def close_all() -> None:
     with _lock:
-        running = list((_workers if workers is None else workers).values())
-    for w in running:
+        workers = list(_workers.values())
+    for w in workers:
         w.cancel()
 
 

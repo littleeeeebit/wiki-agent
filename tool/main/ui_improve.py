@@ -375,7 +375,8 @@ def launch(repo: Path, run: dict) -> None:
 
 
 def close_all() -> None:
-    refactor.close_all(_workers)
+    for w in list(_workers.values()):   # a copy: each worker leaves the table as it ends
+        w.cancel()
 
 
 def recover() -> None:
