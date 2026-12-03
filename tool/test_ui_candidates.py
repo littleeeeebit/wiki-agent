@@ -41,6 +41,17 @@ def test_an_element_is_lost_when_it_is_gone_or_empty_never_when_its_wording_chan
 BUTTON = '<button data-testid="go">Search</button>'
 
 
+def diagnosed(w, repo, rid: str = "run-0001") -> dict:
+    """Run `rid`'s base commit diagnosed on its one `Orders` route, ready for the identity turn."""
+
+    ui_improve.based(w, ui_improve.load(repo.name, rid))
+    ui_improve.update(repo.name, rid, phase="shoot", profile={
+        "command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/"}], "note": ""})
+    ui_improve.shot(w, ui_improve.load(repo.name, rid))
+    return ui_improve.update(repo.name, rid, phase="identity", candidates={
+        "screen": "Orders", "depth": "polish", "identity": "", "items": []})
+
+
 def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_they_keep_everything(tmp_path):
     """The base commit's diagnosis, then the identity turn and three builder turns. The first builder drops the
     search button and edits a test; the test file is put back and the candidate goes back until the button is on
@@ -83,13 +94,7 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
          patch.object(ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}"):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         w = ui_improve.Worker(repo, run)
-        run = ui_improve.based(w, ui_improve.load(repo.name, run["id"]))
-        ui_improve.update(repo.name, run["id"], phase="shoot", profile={
-            "command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/"}], "note": ""})
-        run = ui_improve.shot(w, ui_improve.load(repo.name, run["id"]))
-        run = ui_improve.update(repo.name, run["id"], phase="identity", candidates={
-            "screen": "Orders", "depth": "polish", "identity": "", "items": []})
-        run = ui_candidates.identified(w, run)
+        run = ui_candidates.identified(w, diagnosed(w, repo))
         while run["phase"] == "build":
             run = ui_candidates.built(w, run)
         built = run
@@ -139,8 +144,10 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_takes_an_unused_
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
          patch.object(query, "current_repo", return_value=repo), \
          patch.object(ui_candidates, "current_repo", return_value=repo):
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, "run-0001"), {
-            "id": "run-0001", "created": 0, "state": "running", "phase": "shoot", "screens": screens})
+            "id": "run-0001", "created": 0, "state": "running", "phase": "shoot", "screens": screens,
+            "base": head.strip(), "branch": "main"})
         url = "/api/ui/runs/run-0001/candidates"
         assert web.post(url, json={"screen": "Home"}).status_code == 409   # the diagnosis is not done
         ui_improve.update(repo.name, "run-0001", state="done", phase="done")

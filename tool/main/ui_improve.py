@@ -454,6 +454,10 @@ def mine(repo: Path, rid: str) -> dict:
 
 
 def live(repo: Path, run: dict) -> dict:
+    """The run as listed: its worker's live phase, and the state of the task its adopted candidate became."""
+
+    if task := ((run.get("candidates") or {}).get("adopted") or {}).get("task"):
+        run = {**run, "task": (specs.load(repo.name, task) or {}).get("state", "지워짐")}
     with _lock:
         w = _workers.get((repo.name, run["id"]))
     return {**run, "live": w.live() or {"phase": w.phase}} if w else run

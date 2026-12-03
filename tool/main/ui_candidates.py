@@ -153,6 +153,20 @@ def revise_text(run: dict, screen: dict, item: dict, kept: dict) -> str:
             + "\n\n" + held(kept) + "\n\nChange the source in this worktree to do what they asked. " + BLOCK)
 
 
+def rebuild_text(run: dict, screen: dict, item: dict, kept: dict, diff: str) -> str:
+    """A candidate whose files changed on the base branch, which did not move onto the latest commit as it was."""
+
+    asked = [r["request"]["text"] for r in item.get("rounds", []) if r.get("request") and r["request"]["text"]]
+    return (f"Rebuild candidate {item['id']} of {where(screen)} on the latest code in this worktree. It was made on "
+            "an older commit as the change below; the files it touched have changed since, so it does not apply as "
+            "it is. Make the same change on this code, keeping what the latest code changed.\n\n"
+            f"Identity, which it keeps: {run['candidates']['identity']}\n\nIts axis `{item['preset']}`: "
+            f"{PRESETS[item['preset']]}. Its last summary: {item.get('summary', '')}\n\n"
+            + ("The person's requests it went through:\n\n" + "\n".join(f"- {a}" for a in asked) + "\n\n"
+               if asked else "")
+            + f"The change on the older commit:\n\n```diff\n{diff}\n```\n\n" + held(kept) + "\n\n" + BLOCK)
+
+
 def repair_text(item: dict) -> str:
     return ("\n\nYou already made a change for this, and it is not finished:\n\n"
             + "\n".join(f"- {p}" for p in item["problems"])
@@ -252,12 +266,35 @@ def committed(path: Path, item: dict) -> tuple[str, list[str]]:
     return refactor.git(path, "rev-parse", "HEAD"), back
 
 
+def restored(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict, dict]:
+    """Back to round `back` as a new round: one commit reverting every round after it, so nothing conflicts and
+    each earlier commit stays where it was."""
+
+    back = item["rounds"][item["request"]["back"]]
+    refactor.git(path, "revert", "--no-edit", "--no-commit", f"{back['commit']}..HEAD")
+    committed(path, item)
+    return put(w, run, item, state="built", commit=refactor.git(path, "rev-parse", "HEAD"),
+               branch=branch_of(w.rid, item), summary=back["summary"], answers=back["answers"])
+
+
+def moved(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict, dict]:
+    """A candidate's commits since its old base, picked onto the run's new base; on a conflict, the builder
+    rebuilds the change (`rebuild_text`)."""
+
+    old = item["old"]
+    if specs.sh(["git", "cherry-pick", f"{old['base']}..{old['commit']}"], path, 300).returncode:
+        specs.sh(["git", "cherry-pick", "--abort"], path, 60)
+        return put(w, run, item, state="revise")
+    return put(w, run, item, state="built", commit=refactor.git(path, "rev-parse", "HEAD"),
+               branch=branch_of(w.rid, item))
+
+
 def built(w: ui_improve.Worker, run: dict) -> dict:
     """The next candidate not done, to the end: its turn, its commit, its shots, its kept check — repaired until
     nothing it must keep is lost."""
 
     c = run["candidates"]
-    item = next((i for i in c["items"] if i["state"] != "done"), None)
+    item = next((i for i in c["items"] if i["state"] not in ("done", "dropped")), None)
     if item is None:
         return w.note(phase="done", state="done")
     screen = screen_of(run)
@@ -269,9 +306,16 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
         len(item.get("rounds", [])))
     folder.mkdir(parents=True, exist_ok=True)
     while item["state"] != "done":
+        if item["state"] == "restore":
+            run, item = restored(w, run, item, path)
+        if item["state"] == "rebuild":
+            run, item = moved(w, run, item, path)
         if item["state"] in ("queued", "revise", "repair"):
             # A round's task travels with each of its turns, its repairs too: every turn is a fresh session.
-            if item.get("request"):
+            if item.get("old"):
+                task, images = rebuild_text(run, screen, item, kept[str(ui_improve.KEPT_AT)], refactor.git(
+                    path, "diff", item["old"]["base"], item["old"]["commit"])), seen(screen)
+            elif item.get("request"):
                 task = revise_text(run, screen, item, kept[str(ui_improve.KEPT_AT)])
                 if item["request"]["pins"] and not item["request"].get("drawn"):
                     run, item = put(w, run, item, request={**item["request"], "drawn": drawn(w, screen, item, folder)})
@@ -307,7 +351,7 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
         rounds = [*item.get("rounds", []), {"n": len(item.get("rounds", [])), "commit": item["commit"],
                                             "summary": item["summary"], "answers": item["answers"],
                                             "request": item.get("request"), **done}]
-        run, item = put(w, run, item, state="done", problems=[], rounds=rounds, **done,
+        run, item = put(w, run, item, state="done", problems=[], rounds=rounds, old=None, **done,
                         kept={k: len(v) for k, v in record[str(ui_improve.KEPT_AT)].items()})
     specs.sh(["git", "worktree", "remove", "--force", str(path)], w.repo, 120)
     return run
@@ -340,11 +384,40 @@ class Revision(BaseModel):
     pins: list[Pin] = []
 
 
+def stale(repo: Path, run: dict, item: dict) -> None:
+    """Refuses a candidate whose files changed on the run's base branch since its base commit, and records the
+    latest commit, which `[최신에서 다시 만들기]` moves the run onto. Run outside `_files`: it fetches."""
+
+    branch = run.get("branch") or "main"
+    specs.sh(["git", "fetch", "-q", "origin", branch], repo, 120)   # offline, the local branch is the latest known
+    tip = next((out.stdout.strip() for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}")
+                if not (out := specs.sh(["git", "rev-parse", "--verify", "--quiet", ref], repo, 30)).returncode), "")
+    if not tip or tip == run["base"]:
+        return
+    changed = set(refactor.git(repo, "-c", "core.quotepath=off", "diff", "--name-only", run["base"], tip).splitlines())
+    if files := sorted(changed & set(item.get("files", []))):
+        ui_improve.update(repo.name, run["id"], stale={"tip": tip, "files": files})
+        raise HTTPException(409, f"기준 브랜치 `{branch}` 에서 이 후보가 고친 파일이 바뀌었다 ({', '.join(files)}) — "
+                                 "[최신에서 다시 만들기] 로 후보를 최신 위로 옮긴다")
+
+
 def ready(repo: Path, rid: str) -> dict:
     run = ui_improve.mine(repo, rid)
     if run["state"] != "done":
         raise HTTPException(409, "진단이 끝난 뒤, 후보가 다 만들어진 뒤에만 시작한다")
+    if (run.get("candidates") or {}).get("adopted"):
+        raise HTTPException(409, "이 화면의 후보는 이미 채택했다")
     return run
+
+
+def finished(repo: Path, rid: str, cid: int) -> tuple[dict, dict]:
+    """A finished run and its candidate `cid`, built and not dropped."""
+
+    run = ready(repo, rid)
+    item = next((i for i in (run.get("candidates") or {"items": []})["items"] if i["id"] == cid), None)
+    if item is None or item["state"] != "done":
+        raise HTTPException(409, "다 만들어진 후보만 고친다")
+    return run, item
 
 
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates")
@@ -389,12 +462,10 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
     next round: a commit on the candidate's branch, shot and checked as the first was."""
 
     repo = current_repo()
+    stale(repo, *finished(repo, rid, cid))
     with ui_improve._files:
-        run = ready(repo, rid)
-        c = run.get("candidates") or {"items": []}
-        item = next((i for i in c["items"] if i["id"] == cid), None)
-        if item is None or item["state"] != "done":
-            raise HTTPException(409, "다 만들어진 후보만 고친다")
+        run, item = finished(repo, rid, cid)
+        c = run["candidates"]
         if not body.text.strip() and not body.pins:
             raise HTTPException(400, "요청 글을 적거나 그림에 핀을 찍어라")
         if any(p.width not in ui_improve.WIDTHS for p in body.pins):
