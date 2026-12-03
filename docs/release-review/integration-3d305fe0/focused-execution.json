@@ -1,0 +1,43 @@
+{
+  "testedCommit": "8cda0a3366c9af2d5341d8c5dc119bde11b1778e",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "python-focused",
+      "argv": [
+        "<python>\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tool/test_oneshot_spec.py",
+        "tool/test_oneshot_fix.py",
+        "tool/test_oneshot_front_build.py::test_the_grant_opens_the_worktrees_adapter_only_while_a_build_turn_runs",
+        "-n",
+        "0",
+        "--junitxml=<repo>\\docs\\release-review\\integration-3d305fe0\\pytest.xml"
+      ],
+      "startedAt": "2026-12-03T22:15:54.329069+00:00",
+      "finishedAt": "2026-12-03T22:16:26.975300+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/integration-3d305fe0/python-focused.log",
+      "stdoutSha256": "cd571adbc73f2dc5be5efb534645a3efa8b73fb9fa7b3facd9e474dab66e026a"
+    },
+    {
+      "name": "debt",
+      "argv": [
+        "<python>\\python.exe",
+        "tool/debt.py",
+        "check"
+      ],
+      "startedAt": "2026-12-03T22:16:26.975581+00:00",
+      "finishedAt": "2026-12-03T22:16:29.218850+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/integration-3d305fe0/debt.log",
+      "stdoutSha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    }
+  ],
+  "redactions": "Repository/Python installation paths replaced. Text uses UTF-8, LF and normalized trailing whitespace. Native bytes and browser account records are synthetic."
+}
