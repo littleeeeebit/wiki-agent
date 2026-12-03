@@ -363,9 +363,15 @@ async fn package_prepare(app: AppHandle, version: String) -> Result<(), String> 
 async fn package_install(app: AppHandle, version: String) -> Result<(), String> {
     if UPDATING.swap(true, Ordering::SeqCst) { return Err("다른 창에서 업데이트 중이다".into()); }
     let result = (|| {
-        let (update, bytes) = replace_prepared(&app, None)
-            .filter(|(update, _)| update.version == version)
-            .ok_or("검증된 다운로드가 없다. 업데이트를 다시 받으세요")?;
+        let (update, bytes) = {
+            let state = app.state::<PreparedUpdate>();
+            let mut prepared = state.0.lock().unwrap();
+            if prepared.as_ref().is_none_or(|(update, _)| update.version != version) {
+                return Err("선택한 버전의 검증된 다운로드가 없습니다. 준비된 버전을 다시 확인하세요".into());
+            }
+            prepared.take().unwrap()
+        };
+        let _ = app.emit("package-prepared", ());
         let path = pending_update(&app);
         let temp = path.with_extension("new");
         std::fs::write(&temp, &version).and_then(|()| std::fs::rename(temp, path))

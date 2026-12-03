@@ -414,7 +414,7 @@ def main():
         assert page.evaluate("window.__updateCalls.filter(c => c.command === 'package_install').map(c => c.args.version)") == ["0.1.8"]
         update_observations.append({"replacementChoice": "0.1.8", "failedReplacementKept": "0.1.7",
                                     "retryPrepared": "0.1.8", "cancelKept": "0.1.8", "installedVersion": "0.1.8", "workContinued": True})
-        for outcome in ("busy-retained", "replacement-finished", "consumed-refusal"):
+        for outcome in ("busy-retained", "replacement-finished", "stale-confirmation", "consumed-refusal"):
             page.close()
             page = page_of(context, errors)
             page.goto(origin + "/?page=updates")
@@ -442,7 +442,12 @@ def main():
             elif outcome == "consumed-refusal":
                 fail_prepare()
                 page.evaluate("window.__fixtureInstallError = true")
-            page.once("dialog", lambda dialog: dialog.accept())
+            def confirm(dialog):
+                if outcome == "stale-confirmation":
+                    update_action("package_prepare", native["pending"])
+                dialog.accept()
+
+            page.once("dialog", confirm)
             install.click()
             if outcome == "replacement-finished":
                 page.wait_for_function("typeof window.__resolveInstall === 'function'")
@@ -451,7 +456,7 @@ def main():
                 expect(page.get_by_role("status").filter(has_text="서명 확인을 마친 0.1.8")).to_be_visible()
                 reads = page.evaluate("window.__updateCalls.filter(c => c.command === 'package_prepared').length")
                 page.evaluate("window.__fixtureHoldInstall = false; window.__resolveInstall()")
-            message = "fixture consumed refusal" if outcome == "consumed-refusal" else "fixture busy refusal"
+            message = {"consumed-refusal": "fixture consumed refusal", "stale-confirmation": "fixture version mismatch"}.get(outcome, "fixture busy refusal")
             page.get_by_role("alert").filter(has_text=message).wait_for()
             page.wait_for_function("before => window.__updateCalls.filter(c => c.command === 'package_prepared').length > before", arg=reads)
             if outcome == "consumed-refusal":
@@ -459,7 +464,7 @@ def main():
                 assert native["prepared"] is None
                 expected = None
             else:
-                expected = "0.1.8" if outcome == "replacement-finished" else "0.1.7"
+                expected = "0.1.8" if outcome in ("replacement-finished", "stale-confirmation") else "0.1.7"
                 expect(install).to_be_enabled()
                 expect(page.get_by_role("status").filter(has_text=f"서명 확인을 마친 {expected}")).to_be_visible()
                 if outcome == "busy-retained":
@@ -486,7 +491,7 @@ def main():
         browser.close()
     (OUT / "measurements.json").write_text(json.dumps(measurements, indent=2) + "\n", encoding="utf-8")
     (OUT / "update-observations.json").write_text(json.dumps(update_observations, indent=2) + "\n", encoding="utf-8")
-    print("PASS: settings, three install-refusal boundaries, verification across reopening, replacement retry, overlapping checks, late replies and exact-version confirmation")
+    print("PASS: settings, four install-refusal outcomes, verification across reopening, replacement retry, overlapping checks, late replies and exact-version confirmation")
 
 
 if __name__ == "__main__":

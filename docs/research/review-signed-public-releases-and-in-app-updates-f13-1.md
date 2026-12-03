@@ -239,7 +239,7 @@ Add a deterministic regression with process-owned simulated native state that im
 
 ## Result
 
-pending — the fix records what it observed here, with the tests and the commit.
+Implementation experiment, still a draft and not independently verified: at regression commit `4abf711c139c9787ed0587e01e91ad278b881860`, `preferences_browser.py::main` failed waiting for an authoritative cache reread after the busy refusal, and `prepared_version_reads_preserve_the_native_cache_offline` failed because a wrong-version install removed the replacement. With the repair, the browser passed four settlement outcomes: retained old bytes after busy refusal and failed replacement, a completed replacement before refusal delivery, stale confirmation, and failure after consumption. It checked exact request versions, same-window offline recovery, no extra preparation or discovery, and exact-version retry. The Windows native test passed busy refusal and four nonmatching request forms without consumption or notification, then exercised matching consumption followed by a deliberately blocked recovery-record write; no installer ran. These local observations support the proposed reconciliation hypothesis. The fixed source revision, machine outputs, build identities and source comparisons are pinned in `docs/release-review/round20/index.json`; the failing baseline outputs are retained separately in that packet. [C3, C7, C8, C9]
 
 ## Unresolved limits
 

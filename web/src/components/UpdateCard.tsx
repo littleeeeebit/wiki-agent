@@ -185,9 +185,9 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
       setPrepared(''); setProgress('Windows 설치 프로그램을 여는 중…')
       await invoke('package_install', { version: prepared })
     } catch (err) {
-      if (mine === generation.current) { setProgress(''); setError(`설치를 시작하지 못했습니다: ${String(err)}. 다시 다운로드하거나 앱을 다시 여세요.`) }
+      if (mine === generation.current) { setProgress(''); setError(`설치를 시작하지 못했습니다: ${String(err)}. 아래 준비 상태를 확인한 뒤 다시 시도하세요.`) }
     }
-    finally { if (mine === generation.current) setBusy(false) }
+    finally { if (mine === generation.current) { await readPrepared(mine); setBusy(false) } }
   }
   if (!windowed) return <section aria-label="설치 업데이트" className="border-t border-sidebar-border p-3 text-[12.5px]">
     <Btn onClick={() => void openPreferences('updates').catch((e) => setError(String(e)))}>{update?.available ? `새 버전 ${update.version}` : '업데이트 확인'}</Btn>

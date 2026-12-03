@@ -19,9 +19,15 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
     });
     let mut context = tauri::generate_context!();
     context.config_mut().plugins.0.insert("updater".into(), serde_json::json!({"pubkey": "fixture"}));
+    let data = std::env::temp_dir().join(format!("wiki-agent-cache-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&data).unwrap();
+    // A file blocks recovery-record creation, so matching installation fails before any installer runs.
+    std::fs::write(data.join("raw"), b"fixture").unwrap();
     let app = tauri::Builder::default().any_thread()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PreparedUpdate::default())
+        .manage(Layout { root: data.clone(), data: data.clone() })
         .build(context).unwrap();
     assert_eq!(package_prepared(app.handle().clone()), None);
     let updater = app.updater_builder().no_proxy().timeout(Duration::from_secs(3))
@@ -61,9 +67,12 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
         assert_eq!(received.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
         assert!(!UPDATING.load(Ordering::SeqCst));
     }
-    let (_, bytes) = replace_prepared(app.handle(), None).unwrap();
-    assert_eq!(bytes, b"new fixture payload");
+    let consumed = tauri::async_runtime::block_on(package_install(app.handle().clone(), "9.0.2".into()));
+    assert!(consumed.unwrap_err().contains("업데이트 복구 기록을 저장하지 못했습니다"));
     assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), None);
     assert_eq!(package_prepared(app.handle().clone()), None);
+    assert!(!UPDATING.load(Ordering::SeqCst));
     app.unlisten(listener);
+    std::fs::remove_file(data.join("raw")).unwrap();
+    std::fs::remove_dir(data).unwrap();
 }
