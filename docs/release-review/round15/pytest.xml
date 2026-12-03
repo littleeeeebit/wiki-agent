@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testsuites>
+  <testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5" time="8.601" timestamp="2026-12-03T11:40:50.370098+09:00">
+    <testcase classname="tool.test_oneshot_build" name="test_the_tree_goes_back_with_the_ordinary_closings_before_the_turn_ends" time="0.848" />
+    <testcase classname="tool.test_oneshot_front_build" name="test_the_grant_opens_the_worktrees_adapter_only_while_a_build_turn_runs[model_error]" time="0.692" />
+    <testcase classname="tool.test_oneshot_front_build" name="test_the_grant_opens_the_worktrees_adapter_only_while_a_build_turn_runs[owner_stop]" time="0.849" />
+    <testcase classname="tool.test_oneshot_front_build" name="test_the_grant_opens_the_worktrees_adapter_only_while_a_build_turn_runs[refused_check]" time="0.963" />
+    <testcase classname="tool.test_oneshot_owner_data" name="test_a_refusal_whose_count_cannot_be_saved_leaves_the_turns_end_its_stop_and_reason" time="3.659" />
+  </testsuite>
+</testsuites>
