@@ -1,7 +1,7 @@
 """oneshot S7's critique and R3: a read-only critic that sees the screenshots, the stop rule, and the final sheet.
 
 `docs/plans/oneshot/4-frontend.md` ("Critique", "Fix and repeat", "R3") is the design. The critic is a
-separate read-only Claude turn whose screenshots travel in the turn itself (`ChatSession.say(images=...)`);
+separate read-only turn, Claude or Codex, whose screenshots travel in the turn itself (`ChatSession.say(images=...)`);
 it never sees the builder's reasoning. A round is clean when neither the harness nor the critic found
 anything high. Two clean rounds in a row open R3; six rounds with high findings left stop with `critique`.
 """
@@ -37,7 +37,7 @@ router = APIRouter()
 
 
 def critic() -> dict:
-    """The critic's model: Claude, the one provider whose turns carry images."""
+    """The critic's default model; the run's `critic` model replaces it, a Codex one included (plan 21b)."""
 
     return {"model": "opus", "effort": "high"}
 
@@ -103,10 +103,6 @@ def critique_text(spec: dict, look: dict, shown: list[Path]) -> str:
 def critique(repo: str) -> None:
     """One critique round, holding the worktree on the HEAD the build and its shots passed, as the backend
     review does: a tree that moved goes back to the build's checks, and so does a round with shots missing."""
-
-    if oneshot.codex_role("critic"):
-        oneshot_spec.store(repo).stop("critique", "비평가는 그림을 받는 Claude 세션이어야 한다")
-        return
 
     def body(store, spec, tree):
         o = spec["oneshot"]

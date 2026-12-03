@@ -28,8 +28,8 @@ from common import errorlog, masked
 from common.powershell_syntax import syntax
 from fastapi import HTTPException
 
-from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_needs, oneshot_owner_data, oneshot_spec,
-               refactor_run, runtime, specs, work)
+from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
+               oneshot_needs, oneshot_owner_data, oneshot_spec, oneshot_switch, refactor_run, runtime, specs, work)
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -88,20 +88,26 @@ class Turn(work.Run):
             return
         self.ended.set()
         done = next((e for e in self.events if e["kind"] == "done"), None) or {}
-        error = next((e["text"] for e in reversed(self.events) if e["kind"] == "error"), "") or "완료된 답이 없다"
+        # A failed Claude result comes as `done` with `error` (a logged-out CLI's too); a refusal's carries an answer.
+        error = next((e["text"] for e in reversed(self.events) if e["kind"] == "error" or e["kind"] == "done" and (
+            e.get("meta") or {}).get("error") and not e["meta"].get("refused")), "") or "완료된 답이 없다"
         store = oneshot_spec.store(self.repo)
         with oneshot._lock:
             current = store.get()
             mine = (current.get("inflight") or {}).get("turn") == self.token
+            own = getattr(self, "stop_detail", None)   # a check's own; else the turn's failure, a lost provider's too
             stop = {"working": None, "stopped": {   # in the same save as its charge: never one without the other
-                "reason": "restart" if runtime.stopping.is_set() else "block",
-                "detail": getattr(self, "stop_detail", None) or f"작업 턴이 멈췄다 — {error}",   # a check's own
+                **({"reason": "restart"} if runtime.stopping.is_set() else
+                   {"reason": "block"} if own else oneshot_lost.reason(error)),
+                "detail": own or f"작업 턴이 멈췄다 — {error}",
                 "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
             store.put(**({"inflight": None} if mine else {}), **stop,
                       spend=charged(current.get("spend"), self.stage, self.codex,
                                     (done.get("meta") or {}).get("cost_usd"), time.time() - self.started_at))
             if mine:   # the owner answered the turn's question as it ended: the answer goes in now
                 owner().answered(store)
+        if mine and self.checked and self.stage == "build":   # the log copies its note named are read (plan 15b)
+            oneshot_logs.removed(self.repo)
 
     def unsent(self) -> None:
         """`work.begin` refused the turn before it took it: no model ran, so nothing is charged."""
@@ -273,15 +279,19 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         cfg = oneshot.role_config("build", store)
         chat = work.session(path, cfg["model"], cfg["effort"], False, "build")   # a build session, marked (plan 15a)
         turn = Turn(chat, repo, stage, codex)
+        lead = oneshot_switch.lead(store, "build")   # read while the stop it names is still saved (plan 21a)
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
-            store.put(working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
+            store.put(answering={**(store.get().get("answering") or {}), "build": {"model": cfg["model"], "effort": cfg["effort"]}},
+                      working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
                       inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
-                      sent_refusal=due and {**due, "turn": turn.token}, owner_note=None)
+                      sent_refusal=due and {**due, "turn": turn.token}, owner_note=None,
+                      **({"defects_pending": []} if stage in ("build", "build-front") else {}))   # carried (`told`)
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat)   # watched from the send on
-        work.begin(path, chat, text, release, turn)
+        work.begin(path, chat, lead + text, release, turn)
+        oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
         try:
             if turn is not None:
@@ -830,16 +840,21 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     specs.note(run, why)
     run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
     was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
-    attempts = int(was.get("attempts") or 0) + (type(why) is str and (stage != "build" or was.get("turn_head") != now))
-    store.put(attempts=attempts)   # `working` stays until the turn goes: a restart in between is recovered
-    if attempts >= MAX_ATTEMPTS or run.halt.is_set():
+    count = oneshot_escalate.counted(was, "attempts", why) if type(why) is str and (
+        stage != "build" or was.get("turn_head") != now) else {"attempts": int(was.get("attempts") or 0)}
+    attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
+    store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
+    if run.halt.is_set():
         store.stop(stop, why)
+        return None
+    if attempts >= MAX_ATTEMPTS:   # the same reason: its cause researched and the build sent on, never parked
+        oneshot_escalate.stuck(repo, store, "check", stage, why, stop)
         return None
     from . import oneshot_answers as sent   # it imports this module
     due, more = sent.carried(was, run)   # the refusal this turn was sent, bound now while it holds the tree
-    text = sent.composed(masked(   # as composed: a value can span the words
-        f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again"
-        + (f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if type(why) is str else "."), hide) + more, due)
+    text = sent.composed(masked(   # as composed: a value can span the words; the machine's section again, as a
+        f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again"   # resend can open a
+        + (f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if type(why) is str else "."), hide) + more + oneshot_owner_data.resources_text(spec), due)   # noqa: E501 — new chat
     return unless_stopped(run, repo, lambda: send(repo, stage, text))
 
 
@@ -929,7 +944,7 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     every node id pinned at the tests commit passing: then the run moves to the backend review."""
 
     o = spec["oneshot"]
-    from . import oneshot_answers as sent, oneshot_measure   # they import this module
+    from . import oneshot_answers as sent, oneshot_measure, oneshot_smoke   # they import this module
     if why := sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final) or pinned(path, o):
         return why
     try:
@@ -942,8 +957,9 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     if not verdict["ok"]:
         return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path)) \
-            or oneshot_measure.serve_check(path, run, spec) or (recorded := sent.passed(path, o, answers)) \
-            and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check and `passed`'s Git read ran
+            or oneshot_measure.serve_check(path, run, spec) or oneshot_smoke.smoked(path, run, spec) \
+            or (recorded := sent.passed(path, o, answers)) \
+            and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
         return why   # the watch is judged last, before the stage is saved
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,

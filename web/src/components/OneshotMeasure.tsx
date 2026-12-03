@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
+import { SwitchModels } from '@/components/OneshotModels'
 import { Track } from '@/components/OneshotTrack'
 import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type SpecView, type Step } from '@/lib/oneshot'
 
@@ -47,6 +48,10 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       {view.stopped && (
         <p role="alert" className="rounded-md bg-wait/10 px-3 py-2">{view.stopped.detail}</p>
       )}
+      {view.switchable && (   // a repair after this stop may want another build model (plan 21a)
+        <div className="flex"><SwitchModels current={view.oneshot.models} lost={view.lost} busy={busy}
+          save={(models) => act(() => api.switchModels(repo, models))} /></div>
+      )}
       {m.error && (
         <div role="alert" className="flex flex-col items-start gap-2 rounded-md bg-destructive/10 px-3 py-2">
           <p>실측 계획을 읽지 못했다 — {m.error}</p>
@@ -74,7 +79,9 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
               : '서버가 이 PC 에서 백엔드를 띄워 사람이 필요 없는 항목을 혼자 잰다.'}
               {' '}통과하지 못한 항목은 이 단계 안에서 빌드 에이전트가 고치고, 서버가 다시 잰다. 모두 통과하면 주인 실측을 한 번 부른다.</p>
           )}
-          <p className="text-muted-foreground">한 번에 약 {m.plan.measure.minutes}분 걸린다. 진짜 서비스로 아래를 잰다.</p>
+          <p className="text-muted-foreground">진짜 서비스로 실제 입력 전체를 잰다. 에피소드 {m.plan.episodes.length}개를 차례로 돌고,
+            실패한 에피소드에서 멈춘다. 고친 뒤에는 그 에피소드부터 다시 재고, 끝까지 통과하면 처음부터 한 번 더 잰다.
+            {m.episode_from && <> 다음 실측은 <span className="font-mono">{m.episode_from}</span>부터 시작한다.</>}</p>
           <Metrics run={current} plan={m.plan.metrics} />
           <div className="flex flex-wrap items-center gap-3">
             <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting}
@@ -109,10 +116,11 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const now = useNow(run ? 1000 : 0)
   if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'build'
     ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
-    : 'PR #1 초안을 올리는 중이다.'}</p></section>
-  const minutes = plan?.measure.minutes ?? 0
+    : view.working === 'research'
+      ? '같은 이유로 수리가 계속 막혀, 서버가 딥서칭으로 원인을 찾는 중이다. 끝나면 그 답을 들고 빌드 에이전트가 바로 다시 고친다.'
+      : 'PR #1 초안을 올리는 중이다.'}</p></section>
+  const episode = plan?.episodes.find((e) => e.id === run?.episode)
   const gone = run ? Math.max(0, Math.floor(now / 1000 - run.ts)) : 0
-  const late = !!run?.cut && now / 1000 > run.cut - 300   // the script past its planned minutes, by its own clock
   const measured = (plan?.metrics ?? []).filter((x) => owner || !x.person)
   return (
     <section aria-label="실측 중" className={BOX}>
@@ -123,15 +131,16 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
       </div>
       {run ? (
         <p className="tabular-nums">
-          {clock(run.ts)}에 시작 · {span(gone)} 지났다{minutes > 0 && <> · 보통 약 {minutes}분 걸린다</>}
+          {clock(run.ts)}에 시작 · {span(gone)} 지났다
+          {episode && <> · 에피소드 <span className="font-mono">{episode.id}</span> — {episode.what}</>}
           {run.ended ? ' · 재기는 끝났고 프로그램을 닫고 결과를 모으는 중' : run.cut ? ''
             : run.gpu != null ? ` · GPU 대기 중 — ${typeof run.gpu === 'number' ? `앞에 ${run.gpu}개` : run.gpu}`
             : ' · 프로그램을 띄우는 중'}
-          {late && run.cut && <span className="text-wait"> — 예상보다 오래 걸린다. {clock(run.cut)}까지 끝나지 않으면 서버가 끊고 실패로 센다.</span>}
+          {episode && run.cut && !run.ended && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}
         </p>
       ) : <p>PR #1 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
       <p>{!owner ? (plan?.app
-        ? 'PC 프로그램 창이 wiki-agent 가 도는 PC 화면에 뜬다. 서버가 혼자 재는 중이니 창을 닫거나 조작하지 않는다. 보고 들을 수만 있다. 할 일은 없다.'
+        ? 'PC 프로그램 창이 이 화면에 떠서 돈다. 소리는 설정의 「실측 프로그램 소리 끄기」를 따른다. 서버가 혼자 재는 중이라 할 일은 없다.'
         : '서버가 백엔드를 띄워 혼자 잰다. 할 일은 없다.')
         : run?.ended ? '재기는 끝났다. 더 할 일은 없다. 결과가 뜨기를 기다린다.'
           : !run?.cut ? '아직 할 일은 없다. 실측이 시작되면 이 줄이 바뀐다.'
@@ -250,6 +259,7 @@ const verdictDue = (r: MeasureRun) => r.status === 'owner' && r.mode === 'owner'
 
 const said = (r: MeasureRun) => (r.owner ? (r.owner.approve ? '주인 승인' : '주인 거절')
   : r.status === 'owner' ? (r.mode === 'owner' ? '판정 기다림' : '판정하지 않음 — 자동 실측부터 다시') : r.status === 'passed' ? '자동 실측 통과 — 주인 실측 차례'
+    : r.status === 'episodes' ? `${r.from ?? ''}부터 통과 — 처음부터 전체를 다시 잰다`
     : r.status === 'input' ? '넣은 값이 틀렸다고 함 — 주인에게 묻는다' : r.status === 'stale' ? '판정하지 않음'
       : r.mode === 'auto' ? '자동 실측 실패 — 빌드가 고친다' : '실패 — 빌드가 고친다') + (r.comment_error ? ` · ${r.comment_error}` : '')
 
@@ -260,6 +270,10 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
     <section aria-label="실측 결과" className={BOX}>
       <h2 className="text-[15px] font-semibold">3. 결과 — {run.n}회째 · {said(run)}</h2>
       {run.error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2">{run.error}</p>}
+      {!!run.episodes?.length && (
+        <p className="tabular-nums">에피소드: {run.episodes.map((e) => `${e.id} ${e.ok ? '통과' : '실패'}`).join(' → ')}
+          {run.episode && <> · <span className="font-mono">{run.episode}</span>에서 멈췄다</>}</p>
+      )}
       {run.notes && <p className="whitespace-pre-wrap">{run.notes}</p>}
       {!!run.clips?.length && (
         <div className="flex flex-col gap-2">

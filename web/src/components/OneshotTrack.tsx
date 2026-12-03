@@ -3,7 +3,7 @@ import { Reply } from '@/components/Agent'
 import { Btn } from '@/components/Modal'
 import { Split, Title } from '@/components/OneshotSpec'
 import { getSwitch, modeOf, type Switch, type TranslationMode } from '@/lib/api'
-import { api, stageLabel, type Answered,type Critique, type Inflight, type Review, type SpecView } from '@/lib/oneshot'
+import { api, stageLabel, type Answered,type Critique, type Inflight, type Research, type Review, type SpecView } from '@/lib/oneshot'
 import { useWork } from '@/lib/work'
 import { cn } from '@/lib/utils'
 
@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
  *  against the server's caps, each review and critique with its findings, and what the run has spent. A stopped
  *  run shows the same, under its reason and `[재개]`, so why it stopped is read off what happened. */
 export function Track({ view, halt, post, apply }: {
-  view: SpecView; halt?: ReactNode; post?: (text: string, asked?: Answered[], turn?: string) => Promise<boolean>
+  view: SpecView; halt?: ReactNode; post?: (text: string, asked?: Answered[], turn?: string, defect?: boolean) => Promise<boolean>
   apply?: () => Promise<boolean>
 }) {
   const o = view.oneshot
@@ -21,7 +21,8 @@ export function Track({ view, halt, post, apply }: {
     <Split label={`${stageLabel(view.stage, kinds)} 진행`} sideLabel="기록" side={<Record view={view} />}>
       <div className="flex flex-col gap-5 px-10 pt-5 pb-8 max-[1500px]:px-7 max-[560px]:px-4">
         {halt}
-        {o.inflight && <Now inflight={o.inflight} kinds={kinds} />}
+        {view.proposal && <Proposal repo={view.repo} proposal={view.proposal} />}
+        {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
         <Log path={view.worktree ?? ''} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
           onSend={TELLS.includes(view.stage) ? (text, asked, turn) => void (post ?? ((t: string, a?: Answered[], n?: string) =>
@@ -46,10 +47,14 @@ const HARD = ['kind', 'rekind', 'fake']
  *  passes its own, so the view the server answers with shows the rewrite starting at once; it resolves false when
  *  the server refused, and the words stay in the box. */
 export function Tell({ view, post, apply }: {
-  view: SpecView; post?: (text: string) => Promise<boolean>; apply?: () => Promise<boolean>
+  view: SpecView; post?: (text: string, asked?: Answered[], turn?: string, defect?: boolean) => Promise<boolean>
+  apply?: () => Promise<boolean>
 }) {
   const o = view.oneshot
   const [text, setText] = useState('')
+  // What the owner sees while it runs is mostly a fault, not a design; a deep search is asked when loops keep failing.
+  const [kind, setKind] = useState<'defect' | 'design' | 'research'>('defect')
+  const defect = kind === 'defect'
   const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState('')
   const run = (fn: () => Promise<boolean>, done = () => {}) => {
@@ -58,9 +63,13 @@ export function Tell({ view, post, apply }: {
     fn().then((taken) => { if (taken) done() })
       .catch((err) => setFault(String(err?.message ?? err))).finally(() => setBusy(false))
   }
-  const send = () => text.trim() && run(() => (post ?? ((t: string) => api.tell(view.repo, t).then(() => true)))(text.trim()),
-    () => setText(''))
+  const send = () => text.trim() && run(() => kind === 'research'
+    ? api.research(view.repo, text.trim()).then(() => true)
+    : (post ?? ((t: string, _a?: Answered[], _n?: string, d?: boolean) =>
+      api.tell(view.repo, t, undefined, undefined, d).then(() => true)))(text.trim(), undefined, undefined, defect),
+  () => setText(''))
   const waiting = o.tell_pending?.length ?? 0
+  const faults = o.defects_pending?.length ?? 0
   // A parked run (`oneshot_tell.parked`) takes waiting words in only when the owner says so, and only words a
   // rewrite would take now (`oneshot_tell.taken`): those said while the screens are designed wait for their build.
   const parked = !view.working && (view.stopped ? !HARD.includes(view.stopped.reason) : PARKED.includes(view.stage))
@@ -68,21 +77,39 @@ export function Tell({ view, post, apply }: {
   return (
     <section aria-label="구현 에이전트에게 말하기" className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3">
       <Title><span>구현 에이전트에게 말하기</span></Title>
+      <div role="radiogroup" aria-label="말의 종류" className="flex flex-wrap gap-4">
+        <label className="flex items-center gap-1.5"><input type="radio" checked={defect} disabled={busy}
+          onChange={() => setKind('defect')} />결함 보고</label>
+        <label className="flex items-center gap-1.5"><input type="radio" checked={kind === 'design'} disabled={busy}
+          onChange={() => setKind('design')} />설계 변경</label>
+        <label className="flex items-center gap-1.5"><input type="radio" checked={kind === 'research'} disabled={busy}
+          onChange={() => setKind('research')} />딥서칭 요청</label>
+      </div>
       <p className="text-muted-foreground">
-        {WAITS.includes(view.stage)
-          ? '화면을 정하는 중이라, 적은 말은 프런트엔드 빌드가 시작될 때 설계에 반영된다.'
-          : '도는 작업 턴에 바로 들어가고, 다음 단계 전에 설계 모델이 이 말대로 설계를 고친다. 모델을 바꾸라는 말도 된다. 처음부터 다시 하지 않고 지금 코드에서 이어 간다.'}
+        {kind === 'research'
+          ? '루프를 여러 번 돌아도 안 풀리는 문제를 바깥에서 찾게 한다. 서버가 지금까지의 말·시도·피드백을 문제별로 정리하고, 조사 모델이 다른 사람들의 실제 저장소를 찾고, 비판 모델이 이미 해 본 것이나 공식 문서 수준의 답을 되돌린다. 되돌릴 것이 없거나 4회가 되면 멈추고, 답은 [설계에 넣기]를 눌러야 설계에 들어간다.'
+          : defect
+          ? '프로그램을 써 보고 본 문제다. 설계 모델을 거치지 않는다. 빌드 에이전트가 도는 빌드 턴에 바로 들어가고, 실측에서 쉬고 있으면 고치는 빌드 턴이 바로 시작된다. 그 밖에는 다음 빌드 턴에 전달된다.'
+          : WAITS.includes(view.stage)
+            ? '화면을 정하는 중이라, 적은 말은 프런트엔드 빌드가 시작될 때 설계에 반영된다.'
+            : '요구나 구성, 모델을 바꾸는 말이다. 도는 작업 턴에 바로 들어가고, 다음 단계 전에 설계 모델이 이 말이 바꾸는 항목만 고친다. 처음부터 다시 하지 않고 지금 코드에서 이어 간다.'}
       </p>
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={4000} disabled={busy}
         aria-label="구현 에이전트에게 할 말" className="w-full resize-y rounded-md border border-border bg-background px-3 py-2" />
       <div className="flex flex-wrap items-center gap-3">
         <Btn disabled={busy || !text.trim()} onClick={send}>보내기</Btn>
         {waiting > 0 && <span className="text-[12.5px] text-muted-foreground">설계에 반영을 기다리는 말 {waiting}개</span>}
+        {/* Words sent before the kinds were told apart; an answer to a question stays for the design. */}
+        {view.working !== 'retell' && (o.tell_pending ?? []).some((w) => w.answers === undefined) && (
+          <Btn disabled={busy} onClick={() => run(() => api.defectsTell(view.repo).then(() => true))}>결함 보고로 돌리기</Btn>
+        )}
+        {faults > 0 && <span className="text-[12.5px] text-muted-foreground">다음 빌드 턴을 기다리는 결함 보고 {faults}개</span>}
         {due && parked && (
           <Btn disabled={busy} onClick={() => run(apply ?? (() => api.applyTell(view.repo).then(() => true)))}>지금 반영</Btn>
         )}
         {fault && <span role="alert" className="text-destructive">{fault}</span>}
       </div>
+      {o.research && <ResearchView repo={view.repo} r={o.research} busy={busy} run={run} />}
       {(o.retold?.length ?? 0) > 0 && (
         <ul className="flex flex-col gap-1 text-[12.5px] text-muted-foreground">
           {o.retold!.map((r) => (
@@ -115,11 +142,37 @@ function useSince(from: number) {
   return Math.max(0, (now - from) / 1000)
 }
 
+/** A higher model's design change the run stopped on: `[재개]` alone resends the same build turn, so the owner
+ *  reads it here and `[제안 적용]` sends it as a design word that also reaches the contract tests. */
+function Proposal({ repo, proposal }: { repo: string; proposal: { ts: number; text: string; condition: string } }) {
+  const [busy, setBusy] = useState(false)
+  const [fault, setFault] = useState('')
+  return (
+    <section aria-label="상위 모델의 제안" className="flex flex-col gap-2 rounded-lg border border-wait/40 bg-card px-4 py-3">
+      <p className="font-heading text-[15px] font-semibold">상위 모델이 설계를 바꾸자고 제안했다</p>
+      <p className="text-muted-foreground">
+        구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. [재개]만 누르면 같은 빌드 지시가 다시
+        나간다. [제안 적용]은 이 제안을 설계 변경으로 보내고, 설계를 다시 쓴 뒤 계약 테스트부터 고친다.
+      </p>
+      <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted px-3 py-2 text-[12.5px]">{proposal.text}</pre>
+      <span>
+        <Btn disabled={busy} onClick={() => {
+          setBusy(true); setFault('')
+          api.proposalApply(repo, proposal.ts).catch((err) => setFault(String(err))).finally(() => setBusy(false))
+        }}>제안 적용</Btn>
+      </span>
+      {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}
+    </section>
+  )
+}
+
 /** What runs now. A work turn streams below; a model call answers once, into the record beside. */
-function Now({ inflight, kinds }: { inflight: Inflight; kinds: readonly string[] }) {
+function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kinds: readonly string[] }) {
   const s = useSince(inflight.sent * 1000)
   const still = useSince((inflight.moved ?? inflight.sent) * 1000)
   const work = !!inflight.turn
+  const [stopping, setStopping] = useState(false)
+  const [fault, setFault] = useState('')
   return (
     <section aria-label="지금" className="flex flex-col gap-1 rounded-lg border border-border bg-card px-4 py-3">
       <p className="flex flex-wrap items-center gap-x-2 font-heading text-[15px] font-semibold">
@@ -127,7 +180,17 @@ function Now({ inflight, kinds }: { inflight: Inflight; kinds: readonly string[]
         {roleLabel(inflight.role, kinds)} {work ? '작업 턴' : '모델 호출'}
         <span role="timer" className="font-mono text-[13px] font-normal tabular-nums text-muted-foreground">{clock(s)}째</span>
         <span className="text-[12px] font-normal text-faint">{inflight.codex ? 'Codex' : 'Claude'}</span>
+        {work && (
+          // The turn ends where it stands; the stage stops for `[재개]`, which first takes in any word waiting.
+          <span className="ml-auto">
+            <Btn disabled={stopping} onClick={() => {
+              setStopping(true); setFault('')
+              api.stop(repo, inflight.turn ?? '').catch((err) => setFault(String(err))).finally(() => setStopping(false))
+            }}>멈춤</Btn>
+          </span>
+        )}
       </p>
+      {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}
       <p className="text-muted-foreground">
         {work ? '에이전트가 작업트리에서 하는 일이 아래 작업 기록에 그대로 흐른다.'
           : '답이 한 번에 온다. 오면 그 결과가 기록에 남고 다음 단계가 열린다.'}
@@ -366,5 +429,60 @@ function Critiques({ critiques }: { critiques: Critique[] }) {
         </details>
       ))}
     </section>
+  )
+}
+
+const RESEARCH_STATE: Record<Research['state'], string> = {
+  dossier: '지금까지의 말·시도·피드백을 정리하는 중', research: '조사하는 중', rebut: '비판 모델이 검토하는 중',
+  done: '끝남', failed: '실패', stopped: '멈춤', applied: '설계에 넣음',
+}
+
+/** The deep search's state, each round's critique folded under it, and the press that puts its answer into the design. */
+function ResearchView({ repo, r, busy, run }: {
+  repo: string; r: Research; busy: boolean; run: (fn: () => Promise<boolean>) => void
+}) {
+  const [open, setOpen] = useState<{ ts: number; n: number; research: string; rebut: string } | null>(null)
+  const at = (n: number) => open?.ts === r.ts && open.n === n   // a round of the research shown, never an older one
+  const last = r.rounds[r.rounds.length - 1]
+  const shown = (n: number) => at(n) ? setOpen(null)
+    : api.researchRound(repo, n, r.ts).then((t) => setOpen({ ts: r.ts, n, ...t }))
+  return (
+    <div aria-label="딥서칭" className="flex flex-col gap-2 rounded-md border border-border px-3 py-2">
+      <p className="font-medium">
+        딥서칭 — {RESEARCH_STATE[r.state]}
+        {r.rounds.length > 0 && ` · ${r.rounds.length}회차`}
+        {r.state === 'done' && (r.converged ? ' · 되돌릴 것 없이 수렴' : ' · 4회까지 돌고도 비판이 남음')}
+      </p>
+      <p className="text-[12.5px] text-muted-foreground">요청: {r.direction}</p>
+      {r.error && <p role="alert" className="text-destructive">{r.error}</p>}
+      <ol className="flex flex-col gap-1 text-[12.5px]">
+        {r.rounds.map((x) => (
+          <li key={x.n}>
+            <button type="button" className="underline" onClick={() => shown(x.n)}>{x.n}회차</button>
+            {x.verdict && (x.verdict.converged ? ' — 비판: 되돌릴 것 없음' : ` — 비판: ${x.verdict.items.length}개 되돌림`)}
+            {at(x.n) && open && (
+              <div className="mt-1 flex flex-col gap-2">
+                <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-muted p-2">{open.research}</pre>
+                {open.rebut && <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-2">{open.rebut}</pre>}
+              </div>
+            )}
+          </li>
+        ))}
+      </ol>
+      {(r.state === 'done' || r.state === 'applied') && last && (
+        <>
+          <p className="text-[12.5px] text-muted-foreground">설계에 넣을 말</p>
+          <pre className="whitespace-pre-wrap rounded bg-muted p-2 text-[12.5px]">{last.word}</pre>
+        </>
+      )}
+      <div className="flex flex-wrap gap-3">
+        {r.state === 'done' && (
+          <Btn disabled={busy} onClick={() => run(() => api.researchApply(repo, r.ts).then(() => true))}>설계에 넣기</Btn>
+        )}
+        {(r.state === 'stopped' || r.state === 'failed') && (
+          <Btn disabled={busy} onClick={() => run(() => api.researchResume(repo).then(() => true))}>재개</Btn>
+        )}
+      </div>
+    </div>
   )
 }

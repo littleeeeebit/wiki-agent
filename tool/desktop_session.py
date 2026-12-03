@@ -1,7 +1,8 @@
-"""One desktop look on the owner's own desktop, where they can see it: its record written before anything starts, each
-app in an owned job with its data in disposable folders, cleanup with its proof on every outcome, and recovery of an
-earlier look's record before the next one starts (docs/research/oneshot-desktop-session.md). No look opens a desktop
-of its own: what a oneshot runs is never out of the owner's sight (plan 13)."""
+"""One desktop look: its record written before anything starts, each app in an owned job with its data in disposable
+folders, cleanup with its proof on every outcome, and recovery of an earlier look's record before the next one starts
+(docs/research/oneshot-desktop-session.md). A look runs on the owner's desktop, where they can see it. A desktop of
+its own (`own`, plan 15b) is still opened and cleaned up when asked, and a record left with one is still recovered,
+but since plan 18 no oneshot launch asks for one."""
 
 import ctypes
 import os
@@ -27,10 +28,12 @@ class Halted(Exception):
 
 
 NO_SUCH_LOGON_SESSION = 0xC000005F
-INVALID_PARAMETER = 87
+DESKTOP_ALL, DESKTOP_READ = 0x01FF, 0x0001
+NOT_FOUND, INVALID_PARAMETER = 2, 87
 FINAL = ("proven", "recovered")
 LOG_TAIL = 64 * 1024   # the bytes of a run's log it returns, its end: a writer still running cannot extend the read
 RELEASE_RETRIES = 10   # half a second apart: a handle still held after that keeps its server the owner
+_Each = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 
 
 class _Luid(ctypes.Structure):
@@ -67,6 +70,11 @@ def _native():
     s.LsaGetLogonSessionData.argtypes = (ctypes.POINTER(_Luid), ctypes.POINTER(ctypes.POINTER(_Logon)))
     s.LsaGetLogonSessionData.restype = ctypes.c_ulong
     s.LsaFreeReturnBuffer.argtypes = (w.LPVOID,)
+    u.CreateDesktopW.argtypes = (w.LPCWSTR, w.LPCWSTR, w.LPVOID, w.DWORD, w.DWORD, w.LPVOID)
+    u.CreateDesktopW.restype = w.HANDLE
+    u.OpenDesktopW.argtypes, u.OpenDesktopW.restype = (w.LPCWSTR, w.DWORD, w.BOOL, w.DWORD), w.HANDLE
+    u.CloseDesktop.argtypes = (w.HANDLE,)
+    u.EnumDesktopWindows.argtypes = (w.HANDLE, _Each, w.LPARAM)
     return k, u, a, s
 
 
@@ -189,25 +197,33 @@ def _removed(folder: Path, entries: list[dict], seconds: float = 30) -> list[str
 
 
 class Look:
-    """One look: its apps' jobs on the owner's desktop and their disposable folders, all named in `folder`'s
-    record. Use it through `look()`, which runs `close()` on every outcome."""
+    """One look: its apps' jobs, on the owner's desktop or on one of its own, and their disposable folders, all
+    named in `folder`'s record. Use it through `look()`, which runs `close()` on every outcome."""
 
-    def __init__(self, root: Path, name: str, disposable: bool = False):
+    def __init__(self, root: Path, name: str, disposable: bool = False, own: bool = False):
+        """`own` is a desktop of the look's own, which `open` creates and the cleanup closes and proves gone; no
+        oneshot launch asks for it since plan 18. Otherwise its jobs start on the owner's desktop and the look
+        creates no desktop; its record and proof are the same."""
+
         self.root = Path(root).absolute()   # a child starts elsewhere: its data paths must not be relative
         self.disposable = disposable   # `evidence` too is removed with the look: its apps carried secrets
         self.folder = self.root / name
         self.result = None   # the teardown's reasons, kept until its proof is saved
         self.closing = False
+        self.probes: list = []   # name-probe handles Windows would not close, still held
         self.jobs: dict[str, owned_job.Job] = {}
+        self.desktop = None
         self.shown: dict[str, int] = {}   # per run, the most windows its members showed at once on the owner's screen
         self.closed = False
         held = recover_all(self.root)
         if held:
             raise Refused("an earlier look is held: " + "; ".join(held))
+        self.k, self.u, _, _ = _native()
         owner = native_process.identity(os.getpid())
         if owner is None:   # recovery could not tell a live look of this server from a dead one
             raise Refused("cannot record this server's own identity")
-        self.record = {"state": "owning", "session": session(),
+        self.record = {"state": "owning", "desktop": "wiki-look-" + uuid.uuid4().hex if own else None,
+                       "session": session(),
                        "logon": logon(), "uptime": uptime(), "owner": owner, "folders": [], "jobs": {},
                        "listeners": [], "proof": None}
         self.folder.mkdir()
@@ -219,6 +235,15 @@ class Look:
     def _open_for_more(self) -> None:
         if self.closing:   # nothing may join a look whose cleanup began, saved or not
             raise Refused("the look's cleanup has begun")
+
+    def open(self) -> None:
+        self._open_for_more()
+        if self.desktop or not self.record["desktop"]:
+            raise Refused("the look's desktop is already open, or it has none of its own")
+        handle = self.u.CreateDesktopW(self.record["desktop"], None, None, 0, DESKTOP_ALL, None)
+        if not handle:
+            raise Refused(f"cannot create the look's desktop: {ctypes.get_last_error()}")
+        self.desktop = handle
 
     def check_key(self, key: str) -> None:
         """A job key is one identifier no job of this look carries yet, compared without case, since the key
@@ -245,7 +270,7 @@ class Look:
 
     def start(self, key: str, argv: list[str], cwd, extra: dict | None = None, halt=None, ready=None,
               gate=None, output=None) -> dict:
-        """Start `argv` in a job of its own on the owner's desktop, its data folders inside a disposable folder
+        """Start `argv` in a job of its own on the look's desktop, its data folders inside a disposable folder
         the record names first, its output in `evidence/<key>.log`, or in `output`, a binary file object such as
         a pipe's end, so a caller can keep it off the disk. The root's identity. A `halt` set by the
         time the suspended root is recorded ends it before it runs (`Halted`), as does whatever `ready`, called
@@ -286,9 +311,11 @@ class Look:
                 raise Halted(f"halted before {argv[0]} ran")
 
         if output is not None:
-            return job.start(argv, cwd, env, None, output, before_resume=recorded, last=last, gate=gate)
+            return job.start(argv, cwd, env, self.record["desktop"], output, before_resume=recorded, last=last,
+                             gate=gate)
         with (self.folder / "evidence" / f"{key}.log").open("ab") as log:
-            return job.start(argv, cwd, env, None, log, before_resume=recorded, last=last, gate=gate)
+            return job.start(argv, cwd, env, self.record["desktop"], log, before_resume=recorded, last=last,
+                             gate=gate)
 
     def run(self, key: str, argv: list[str], cwd, seconds: float, halt, extra: dict | None = None) \
             -> tuple[int | None, str, str]:
@@ -336,8 +363,52 @@ class Look:
     def _recorded(self) -> list[dict]:
         return [member for entry in self.record["jobs"].values() for member in entry["members"]]
 
+    def _desktop_closed(self, seconds: float = 10) -> list[str]:
+        if not self.desktop:
+            return []
+        reasons, deadline, found, error = [], time.monotonic() + seconds, None, 0
+        try:
+            while True:
+                windows = []
+                ctypes.set_last_error(0)   # an empty desktop sets no error; an earlier call's must not stand in
+                ok = self.u.EnumDesktopWindows(self.desktop, _Each(lambda hwnd, _: windows.append(hwnd) or True), 0)
+                error = 0 if ok else ctypes.get_last_error()
+                found = None if error else windows   # an empty desktop answers 0 with no error
+                if found == [] or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+        finally:   # released even when the wait is interrupted; a handle that will not close is kept
+            if self.u.CloseDesktop(self.desktop):
+                self.desktop = None
+            else:
+                reasons.append(f"cannot close the desktop: Windows error {ctypes.get_last_error()}")
+        if found is None:
+            reasons.append(f"cannot list the desktop's windows: Windows error {error}")
+        elif found:
+            reasons.append(f"{len(found)} window(s) remain on the desktop")
+        if self.desktop:
+            return reasons
+        # A reference Windows has not dropped yet can keep the name a moment: the probe is retried, bounded.
+        probe_until = time.monotonic() + 5
+        while True:
+            again = self.u.OpenDesktopW(self.record["desktop"], 0, False, DESKTOP_READ)
+            error = 0 if again else ctypes.get_last_error()
+            if again:
+                self.probes.append(again)   # counted as held until its close is seen to succeed
+                if not self.u.CloseDesktop(again):
+                    break   # held, and no further probe opens another
+                self.probes.remove(again)
+            if error == NOT_FOUND or time.monotonic() >= probe_until:
+                break
+            time.sleep(0.1)
+        if again:
+            reasons.append("the desktop still opens by its name")
+        elif error != NOT_FOUND:
+            reasons.append(f"cannot tell whether the desktop is gone: Windows error {error}")
+        return reasons
+
     def close(self, seconds: float = 30) -> dict:
-        """End every job and prove each part gone. The proof, also saved in the record; a look whose proof is not
+        """End every job, close the look's own desktop if it has one, and prove each part gone. The proof, also saved in the record; a look whose proof is not
         clean stays held until recovery proves it."""
 
         if self.closed:
@@ -367,7 +438,7 @@ class Look:
         return record["proof"]
 
     def _outstanding(self) -> int:
-        return sum(job.outstanding() for job in self.jobs.values())
+        return bool(self.desktop) + len(self.probes) + sum(job.outstanding() for job in self.jobs.values())
 
     def _release(self) -> BaseException | None:
         """Close again every handle an earlier close could not; the interruption to raise, if one came."""
@@ -382,6 +453,18 @@ class Look:
                 if not isinstance(error, Exception):
                     interrupted = interrupted or error
 
+        def desktop() -> None:
+            if self.u.CloseDesktop(self.desktop):
+                self.desktop = None
+
+        def probe(handle) -> None:
+            if self.u.CloseDesktop(handle):
+                self.probes.remove(handle)
+
+        if self.desktop:
+            attempt(desktop)
+        for handle in list(self.probes):
+            attempt(lambda handle=handle: probe(handle))
         for job in self.jobs.values():
             attempt(job.close)
         return interrupted
@@ -409,6 +492,7 @@ class Look:
         self.record["listeners"] = ports
         for key, job in self.jobs.items():
             attempt(f"{key}: cannot end the job", lambda key=key, job=job: self._ended(key, job, seconds))
+        attempt("cannot close the desktop", self._desktop_closed)
         attempt("cannot check the recorded processes", lambda: self._exits(recorded))
         attempt("cannot check the listeners", lambda: self._listening(ports, recorded))
         attempt("cannot remove the folders", lambda: _removed(self.folder, self.record["folders"]))
@@ -479,13 +563,16 @@ def visible(pids: set[int]) -> int:
 
 
 @contextmanager
-def look(root: Path, name: str, disposable: bool = False):
-    """A look in `root/name` on the owner's desktop (`Look`); cleaned and proven on every exit. A proof that is not
-    clean raises, naming what it could not prove. A `disposable` look's `evidence` is removed with it."""
+def look(root: Path, name: str, disposable: bool = False, own: bool = False):
+    """A look in `root/name` (`Look`), on a desktop of its own, open, when `own`; cleaned and proven on every exit.
+    A proof that is not clean raises, naming what it could not prove. A `disposable` look's `evidence` is removed
+    with it."""
 
-    session_ = Look(root, name, disposable)
+    session_ = Look(root, name, disposable, own)
     failure = None
     try:
+        if own:
+            session_.open()
         yield session_
     except BaseException as error:
         failure = error

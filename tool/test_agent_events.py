@@ -104,6 +104,95 @@ sys.stdin.read()
     assert not events[-1].meta["error"] and not events[-1].meta["refused"]
 
 
+def test_a_reply_the_cli_continued_past_the_output_ceiling_is_answered_whole(tree):
+    # The CLI's own shape (observed 2026-11-30): each cut is followed by a synthetic `LIMIT_HIT` message and the
+    # model writes on; `result` holds the last piece only. A design past 128K tokens came back as its tail.
+    fixture = '''import json, sys
+say = lambda m: print(json.dumps(m), flush=True)
+part = lambda t: say({"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}})
+cut = lambda: say({"type": "user", "isSynthetic": True, "message": {"role": "user", "content": [
+    {"type": "text", "text": "Output token limit hit. Resume directly."}]}})
+sys.stdin.readline()
+part("Checking."); say({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}})
+part('{"a": 1, '); cut(); part('"b": 2, '); cut(); part('"c": 3}')
+say({"type": "result", "result": '"c": 3}', "session_id": "cli-1"})
+sys.stdin.read()
+'''
+    _, events = run(ChatSession(tree, write=True, bypass=True), fixture, tree)
+    assert events[-1].kind == "done" and events[-1].text == '{"a": 1, "b": 2, "c": 3}'
+    # The fourth cut fails the turn: its error is never glued to a partial answer.
+    _, events = run(ChatSession(tree, write=True, bypass=True), fixture.replace(
+        '''say({"type": "result", "result": '"c": 3}', ''', '''cut(); say({"type": "result", "is_error": True, "result": "API Error: exceeded", '''), tree)
+    assert events[-1].meta["error"] and events[-1].text == "API Error: exceeded"
+
+
+@pytest.mark.parametrize("old_reply_hit_limit", [False, True])
+def test_a_steered_continuation_keeps_only_its_own_pieces(tree, old_reply_hit_limit):
+    # R7: the owner's word replayed before the old reply's result drops that reply's pieces too.
+    from main.work import SETTLING
+
+    def part(text):
+        return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    chat = ChatSession(tree)
+    chat._open, chat._prompt_seen, chat._steered, chat._unread = True, True, True, 1
+    chat.settled = SETTLING.search
+    started = {"type": "system", "subtype": "task_started", "task_id": "bg-1", "is_backgrounded": True}
+    begun = {"type": "stream_event", "event": {"type": "message_start", "message": {}}}
+    limit = {"type": "user", "isSynthetic": True,
+             "message": {"content": [{"type": "text", "text": "Output token limit hit. Resume directly."}]}}
+    prefix, tail = '```done-report\n{"checks": ', '[]}\n```'
+    previous = [part("Superseded draft.\n"), limit] if old_reply_hit_limit else []
+    for row in [started, begun, *previous, {"type": "user", "isReplay": True}, begun, part(prefix), limit, begun,
+                {"type": "result", "origin": {"kind": "human"}, "result": tail}]:
+        chat._events.put(row)
+    assert [e.text for e in chat._drain() if e.kind == "done"] == [prefix + tail]
+
+
+def test_a_continued_reply_is_settled_whole_and_its_pieces_stay_with_it(tree):
+    from main.work import SETTLING
+
+    def part(text):
+        return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    limit = {"type": "user", "isSynthetic": True, "message": {"content": [
+        {"type": "text", "text": "Output token limit hit. Resume directly."}]}}
+    started = {"type": "system", "subtype": "task_started", "task_id": "bg-1"}
+    finished = {"type": "system", "subtype": "task_notification", "task_id": "bg-1", "status": "completed"}
+
+    def drained(rows, steering=False, settled=None):
+        chat = ChatSession(tree)
+        chat.settled = settled
+        if steering:
+            chat._prompt_seen, chat._unread = True, 1
+        for row in rows:
+            chat._events.put(row)
+        return list(chat._drain())
+    # PR #468 R1: an answer that comes after a held one never starts with the held one's pieces.
+    first = {"type": "result", "origin": {"kind": "human"}, "result": "old tail"}
+    events = drained([part("old prefix | "), limit, first, {"type": "user", "isReplay": True},
+                      {"type": "result", "result": "corrected answer"}], steering=True)
+    assert [e.text for e in events if e.kind == "done"] == ["corrected answer"]
+    events = drained([started, part("old prefix | "), limit, first, finished,
+                      {"type": "result", "origin": {"kind": "task-notification"}, "result": "follow-up answer"}])
+    assert [e.text for e in events if e.kind == "done"] == ["follow-up answer"]
+    # R2: a child's tool result, or its own cut, between the parent's pieces leaves them alone.
+    child = {"type": "user", "parent_tool_use_id": "bg-1", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "child-read", "content": "read complete"}]}}
+    events = drained([part("parent prefix | "), child, {**limit, "parent_tool_use_id": "bg-1"}, limit,
+                      {"type": "result", "result": "parent tail"}])
+    assert [e.text for e in events if e.kind == "done"] == ["parent prefix | parent tail"]
+    # R4: a piece before the parent's own tool call is not the answer: only what follows the last tool is joined.
+    tool = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "r", "content": "x"}]}}
+    events = drained([part("old block | "), limit, part("new block"), tool, part("api | "), limit,
+                      {"type": "result", "result": "api tail"}])
+    assert [e.text for e in events if e.kind == "done"] == ["api | api tail"]
+    # The settle check reads the whole reply: a done-report begun before the cut closes the turn.
+    prefix, seen = '```done-report\n{"checks": ', []
+    events = drained([started, part(prefix), limit, {"type": "result", "origin": {"kind": "human"}, "result": '[]}\n```'},
+                      finished], settled=lambda text: seen.append(text) or SETTLING.search(text))
+    assert seen == [prefix + '[]}\n```'] and not any("waiting for" in e.text for e in events if e.kind == "tool")
+    assert [e.text for e in events if e.kind == "done"] == [prefix + '[]}\n```']
+
+
 def test_failed_background_turn_cannot_complete_the_next_prompt_with_stale_events(tree):
     failed = '''import json, sys
 say = lambda m: print(json.dumps(m), flush=True)
@@ -722,3 +811,51 @@ def test_a_capacity_wait_ends_on_halt_and_other_errors_pass_through(monkeypatch)
     # Another error is never sent twice.
     chat, sent = _busy_session([[("error", "프로세스가 닫혔다.")]], monkeypatch)
     assert [e.text for e in chat.say("x", threading.Event())] == ["프로세스가 닫혔다."] and len(sent) == 1
+
+
+# What Codex 0.172's `exec` printed to a turn with no login (2026-12-03): its own retries as `error` events, then the
+# failure. The turn ends on that failure, in the CLI's words, never on the first retry notice as `None`.
+CODEX_EXEC_OUT = '''import json, sys
+sys.stdin.read()
+said = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"
+for n in (1, 5):
+    print(json.dumps({"type": "error", "message": f"Reconnecting... {n}/5 ({said})"}), flush=True)
+print(json.dumps({"type": "error", "message": said}), flush=True)
+print(json.dumps({"type": "turn.failed", "error": {"message": said}}), flush=True)
+'''
+
+
+@pytest.mark.parametrize("closing", [True, False])
+def test_a_logged_out_codex_exec_turn_fails_with_the_clis_words_after_its_retries(tree, closing):
+    # Without the closing `error`, the turn ends on `turn.failed`, whatever its words start with.
+    fixture = CODEX_EXEC_OUT if closing else CODEX_EXEC_OUT.replace(
+        'print(json.dumps({"type": "error", "message": said}), flush=True)\n', "").replace(
+        '"error": {"message": said}', '"error": {"message": "Reconnecting... " + said}')
+    _, events = run(ChatSession(tree, model="codex:m", isolated=True), fixture, tree)
+    said = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"
+    assert [(e.kind, e.text) for e in events if e.kind == "error"] == [
+        ("error", said if closing else f"Reconnecting... {said}")]
+
+
+CODEX_PICTURES = CODEX_START + '''open(sys.argv[2], "w", encoding="utf-8").write(json.dumps(m["params"]["input"]))
+say({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "seen"}}})
+say({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
+sys.stdin.read()
+'''
+
+
+def test_a_codex_app_turn_carries_its_images_before_the_text(tree):
+    # The isolated `exec` session's refusal is `test_session_images.py`'s.
+    shot = tree / "s1.png"
+    shot.write_bytes(b"\x89PNG")
+    app = ChatSession(tree, model="codex:m")
+    real_popen = subprocess.Popen
+    spawn = lambda command, **kw: real_popen([sys.executable, "-X", "utf8", "-c", CODEX_PICTURES, str(tree),  # noqa: E731
+                                              str(tree.parent / "elsewhere.txt")], **kw)
+    with patch.object(chat_session.subprocess, "Popen", spawn), \
+         patch.object(chat_session, "cli_command", side_effect=lambda name: [name]):
+        seen = list(app.say("look", images=(shot,)))
+    app.close()
+    assert seen[-1].kind == "done" and seen[-1].text == "seen"
+    assert json.loads((tree.parent / "elsewhere.txt").read_text(encoding="utf-8")) == [
+        {"type": "localImage", "path": str(shot.resolve())}, {"type": "text", "text": "look"}]

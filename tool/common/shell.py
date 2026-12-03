@@ -45,7 +45,7 @@ NAMES = ("pwsh", "powershell")
 
 
 def _probe_cache() -> Path | None:
-    # Hooks may share TEMP across accounts. Use the Windows profile's inherited permissions.
+    # Fresh hook processes reuse version probes through a cache with the Windows profile's permissions.
     if os.name == "nt":
         try:
             home = Path.home()

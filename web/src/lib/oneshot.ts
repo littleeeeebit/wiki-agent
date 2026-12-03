@@ -32,12 +32,23 @@ export type Brief = {
   pictures?: Record<string, string[]>
 }
 export type Talk ={ role: 'owner' | 'agent'; text: string; choices?: ChoiceQuestion | { questions: ChoiceQuestion[] } | null }
-/** The three models a run fixes at its start (`tool/main/oneshot.py` `Models`); a run from before them has none. */
-export type Models = Record<'spec' | 'build' | 'review', { model: string; effort: string }>
-export const ROLE = { spec: '명세', build: '구현', review: '리뷰' } as const
-/** An empty model is the role's default: Claude's CLI for writing, the Review Loop settings for review. */
-export const modelName = (role: keyof Models, m: { model: string; effort: string }) =>
-  `${m.model || (role === 'review' ? '리뷰 설정 따름' : 'Claude 기본')}${m.effort ? ` · ${m.effort}` : ''}`
+/** The models a run picks at its start and may change while stopped (`tool/main/oneshot.py` `Models`); a run from
+ *  before them has none, and one from before plan 21 has no `critic`. */
+export type Role = { model: string; effort: string }
+/** `research`, the deep search, is set only on a lost provider's card; empty, it is its settings' model. */
+export type Models = Record<'spec' | 'build' | 'review' | 'critic', Role> & { research?: Role }
+export const ROLE = { spec: '명세', build: '구현', review: '리뷰', critic: '화면 비평' } as const
+/** A `provider` stop (plan 21c, `oneshot_switch.lost`): the provider gone, the run's roles on it, the provider
+ *  still logged in (`other`, null when none is) and, for each of those roles, a model of it. */
+export type Lost = { provider: string; roles: string[]; other: string | null; suggested: Record<string, Role> }
+export const NO_ROLE: Role = { model: '', effort: '' }
+/** An empty model is the role's default: Claude's CLI for writing, the Review Loop settings for review, opus for
+ *  the critic, the deep search's settings for the deep search. */
+const DEFAULT_NAME: Partial<Record<keyof Models, string>> = {
+  review: '리뷰 설정 따름', critic: 'opus · high (기본)', research: '딥서칭 설정 따름',
+}
+export const modelName = (role: keyof Models, m: Role = NO_ROLE) =>
+  `${m.model || DEFAULT_NAME[role] || 'Claude 기본'}${m.effort ? ` · ${m.effort}` : ''}`
 export type SpecSummary = {
   repo: string; stage: string; working: string | null; waits: boolean; kind?: string; kinds?: string[]
   /** `counted`: the critiques a cap stop reached (`oneshot_critique`); `turn`: the work-log turn that asked. */
@@ -128,25 +139,31 @@ export type Metric = {
 /** One real measurement (`oneshot_measure.measure`): the server's own (`auto`), `passed` once every metric that
  *  needs no person passed, or the owner's, whose `owner` status waits for the verdict recorded in `owner`. */
 export type MeasureRun = {
-  n: number; head: string; ts: number; status: 'owner' | 'passed' | 'failed' | 'input' | 'stale'; code?: number | null
+  n: number; head: string; ts: number; status: 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale'; code?: number | null
   mode?: 'auto' | 'owner'
+  /** Plan 18: the episode it started from, each episode it ran in order, and the one it stopped at. */
+  from?: string; episodes?: { id: string; ok: boolean }[]; episode?: string | null
   metrics?: (Metric & { value: number | boolean | null; ok: boolean })[]; notes?: string; error?: string
   input_error?: { input: string; why: string }; clips?: string[]; tail?: string
   owner?: { approve: boolean; note: string; ts: number }; comment_error?: string
 }
 /** The measurement stage (`oneshot_measure.shown`): the plan the build agent committed, or why it does not hold. */
 export type MeasureView = {
-  plan: { serve?: { command: string; health: string }; app?: { health: string }; measure: { command: string; minutes: number }
-          inputs: MeasureInput[]; during: Step[]; metrics: Metric[]; clips: boolean } | null
+  plan: { serve?: { command: string; health: string }; app?: { health: string }; measure: { command: string }
+          inputs: MeasureInput[]; during: Step[]; metrics: Metric[]; clips: boolean
+          episodes: { id: string; what: string; metrics: string[]; minutes: number }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
   /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */
   next: 'auto' | 'owner'
+  /** The episode the next measurement starts from: the one that failed last (plan 18), null for the first. */
+  episode_from?: string | null
   /** The measurement running now (`oneshot_kept.shown`): its number, whose, its start in epoch seconds, while its
-   *  script runs when the server cuts it, and once it ended (`ended`, the report being collected); null while the
+   *  script runs when its episode began (`cut`; only output silent for the episode's `minutes` cuts it), and once it ended (`ended`, the report being collected); null while the
    *  server still sets it up. */
   // `gpu`, while the measurement waits in the machine's GPU queue: the places ahead, or once at the head what it
   // waits for (the lease, the last job's processes, free memory); absent once the launch may go
-  running?: { n: number; mode: 'auto' | 'owner'; ts: number; cut: number | null; ended: boolean; gpu?: number | string | null } | null
+  running?: { n: number; mode: 'auto' | 'owner'; ts: number; cut: number | null; ended: boolean; gpu?: number | string | null
+    episode?: string } | null
 }
 /** An area the builder and the review could not both meet (`oneshot_review.conflicted`). */
 export type Conflict = {
@@ -162,13 +179,23 @@ export type Inflight = {
   role: string; codex: boolean; sent: number; seen?: number; turn?: string
   moved?: number; doing?: string; wrote?: number; waiting?: string
 }
+
 export type SpecView = SpecSummary & {
   /** Where the run's work turns go: the screen follows them as maintenance does. */
   worktree?: string
   /** The server's caps on a stage's tries. */
   limits?: { attempts: number; refusals: number; critiques: number }
+  /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
+  proposal?: { ts: number; text: string; condition: string } | null
+  /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
+  switchable?: boolean
+  /** Stopped, with a worker still ending or a turn holding the worktree: the switch waits, so the screen reads on. */
+  ending?: boolean
+  lost?: Lost | null
   oneshot: {
-    sentence: string; models?: Models; talk?: Talk[]; attempts?: number; critiques?: Critique[]
+    sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
+    /** The model each role's last accepted turn ran on. */
+    answering?: Record<string, Role | null>
     /** Why a build turn repairs the run: at the measurement, a repair that stays there (plan 13). */
     fix?: string | null
     /** How many measurements there were when an input last changed: one before it was of an older value. */
@@ -181,6 +208,10 @@ export type SpecView = SpecSummary & {
     inflight?: Inflight | null; reviews?: Review[]; refused?: number; cases?: string[][]
     /** The owner's words mid-build: waiting for the design, and each set the design was rewritten from. */
     tell_pending?: { text: string; stage: string; answers?: boolean }[]; retold?: { words: string[]; changed: string[]; ts: number }[]
+    /** Defects the owner reported (`oneshot_tell.reported`): never through the design; waiting for a build turn. */
+    defects_pending?: { text: string; ts: number }[]
+    /** The owner's deep search (`oneshot_research`): researched and rebutted until it converges or four rounds. */
+    research?: Research | null
     spend?: { usd?: number; seconds?: number; calls?: number }
     /** The gate runs that reached each outside call (`oneshot_calls.reached`), by call id. */
     calls?: Record<string, number>; design?: { outside?: { id: string; target: string }[] }
@@ -215,6 +246,17 @@ export const owns = (v: SpecView) => v.stage === 'measure' && !!v.measure
       || v.stopped.reason === 'restart' && !v.oneshot.fix)
   || v.stage === 'conflict' && !v.working && !v.stopped
 
+/** A deep-search request's state (`oneshot_research.run`): each round's design word and the critic's verdict. */
+export type Research = {
+  direction: string; ts: number; state: 'dossier' | 'research' | 'rebut' | 'done' | 'failed' | 'stopped' | 'applied'
+  error?: string | null; converged?: boolean
+  rounds: { n: number; word: string; verdict?: { converged: boolean; items: string[] } }[]
+}
+/** The deep search's researcher and critic (`oneshot_research.settings`); empty is the default (Astra, the design model). */
+export type DeepSettings = { deep_model: string; deep_effort: string; rebut_model: string; rebut_effort: string }
+export const getDeepSettings = () => get('/api/oneshot/research/settings').then((r) => json<DeepSettings>(r, '딥서칭 설정'))
+export const setDeepSettings = (body: DeepSettings) =>
+  post('/api/oneshot/research/settings', body).then((r) => json<DeepSettings>(r, '딥서칭 설정'))
 export const base = (repo: string) => `/api/oneshot/spec/${repo}`
 const answer = (r: Response) => json<SpecView>(r, '원샷 명세')
 export const oneshotSpecs = () => get('/api/oneshot-specs').then((r) => json<{ specs: SpecSummary[] }>(r, '원샷 명세 목록'))
@@ -223,15 +265,31 @@ export const api = {
   say: (repo: string, text: string) => post(`${base(repo)}/say`, { text }).then(answer),
   // The owner's words to the build agent mid-build (`oneshot_tell.tell`).
   // `asked`: the work-log questions the words answer, each with its options (`oneshot_tell.Asked`); `turn`: theirs.
-  tell: (repo: string, text: string, asked?: Answered[], turn?: string) => post(`${base(repo)}/tell`, {
-    text, turn: turn ?? '', asked: asked?.map((q) => ({ header: q.header ?? '', question: q.question, answer: q.answer, picked: q.picked,
+  // `defect`: a fault the owner saw in the program, which goes to the build agent and never through the design model.
+  tell: (repo: string, text: string, asked?: Answered[], turn?: string, defect = false) => post(`${base(repo)}/tell`, {
+    text, turn: turn ?? '', defect, asked: asked?.map((q) => ({ header: q.header ?? '', question: q.question, answer: q.answer, picked: q.picked,
       options: q.options.map((o) => ({ label: o.label, note: o.note ?? '', preview: o.preview ?? '' })) })) ?? [] }).then(answer),
   // [지금 반영]: the words a parked run holds, taken in now (`oneshot_tell.apply`).
   applyTell: (repo: string) => post(`${base(repo)}/tell/apply`, {}).then(answer),
+  // [결함 보고로 돌리기]: the words waiting for the design, reported as defects instead (`oneshot_tell.as_defects`).
+  defectsTell: (repo: string) => post(`${base(repo)}/tell/defects`, {}).then(answer),
+  // A stuck run (`oneshot_stuck`): its running work turn stopped, and a held proposal put into the design.
+  // `turn`: the work turn the screen shows (`inflight.turn`); the server refuses a later one on the same tree.
+  stop: (repo: string, turn: string) => post(`${base(repo)}/stop`, { turn }).then(answer),
+  proposalApply: (repo: string, ts: number) => post(`${base(repo)}/proposal/apply`, { ts }).then(answer),
+  // A deep search (`oneshot_research`): asked, resumed after a stop, and its answer put into the design.
+  research: (repo: string, text: string) => post(`${base(repo)}/research`, { text }).then(answer),
+  researchResume: (repo: string) => post(`${base(repo)}/research/resume`, {}).then(answer),
+  // `ts`: the research the screen shows (`research.ts`); the server refuses another window's newer one.
+  researchApply: (repo: string, ts: number) => post(`${base(repo)}/research/apply`, { ts }).then(answer),
+  researchRound: (repo: string, n: number, ts: number) => get(`${base(repo)}/research/round/${n}?ts=${ts}`)
+    .then((r) => json<{ research: string; rebut: string; dossier: string }>(r, '딥서칭 회차')),
   // A PC app's build part, confirmed exactly as offered (`oneshot_spec.confirm_build`).
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),
   resume: (repo: string) => post(`${base(repo)}/resume`, {}).then(answer),
+  // A stopped run's models (plan 21a): the next turn of each changed role starts from the server's handoff.
+  switchModels: (repo: string, models: Models) => post(`${base(repo)}/models`, models).then(answer),
   board: (repo: string, frequency: Record<string, Freq>, first_screen: string | Record<string, string>) =>
     post(`${base(repo)}/board`, { frequency, first_screen }).then(answer),
   decide: (repo: string, gate: string, body: object) => post(`${base(repo)}/${gate}`, body).then(answer),
@@ -298,7 +356,7 @@ export const STOP: Record<string, string> = {
   gate: '빌드가 검사를 통과하지 못했다', review: '백엔드 리뷰가 라운드 상한까지 거절했다', critique: '화면 비평이 멈췄다',
   kind: '이 종류는 여기까지', rekind: '고른 종류로는 만들 수 없는 요구', toolchain: '쓰기로 한 도구가 이 PC 에 없다',
   measure: '실측이 멈췄다', 'measure-input': '실측에 넣은 값이 틀렸다', fake: '고정한 계약 테스트에 가짜가 있다',
-  asked: '구현 에이전트가 묻는다',
+  asked: '구현 에이전트가 묻는다', provider: '모델 제공자 로그인이 끊겼다',
 }
 /** The kinds the owner picks on the start screen (`tool/main/oneshot.py` `Start.kinds`); `soon` ones are shown off,
  *  and a `host` one only once the server says this host builds it (`oneshot_profile.HOST_ONLY`). */

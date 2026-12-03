@@ -28,7 +28,7 @@ from urllib.parse import unquote
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AnyHttpUrl, BaseModel, Field
+from pydantic import AnyHttpUrl, BaseModel, Field, StrictBool, StrictInt
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
@@ -39,10 +39,10 @@ import agent
 from common import errorlog, process
 from common import settings as settings_file
 
-from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_spec, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
+from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_research, oneshot_spec, oneshot_stuck, oneshot_switch, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
 from .runtime import server_owner
 from . import onboarding
-from . import oneshot_measure, oneshot_review, oneshot_tell
+from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, verify_main
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
 # `text/plain`. The browser then refuses `<script type="module">` silently:
@@ -93,6 +93,10 @@ async def lifespan(application: FastAPI):
         poll_thread = threading.Thread(target=loop.poll, args=(poll_stop,), daemon=True)
         poll_thread.start()
         threading.Thread(target=wiring.watch, args=(poll_stop,), daemon=True).start()
+        try:
+            verify_main.record_ran()
+        except (OSError, subprocess.SubprocessError) as exc:
+            errorlog.record("main-ran", exc)
         try:
             yield
         finally:
@@ -174,7 +178,12 @@ app.include_router(oneshot_review.router)
 app.include_router(oneshot_measure.router)
 app.include_router(oneshot_tell.router)
 app.include_router(oneshot_front.router)
+app.include_router(verify_main.router)
+app.include_router(maintenance_intake.router)
 app.include_router(oneshot_critique.router)
+app.include_router(oneshot_research.router)
+app.include_router(oneshot_stuck.router)
+app.include_router(oneshot_switch.router)
 app.include_router(oneshot_phone.router)
 app.include_router(oneshot_pc.router)
 app.include_router(refactor_api.router)
@@ -187,6 +196,43 @@ app.include_router(verification.router)
 app.include_router(mobile.router)
 app.include_router(update.router)
 app.include_router(onboarding.router)
+
+
+class NetSettings(BaseModel):
+    download_mbps: StrictInt   # `false` or `"0"` is refused, never read as no ceiling
+
+
+@app.get("/api/net/settings")
+def get_net_settings() -> dict:
+    """Plan 17: the machine's download ceiling in Mbps (0 is none)."""
+    import netcap
+    return {"download_mbps": netcap.ceiling()}
+
+
+@app.post("/api/net/settings")
+def set_net_settings(body: NetSettings) -> dict:
+    import netcap
+    try:
+        return {"download_mbps": netcap.save(body.download_mbps)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class MeasureSettings(BaseModel):
+    muted: StrictBool   # the server's own measurement launches muted; the owner's round is always heard
+
+
+@app.get("/api/measure/settings")
+def get_measure_settings() -> dict:
+    """Plan 18: whether the measured program the server launches on the owner's desktop is muted."""
+    from .oneshot_measure_app import muted
+    return {"muted": muted()}
+
+
+@app.post("/api/measure/settings")
+def set_measure_settings(body: MeasureSettings) -> dict:
+    from .oneshot_measure_app import save_muted
+    return {"muted": save_muted(body.muted)}
 
 @app.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException):
@@ -261,7 +307,7 @@ async def only_this_screen(request: Request, call_next):
         return refused(409, "가져오기가 끝나지 않았다. 준비 화면에서 다시 시도하거나 앱을 다시 시작하세요")
     machine_settings = not remote and request.url.path in {
         "/api/switch", "/api/loop/settings", "/api/connect/settings", "/api/architecture/settings",
-        "/api/recovery/settings", "/api/jev/settings", "/api/jev/probe",
+        "/api/recovery/settings", "/api/jev/settings", "/api/jev/probe", "/api/net/settings", "/api/measure/settings",
         "/api/mobile/start", "/api/mobile/link", "/api/mobile/stop",
         "/api/folders", "/api/folders/browse",
     }
@@ -634,6 +680,15 @@ def main() -> int:
     if os.name != "nt":
         os.environ.setdefault("CARGO_INCREMENTAL", "0")
     process.hide_child_consoles()   # no console window of a gate, agent or build reaches the owner's screen
+    # Plan 17: every gate, build, measurement and launch downloads through the owner's ceiling. A first start that
+    # fails is logged and the server still starts; the watch keeps trying and sets the variables once one answers.
+    import netcap
+    try:
+        if url := netcap.ensure():
+            os.environ.update(netcap.variables(url))
+    except Exception as exc:  # noqa: BLE001
+        errorlog.record("netcap", exc)
+    netcap.watched()
     previous_exception, previous_thread_exception = sys.excepthook, threading.excepthook
     def exception(kind, value, trace):
         errorlog.record("uncaught", value)

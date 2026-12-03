@@ -293,6 +293,15 @@ def checkout_idle(repo: Path) -> None:
             raise HTTPException(409, "이 저장소의 위키 조사를 마친 뒤 브랜치를 바꿔라")
 
 
+def started(repo: Path, sid: str) -> tuple[Path, str, str, dict]:
+    """Where a new task runs. The maintenance clone's server runs from its own checkout, so there each task
+    gets a linked worktree off `main` instead of a branch switch under the running server."""
+    if channels.MAINTENANCE:
+        path = create(repo, sid, linked=True, base="main")
+        return path, sh(["git", "rev-parse", "HEAD"], path).stdout.strip(), "main", {"workspace_mode": "worktree"}
+    return (*fork(repo, sid), {"workspace_mode": "branch"})
+
+
 def fork(repo: Path, sid: str, ready=lambda source: None) -> tuple[Path, str, str]:
     """New tasks fork the selected non-task branch, not a previous task's commits; `ready` may refuse that ref."""
     parent = owner(repo)
@@ -547,9 +556,14 @@ def view(repo: Path, spec: dict) -> dict:
                                                        merge_base(path, allowed["base"], allowed["head"]))
         except (OSError, subprocess.SubprocessError) as exc:
             unproven = f"작업트리를 읽지 못했다 — {exc}"
+    from . import verify_main   # it imports `update`, which this module's importers reach first
+
+    unchecked = verify_main.unverified(spec, allowed["head"]) if allowed else ""
+    unproven = (unproven or unchecked) if spec.get("state") == "머지 가능" else unproven   # "" = merge allowed
     return {**spec, **profile_of(spec), **review_contract.view(repo, spec, allowed),
             "gating": _gating.get((spec["repo"], spec["id"])),
             "missing": missing(repo, spec), "approved": allowed["head"] if allowed else None,
+            "main_unverified": unchecked,
             "unproven": unproven, "waiting": bool(spec.get("worktree")) and work.waiting(spec["worktree"])}
 
 
@@ -1131,7 +1145,7 @@ def start(sid: str, body: Start) -> dict:
                 raise HTTPException(409, "이전 정리·재구성·전면 리팩터링 명세는 읽기만 한다 — 새 모드로 조사해라")
             try:
                 path, before, previous, extra = refactor_run.forked(repo, spec) if refactor_run.surveyed(spec) \
-                    else (*fork(repo, sid), {"workspace_mode": "branch"})
+                    else started(repo, sid)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
             except RuntimeError as exc:
@@ -1220,9 +1234,9 @@ def kill(proc: subprocess.Popen) -> None:
 
 def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *, timeout: float | None = None,
          owned_jobs: list | None = None, argv: list[str] | None = None, idle: float | None = None,
-         hide: dict[str, str] | None = None) -> tuple[int | None, str, str]:
+         hide: dict[str, str] | None = None, log: Path | None = None, stalled=None) -> tuple[int | None, str, str]:
     """Run the adapter's shell command as `(code, output, cut reason)`; `idle` replaces runtime's quiet limit.
-    Check cancellation and the deadline during execution and after completion. The output shows no `hide` value."""
+    Check cancellation and the deadline during and after it. The output shows no `hide` value; `log` keeps it."""
 
     env = python_environment(env)
     if os.name == "nt":
@@ -1232,7 +1246,7 @@ def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *,
         scratch = Path(env.get("TEMP") or tempfile.gettempdir()) / "wiki-agent-gate"
         scratch.mkdir(exist_ok=True)
         env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(scratch)
-    direct = {k: v for k, v in (("argv", argv), ("idle", idle), ("hide", hide)) if v is not None}
+    direct = {k: v for k, v in dict(argv=argv, idle=idle, hide=hide, log=log, stalled=stalled).items() if v is not None}
     return runtime.gate(cmd, cwd, halt, env, GATE_SECONDS if timeout is None else timeout, owned_jobs, kill, **direct)
 
 

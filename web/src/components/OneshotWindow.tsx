@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Plus, Rocket } from 'lucide-react'
 import { Btn } from '@/components/Modal'
 import { Body, Intake, api, useAct, type OneshotRun } from '@/components/Oneshot'
-import { Fault, Lead, ModelsList, OneshotSpec, Top } from '@/components/OneshotSpec'
+import { ModelsList } from '@/components/OneshotModels'
+import { Fault, Lead, OneshotSpec, Top } from '@/components/OneshotSpec'
 import { follow, forget, go, rows, useRoute, useSpecList, useSpecs, type Route } from '@/lib/mode'
-import { STAGES, stagesOf, type Models, type SpecSummary, type SpecView } from '@/lib/oneshot'
+import { STAGES, stagesOf, type Models, type Role, type SpecSummary, type SpecView } from '@/lib/oneshot'
 import { cn } from '@/lib/utils'
 
 /** The oneshot window (`DESIGN.md`, "Oneshot window"): the runs on the left, and the chosen run on the
@@ -52,7 +53,7 @@ const label = (now: Now) => (steps(now).find((s) => s.id === now.stage) ?? ALL[0
 
 /** Where a run is, read the same way from a run before S2, a spec past it, or the start form. */
 type Now = {
-  stage: string; name: string; sentence: string; models?: Models; kinds?: string[]
+  stage: string; name: string; sentence: string; models?: Partial<Models>; answering?: Record<string, Role | null>; kinds?: string[]
   working: boolean; stopped: boolean; waits: boolean; line?: string
 }
 /** The run's own stages, and where it is among them. */
@@ -61,7 +62,7 @@ const steps = (now: Now) => stagesOf(ALL, now.kinds)
 const kindsOf = (kinds?: string[], kind?: string) => kinds ?? (kind ? [kind] : undefined)
 const at = (now: Now, stage = now.stage) => steps(now).findIndex((s) => s.id === stage)
 const fromRun = (r: OneshotRun): Now => ({
-  stage: r.state, name: r.identity?.name ?? r.intent?.name ?? '새 실행', sentence: r.sentence, models: r.models,
+  stage: r.state, name: r.identity?.name ?? r.intent?.name ?? '새 실행', sentence: r.sentence, models: r.models, answering: r.answering,
   kinds: kindsOf(r.intent?.kinds, r.intent?.kind),
   working: !!r.working, stopped: !!r.stopped, waits: !r.working && !r.stopped && (r.state === 'environment' || (r.state === 'intake' && !!r.intent)),
 })
@@ -69,7 +70,7 @@ const fromSpec = (s: SpecSummary): Now => ({
   stage: s.stage, name: s.repo, sentence: '', kinds: kindsOf(s.kinds, s.kind), working: !!s.working, stopped: !!s.stopped, waits: s.waits,
 })
 const fromView = (v: SpecView): Now => ({
-  ...fromSpec(v), sentence: v.oneshot.sentence, models: v.oneshot.models,
+  ...fromSpec(v), sentence: v.oneshot.sentence, models: v.oneshot.models, answering: v.oneshot.answering,
   line: [v.oneshot.attempts ? `${v.oneshot.attempts + 1}번째 시도` : '',
     v.stage === 'critique' && v.oneshot.critiques?.length ? `비평 ${v.oneshot.critiques.length}회차` : ''].filter(Boolean).join(' · '),
 })
@@ -132,7 +133,8 @@ export function OneshotWindow() {
   const open = specs.filter((s) => s.stage !== 'done')
   const early = runs.filter((r) => r.state !== 'spec')
   // The server announces no S1 change on the feed: while one runs, the list reads again on its own.
-  const running = early.some((r) => r.working)
+  // A stop saved while its worker still ends is not switchable yet: read on until it ends (plan 21a).
+  const running = early.some((r) => r.working || r.ending)
   useEffect(() => {
     if (!running) return
     const timer = window.setInterval(readRuns, 3000)
@@ -254,7 +256,7 @@ export function OneshotWindow() {
           <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-6 gap-y-0.5 border-b border-border bg-card px-8 pt-4 pb-3.5
             max-[1500px]:px-7 max-[560px]:px-4">
             <h1 tabIndex={-1} className="truncate font-mono text-[17px] font-semibold outline-none">{current.name}</h1>
-            <ModelsList models={current.models} className="row-span-2 self-start max-[1100px]:hidden" />
+            <ModelsList models={current.models} answering={current.answering} className="row-span-2 self-start max-[1100px]:hidden" />
             <p title={current.sentence} className="truncate text-muted-foreground max-[1100px]:col-span-2">{current.sentence}</p>
             <Spine now={current} />
           </header>
@@ -381,6 +383,7 @@ function RunPane({ id, onRun }: { id: string; onRun: (run: OneshotRun) => void }
   const { fault, setFault, busy, act } = useAct(setRun)
   useEffect(() => { read().catch((err) => setFault(String(err instanceof Error ? err.message : err))) }, [read, setFault])
   const working = !!run?.working || !!run?.hub?.checking   // the card's hub move, read in the background
+    || !!run?.ending   // a stop whose worker still ends: the switch opens once it has
   useEffect(() => {
     if (!working) return
     const timer = window.setInterval(() => { read().catch(() => {}) }, 1500)

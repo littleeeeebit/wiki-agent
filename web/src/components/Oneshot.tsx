@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
+import { ModelPicker, SwitchModels } from '@/components/OneshotModels'
 import { Fault, GO, Halt, Split, Title, Top } from '@/components/OneshotSpec'
-import { Toolbar } from '@/components/Toolbar'
 import { HubMove } from '@/components/Rewire'
-import { browseFolder, get, getLoopSettings, json, post, watchOptions, type HubPlan, type Options } from '@/lib/api'
+import { browseFolder, get, getLoopSettings, json, post, type HubPlan } from '@/lib/api'
 import { remote } from '@/lib/mobile'
-import { KINDS, kindLabel, ROLE, type Models } from '@/lib/oneshot'
+import { KINDS, kindLabel, NO_ROLE, type Lost, type Models, type Role } from '@/lib/oneshot'
 import { cn } from '@/lib/utils'
 
 type OneshotField = {
@@ -15,9 +15,14 @@ export type OneshotRun = {
   id: string
   state: 'intake' | 'environment' | 'bootstrap' | 'spec'
   working: string | null
-  stopped: { reason: 'block' | 'folder' | 'github' | 'connect' | 'restart' | 'kind' | 'kinds'; detail: string; state: string } | null
+  stopped: { reason: 'block' | 'folder' | 'github' | 'connect' | 'restart' | 'kind' | 'kinds' | 'provider'; detail: string; state: string } | null
   sentence: string
-  models?: Models
+  models?: Partial<Models>
+  /** The model each step's last accepted turn ran on; no turn runs and the switch is open (plan 21a). */
+  answering?: Record<string, Role | null>
+  switchable?: boolean
+  ending?: boolean   // a worker still ending after its stop: the card reads again until the switch opens
+  lost?: Lost | null   // a `provider` stop: the models offered in place of the lost provider's (plan 21c)
   picked: string
   intent: { restated: string; kind: string; kinds?: string[]; name: string; users: string; first_screen: string
     unsupported?: boolean } | null
@@ -54,6 +59,7 @@ export const api = {
   saveProfile: (id: string, values: Record<string, string | number>, confirm: boolean, wiring = '') =>
     post(`/api/oneshot/${id}/profile`, { values, confirm, wiring }).then(answer),
   resumeOneshot: (id: string, adopt = false) => post(`/api/oneshot/${id}/resume`, { adopt }).then(answer),
+  switchModels: (id: string, models: Models) => post(`/api/oneshot/${id}/models`, models).then(answer),
   toolchain: () => get('/api/oneshot-android/toolchain').then((r) => json<Toolchain>(r, 'Android 도구')),
   installToolchain: () => post('/api/oneshot-android/toolchain/install', {}).then((r) => json<Toolchain>(r, 'Android 도구 설치')),
 }
@@ -76,6 +82,7 @@ const STEP: Record<string, string> = {
 export const STOP: Record<string, string> = {
   block: '모델 답을 쓸 수 없었다', folder: '폴더나 이름 문제', github: 'GitHub 문제', connect: '연결을 확인해야 한다',
   restart: '서버가 다시 켜져 멈췄다', kind: '이 종류는 여기까지', kinds: '이 실행은 이어 갈 수 없다',
+  provider: '모델 제공자 로그인이 끊겼다',
 }
 const WORKING: Record<string, string> = {
   intake: '하고 싶은 것을 다시 정리하는 중…', profile: '환경 카드를 채우는 중…', bootstrap: '저장소를 만드는 중…',
@@ -108,7 +115,6 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
   const [path, setPath] = useState('')
   const [kinds, setKinds] = useState<string[]>([])   // nothing preselected: the owner picks every kind
   const [typing, setTyping] = useState(remote)
-  const [options, setOptions] = useState<Options | null>(null)
   // The kinds this host cannot build, with why (`oneshot_profile.unavailable`): a PC app off Windows. A host-bound
   // kind stays shut until the server answers, and a failed answer, or one from a server that does not say, keeps it shut.
   const [off, setOff] = useState<Record<string, string> | null>(null)
@@ -118,23 +124,13 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
   }, [])
   const shutOf = (k: (typeof KINDS)[number]) => k.soon ?? (off ? off[k.id] : k.host ? '이 PC 에서 만들 수 있는지 확인하는 중…' : undefined)
   const picked = kinds.filter((id) => !shutOf(KINDS.find((k) => k.id === id)!))   // a shut kind is never sent
-  const none = { model: '', effort: '' }
-  const [models, setModels] = useState<Models>({ spec: none, build: none, review: none })
+  const [models, setModels] = useState<Models>({ spec: NO_ROLE, build: NO_ROLE, review: NO_ROLE, critic: NO_ROLE })
   // The review starts on the Review Loop's own choice, so the run fixes a named model, not "whatever it is then".
   useEffect(() => {
-    const stop = new AbortController()
-    watchOptions(setOptions, stop.signal).catch(() => setOptions(null))
     getLoopSettings().then((s) => setModels((m) => m.review.model || m.review.effort ? m
       : { ...m, review: { model: s.review_model ?? '', effort: s.review_effort ?? '' } }))
       .catch(() => {})
-    return () => stop.abort()
   }, [])
-  const codex = options?.models.find((m) => m.id.startsWith('codex:') && m.is_default)
-  const reviewOptions = options && { ...options, models: [
-    { id: '', label: '리뷰 설정 따름', note: '시작할 때 리뷰 루프 설정의 모델로 정한다', efforts: codex?.efforts ?? [] },
-    ...options.models.filter((m) => m.id),
-  ] }
-  const HINT = { spec: '요구 대화, 백엔드·화면 설계', build: '코드를 쓰는 작업 세션, PR 뒤의 수정', review: 'PR 전 리뷰, PR 뒤 리뷰 루프' }
 
   const find = async () => {
     const found = await api.browseFolder().catch(() => null)
@@ -184,18 +180,8 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
             </div>
           )}
         </div>
-        <fieldset className="flex flex-col gap-1.5">
-          <legend className="font-semibold">모델 — 이 실행이 끝날 때까지 바뀌지 않는다</legend>
-          {(Object.keys(ROLE) as (keyof Models)[]).map((k) => (
-            <div key={k} role="group" aria-label={`${ROLE[k]} 모델`} className="flex flex-wrap items-center gap-2">
-              <span className="w-12 font-medium">{ROLE[k]}</span>
-              <Toolbar options={k === 'review' ? reviewOptions : options} value={models[k]} busy={busy}
-                onChange={(c) => setModels((m) => ({ ...m, [k]: { model: c.model, effort: c.effort } }))} />
-              <span className="text-[12px] text-muted-foreground">{HINT[k]}</span>
-            </div>
-          ))}
-          <p className="text-[12px] text-muted-foreground">화면 비평은 이미지를 읽어야 해서 opus · high 로 고정이다.</p>
-        </fieldset>
+        <ModelPicker value={models} busy={busy} onChange={setModels}
+          legend="모델 — 실행이 멈췄을 때만 [모델 바꾸기] 로 바꿀 수 있다" />
         <div className="flex justify-end">
           <Btn type="submit" tone="primary" disabled={busy || !sentence.trim() || !picked.length}>{busy ? '시작하는 중…' : '시작'}</Btn>
         </div>
@@ -248,6 +234,9 @@ function Stopped({ run, busy, act }: { run: OneshotRun; busy: boolean; act: Act 
           title="GitHub 에 이미 있는 같은 이름의 빈 저장소를 이 실행의 것으로 쓴다. 커밋이 하나라도 있으면 서버가 거절한다">
           이어 쓰기
         </Btn>
+      )}
+      {run.switchable && (
+        <SwitchModels current={run.models} lost={run.lost} busy={busy} save={(m) => act(() => api.switchModels(run.id, m))} />
       )}
     </Halt>
   )

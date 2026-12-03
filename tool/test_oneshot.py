@@ -187,6 +187,222 @@ def test_two_refused_blocks_stop_with_block(world):
     assert oneshot.load(rid)["stopped"]["reason"] == "block"
 
 
+def scripted(script):
+    """A `ChatSession` stand-in whose `say(text)` yields what `script(text)` yields, and a fresh run's store."""
+
+    class Chat:
+        is_codex = False
+
+        def __init__(self, *a, **k):
+            pass
+
+        def say(self, text, halt, images):
+            yield from script(text)
+
+        def close(self):
+            pass
+
+    with patch.object(oneshot, "launch", lambda *a, **f: None):
+        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
+    return Chat, rid, oneshot.run_store(rid)
+
+
+def test_blocks_written_before_the_last_message_are_received(world):
+    """The vtuber-ko-dub rewrite, refused twice on 2026-11-30 for a `oneshot-modules` block it never showed: the CLI's
+    final is its last message alone, so blocks written before a tool call, or before the CLI continued an answer cut
+    at its output limit, were lost. Both shapes now arrive whole, each byte as streamed."""
+
+    modules = '```oneshot-modules\n{"m": "모듈 — 한글\\n"}\n```'
+    rest = '```oneshot-api\n{"a": 1}\n```'
+    shapes = {
+        # a tool call parts the messages: the final is the second one only
+        "tool": [("delta", "보기 전에 확인한다.\n" + modules), ("tool", "Read · design.json", "Read"),
+                 ("tool", "{...}", "tool_result"), ("delta", rest), ("done", rest)],
+        # the CLI continued a cut answer in a new message: the block is split across them, nothing between
+        "cut": [("delta", modules[:25]), ("delta", modules[25:] + "\n" + rest), ("done", modules[25:] + "\n" + rest)],
+        "again": [("delta", modules.replace("모듈", "옛")), ("tool", "Read · x", "Read"),   # written again: the last wins
+                  ("delta", modules + "\n" + rest), ("done", rest)],
+    }
+    made = []
+
+    def script(text):
+        for kind, said, *tool in shapes[text]:
+            cut = {"cut": True} if (kind, text) == ("done", "cut") else {}   # `message_delta` said `max_tokens`
+            yield SimpleNamespace(kind=kind, text=said, meta={"tool": tool[0]} if tool else cut)
+
+    def check(answer, attempt):
+        return oneshot.block(answer, "oneshot-modules"), oneshot.block(answer, "oneshot-api")
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", type("Made", (Chat,), {
+            "__init__": lambda self, *a, env=None, model="", **k: made.append((model, env))})):
+        for shape in shapes:
+            got = oneshot.turned(store, "design", "", shape, "oneshot-modules,oneshot-api", check)
+            assert got == ({"m": "모듈 — 한글\n"}, {"a": 1}), (shape, got, oneshot.load(rid).get("stopped"))
+    assert not oneshot.load(rid).get("stopped") and not list(store.folder.glob("refused-*"))
+    assert {env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] for _, env in made} == {"128000"}
+    # The cut is never silent: the continued answer is accepted, kept as it streamed and named on the run.
+    [cut] = oneshot.load(rid)["answers_cut"]
+    [copy] = store.folder.glob("cut-design-1-*-streamed.txt")
+    assert cut["role"] == "design" and copy.name in cut["copy"]
+    assert copy.read_text(encoding="utf-8") == modules + "\n" + rest
+
+
+MODULES = "```oneshot-modules\n{\"m\": 1}\n```\n"
+
+
+def two_blocks(answer, attempt):
+    return oneshot.block(answer, "oneshot-modules"), oneshot.block(answer, "oneshot-api")
+
+
+@pytest.mark.parametrize("rest", [
+    "{\"a\": 2}\n```\n",                            # the model finishes the cut block
+    "```oneshot-api\n{\"a\": 2}\n```\n",            # the model writes the cut block again, whole
+])
+def test_a_design_turn_cut_by_a_usage_limit_is_continued_on_resume_never_written_again(world, rest):
+    """2026-11-30 23:51: the vtuber-ko-dub design turn hit the 5-hour limit after 185,876 bytes. What it wrote is kept
+    as a partial answer; `[재개]` has the model write only the rest after it, and the two are read as one answer."""
+
+    cut = MODULES + "```oneshot-api\n"
+    asked = []
+
+    def script(text):
+        asked.append(text)
+        if len(asked) == 1:
+            yield SimpleNamespace(kind="delta", text=cut, meta={})
+            yield SimpleNamespace(kind="error", text="You've hit your 5-hour limit", meta={})
+        else:
+            yield SimpleNamespace(kind="delta", text=rest, meta={})
+            yield SimpleNamespace(kind="done", text=rest, meta={"cost_usd": 1.0})
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", two_blocks) is None
+        stop = oneshot.load(rid)["stopped"]["detail"]
+        [saved] = oneshot.load(rid)["answers_saved"]
+        assert "5-hour limit" in stop and "이어 쓰게" in stop and saved["partial"] and len(asked) == 1
+        assert Path(saved["streamed"]).read_text(encoding="utf-8") == cut
+        got = oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", two_blocks)
+    assert got == ({"m": 1}, {"a": 2}) and len(asked) == 2
+    assert "Do not start over" in asked[1] and cut in asked[1]   # only the rest is asked for, after what was written
+    assert Path(saved["streamed"]).exists() and not oneshot.load(rid).get("pending_answer")
+
+
+def test_a_cut_copy_the_earlier_build_left_unlisted_is_adopted_once_and_continued(world):
+    """The 2026-11-30 build kept the cut answer as `refused-design-1-<time>-streamed.txt` without listing it: the next
+    design turn continues from it, and lists it, so it is never taken twice."""
+
+    asked = []
+
+    def script(text):
+        asked.append(text)
+        yield SimpleNamespace(kind="delta", text="{\"a\": 2}\n```\n", meta={})
+        yield SimpleNamespace(kind="done", text="{\"a\": 2}\n```\n", meta={"cost_usd": 1.0})
+
+    Chat, rid, store = scripted(script)
+    store.folder.mkdir(parents=True, exist_ok=True)
+    (store.folder / "answer-design-20261130-232913-080296600.txt").write_text("old", encoding="utf-8")
+    left = store.folder / "refused-design-1-20261130-235134-433257200-streamed.txt"
+    left.write_text(MODULES + "```oneshot-api\n", encoding="utf-8")
+    os.utime(left, (time.time() + 5, time.time() + 5))   # written after the journal closed, as it was
+    with patch.object(oneshot, "ChatSession", Chat):
+        got = oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", two_blocks)
+    assert got == ({"m": 1}, {"a": 2}) and len(asked) == 1 and "Do not start over" in asked[0]
+    assert [k["streamed"] for k in oneshot.load(rid)["answers_saved"]] == [str(left)]
+    assert oneshot.adopted(store, "design", "oneshot-modules,oneshot-api", "q") == {}   # never adopted twice
+
+
+def test_a_refused_design_answer_is_never_asked_for_again_and_resume_checks_the_saved_one(world):
+    """The owner's ruling (2026-11-30): a refused spec or design answer is never thrown away and never bought again
+    on its own. It is saved and the stage stops; `[재개]` checks the saved answer again with no model call."""
+
+    asked = []
+
+    def script(text):
+        asked.append(text)
+        yield SimpleNamespace(kind="delta", text="```oneshot-modules\n{\"m\": 1}\n```\n", meta={})
+        yield SimpleNamespace(kind="done", text="```oneshot-modules\n{\"m\": 1}\n```\n", meta={"cost_usd": 300.0})
+
+    def strict(answer, attempt):   # the check as it stood: refuses what the model wrote
+        raise ValueError("`oneshot-modules` 블록이 하나 있어야 한다")
+
+    def fixed(answer, attempt):   # the check after the fix: the same saved answer passes
+        return oneshot.block(answer, "oneshot-modules")
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", strict) is None
+        assert len(asked) == 1   # refused, yet never asked again
+        stop = oneshot.load(rid)["stopped"]["detail"]
+        [saved] = oneshot.load(rid)["answers_saved"]
+        assert "버리지 않고" in stop and Path(saved["streamed"]).name in stop
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", fixed) == {"m": 1}
+    assert len(asked) == 1   # `[재개]` took the saved answer: no model call
+    assert Path(saved["streamed"]).exists() and oneshot.load(rid)["answers_saved"] == [saved]   # still kept
+
+
+def test_a_refused_or_failed_answer_is_kept_whole_and_masked_beside_the_run(world):
+    """Through the real `ask`: what the model streamed is kept even when the final is only the CLI's notice."""
+
+    written = "```oneshot-intent\n{\"restated\": \"가계부 — secret-77\", \"name\":"   # cut inside the block
+    notice = "Claude's response exceeded the 64000 output token maximum."
+    turns = [("done", notice), ("done", notice), ("error", "You've hit your limit")]
+
+    def script(text):
+        kind, text = turns.pop(0)
+        yield SimpleNamespace(kind="delta", text=written[:20], meta={})
+        yield SimpleNamespace(kind="delta", text=written[20:], meta={})
+        yield SimpleNamespace(kind=kind, text=text, meta={"cost_usd": 0.1})
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.turned(store, "intake", "", "q", "oneshot-intent", dict, hide={"secret-77": "[KEY]"}) is None
+    stop = oneshot.load(rid)["stopped"]["detail"]
+    for n in (1, 2):
+        [final] = store.folder.glob(f"refused-intake-{n}-*-final.txt")
+        [streamed] = store.folder.glob(f"refused-intake-{n}-*-streamed.txt")
+        assert final.read_text(encoding="utf-8") == notice
+        assert streamed.read_text(encoding="utf-8") == written.replace("secret-77", "[KEY]") and "secret-77" not in stop
+    assert streamed.name in stop and "두 번 거부됐다" in stop
+
+    with patch.object(oneshot, "ChatSession", Chat):   # a failed turn: what it streamed is kept too
+        assert oneshot.turned(store, "intake", "", "q", "oneshot-intent", dict) is None
+    # A later copy never overwrites an earlier one: the first turn's masked copy is still there beside the new one.
+    first, later = sorted(store.folder.glob("refused-intake-1-*-streamed.txt"))
+    assert first.read_text(encoding="utf-8") == written.replace("secret-77", "[KEY]")
+    assert later.read_text(encoding="utf-8") == written and later.name in oneshot.load(rid)["stopped"]["detail"]
+
+
+def test_an_answer_is_on_disk_as_it_streams_and_a_cut_server_leaves_every_character(world):
+    """A server that dies mid-turn must not lose what the model already wrote: the live copy stays and the
+    restart's stop names it; a turn that ends keeps it too, since a paid answer is never thrown away."""
+
+    seen = []
+
+    def script(text):
+        yield SimpleNamespace(kind="delta", text="```oneshot-intent\n{\"restated\": \"가", meta={})
+        live = sorted(store.folder.glob("answer-intake-*.txt"))
+        seen.append(live[0].read_text(encoding="utf-8") if live else None)
+        yield SimpleNamespace(kind="delta", text="계부\r\n  ", meta={})
+        if text == "cut":
+            raise KeyboardInterrupt   # the process going down mid-stream, past every handler
+        yield SimpleNamespace(kind="done", text="끝", meta={})
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", Chat):
+        final, meta, _ = oneshot.ask(store, "intake", "", "whole")
+        assert seen == ["```oneshot-intent\n{\"restated\": \"가"], seen   # on disk before the next event came
+        [ended] = store.folder.glob("answer-intake-*.txt")
+        assert meta["streamed"].endswith("가계부\r\n  ") and ended.read_bytes().decode("utf-8") == meta["streamed"]
+        with pytest.raises(KeyboardInterrupt):
+            oneshot.ask(store, "intake", "", "cut")
+    [left] = set(store.folder.glob("answer-intake-*.txt")) - {ended}
+    assert left.read_bytes().decode("utf-8") == "```oneshot-intent\n{\"restated\": \"가계부\r\n  "   # byte for byte
+    store.put(working="intake", inflight={"role": "intake", "codex": False, "sent": time.time(), "journal": str(left)})
+    oneshot.restarted(store)
+    assert str(left) in oneshot.load(rid)["stopped"]["detail"]
+
+
 def test_a_picked_folder_must_be_empty(world):
     full = world["tmp"] / "picked"
     full.mkdir()
@@ -984,7 +1200,7 @@ def test_shutdown_starts_no_new_step_and_refuses_new_workers(world):
 # -- The three models ---------------------------------------------------------------------
 
 MODELS = {"spec": {"model": "opus", "effort": "high"}, "build": {"model": "sonnet", "effort": "medium"},
-          "review": {"model": "codex:gpt-6.1-sol", "effort": "xhigh"}}
+          "review": {"model": "codex:gpt-6.1-sol", "effort": "xhigh"}, "critic": {"model": "", "effort": ""}}
 REGISTERED = {"review": lambda: {"model": "codex:loop-default", "effort": "low"},
               "critic": lambda: {"model": "opus", "effort": "high"}}
 
@@ -1075,6 +1291,24 @@ def test_a_listed_or_typed_model_and_its_own_effort_are_taken(world, role):
     with patch.object(oneshot, "launch", lambda *a, **f: None):
         rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부", models={**MODELS, "build": role}))["id"]
     assert oneshot.load(rid)["models"]["build"] == role
+
+
+def test_a_handoff_still_owed_and_who_did_the_steps_go_on_into_the_spec(world):
+    owed = {"ts": 1, "roles": ["build"], "stopped": {"reason": "block", "detail": "구독이 끝났다"}}
+    did = {"intake": {"model": "opus", "effort": "high"}}
+    finished(world, made(world, models=MODELS, switched=owed, answering=did))
+    o = specs.load("budget-tracker", oneshot.BRANCH)["oneshot"]
+    assert (o["switched"], o["answering"]) == (owed, did)
+
+
+def test_a_resumed_bootstrap_carries_a_switch_saved_after_it_made_the_spec(world):
+    run = finished(world, made(world, models=MODELS))
+    other = {**MODELS, "build": {"model": "codex:gpt-6.2-sol", "effort": ""}}
+    owed = {"ts": 1, "roles": ["build"], "stopped": None}
+    oneshot.s_spec({**run, "models": other, "switched": owed})   # the step reruns: a stop left it unrecorded
+    spec = specs.load("budget-tracker", oneshot.BRANCH)
+    assert (spec["oneshot"]["models"], spec["oneshot"]["switched"]) == (other, owed)
+    assert spec["cell"] == {**other["build"], "fast": False}
 
 
 def test_the_spec_holds_the_runs_models_and_its_work_cell_never_moves(world):

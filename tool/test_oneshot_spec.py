@@ -246,7 +246,7 @@ def test_a_term_the_owner_used_cannot_be_renamed_and_four_questions_are_refused(
     with replies(renamed, renamed):
         oneshot_spec.talk("budget")
     assert o()["stopped"]["reason"] == "block" and "지출" in o()["stopped"]["detail"]
-    oneshot_spec.saved("budget", oneshot={"stopped": None})
+    oneshot_spec.saved("budget", oneshot={"stopped": None, "pending_answer": None})   # a new question, not a resume
     four = {"questions": [{"question": f"질문 {n}", "options": [{"label": "예"}]} for n in range(4)]}
     block = fenced("oneshot-spec", {"requirements": REQS, "glossary": GLOSSARY}) + fenced("choices", four)
     with replies(block, block):
@@ -422,7 +422,7 @@ def test_clean_korean_passes_the_translationese_check():
 
 # -- S3 turn and the sheet ---------------------------------------------------------------
 
-def test_the_design_turn_is_asked_again_once_for_translationese_then_shown_with_warnings(world):
+def test_the_design_turn_is_asked_once_and_translationese_is_shown_as_warnings(world):
     oneshot_spec.saved("budget", requirements=REQS, oneshot={"glossary": GLOSSARY, "stage": "design"})
     awkward = design_with({("oneshot-api", 0, "does"): "지출에 대해 적는다"})
     heard = []
@@ -433,7 +433,8 @@ def test_the_design_turn_is_asked_again_once_for_translationese_then_shown_with_
 
     with patch.object(oneshot, "ask", ask):
         oneshot_spec.design("budget")
-    assert "번역체" in heard[1] and o()["stage"] == "r1" and any("번역체" in w for w in o()["r1"]["warnings"])
+    # A design is never thrown away for its wording, nor asked for again (the turns after it are the brief's).
+    assert not any("번역체" in h for h in heard) and o()["stage"] == "r1" and any("번역체" in w for w in o()["r1"]["warnings"])
     assert o()["design"]["api"][0]["does"] == "지출에 대해 적는다"   # counted and named, never rewritten
 
 
@@ -608,12 +609,14 @@ def test_a_redesign_may_not_move_items_outside_its_reach_or_rename_the_owners_te
     assert "범위 밖" in o()["stopped"]["detail"] and "A1" in o()["stopped"]["detail"]
     renamed = answer(DESIGN, fenced("oneshot-spec", {"requirements": REQS,
                                                      "glossary": [{"term": "cost", "meaning": "쓴 돈"}]}))
+    oneshot_spec.saved("budget", oneshot={"pending_answer": None})
     with replies(renamed, renamed):
         oneshot_spec.redesign("budget", {"R1": "고쳐라"}, sorted(sheet.dependents(sheet.parsed(DESIGN), REQS, {"R1"})))
     assert "지출" in o()["stopped"]["detail"]
     for kinds in (["desktop"], []):   # a requirement an R1 edit adds names only the owner's kinds, as S2's do
         added = {**REQS[0], "id": "R9", "kinds": kinds}
         scoped = answer(DESIGN, fenced("oneshot-spec", {"requirements": [*REQS, added], "glossary": GLOSSARY}))
+        oneshot_spec.saved("budget", oneshot={"pending_answer": None})   # each a new question, not a resume
         with replies(scoped, scoped):
             oneshot_spec.redesign("budget", {"R1": "고쳐라"}, sorted(sheet.dependents(sheet.parsed(DESIGN), REQS, {"R1"})))
         assert "`kinds`" in o()["stopped"]["detail"] and "R9" not in {r["id"] for r in specs.load(
@@ -705,7 +708,13 @@ def test_a_cycle_among_the_requirements_is_refused_in_the_conversation_where_it_
                                      "glossary": GLOSSARY})
     asked_stack()
     with replies(cyclic, fenced("oneshot-spec", {"stack": STACK, "requirements": REQS, "glossary": GLOSSARY})):
-        oneshot_spec.talk("budget")
+        oneshot_spec.talk("budget")   # refused: saved, never thrown away, and stopped with no new call
+        assert o()["stage"] == "spec" and "돌고 돈다" in o()["stopped"]["detail"] and o()["pending_answer"]
+        oneshot_spec.saved("budget", oneshot={"stopped": None})
+        oneshot_spec.talk("budget")   # `[재개]`: the saved answer checked again with no model call, still refused
+        assert "다시 [재개]하면" in o()["stopped"]["detail"]
+        oneshot_spec.saved("budget", oneshot={"stopped": None})
+        oneshot_spec.talk("budget")   # the owner resumed again, told it asks anew
     assert o()["stage"] == "design"
 
 

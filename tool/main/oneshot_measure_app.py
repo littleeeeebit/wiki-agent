@@ -3,8 +3,9 @@ run, the program the owner installs (`running`), never a headless server.
 
 `docs/plans/oneshot/13-measure-the-product.md` is the design. `.wiki/measure.json` names the program in `app`: its
 `run` block, shaped as the PC app's (`oneshot_desktop.run_of`), and the local `health` address the program's own
-process answers once it is ready. The built copy is frozen (`oneshot_desktop.frozen`) and started in a job of its own
-on the owner's desktop, for the server's own measurement (`auto`) as for theirs (`owner`): nothing runs out of sight.
+process answers once it is ready. The built copy is frozen (`oneshot_desktop.frozen`) and started in a job of its own:
+every launch on the owner's desktop, where they see its window. The server's own launches (`auto`) are muted only
+while the owner's setting says so (`muted`, plan 18); the owner's (`owner`) are always heard.
 Its `{data}` is one folder kept for the whole run, so a sign-in or a download the program kept is still there for the
 next build. The program is told which measurement it is in by `ONESHOT_MEASURE`, as the script is.
 """
@@ -12,10 +13,12 @@ next build. The program is told which measurement it is in by `ONESHOT_MEASURE`,
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -26,12 +29,48 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from common import Veil, masked, process, shell
+from common.host import PROXY
 
-from . import oneshot_build, oneshot_desktop, oneshot_needs, oneshot_spec
+from . import oneshot_build, oneshot_desktop, oneshot_needs, oneshot_spec, oneshot_state
 from .oneshot_kept import spelled, tail
 
 MODE = "ONESHOT_MEASURE"   # `auto`: the server's measurement, no person; `owner`: the owner's, on their screen
+EPISODE = "ONESHOT_EPISODE"   # the plan's episode the measuring command runs now (plan 18)
 END_SECONDS = 30
+
+
+def settings_home() -> Path:
+    """The measurement settings' folder, one per owner account. `WIKI_AGENT_MEASURE_HOME` gives a test its own."""
+
+    if given := os.environ.get("WIKI_AGENT_MEASURE_HOME"):
+        return Path(given)
+    import gpu_queue
+    return gpu_queue._local_appdata() / "wiki-agent-data" / "measure"
+
+
+def muted(folder: Path | None = None) -> bool:
+    """Whether the server's own launches are muted: the owner's saved choice, heard when none is saved."""
+
+    try:
+        value = json.loads(((folder or settings_home()) / "settings.json").read_text(encoding="utf-8")).get("muted")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return value is True
+
+
+def save_muted(value: bool, folder: Path | None = None) -> bool:
+    folder = folder or settings_home()
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, part = tempfile.mkstemp(prefix="settings-", suffix=".part", dir=folder)   # one per save: two never meet
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(json.dumps({"muted": bool(value)}))
+        os.replace(part, folder / "settings.json")
+    finally:
+        Path(part).unlink(missing_ok=True)
+    return muted(folder)
+
+
 # What a Windows program needs from the server's environment to run at all, and nothing that could be a credential:
 # the program gets these, the measurement's inputs and the design's secrets, and its own launch settings.
 RUNTIME = frozenset({
@@ -60,14 +99,15 @@ def folder(spec: dict) -> Path:
 
 
 def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
-            passed: dict | None = None, holder=None):
+            passed: dict | None = None, holder=None, root: Path | None = None):
     """What the measurement runs, started for the block, which gets the frozen build or `None`: the PC program in
     a run that builds one (`owner` starting the build the server's own measurement `passed`), else the backend.
-    The program is on the owner's screen whenever it runs, the build's health check included. `holder` is the
-    GPU lease's (`gpu_queue.launched`), told the root and the end proof."""
+    Every launch is on the owner's desktop; `auto`, the server's own (the build's health check and its
+    measurement), is muted while the owner's setting says so (`muted`). `holder` is the GPU lease's
+    (`gpu_queue.launched`), told the root and the end proof."""
 
     if "app" in plan:
-        return running(spec, plan, tree, env, halt, log, hide, mode, passed, holder)
+        return running(spec, plan, tree, env, halt, log, hide, mode, passed, holder, root)
     return served(oneshot_build.run_as(plan["serve"]["command"], spec["oneshot"], tree), tree, env,
                   plan["serve"]["health"], plan["serve"]["seconds"], halt, log, hide, holder)
 
@@ -267,7 +307,8 @@ def environment(spec: dict, plan: dict, launch_env: dict, env: dict, mode: str) 
     no credential the measurement does not name reaches the program, nor its log."""
 
     named = {x["env"].upper() for x in plan["inputs"]} | {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
-    runtime = {k: v for k, v in env.items() if k.upper() in RUNTIME}   # defaults: a launch setting wins, `{data}` too
+    # defaults: a launch setting wins, `{data}` too; the download ceiling's proxy (plan 17) is no credential
+    runtime = {k: v for k, v in env.items() if k.upper() in RUNTIME | PROXY}
     merged: dict = {}
     for part in (runtime, launch_env, {k: v for k, v in env.items() if k.upper() in named}, {MODE: mode}):
         for name, value in part.items():
@@ -336,21 +377,26 @@ def changed(build) -> str:
 
 @contextmanager
 def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
-            passed: dict | None = None, holder=None):
+            passed: dict | None = None, holder=None, root: Path | None = None):
     """The frozen program started with the measurement's environment and answering `health` with 200 from a
     socket its job holds, for the block, which gets the frozen build; `ValueError` with the end of its log when it
     exits or does not answer in time. `auto` freezes the built HEAD's copy anew; `owner` starts the copy the
     server's own measurement `passed`, unchanged, never a new one. Ended with everything it started after, its
     log copied to `log` for the kept folder to mask. A desktop that cannot be opened or cleaned is the owner's
-    to see to, never the build's (`RuntimeError`)."""
+    to see to, never the build's (`RuntimeError`).
+
+    Every launch runs on the owner's desktop (plan 18). The server's own (`auto`: its measurement and the build's
+    `serve_check`) are muted from before the program runs while the owner's setting says so (`muted`); the
+    owner's round is always heard."""
 
     import desktop_session   # Windows only, as a PC app is
+    import look_watch
     import owned_job
 
     app = plan["app"]
     if answers(app["health"]):   # whatever answers now is not the program about to start
         raise ValueError(f"`{app['health']}` 에 이미 다른 프로그램이 답한다 — 그 프로그램을 끄거나 `app.health` 의 포트를 바꾼다")
-    root = folder(spec)
+    root = root or folder(spec)
     if mode == "owner":
         if why := changed(passed):
             raise RuntimeError(f"{why} — [자동 실측 시작]으로 다시 잰다")
@@ -377,22 +423,39 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
             jobs = look.record["jobs"]
             holder.ended({**((jobs.get("app") or {}).get("proof") or {"total": None, "joined": 0}), "clean": False},
                          [m for entry in jobs.values() for m in entry["members"]])
+    quiet, watch = mode == "auto" and muted(), None
+
+    def ready() -> None:   # the root still suspended: the holder told, then the muting in place before it runs
+        if holder is not None:
+            holder.root(look.record["jobs"]["app"]["root"])
+        if watch is not None:
+            watch.start(look.jobs["app"])
+
+    def unmuted() -> None:   # a muting failure has ended the program already: its reason, never its exit's
+        if watch is not None and watch.failure:
+            raise ValueError(f"PC 프로그램의 소리를 막지 못해 멈췄다 — {watch.failure}")
+
     try:
         with desktop_session.look(root / "looks", f"measure-{mode}-{uuid.uuid4().hex[:12]}", disposable=True) as look:
+            if quiet:
+                watch = look_watch.Watch(look)
+            halt.started = time.time()   # whatever this start writes into `data` is newer (`oneshot_state.redone`)
             try:
                 try:
                     look.start("app", argv, copy / launch["cwd"], extra, halt=halt, output=output.writer,
-                               gate=getattr(halt, "gate", None),
-                               **({"ready": lambda: holder.root(look.record["jobs"]["app"]["root"])} if holder else {}))
+                               gate=getattr(halt, "gate", None), ready=ready)
                 except owned_job.Unrunnable as exc:   # Windows would not run this program: the build's to fix
                     raise ValueError(f"PC 프로그램을 띄우지 못했다 — {masked(str(exc), hide)}") from None
                 finally:
                     output.writer.close()   # the program holds its own end now
                 job = look.jobs["app"]
+                # The program's processes and data, for the watch on what it does (`oneshot_state`).
+                halt.members, halt.finished, halt.data = job.members, job.finished, data
                 deadline = time.monotonic() + app["seconds"]
                 while True:
                     if halt.is_set():
                         raise ValueError("사람이 멈췄다")
+                    unmuted()
                     if job.finished():
                         raise ValueError(f"PC 프로그램이 떠 있지 않고 끝났다 — {output.text(5)[-1500:].strip() or '(출력 없음)'}")
                     if answers(app["health"]) == 200:
@@ -406,11 +469,19 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
                         raise ValueError(f"PC 프로그램이 {app['seconds']}초 안에 `{app['health']}` 에 200 으로 답하지 "
                                          f"않았다 — {output.text()[-1500:].strip() or '(출력 없음)'}")
                     time.sleep(1)
+                for _ in range(10):   # a program up keeps its state file: a moment to write it, never an excuse
+                    if not (why := oneshot_state.problem(data)):
+                        break
+                    time.sleep(1)
+                else:
+                    raise ValueError(why)
                 yield build
             finally:
                 look.observe()
                 job = look.jobs.get("app")
                 end = job.end(END_SECONDS) if job is not None else {"clean": True}
+                if watch is not None:   # muted to the program's end
+                    watch.stop()
                 if holder is not None and job is not None:
                     holder.ended(end)
                 try:   # only the masked text is ever written, here, for the kept folder
@@ -420,6 +491,7 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
                     pass   # no log is kept: the measurement says what it says without it
                 if not end["clean"]:
                     raise RuntimeError(f"PC 프로그램을 끝내지 못했다 — {'; '.join(end['reasons'])}")
+                unmuted()   # whatever the script made of a program the muting ended, the reason is the muting
             try:
                 why = oneshot_desktop.altered(build)
             except (OSError, ValueError) as exc:   # the host could not read the copy: never shown as changed
@@ -437,3 +509,5 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
         raise
     finally:
         output.writer.close()   # a desktop refused before the start: the reader still ends
+        if watch is not None:   # every other way out: stopped once more, a no-op after the first
+            watch.stop()

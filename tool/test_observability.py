@@ -542,7 +542,7 @@ def test_a_run_leaves_langfuse_what_each_request_was_sent_and_gave_back(tmp_path
 def test_no_credential_the_process_holds_reaches_a_span(tmp_path, langfuse):
     # Review round 1 of #43 (P0): only the Jev key was redacted; the translator's and Langfuse's own went out.
     translator, secret = "tr-" + "t" * 30, "sk-lf-" + "s" * 30
-    with patch.object(knowledge.translate, "api_key", return_value=translator), \
+    with patch.object(knowledge.translate, "keys", return_value=[translator]), \
             patch.object(knowledge.tracing, "secrets", return_value=[secret]):
         run = knowledge.Run(tmp_path, "wiki", f"q {KEY} {translator} {secret}",
                             decision.Config("active", MODEL, "file", key=KEY))
@@ -558,7 +558,7 @@ def test_a_shadow_record_and_a_rotated_langfuse_key_are_redacted_too(monkeypatch
     # left out the one the running client was made with.
     translator, old, new = "tr-" + "t" * 30, "sk-lf-old-" + "o" * 20, "sk-lf-new-" + "n" * 20
     cfg = decision.Config("shadow", MODEL, "file", key=KEY)
-    monkeypatch.setattr(knowledge.translate, "api_key", lambda: translator)
+    monkeypatch.setattr(knowledge.translate, "keys", lambda: [translator])
     monkeypatch.setattr(knowledge.tracing, "_secret", old)
     monkeypatch.setattr(knowledge.tracing, "config", lambda: {"base_url": "x", "public_key": "p", "secret_key": new})
     assert set(knowledge.secrets(cfg)) == {KEY, translator, old, new}

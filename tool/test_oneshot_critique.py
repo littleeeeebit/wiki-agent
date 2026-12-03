@@ -60,7 +60,7 @@ def judged(world):  # noqa: F811 — the imported fixture, requested by name
 def critic(*answers):
     heard, queue = [], list(answers)
 
-    def ask(store, role, system, text, where=None, images=(), tools=None):
+    def ask(store, role, system, text, where=None, images=(), tools=None, hide=None):
         heard.append((role, text, images))
         answer = queue.pop(0)
         if isinstance(answer, Exception):
@@ -252,14 +252,14 @@ def test_the_cap_stops_with_critique_and_a_resume_counts_afresh(judged):
     assert o()["critique_base"] == 6 and o()["stopped"]["counted"] == critique.MAX_ROUNDS and o()["working"] is None
 
 
-@pytest.mark.parametrize("why", ["codex", "failed"])
-def test_a_critic_that_cannot_see_the_images_stops_with_critique_never_as_clean(judged, why):
+@pytest.mark.parametrize("codex", [True, False])
+def test_a_critic_that_cannot_see_the_images_stops_with_critique_never_as_clean(judged, codex):
     heard, asking = critic(oneshot.Failed("이 세션은 그림을 받지 못한다", {}))
-    with asking, patch.object(oneshot, "codex_role", lambda role="", store=None: why == "codex" and role == "critic"):
+    with asking, patch.object(oneshot, "codex_role", lambda role="", store=None: codex and role == "critic"):
         critique.critique("budget")
     assert o()["stopped"]["reason"] == "critique" and not o().get("critiques")
     assert "counted" not in o()["stopped"]   # no cap reached: the screen counts nothing against it
-    assert (heard == []) is (why == "codex")
+    assert heard   # the turn was sent: a Codex critic is asked too (plan 21b), and its refusal stops the same way
 
 
 # -- R3 --------------------------------------------------------------------------------------

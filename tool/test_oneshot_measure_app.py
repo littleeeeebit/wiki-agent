@@ -21,7 +21,7 @@ import owned_job
 import pytest
 from fastapi import HTTPException
 
-from main import oneshot_measure as measure, oneshot_measure_app as product, oneshot_publish, oneshot_spec
+from main import oneshot_logs, oneshot_measure as measure, oneshot_measure_app as product, oneshot_publish, oneshot_spec
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import APP, built_world, check, git, o, report, spec, to_build, write  # noqa: F401
 from test_oneshot_measure import ENV, KEY, SCRIPT, at_measure, given  # noqa: F401 — `at_measure` is a fixture
@@ -44,6 +44,7 @@ def with_person(at_measure):  # noqa: F811 — the imported fixture, by its name
     plan["metrics"].append({"id": "signed_in", "what": "Google 로그인이 됐다", "requirements": ["R1"], "person": True,
                             "pass": {"op": "==", "value": True}})
     plan["during"] = [{**STEP, "metrics": ["signed_in"]}]
+    plan["episodes"][0]["metrics"].append("signed_in")
     write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "person")
@@ -176,10 +177,10 @@ def session(tmp_path: Path, job: Job, seen: dict):
     refused = owned_job.Refused
 
     class Look:
-        def __init__(self, root, name, disposable):
+        def __init__(self, root, name, disposable, own):
             self.folder, self.jobs, self.record = Path(root) / name, {}, {"jobs": {}}
             (self.folder / "evidence").mkdir(parents=True)
-            seen.update(disposable=disposable)
+            seen.update(disposable=disposable, own=own)
 
         def start(self, key, argv, cwd, extra, halt=None, output=None, gate=None, ready=None):
             if seen.get("refuse"):
@@ -188,6 +189,12 @@ def session(tmp_path: Path, job: Job, seen: dict):
             seen["evidence"] = self.folder / "evidence"
             seen.update(key=key, argv=argv, cwd=cwd, extra=extra)
             self.jobs[key] = job
+            if "--data" in argv and not seen.get("stateless"):   # a program up keeps its state file (`oneshot_state`)
+                (Path(argv[argv.index("--data") + 1]) / "oneshot-state.json").write_text(
+                    '{"ready": true, "tasks": []}', encoding="utf-8")
+            if ready is not None and seen.get("ready"):   # the root suspended: what runs before it does
+                self.record["jobs"].setdefault(key, {"root": {"pid": 4242}, "members": []})
+                ready()
 
         def observe(self):
             pass
@@ -195,8 +202,8 @@ def session(tmp_path: Path, job: Job, seen: dict):
     from contextlib import contextmanager
 
     @contextmanager
-    def look(root, name, disposable=False):   # as `desktop_session.look`: no desktop of its own to ask for
-        yield Look(root, name, disposable)
+    def look(root, name, disposable=False, own=False):   # as `desktop_session.look`, its desktop only noted
+        yield Look(root, name, disposable, own)
 
     return types.SimpleNamespace(look=look, Halted=type("Halted", (Exception,), {}), Refused=refused)
 
@@ -215,7 +222,7 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
         with product.running(s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "auto") as build:
             assert not job.ended
     data = product.folder(s) / "data"
-    assert seen["disposable"] and seen["key"] == "app"   # auto too: on the owner's screen, never out of sight
+    assert seen["disposable"] and not seen["own"] and seen["key"] == "app"   # the owner's desktop, as every launch
     assert Path(seen["argv"][0]).name == "app.exe" and product.folder(s) in Path(seen["argv"][0]).parents
     assert seen["argv"][1:] == ["--data", str(data)] and data.is_dir()
     assert seen["extra"]["ONESHOT_MEASURE"] == "auto" and seen["extra"]["BUDGET_URL"] == "https://example.test/live"
@@ -232,7 +239,7 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
             patch.object(product, "vouched", lambda pids, url, status=False: True):
         with product.running(s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "owner", build) as same:
             assert same == build
-    assert seen["disposable"] and seen["extra"]["ONESHOT_MEASURE"] == "owner"   # the owner's own screen
+    assert seen["disposable"] and not seen["own"] and seen["extra"]["ONESHOT_MEASURE"] == "owner"   # the owner's screen
     assert seen["argv"][0] == str(Path(build["folder"]) / "app.exe")   # the copy that passed
     assert (data / "kept.txt").read_text(encoding="utf-8") == "sign-in"   # one data folder for the whole run
     (Path(build["folder"]) / "app.exe").write_bytes(b"changed")   # the frozen copy itself changed
@@ -242,6 +249,72 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
                 product.running(s, plan, tree, env, halt, tmp_path / "o.log", {}, "owner", build):
             pass
     assert product.changed(None) and product.changed({"identity": ""})
+
+
+class Watch:
+    """A stand-in for `look_watch.Watch`: `start` notes the job it got while the root is suspended, and with
+    `failing` set the muting fails then, or, with `later`, once the program answers."""
+
+    made: list = []
+    closed = False   # the look's desktop closed by then
+
+    def __init__(self, look):
+        self.look, self.job, self.failure, self.stopped = look, None, "", None
+        Watch.made.append(self)
+
+    def start(self, job):
+        self.job = job
+        if Watch.failing == "start":
+            raise ValueError("프로그램의 소리를 막지 못해 띄우지 않았다 — 출력 장치에 알림을 걸지 못했다")
+        if Watch.failing == "later":
+            self.failure = "프로세스 4242 의 소리 세션이 음소거되기 전에 이미 소리를 내고 있었다"
+
+    def stop(self):   # first stop: (the program's job ended by then, the look's desktop closed by then)
+        self.stopped = self.stopped or (bool(self.job and self.job.ended), Watch.closed)
+
+
+def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed_mute_ends_it(at_measure, tmp_path,  # noqa: F811
+                                                                                                   monkeypatch):
+    tree, _ = at_measure
+    s, plan = spec(), {"app": program(tree), "inputs": []}
+    fake = types.SimpleNamespace(Watch=Watch)
+    monkeypatch.setenv("WIKI_AGENT_MEASURE_HOME", str(tmp_path / "settings"))
+    assert product.muted() is False   # heard until the owner turns the sound off (owner, 2026-12-01)
+
+    def launch(mode, failing=None, passed=None):
+        Watch.made, Watch.failing, Watch.closed, seen, job = [], failing, False, {"ready": True}, Job()
+        answers = iter([None, 200])
+        stand_in = session(tmp_path, job, seen)
+        opened = stand_in.look
+
+        @contextlib.contextmanager
+        def look(*args, **options):   # the desktop closes as the look ends
+            with opened(*args, **options) as inner:
+                yield inner
+            Watch.closed = True
+        stand_in.look = look
+        with patch.dict(sys.modules, desktop_session=stand_in, look_watch=fake), \
+                patch.object(product, "answers", lambda url: next(answers)), \
+                patch.object(product, "vouched", lambda pids, url, status=False: True):
+            with product.running(s, plan, tree, {}, measure.Halted(), tmp_path / f"{mode}.log", {}, mode,
+                                 passed) as build:
+                pass
+        return seen, job, build
+
+    seen, job, build = launch("auto")   # the measurement's and `serve_check`'s: `auto`, heard by default
+    assert not seen["own"] and Watch.made == []
+    assert product.save_muted(True) is True and product.muted() is True
+    seen, job, build = launch("auto")
+    assert not seen["own"] and Watch.made[0].job is job   # the owner's desktop, muted
+    assert Watch.made[0].stopped == (True, False)   # after the program ended, before the look closes
+    seen, _, _ = launch("owner", passed=build)   # the owner's round: always heard, whatever the setting
+    assert not seen["own"] and Watch.made == []
+    with pytest.raises(ValueError, match="소리를 막지 못해 띄우지 않았다"):
+        launch("auto", "start")   # before the program ran: it never runs
+    with pytest.raises(ValueError, match="소리를 막지 못해 멈췄다 — .*이미 소리를 내고"):
+        launch("auto", "later")   # found playing: the launch ends with that reason, whatever the program did
+    assert Watch.made[0].stopped
+    assert product.save_muted(False) is False and product.muted() is False
 
 
 def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_path):  # noqa: F811 — the imported fixture
@@ -271,6 +344,15 @@ def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_pa
             patch.object(product, "vouched", lambda pids, url, status=False: next(statuses) if status else True), \
             patch.object(product.time, "sleep", lambda s: None):
         with product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "e.log", {}, "auto") as build:
+            pass
+    (product.folder(s) / "data" / "oneshot-state.json").unlink()
+    answers = iter([None, 200])   # up and answering, but keeping no state file: refused, the build's to fix
+    with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"stateless": True})), \
+            patch.object(product, "answers", lambda url: next(answers)), \
+            patch.object(product, "vouched", lambda pids, url, status=False: True), \
+            patch.object(product.time, "sleep", lambda s: None):
+        with pytest.raises(ValueError, match="oneshot-state.json"), \
+                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "e2.log", {}, "auto"):
             pass
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"refuse": "program"})), \
             patch.object(product, "answers", lambda url: None):
@@ -315,8 +397,8 @@ def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at
     opened = stand_in.look
 
     @contextlib.contextmanager
-    def look(root, name, disposable=False):   # its record write fails as the cleanup observes it
-        with opened(root, name, disposable) as inner:
+    def look(root, name, disposable=False, own=False):   # its record write fails as the cleanup observes it
+        with opened(root, name, disposable, own) as inner:
             inner.record = {"jobs": {"app": {"root": member, "members": [member], "proof": None}}}
             inner.observe = lambda: (_ for _ in ()).throw(OSError("record not written"))
             yield inner
@@ -446,29 +528,73 @@ def test_a_gate_log_that_cannot_be_removed_stops_for_the_owner(at_measure):  # n
         assert measure.serve_check(tree, run, spec()) == "" and len(tries) == 2
 
 
-def test_the_builds_health_check_runs_the_program_on_the_owners_screen_too(at_measure, tmp_path):  # noqa: F811
+def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_twice(at_measure, tmp_path):  # noqa: F811
+    """Owner, 2026-12-02: every first-run setup removed and installed six Python environments again (50 minutes).
+    The check starts the program a second time on the folder the first start set up; that start must set up
+    nothing. A start that writes its log and state is fine; one that installs again is refused, naming where."""
+
     tree, _ = at_measure
+    data, starts = tmp_path / "data", []
+    data.mkdir()
     run = types.SimpleNamespace(halt=measure.Halted(), put=lambda *a, **k: None,
                                 chat=types.SimpleNamespace(id="c", parent_id=None))
-    asked = []
+
+    def program_that(reinstalls: bool):
+        @contextlib.contextmanager
+        def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):   # as `running` leaves it on `halt`
+            halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, data
+            starts.append(mode)
+            (data / "app.log").write_text(f"start {len(starts)}\n", encoding="utf-8")
+            if len(starts) == 1 or reinstalls:   # first-run setup: an environment of many files
+                venv = data / "runtime" / "venv" / "Lib"
+                shutil.rmtree(data / "runtime", ignore_errors=True)
+                venv.mkdir(parents=True)
+                for i in range(1200):
+                    (venv / f"m{i}.py").write_text("x", encoding="utf-8")
+            (data / "oneshot-state.json").write_text('{"ready": true, "tasks": []}', encoding="utf-8")
+            yield None
+        return started
+
+    with patch.object(product, "started", program_that(reinstalls=False)):
+        assert measure.serve_check(tree, run, spec()) == "" and starts == ["auto", "auto"]
+    starts.clear()
+    time.sleep(0.05)   # what the first check wrote is older than any start that follows
+    with patch.object(product, "started", program_that(reinstalls=True)):
+        why = measure.serve_check(tree, run, spec())
+    assert "준비를 또 했다" in why and "`runtime/venv/Lib`" in why and starts == ["auto", "auto"]
+
+
+def test_the_builds_check_and_the_servers_measurement_launch_on_their_own_desktop_and_keep_the_logs(
+        with_person, tmp_path, monkeypatch):
+    """Both launch on the owner's desktop, muted only by the owner's setting (the launch test above)."""
+
+    tree, sent = with_person
+    monkeypatch.setattr(oneshot_logs.tempfile, "gettempdir", lambda: str(tmp_path))
+    run = types.SimpleNamespace(halt=measure.Halted(), put=lambda *a, **k: None,
+                                chat=types.SimpleNamespace(id="c", parent_id=None))
+    modes, real = [], measure.planned
 
     @contextlib.contextmanager
-    def started(*args, **kwargs):
-        asked.append(kwargs)
+    def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):
+        modes.append(mode)
+        if len(modes) > 1:   # the measurement's launch (the check's would move the test's tree)
+            data = product.folder(now) / "data"
+            data.mkdir(parents=True, exist_ok=True)
+            (data / "app.log").write_text(f"measured, key={KEY}\n", encoding="utf-8")   # the program's own log
         yield None
-    with patch.object(product, "started", started):
+    app = program(tree)
+    shutil.rmtree(tree / "build")   # its launch is the stand-in's: the tree stays as committed
+    with patch.object(measure, "planned", lambda *a: {**real(*a), "app": app}), \
+            patch.object(product, "started", started):
         assert measure.serve_check(tree, run, spec()) == ""
-    # Nothing asks for the program out of sight: no run of it is hidden (plan 13f). Only the GPU lease's holder.
-    assert [set(k) for k in asked] == [{"holder"}]
-    job, looked = Job(), {}
-    answers = iter([None, 200])
-    with patch.dict(sys.modules, desktop_session=session(tmp_path, job, looked)), \
-            patch.object(product, "answers", lambda url: next(answers)), \
-            patch.object(product, "vouched", lambda pids, url, status=False: True):
-        with product.running(spec(), {"app": program(tree), "inputs": []}, tree, {}, measure.Halted(),
-                             tmp_path / "h.log", {}, "auto"):
-            pass
-    assert looked["disposable"] and "owned" not in looked   # the owner's own desktop, as every run's
+        given(url="https://example.test/other")   # the measurement fails: the repair goes to the build
+        started_once()
+    assert modes == ["auto", "auto"]
+    last = o()["measures"][-1]
+    copy = oneshot_logs.root("budget") / f"measurement-{last['n']}-{int(last['ts'])}" / "app.log"
+    assert KEY not in copy.read_text(encoding="utf-8") and str(copy) in sent[-1][2]
+    kept = oneshot_spec.store("budget").folder / "measure" / last["folder"] / "program-logs" / "app.log"
+    assert KEY not in kept.read_text(encoding="utf-8")   # the record's own copy stays with the measurement
 
 
 def test_the_programs_output_reaches_the_disk_only_masked(at_measure, tmp_path):  # noqa: F811 — the imported fixture

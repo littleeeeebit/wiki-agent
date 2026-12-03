@@ -253,7 +253,8 @@ The turns are the ordinary work session's (`work.session` on the run's
 ledger before it is sent and charged when it ends, its cost unknown when the
 CLI reported none. A turn that ends without reaching its check (stopped,
 failed, cut by a shutdown) stops the stage with `block` or `restart` and the
-reason. A refusal goes back to the session as the next turn with the reason;
+reason, or with `provider` when the CLI's own words say its login is gone
+(plan 21c). A refusal goes back to the session as the next turn with the reason;
 the third refusal of a stage stops it (`tests` or `gate`). `[재개]` sends the
 stage's turn again with fresh attempts, and start-up stops a stage whose turn
 was running with `restart`.

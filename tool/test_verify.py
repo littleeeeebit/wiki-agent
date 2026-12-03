@@ -94,7 +94,8 @@ def test_failed_ci_is_never_retried_or_replaced_locally(hosted_repo, monkeypatch
         ci.final(hosted_repo, "main")
 
 
-def test_interrupted_dispatch_does_not_submit_twice(hosted_repo, monkeypatch):
+def dispatching(monkeypatch, error):
+    """No run is found and every dispatch raises `error(args)`; returns the dispatches sent."""
     monkeypatch.setattr(ci, "latest", lambda *_: None)
     dispatches = []
 
@@ -104,9 +105,14 @@ def test_interrupted_dispatch_does_not_submit_twice(hosted_repo, monkeypatch):
                 return str(repo)
             return "topic" if "symbolic-ref" in args else f"{HEAD}\trefs/heads/topic"
         dispatches.append(args)
-        raise subprocess.TimeoutExpired(args, 30)
+        raise error(args)
 
     monkeypatch.setattr(ci, "run", run)
+    return dispatches
+
+
+def test_interrupted_dispatch_does_not_submit_twice(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda args: subprocess.TimeoutExpired(args, 30))
     with pytest.raises(ci.Pending, match="CI 통신이 중단"):
         ci.final(hosted_repo, "main")
     with pytest.raises(RuntimeError, match="이미 기록"):
@@ -124,6 +130,48 @@ def test_interrupted_dispatch_does_not_submit_twice(hosted_repo, monkeypatch):
     with pytest.raises(ci.Pending, match="영수증을 읽지 못해") as stopped:
         ci.final(hosted_repo, "main")
     assert "wiki-verification-" in str(stopped.value) and len(dispatches) == 1
+
+
+def test_a_dispatch_github_refused_is_not_recorded_as_a_request(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda _: RuntimeError(
+        "could not create workflow dispatch event: HTTP 422: Workflow does not have 'workflow_dispatch' trigger"))
+    for _ in range(2):   # never "already requested": GitHub's own refusal is shown each time
+        with pytest.raises(ci.Pending, match="HTTP 422"):
+            ci.final(hosted_repo, "main")
+    assert len(dispatches) == 2 and not list(hosted_repo.glob("wiki-verification-*.json"))
+
+
+def test_a_server_error_naming_a_refusal_later_is_still_a_request_that_may_exist(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda _: RuntimeError(
+        "could not create workflow dispatch event: HTTP 503: upstream returned HTTP 422"))
+    with pytest.raises(ci.Pending, match="HTTP 503"):
+        ci.final(hosted_repo, "main")
+    with pytest.raises(ci.Pending, match="이미 기록"):
+        ci.final(hosted_repo, "main")
+    assert len(dispatches) == 1
+
+
+def test_a_request_recorded_for_a_workflow_without_dispatch_runs_the_local_check(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda args: subprocess.TimeoutExpired(args, 30))
+    workflow = hosted_repo / ".github" / "workflows" / "verify.yml"   # its bytes are in the receipt's signature
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("on: [push, pull_request]\n", encoding="utf-8")
+    with pytest.raises(ci.Pending):   # the receipt shape a refused dispatch left before backend read the trigger
+        ci.final(hosted_repo, "main")
+    read = ci.triggers
+    for unproven in (None, {"push", "workflow_dispatch"}):   # unreadable, or the trigger is there: it may run
+        monkeypatch.setattr(ci, "triggers", lambda _: unproven)
+        with pytest.raises(ci.Pending, match="이미 기록"):
+            ci.final(hosted_repo, "main")
+    monkeypatch.setattr(ci, "triggers", read)
+    with pytest.raises(ci.Failure):
+        ci.final(hosted_repo, "main", judge=lambda *_: {"ok": False, "code": 1})
+    proof = ci.final(hosted_repo, "main", again=("failed",), judge=lambda *_: {"ok": True, "head": HEAD})
+    assert proof["backend"] == "local" and len(dispatches) == 1   # the retry kept the request's mark
+    monkeypatch.setattr(ci, "identity", lambda *_: (HEAD, BASE, "a record changed"))   # a new receipt, same request
+    with pytest.raises(ci.Pending, match="이미 기록"):
+        ci.final(hosted_repo, "main")
+    assert len(dispatches) == 1
 
 
 def test_one_dispatch_waits_then_reuses_the_completed_run(hosted_repo, monkeypatch):
@@ -193,10 +241,15 @@ def test_unchanged_round_is_reused_and_changed_environment_is_not(hosted_repo, m
     assert changed["environment_digest"] == "changed" and changed["finished_at"] == 1
 
 
-@pytest.mark.parametrize("visibility,active,expected", [("PRIVATE", True, "local"), ("PUBLIC", False, "local"),
-                                                       ("PUBLIC", True, "ci")])
-def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path, monkeypatch, visibility, active, expected):
+@pytest.mark.parametrize("visibility,active,on,expected", [
+    ("PRIVATE", True, "workflow_dispatch", "local"), ("PUBLIC", False, "workflow_dispatch", "local"),
+    ("PUBLIC", True, "workflow_dispatch", "ci"), ("PUBLIC", True, "[push, pull_request]", "local"),
+    ("PUBLIC", True, "[push, pull_request]  # workflow_dispatch disabled", "local"),
+    ("PUBLIC", True, '"workflow\\u005fdispatch"', "ci"), ("PUBLIC", True, "[[push]]", "local"), ("PUBLIC", True, "{push: {}, workflow_dispatch: {inputs: {}}}", "ci")])
+def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path, monkeypatch, visibility, active, on,
+                                                                        expected):
     calls = []
+    (tmp_path / "verify.yml").write_text(f"on: {on}\n", encoding="utf-8")
 
     def run(args, repo):
         calls.append(args)
@@ -204,7 +257,7 @@ def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path
             return json.dumps({"visibility": visibility, "nameWithOwner": "o/r"})
         if not active:
             raise RuntimeError("HTTP 404")
-        return '{"state": "active"}'
+        return '{"state": "active", "path": "verify.yml"}'
 
     monkeypatch.setattr(ci, "run", run)
     assert ci.backend(tmp_path, {"mode": "auto", "workflow": "verify.yml"}) == expected
@@ -303,6 +356,51 @@ def test_two_local_final_runs_cannot_overlap(tmp_path):
                 pytest.fail("A second final run acquired the same repository lock")
 
 
+def test_ci_can_check_another_head_but_refuses_the_same_receipt(hosted_repo, monkeypatch):
+    other = hosted_repo / "worktree"
+    other.mkdir()
+    (other / ci.POLICY).write_bytes((hosted_repo / ci.POLICY).read_bytes())
+    heads = {hosted_repo: HEAD, other: "c" * 40}
+    monkeypatch.setattr(ci, "locked", LOCKED)
+    monkeypatch.setattr(ci, "run", lambda *_: str(hosted_repo))
+    monkeypatch.setattr(ci, "identity", lambda repo, _: (heads[repo], BASE, ""))
+
+    def while_polling(_):
+        with pytest.raises(ci.Pending, match="중복 실행하지"):
+            ci.final(hosted_repo, "main")
+        assert ci.final(other, "main")["head"] == heads[other]
+
+    pending = completed(status="in_progress", conclusion="")
+    rows = iter([pending, pending, completed()])
+    monkeypatch.setattr(ci, "latest", lambda repo, *_: next(rows) if repo == hosted_repo else completed(headSha=heads[repo]))
+    halt = SimpleNamespace(is_set=lambda: False, wait=while_polling)
+    assert ci.final(hosted_repo, "main", halt=halt)["head"] == HEAD
+
+
+def test_ci_cannot_dispatch_twice_from_different_receipts_for_the_same_head_and_base(hosted_repo, monkeypatch):
+    monkeypatch.setattr(ci, "locked", LOCKED)
+    monkeypatch.setattr(ci, "latest", lambda *_: None)
+    branch_reads = []
+
+    def run(args, repo):
+        if args[-1] == "--git-common-dir":
+            return str(repo)
+        if "symbolic-ref" in args:
+            branch_reads.append(args)
+            if len(branch_reads) == 1:
+                with pytest.raises(ci.Pending, match="중복 실행하지"):
+                    ci.final(hosted_repo, "main", local_command="other-check")
+            return "topic"
+        if "ls-remote" in args:
+            return f"{HEAD}\trefs/heads/topic"
+        raise subprocess.TimeoutExpired(args, 30)
+
+    monkeypatch.setattr(ci, "run", run)
+    with pytest.raises(ci.Pending, match="CI 통신이 중단"):
+        ci.final(hosted_repo, "main")
+    assert len(branch_reads) == 1
+
+
 def test_a_final_run_in_one_repository_does_not_hold_up_another(hosted_repo, monkeypatch):
     """The lock is the repository's (its git common dir): a second run of the same one is refused, another
     repository's final run goes on beside it."""
@@ -317,8 +415,8 @@ def test_a_final_run_in_one_repository_does_not_hold_up_another(hosted_repo, mon
     def judge(repo, command, env, halt, timeout):
         if repo == hosted_repo:   # while the first repository's final run is under way
             beside.append(ci.final(other, "main", judge=judge)["backend"])
-            with pytest.raises(RuntimeError, match="중복 실행하지"):
-                ci.final(hosted_repo, "main", judge=judge)
+            with pytest.raises(ci.Pending, match="중복 실행하지"):
+                ci.final(hosted_repo, "main", local_command="other-check", judge=lambda *_: pytest.fail("Overlapping local run"))
         return {"ok": True, "head": HEAD}
 
     assert ci.final(hosted_repo, "main", judge=judge)["backend"] == "local" and beside == ["local"]

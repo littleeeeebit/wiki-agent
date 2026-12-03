@@ -30,6 +30,36 @@ on from the code it has. Nothing starts over.
 
 ## Design
 
+### A defect is not a design change
+
+The tell box asks what the words are: 결함 보고, the default, or 설계 변경.
+A defect the owner saw in the running program (`{defect: true}`,
+`oneshot_tell.reported`) changes no design and never reaches the design
+model. It is appended to `told` marked `defect` and to `defects_pending`:
+
+- A running build turn gets it at once, framed as an observed defect to fix
+  in that turn, and it leaves `defects_pending`.
+- A running measurement is halted with the `told` mark, and its hand-off
+  starts the repair rather than a rewrite, even when ending its program
+  failed (the failure goes to the error log; the next launch waits on what
+  is left, as after any unproven end).
+- A measurement started while defects wait (`[실측 시작]` after a stop)
+  starts their repair instead: a build is never measured again before the
+  defects the owner saw in it are repaired.
+- A run resting at the measurement, parked as below, starts the repair turn
+  at once (`fix: "measure"`), as a failed measurement does.
+- Anywhere else it waits; the next build turn starts and clears
+  `defects_pending`.
+
+Every work turn's text lists every reported defect from then on
+(`oneshot_tell.told`). An answer to the build agent's question is about the
+design and is refused as a defect. Words waiting for the design that were
+sent before the two kinds existed can be turned into defects, except
+answers, with [결함 보고로 돌리기] (`POST …/tell/defects`), unless a rewrite
+is running.
+
+Only 설계 변경 follows the rest of this section.
+
 ### The words
 
 `POST /api/oneshot/spec/{repo}/tell {text}` takes 1 to 4000 characters, at
@@ -112,8 +142,12 @@ design, its requirements and head, the queue and the next stage are recorded
 in one save, so they stand or fall together. A result waiting for the
 owner's verdict is set aside (`oneshot_measure.retire`): it no longer
 stands for what is built next. Only the words taken in leave
-`tell_pending`: words said while the design turn ran wait for the next one,
-and a rewrite during the screen design takes only the words said before it.
+`tell_pending`. A word the rewrite would take, said while its design turn
+runs, ends that turn at once, and the turn starts again with every word said
+by then: the owner's word goes into this design, never the next one. What the
+cut turn did is spent. A word said after the design turn answered waits for
+the next rewrite, which the follow-up send starts before any build. A rewrite
+during the screen design takes only the words said before it.
 
 ### The tests turn after a rewrite
 

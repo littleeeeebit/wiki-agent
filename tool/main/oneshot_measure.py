@@ -4,9 +4,8 @@
 `.wiki/measure.json` (`PLAN`):
 - how to start the backend headless (`serve`), or, in a run that builds a PC app, the program itself (`app`, plan 13);
 - the script that measures it against the real services (`measure`);
-- what the owner gives it (`inputs`), each with the steps that get it, window by window;
-- what the owner does while it runs (`during`);
-- each metric with its threshold.
+- what the owner gives it (`inputs`), each with the steps that get it, window by window, and does while it runs
+  (`during`); each metric with its threshold.
 
 The server checks the plan (`oneshot_measure_plan`) and opens pull request #1 as a draft (`published`). It starts
 the backend in a job of its own, runs the script with the owner's inputs, and keeps the report and the clips. It
@@ -31,19 +30,21 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from common import masked
+from common import errorlog, masked
 from common.process import Halt
 
 import gpu_queue
 import owner_data
 
-from . import (oneshot, oneshot_build, oneshot_measure_app as product, oneshot_needs, oneshot_owner_data,
-               oneshot_publish, oneshot_spec, release, runtime, specs, work)
+from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as product, oneshot_measure_episodes,
+               oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_smoke, oneshot_spec, release,
+               runtime, specs, work)
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    checked, planned, step_problem)
+from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside  # noqa: F401
 from .oneshot_publish import commented
 from .query import _lock as work_lock, hold
 
@@ -122,22 +123,24 @@ def serve_check(path: Path, run, spec: dict) -> str:
         oneshot_owner_data.also(spec["repo"], hide)   # a measurement's secret it launches with: the watch masks it
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
-            with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
-                    product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
-                                    holder=holder):
-                pass   # only its health address is read, with the program on the owner's screen as always
+            for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
+                with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
+                        product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
+                                        holder=holder):
+                    oneshot_state.settled(run.halt, again)
+                if not getattr(run.halt, "members", None):
+                    break   # a backend keeps no setup to do again
         finally:
             error = None
             for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly
                 try:
                     shutil.rmtree(log.parent)
+                    break
                 except FileNotFoundError:
                     break
                 except OSError as exc:
                     error = exc
                     time.sleep(0.25)
-                if not log.parent.exists():
-                    break
             if log.parent.exists():   # never left quietly: the owner's, not the build's (`RuntimeError`)
                 raise RuntimeError(f"빌드 검사의 임시 로그 폴더 `{log.parent}` 를 지우지 못했다"
                                    f"{f' ({type(error).__name__}: {error})' if error else ''} — 손으로 지운 뒤 [재개]를 누른다")
@@ -150,9 +153,8 @@ def serve_check(path: Path, run, spec: dict) -> str:
 
 
 def waiting(record: dict | None) -> bool:
-    """Whether `record` is the owner's own measurement, waiting for their verdict. A result from before plan 13,
-    which has no `mode`, is never one: it never had the server's own pass, so the server measures again. An
-    approval the owner gave before plan 13 stands, as the plan says."""
+    """Whether `record` is the owner's measurement, waiting for their verdict. A pre-plan-13 result (no `mode`) never
+    is: the server measures again. An approval the owner gave before plan 13 stands, as the plan says."""
 
     return bool(record) and record["status"] == "owner" and record.get("mode") == "owner" and not record.get("owner")
 
@@ -239,14 +241,18 @@ def measure(repo: str, mode: str | None = None) -> None:
             env[product.MODE] = how   # the script and the program both know whose measurement it is
         out = store.folder / "measure" / f"m{n}-{o['built_head'][:12]}"
         raw = out.with_name(out.name + ".raw")   # what the script writes; only `kept_from` copies leave it
-        if why := fresh(out, raw):   # made only once the run goes ahead: an early stop leaves no folder
+        if why := fresh(out, raw, hide):   # made only once the run goes ahead: an early stop leaves no folder
             store.stop("measure", why)
             return None
         record, failed = {"n": n, "head": o["built_head"], "ts": time.time(), "folder": out.name, "mode": how}, None
+        ran: list[str] = []   # the episodes run: only their metrics are read and judged
+        code, text, cut, found = None, "", "", {}   # what an end that raised before the run said
         watch = oneshot_owner_data.measured(tree)   # the owner's real folders, over the whole measurement
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
                          "halt": halt}
+        data = product.folder(now) / "data" if "app" in plan and how == "auto" else None   # the build's next note
+        logs = oneshot_logs.at_start(data) if data else {}
         try:   # the GPU lease before the launch and the script's deadline; the owner's round skips the floor
             with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner",
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
@@ -254,12 +260,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                                     (passed or {}).get("build"), holder=holder) as build:
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
                     record["build"] = build
-                limit = plan["measure"]["minutes"] * 60 + 300
-                RUNNING[repo]["cut"] = time.time() + limit   # the script's own clock starts now, after the launch
                 try:
-                    code, text, cut = specs.gate(oneshot_build.run_as(plan["measure"]["command"].replace(
-                        "{out}", oneshot_build.literal(raw.as_posix())), o, tree), tree, halt, env=env, timeout=limit,
-                        idle=limit, hide=hide)
+                    code, text, cut, ran = oneshot_measure_episodes.episodes_run(repo, plan, o, tree, raw, env, halt, hide, how, record)
                 finally:   # returned or raised, before the teardown: what is left is closing and the report
                     RUNNING[repo].update(cut=None, ended=True)
         except ValueError as exc:
@@ -269,47 +271,63 @@ def measure(repo: str, mode: str | None = None) -> None:
         finally:
             seen = masked(owner_data.reason(watch.close()), hide)   # a change fails it as a metric does; masked
             try:
-                found = report_of(raw, plan, hide, env)
+                measured = {i for e in plan["episodes"] if e["id"] in ran for i in e["metrics"]}
+                found = report_of(raw, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in measured]}, hide,
+                                  env)
             finally:
                 left = kept_from(raw, out, hide)   # every exit, a stop or a failed read included, keeps no secret
+                if data:
+                    record["logs"] = oneshot_logs.measured(data, logs, hide, repo, record, out)
         halt.seen = seen   # this attempt's (`halt` is fresh per start): every later stop of it says it (`halted`)
         if seen:   # whatever ends this measurement (a stop, a hand-over, a moved tree), the next build turn is told,
             was = store.get().get("owner_note")   # after what an earlier retry's watch saw
             store.put(owner_note=was if was and seen in was else "; ".join(filter(None, [was, seen])))
+        # Every end below that judges nothing still keeps what ran (owner, 2026-12-02: a cause is never unknown);
+        # a stop says what the watch saw too.
+        def unjudged(why: str, stop: bool = True) -> None:
+            set_aside(store, record, out, why, text, found)
+            if stop:
+                store.stop("measure", "; ".join(filter(None, [why, seen])))
+
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
-            store.stop("measure", "; ".join(filter(None, [left, seen])))   # a change it saw is said too
-            return None
+            return unjudged(left)
+        told = halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set()
+        if failed and told:   # the owner's defect stopped it: a teardown that failed never holds their repair back
+            errorlog.record("measure-told-teardown", failed, repo=repo)
+            unjudged(TOLD, stop=False)
+            return lambda: decided(repo, store, record, since, hide)
         if failed:   # unforeseen, a launch error naming an input included: its text masked like every other reason
-            store.stop("measure", "; ".join(filter(None, [
-                f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}", seen])))
-            return None
+            return unjudged(f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}")
         if found.get("io"):   # the report could not be read off the disk: the owner's, the build is not charged
-            store.stop("measure", "; ".join(filter(None, [found["io"], seen])))
-            return None
+            return unjudged(found["io"])
         record["tail"] = (text or "").strip()[-3000:]
-        if halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set():
+        if told:
+            unjudged(TOLD, stop=False)
             return lambda: decided(repo, store, record, since, hide)   # the owner spoke: the words are taken in
         if halt.is_set():
-            store.stop("measure", "; ".join(filter(None, [masked(
-                "사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
-                else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), seen])))
-            return None
+            return unjudged(masked("사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
+                                   else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
         found = found if not cut else {"error": cut}
         if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
             found = {k: v for k, v in found.items() if k != "input_error"} \
                 | {"error": "; ".join(filter(None, [found.get("error"), seen])), "watch": seen}
         record |= found | {"clips": clips_of(out, hide), "code": code}
+        if bad := [e["id"] for e in record.get("episodes") or [] if not e["ok"]]:
+            record["episode"] = bad[0]   # where it stopped: the next measurement starts there
+        # A run from a later episode, the earlier ones passed before: the whole pass from the first still follows.
+        partial = bool(ran) and record.get("from") != plan["episodes"][0]["id"]
+        unheard = plan["clips"] and not record["clips"] and not partial   # clips may come from an episode not run
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
         if "input_error" in found:
             record["status"] = "input"
             keep_given(record, out)
-        elif found.get("error") or code or not all(m["ok"] for m in judged) or plan["clips"] and not record["clips"]:
+        elif found.get("error") or code or not all(m["ok"] for m in judged) or unheard or record.get("episode"):
             record["status"] = "failed"
-            if not found.get("error") and plan["clips"] and not record["clips"]:
+            if not found.get("error") and unheard:
                 record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
         else:
-            record["status"] = "owner" if how == "owner" else "passed"
+            record["status"] = "owner" if how == "owner" else "episodes" if partial else "passed"
         return lambda: decided(repo, store, record, since, hide)
 
     oneshot_review.holding(repo, "실측", body, again=moved_repair)
@@ -376,8 +394,11 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     if record["status"] == "owner":
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None})
         return None
+    if record["status"] == "episodes":   # passed from the episode it failed in: the whole pass, at once, no build
+        oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "episode_from": None})
+        return lambda: whole(repo)
     if record["status"] == "passed":   # every machine metric passed: the owner measures once, on their own screen
-        oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "measure_fails": 0})
+        oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "measure_fails": 0, "episode_from": None})
         work.notice("자동 실측 통과 · 주인 실측을 기다린다", f"{repo} · [주인 실측 시작]을 누르면 " + (
             "통과한 PC 프로그램이 이 화면에 뜨고 소리가 난다" if record.get("build") else "사람이 필요한 항목까지 잰다"))
         return None
@@ -385,16 +406,29 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         oneshot_spec.saved(repo, oneshot={"measures": runs})
         store.stop("measure", masked(record["error"], hide))
         return None
+    at = {"episode_from": record["episode"]} if record.get("mode") == "auto" and record.get("episode") else {}
     if record["status"] == "input":   # never counted: the program is not shown wrong until the owner keeps the value
-        oneshot_spec.saved(repo, oneshot={"measures": runs})
+        oneshot_spec.saved(repo, oneshot={"measures": runs, **at})
         store.stop("measure-input", masked(record["input_error"]["asked"], hide))
         return None
-    fails = int(o.get("measure_fails") or 0) + 1
-    if fails >= oneshot_review.cap():   # sent by `start`, the owner's retry
-        oneshot_spec.saved(repo, oneshot={"measures": runs, "measure_fails": fails})
-        store.stop("measure", masked(f"실측이 {fails}번 실패했다 — {failure(record)}", hide))   # masked whole, as shown
-        return None
-    return repair(repo, {"measures": runs, "measure_fails": fails})
+    count = oneshot_escalate.counted(o, "measure_fails", masked(failure(record), hide))   # a new failure is progress
+    if (fails := count["measure_fails"]) >= oneshot_review.cap():   # the same failure: researched, never parked
+        oneshot_spec.saved(repo, oneshot={"measures": runs, **count, **at})
+        why = masked(f"실측이 {fails}번 실패했다 — {failure(record)}", hide)   # masked whole, as shown
+        return lambda: oneshot_escalate.stuck(repo, store, "measure", "build", why, "measure")
+    return repair(repo, {"measures": runs, **count, **at})
+
+
+def whole(repo: str) -> None:
+    """The whole pass from the first episode after a run from a later one passed (plan 18): measured at once, under
+    the lock `launch` asks for. A run that meanwhile moved on (a stop, the owner's words) is left as it is."""
+
+    with oneshot._lock:
+        o = oneshot_spec.spec_of(repo)["oneshot"]
+        if o.get("stage") != "measure" or o.get("working") or o.get("stopped"):
+            return
+        spec, plan, _ = measuring(repo)
+        launch(repo, spec, plan)
 
 
 def repair(repo: str, fields: dict, fix: str = "measure"):
@@ -449,6 +483,10 @@ def fixing(spec: dict) -> str:
                      "the input asks for, it is the owner telling you what they mean: read it against the requirements "
                      "and the contract below before you change anything.\n\n" if typed else "")
                   if bad else f"{failure(last)}.\n\n")
+               + (f"It ran the episodes {', '.join(f'`{e}`' for e in ran)} and stopped in `{last['episode']}`; the "
+                  "episodes after it did not run. The next measurement starts again from that episode, and once "
+                  "every episode from there passes, a whole pass from the first follows.\n\n"
+                  if (ran := [e["id"] for e in last.get("episodes") or []]) and last.get("episode") else "")
                + ("Only the metrics that failed are below; those that need a person were not judged in this "
                   "measurement.\n\n" if auto else "")
                + f"The metrics {'that failed' if auto else 'as measured'}:\n\n```json\n"
@@ -456,15 +494,15 @@ def fixing(spec: dict) -> str:
                + (f"The report's notes:\n\n```\n{last['notes']}\n```\n\n" if last.get("notes") else "")
                + f"The end of the measuring script's output:\n\n```\n{last.get('tail', '')[-1500:]}\n```\n\n"
                f"The end of the log of what it measured (the program, or the backend):\n\n```\n"
-               f"{tail(oneshot_spec.store(spec['repo']).folder / 'measure' / last.get('folder', '') / 'serve.log', {})}\n```\n")
+               f"{tail(oneshot_spec.store(spec['repo']).folder / 'measure' / last.get('folder', '') / 'serve.log', {})}\n```\n"
+               + (f"\n{logs}\n" if (logs := oneshot_logs.note(last.get("logs") or [])) else ""))
     elif (last.get("owner") or {}).get("approve") is False:
         why = (f"The owner listened to the real measurement of HEAD `{last['head']}` and refused it. They wrote, in "
                f"their own words:\n\n> {last['owner']['note']}\n\nThe metrics as measured:\n\n```json\n"
                f"{json.dumps(last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n")
     else:
         return ""
-    return (why + "\nFind the cause in the code against the real services, fix it, and end this turn on a new "
-            "commit; the measurement runs again before any review.\n\n" + oneshot_build.build_text(spec))
+    return why + "\n" + oneshot_smoke.REPAIR + "\n\n" + oneshot_build.build_text(spec)
 
 
 # -- What the owner does ----------------------------------------------------------------------------------
@@ -596,6 +634,9 @@ def start(repo: str, body: Start) -> dict:
         last = (o.get("measures") or [None])[-1]
         if broken:   # the committed plan no longer holds: only the build agent can fix it
             then = repair(repo, {"broken": broken}, "plan")
+        elif o.get("defects_pending"):   # defects the owner saw in this build are repaired before it is measured again
+            from . import oneshot_tell   # it imports this module's neighbours
+            then = oneshot_tell.mend(repo)
         elif last and last["head"] == o["built_head"] and (last["status"] == "failed" and not last.get("input_error")
                                                            or kept_input(o, last)):
             # The capped failure, or an input the owner kept as it was, goes to the build agent, never measured again;

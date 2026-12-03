@@ -305,7 +305,9 @@ def ledger(spend: dict | None) -> dict:
     return {"usd": 0.0, "seconds": 0.0, "calls": 0, "unknown": 0, "max": {}, "longest": {}, **(spend or {})}
 
 
-def charged(spend: dict, role: str, codex: bool, cost, seconds: float) -> dict:
+def charged(spend: dict, role: str, codex: bool, cost, seconds: float, partial: bool = False) -> dict:
+    """`partial`: `cost` is what the turn's earlier attempts reported; a later one's never came, estimated on top."""
+
     spend = ledger(spend)
     spend["seconds"] = round(spend["seconds"] + seconds, 1)
     spend["longest"] = {**spend["longest"], role: max(seconds, spend["longest"].get(role, 0.0))}
@@ -315,6 +317,8 @@ def charged(spend: dict, role: str, codex: bool, cost, seconds: float) -> dict:
     if isinstance(cost, (int, float)) and not isinstance(cost, bool):
         spend["usd"] = round(spend["usd"] + cost, 6)
         spend["max"] = {**spend["max"], role: max(cost, spend["max"].get(role, 0.0))}
+        if partial:
+            spend["usd"], spend["unknown"] = round(spend["usd"] + estimate(role), 6), spend["unknown"] + 1
     else:
         spend["usd"] = round(spend["usd"] + max(estimate(role), spend["max"].get(role, 0.0)), 6)
         spend["unknown"] += 1

@@ -5,14 +5,25 @@ draft. Then it runs the product on the owner's PC against the real services,
 with the real accounts and addresses the owner gives. The review reads that
 measurement. A smoke test, a fake service or a recorded answer is not a
 measurement; nothing stands in for a real call. Commit `.wiki/measure.json`
-with these five parts, and the code each part names.
+with these seven parts, and the code each part names.
 
-The server measures by itself first, as many times as it takes. Every metric
-that needs no person must pass in its own measurement, the live broadcast
-included; only the metrics that failed come back to you. Then the owner
-measures once, on their own screen, watching and listening. `ONESHOT_MEASURE`
-tells the script and the product whose measurement it is: `auto` for the
-server's, `owner` for the owner's.
+The measurement is the real product on the real input, whole: the whole
+video the owner's address names, never its first minutes, and a live
+broadcast for as long as the requirements say. It runs in episodes, in the
+order `episodes` gives. The server measures by itself first, as many times
+as it takes: an episode that fails stops the measurement there, and only
+that episode's failed metrics come back to you, with the program's logs.
+After your fix the next measurement starts again from that episode; once
+every episode from there passes, the server runs every episode once more
+from the first. Every metric that needs no person must pass, the live
+broadcast included. Then the owner measures once, on their own screen,
+watching and listening. `ONESHOT_MEASURE` tells the script and the product
+whose measurement it is: `auto` for the server's, `owner` for the owner's.
+
+You never run the measurement yourself. A shell call that sets
+`ONESHOT_MEASURE`, or runs the plan's measuring command, is refused. Commit
+what you want measured, diagnostic logging included, and finish the build:
+the server measures the HEAD the build check passed.
 
 In a run that builds a PC app (`desktop`), the measurement runs the program
 the owner will install, never a headless server. So this turn also writes the
@@ -36,23 +47,35 @@ script drives, so the window shows what the script does.
      settings, a sign-in, and any runtime or model it downloads. The server
      keeps that folder from one build to the next, so a download or a sign-in
      is done once. The server freezes the folder and starts the program in a
-     job of its own, on the owner's screen, for `auto` as for `owner`: the
-     owner sees its window and hears its sound in every measurement, so the
-     program plays through the speakers as it would for them, and what it
-     says also goes to the clips. The server starts the script without a
-     console window; the script starts each console helper of its own the
-     same way (`CREATE_NO_WINDOW`, or PowerShell's hidden window style),
-     never in a window of its own. The windows the owner
-     sees are the program's, and, in the owner's measurement, the browser
-     pages the `during` steps open.
+     job of its own, always on the owner's desktop, where they see its
+     window. In `auto`, the server's own measurement and the build check,
+     its sound is muted only while the owner's setting says so; in `owner`
+     they always hear it. The program opens its windows and sound as any
+     program does; it never looks for the desktop it is on, never mutes
+     itself and never needs the speakers to be heard. The server starts the script without a console
+     window; the script starts each console helper of its own the same way
+     (`CREATE_NO_WINDOW`, or PowerShell's hidden window style), never in a
+     window of its own. In the owner's measurement, the windows they see are
+     the program's and the browser pages the `during` steps open.
+   - The program's own log files under `{data}` whose names end `.log`,
+     `.txt` or `.jsonl` go to the next build turn: what each one gained
+     during the measurement, masked, up to 5 MB, newest first. Write the
+     program's diagnostics there, not only to its console.
 
    Either starts even when the owner has not given the inputs yet, and
    `health` answers 200 once it can take requests. The server starts it at
    the end of every build check. One that does not come up fails the check.
-2. `measure`: `{"command": "… {out} …", "minutes": 15}`. A script, committed
+2. `measure`: `{"command": "… {out} …"}`. The one command
+   that receives `{out}` is the measurement itself, and it is the chain's last;
+   the commands before it only prepare. A script, committed
    here, that drives the running backend through the requirements as a person
    would, against the real services. It reads the inputs from their
-   environment variables. It writes `{out}/report.json`:
+   environment variables. The server runs it once per episode, the program
+   left running between them, with `ONESHOT_EPISODE` naming the episode: the
+   script measures that episode only, picking up what the program kept from
+   the episodes before it (a key saved, a video received), and starts from
+   that state when an earlier episode ran in an earlier measurement. Each run
+   writes `{out}/report.json` with that episode's metrics:
    `{"metrics": {"<id>": <number or true/false>}, "notes": "<Korean>"}`. A
    metric is read from what the product actually put out, never from the
    product's account of what it did: the sound it played or recorded, the
@@ -132,7 +155,40 @@ script drives, so the window shows what the script does.
    call of the design
    (`calls`), so a real Google sign-in or a real live broadcast is in the
    measurement, not beside it. Set `"clips": true` whenever the product makes
-   something a person hears or sees.
+   something a person hears or sees. A bound on time is a metric only where
+   a requirement states that time; never invent one. A metric measures the
+   whole output, never a sample of its first minutes.
+6. `episodes`: the measurement in the order it runs, each
+   `{"id": "video", "what": "<Korean>", "metrics": ["video_korean_ratio"],
+   "minutes": 120}`. Every metric is in exactly one episode, and an episode
+   holds the metrics it can measure once the episodes before it have run:
+   preparing the program, a sign-in, receiving and preparing a video,
+   converting and playing it to the end, judging the output, a live
+   broadcast. `minutes` only tells a hung episode from a slow one: the
+   server cuts an episode whose command has printed nothing for that long,
+   and never cuts one that keeps printing, however many hours the whole
+   video takes. Set it well above the longest quiet stretch, and have a long
+   step print its progress. It is never a pass bound.
+7. `smoke`: the program's stages run for real on a short input, which the
+   build check runs before any measurement:
+   `{"input": {"command": "… {out}"}, "stages": [{"id": "separate",
+   "owns": ["worker/runners/dbs/**"], "command": "… {in} {out} {data}",
+   "minutes": 15}]}`. `input.command` makes the input once into `{out}`: a
+   short cut of the measurement's own real input (for a video, its first
+   60–120 s), never an invented one. Each stage runs the program's own code
+   for that stage, its watch and its real models included, never a test
+   double. It reads the stage before it (or the input) in `{in}`, writes
+   into `{out}`, and finds the program's prepared runtime in `{data}`, the
+   measurement's data folder, which it never sets up afresh. `owns` are path
+   patterns of the files only that stage runs; a file belongs to one stage at
+   most. The server keeps each stage's output by a key of its owned files and
+   the stage before it, so a later smoke runs again only from the first stage
+   whose code changed, and a change to a file no stage owns runs every stage.
+   Split the stages where a step's output can be kept (a video dub's:
+   receiving, separating, telling speakers apart, converting), not one stage
+   for everything.
+   `minutes` (1–60) cuts a stage that prints nothing for that long. The
+   smoke judges no metric: a stage passes when its command exits 0.
 
 ## The guides the owner follows
 
@@ -171,12 +227,66 @@ the first time:
   Client ID and Client secret once, in its "OAuth client created" dialog.
   Only the account that made it can sign in.
 
+## How every build and repair is done
+
+These hold in every turn, whether or not the owner says them.
+
+- Fix the cause, never the watch. When a watchdog, a timeout or a
+  deadline in the program or the script fires, the program got slow or
+  stopped. Find why from the logs and fix that. Never lengthen, loosen or
+  remove a watchdog, timeout or deadline as the fix, and never count more
+  things as progress to keep it quiet, unless a requirement sets that time.
+- Every record in the log. The program records everything it does in its
+  log files under `{data}`, not only failures. Each request to a worker or a
+  service, and each step of a pipeline, is logged when it starts and when it
+  ends, with its id (segment, line or job), the attempt number, how long it
+  took, its result, and the full error with its traceback when it fails.
+  Retries, checks of a result, and the state of a resource that can run out
+  (GPU memory, a queue's length) are logged too. When the program stops,
+  cancels or kills a worker or a step, it first logs what that one was doing.
+  A worker process writes its own log and its output reaches the program's
+  log. A failure whose log does not show where and why it stopped is itself a
+  defect: fix the logging in the same turn as the failure.
+- The PC program keeps `{data}/oneshot-state.json`, written whole to a new
+  file and moved into place, from before it answers `health` to its end:
+  `{"ready": <bool>, "tasks": [{"id": "<step>", "state": "running" | "done"
+  | "failed", "attempt": <n from 1>, "pid": <the process doing it, or
+  null>, "progress": <a count of work done that grows while it works>,
+  "error": "<the original error, when failed>"}]}`. `ready` is true once
+  first-run setup is over. Every step it runs is listed: each setup check,
+  download and install, each worker, each pipeline stage. `failed` means it
+  gave up on that step. The server enforces this; it is not advice:
+  - a launch with no valid file fails the build check and the measurement;
+  - the build check waits, with no time limit, until `ready` is true, on the
+    data folder already set up. A repair is proven by that run, never by
+    your report;
+  - the build check then starts the program once more on that folder. With
+    nothing changed, that start must reach `ready` without setting anything
+    up again: one that writes 100 MB or 1,000 files and folders under
+    `{data}` fails the check. Keep what is installed; when a requirement
+    changes, change only that in place (add or remove the package), and make
+    an environment afresh only when its Python changed or it no longer runs;
+  - while the program runs, a `failed` step, a running step whose process is
+    gone, a file that stays unreadable, and a running step whose `progress`
+    and own processes stand still for 5 minutes each end the measurement at
+    once and come back to you with the reason, however busy the rest of the
+    program is. In the server's own measurement, the program and the script
+    both doing nothing for 5 minutes does the same.
+- Rebuild only what changed. A repair changes the code it must and
+  rebuilds with the toolchain's incremental build. Never clean the build
+  output or its caches, never delete or download again a runtime, a model or
+  anything else under `{data}`, and never start a full rebuild from scratch,
+  unless what changed is that runtime or model itself.
+
 ## When this turn ends, also
 
 5. `.wiki/measure.json` passes the server's check, which names what is
    missing.
 6. `serve.command`, or the program `app` names, comes up and answers
    `health` with 200 on the committed HEAD.
+7. Every `smoke` stage passes on the committed HEAD. Run the stages your
+   change reaches yourself before you finish; a stage that fails sends the
+   build back before any measurement.
 
 ## When the review sent this build back
 

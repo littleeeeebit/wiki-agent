@@ -9,7 +9,9 @@ import { openPreferences } from '@/lib/desktop'
 
 /** `origin/main` against the build this server loaded (`tool/main/update.py`). */
 type UpdateState = { state: 'current' | 'unknown' | 'available' | 'ready'; running?: string; remote?: string
-  behind?: number; commits?: { sha: string; subject: string; at: string }[]; blocked?: string; error?: string; later?: string; packaged?: boolean }
+  behind?: number; commits?: { sha: string; subject: string; at: string }[]; blocked?: string; error?: string; later?: string; packaged?: boolean
+  /** The maintenance app: `remote` is the `main` commit the main app last started on, not origin/main's tip. */
+  follows_main?: boolean }
 const getUpdate = () => get('/api/update').then((r) => json<UpdateState>(r, '업데이트 확인'))
 const applyUpdate = () => post('/api/update').then((r) => json<UpdateState>(r, '업데이트'))
 // Kept by the server: the app's page gets a new port, so new browser storage, every launch.
@@ -73,7 +75,8 @@ export function UpdateCard() {
           <p>받은 업데이트({data.remote})는 다시 시작하면 적용됩니다.</p>
           <Btn tone="primary" disabled={busy} onClick={() => void restart()}>{busy ? '다시 시작하는 중…' : '다시 시작'}</Btn>
         </> : <p>받은 업데이트({data.remote})는 앱을 다시 열면 적용됩니다. 창을 닫고 <code className="font-mono text-[12px]">{RESTART}</code> 로 다시 여세요.</p> : <>
-          <p className="text-muted-foreground">실행 중 <span className="font-mono">{data.running}</span> → origin/main <span className="font-mono">{data.remote}</span></p>
+          <p className="text-muted-foreground">실행 중 <span className="font-mono">{data.running}</span> → {data.follows_main
+            ? '메인 앱이 뜬 main' : 'origin/main'} <span className="font-mono">{data.remote}</span></p>
           <ul className="max-h-40 space-y-1 overflow-y-auto">
             {data.commits?.map((c) => <li key={c.sha} className="flex gap-2"><span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">{c.sha}</span><span className="min-w-0">{c.subject}</span></li>)}
           </ul>

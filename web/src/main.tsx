@@ -11,6 +11,7 @@ import { reportError } from '@/lib/api'
 import { OnboardingGate } from '@/components/Onboarding'
 import { SettingsWindow } from '@/components/SettingsWindow'
 import { UpdatesWindow } from '@/components/UpdateCard'
+import { MainVerifyCard } from '@/components/VerifyMain'
 import { leave } from '@/lib/leave'
 
 // Bound repeated failures locally; reporting must never create another rejection.
@@ -58,6 +59,7 @@ function Windows() {
     <>
       <div hidden={mode !== 'main'}><App /></div>
       {opened && <div hidden={mode !== 'oneshot'}><OneshotWindow /></div>}
+      <MainVerifyCard />
     </>
   )
 }

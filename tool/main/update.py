@@ -34,7 +34,7 @@ from agent import cli_command
 from common import errorlog
 from common.paths import PACKAGED, RAW
 
-from . import mobile
+from . import channels, mobile
 from .channels import WIKI
 
 router = APIRouter()
@@ -68,10 +68,14 @@ def check() -> dict:
 
     if PACKAGED:
         return {"state": "current", "packaged": True}
+    if (WIKI / "raw" / "verifying.json").is_file():   # a maintenance fix is checked out on purpose (`verify_main`)
+        return {"state": "verifying", "running": STARTED[:7]}
     try:
         if git("fetch", "--quiet", "origin", "main", timeout=60).returncode:
             return {"state": "unknown"}
         remote = git("rev-parse", "origin/main").stdout.strip()
+        if channels.MAINTENANCE:
+            remote = followed(remote)
         head = git("rev-parse", "HEAD").stdout.strip()
         if not remote or not STARTED or ancestor(remote, STARTED):
             return {"state": "current", "running": STARTED[:7]}
@@ -88,10 +92,30 @@ def check() -> dict:
                    else "로컬 main 이 origin/main 과 갈라졌습니다" if not pulled and not ancestor(head, remote)
                    else "")
         return {"state": "available", "running": STARTED[:7], "remote": remote[:7], "behind": behind,
+                "follows_main": channels.MAINTENANCE,
                 "commits": [dict(zip(("sha", "subject", "at"), r.split("\x1f"))) for r in rows],
                 "blocked": blocked, **({"error": _failed} if _failed else {})}
     except (OSError, subprocess.SubprocessError, ValueError):
         return {"state": "unknown"}
+
+
+def followed(remote: str) -> str:
+    """The maintenance app's target: the `main` commit the main app last started on, once it is on
+    `origin/main` (`verify_main.record_ran`). "" while the main app has started on none."""
+
+    from . import verify_main   # it imports this module
+    main = verify_main.main_of(WIKI)
+    ran = verify_main.ran_on(main) if main else ""
+    return ran if ran and ancestor(ran, remote) else ""
+
+
+def capped(repo: Path, ref: str) -> str | None:
+    """Where the maintenance app's own checkout `repo` may fast-forward instead of `ref`: `followed`, ""
+    while the main app has come up on none. None for any other checkout, or in the main app."""
+
+    if not channels.MAINTENANCE or Path(repo).resolve() != WIKI.resolve():
+        return None
+    return followed(git("rev-parse", ref).stdout.strip())
 
 
 def later() -> str:
@@ -133,7 +157,12 @@ def apply() -> dict:
             return found
         if found["blocked"]:
             raise HTTPException(409, found["blocked"])
-        pulled = git("pull", "--ff-only", "--quiet", "origin", "main", timeout=120)
+        if channels.MAINTENANCE:   # never past what the main app started on
+            if not (target := followed(git("rev-parse", "origin/main").stdout.strip())):
+                raise HTTPException(409, "메인 앱이 아직 이 버전으로 뜬 적이 없습니다")
+            pulled = git("merge", "--ff-only", "--quiet", target, timeout=120)
+        else:
+            pulled = git("pull", "--ff-only", "--quiet", "origin", "main", timeout=120)
         if pulled.returncode:
             raise HTTPException(409, f"git pull 실패 — {(pulled.stderr or pulled.stdout).strip()[-500:]}")
         head = git("rev-parse", "HEAD").stdout.strip()

@@ -1,6 +1,7 @@
 """The implementer's first read, and the conflicts it hands back to the spec's author (`main.handoff`)."""
 
 import json
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -118,6 +119,72 @@ def test_guidance_keeps_the_spec_and_resumes_the_implementer(task):
     assert spec["rev"] == 1 and spec["escalations"][0]["answer"]["kind"] == "guidance"
 
 
+def test_the_authors_turn_shows_in_the_implementers_turn():
+    """2026-12-03, owner P0: the screen showed only the handoff line while the author worked, so its steps and
+    its answer go into the implementer's turn, under the implementer's session the screen follows."""
+
+    class Chat:
+        def __init__(self, *a, **k):
+            pass
+
+        def say(self, text, halt):
+            yield SimpleNamespace(kind="tool", text="Read src/gemini.rs", meta={})
+            # A command's output chunk: a secret split across chunks would pass the per-event mask, so none go.
+            yield SimpleNamespace(kind="tool", text="sk-part", meta={"tool": "commandExecution", "item_id": "i1"})
+            yield SimpleNamespace(kind="progress", text="Checking the grounding reply", meta={})
+            yield SimpleNamespace(kind="delta", text="part", meta={})
+            yield SimpleNamespace(kind="done", text=block("guidance", {"text": "Go on."}), meta={})
+
+        def stop(self, halt):
+            pass
+
+        def close(self):
+            pass
+
+    run = Run()
+    with patch("agent.ChatSession", Chat):
+        final = handoff.ask(Path("."), {"model": "opus", "effort": "high"}, "system", "text", run)
+    shown = [(e["kind"], e["text"], e["session_id"]) for e in run.events]
+    # Its words go as `said`: a `progress` after the implementer's answer would empty it on the live screen.
+    assert [k for k, _, _ in shown] == ["tool", "said", "said"] and {s for _, _, s in shown} == {"c"}
+    assert shown[0][1] == "명세 작성 모델 `opus` · Read src/gemini.rs" and "Go on." in shown[2][1] and "Go on." in final
+
+    class Broken(Chat):
+        def say(self, text, halt):
+            yield SimpleNamespace(kind="error", text="rate limited", meta={})
+
+    run = Run()
+    with patch("agent.ChatSession", Broken), pytest.raises(RuntimeError, match="rate limited"):
+        handoff.ask(Path("."), {"model": "", "effort": ""}, "system", "text", run)
+    assert run.events[-1]["text"] == "명세 작성 모델 `기본 모델`의 턴이 실패했다 — rate limited"
+
+    class Unstarted(Chat):
+        def say(self, text, halt):
+            raise FileNotFoundError("CLI unavailable")
+            yield   # a generator, as `ChatSession.say` is
+
+    run = Run()
+    with patch("agent.ChatSession", Unstarted), pytest.raises(FileNotFoundError):
+        handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
+    assert run.events[-1]["text"] == "명세 작성 모델 `opus`의 턴이 실패했다 — CLI unavailable"
+
+    # A turn with values to hide: a clipped tool preview or CLI failure could cut one anywhere, past the
+    # whole-value mask, so each shows by name only; the author's own words and answer still show whole.
+    class Clipped(Chat):
+        def say(self, text, halt):
+            yield SimpleNamespace(kind="tool", text="Read · " + "x" * 77 + "fixtureprefix", meta={"tool": "Read"})
+            yield SimpleNamespace(kind="progress", text="Checking the grounding reply", meta={})
+            yield SimpleNamespace(kind="error", text="codex exited: prefix-suffix trace", meta={})
+
+    run = Run()
+    run.chat.hide = {"fixtureprefix-suffix": "[N1]"}
+    with patch("agent.ChatSession", Clipped), pytest.raises(RuntimeError):
+        handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
+    assert [e["text"] for e in run.events] == ["명세 작성 모델 `opus` · Read",
+                                               "명세 작성 모델 `opus` · Checking the grounding reply",
+                                               "명세 작성 모델 `opus`의 턴이 실패했다 — CLI 오류"]
+
+
 def test_the_author_revises_the_spec_and_its_handoff(task):
     repo, sid = task
     update = {"rev": 1, "reason": "The queue commits inside the transaction", "goal": "Queue inside the transaction",
@@ -160,10 +227,28 @@ def test_no_count_of_author_answers_stops_the_task(task):
             assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
     spec = specs.load("proj", sid)
     assert ask.call_count == len(answers) and spec["rev"] == 2 and not spec.get("fault")
-    specs.update("proj", sid, author={}, source={}, escalations=[], fault=None)
-    with patch.object(handoff, "ask") as ask:
-        assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
-    assert not ask.called and "기록돼 있지 않다" in specs.load("proj", sid)["fault"]
+    # A card older than the author's record: the spec model the settings pick answers, never a fault with no cell
+    # to answer in (video-translate-overlay-2 playlist-recommendations).
+    specs.update("proj", sid, author={}, source={"focus": "next"}, escalations=[], fault=None)
+    picked = {"model": "codex:gpt-6.2-sol", "effort": "high"}
+    with patch("main.query.config", return_value={"repo": "proj", **picked}) as config, \
+         patch.object(handoff, "ask", return_value=block("guidance", {"text": "Go on."})) as ask:
+        assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
+    assert config.call_args[0] == ("next", "proj") and ask.call_args[0][1] == picked
+    assert not specs.load("proj", sid).get("fault")
+    for focus in ("pr", "release"):   # an adopted PR's or a release repair's card names no channel: `next` answers
+        specs.update("proj", sid, source={"focus": focus}, escalations=[], fault=None)
+        with patch("main.query.config", return_value={"repo": "proj", **picked}) as config, \
+             patch.object(handoff, "ask", return_value=block("guidance", {"text": "Go on."})):
+            assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
+        assert config.call_args[0] == ("next", "proj")
+    from fastapi import HTTPException
+    # The Codex list unreadable, or a saved pick malformed (`"model": null`): the person, as before.
+    for unreadable in (HTTPException(503, "codex list"), AttributeError("'NoneType' object has no attribute")):
+        specs.update("proj", sid, escalations=[], fault=None)
+        with patch("main.query.config", side_effect=unreadable), patch.object(handoff, "ask") as ask:
+            assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
+        assert not ask.called and "기록돼 있지 않다" in specs.load("proj", sid)["fault"]
     # An unfinished oneshot approved before its approval kept the author asks the spec model its run pinned, and
     # only from a turn its stage's check owns: never a person's turn, never one at an owner gate.
     fixed, approved = {"model": "fable", "effort": "high"}, {"stage": "build", "design_head": "abc"}

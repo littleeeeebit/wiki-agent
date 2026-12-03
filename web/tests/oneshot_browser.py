@@ -89,8 +89,10 @@ def main():
              "auto-demo": run("auto-demo", "build", working="build", waits=False)}
     views["talk-demo"]["oneshot"]["talk"] = TALK
     # The stopped run's record and worktree: what the screen tracks while a stage runs on its own.
-    views["stopped-demo"] |= {"worktree": TREE, "limits": {"attempts": 3, "refusals": 5, "critiques": 6}}
+    views["stopped-demo"] |= {"worktree": TREE, "limits": {"attempts": 3, "refusals": 5, "critiques": 6}, "switchable": True}
     views["stopped-demo"]["oneshot"] |= {
+        "models": {"spec": {"model": "", "effort": ""}, "build": {"model": "", "effort": ""},
+                   "review": {"model": "codex:gpt-6.1-sol", "effort": "high"}, "critic": {"model": "", "effort": ""}},
         "spend": {"usd": 12.5, "seconds": 3725, "calls": 9},
         "critiques": [{"look": 5, "head": "a" * 40, "clean": True, "findings": []},
                       {"look": 6, "head": "b" * 40, "clean": False, "findings": [
@@ -151,6 +153,8 @@ def main():
                     again["oneshot"]["r1"] = {"round": 2, "decisions": {i: {"approve": True} for i in ITEMS if i != "R2"},
                                               "marks": {"R2": "edited", "T1": "changed"}}
                     views[repo] = again
+                if act == "models":   # a stopped run's switch: the run holds the new models, still stopped
+                    views[repo] = {**views[repo], "oneshot": {**views[repo]["oneshot"], "models": posted[-1][2]}}
                 if act == "resume":   # the critic's model call, sent 75 seconds ago, reading a file 5 seconds ago
                     views[repo] = {**views[repo], "stopped": None, "working": "critique", "oneshot": {
                         **views[repo]["oneshot"], "inflight": {
@@ -432,6 +436,39 @@ def main():
         trail = page.get_by_role("region", name="작업 기록")
         expect(trail.get_by_text("npm run build")).to_be_visible()
         expect(trail.get_by_text("서버가 보낸 지시")).to_be_visible()
+        # Stopped, its models change in place (plan 21a): the picker opens on the run's own, and closes once saved.
+        page.get_by_role("button", name="모델 바꾸기").click()
+        build = page.get_by_role("group", name="구현 모델")
+        expect(page.get_by_role("group", name="리뷰 모델").get_by_role("combobox", name="모델")).to_contain_text("GPT-6.1-Sol")
+        build.get_by_role("combobox", name="모델").click()
+        page.get_by_role("option", name="Opus").click()
+        # Read again after this save: the run then stops on a lost Codex (plan 21c).
+        views["stopped-demo"] |= {
+            "stopped": {"reason": "provider", "provider": "codex",
+                        "detail": "모델 턴이 실패했다 — unexpected status 401 Unauthorized"},
+            "lost": {"provider": "codex", "roles": ["review", "research"], "other": "claude",
+                     "suggested": {"review": {"model": "opus", "effort": ""}, "research": {"model": "opus", "effort": ""}}}}
+        page.get_by_role("button", name="바꾸기", exact=True).click()
+        expect(page.get_by_role("button", name="모델 바꾸기")).to_be_visible()
+        assert posted[-1][:2] == ("stopped-demo", "models") and posted[-1][2]["build"]["model"] == "opus", posted[-1]
+        assert posted[-1][2]["review"] == {"model": "codex:gpt-6.1-sol", "effort": "high"}, posted[-1]
+        # The lost provider's card names it, and the picker opens on the models offered in its place, the deep
+        # search's row among them because it ran on Codex too; the owner still presses [바꾸기].
+        expect(page.get_by_role("status").filter(has_text="Codex 로그인이 끊겼다")).to_contain_text("리뷰, 딥서칭")
+        page.get_by_role("button", name="모델 바꾸기").click()
+        expect(page.get_by_role("group", name="리뷰 모델").get_by_role("combobox", name="모델")).to_contain_text("Opus")
+        expect(page.get_by_role("group", name="딥서칭 모델").get_by_role("combobox", name="모델")).to_contain_text("Opus")
+        views["stopped-demo"]["lost"] = None   # the view this save answers with no longer offers anything
+        page.get_by_role("button", name="바꾸기", exact=True).click()
+        expect(page.get_by_role("button", name="모델 바꾸기")).to_be_visible()
+        assert posted[-1][2]["review"]["model"] == "opus" and posted[-1][2]["research"]["model"] == "opus", posted[-1]
+        assert posted[-1][2]["build"]["model"] == "opus", posted[-1]   # the roles not lost stay as they were
+        # Once the run holds a deep-search model, a later switch shows its row too, so a save never drops it unseen;
+        # the note gone first shows the view read is the one without the offer.
+        expect(page.get_by_role("status").filter(has_text="로그인이 끊겼다")).to_have_count(0)
+        page.get_by_role("button", name="모델 바꾸기").click()
+        expect(page.get_by_role("group", name="딥서칭 모델").get_by_role("combobox", name="모델")).to_contain_text("Opus")
+        page.get_by_role("button", name="취소").click()
         page.get_by_role("button", name="재개", exact=True).click()
         expect(lead.get_by_role("status")).to_contain_text("진행 중")
         expect(lead).to_contain_text("화면 비평")
@@ -556,11 +593,12 @@ def main():
         slow["start"] = 0.0
         new_row.click()
         models = page.locator(".oneshot-shell main > header dd")
-        expect(models).to_have_text(["opus · high", "Claude 기본", "codex:gpt-6.1-sol · high", "opus · high (고정)"])
+        expect(models).to_have_text(["opus · high", "Claude 기본", "codex:gpt-6.1-sol · high", "opus · high (기본)"])
         expect(page.get_by_role("list", name="원샷 단계 1/20").locator("[aria-current=step]")).to_contain_text("하고 싶은 것")
         assert page.url.endswith("#oneshot/run%3A0123456789abcdef"), page.url
         assert posted[-1][2]["models"] == {"spec": {"model": "opus", "effort": "high"}, "build": {"model": "", "effort": ""},
-                                           "review": {"model": "codex:gpt-6.1-sol", "effort": "high"}}, posted[-1]
+                                           "review": {"model": "codex:gpt-6.1-sol", "effort": "high"},
+                                           "critic": {"model": "", "effort": ""}}, posted[-1]
         assert posted[-1][2]["kinds"] == ["webapp"], posted[-1]
 
         # The S1 run's row and the count follow it while another run is open, through a failed list read:
@@ -1027,7 +1065,8 @@ def build_confirmation():
 STEP = {"window": "브라우저 — Google Cloud 콘솔", "url": "https://console.cloud.google.com/auth/overview/personal",
         "do": "「새 프로젝트」를 누르고 「만들기」를 누른다", "see": "위쪽에 새 프로젝트 이름이 보인다"}
 PLAN = {"serve": {"command": "uv run serve", "health": "http://127.0.0.1:8100/health"},
-        "measure": {"command": "uv run measure {out}", "minutes": 15}, "clips": True,
+        "measure": {"command": "uv run measure {out}"}, "clips": True,
+        "episodes": [{"id": "live", "what": "생방송 10분을 받아 더빙한다", "metrics": ["live_delay_s"], "minutes": 30}],
         "inputs": [{"id": "M1", "what": "Google 데스크톱 클라이언트 ID", "kind": "secret", "env": "GOOGLE_CLIENT_ID", "given": False,
                     "guide": [STEP, {**STEP, "do": "「클라이언트 만들기」를 누른다"}, {**STEP, "do": "대화상자를 본다", "copy": "클라이언트 ID"}]},
                    {"id": "M2", "what": "지금 하는 일본 버튜버 생방송 주소", "kind": "text", "env": "LIVE_URL", "given": True,
@@ -1074,7 +1113,7 @@ def measurement():
                 if act == "measure/start":
                     v["working"] = "measure"
                     v["measure"]["running"] = {"n": 1, "mode": "owner", "ts": time.time() - 75, "cut": time.time() + 900,
-                                                 "ended": False}
+                                                 "ended": False, "episode": "live"}
                 if act == "measure/stop":
                     v["working"] = None
                     v["measure"]["runs"] = [{"n": 1, "head": head, "ts": 0, "status": "owner", "mode": "owner", "clips": ["s1.wav"],
@@ -1141,6 +1180,13 @@ def measurement():
         page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
+        # The server's own launch of a PC program opens on the owner's screen (plan 18): no viewer, the sound
+        # following the owner's setting.
+        views["measure-demo"]["measure"]["plan"]["app"] = {"run": {"program": "app.exe"}}
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(page.get_by_role("region", name="실측 중")).to_contain_text("PC 프로그램 창이 이 화면에 떠서 돈다")
+        expect(page.get_by_role("button", name="보기", exact=True)).to_have_count(0)
+        del views["measure-demo"]["measure"]["plan"]["app"]
         views["measure-demo"]["working"] = None
         views["measure-demo"]["measure"].pop("running")
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
@@ -1151,8 +1197,9 @@ def measurement():
         running = page.get_by_role("region", name="실측 중")
         expect(running).to_contain_text("「허용」")
         expect(running).to_contain_text("1회차 주인 실측 중")   # which one, since when, and what follows
-        expect(running).to_contain_text(re.compile(r"에 시작 · 1분 1\d초 지났다 · 보통 약 15분 걸린다"))
-        expect(running).not_to_contain_text("프로그램을 띄우는 중")   # its script started: the cut-off is known
+        expect(running).to_contain_text(re.compile(r"에 시작 · 1분 1\d초 지났다 · 에피소드 live — 생방송 10분을 받아 더빙한다"))
+        expect(running).not_to_contain_text("프로그램을 띄우는 중")   # its script started
+        expect(running).to_contain_text("끝날 때까지 기다린다. 출력이 ")   # no clock, only silence, cuts an episode
         expect(running).to_contain_text("결과와 클립이 이 화면에 뜨고")
         expect(page.get_by_role("button", name="OLD_KEY 지우기")).to_be_visible()   # while it runs as well
         with posting(page):

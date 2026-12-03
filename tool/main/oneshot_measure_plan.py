@@ -15,7 +15,7 @@ PLAN = ".wiki/measure.json"
 IID = re.compile(r"M[1-9]\d*")
 MID = re.compile(r"[a-z][a-z0-9_]{0,40}")
 OPS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge, "==": operator.eq}
-MAX_MINUTES, MAX_SERVE_SECONDS = 60, 600
+MAX_MINUTES, MAX_SERVE_SECONDS = 240, 600   # `MAX_MINUTES`: one episode's hang guard, never a pass bound
 HEALTH = re.compile(r"http://(127\.0\.0\.1|localhost)(:\d{1,5})?(/\S*)?")
 
 
@@ -36,7 +36,7 @@ def checked(value, spec: dict, path: Path) -> dict:
 
     o = spec["oneshot"]
     if not isinstance(value, dict):
-        raise ValueError(f"`{PLAN}` 는 serve(또는 app), measure, inputs, metrics 를 담은 객체다")
+        raise ValueError(f"`{PLAN}` 는 serve(또는 app), measure, episodes, smoke, inputs, metrics 를 담은 객체다")
     desktop = "desktop" in oneshot_profile.kinds_of(o)   # the program the owner installs, never a headless server
     part = "app" if desktop else "serve"
     if ("serve" if desktop else "app") in value:
@@ -57,9 +57,9 @@ def checked(value, spec: dict, path: Path) -> dict:
     if not isinstance(measure, dict) or not isinstance(measure.get("command"), str) \
             or measure["command"].count("{out}") != 1 or not oneshot_build.chained(measure["command"].replace("{out}", "x")):
         raise ValueError(f"`measure.command` 는 결과 폴더 자리 `{{out}}` 를 한 번 담은 실측 명령이고, {oneshot_build.CHAIN}")
-    minutes = measure.get("minutes")
-    if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= MAX_MINUTES:
-        raise ValueError(f"`measure.minutes` 는 실측이 걸리는 분, 1–{MAX_MINUTES} 다")
+    if "{out}" not in oneshot_build.links(measure["command"])[-1]:   # the one command given `{out}` measures
+        raise ValueError("`measure.command` 의 결과 폴더 자리 `{out}` 는 사슬의 마지막 명령에 둔다 — 그 명령이 실측이고, "
+                         "앞의 명령은 준비만 한다")
     started = measure["command"].replace("{out}", "x") if desktop else f"{serve['command']} && {measure['command'].replace('{out}', 'x')}"
     if (tools := oneshot_build.tools(o)) is not None and (bad := oneshot_build.undeclared(path, started, tools)):
         raise ValueError(f"확정한 도구도 작업트리 안의 파일도 아닌 프로그램을 부른다: {', '.join(bad)}")
@@ -135,7 +135,9 @@ def checked(value, spec: dict, path: Path) -> dict:
         raise ValueError(f"person: true 인 측정값 {', '.join(unserved)} 을 재게 하는 during 단계가 없다")
     if missing := sorted(calls - covered):
         raise ValueError(f"실측이 닿지 않는 바깥 호출이 있다: {', '.join(missing)} — 측정값의 `calls` 에 넣어 진짜로 부른다")
-    if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec) if n["env"].upper() == product.MODE}):
+    episodes = episodes_of(value.get("episodes"), [m["id"] for m in metrics])
+    if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec)
+                           if n["env"].upper() in (product.MODE, product.EPISODE)}):
         raise ValueError(f"디자인의 비밀 값 이름 `{reserved[0]}` 는 실측이 스크립트와 프로그램에 넘기는 이름이다 — 디자인에서 "
                          "그 비밀 값의 이름을 바꾼다")
     if desktop and (clash := sorted(({x["env"].upper() for x in inputs} | {n["env"].upper() for _, n in
@@ -144,8 +146,45 @@ def checked(value, spec: dict, path: Path) -> dict:
                          "덮지 않게 다른 이름을 쓴다")
     launch = {"app": {"run": run, "health": serve["health"], "seconds": seconds}} if desktop else \
         {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
-    return {**launch, "measure": {"command": measure["command"].strip(), "minutes": minutes},
+    from .oneshot_smoke import declared   # it imports this module's neighbours
+    smoke = declared(value.get("smoke"))
+    return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips"))}
+
+
+def episodes_of(value, metric_ids: list[str]) -> list[dict]:
+    """`episodes` as the server runs them (plan 18): in order, each with its metrics and its hang guard in minutes,
+    every metric in exactly one. `ValueError` in the owner's words."""
+
+    if not isinstance(value, list) or not value:
+        raise ValueError("`episodes` 는 실측을 순서대로 나눈 에피소드의 목록이다 — 에피소드마다 id, what, metrics, minutes")
+    episodes, seen = [], {}
+    for n, e in enumerate(value):
+        where = f"episodes[{n}]"
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not MID.fullmatch(e["id"]):
+            raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (video)")
+        if not isinstance(e.get("what"), str) or not e["what"].strip():
+            raise ValueError(f"{where} {e['id']}: `what` 이 비었다 — 이 에피소드가 무엇을 하고 재는지 한국어로 적는다")
+        ids = e.get("metrics")
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+            raise ValueError(f"{where} {e['id']}: `metrics` 는 이 에피소드에서 재는 측정값 id 의 목록이다")
+        minutes = e.get("minutes")
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= MAX_MINUTES:
+            raise ValueError(f"{where} {e['id']}: `minutes` 는 실측 명령이 아무것도 출력하지 않고 이만큼 지나면 멈췄다고 "
+                             f"보는 분, 1–{MAX_MINUTES} 다. 일하는 시간의 상한이 아니다 — 영상 전체가 몇 시간 걸려도 "
+                             "끝까지 기다린다. 오래 조용한 단계는 진행을 출력하게 한다")
+        for i in ids:
+            if i in seen:
+                raise ValueError(f"측정값 {i} 이 에피소드 {seen[i]} 와 {e['id']} 에 함께 있다 — 한 에피소드에만 둔다")
+            seen[i] = e["id"]
+        episodes.append({"id": e["id"], "what": " ".join(e["what"].split()), "metrics": list(ids), "minutes": minutes})
+    if len({e["id"] for e in episodes}) != len(episodes):
+        raise ValueError("`episodes` 의 id 가 겹친다")
+    if stray := sorted(set(seen) - set(metric_ids)):
+        raise ValueError(f"에피소드가 적은 {', '.join(stray)} 은 `metrics` 에 없는 측정값이다")
+    if left := [i for i in metric_ids if i not in seen]:
+        raise ValueError(f"측정값 {', '.join(left)} 을 재는 에피소드가 없다 — 모든 측정값은 한 에피소드에 속한다")
+    return episodes
 
 
 def planned(path: Path, spec: dict, rev: str | None = None) -> dict:
@@ -156,7 +195,7 @@ def planned(path: Path, spec: dict, rev: str | None = None) -> dict:
             raise FileNotFoundError
         value = strict(shown.decode("utf-8") if rev else (path / PLAN).read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise ValueError(f"`{PLAN}` 가 없다 — 실측 계획(serve, measure, inputs, metrics)을 커밋한다") from None
+        raise ValueError(f"`{PLAN}` 가 없다 — 실측 계획(serve, measure, episodes, smoke, inputs, metrics)을 커밋한다") from None
     except (OSError, ValueError, RecursionError) as exc:
         raise ValueError(f"`{PLAN}` 를 읽지 못했다 — {exc}") from None
     try:

@@ -1,0 +1,159 @@
+"""oneshot step 22: the stage smoke between the build's gate and the measurement.
+
+`.wiki/measure.json`'s `smoke` (`declared`) names a fixed short input and the program's stages in order. The build
+check runs them on the built HEAD (`smoked`), the program's own code and watch, never a test double. A stage's key
+is the key before it and the Git blob ids of the files it owns (`keys`), so a smoke run again reruns only from the
+first stage whose code, or whose input, changed. `docs/plans/oneshot/22-stage-smoke-before-measurement.md`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import shutil
+from pathlib import Path, PurePosixPath
+
+from common import masked
+
+from . import oneshot_build, oneshot_spec, specs
+
+import gpu_queue
+
+SID = re.compile(r"[a-z][a-z0-9_]{0,40}")
+MAX_MINUTES = 60
+DONE = ".smoke-done"   # written last into a stage's output: a stage cut halfway is never reused
+SKIPPED = ("docs/", ".wiki/")   # no stage reads them; `.wiki/measure.json`'s commands are hashed on their own
+# What a repair after a measurement is told (`oneshot_measure.fixing`).
+REPAIR = ("Find the cause in the code against the real services, fix it, and end this turn on a new commit; the "
+          "measurement runs again before any review. "
+          "Before you commit, make the failure happen in the `smoke` stage it belongs to, and run that stage again "
+          "after the fix to see it pass: the build check runs the smoke before the next measurement, and a fault "
+          "the smoke can show is never left to the measurement.")
+
+
+def declared(value) -> dict:
+    """`smoke` as the server runs it; `ValueError` says what is wrong, in the owner's words."""
+
+    if not isinstance(value, dict):
+        raise ValueError("`smoke` 는 input 과 stages 를 담은 객체다 — 실측 전에 짧은 입력으로 프로그램의 단계를 "
+                         "실제로 돌려 보는 검사다")
+    given = value.get("input")
+    if not isinstance(given, dict) or not isinstance(given.get("command"), str) or given["command"].count("{out}") != 1:
+        raise ValueError("`smoke.input.command` 는 스모크 입력을 결과 폴더 자리 `{out}` 에 한 번 만드는 명령이다 — "
+                         "실측 입력의 앞부분을 짧게 자른다")
+    stages = value.get("stages")
+    if not isinstance(stages, list) or not stages:
+        raise ValueError("`smoke.stages` 는 프로그램의 단계를 순서대로 적은 목록이다 — 단계마다 id, owns, command, minutes")
+    out = []
+    for n, s in enumerate(stages):
+        where = f"smoke.stages[{n}]"
+        if not isinstance(s, dict) or not isinstance(s.get("id"), str) or not SID.fullmatch(s["id"]):
+            raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (separate)")
+        owns = s.get("owns")
+        if not isinstance(owns, list) or not owns or not all(isinstance(p, str) and p.strip() for p in owns):
+            raise ValueError(f"{where} {s['id']}: `owns` 는 이 단계만의 소스 파일 경로 패턴 목록이다 (worker/runners/dbs/**)")
+        command = s.get("command")
+        if not isinstance(command, str) or any(command.count(k) != 1 for k in ("{in}", "{out}", "{data}")):
+            raise ValueError(f"{where} {s['id']}: `command` 는 `{{in}}`(앞 단계의 결과), `{{out}}`(이 단계의 결과), "
+                             "`{data}`(프로그램의 준비된 데이터 폴더)를 한 번씩 담은 명령이다")
+        minutes = s.get("minutes")
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= MAX_MINUTES:
+            raise ValueError(f"{where} {s['id']}: `minutes` 는 그 단계가 아무것도 출력하지 않고 이만큼 지나면 멈췄다고 "
+                             f"보는 분, 1–{MAX_MINUTES} 다")
+        out.append({"id": s["id"], "owns": [p.strip() for p in owns], "command": command.strip(), "minutes": minutes})
+    if len({s["id"] for s in out}) != len(out):
+        raise ValueError("`smoke.stages` 의 id 가 겹친다")
+    return {"input": {"command": given["command"].strip()}, "stages": out}
+
+
+def digest(*parts) -> str:
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def keys(files: dict[str, str], smoke: dict, contract: list[str]) -> list[str]:
+    """Each stage's key from `files` (path → blob id at the built HEAD). `ValueError` when a file is owned twice."""
+
+    owner: dict[str, str] = {}
+    for f in files:
+        mine = [s["id"] for s in smoke["stages"] if any(PurePosixPath(f).full_match(p) for p in s["owns"])]
+        if len(mine) > 1:
+            raise ValueError(f"`{f}` 를 스모크 단계 {', '.join(mine)} 가 함께 가진다 — 한 단계의 `owns` 에만 둔다")
+        if mine:
+            owner[f] = mine[0]
+    shared = sorted((f, b) for f, b in files.items()
+                    if f not in owner and f not in contract and not f.startswith(SKIPPED))
+    key, out = digest("base", smoke["input"]["command"], shared), []
+    for s in smoke["stages"]:
+        key = digest(key, s["id"], s["command"], sorted((f, b) for f, b in files.items() if owner.get(f) == s["id"]))
+        out.append(key)
+    return out
+
+
+def tree(path: Path, rev: str = "HEAD") -> dict[str, str]:
+    """Every tracked file at `rev`, by its blob id: nothing is read."""
+
+    done = specs.sh(["git", "ls-tree", "-r", "--full-tree", rev], path)
+    if done.returncode:
+        raise ValueError(f"작업트리의 파일 목록을 읽지 못했다 — {(done.stderr or done.stdout).strip()[-300:]}")
+    return {line.split("\t", 1)[1]: line.split()[2] for line in done.stdout.splitlines() if "\t" in line}
+
+
+def smoked(path: Path, run, spec: dict) -> str:
+    """At the build's check, after the program started and answered: every stage of the plan's `smoke`, each
+    reused while its key holds, run from the first that changed; empty when all pass, or why not."""
+
+    from . import oneshot_measure, oneshot_measure_app as product   # they import this module's neighbours
+
+    o = spec["oneshot"]
+    hide: dict[str, str] = {}
+    try:
+        plan = oneshot_measure.planned(path, spec, "HEAD")
+        env, hide = oneshot_measure.env_of(spec, plan)
+        smoke, folder = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
+        stage_keys = keys(tree(path), smoke, o.get("contract") or [])
+        data = product.folder(spec) / "data"
+        data.mkdir(parents=True, exist_ok=True)
+        with gpu_queue.launched("smoke", run.halt, say=lambda line: specs.note(run, line)):
+            given = folder / "input" / digest(smoke["input"]["command"])[:16]
+            if why := step(path, run, o, env, hide, "input", smoke["input"]["command"], given, {}, 30):
+                return why
+            before = given
+            for s, key in zip(smoke["stages"], stage_keys):
+                out = folder / s["id"] / key[:16]
+                if (out / DONE).is_file():
+                    specs.note(run, f"스모크 {s['id']}: 바뀐 것이 없어 앞선 결과를 다시 쓴다")
+                elif why := step(path, run, o, env, hide, s["id"], s["command"], out,
+                                 {"{in}": before, "{data}": data}, s["minutes"]):
+                    return why
+                for old in (out.parent.iterdir() if out.parent.is_dir() else ()):
+                    if old != out:
+                        shutil.rmtree(old, ignore_errors=True)
+                before = out
+    except ValueError as exc:
+        return masked(str(exc), hide)
+    if specs.dirty(path):
+        return "스모크가 작업트리를 바꿨다 — 단계가 쓰는 파일은 `{out}` 이나 `{data}` 에 둔다"
+    specs.note(run, f"스모크 통과 · 단계 {len(smoke['stages'])}개")
+    return ""
+
+
+def step(path: Path, run, o: dict, env: dict, hide: dict, name: str, command: str, out: Path,
+         places: dict[str, Path], minutes: int) -> str:
+    """One run of `command` into `out`, kept only when it passes; the input is made once and kept likewise."""
+
+    if (out / DONE).is_file():
+        return ""
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    for place, where in {"{out}": out, **places}.items():
+        command = command.replace(place, oneshot_build.literal(where.as_posix()))
+    specs.note(run, f"스모크 {name}: 실행한다")
+    code, said, cut = specs.gate(oneshot_build.run_as(command, o, path), path, run.halt, env=env, timeout=math.inf,
+                                 idle=minutes * 60, hide=hide, log=out / "smoke.log")
+    if cut or code or run.halt.is_set():
+        return (f"스모크 실패 — {name}: " + (cut or f"명령이 {code} 로 끝났다") +
+                f"\n{(said or '').strip()[-1500:]}")
+    (out / DONE).write_text("", encoding="utf-8")
+    return ""

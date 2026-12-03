@@ -143,12 +143,29 @@ fn open_window(app: AppHandle, port: u16, log: PathBuf) {
     }
 }
 
+/// An amber line across the top of every page of the maintenance app.
+const BAND: &str = "addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');\
+s.textContent='html::after{content:\"\";position:fixed;left:0;right:0;top:0;height:3px;background:#d97706;\
+z-index:2147483647;pointer-events:none}';document.head.append(s)})";
+
+/// A window of this app. The maintenance clone (`tool/maintenance_app.py`)
+/// says so in its title and band, and keeps WebView storage beside its records.
+fn builder<'a>(app: &'a AppHandle, label: &str, url: Url, title: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let root = app.state::<Layout>().root.clone();
+    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url));
+    if !root.join("maintenance.json").is_file() {
+        return built.title(title);
+    }
+    built.title(title.replacen("wiki-agent", "wiki-agent 유지보수", 1))
+        .data_directory(root.join("raw").join("webview"))
+        .initialization_script(BAND)
+}
+
 fn window(app: &AppHandle, label: &str, url: Url) -> tauri::Result<tauri::WebviewWindow> {
     let preparing = cfg!(desktop_bundle) && !std::fs::read(app.state::<Layout>().data.join("onboarding.json"))
         .ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|value| value.get("complete").and_then(|v| v.as_bool())).unwrap_or(false);
-    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-        .title("wiki-agent")
+    builder(app, label, url, "wiki-agent")
         .inner_size(if preparing { 1040.0 } else { 1480.0 }, if preparing { 700.0 } else { 920.0 })
         .min_inner_size(if preparing { 800.0 } else { 960.0 }, 600.0)
         .build()
@@ -183,8 +200,7 @@ async fn preferences_window(app: AppHandle, from: tauri::WebviewWindow, page: St
     url.set_path("/");
     url.set_query(Some(&format!("page={page}")));
     url.set_fragment(None);
-    WebviewWindowBuilder::new(&app, &page, WebviewUrl::External(url))
-        .title(if page == "settings" { "wiki-agent · 설정" } else { "wiki-agent · 업데이트" })
+    builder(&app, &page, url, if page == "settings" { "wiki-agent · 설정" } else { "wiki-agent · 업데이트" })
         .inner_size(1040.0, 760.0).min_inner_size(800.0, 560.0)
         .build().map(|_| ()).map_err(|e| e.to_string())
 }

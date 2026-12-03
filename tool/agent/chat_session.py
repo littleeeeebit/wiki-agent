@@ -63,6 +63,8 @@ QUESTIONS = {"AskUserQuestion", "requestUserInput"}
 WRITES_PATH = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
                "NotebookEdit": "notebook_path"}
 DECLINED = "The person declined this."
+# What the Claude CLI sends when a reply reaches the output ceiling, before the model writes on.
+LIMIT_HIT = "Output token limit hit."
 # How each host asks, chosen when its process starts: one session object can
 # move between hosts (`reconfigure`). Codex's `request_user_input` is a
 # default-mode experiment that asked one thin question in ten turns, so Codex
@@ -891,7 +893,7 @@ class ChatSession:
         exists; one asked for while the process is still starting is caught
         here, once it has started and before anything is sent to it. A turn the
         provider refuses as full waits, then goes again or continues, until `halt` or `end` (`chat_busy`).
-        `images` are files sent beside the text, the same ones on every retry; only Claude takes them.
+        `images` are files sent beside the text, the same ones on every retry; Claude and Codex's app-server take them.
         """
 
         def mark(event: Event) -> Event:
@@ -902,8 +904,8 @@ class ChatSession:
         yield from chat_busy.patiently(lambda again: self._say(text, halt, again and not self.isolated, images), over, mark)
 
     def _say(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = ()):
-        if images and self.is_codex:   # a turn's images are never dropped: one Codex cannot carry is refused
-            yield Event("error", "이 세션은 그림을 받지 못한다 — 그림이 든 턴은 Claude 세션으로만 보낸다.")
+        if images and self.is_codex and not self.app:   # a turn's images are never dropped: `exec` carries none
+            yield Event("error", "이 세션은 그림을 받지 못한다 — 그림이 든 턴은 Claude 나 Codex app-server 세션으로만 보낸다.")
             return
         if not self._turn.acquire(blocking=False):
             yield Event("error", "앞 턴이 아직 안 끝났다.")
@@ -912,11 +914,16 @@ class ChatSession:
         with self._halting:
             self._halt = halt
         try:
-            self.ensure()
+            try:
+                self.ensure()
+            except Exception:
+                if halt is None or not halt.is_set():
+                    raise
+                # cut while it started (Codex's `initialize` or `thread/start`): nothing went to the model either
             if halt is not None and halt.is_set():
                 # From here on `_proc` is set, so a later stop reaches it.
                 self.close()
-                yield Event("error", "멈췄다.")
+                yield Event("error", "멈췄다.", {} if again else {"unsent": True})   # nothing went to the model
                 return
             if again and self._lost:   # a fresh thread holds neither the task nor its steering: never guessed back
                 yield Event("context", f"Codex 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
@@ -929,8 +936,9 @@ class ChatSession:
             # holds a start event is not drained.
             self._turn_id = ""
             if self.app:
+                pictures = [{"type": "localImage", "path": str(Path(p).resolve())} for p in images]   # as Claude's: first
                 start = self._request("turn/start", {
-                    "threadId": self.session_id, "input": [{"type": "text", "text": text}],
+                    "threadId": self.session_id, "input": [*pictures, {"type": "text", "text": text}],
                     "serviceTier": "priority" if self.fast else "default",
                     **({"approvalPolicy": "never", "sandboxPolicy": {
                         "type": "workspaceWrite", "writableRoots": [str(self.repo.resolve()), str(self.verification)],
@@ -992,7 +1000,10 @@ class ChatSession:
         replay_human, held, expired = None, None, False   # held: an answer kept back for follow-ups
         # The CLI continues past a response its safeguards stopped and ends the
         # turn with an ordinary result, so the refusal is only seen here.
-        refused = False
+        refused = limited = False
+        # A reply past the output ceiling: the CLI sends `LIMIT_HIT` and the model writes on, up to three times. Its
+        # `result` holds the last piece only, so what came before each cut (`head`) is joined in front of it.
+        said, head = "", ""
         proc = self._proc
         while True:
             # A background task runs silent for as long as it needs — a test
@@ -1148,11 +1159,13 @@ class ChatSession:
                                    "cache_read": usage.get("cached_input_tokens")},
                     })
                     return
-                elif kind in ("turn.failed", "error"):
-                    error = ev.get("error") or {}
-                    yield Event("error", str(error.get("message") if isinstance(error, dict) else error)
-                                or str(ev.get("message") or "Codex 요청 실패"))
-                    return
+                elif kind in ("turn.failed", "error"):   # `error` carries `message` itself; `turn.failed` nests it
+                    error = ev.get("error")
+                    said = str((error.get("message") if isinstance(error, dict) else error) or ev.get("message")
+                               or "Codex 요청 실패")
+                    if not (kind == "error" and said.startswith("Reconnecting...")):   # the CLI's own retries
+                        yield Event("error", said)
+                        return
                 continue
 
             if kind == "system" and ev.get("subtype") == "init":
@@ -1188,10 +1201,15 @@ class ChatSession:
 
             elif kind == "stream_event":
                 inner = ev.get("event") or {}
+                if inner.get("type") == "message_start" and not ev.get("parent_tool_use_id"):
+                    with self._steering:   # begun after every steer was read, it carries them: its answer is theirs
+                        self._steered = self._steered and self._unread > 0
                 # CLI 2.1.316's stream-json leaves `stop_reason` empty on the assistant
                 # event; only this partial `message_delta` carries it.
                 if inner.get("type") == "message_delta" and not ev.get("parent_tool_use_id"):
                     refused = refused or (inner.get("delta") or {}).get("stop_reason") == "refusal"
+                    # A message stopped at the output limit, which the CLI may continue in a new one: never silent.
+                    limited = limited or (inner.get("delta") or {}).get("stop_reason") == "max_tokens"
                 if inner.get("type") == "content_block_delta":
                     delta = inner.get("delta") or {}
                     if delta.get("type") == "text_delta" and delta.get("text") and not ev.get("parent_tool_use_id"):
@@ -1265,6 +1283,7 @@ class ChatSession:
                 if progress.strip() and ev.get("parent_tool_use_id"):
                     yield Event("tool", f"Background · {progress}"[:4000], {"tool": "background"})
                 elif progress.strip():
+                    said += progress
                     yield Event("progress", progress)
                 for block in blocks:
                     if block.get("type") == "tool_use":
@@ -1277,6 +1296,7 @@ class ChatSession:
                     yield event
 
             elif kind == "user" and ev.get("isReplay") and not ev.get("isSynthetic"):
+                said = head = ""   # the owner spoke: what follows answers that, pieces of the old reply included
                 with self._steering:
                     if not self._prompt_seen:
                         self._prompt_seen = True
@@ -1284,6 +1304,12 @@ class ChatSession:
                         self._unread -= 1
 
             elif kind == "user":
+                top = not ev.get("parent_tool_use_id")   # a child's messages never touch the parent's answer
+                if top and ev.get("isSynthetic") and any(str(b.get("text") or "").startswith(LIMIT_HIT)
+                                                         for b in _blocks(ev.get("message") or {})):
+                    head, said = head + said, ""
+                    continue
+                said, head = ("", "") if top else (said, head)   # the answer is what follows the last tool
                 for block in _blocks(ev.get("message") or {}):
                     if block.get("type") == "tool_result":
                         content = block.get("content") or ""
@@ -1295,6 +1321,10 @@ class ChatSession:
                                     {"tool": "tool_result", "tool_use_id": block.get("tool_use_id"), **_result_meta(ev)})
 
             elif kind == "result":
+                # The pieces belong to this result alone: the settle check, a held answer and `done` read it whole.
+                if head and not ev.get("is_error"):
+                    ev = {**ev, "result": head + str(ev.get("result") or "")}
+                head = said = ""
                 if not ev.get("is_error"):
                     origin = ev.get("origin") or {}
                     injected = origin.get("kind") == "task-notification" or (not origin and replay_human is False)
@@ -1308,12 +1338,10 @@ class ChatSession:
                         foreground_result_seen = True
                     replay_human = None
                     if not expired and (background or followups or (injected and ev.get("num_turns") == 0)):
-                        # Not after a steer: its replay says only that it was
-                        # read, not answered, and closing would lose it. A steer
-                        # landing after this check is still unread, so
-                        # `_closing` refuses.
-                        # ponytail: any steer in the turn waits for the tasks,
-                        # as before; pair steers with their results to narrow it.
+                        # Not after a steer no request carried yet (`message_start`
+                        # above): its replay says only that it was read, not
+                        # answered. One landing after this check is still unread,
+                        # so `_closing` refuses.
                         if not (self.settled and self.settled(str(ev.get("result") or ""))
                                 and not self._steered and self._closing()):
                             yield Event("tool", f"Background · waiting for {max(len(background), followups)} "
@@ -1347,6 +1375,7 @@ class ChatSession:
                     {"ms": ev.get("duration_ms"),
                      "error": bool(ev.get("is_error")) or refused,
                      "refused": refused, **({"answer": answer} if refused and not ev.get("is_error") else {}),
+                     **({"cut": True} if limited else {}),   # a message stopped at the output limit
                      "session_id": ev.get("session_id"),
                      "model": self.model_name,
                      # This wiki is cost-sensitive enough to draw injected

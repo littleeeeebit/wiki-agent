@@ -51,6 +51,10 @@ def main():
                     "settings": {"survey": True, "survey_tokens": 400000, "survey_minutes": 30, "survey_model": "codex:example", "survey_effort": "high"}}
         if path == "architecture/settings":
             return {"omm_model": "", "omm_effort": ""}
+        if path == "net/settings":
+            return {"download_mbps": 50}
+        if path == "measure/settings":   # heard by default (plan 18)
+            return body if request.method == "POST" else {"muted": False}
         if path == "recovery/settings":
             return {"research_seconds": 600, "research_calls": 40, "research_tokens": 200000}
         if path == "loop/settings":
@@ -82,9 +86,13 @@ def main():
         page.get_by_role("button", name="일반 및 알림", exact=True).click()
         page.get_by_role("button", name="리뷰", exact=True).click()
         assert page.get_by_label("라운드 상한").input_value() == "15"
+        page.get_by_role("button", name="일반 및 알림", exact=True).click()
+        sound = page.get_by_label("실측 프로그램 소리 끄기")
+        assert not sound.is_checked()   # the owner hears the measured program until they turn it off
+        sound.check()
         page.get_by_role("button", name="변경 사항 저장").click()
         page.wait_for_function("[...document.querySelectorAll('button')].some(b => b.textContent === '변경 사항 저장' && b.disabled)")
-        assert loop["rounds"] == 15
+        assert loop["rounds"] == 15 and ("measure/settings", {"muted": True}) in writes, writes
         for category in ("계정 및 PC 준비", "일반 및 알림", "프로젝트 연결", "질문 · Jev", "리뷰", "휴대폰 연결"):
             page.get_by_role("button", name=category, exact=True).click()
             assert not page.get_by_role("dialog", name="설정", exact=True).count()

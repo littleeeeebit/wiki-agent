@@ -5,6 +5,7 @@ __pycache__/
 .ruff_cache/
 .idea/
 .chat-local.json
+/maintenance.json
 .env
 .env.*
 .claude/

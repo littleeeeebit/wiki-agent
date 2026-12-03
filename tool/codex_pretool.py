@@ -45,10 +45,10 @@ def checked(payload: dict) -> dict | None:
     import markdown_emphasis
     import memory_words
 
-    import owner_data
+    import measure_self, owner_data  # noqa: E401
 
     denied = host_boundary.verdict(payload) or deny.verdict(payload, "codex") or guard.verdict(payload, host="codex") \
-        or owner_data.verdict(payload)
+        or owner_data.verdict(payload) or measure_self.verdict(payload, "codex")
     if denied:
         return denied
     dialect = guard.shell_command(payload, "codex")[2]  # PowerShell on Windows: its strings are its own

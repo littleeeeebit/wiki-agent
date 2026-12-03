@@ -64,8 +64,9 @@ def test_each_image_is_a_base64_block_beside_the_text_and_a_retry_resends_them(t
     assert content[0]["source"] == {"type": "base64", "media_type": "image/png", "data": base64.b64encode(PNG).decode()}
 
 
-def test_a_codex_session_refuses_a_turn_with_images_instead_of_dropping_them(tree, tmp_path):
+def test_an_isolated_codex_session_refuses_a_turn_with_images_instead_of_dropping_them(tree, tmp_path):
+    # `exec` carries no images; the app-server session sends them (`test_agent_events.py`, plan 21b).
     shot = tmp_path / "S1.png"
     shot.write_bytes(PNG)
-    events, sent = said(ChatSession(tree, model="codex:m"), tree, [shot])
+    events, sent = said(ChatSession(tree, model="codex:m", isolated=True), tree, [shot])
     assert [e.kind for e in events] == ["error"] and "그림" in events[0].text and sent == []

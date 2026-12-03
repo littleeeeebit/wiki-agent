@@ -65,6 +65,9 @@ python tool/setup_chat.py install --agent codex   # 또는 claude, both
 GEMINI_API_KEY=여기에-본인-키
 ```
 
+`TRANSLATE_CLAUDE_API_KEY`(Claude Haiku 5.5)와 `TRANSLATE_OPENAI_API_KEY`(gpt-6-luna)도 적어 두면,
+Gemini가 응답하지 않을 때 이 순서대로 다음 키로 번역합니다. 설정 · 서비스 키 탭에서도 넣을 수 있습니다.
+
 자세한 설치와 문제 해결은 [설치법](https://littleeeeebit.github.io/wiki-agent/overview/install.html)에,
 설치 뒤 무엇을 어디에 말하면 되는지는 [사용법](https://littleeeeebit.github.io/wiki-agent/overview/guide.html)에
 있습니다.

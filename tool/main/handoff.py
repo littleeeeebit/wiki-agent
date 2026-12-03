@@ -203,8 +203,41 @@ def found(blocks: list[dict]) -> list[dict]:
 def author_of(spec: dict) -> dict:
     """Who wrote the spec. An unfinished oneshot whose design was approved (`design_head`) before the approval
     kept it asks the design's author, else the spec model the run pinned at its start by name. A CLI default
-    names no model that wrote it: the person decides, as for a card with no author."""
+    names no model that wrote it: the person decides, as for a card with no author. A oneshot whose owner switched
+    the spec model while stopped keeps that route, pointed at the spec model now in place, its default included
+    (plan 21a): the author it recorded may be gone. A task with no route still goes to the person."""
 
+    o = spec.get("oneshot") or {}
+    if not (switched := o.get("spec_switched")):
+        return written(spec)
+    # The switch rewrote the fields the route is read from: the route as it was then (`routed`), or an author
+    # recorded since (a design approved after the switch). `True`, saved by an earlier build, recorded no route.
+    if (isinstance(switched, dict) and switched.get("routed")) or spec.get("author") \
+            or (spec.get("source") or {}).get("author"):
+        return (o.get("models") or {}).get("spec") or {"model": "", "effort": ""}
+    return {}
+
+
+def configured(spec: dict) -> dict:
+    """A task card older than the author's record: the spec model the project's settings pick now answers.
+    The person had no cell to answer in, only the card's fault (video-translate-overlay-2
+    playlist-recommendations, 2026-12-02). A oneshot keeps its own routes (`author_of`)."""
+
+    if spec.get("oneshot"):
+        return {}
+    from common import errorlog
+
+    from . import channels, query
+    focus = (spec.get("source") or {}).get("focus")   # an adopted PR's "pr" or a release repair's is no channel
+    try:
+        cfg = query.config(focus if focus in channels.BY_ID else "next", spec["repo"])
+    except Exception as exc:  # noqa: BLE001 — the Codex list or a malformed saved pick: the person, as before
+        errorlog.record("handoff.configured", exc)
+        return {}
+    return {"model": cfg.get("model") or "", "effort": cfg.get("effort") or ""}
+
+
+def written(spec: dict) -> dict:
     if got := spec.get("author") or (spec.get("source") or {}).get("author"):
         return got
     o = spec.get("oneshot") or {}
@@ -241,14 +274,41 @@ def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
                 chat.stop(run.halt)
                 return
     threading.Thread(target=watch, daemon=True, name="author-stop").start()
+    # The author's turn shows in the implementer's turn as it runs: its steps and its answer, under the
+    # implementer's session (the screen drops another session's events). Before, the screen showed only the
+    # handoff line and the fault, and the person could not tell what the author did (2026-12-03, owner P0).
+    who = f"명세 작성 모델 `{author.get('model') or '기본 모델'}`"
+
+    def show(kind: str, said: str) -> None:
+        run.put({"kind": kind, "text": said, "meta": {}, "session_id": run.chat.id, "parent_id": run.chat.parent_id})
+
+    # A tool line is a clipped preview (`_tool_brief`, a result's first 4,000 characters) and a CLI's failure its
+    # last lines: on a turn with values to hide they show by name only (`clipped`). A command's output comes in
+    # chunks (`item_id`), which `Run.put`'s whole-value mask cannot cover: those never go.
+    hide = getattr(run.chat, "hide", None)
     final, failed = "", ""
     try:
         for ev in chat.say(text_, run.halt):
-            if ev.kind == "done":
+            meta = ev.meta or {}
+            if ev.kind == "tool" and ev.text.strip() and not meta.get("item_id"):
+                show("tool", f"{who} · {clipped(ev.text, hide, str(meta.get('tool') or '도구'))}")
+            elif ev.kind == "progress" and ev.text.strip():
+                # Whole text, so the mask holds. As `said`: a `progress` after the implementer's answer would
+                # empty that answer on the live screen.
+                show("said", f"{who} · {ev.text}")
+            elif ev.kind == "done":
                 final = ev.text
                 failed = (final or "완료된 답이 없다") if (ev.meta or {}).get("error") else ""
+                if not failed:
+                    show("said", f"{who}의 답\n\n{final}")
             elif ev.kind == "error":
                 failed = ev.text
+    except Exception as exc:   # the CLI did not start: shown, and still the person's to settle (`escalated`)
+        show("said", f"{who}의 턴이 실패했다 — {clipped(str(exc), hide, type(exc).__name__)}")
+        raise
+    else:
+        if failed:
+            show("said", f"{who}의 턴이 실패했다 — {clipped(failed, hide, 'CLI 오류')}")
     finally:
         over.set()
         chat.close()
@@ -273,7 +333,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     value = blocks[0].get("value")
     if len(blocks) != 1 or "error" in blocks[0] or not shaped(value):
         return ended(spec, run, "`escalation` 블록은 conflict·where·question 을 담은 JSON 객체 하나여야 한다")
-    author, past = author_of(spec), spec.get("escalations") or []
+    author, past = author_of(spec) or configured(spec), spec.get("escalations") or []
     entry = {"ts": time.time(), "rev": spec["rev"], "escalation": value}
     # A record with an empty model is the CLI's default the spec was written on; no record is an older card.
     # No count of the author's answers stops the task: a cap of two per revision and four in a row kept
@@ -292,8 +352,10 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     hide = getattr(getattr(run, "chat", None), "hide", None)   # a oneshot's secrets: never saved or sent on
     from . import oneshot_owner_data   # a build turn's data watch, read again once the author is done
 
+    from . import oneshot_switch   # a spec model switched in: its first turn carries the handoff (taken in `applied`)
+    lead, took = oneshot_switch.carried(spec, "spec")
     try:
-        answer = ask(path, author, PROMPT, question(spec, value), run)
+        answer = ask(path, author, PROMPT, lead + question(spec, value), run)
     except Exception as exc:   # an unanswered round trip is the person's to settle, never a silent retry
         if refused := oneshot_owner_data.after_author(path, run, spec, final):
             return refused[0]
@@ -311,7 +373,19 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
                       "상위 모델의 답에 이 세션의 비밀 값이 있어 쓰지 않는다")
     if run.halt.is_set():   # a Stop pressed while the author answered: nothing of the answer takes effect
         return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped", "text": answer[-2000:]}}])
-    return applied(repo, path, run, specs.load(spec["repo"], spec["id"]) or spec, past, entry, answer)
+    result = applied(repo, path, run, specs.load(spec["repo"], spec["id"]) or spec, past, entry, answer)
+    if served(specs.load(spec["repo"], spec["id"]) or spec, entry["ts"]):
+        took()
+    return result
+
+
+def served(spec: dict, ts: float) -> bool:
+    """Whether the escalation at `ts` left an applied answer on record: a switched spec model's handoff has then
+    served. Refused, failed, stopped or held for the person, the next spec turn carries it again."""
+
+    mine = [e for e in spec.get("escalations") or [] if e.get("ts") == ts]
+    # Only an answer `applied` put into effect: a proposal held for the person is unchecked, so the handoff waits.
+    return bool(mine) and (mine[-1].get("answer") or {}).get("kind") in ("guidance", "spec-update")
 
 
 
@@ -326,6 +400,13 @@ def turn_for(path: Path, spec: dict, owed: dict) -> str:
     return (f"The spec's author revised it to revision {spec['rev']} in answer to your escalation. It "
             f"replaces the spec in your instructions:\n\n{text(path, spec)}{specs.brief(spec)}\n"
             "Continue the task under this revision.")
+
+
+def clipped(text: str, hide: dict[str, str] | None, plain: str) -> str:
+    """A text the CLI adapter clipped before anyone could mask it — a tool's preview, a CLI's last lines of stderr
+    under its own diagnostic — or, on a turn with values to hide, `plain`, which names it and holds none. `masked`
+    needs the whole value, and a clip can cut one anywhere in the text (PR #495 rounds 2–4)."""
+    return plain if hide else text
 
 
 def safe(run, reason: str) -> str:

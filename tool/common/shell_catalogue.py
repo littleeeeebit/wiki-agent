@@ -369,6 +369,8 @@ DOCUMENTED = (
     'python tool/setup_agents.py --project "D:/팀 작업/checkout" --agent both',
     'python tool/setup_agents.py --project "D:/팀 작업/checkout" --agent both --check',
     'python tool/setup_agents.py --project . --agent both',
+    'python tool/maintenance_app.py setup',
+    'python tool/maintenance_app.py move signed-public-releases-and-in-app-updates',
     'python tool/setup_chat.py check --agent both',
     'python tool/setup_chat.py install --agent both',
     'python tool/setup_chat.py install --agent claude',

@@ -15,8 +15,8 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
-from main import oneshot, oneshot_build, oneshot_review, oneshot_sheet as sheet, oneshot_spec, runtime as runtime_mod, \
-    specs, work
+from main import oneshot, oneshot_build, oneshot_logs, oneshot_review, oneshot_sheet as sheet, oneshot_spec, \
+    runtime as runtime_mod, specs, work
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_spec import DESIGN, GLOSSARY, REQS, fenced, world  # noqa: F401 — `world` is a fixture
 
@@ -80,6 +80,13 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Health).serve_forever()
 '''
 
 
+# A stage of the smoke: writes a file into its `{out}`, the last argument.
+SMOKE = '''import pathlib, sys
+pathlib.Path(sys.argv[-1], "made").write_text("ok", encoding="utf-8")
+print("stage ran")
+'''
+
+
 def free_port() -> int:
     import socket
 
@@ -94,7 +101,11 @@ def measure_plan(port: int) -> dict:
     step = {"window": "브라우저", "do": "「키 만들기」를 누른다", "see": "키가 보인다"}
     return {"serve": {"command": f'"{sys.executable}" serve.py {port}', "health": f"http://127.0.0.1:{port}/health",
                       "seconds": 20},
-            "measure": {"command": f'"{sys.executable}" measure.py {{out}}', "minutes": 1},
+            "measure": {"command": f'"{sys.executable}" measure.py {{out}}'},
+            "episodes": [{"id": "total", "what": "합계를 받아 맞는지 본다", "metrics": ["total_ok"], "minutes": 1}],
+            "smoke": {"input": {"command": f'"{sys.executable}" smoke.py {{out}}'},
+                      "stages": [{"id": "total", "owns": ["serve.py"], "minutes": 1,
+                                  "command": f'"{sys.executable}" smoke.py {{in}} {{data}} {{out}}'}]},
             "inputs": [{"id": "M1", "what": "합계를 받을 주소", "kind": "text", "env": "BUDGET_URL",
                         "guide": [step, step, {**step, "copy": "주소"}]}],
             "metrics": [{"id": "total_ok", "what": "합계가 맞다", "requirements": ["R1"], "pass": {"op": "==", "value": True}}]}
@@ -104,8 +115,9 @@ def measure_plan(port: int) -> dict:
 def built_world(world):  # noqa: F811 — the imported fixture, requested by name
     (world / ".gitignore").write_text("__pycache__/\nartifacts/\n", encoding="utf-8")
     write(world, "serve.py", SERVE)
+    write(world, "smoke.py", SMOKE)
     write(world, ".wiki/measure.json", json.dumps(measure_plan(free_port())))
-    git(world, "add", ".gitignore", "serve.py", ".wiki/measure.json")
+    git(world, "add", ".gitignore", "serve.py", "smoke.py", ".wiki/measure.json")
     git(world, "commit", "-m", "design")
     oneshot_spec.saved("budget", requirements=REQS, oneshot={
         "glossary": GLOSSARY, "stage": "tests", "design": sheet.parsed(DESIGN), "design_head": git(world, "rev-parse", "HEAD"),
@@ -144,8 +156,10 @@ def report() -> str:
 
 def to_build(tree, sent):
     write(tree, "test_budget.py", TESTS)
-    then = check(tree)
-    assert then is not None and o()["stage"] == "build"
+    run = Turn()
+    then = oneshot_build.checked(tree, run, spec(), told())
+    # The refusal it got, if any: it stayed at `tests` on CI's runner twice (2026-11-30, 2026-12-01) and never locally.
+    assert then is not None and o()["stage"] == "build", getattr(run, "stop_detail", None)
     then()
     assert sent[-1][:2] == ("budget", "build")
 
@@ -404,13 +418,23 @@ def test_a_restart_between_a_refusal_and_its_resend_leaves_the_stage_resumable(b
     assert o()["stopped"]["reason"] == "restart"
 
 
-def test_the_third_refusal_stops_the_stage(built_world):
+def test_the_same_refusal_at_the_cap_is_researched_then_stops_only_if_it_holds_after(built_world):
+    from main import oneshot_research
     tree, sent = built_world
     # The contract-test turn is counted on the HEAD it started on too: only the backend build is exempt.
-    oneshot_spec.saved("budget", oneshot={"attempts": 2, "turn_head": git(tree, "rev-parse", "HEAD")})
+    oneshot_spec.saved("budget", oneshot={"turn_head": git(tree, "rev-parse", "HEAD")})
     write(tree, "app.py", APP)
-    assert check(tree) is None and not sent
-    assert o()["stopped"]["reason"] == "tests" and o()["working"] is None
+    begun = []
+    with patch.object(oneshot_research, "begin", lambda repo, chk: begun.append(chk(o()))):
+        for n in range(1, oneshot_build.MAX_ATTEMPTS + 1):   # the same reason, counted on
+            assert check(tree) is None or n < oneshot_build.MAX_ATTEMPTS
+            assert o()["attempts"] == n
+    assert begun and o()["working"] == "research" and not o().get("stopped") and not sent
+    assert o()["research"]["auto"]["stage"] == "tests" and o()["research"]["auto"]["stop"] == "tests"
+    oneshot_spec.saved("budget", oneshot={"attempts": oneshot_build.MAX_ATTEMPTS - 1, "working": "tests"})
+    with patch.object(oneshot_research, "begin", lambda *a: pytest.fail("researched twice")):
+        assert check(tree) is None and not sent   # the same reason after its research: the owner's stop
+    assert o()["stopped"]["reason"] == "tests" and "딥서칭 뒤에도" in o()["stopped"]["detail"]
 
 
 # -- The build ----------------------------------------------------------------------
@@ -424,6 +448,8 @@ def test_a_build_with_a_full_report_a_green_gate_and_every_planned_test_passing_
     then = check(tree, "만들었다.\n" + report())
     assert o()["stage"] == "measure" and o()["built_head"] == git(tree, "rev-parse", "HEAD")
     assert o()["working"] == "publish"   # pull request #1 goes up first
+    made = list((oneshot_spec.store("budget").folder / "smoke" / "total").glob("*/made"))   # the smoke's stage ran
+    assert len(made) == 1 and made[0].read_text(encoding="utf-8") == "ok"
     begun = []
     with patch("main.oneshot_publish.begin", begun.append):
         then()
@@ -501,7 +527,7 @@ def test_a_build_without_a_measurement_plan_or_whose_backend_never_answers_is_re
     (tree / ".wiki/measure.json").unlink()
     git(tree, "commit", "-am", "no plan")
     check(tree, "만들었다.\n" + report())()
-    assert o()["attempts"] == 2 and "measure.json` 가 없다" in sent[-1][2]
+    assert o()["attempts"] == 1 and "measure.json` 가 없다" in sent[-1][2]   # a new reason is progress: counted afresh
 
 
 @pytest.mark.parametrize("weaken, said", [
@@ -653,25 +679,52 @@ def test_a_build_without_its_report_or_with_a_red_gate_is_refused(built_world):
     to_build(tree, sent)
     assert check(tree, "다 했다.")() is None and "완료 보고" in sent[-1][2]
     check(tree, "만들었다.\n" + report())()
-    assert "게이트 실패" in sent[-1][2] and o()["attempts"] == 2
+    assert "게이트 실패" in sent[-1][2] and o()["attempts"] == 1   # a new reason is progress: counted afresh
+    # A resend can open a new conversation, so it carries the machine's section and its short-launch rule again.
+    assert "## This machine is shared" in sent[-1][2] and "fetched once in the turn" in sent[-1][2]
 
 
 # -- Turns, the hand-over and resuming -----------------------------------------------
 
-def test_a_turn_that_ends_without_its_check_stops_the_stage_and_is_charged(built_world):
+@pytest.mark.parametrize("kind, said, reason", [
+    ("error", "사람이 멈춤", {"reason": "block"}),
+    # Each CLI's words to a turn with no login (plan 21c): the provider is lost, not the turn. Codex 0.172 ends on an
+    # `error`; Claude Code 2.1.334 on a failed result, `done` with `error`.
+    ("error", "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+     {"reason": "provider", "provider": "codex"}),
+    ("done", "Not logged in · Please run /login", {"reason": "provider", "provider": "claude"})])
+def test_a_turn_that_ends_without_its_check_stops_the_stage_and_is_charged(built_world, kind, said, reason):
     tree, _ = built_world
     chat = SimpleNamespace(id="c", parent_id=None, repo=str(tree))
     with patch.object(work, "notice", lambda *a: None):
         turn = oneshot_build.Turn(chat, "budget", "tests", False)
         oneshot_spec.saved("budget", oneshot={"inflight": {"role": "tests", "turn": turn.token}})   # as `send` writes it
-        turn.put({"kind": "error", "text": "사람이 멈춤", "meta": {}})
+        turn.put({"kind": kind, "text": said, "meta": {"error": True} if kind == "done" else {}})
         real, saves = oneshot_spec.saved, []
         with patch.object(oneshot_spec, "saved", lambda repo, **f: saves.append(f) or real(repo, **f)):
             elsewhere(turn.finish)
-    assert o()["stopped"] == {**o()["stopped"], "reason": "block"} and "사람이 멈춤" in o()["stopped"]["detail"]
+    assert o()["stopped"] == {**o()["stopped"], **reason} and said in o()["stopped"]["detail"]
     assert o()["spend"]["calls"] == 1 and o()["spend"]["unknown"] == 1
     # its charge, its cleared mark and its stop in one save: a failure leaves all three or none
     assert [set(s["oneshot"]) >= {"spend", "inflight", "stopped", "working"} for s in saves if "spend" in s.get("oneshot", {})] == [True]
+
+
+def test_the_log_copies_a_note_named_stay_until_a_build_turn_ends_checked(built_world, tmp_path, monkeypatch):
+    tree, _ = built_world
+    monkeypatch.setattr(oneshot_logs.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    copy = oneshot_logs.root("budget") / "trial-2" / "app.log"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("this run\n", encoding="utf-8")
+    chat = SimpleNamespace(id="c", parent_id=None, repo=str(tree))
+    with patch.object(work, "notice", lambda *a: None):
+        for stage, checked in (("build", False), ("tests", True), ("build", True)):
+            turn = oneshot_build.Turn(chat, "budget", stage, False)
+            oneshot_spec.saved("budget", oneshot={"inflight": {"role": stage, "turn": turn.token}, "stopped": None})
+            assert copy.is_file()   # readable while the build turn its note went to runs
+            turn.checked = checked
+            turn.put({"kind": "done", "text": "done", "meta": {}})
+            elsewhere(turn.finish)
+    assert not oneshot_logs.root("budget").exists()   # only a build turn that ended checked read its note
 
 
 def test_a_late_end_of_an_earlier_turn_leaves_the_resumed_turn_alone(built_world):
@@ -799,6 +852,24 @@ def test_the_prompts_name_the_planned_tests_and_the_pins():
     assert "{tests}" not in tests and "{profile}" not in tests and "uv run pytest" in oneshot_build.build_text(s)
     assert json.loads(tests.split("```json\n")[1].split("```")[0])[0]["id"] == "T1"
     assert "`tests/test_a.py`" in oneshot_build.build_text(s) and "abc" in oneshot_build.build_text(s)
+
+
+def test_the_build_is_told_its_own_launches_run_a_short_piece_of_the_input(built_world):
+    """vtuber-ko-dub, 2026-11-30: a repair turn spent about 60 of its 106 minutes waiting on its own runs of the
+    whole video, each fetching it again, while the server measured the same scenario after the turn. The piece
+    keeps what makes the defect appear, a source that changes is asked again, and the script stays the server's."""
+    tree, sent = built_world
+    to_build(tree, sent)
+    oneshot_spec.saved("budget", oneshot={"fix": "plan", "broken": "x"})
+    from main import oneshot_measure
+    text = oneshot_measure.fixing(oneshot_spec.spec_of("budget"))   # a repair turn, sent from the measurement
+    agent = oneshot_spec.store("budget").folder / "measure-app" / "agent"
+    assert f"`{agent}`" in text and "{agent}" not in text
+    assert "never to the measuring script, which only the server runs" in text
+    assert "still holds what makes the defect appear" in text and "the stretch around 18:00" in text
+    assert "leave the full length to the server's measurement" in text
+    assert "is asked again at the real address: a broadcast" in text
+    assert f"is fetched once in the turn and kept under `{agent}`" in text
 
 
 def test_a_oneshot_turn_reads_its_own_closing_block_as_closing_and_only_while_it_runs(built_world):

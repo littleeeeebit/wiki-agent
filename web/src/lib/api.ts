@@ -397,9 +397,11 @@ export type Audience = 'product' | 'hooks' | 'jev'
 /** Ask the wiki under one focus and hand back the events in order.
  *  `propose`: the server gathers the materials for candidates (`next` only).
  *  `audiences`: narrow retrieval to those documents; null searches every audience. */
+export type Intake = 'problem' | 'feature'
+
 export async function say(id: string, text: string, onEvent: (ev: Ev) => void, propose = false,
-  audiences: Audience[] | null = null): Promise<void> {
-  await events(await post(`/api/say/${id}`, { text, propose, audiences }), onEvent,
+  audiences: Audience[] | null = null, kind: Intake | null = null): Promise<void> {
+  await events(await post(`/api/say/${id}`, { text, propose, audiences, ...(kind ? { kind } : {}) }), onEvent,
     (t): Ev => ({ kind: 'error', text: t }))
 }
 
@@ -584,7 +586,9 @@ export type Spec = {
   review_profile: ReviewProfile
   review_profile_version: number
   artifact_root: string | null
-  source: { focus: string; turn: number; plan: { path: string; row: string } | null; refactor_generation?: number }
+  source: { focus: string; turn: number; plan: { path: string; row: string } | null; refactor_generation?: number
+    /** The maintenance entrance it came through (`[문제 고치기]` or `[기능 추가]`). */
+    kind?: Intake }
   state: string
   /** Why a `멈춤` stopped: one of the stage 4 plan's table. */
   stopped: { reason: string; detail: string } | null
@@ -601,6 +605,8 @@ export type Spec = {
   rounds?: Round[]
   /** The head the last counted round allowed: what `[머지]` is bound to. */
   approved?: string | null
+  /** In the maintenance app: why this problem fix may not merge yet (no `해결됨` on the approved head), or "". */
+  main_unverified?: string
   validation?: Validation
   /** The gate running for this task now (`since` in epoch seconds); the server holds it only while it runs.
    *  `eta`: the whole run in seconds — median and 80% range — or `over` past every earlier run (`gate_eta`). */
@@ -873,6 +879,15 @@ export const getResearchSettings = () =>
   get('/api/recovery/settings').then((r) => json<ResearchSettings>(r, '반복 발견 리서치 한도'))
 export const setResearchSettings = (body: ResearchSettings) =>
   post('/api/recovery/settings', body).then((r) => json<ResearchSettings>(r, '반복 발견 리서치 한도'))
+export type NetSettings = { download_mbps: number }
+export const getNetSettings = () => get('/api/net/settings').then((r) => json<NetSettings>(r, '내려받기 속도 상한'))
+export const setNetSettings = (body: NetSettings) =>
+  post('/api/net/settings', body).then((r) => json<NetSettings>(r, '내려받기 속도 상한'))
+/** Whether the server's own measurement launches the product muted (plan 18); heard by default. */
+export type MeasureSettings = { muted: boolean }
+export const getMeasureSettings = () => get('/api/measure/settings').then((r) => json<MeasureSettings>(r, '실측 소리'))
+export const setMeasureSettings = (body: MeasureSettings) =>
+  post('/api/measure/settings', body).then((r) => json<MeasureSettings>(r, '실측 소리'))
 
 /** What the server changed on its own: a spec moved, it started a turn, or a
  *  repository's connection changed. */

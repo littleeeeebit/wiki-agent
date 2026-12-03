@@ -27,7 +27,7 @@ import json
 from pathlib import Path
 import sys
 
-MEMBERS = ("host_boundary.py", "deny.py", "guard.py", "owner_data.py", "edit_as_diff.py", "memory_words.py",
+MEMBERS = ("host_boundary.py", "deny.py", "guard.py", "owner_data.py", "measure_self.py", "edit_as_diff.py", "memory_words.py",
            "markdown_emphasis.py", "english_progress.py", "background_left.py", "wide_tests.py")
 
 
@@ -84,8 +84,8 @@ def verdict(payload: dict, without: frozenset = frozenset()) -> dict | None:
     contexts = [c for a in answers if (c := (a.get("hookSpecificOutput") or {}).get("additionalContext"))]
     if contexts:
         out.setdefault("hookSpecificOutput", {"hookEventName": "PreToolUse"})["additionalContext"] = "\n\n".join(contexts)
-    if queued is not None:
-        out["hookSpecificOutput"]["updatedInput"] = queued
+    if queued is not None:   # a rewrite with no context to carry (the load line unread) still needs its object
+        out.setdefault("hookSpecificOutput", {"hookEventName": "PreToolUse"})["updatedInput"] = queued
     elif payload is not given and not denied:
         out["hookSpecificOutput"]["updatedInput"] = payload["tool_input"]
     return out

@@ -232,6 +232,32 @@ def test_a_member_never_held_and_never_seen_leaving_is_not_called_gone(job, monk
     assert any("no exit proven for pid 101" in reason for reason in proof["reasons"])
 
 
+def test_a_member_never_held_whose_exit_message_was_lost_is_proven_gone_once_no_live_member_has_its_pid(
+        job, monkeypatch):
+    # Seen live on 12-01: one short-lived child of 2027 was denied at its join and its exit message never came.
+    fed(job, monkeypatch, [(owned_job.NEW, 101), (owned_job.NEW, 102), (owned_job.NEW, 103)], total=3)
+    joined = {101: False, 102: False, 103: False}
+
+    def opened(access, inherit, pid):
+        if not joined[pid]:   # denied at its join: never held
+            joined[pid] = True
+            return denied()
+        if pid == 101:   # after the end no process has it
+            ctypes.set_last_error(owned_job.NO_PROCESS)
+            return None
+        return pid   # 102 is another process outside the job now; 103 is still a live member
+
+    monkeypatch.setattr(job.k, "OpenProcess", opened)
+    monkeypatch.setattr(job.k, "IsProcessInJob", lambda handle, j, inside: ctypes.cast(
+        inside, ctypes.POINTER(ctypes.c_long)).contents.__setattr__("value", int(handle == 103)) or 1)
+    monkeypatch.setattr(job.k, "WaitForSingleObject", lambda *_: 258)   # WAIT_TIMEOUT: running
+    monkeypatch.setattr(job.k, "CloseHandle", lambda handle: 1)
+
+    proof = job.end(0.5)
+
+    assert proof["reasons"] == ["no exit proven for pid 103"]
+
+
 def test_messages_that_arrive_late_are_waited_for_before_the_count_is_judged(job, monkeypatch):
     fed(job, monkeypatch, [(owned_job.NEW, 101), (owned_job.EXIT, 101)], [],
         [(owned_job.NEW, 102), (owned_job.EXIT, 102)], total=2)

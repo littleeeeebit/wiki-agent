@@ -425,9 +425,9 @@ def test_a_stop_before_the_process_exists_cuts_a_slow_start(tmp_path):
 
     with patch.object(chat_session.subprocess, "Popen", spawn),          patch.object(chat_session, "cli_command", side_effect=lambda name: [name]),          patch.object(chat_session, "BOOT_TIMEOUT", 10):
         started = time.monotonic()
-        with pytest.raises(RuntimeError):   # `보내지 못했다` or `닫혔다`: either way at once
-            list(session.say("x", halt))
+        events = list(session.say("x", halt))
         assert time.monotonic() - started < 5
+    assert [(e.kind, e.text, e.meta) for e in events] == [("error", "멈췄다.", {"unsent": True})]   # PR #466: uncharged
     assert not session.alive
 
 
@@ -955,7 +955,11 @@ def test_a_provider_that_exits_while_its_child_holds_the_pipe_ends_the_turn(tree
     assert events[-1].kind == "error" and time.monotonic() - started < 10
 
 
-def test_a_closing_answer_does_not_drop_a_steer_already_read(tree):
+@pytest.mark.parametrize("carried", [False, True])
+def test_a_closing_answer_ends_the_turn_only_once_a_request_carried_the_steer(tree, carried):
+    # Read but not yet carried: the answer is still owed, and the task's end brings it. Carried by a message begun
+    # after it (vtuber-ko-dub 2026-12-01, the spec restated after a compaction): the closing answer is the steer's
+    # too, and a moved grep that never ended no longer holds the turn open.
     fixture = '''import json, sys, time
 say = lambda m: print(json.dumps(m), flush=True)
 prompt = json.loads(sys.stdin.readline())
@@ -963,17 +967,21 @@ say({"type": "user", "isReplay": True, "message": prompt["message"]})
 say({"type": "system", "subtype": "task_started", "task_id": "bg-1", "is_backgrounded": True})
 steer = json.loads(sys.stdin.readline())
 say({"type": "user", "isReplay": True, "message": steer["message"]})
-say({"type": "result", "result": "Old answer\\n```done-report\\n[]\\n```", "session_id": "cli-1"})
+if CARRIED:
+    say({"type": "stream_event", "event": {"type": "message_start", "message": {}}})
+say({"type": "result", "result": "Done\\n```done-report\\n[]\\n```", "session_id": "cli-1"})
 time.sleep(.4)
 say({"type": "system", "subtype": "task_updated", "task_id": "bg-1", "patch": {"status": "completed"}})
 say({"type": "result", "result": "Steered request completed", "session_id": "cli-1"})
 sys.stdin.read()
-'''
+'''.replace("CARRIED", repr(carried))
     session = ChatSession(tree, write=True, bypass=True)
     session.settled = lambda answer: "```done-report" in answer
     _, events = run(session, fixture, tree, each=lambda e: session.steer("One more thing")
                     if e.meta.get("status") == "started" else None)
-    assert [e.text for e in events if e.kind == "done"] == ["Steered request completed"]
+    done = [e.text for e in events if e.kind == "done"]
+    assert done == (["Done\n```done-report\n[]\n```"] if carried else ["Steered request completed"])
+    assert carried == any(e.meta.get("task_id") == "bg-1" and e.meta.get("status") == "stopped" for e in events)
 
 
 def test_a_close_waits_for_a_stop_still_using_the_job(tree):

@@ -9,11 +9,14 @@ step 9d's first deliverable: the options on this PC, what was measured here on
 2026-11-18, the design that follows, its refusals and its cleanup proof. 9d2
 builds the design; "Next" names what it measures.
 
-Where a look runs is plan 13's decision: on the owner's own desktop, where
-the owner sees everything it starts ("nothing runs out of sight"). The jobs,
-the driver, the refusals and the cleanup proof below hold there as written.
-The measurements were taken on a desktop the look created of its own, and
-what they say of that desktop stays a record of that run.
+Where a look runs is plans 13 and 18's decision. Every look and every launch
+of the program runs on the owner's own desktop, where the owner sees
+everything that starts. The server's own launches, its measurement and the
+build check, have every sound session of the program's job muted from before
+it runs while the owner's setting says so (`look_watch`). The jobs, the
+driver, the refusals and the cleanup proof below hold as written. The
+measurements were taken on a desktop the look created of its own, which
+`desktop_session.look` can still open (`own`) and no oneshot launch uses.
 
 ## Options on this PC
 
@@ -24,8 +27,8 @@ This PC runs Windows 11 Home (build 26200).
 | Windows Sandbox | Not on Home; `WindowsSandbox.exe` is absent |
 | A Hyper-V guest | Not on Home, and a guest image is one more thing to build, update and license |
 | A second user session over RDP | Home has no RDP host |
-| The owner's own desktop | Chosen (plan 13): the owner sees what runs, and its windows open under the owner's hands |
-| A desktop the run owns, in the owner's session | Not used: nothing on it reaches the owner's screen, so a judgement made there is one only the server saw |
+| The owner's own desktop | Chosen for every look and every launch (plans 13 and 18): the owner sees what runs, a separate process that takes neither their mouse nor their keyboard, and the server's own launches are muted when the owner asks |
+| A desktop the run owns, in the owner's session | Not used by oneshot: the owner sees nothing on it |
 
 A Win32 desktop is a separate surface inside the owner's window station.
 Windows on a desktop that is not the input desktop are not shown on the

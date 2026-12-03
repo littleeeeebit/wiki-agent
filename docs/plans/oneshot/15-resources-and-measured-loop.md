@@ -8,8 +8,8 @@ down as a rule at some point, and each was ignored.
 
 Goal. Hard limits, not prompt lines, keep an agent from overloading the
 machine and from touching what belongs to the owner. The build's repeated
-measurements are the server's, run on the real program, and the owner
-watches them only when they want to.
+measurements are the server's, run on the real program on the owner's
+screen.
 
 ## Why this step exists
 
@@ -17,6 +17,8 @@ watches them only when they want to.
 | --- | --- |
 | `vtuber-ko-dub`, 2026-11-26 10:00–11:00: the build agent left its own `vtuber-serve.exe` holding the GPU after its run ended, started a GPU analysis beside it, waited, and Claude Code stopped the analysis at its 30-minute cap on a moved command. It then stopped the backend and ran the analysis again | An agent does not see what holds the GPU, its own idle process included. About an hour was lost |
 | The same turn ran its own end-to-end runs four times (`Temp\vkd\m13`–`m16`) on a headless debug backend with `--data-dir %LOCALAPPDATA%\vtuber-ko-dub` | The owner's real data folder was written by a build turn. The 0.78 it reported to the owner came from no run of the real program; the server's measurement of the same video said 0.39 |
+| `vtuber-ko-dub`, 2026-11-29 22:50 – 11-30 09:50: after the server's measurement of `c45f40ad` failed, the repair turn wrote its own driver in `Temp\vkd-run` and ran it five times against the headless `target\debug\vtuber-serve.exe`, waiting up to 40 minutes each time. It never started `vtuber-app.exe`, the program the contract measures. It then ended `vtuber-serve.exe` by image name and every Python process under `measure-app` | The build still measures itself, on a program that is not the product, and its cleanup by name can end processes that are not its own. 15a's checks were not live in that session: the hub was still at `db0108f7` |
+| The same run, 2026-11-30 11:13: a build turn ran its own GPU benchmark (`Temp\vkd-bench\live_pair.py`) with the Python inside the server's `measure-app\data\runtime` | The build reaches into the server's measurement folder for its own runs; the server's measurement, resumed from the episode that failed, is the run it gets instead |
 | Agents cram tests into a machine already busy with other repositories' work | Without the machine's size and load in front of it, an agent plans as if it had the machine to itself |
 | Prompt lines about all three already existed in some form | The owner: an agent often does not read a prompt, or reads it and does not follow it. A rule that matters is enforced |
 
@@ -29,9 +31,9 @@ watches them only when they want to.
 | A heavy command that cannot run now | It waits in a queue rather than failing, on every agent: Claude, DeepSeek (which runs on the Claude CLI) and Codex |
 | Orphans from queueing | Not left by the queue: Windows ends what a queue runner started when the runner ends, a place in the queue is held only by a live process, and a runner ends with the shell and the session that started it |
 | Waits | No wait or timeout is shortened anywhere ([moved commands](../../../operator/decide-moved-background-commands.md)) |
-| Who measures | Only the server, on the real program. The build asks the server for a measurement and never runs the measurement script itself |
-| Where the owner sees it | The build's repeated measurements run on a screen of their own; the owner watches one live from the measurement card when they want, and the clips stay. What the owner must check by hand still opens on the owner's screen |
-| How it ships | Two pull requests, 15a and 15b, in that order. Neither is split further, and nothing outside its task list goes into it |
+| Who measures | Only the server, on the real program and the whole real input ([step 18](18-real-measurement-episodes.md)). The build never runs the measurement script itself |
+| Where the owner sees it | Every launch of the program opens on the owner's screen; the server's own are muted while the owner's setting says so, and the clips stay |
+| How it ships | 15a, then 15b in two pull requests (owner, 2026-11-30): 15b1 is the build's own measurement refused; 15b2 is the logs for the next note and the server's own launches muted. Nothing outside its task list goes into any of them |
 
 ## 15a — the machine's size, its load, the GPU queue, the owner's data
 
@@ -273,7 +275,7 @@ build turn's answer is in, before `checked` runs any server command, the
 server looks for the mark of that worktree's CLI.
 If there is one, it closes the cached CLI (`ChatSession.close`), which ends
 the CLI's job and every runner in it, started or starting, and then removes
-the mark. This is the crash path on purpose, as for a trial: each runner's
+the mark. This is the crash path on purpose: each runner's
 holder note stays, and the gate waits on it until those processes have
 exited, or stops for the owner on an `inconclusive` one as any holder does.
 A session that wrapped nothing keeps its CLI. Outside build sessions nothing
@@ -371,10 +373,9 @@ One protocol serves the runners and the server alike, in
   it. A head that waits on a floor nothing frees waits as long as that lasts;
   the line names what holds the memory.
 - The server's own launches take a place and the lease by the same protocol
-  and keep them until the program has ended: the automatic PC measurement,
-  the build gate's health check (`serve_check`) and the trial measurement
-  (15b). The owner's round takes the lease and a place too but skips the
-  floor: the owner is there and decides. Their wait comes before their
+  and keep them until the program has ended: the automatic PC measurement
+  and the build gate's health check (`serve_check`). The owner's round takes
+  the lease and a place too but skips the floor: the owner is there and decides. Their wait comes before their
   launch and script deadlines start. The measurement card shows `GPU 대기 중
   — 앞에 N개`, and at the head what it still waits for (the lease, the last
   holder's processes, free memory) until the launch may go.
@@ -620,8 +621,8 @@ elsewhere is not covered until its kind names the place.
      owner with `주인 데이터 폴더를 감시하지 못한 구간이 있다 — 확인 후
      재개`. An unwatched window is never taken for a clean one; the owner's
      resume clears it.
-   - The server's measurements of the product, the PC measurement and the
-     trial, watch the same roots over their run. A change fails that
+   - The server's measurements of the product watch the same roots over
+     their run. A change fails that
      measurement with the folder and the paths, as a failed metric does,
      even when the script's report also names a wrong input. Its verdict is
      masked like the script's output, and is kept beside a teardown error,
@@ -659,7 +660,15 @@ The build prompt gains a short section: the machine line, that GPU jobs
 queue and that its own GPU holder must end first, that the owner's real
 folders are refused and watched, and which folder its launches use. The
 checks above are what holds; the section only explains the refusals before
-they happen.
+they happen. It also says that a launch the stage already allows runs the
+shortest piece of real input that still holds what makes the defect appear,
+that a recorded source is fetched once in the turn while anything that must
+be asked again is asked at the real address, and that the measuring script
+and the full-length scenario stay the server's. Every build turn gets the
+section, the frontend build's included: in
+`vtuber-ko-dub` on 2026-11-30 a repair turn spent about 60 of its 106
+minutes waiting on its own runs of the whole video, fetching it again for
+each.
 
 ### Done when
 
@@ -688,7 +697,7 @@ Tests show:
   leaving those processes in the note and the next holder waiting on them,
   and the backend's start ending by the same proof;
 - a PC measurement whose look raises on an unclean proof, through
-  `desktop_session.look` on its own desktop, leaving the unproven members
+  `desktop_session.look`, leaving the unproven members
   in the note before the worker releases the lease;
 - on one worktree, an owner's turn after a build turn and a build turn
   after an owner's turn each starting the CLI again, marked only for the
@@ -738,130 +747,14 @@ Tests show:
 
 The full gate passes once after the reviewer allows the merge.
 
-## 15b — the build's loop measures on the server, watched when wanted
+## 15b — only the server measures, and the build reads what it left
 
-### First, the check that gates 15b
-
-Before anything below is built, with the owner's go-ahead for that step, on
-this PC, with the run's actual debug product started on a desktop of its own:
-
-1. `PrintWindow` gets 60 s of frames of its window while a video plays, at
-   least 100 of them different.
-2. Muting as the measurement will mute (below), with playback started after
-   launch the way the measurement script starts it: a loopback capture of
-   every active output device hears nothing from the program from its first
-   sample on, while a process loopback capture of the program's processes
-   hears its sound.
-3. Stopping both captures leaves the program and its measurement running.
-
-If any of the three fails, 15b stops there and goes to the owner.
-
-### The build asks the server to measure
-
-A build turn may end with a `measure-request` block, a fenced block as
-`done-report` is. It names nothing: a trial runs the contract's script
-whole, in `auto` mode, as the automatic measurement does, so its `person`
-metrics stay unmeasured and no metric is selected or skipped. The script's
-outside calls happen as in any automatic measurement.
-
-The block closes the turn. It joins the closing blocks every build turn sets
-(`oneshot_build.Turn`, beside `done-report` and the stage's own block), so a
-background task still running after it is left over and not waited on, as
-after a `done-report`. Before the trial is dispatched, the server closes the
-worktree's cached CLI (`ChatSession.close`). That ends the CLI's job, and
-with it every background shell and GPU runner the turn left. This is the
-crash path on purpose, not the normal end: a runner ended this way writes
-no proof, its own job closes with it, and its holder note stays. The trial,
-or whoever takes the lease next, waits on that note as on any other, with
-the crash path's stated descendant limit. So the trial never waits behind
-the build's own leftover for longer than its processes take to exit. The
-next turn on the worktree, the build's or the owner's, starts the CLI again
-with `--resume`.
-
-An owner's words during the turn (plan 14's steer) keep today's protection
-unchanged. Any steer in a turn makes a closing answer wait for every
-background task (`ChatSession`'s `_steered`), because the provider gives no
-sign that a result answers the steer rather than coming from before it:
-Claude can replay the steer and then send the old result
-(`test_a_closing_answer_does_not_drop_a_steer_already_read`). So a steered
-turn that closes with `measure-request` while background tasks run waits
-for them, and the card shows the turn waiting on them. A request counts
-only in the turn's final accepted answer, the text `work` hands the check,
-as every closing block does today; an earlier answer the session held back
-is never read for one. So the build prompt says to put the block, or repeat
-it, in the answer it gives after its background work has settled. A final
-answer without it starts no trial. ponytail: a helper
-that never ends holds such a turn until the owner stops it in the work
-panel, and a stopped turn's request is dropped, so the next build turn asks
-again; narrowing it needs a provider signal tying a result to the steer it
-answers.
-
-Where it is accepted: a build turn whose effective stage is `build`, or a
-repair turn sent from `measure`, in a run whose `HEAD` holds the measurement
-plan (`oneshot_measure.planned`). Elsewhere the block is refused with that
-reason in the next note.
-
-The server answers with a trial measurement:
-
-- At acceptance it records the commit to measure: the worktree's `HEAD`. An
-  uncommitted tree refuses the request, naming the files; the build commits
-  what it wants measured, diagnostic logging included.
-- The trial worker takes the worktree hold, as the run's measurement worker
-  does (`oneshot_review`), and checks that `HEAD` is still the recorded
-  commit and the tree is clean. If not, the trial ends `superseded` and the
-  next build turn is told; nothing is built from another commit.
-- Only a plan with `app` (a PC program) has trials. A `serve` contract names
-  no data folder, so a trial of it could not be kept apart from the run's
-  measurement; in such a run the block is refused with that reason until
-  its contract names one.
-- The worker keeps the hold for the whole trial, through the script's run
-  and the check of its result, as the run's measurement worker does, so the
-  product and the script both come from the recorded commit.
-- Under the hold it runs the run's own gate command (`gate_cmd`), which is
-  what builds the program today (`oneshot_desktop.built` reads its output).
-  It checks again that `HEAD` is the recorded commit and the tree is clean,
-  as `specs.judge` does after a gate. Then it checks the output with
-  `built` and freezes it to the trial's own folder, `measure-app\trial\app`,
-  exactly as the run's measurement does. Nothing in the output folder is
-  moved or removed.
-- ponytail: the trial trusts the gate's output as the run's own measurement
-  does today; a gate that passes without rebuilding leaves an older program
-  in place, and the trial measures it. So the trial's record and its note
-  carry the program's last-write time beside the gate's start, and the
-  build sees when it measured a program its gate did not write. Proving the
-  output's commit is for the measurement and the trial together, later.
-- A failing gate ends the trial with the gate's tail and measures nothing.
-- The copy never replaces `measure-app\app`, which the owner's round may be
-  waiting to run.
-- The trial's program keeps its data in `measure-app\trial\data`, its own,
-  passed as the contract's `{data}`, kept from one trial to the next as
-  `measure-app\data` is kept between measurements. It starts empty and
-  inherits nothing, so its first trial downloads the runtime once. Nothing a
-  trial writes reaches `data`.
-- It takes a GPU place and the lease as any measurement does.
-- No other build check runs first. A trial is the build's diagnosis and
-  never passes or fails the run.
-
-Its state is its own: the run's `trials` list holds each trial's number,
-`HEAD`, build identity, start, end, result and kept logs, apart from
-`measures`. It is dispatched once the build turn has ended and released the
-worktree, as the measurement is after publication. The measurement view
-shows a `시험 실측` section at every build stage, `built_head` or not, with
-the running trial, its [보기] and [중지], and the finished trials. When it
-ends, its result and its logs go back as the next build turn, at the same
-stage:
-
-- an input the script calls wrong goes into that note as it is, with no
-  question to the owner, since a trial decides nothing;
-- [중지] or the run's own stop ends it; the run stays stopped, and on resume
-  the next build turn is told the trial was stopped;
-- a server that stops mid-trial leaves it `interrupted` on restart, and the
-  next build turn is told so.
-
-The run's own measurement does not change. It runs after the build stage's
-checks pass and its `HEAD` is published (`oneshot_publish`). So the loop is:
-build, ask, fix, ask again, for each scenario, then the gates, then the run's
-measurement.
+The build has one measurement: the server's real one
+([step 18](18-real-measurement-episodes.md)). It runs the whole real input
+on the owner's screen, stops at the first episode that fails, and sends that
+failure to the build; the next measurement starts from that episode. There is
+no smaller measurement for the build to ask for. 15b keeps the build from
+running the measurement itself and hands it the program's logs.
 
 ### The build's own measurement is refused
 
@@ -895,7 +788,7 @@ place of `{out}`, matches. Reading the contract or the script passes, and so
 does a test that sets the variable in its own code.
 
 A command that reaches the script through another runner is not seen. The
-request above is the faster path and the one the prompt names; the refusal
+prompt names `done-report`, after which the server measures; the refusal
 catches the direct call, the one the 2026-11-26 turn made four times. Tests
 use that exact call shape.
 
@@ -917,19 +810,18 @@ use that exact call shape.
 - Each path is checked as `oneshot_kept` checks evidence today: a reparse
   point or a file with more than one link is refused, and a name is checked
   before it is shown.
-- The copies go to `%TEMP%\wiki-agent-oneshot\<repo>\<trial or
-  measurement>-<n>\`, inside the build's read roots, and the next build note
-  names them. They are removed when the build turn after that note ends. The
-  server's folder is not opened to the build.
+- The copies go to `%TEMP%\wiki-agent-oneshot\<repo>\measurement-<n>\`,
+  inside the build's read roots, and the next build note names them. They
+  are removed when the build turn after that note ends. The server's folder
+  is not opened to the build.
 
-### On a desktop of its own, muted, watched when wanted
+### Muted when the owner asks
 
-- `desktop_session.look` gains `own=True`, a desktop of its own, the part
-  #446 removed, restored from its history. Only three launches pass it: the
-  automatic PC measurement, the trial measurement and `serve_check`. The
-  owner's round, every metric marked `person`, and every other look stay on
-  the owner's desktop. #446's input questions and its repair at the
-  measurement do not change.
+Every launch of the program, the server's own included, opens on the owner's
+desktop ([step 18](18-real-measurement-episodes.md)). The server's own
+launches, the automatic measurement and `serve_check`, are muted while the
+owner's setting says so; the owner's round is always heard.
+
 - Muting covers every audio session of the program's job on every output
   device, from before the program runs to its end. Before it resumes the
   program, the server registers for new sessions (`IAudioSessionManager2`,
@@ -944,49 +836,12 @@ use that exact call shape.
   do a session it cannot mute, a mute it cannot read back as set, and an
   endpoint it cannot register on. Each fails with its reason, and the
   program does not go on playing.
-- What the viewer hears is a process loopback capture of the job's
-  processes.
-- The running measurement or trial card gains [보기], served by the app's
-  own server and refused to any request through the paired mobile tunnel
-  (`mobile.local`). It names the run and the measurement's id; the server
-  refuses an id that is not the one running now. It is bound to that one
-  measurement: frames of its own windows only, every 0.5 s by `PrintWindow`
-  on its desktop, and the capture of its own processes' sound. Nothing of it
-  is stored. The stream closes when the page leaves, when the measurement
-  ends or stops, and when another measurement replaces it. A secret typed
-  into the product can show in a frame; frames go only to a local page of
-  the app and are kept nowhere.
 - The clips (`live.mp4`, `video.mp4`) stay on the card after the run.
-
-### Pages that change
-
-Rewritten in place to say the above: plan 13's passages on where the program
-appears (13f), `tool/prompts/oneshot-measure-contract.md`,
-`oneshot-build-front-desktop.md`, `oneshot-frontend-desktop.md`,
-`oneshot-review-desktop.md`, and the conclusion of
-`docs/research/oneshot-desktop-session.md`.
 
 ### Done when
 
 Tests show:
 
-- a `measure-request` accepted only where stated and refused in a `serve`
-  run, measured as a trial of its recorded commit with the tree held
-  through the script, built by the gate into its own copy and data, ended
-  `superseded` when another commit took the tree, ended by a failing gate
-  and by a first build on a clean checkout with no output passing, refused
-  on an uncommitted tree, its card before `built_head`, its result back as
-  the next build turn after an end, a wrong input, a stop and a restart, the
-  program's last-write time and the gate's start in its note, nothing in
-  the output folder moved, and the run's measurement, `measure-app\app` and
-  `measure-app\data` unchanged;
-- a turn closing with `measure-request` while a background helper and its
-  GPU runner with a child still run: the turn settles, closing the CLI ends
-  them with the runner's note left standing, and the trial waits on that
-  note and then runs; a steered turn closing with `measure-request` still
-  waiting for its background tasks, a final answer after them that repeats
-  the request starting a trial and one that omits it starting none, and the
-  existing old-result-after-replay test unchanged;
 - a contract whose `{out}` is not in its chain's last command refused with
   the reason;
 - each spelling of the variable refused, the contract's command refused as
@@ -998,13 +853,10 @@ Tests show:
 - the logs cut at each file's starting size, a truncated and a replaced
   file kept whole, refused for a reparse point or a second link, masked,
   copied, named in the note and removed after;
-- only the three launches on their own desktop; a session created after
-  launch, a child's session and a session on a second output device muted;
-  an endpoint added, or an existing one becoming active, during the run
-  registered; a session found playing before its mute, and a mute that
-  fails, ending the launch;
-- [보기] refused through the tunnel and for a measurement not running,
-  bound to its measurement, and closed on each of its three ends.
+- a session created after launch, a child's session and a session on a
+  second output device muted; an endpoint added, or an existing one becoming
+  active, during the run registered; a session found playing before its
+  mute, and a mute that fails, ending the launch.
 
 The full gate passes once after the reviewer allows the merge.
 
@@ -1012,5 +864,6 @@ The full gate passes once after the reviewer allows the merge.
 
 | # | Step | Status |
 | --- | --- | --- |
-| 15a | The machine line, the load line, the two GPU-job kinds, the session's own processes and the refusal behind them, the queue on Claude, DeepSeek and Codex, a build turn's GPU jobs ended at its boundary, the lease and the queue's order shared with the server's launches, the runner, the owner's data folder refused and watched over every build turn and server launch, the prompt section | Not started |
-| 15b | The check that gates it, `measure-request` and the trial measurement with its own state and card, the build's own measurement refused, the logs for the next note, three launches on their own desktop and muted, [보기], the pages rewritten | Not started |
+| 15a | The machine line, the load line, the two GPU-job kinds, the session's own processes and the refusal behind them, the queue on Claude, DeepSeek and Codex, a build turn's GPU jobs ended at its boundary, the lease and the queue's order shared with the server's launches, the runner, the owner's data folder refused and watched over every build turn and server launch, the prompt section | Done (#456) |
+| 15b1 | The build's own measurement refused | Done (#461) |
+| 15b2 | The logs for the next note, the server's own launches muted | Done (#462) |

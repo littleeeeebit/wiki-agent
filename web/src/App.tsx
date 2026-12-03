@@ -15,6 +15,8 @@ import { LiveChanges } from '@/components/LiveChanges'
 import { Architecture } from '@/components/Architecture'
 import { Suite } from '@/components/Suite'
 import { GateOr, TaskRail } from '@/components/TaskRail'
+import { FEATURE, NoTask, ProblemIntake, TaskStages } from '@/components/Maintenance'
+import { useMaintenance } from '@/components/VerifyMain'
 import type { View } from '@/components/TaskRail'
 import { Terminal, closed } from '@/components/Terminal'
 import * as api from '@/lib/api'
@@ -77,6 +79,16 @@ export default function App() {
   // The map is drawn once it is first opened, and kept after.
   const [mapped, setMapped] = useState(false)
   const [seed, setSeed] = useState<Seed | null>(null)
+  // The maintenance window (docs/plans/maintenance, step 4): the task is the page, the rest a drawer.
+  const maintenance = useMaintenance() === true
+  const [drawer, setDrawer] = useState(false)
+  const [intake, setIntake] = useState(false)
+  const intakeSeed = (text: string, kind: api.Intake) => {
+    setSeed({ focus: 'next', text, kind })
+    setView('chat')
+    setDrawer(true)
+    setIntake(false)
+  }
   // A run's paths on the map, kept with the project it ran in: another
   // project's map never draws them.
   const [mapRun, setMapRun] = useState<{ repo: string; run: RunSummary } | null>(null)
@@ -611,7 +623,10 @@ export default function App() {
   const middle = view === 'projects' ? '프로젝트 · 연결' : repo
   return (
     <div data-mobile-pane={mobilePane} data-landscape-view={landscapeView} data-landscape-rail={landscapeRail}
-      className="app-shell grid h-dvh grid-cols-[15rem_minmax(0,1.1fr)_minmax(0,1fr)] overflow-hidden max-[1280px]:grid-cols-[3.25rem_minmax(0,1.1fr)_minmax(0,1fr)]">
+      className={cn('app-shell grid h-dvh overflow-hidden', !maintenance
+        ? 'grid-cols-[15rem_minmax(0,1.1fr)_minmax(0,1fr)] max-[1280px]:grid-cols-[3.25rem_minmax(0,1.1fr)_minmax(0,1fr)]'
+        : drawer ? 'grid-cols-[15rem_minmax(0,1.2fr)_minmax(0,1fr)] max-[1280px]:grid-cols-[3.25rem_minmax(0,1.2fr)_minmax(0,1fr)]'
+          : 'grid-cols-[15rem_minmax(0,1fr)] max-[1280px]:grid-cols-[3.25rem_minmax(0,1fr)]')}>
       <header className="mobile-header hidden shrink-0 items-center gap-2 border-b border-border bg-card px-3">
         <h1 className="min-w-0 flex-1 truncate text-[16px] font-semibold" title={mobilePane === 'task' ? task?.name ?? other?.name : repo}>
           <span className="portrait-title">{mobilePane === 'tasks' ? '작업 목록' : mobilePane === 'task' ? task?.name ?? other?.name ?? '작업 선택' : repo || 'wiki-agent'}</span>
@@ -681,6 +696,8 @@ export default function App() {
         }}
         onSelect={(key) => { setSelected(key); setTaskOptionsOpen(false); setMobilePane('task'); setLandscapeView('workspace') }}
         onRemove={(target) => void remove(target, true)}
+        maintenance={maintenance}
+        onIntake={(kind) => kind === 'problem' ? setIntake(true) : intakeSeed(FEATURE, 'feature')}
         onSettings={() => void openPreferences('settings').catch((e) => setFault(String(e)))}
         onNew={() => {
           setView('chat')
@@ -700,9 +717,11 @@ export default function App() {
         }}
       />
 
-      <main className="conversation-pane flex min-h-0 min-w-0 flex-col border-r border-border">
+      <main aria-label={maintenance ? '참고' : undefined} className={cn('conversation-pane flex min-h-0 min-w-0 flex-col',
+        maintenance ? cn('order-3 border-l border-border', !drawer && 'hidden') : 'border-r border-border')}>
         <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-5">
-          <h1 className="min-w-0 truncate font-mono text-[12px] text-muted-foreground">{middle}</h1>
+          {maintenance ? <h1 className="font-heading text-[14px] font-semibold">참고</h1>
+            : <h1 className="min-w-0 truncate font-mono text-[12px] text-muted-foreground">{middle}</h1>}
           {view === 'projects' ? (
             <Btn tone="ghost" onClick={() => setView('chat')}>← 돌아가기</Btn>
           ) : (
@@ -747,6 +766,7 @@ export default function App() {
               setMapped(true)
               setView('map')
             }}
+            maintenance={maintenance}
           />
         </div>
         {mapped && (
@@ -772,7 +792,7 @@ export default function App() {
         {view === 'projects' && <div className="min-h-0 flex-1"><Projects current={repo} /></div>}
       </main>
 
-      <section aria-label="작업" className="task-pane flex min-h-0 min-w-0 flex-col">
+      <section aria-label="작업" className={cn('task-pane flex min-h-0 min-w-0 flex-col', maintenance && 'order-2')}>
         <header className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-card px-5">
           <h2 className="min-w-0 truncate font-heading text-[14px] font-semibold">
             {task?.name ?? other?.name ?? '작업'}
@@ -791,7 +811,12 @@ export default function App() {
               작업트리 정리
             </Btn>
           )}
+          {maintenance && <Btn tone="ghost" className={cn('shrink-0', !tidy && 'ml-auto')} aria-expanded={drawer}
+            title="위키 · 지도 · 앱 구조 · 스위트, 그리고 명세 작성 대화" onClick={() => setDrawer((open) => !open)}>
+            {drawer ? '참고 닫기' : '참고 ▸'}</Btn>}
         </header>
+        {maintenance && spec && <TaskStages spec={spec} />}
+        {maintenance && !task && !other && <NoTask />}
         {row && <div className="task-changes shrink-0 min-h-0 overflow-y-auto max-h-[45dvh]">
           <LiveChanges key={`${row.path}:${row.branch}`} path={row.path} busy={busy(row.path)}
             turn={work.turns[row.path]?.at(-1)?.turn} />
@@ -868,6 +893,7 @@ export default function App() {
           </button>
         ))}
       </nav>
+      {intake && <ProblemIntake onClose={() => setIntake(false)} onSeed={(text) => intakeSeed(text, 'problem')} />}
 
     </div>
   )

@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from common import masked, process
@@ -168,9 +169,11 @@ def removed(folder: Path) -> str:
     return ""
 
 
-def fresh(out: Path, raw: Path) -> str:
-    """Every leftover raw folder beside `out`, and `out`, removed, then `raw` made empty for the script; or why
-    not. A folder that cannot be listed says so: a leftover it hides is never taken for none."""
+def fresh(out: Path, raw: Path, hide: dict[str, str]) -> str:
+    """Every leftover raw folder beside `out` kept as `kept_from` keeps one, under a name of its own, then `raw` made
+    empty for the script; or why not. A server that died mid-run left that folder: what its script printed stays
+    readable. An `out` from a run cut before it was recorded is set aside the same way, never removed. A folder
+    that cannot be listed says so: a leftover it hides is never taken for none."""
 
     try:
         olds = [Path(e.path) for e in os.scandir(out.parent) if e.name.endswith(".raw")]
@@ -178,9 +181,15 @@ def fresh(out: Path, raw: Path) -> str:
         olds = []   # the first measurement of this run
     except OSError as exc:
         return f"실측 폴더를 읽지 못했다 ({type(exc).__name__}) — 그 폴더를 확인하고 [실측 시작]을 누른다"
-    for old in [*olds, out]:   # an earlier run's leftover first
-        if why := removed(old):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for old in olds:   # an earlier run's leftover first
+        if why := kept_from(old, old.with_name(f"{old.name[:-4]}-left-{stamp}"), hide):
             return why
+    if os.path.lexists(out):
+        try:
+            os.replace(out, out.with_name(f"{out.name}-before-{stamp}"))
+        except OSError as exc:
+            return f"이전 실측 폴더를 옮기지 못했다 ({type(exc).__name__}) — 그 폴더를 확인하고 [실측 시작]을 누른다"
     raw.mkdir(parents=True)
     return ""
 
@@ -246,6 +255,9 @@ def kept_from(raw: Path, out: Path, hide: dict[str, str]) -> str:
                     written(out / "report.json", text)
             if plain(log := raw / "serve.log"):
                 written(out / "serve.log", masked(log.read_text(encoding="utf-8", errors="replace"), hide))
+            for log in sorted(raw.glob(SCRIPT_LOG.format("*"))) + sorted(raw.glob(SCRIPT_LOG.format("*") + ".times")):
+                if plain(log):   # what the measuring script printed, and when: every end keeps it (owner, 12-02)
+                    written(out / log.name, masked(log.read_text(encoding="utf-8", errors="replace"), hide))
             if names := clips_of(raw, hide):
                 (out / "clips").mkdir()
                 for name in names:
@@ -311,6 +323,7 @@ def keep_given(record: dict, out: Path) -> None:
 
 
 GIVEN = "given.txt"
+SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in `{out}`, as it ran (`runtime.gate`)
 
 
 # -- The screen -------------------------------------------------------------------------------------------
@@ -342,4 +355,64 @@ def shown(spec: dict) -> dict:
     return {"measure": {"plan": plan and {**plan, "inputs": inputs}, "error": error, "runs": runs,
                         "pr": o.get("pr1"), "head": o["built_head"], "next": next_mode(o),
                         "running": {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
-                                    **({"gpu": r["gpu"]} if r.get("gpu") is not None else {})} if live else None}}
+                                    **({"gpu": r["gpu"]} if r.get("gpu") is not None else {}),
+                                    **({"episode": r["episode"]} if r.get("episode") else {})} if live else None,
+                        "episode_from": o.get("episode_from")}}
+
+
+class Journal:
+    """A turn's answer on disk as it streams, `answer-<role>-<time>.txt` in `folder`, named in `live` (the turn's
+    `inflight`): a server that dies, is cut or restarts mid-turn leaves every character it got, and the restart's stop
+    names it. It is never removed: a paid answer is never thrown away, whatever became of the turn. A turn with `hide`
+    keeps no live copy, since its secrets are masked only once the whole text is in (`answer_kept`)."""
+
+    SYNC = 5.0   # seconds between syncs: a dying server keeps everything flushed, a power cut what was synced
+
+    def __init__(self, folder: Path, role: str, hide: dict[str, str] | None, live: dict) -> None:
+        self.path = None if hide else stamped(folder, f"answer-{role}", "")
+        self.file, self.synced = None, time.monotonic()
+        if self.path:
+            self.file, live["journal"] = self.path.open("x", encoding="utf-8", newline=""), str(self.path)
+
+    def write(self, text: str) -> None:
+        if self.file:
+            self.file.write(text)
+            self.file.flush()
+            if time.monotonic() - self.synced > self.SYNC:
+                os.fsync(self.file.fileno())
+                self.synced = time.monotonic()
+
+    def close(self) -> None:
+        if self.file:
+            self.file.close()
+
+
+def stamped(folder: Path, stem: str, label: str) -> Path:
+    """A path no earlier copy has, `<stem>-<time>[-<label>].txt`: a later answer never overwrites an earlier one."""
+
+    folder.mkdir(parents=True, exist_ok=True)
+    while True:
+        path = folder / f"{stem}-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}{label and '-' + label}.txt"
+        if not path.exists():
+            return path
+
+
+def answer_kept(folder: Path, name: str, final: str, streamed: str,
+                hide: dict[str, str] | None) -> tuple[str, dict[str, str]]:
+    """A model answer saved whole and masked as `<name>-<time>-final.txt` and, when it differs, `-streamed.txt` (every
+    character streamed): `refused-…` for a refused or failed one, `cut-…` for one a provider stopped at its output limit
+    and continued. Each copy has its own name and is never removed or overwritten: an isolated turn keeps no
+    transcript, so without it what the model wrote is gone (2026-11-30, a design rewrite of about 100,000 characters
+    refused twice, and again after). Returns the words that name the copies, or nothing when none could be written,
+    and the copies by label."""
+
+    saved = {}
+    try:
+        for label, text in (("final", final), ("streamed", streamed if streamed != final else "")):
+            if text:
+                with (path := stamped(folder, name, label)).open("x", encoding="utf-8", newline="") as file:
+                    file.write(masked(text, hide))
+                saved[label] = str(path)
+    except OSError:
+        pass   # the stop still says why; only a copy is missing
+    return (f" (답: {', '.join(f'`{p}`' for p in saved.values())})" if saved else ""), saved

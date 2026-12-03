@@ -1,6 +1,6 @@
-"""A desktop look: its record before anything starts, apps in owned jobs on the owner's desktop with disposable
-data folders, a cleanup proof on every outcome, and recovery of an earlier look's record
-(docs/research/oneshot-desktop-session.md)."""
+"""A desktop look: its record before anything starts, apps in owned jobs on the owner's desktop, or on a desktop of
+its own for the server's own launches, with disposable data folders, a cleanup proof on every outcome, and recovery
+of an earlier look's record (docs/research/oneshot-desktop-session.md)."""
 
 import json
 import os
@@ -20,6 +20,7 @@ if sys.platform == "win32":
     import native_process
 
 SLEEP = "import time; time.sleep(60)"
+WINDOW = "import tkinter; root = tkinter.Tk(); root.title('fixture'); root.after(60000, root.destroy); root.mainloop()"
 LISTEN = "import socket, time; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); time.sleep(60)"
 ENVIRONMENT = ("import json, os; print(json.dumps({key: os.environ[key] for key in "
                "('APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'EXTRA')}), flush=True); import time; time.sleep(60)")
@@ -37,20 +38,36 @@ def waited(check, seconds=20):
 
 
 def test_a_look_runs_its_apps_on_the_owners_desktop_and_proves_everything_gone(tmp_path):
-    # No look opens a desktop of its own (plan 13): nothing it starts is out of the owner's sight. These apps have
-    # no window, so a test run puts nothing on the screen.
-    assert not hasattr(desktop_session.Look, "open")
+    # A look that is not one of the server's own launches opens no desktop: what it starts stays in the owner's
+    # sight. These apps have no window, so a test run puts nothing on the screen.
     with desktop_session.look(tmp_path, "first") as look:
         root = look.start("app", python(SLEEP), tmp_path)
         listener = look.start("server", python(LISTEN), tmp_path)
         folder = look.reserve("files")
-        assert look.record["jobs"]["app"]["root"] == root and "desktop" not in look.record
+        assert look.record["jobs"]["app"]["root"] == root and look.record["desktop"] is None and look.desktop is None
+        with pytest.raises(desktop_session.Refused):
+            look.open()
         assert waited(lambda: any(pid == listener["pid"] for state, _, _, pid in native_process._sockets(3)
                                   if state == 2))
 
     record = desktop_session.load(tmp_path / "first")
     assert record["state"] == "proven" and record["proof"]["clean"], record["proof"]
     assert record["listeners"] and not list((tmp_path / "first").glob("data-*")) and not folder.exists()
+    assert all(desktop_session.exited(member) for entry in record["jobs"].values() for member in entry["members"])
+
+
+def test_a_look_of_its_own_runs_its_app_on_its_desktop_and_proves_everything_gone(tmp_path):
+    # The server's own launches (plan 15b): the window opens on the look's desktop, never the owner's.
+    with desktop_session.look(tmp_path, "own", own=True) as look:
+        root = look.start("app", python(WINDOW), tmp_path)
+        assert look.record["jobs"]["app"]["root"] == root and look.record["desktop"].startswith("wiki-look-")
+        windows = []
+        assert waited(lambda: look.u.EnumDesktopWindows(look.desktop, desktop_session._Each(
+            lambda hwnd, _: windows.append(hwnd) or True), 0) and windows)
+
+    record = desktop_session.load(tmp_path / "own")
+    assert record["state"] == "proven" and record["proof"]["clean"], record["proof"]
+    assert not list((tmp_path / "own").glob("data-*"))
     assert all(desktop_session.exited(member) for entry in record["jobs"].values() for member in entry["members"])
 
 
@@ -374,6 +391,91 @@ def held_job(look, closes) -> "desktop_session.owned_job.Job":
     look.jobs["app"] = job
     look.record["jobs"]["app"] = {"members": []}
     return job
+
+
+class Desktops:
+    """The desktop calls of user32, answered without a desktop."""
+
+    def __init__(self, closes=True, enumerate=None):
+        self.closes, self.enumerate, self.released, self.created = closes, enumerate, [], []
+
+    def EnumDesktopWindows(self, *args):
+        if self.enumerate:
+            raise self.enumerate
+        return 0
+
+    def CloseDesktop(self, handle):
+        self.released.append(handle)
+        return self.closes
+
+    def OpenDesktopW(self, *args):
+        desktop_session.ctypes.set_last_error(desktop_session.NOT_FOUND)
+        return None
+
+
+def test_an_interrupted_window_wait_still_releases_the_desktop(tmp_path, monkeypatch):
+    look = desktop_session.Look(tmp_path, "desktop-interrupted", own=True)
+    look.u, look.desktop = Desktops(enumerate=KeyboardInterrupt()), 123
+    monkeypatch.setattr(native_process, "_sockets", lambda _: [])
+
+    with pytest.raises(KeyboardInterrupt):
+        look.close()
+
+    record = desktop_session.load(look.folder)
+    assert look.u.released == [123] and look.desktop is None
+    assert record["state"] == "held" and record["owner"] is None
+
+
+def test_a_desktop_that_will_not_close_keeps_its_server_the_owner(tmp_path, monkeypatch):
+    look = desktop_session.Look(tmp_path, "desktop-kept", own=True)
+    look.u, look.desktop = Desktops(closes=False), 123
+    monkeypatch.setattr(native_process, "_sockets", lambda _: [])
+
+    proof = look.close()
+
+    record = desktop_session.load(look.folder)
+    assert not proof["clean"] and any("cannot close the desktop" in reason for reason in proof["reasons"])
+    assert look.desktop == 123 and record["owner"] is not None
+    assert desktop_session.recover(look.folder) == ["desktop-kept: its server is still running"]
+
+
+def test_a_probe_handle_that_will_not_close_is_held_and_keeps_the_owner(tmp_path, monkeypatch):
+    from itertools import count
+    from types import SimpleNamespace
+
+    class Probe(Desktops):
+        def OpenDesktopW(self, *args):
+            self.created.append(args)
+            return 124
+
+        def CloseDesktop(self, handle):
+            self.released.append(handle)
+            return handle == 123
+
+    tick = count()
+    monkeypatch.setattr(native_process, "_sockets", lambda _: [])
+    look = desktop_session.Look(tmp_path, "probe-kept", own=True)
+    look.u, look.desktop = Probe(), 123
+    monkeypatch.setattr(desktop_session, "time", SimpleNamespace(monotonic=lambda: next(tick), sleep=lambda _: None))
+
+    assert not look.close()["clean"]
+    assert len(look.u.created) == 1 and look.probes == [124]
+    assert desktop_session.load(look.folder)["owner"] is not None and not look.closed
+
+
+def test_a_held_desktop_handle_is_released_on_retry_and_only_then_the_owner_retires(tmp_path, monkeypatch):
+    look = desktop_session.Look(tmp_path, "retry-release", own=True)
+    look.u, look.desktop = Desktops(closes=False), 123
+    monkeypatch.setattr(native_process, "_sockets", lambda _: [])
+
+    assert not look.close()["clean"]
+    assert desktop_session.load(look.folder)["owner"] is not None
+
+    look.u.closes = True
+    look.close()
+
+    assert look.u.released == [123, 123] and look.desktop is None and look.closed
+    assert desktop_session.load(look.folder)["owner"] is None
 
 
 def test_an_interrupted_job_close_keeps_the_owner_while_a_handle_remains(tmp_path, monkeypatch):

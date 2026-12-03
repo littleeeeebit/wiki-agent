@@ -182,6 +182,47 @@ tool/app.command
 
 It takes a few minutes to build the window for the first time. The window launches the Python server directly on an empty port, and when the window is closed, the server, agent, and terminal also shut down. If the server does not start, the reason and the end of `raw/main.err.log` will appear in the window.
 
+`tool/app.cmd` leaves a window that already runs alone. With the maintenance app
+set up, it also starts that one, in a console of its own. The maintenance app is a
+second clone that maintains wiki-agent itself
+([plan](plans/maintenance/0-overview.md)). Make it once:
+
+```powershell
+python tool/maintenance_app.py setup
+```
+
+It clones this checkout, at the commit the main window runs, to
+`..\wiki-agent-maint\wiki-agent`. It copies `.wiki/`, `graph.json` and this
+repository's connection record there and builds the screen. Its records, server
+lock and window are its own. Its window says `wiki-agent 유지보수` and has an amber
+band at the top. Its project list holds wiki-agent alone. Each task gets a linked worktree
+in `..\wiki-agent-maint\wiki-agent-worktrees`, so a task never switches the branch
+the maintenance server runs from. The user-level hooks still point at this checkout, so its
+connection reads `일부`. That does not stop its work.
+
+A wiki-agent task the main app started moves over with both windows closed:
+
+```powershell
+python tool/maintenance_app.py move signed-public-releases-and-in-app-updates
+```
+
+The task's branch must be pushed, with the main checkout on another branch. The
+command holds both servers' locks while it runs. It opens the branch in a linked
+worktree of the clone and carries the spec, the work log and the action log over.
+The main app's copy goes to `raw/specs/wiki-agent/dropped/` with `moved_to` set,
+so it is kept, not deleted.
+
+A fix made in the maintenance app is tried in the main app before it is
+trusted. On the maintenance task, `[메인에서 확인]` asks for the task's
+committed head. The main window then shows the request at the bottom of its
+left rail; `[확인 시작]` checks that commit out in the main checkout, detached,
+and restarts the window the way the update card does. While it runs, the card
+reads `검증 중`, even after a crash, and the update card stays quiet. Judge it
+with `[해결됨]` or `[안 됨]` (with a note): either one writes the verdict to the
+maintenance task, checks `main` out again and restarts. The main checkout has
+to be on `main` with no uncommitted changes, and the fix's branch has to
+contain this feature, or the start is refused.
+
 To use it in a browser without a window, run `python tool/main` and open `http://127.0.0.1:8787`.
 Only the terminal is omitted, and the rest is the same. To exit, use `Ctrl+C`.
 If only Codex is installed, the actual model queried during installation is selected by default. If both are installed, Claude is the default.

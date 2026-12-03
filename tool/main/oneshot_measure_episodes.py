@@ -1,0 +1,137 @@
+"""Plan 18: a real measurement runs its plan's episodes in order and stops at the first that fails.
+
+`docs/plans/oneshot/18-real-measurement-episodes.md` is the design. Each episode is one run of the measuring
+command with `ONESHOT_EPISODE` naming it, against the whole real input, while the program keeps running; its
+`minutes` only guard a hang. The next measurement by the server starts at the episode that failed, and a pass
+that did not start at the first is followed by a whole pass (`oneshot_measure.result`).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+from common import errorlog
+
+from . import oneshot_build, oneshot_logs, oneshot_measure_app as product, oneshot_state, specs
+from .oneshot_kept import RUNNING, SCRIPT_LOG, plain, strict
+
+
+def first_episode(o: dict, plan: dict, how: str) -> int:
+    """Where this measurement starts: the server's own at the episode the last one failed in, while the plan still
+    has it; the owner's, and every other, at the first."""
+
+    ids = [e["id"] for e in plan["episodes"]]
+    return ids.index(o["episode_from"]) if how == "auto" and o.get("episode_from") in ids else 0
+
+
+def folded(raw: Path, merged: dict, episode: str) -> bool:
+    """The episode's `report.json` of metrics folded into `merged` and removed, so the next episode writes its own;
+    `False`, the file left as it is, when it is not such a report (an input error, or no JSON object)."""
+
+    try:
+        if not plain(raw / "report.json"):
+            return False
+        value = strict((raw / "report.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(value, dict) or "input_error" in value or not isinstance(value.get("metrics"), dict):
+        return False
+    merged["metrics"].update(value["metrics"])
+    if notes := str(value.get("notes") or "").strip():
+        merged["notes"].append(f"[{episode}] {notes}")
+    (raw / "report.json").unlink()
+    return True
+
+
+def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dict, halt, hide: dict[str, str],
+                 how: str, record: dict) -> tuple:
+    """The plan's episodes in order from `first_episode`, the program kept running between them, each its own run of
+    the measuring command with `ONESHOT_EPISODE` naming it and its own hang guard. It stops at the first episode that
+    does not pass; `{out}/report.json` is then every metric measured so far (or that episode's input error, as
+    written). Returns `(code, output, cut, episode ids run)` of the last episode run."""
+
+    from .oneshot_measure import report_of   # it imports this module
+
+    episodes = plan["episodes"]
+    first = first_episode(o, plan, how)
+    command = oneshot_build.run_as(plan["measure"]["command"].replace(
+        "{out}", oneshot_build.literal(raw.as_posix())), o, tree)
+    record |= {"from": episodes[first]["id"], "episodes": []}
+    code, texts, cut, ran, merged = None, [], None, [], {"metrics": {}, "notes": []}
+    # What the program does is watched in every round (`oneshot_state`); the whole-tree stop only in the server's
+    # own, which waits for no person. ponytail: a backend run (no PC program) is watched by its script's output only.
+    members = getattr(halt, "members", None)
+    for e in episodes[first:]:
+        RUNNING[repo].update(cut=time.time(), episode=e["id"])   # when the episode began
+        # No bound on how long it works (owner, 2026-12-01): only `minutes` with no output at all is a hang, and
+        # a failed or stopped task, or nothing at all happening, is a stop (`oneshot_state.Watch`).
+        code, said, cut = specs.gate(command, tree, halt, env={**env, product.EPISODE: e["id"]}, timeout=math.inf,
+                                     idle=e["minutes"] * 60, hide=hide, log=raw / SCRIPT_LOG.format(e["id"]),
+                                     stalled=oneshot_state.Watch(members, halt.data, tree=how == "auto")
+                                     if members else None)
+        texts.append(f"[{e['id']}]\n{(said or '').strip()}")
+        ran.append(e["id"])
+        found = report_of(raw, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
+        judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
+        ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes"}) and all(m["ok"] for m in judged)
+        record["episodes"].append({"id": e["id"], "ok": ok})
+        if not folded(raw, merged, e["id"]) or not ok:
+            break
+    if not (raw / "report.json").exists():   # what was measured, as one report to keep
+        (raw / "report.json").write_text(json.dumps({"metrics": merged["metrics"], "notes": "\n".join(
+            merged["notes"])}, ensure_ascii=False), encoding="utf-8")
+    return code, "\n\n".join(texts), cut, ran
+
+
+# -- A measurement that ends without a verdict (owner, 2026-12-02: a cause is never unknown) ---------------
+
+TOLD = "주인이 결함을 보고해 실측을 끊고 빌드 에이전트의 수리로 넘겼다"
+
+
+def set_aside(store, record: dict, out: Path, why: str, text: str, found: dict) -> None:
+    """A measurement that ended without a verdict (the owner's stop or defect report, the server going down, an
+    unforeseen error, a report that could not be read), kept in `cut_measures`: why it ended, when, the end of
+    what its script printed, its report's notes, the program's logs, and its folder (the script's whole output,
+    `SCRIPT_LOG`), renamed so a later run of the same number never replaces it. It is never one of `measures`:
+    it judged nothing, and the next measurement keeps its number."""
+
+    folder = out.name
+    if os.path.isdir(out):
+        try:
+            os.replace(out, moved := out.with_name(f"{out.name}-cut{len(store.get().get('cut_measures') or []) + 1}"))
+            folder = moved.name
+        except OSError as exc:   # kept where it is; the next run of this number moves it aside (`fresh`)
+            errorlog.record("measure-set-aside", exc)
+    kept = {k: record[k] for k in ("n", "head", "ts", "mode", "from", "episodes", "logs", "build") if k in record}
+    entry = {**kept, "folder": folder, "ended": time.time(), "why": why, "tail": (text or "").strip()[-3000:],
+             "notes": str(found.get("notes") or "")[-3000:], "error": str(found.get("error") or "")[-1000:]}
+    store.put(cut_measures=[*(store.get().get("cut_measures") or []), entry])
+
+
+def last_cut(o: dict) -> dict | None:
+    """The newest measurement of the built HEAD that ended without a verdict, when none judged it since."""
+
+    cut = (o.get("cut_measures") or [None])[-1]
+    last = (o.get("measures") or [None])[-1]
+    if not cut or cut.get("head") != o.get("built_head") or last and last.get("ts", 0) > cut.get("ts", 0):
+        return None
+    return cut
+
+
+def cut_text(spec: dict) -> str:
+    """The build turn's account of the measurement of the built HEAD cut before its verdict (`last_cut`): why it
+    ended, its report's error and notes, the end of what its script printed and the program's logs; or empty."""
+
+    if not (cut := last_cut(o := spec["oneshot"])):
+        return ""
+    return (f"The real measurement #{cut['n']} of HEAD `{o['built_head']}` was cut before its verdict: {cut['why']}."
+            + (" It ran the episodes " + ", ".join(f"`{e['id']}`" for e in cut["episodes"]) + "."
+               if cut.get("episodes") else "")
+            + (f"\n\nIts report's error:\n\n```\n{cut['error']}\n```" if cut.get("error") else "")
+            + (f"\n\nIts report's notes:\n\n```\n{cut['notes']}\n```" if cut.get("notes") else "")
+            + f"\n\nThe end of the measuring script's output:\n\n```\n{cut.get('tail', '')[-1500:]}\n```"
+            + (f"\n\n{logs}" if (logs := oneshot_logs.note(cut.get("logs") or [])) else "") + "\n\n")
