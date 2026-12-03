@@ -1,7 +1,7 @@
 """One final verification owner: hosted CI when available, otherwise bounded local work."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -112,7 +112,7 @@ def run(args, repo):
 
 @contextmanager
 def locked(path):
-    """Keep the inode and fail promptly; never queue another heavy local run."""
+    """Keep the lock file and refuse a second owner promptly."""
     with path.open("a+b") as handle:
         handle.seek(0)
         try:
@@ -271,23 +271,25 @@ def _ci_result(repo, cfg, head, base_oid, record, receipt, dispatch, deadline, h
     if row is None:
         if not dispatch:
             raise Pending("현재 커밋·base의 CI 결과가 없습니다")
-        if record.get("requested") or requested(receipt.parent, head, base_oid):
-            raise Pending("CI 요청이 이미 기록돼 있습니다. GitHub에서 기존 요청을 확인하세요")
-        branch = run(["git", "symbolic-ref", "--short", "HEAD"], repo)
-        remote = run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], repo).split()
-        if not remote or remote[0] != head:
-            raise RuntimeError("현재 커밋을 task 브랜치에 게시한 뒤 CI를 요청하세요")
-        # Persist before sending: an ambiguous timeout cannot safely submit again.
-        record["requested"] = time.time()
-        saved(receipt, record)
-        try:
-            run(["gh", "workflow", "run", cfg["workflow"], "--ref", branch,
-                 "-f", f"head={head}", "-f", f"base_oid={base_oid}"], repo)
-        except RuntimeError as exc:
-            # GitHub's own status is the first one gh names; refused, no request exists and the next try decides afresh.
-            if (status := re.search(r"\bHTTP (\d{3})\b", str(exc))) and status[1].startswith("4"):
-                receipt.unlink(missing_ok=True)
-            raise
+        # Receipts with different signatures can still target the same CI request.
+        with locked(receipt.parent / f"wiki-verification-{head}-{base_oid}.lock"):
+            if record.get("requested") or requested(receipt.parent, head, base_oid):
+                raise Pending("CI 요청이 이미 기록돼 있습니다. GitHub에서 기존 요청을 확인하세요")
+            branch = run(["git", "symbolic-ref", "--short", "HEAD"], repo)
+            remote = run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], repo).split()
+            if not remote or remote[0] != head:
+                raise RuntimeError("현재 커밋을 task 브랜치에 게시한 뒤 CI를 요청하세요")
+            # Persist before sending: an ambiguous timeout cannot safely submit again.
+            record["requested"] = time.time()
+            saved(receipt, record)
+            try:
+                run(["gh", "workflow", "run", cfg["workflow"], "--ref", branch,
+                     "-f", f"head={head}", "-f", f"base_oid={base_oid}"], repo)
+            except RuntimeError as exc:
+                # GitHub's own status is the first one gh names; refused, no request exists and the next try decides afresh.
+                if (status := re.search(r"\bHTTP (\d{3})\b", str(exc))) and status[1].startswith("4"):
+                    receipt.unlink(missing_ok=True)
+                raise
     while time.monotonic() < deadline and not halt.is_set():
         row = latest(repo, cfg["workflow"], head, base_oid)
         if row:
@@ -391,7 +393,7 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
     signature = hashlib.sha256(json.dumps({"policy": cfg, "command": local_command, "local_only": local_only,
                                           "inputs": inputs, "records": records, "python": [sys.version, sys.executable]}, sort_keys=True).encode()).hexdigest()
     receipt = common / f"wiki-verification-{head}-{base_oid}-{signature}.json"
-    with locked(common / "wiki-verification.lock"):
+    with locked(receipt.with_suffix(".lock")), ExitStack() as locks:
         record = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else \
             carried(repo, common, head, base_oid, signature) or {
             "head": head, "base_oid": base_oid, "environment_digest": signature,
@@ -408,6 +410,8 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
                 and "workflow_dispatch" not in events and latest(repo, cfg["workflow"], head, base_oid) is None:
             record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local",
                       "requested": record["requested"]}
+        if record["backend"] == "local":
+            locks.enter_context(locked(common / "wiki-verification.lock"))
         # A run cut short — over its time, stopped, or left `running` by a dead
         # server (this lock is held for a live one) — proved nothing either way;
         # a failure may have been fixed outside the code. `again` names the statuses
