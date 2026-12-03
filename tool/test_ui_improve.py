@@ -130,8 +130,11 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         w = ui_improve.Worker(repo, run)
         run = ui_improve.based(w, ui_improve.load(repo.name, run["id"]))
-        linked = tmp_path / "wt" / "run-0001" / "web" / "node_modules" / "dep" / "index.js"
-        assert linked.read_text(encoding="utf-8") == "installed\n"   # the installed dependencies, not a fresh install
+        taken = tmp_path / "wt" / "run-0001" / "web" / "node_modules"
+        assert (taken / "dep" / "index.js").read_text(encoding="utf-8") == "installed\n"   # installed, not fresh
+        # What the app writes there stays there: a dev server's cache once landed in the checkout's own install.
+        (taken / ".vite").mkdir()
+        assert not (repo / "web" / "node_modules" / ".vite").exists()
         run = ui_improve.update(repo.name, run["id"], phase="shoot", profile={
             "command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/"}], "note": ""})
         run = ui_improve.shot(w, run)
@@ -147,7 +150,6 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
     assert [len(images) for images in sent] == [2]   # 1440 and 375
     assert run["state"] == "done" and any(f["source"] == "critic" for f in run["screens"][0]["findings"])
     assert not (tmp_path / "wt" / "run-0001").exists()
-    # `git worktree remove` follows a junction: the link went first, so the checkout's own install is whole.
     assert (repo / "web" / "node_modules" / "dep" / "index.js").read_text(encoding="utf-8") == "installed\n"
 
 

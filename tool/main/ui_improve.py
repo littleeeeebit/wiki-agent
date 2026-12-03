@@ -27,7 +27,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import improvement
-from common import build_cache, process, worktree_home
+from common import process, worktree_home
 from common.paths import RAW
 
 from . import oneshot_look, refactor, refactor_survey, runtime, specs
@@ -242,34 +242,20 @@ def checkout(w: Worker, run: dict) -> Path:
         refactor.git(w.repo, "worktree", "add", "--detach", str(path), run["base"])
     if refactor.git(path, "rev-parse", "HEAD") != run["base"]:
         raise refactor.Stop("worktree", f"`{path}` 이 진단 기준 커밋이 아니다 — 치운 뒤 [재개] 하라")
-    for src, dst in modules(w.repo, path):
-        if src.is_dir() and not os.path.lexists(dst):
-            if os.name == "nt":
-                import _winapi
-                _winapi.CreateJunction(str(src), str(dst))
-            else:
-                os.symlink(src, dst, target_is_directory=True)
+    # The checkout's installed `node_modules` beside each tracked `package.json`, copied: the base commit's app starts
+    # on what is installed, never on a fresh install. A link let the app write into the checkout: on 2026-12-03 the
+    # diagnosis of ai-generation rewrote its `node_modules/.vite/deps`. A copy of 295 MB took 17 s.
+    listed = specs.sh(["git", "ls-files", "--", "package.json", "*/package.json"], path, 60).stdout.splitlines()
+    for parent in {Path(p).parent for p in listed}:
+        src, dst = w.repo / parent / "node_modules", path / parent / "node_modules"
+        if src.is_dir() and not dst.exists():
+            shutil.copytree(src, dst, symlinks=False)
     return path
 
 
-def modules(repo: Path, path: Path) -> list[tuple[Path, Path]]:
-    """The original checkout's `node_modules` beside each tracked `package.json`, and where the worktree takes it:
-    the base commit's app starts on what is already installed, never on a fresh install."""
-
-    listed = specs.sh(["git", "ls-files", "--", "package.json", "*/package.json"], path, 60).stdout.splitlines()
-    return [(repo / Path(p).parent / "node_modules", path / Path(p).parent / "node_modules") for p in listed]
-
-
 def removed(repo: Path, rid: str) -> None:
-    """The worktree, its links first: `git worktree remove` follows a junction and empties what it points at."""
-
-    path = place(repo, rid)
-    if not path.exists():
-        return
-    for _, dst in modules(repo, path):
-        if build_cache.linked(dst):
-            build_cache.unlinked(dst)
-    specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
+    if place(repo, rid).exists():
+        specs.sh(["git", "worktree", "remove", "--force", str(place(repo, rid))], repo, 120)
 
 
 def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = ()):

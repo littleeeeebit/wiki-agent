@@ -84,10 +84,9 @@ under this app's `raw/`, never written into the project during diagnosis.
 | `states` | `as launched` always; `empty`, `full`, `loading` and `error` only where the profile supports them |
 
 Step 1 shoots `as launched` only and takes no seed, so nothing writes into the
-project's data. The app runs from a detached worktree of the base commit, which
-borrows the checkout's installed `node_modules` through a junction; the
-junction is unlinked before `git worktree remove`, which would otherwise empty
-the checkout's install. One command starts one process: a frontend whose
+project's data. The app runs from a detached worktree of the base commit with a
+copy of the checkout's installed `node_modules`, so whatever the app writes
+there, a dev server's cache included, stays out of the checkout. One command starts one process: a frontend whose
 backend is not started shows its offline state, and its connection errors land
 in the floor tier.
 
