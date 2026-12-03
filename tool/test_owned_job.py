@@ -280,6 +280,18 @@ def test_a_termination_windows_refused_never_gives_a_clean_proof(job, monkeypatc
     proof = job.end(0.1)
 
     assert not proof["clean"] and any("cannot terminate" in reason for reason in proof["reasons"])
+    assert proof["terminated"] is False
+
+
+def test_a_port_that_cannot_be_read_is_never_taken_for_a_quiet_one(job, monkeypatch):
+    assert job._messages(0) == [] and job.port_error is None   # an empty port: its timeout, nothing kept
+    with monkeypatch.context() as patch:
+        patch.setattr(job, "port", None)
+        assert job._messages(0) == []
+    assert job.port_error == 6   # ERROR_INVALID_HANDLE
+    proof = job.end(0.1)
+    assert not proof["clean"] and proof["port_error"] == 6
+    assert "cannot read the job's messages: Windows error 6" in proof["reasons"]
 
 
 def test_a_root_whose_identity_cannot_be_read_never_runs(job, tmp_path, monkeypatch):

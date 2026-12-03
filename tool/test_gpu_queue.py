@@ -214,7 +214,7 @@ def test_a_note_left_by_an_unproven_end_holds_the_next_holder(queue):
         member = native_process.identity(proc.pid)
         with gpu_queue.held("server", say=Lines()) as holder:   # a server holder whose job did not end cleanly
             holder.root(member)
-            holder.ended({"clean": False, "total": 1, "joined": 1, "members": [member]})
+            holder.ended({"clean": False, "terminated": True, "total": 1, "joined": 1, "members": [member]})
         assert json.loads((queue / "holder").read_text(encoding="utf-8"))["processes"] == [member]
         lines, order, waits = Lines(), [], []
         t, _ = background("next", lines=lines, order=order, ahead=waits.append)
@@ -235,7 +235,7 @@ def test_a_holder_stopped_while_it_waits_on_an_earlier_note_leaves_that_note(que
         member = native_process.identity(proc.pid)
         with gpu_queue.held("server", say=Lines()) as holder:
             holder.root(member)
-            holder.ended({"clean": False, "total": 1, "joined": 1, "members": [member]})
+            holder.ended({"clean": False, "terminated": True, "total": 1, "joined": 1, "members": [member]})
         note = (queue / "holder").read_text(encoding="utf-8")
         lines, halt = Lines(), threading.Event()
         t, raised = background("next", halt=halt, lines=lines)
@@ -349,15 +349,85 @@ def test_members_never_held_but_proven_gone_leave_no_inconclusive_note(queue):
     proc.wait()
     with gpu_queue.held("measure", say=Lines()) as holder:
         holder.root(member)
-        holder.ended({"clean": False, "total": 2027, "joined": 2027, "unnamed": 0, "members": [member]})
+        holder.ended({"clean": False, "terminated": True, "total": 2027, "joined": 2027, "unnamed": 0,
+                      "members": [member]})
     assert not (queue / "holder").exists()
-    assert gpu_queue.unproven({"total": 2, "joined": 2, "unnamed": 1, "members": [member]}, [member]) == ([], True)
+    assert gpu_queue.unproven({"total": 2, "joined": 2, "unnamed": 1, "members": [member]}, [member]) == \
+        ([], True, ["1 member(s) never held have no proven exit"])   # a proof that does not say it terminated
+
+
+def test_a_gap_alone_after_a_terminated_job_releases_the_lease_and_is_recorded(queue, monkeypatch):
+    # Seen live on 12-03: an agent's smoke ended exit 0, the note said only `inconclusive`,
+    # and the oneshot waited 43 minutes. The owner chose to let a gap alone go, recorded, once the job was terminated.
+    import owned_job
+
+    job = owned_job.Job()
+    messages = job._messages
+
+    def lost(wait_ms, most=64):   # every child's join message lost, as Windows may: only the root's arrives
+        root = {r["pid"] for r in job.roots}
+        return [(m, pid) for m, pid in messages(wait_ms, most) if m != owned_job.NEW or pid in root]
+    monkeypatch.setattr(job, "_messages", lost)
+    lines = Lines()
+    try:
+        with gpu_queue.held("agent job", say=lines) as holder:
+            with open(os.devnull, "wb") as log:
+                job.start([sys.executable, "-B", "-S", "-c",
+                           "import subprocess, sys; subprocess.run([sys.executable, '-B', '-S', '-c', 'pass'])"],
+                          os.getcwd(), dict(os.environ), None, log, before_resume=holder.root)
+            assert job.k.WaitForSingleObject(job.roots[0]["handle"], 30000) == 0
+            proof = job.end(1)
+            assert proof["terminated"] and proof["total"] > proof["joined"] and not proof["clean"]
+            holder.ended(proof)
+    finally:
+        job.close()
+    assert not (queue / "holder").exists()
+    record = json.loads((queue / "gaps.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert record["label"] == "agent job" and record["gap"][0].startswith("the job counted")
+    assert record["proof"]["total"] == proof["total"] and record["proof"]["joined"] == proof["joined"]
+    assert any("not holding the lease" in line for line in lines)
+    order = []
+    t, _ = background("next", order=order)
+    t.join(30)
+    assert order == ["next"]
+
+
+def test_a_failed_termination_keeps_the_note_with_its_reason(queue, monkeypatch):
+    import ctypes
+    import owned_job
+
+    job = owned_job.Job()
+    try:
+        with gpu_queue.held("test", floor=False, say=Lines()) as holder:
+            with open(os.devnull, "wb") as log:
+                job.start([sys.executable, "-B", "-S", "-c", "pass"], os.getcwd(), dict(os.environ), None, log,
+                          before_resume=holder.root)
+            assert job.k.WaitForSingleObject(job.roots[0]["handle"], 5000) == 0
+
+            def denied(*args):
+                ctypes.set_last_error(5)
+                return 0
+            with monkeypatch.context() as patch:
+                patch.setattr(job.k, "TerminateJobObject", denied)
+                proof = job.end(2)
+            assert proof["reasons"] == ["cannot terminate the job: Windows error 5"]
+            holder.ended(proof)
+    finally:
+        job.close()
+    note = json.loads((queue / "holder").read_text(encoding="utf-8"))
+    assert note["inconclusive"] is True and note["proof"]["terminate_error"] == 5
+    lines = Lines()
+    t, _ = background("next", lines=lines)
+    until(lambda: any("cannot terminate the job: Windows error 5" in line for line in lines))
+    (queue / "holder").unlink()
+    t.join(30)
 
 
 def test_an_inconclusive_end_stops_the_queue_until_the_owner_deletes_the_note(queue):
-    with gpu_queue.held("job", say=Lines()) as holder:   # the job counted a process that never reported joining
+    with gpu_queue.held("job", say=Lines()) as holder:   # Windows refused to terminate the job
         holder.root({"pid": 999999, "created": 1, "exe": "x.exe"})
-        holder.ended({"clean": False, "total": 3, "joined": 1, "members": []})
+        holder.ended({"clean": False, "terminated": False, "terminate_error": 5, "total": 3, "joined": 1,
+                      "members": []})
     assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
     lines, order = Lines(), []
     t, _ = background("next", lines=lines, order=order)
@@ -367,7 +437,7 @@ def test_an_inconclusive_end_stops_the_queue_until_the_owner_deletes_the_note(qu
     (queue / "holder").unlink()
     t.join(30)
     assert order == ["next"]
-    with gpu_queue.held("rolled back", say=Lines()) as holder:   # a root with no identity: inconclusive too
+    with gpu_queue.held("rolled back", say=Lines()) as holder:   # a proof that never says it terminated: too
         holder.root({"pid": 999998, "created": 1, "exe": "x.exe"})
         holder.ended({"clean": False, "total": 1, "joined": 1, "members": []}, [])
     assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
