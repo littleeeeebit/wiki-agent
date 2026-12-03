@@ -90,9 +90,14 @@ measurement card shows the owner.
   (step 17), into `listen-cache/` in the run's store, named by the
   address's hash, so it is fetched once per run. A full path to an existing
   file is read where it is.
-- It cuts the output from 0 s and the original from `source.start` into
-  30 s mono mp3 windows with `ffmpeg` (`{out}/listen/windows/`), keeps only
-  the original's windows the output covers, and writes `pairs.json`. A
+- It cuts the output from 0 s, and the original from `source.start` over
+  the output's own length (`ffprobe`), into 30 s mono mp3 windows with
+  `ffmpeg` (`{out}/listen/windows/`), so the last pair ends together, and
+  writes `pairs.json`.
+- Each child runs in one job with everything it starts (yt-dlp hands a
+  download to ffmpeg), so a stop, the deadline or the server ending ends
+  them all. A download is kept only once it finished: yt-dlp writes into a
+  folder of its own, whose one finished file then moves into the cache. A
   window's `start` is on the original's timeline, so the ear's times read
   as the owner's. The whole output is then removed.
 - No Gemini key, no `ffmpeg`, a failed or overlong download (60 min) or cut

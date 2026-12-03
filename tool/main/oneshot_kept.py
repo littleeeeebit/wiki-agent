@@ -234,7 +234,7 @@ def tail(log: Path, hide: dict, size: int = 1500) -> str:
 
 LISTEN = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4"}
 # The whole output the ear hears (plan 23): an hour of 48 kHz stereo 16-bit WAV is 660 MB.
-MAX_OUTPUT, MAX_SPEAKERS, MAX_READ = 2 * 1024 ** 3, 40, 40_000
+MAX_OUTPUT, MAX_SPEAKERS, MAX_READ, MAX_BESIDE = 2 * 1024 ** 3, 40, 40_000, 1024 * 1024
 SPEAKERS, READ = "speakers.json", "text.txt"   # beside the output in `{out}/listen/`, each optional
 
 
@@ -244,9 +244,14 @@ def listen_of(raw: Path, listen: dict, hide: dict[str, str]) -> dict:
     each optional. `{"error": <Korean>}` for anything the ear cannot take as given."""
 
     p = raw / listen["output"]
-    if not plain(p) or not 0 < p.stat().st_size <= MAX_OUTPUT:
-        return {"error": f"귀가 들을 출력이 없다 — 실측 스크립트가 `{{out}}/{listen['output']}` 에 출력 전체의 소리를 "
-                         f"{MAX_OUTPUT // 1024 ** 3} GB 이하의 일반 파일로 쓰지 않았다"}
+    # The folders as the clips' are: a linked `raw` or `listen/` would lead the ear, and its copy, outside the run.
+    if not plain(raw, stat.S_IFDIR) or not plain(p.parent, stat.S_IFDIR) or not plain(p) \
+            or masked(p.name, hide) != p.name or not 0 < p.stat().st_size <= MAX_OUTPUT:
+        return {"error": f"귀가 들을 출력이 없다 — 실측 스크립트가 `{{out}}/{masked(listen['output'], hide)}` 에 출력 "
+                         f"전체의 소리를 {MAX_OUTPUT // 1024 ** 3} GB 이하의 일반 파일로 쓰지 않았다"}
+    for name in (SPEAKERS, READ):   # sized before either is read, so a stray log never fills the server's memory
+        if plain(raw / "listen" / name) and (raw / "listen" / name).stat().st_size > MAX_BESIDE:
+            return {"error": f"`listen/{name}` 가 {MAX_BESIDE // 1024} KB 를 넘는다"}
     speakers = []
     if plain(given := raw / "listen" / SPEAKERS):
         try:

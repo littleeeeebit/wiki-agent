@@ -8,8 +8,11 @@ except where a test needs the real one.
 
 import json
 import shutil
+import subprocess
+import sys
 import threading
 import wave
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -50,7 +53,7 @@ def answered(*findings):
 def windows(n_output, n_original):
     """ffmpeg's stand-in: the output cuts into `n_output` windows, the original into `n_original`."""
 
-    def cut(source, prefix, start, halt):
+    def cut(source, prefix, start, halt, length=None):
         prefix.parent.mkdir(exist_ok=True)
         for i in range(n_output if prefix.name == "d" else n_original):
             prefix.with_name(f"{prefix.name}-{i:03d}.mp3").write_bytes(b"ID3" + prefix.name.encode())
@@ -79,7 +82,8 @@ def listening(at_measure, tmp_path):  # noqa: F811 — the imported fixture, by 
         return original
 
     with patch.object(translate, "setting", lambda name: "gemini-key" if name == "GEMINI_API_KEY" else None), \
-            patch.object(oneshot_ear, "fetched", fetched), patch.object(oneshot_ear, "cut", windows(2, 5)):
+            patch.object(oneshot_ear, "fetched", fetched), patch.object(oneshot_ear, "cut", windows(2, 2)), \
+            patch.object(oneshot_ear, "seconds", lambda source: 35.0):
         yield tree, sent, fetches
 
 
@@ -103,7 +107,6 @@ def test_a_major_quoted_finding_fails_the_servers_measurement_and_leads_the_repa
         == ["ORIGINAL:", "OUTPUT:"]
     kept = store / "measure" / run["folder"] / "listen"
     assert sorted(p.name for p in kept.iterdir()) == ["ear.json", "heard.json", "pairs.json", "windows"]
-    # the original runs past the output: only the windows the output covers are heard
     assert sorted(p.name for p in (kept / "windows").iterdir()) == ["d-000.mp3", "d-001.mp3", "o-000.mp3", "o-001.mp3"]
 
 
@@ -227,10 +230,56 @@ def test_what_the_script_left_is_read_strictly(tmp_path):
     (tmp_path / "listen" / "speakers.json").unlink()
     (tmp_path / "listen" / "text.txt").write_text("읽을 글 sk-1", encoding="utf-8")
     assert listen_of(tmp_path, listen, {"sk-1": "[K]"}) == {"output": "dub.mp3", "speakers": [], "text": "읽을 글 [K]"}
+    (tmp_path / "listen" / "text.txt").write_bytes(b"x" * (2 * 1024 * 1024))   # sized before it is read
+    assert "text.txt" in listen_of(tmp_path, listen, {})["error"]
+    (tmp_path / "listen" / "text.txt").unlink()
+    (tmp_path / "listen" / "sk-1.mp3").write_bytes(b"ID3")   # a secret in the name is never kept
+    error = listen_of(tmp_path, {"output": "listen/sk-1.mp3"}, {"sk-1": "[K]"})["error"]
+    assert "귀가 들을 출력이 없다" in error and "sk-1" not in error
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is not on this machine")
-def test_ffmpeg_cuts_from_the_start_into_thirty_second_windows(tmp_path):
+@pytest.mark.skipif(sys.platform != "win32", reason="a junction is Windows'")
+def test_a_linked_listen_folder_is_never_read_through(tmp_path):
+    outside, raw = tmp_path / "outside", tmp_path / "raw"
+    outside.mkdir()
+    raw.mkdir()
+    (outside / "dub.mp3").write_bytes(b"ID3theirs")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(raw / "listen"), str(outside)], check=True, capture_output=True)
+    assert "error" in listen_of(raw, {"output": "listen/dub.mp3"}, {})
+
+
+def test_only_a_finished_download_is_kept_as_the_original(tmp_path):
+    calls = []
+
+    def ran(command, halt, seconds, what):   # yt-dlp's stand-in: stopped once mid-merge, then done
+        part = Path(command[command.index("-o") + 1]).parent
+        part.mkdir(exist_ok=True)
+        calls.append(1)
+        (part / ("original.webm.part-Frag1" if len(calls) == 1 else "original.webm")).write_bytes(b"x")
+        return True
+
+    with patch.object(oneshot_ear, "ran", ran):
+        with pytest.raises(oneshot_ear.Deaf, match="받지 못했다"):
+            oneshot_ear.fetched("https://example.test/v", tmp_path, threading.Event())
+        got = oneshot_ear.fetched("https://example.test/v", tmp_path, threading.Event())
+        assert got.parent == tmp_path and got.suffix == ".webm"
+        assert oneshot_ear.fetched("https://example.test/v", tmp_path, threading.Event()) == got and len(calls) == 2
+    assert [p.name for p in tmp_path.iterdir()] == [got.name]   # no piece left beside it
+
+
+def test_a_childs_error_keeps_its_whole_text_for_the_mask(tmp_path):
+    secret = "sk-" + "9" * 20
+    failing = [sys.executable, "-c", f"import sys; sys.stderr.write({secret!r} + 'x' * 400); sys.exit(3)"]
+    with pytest.raises(oneshot_ear.Deaf, match=secret):   # masked by `hear` before any cut
+        oneshot_ear.ran(failing, threading.Event(), 60, "자식이 실패했다")
+    with patch.object(oneshot_ear, "prepared", lambda *a: oneshot_ear.ran(failing, threading.Event(), 60, "w")), \
+            patch.object(translate, "setting", lambda name: "k"), pytest.raises(oneshot_ear.Deaf) as caught:
+        oneshot_ear.hear(tmp_path, {}, {}, {}, tmp_path, threading.Event(), {secret: "[KEY]"})
+    assert secret not in str(caught.value) and "[KEY]" in str(caught.value)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg is not on this machine")
+def test_ffmpeg_cuts_the_original_over_the_outputs_span_only(tmp_path):
     source = tmp_path / "s.wav"
     with wave.open(str(source), "wb") as w:   # 70 s of silence
         w.setnchannels(1)
@@ -239,3 +288,6 @@ def test_ffmpeg_cuts_from_the_start_into_thirty_second_windows(tmp_path):
         w.writeframes(b"\0\0" * 8000 * 70)
     assert oneshot_ear.cut(source, tmp_path / "w" / "o", 5, threading.Event())   # from 5 s: 65 s left
     assert [p.name for p in sorted((tmp_path / "w").iterdir())] == ["o-000.mp3", "o-001.mp3", "o-002.mp3"]
+    assert oneshot_ear.cut(source, tmp_path / "v" / "o", 5, threading.Event(), 35.0)   # an output of 35 s
+    last = sorted((tmp_path / "v").iterdir())
+    assert len(last) == 2 and abs(oneshot_ear.seconds(last[1]) - 5) < 0.5   # ends where the output does

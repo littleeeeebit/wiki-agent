@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -223,29 +224,42 @@ def listened(raw: Path, plan: dict, hide: dict[str, str]) -> dict | None:
 
 
 def ran(command: list[str], halt, seconds: int, what: str) -> bool:
-    """`command` run to its end; `False` when `halt` stopped it, `Deaf` with `what` when it failed or overran."""
+    """`command` run to its end, it and every process it starts held in one job, so a stop, the deadline or the
+    server dying ends them all (yt-dlp hands a download to ffmpeg); `False` when `halt` stopped it, `Deaf` with `what`
+    when it failed or overran. The reason carries the child's whole error output: `hear` masks it, then cuts it."""
 
     with tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-                                **process.background_options())
-        ends = time.monotonic() + seconds
-        while proc.poll() is None:
-            if halt.is_set() or time.monotonic() > ends:
+                                start_new_session=os.name != "nt", **{**process.background_options(), "creationflags":
+                                process.background_options().get("creationflags", 0) | process.SUSPENDED})
+        job = process.contained(proc)
+        try:
+            if not job:   # its children would outlive a stop, still downloading into the cache
                 proc.kill()
                 proc.wait()
-                if halt.is_set():
-                    return False
-                raise Deaf(f"{what} — {seconds // 60}분 안에 끝나지 않았다")
-            time.sleep(0.5)
+                raise Deaf(f"{what} — 프로세스 트리를 묶지 못했다")
+            process.resumed(proc)
+            ends = time.monotonic() + seconds
+            while proc.poll() is None:
+                if halt.is_set() or time.monotonic() > ends:
+                    process.killed(job)
+                    proc.wait()
+                    if halt.is_set():
+                        return False
+                    raise Deaf(f"{what} — {seconds // 60}분 안에 끝나지 않았다")
+                time.sleep(0.5)
+        finally:
+            process.terminated(job)   # what it left running, a child of a child included
         if proc.returncode:
             err.seek(0)
-            raise Deaf(f"{what} — {err.read().decode(errors='replace').strip()[-300:]}")
+            raise Deaf(f"{what} — {err.read().decode(errors='replace').strip()}")
     return True
 
 
 def fetched(url: str, cache: Path, halt) -> Path | None:
-    """The original at `url` (or the file at that full path), fetched once by wiki-agent itself (`yt-dlp`, through the download ceiling's proxy the
-    server's environment names) and kept in `cache` for the run's later measurements; `None` when `halt` stopped it."""
+    """The original at `url` (or the file at that full path), fetched once by wiki-agent itself (`yt-dlp`, through
+    the download ceiling's proxy the server's environment names) and kept in `cache` for the run's later
+    measurements; `None` when `halt` stopped it."""
 
     if Path(url).is_absolute() and Path(url).is_file():   # the owner's own copy, read where it is
         return Path(url)
@@ -254,26 +268,48 @@ def fetched(url: str, cache: Path, halt) -> Path | None:
     key = hashlib.sha256(url.encode()).hexdigest()[:16]
     cache.mkdir(parents=True, exist_ok=True)
 
-    def kept() -> list[Path]:   # a finished download only: yt-dlp writes `.part` until it is whole
-        return [p for p in cache.glob(f"{key}.*") if p.suffix not in (".part", ".ytdl")]
+    def kept() -> list[Path]:   # only a download that finished is ever moved here
+        return [p for p in cache.glob(f"{key}.*") if p.is_file()]
 
     if not kept():
+        part = cache / f"part-{key}"   # yt-dlp's pieces (`.part`, `-FragN`) stay here until it ends well
+        shutil.rmtree(part, ignore_errors=True)
         if not ran([sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-playlist", "--match-filter",
-                    "!is_live", "-f", "bestaudio/best", "-o", str(cache / f"{key}.%(ext)s"), url],
+                    "!is_live", "-f", "bestaudio/best", "-o", str(part / "original.%(ext)s"), url],
                    halt, FETCH_SECONDS, "귀가 원본을 받지 못했다"):
             return None
-        if not kept():
+        done = [p for p in part.glob("original.*") if p.suffix not in (".part", ".ytdl") and "-Frag" not in p.name]
+        if len(done) != 1:
             raise Deaf("귀가 원본을 받지 못했다 — 생방송이거나 받을 소리가 없다")
+        done[0].replace(cache / f"{key}{done[0].suffix}")
+        shutil.rmtree(part, ignore_errors=True)
     return kept()[0]
 
 
-def cut(source: Path, prefix: Path, start: float, halt) -> bool:
-    """`source` from `start` on, cut into `WINDOW`-second mono windows `<prefix>-000.mp3`, … ."""
+def seconds(source: Path) -> float:
+    """How long `source` plays, as `ffprobe` reads it."""
+
+    if not (ffprobe := shutil.which("ffprobe")):
+        raise Deaf("ffprobe 가 없어 귀가 출력의 길이를 재지 못한다 — ffmpeg 를 설치하고 PATH 에 둔다")
+    try:
+        found = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                str(source)], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=120, check=True,
+                               **process.background_options())
+        return float(found.stdout.strip())
+    except (subprocess.SubprocessError, ValueError):
+        raise Deaf("귀가 출력의 길이를 읽지 못했다 — 출력이 소리 파일인지 확인한다") from None
+
+
+def cut(source: Path, prefix: Path, start: float, halt, length: float | None = None) -> bool:
+    """`source` from `start` on, `length` seconds of it or all, cut into `WINDOW`-second mono windows
+    `<prefix>-000.mp3`, … ."""
 
     if not (ffmpeg := shutil.which("ffmpeg")):
         raise Deaf("ffmpeg 가 없어 귀가 들을 구간을 자르지 못한다 — ffmpeg 를 설치하고 PATH 에 둔다")
     prefix.parent.mkdir(exist_ok=True)
-    return ran([ffmpeg, "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(source), "-vn", "-ac", "1",
+    return ran([ffmpeg, "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(source),
+                *(["-t", f"{length:.3f}"] if length is not None else []), "-vn", "-ac", "1",
                 "-ar", "24000", "-b:a", "48k", "-f", "segment", "-segment_time", str(WINDOW), "-reset_timestamps", "1",
                 f"{prefix}-%03d.mp3"], halt, CUT_SECONDS, "귀가 들을 구간을 자르지 못했다")
 
@@ -291,12 +327,11 @@ def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt) -> bool:
     start = 0.0
     if source := listen.get("source"):
         name = next(x["env"] for x in plan["inputs"] if x["id"] == source["input"])
+        # The original only over the output's own span: its last window then ends where the output's does.
         if (original := fetched(env.get(name) or "", cache, halt)) is None \
-                or not cut(original, cuts / "o", source["start"], halt):
+                or not cut(original, cuts / "o", source["start"], halt, seconds(output)):
             return False
         start = source["start"]
-        for extra in sorted(cuts.glob("o-*.mp3"))[len(outs):]:   # the original runs on past the output
-            extra.unlink()
     windows = [{"start": start + WINDOW * i, "output": f"windows/{d.name}",
                 **({"original": f"windows/{o.name}"} if (o := cuts / f"o-{i:03d}.mp3").exists() else {})}
                for i, d in enumerate(outs)]
@@ -319,8 +354,9 @@ def hear(folder: Path, spec: dict, plan: dict, env: dict, cache: Path, halt, hid
         if not prepared(folder, plan, env, cache, halt):
             return {}
         return heard(folder, spec, plan, key, halt) or {}
-    except Deaf as exc:
-        raise Deaf(masked(str(exc), hide)) from None
+    except Deaf as exc:   # masked whole, then cut: a cut first could leave part of a secret no mask matches
+        said = masked(str(exc), hide)
+        raise Deaf(said if len(said) <= 600 else f"{said[:200]} … {said[-400:]}") from None
     except (OSError, ValueError) as exc:
         raise Deaf(f"귀가 듣지 못했다 ({type(exc).__name__}: {masked(str(exc), hide)[:200]}) — "
                    "[실측 시작]으로 다시 잰다") from None
