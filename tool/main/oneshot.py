@@ -378,7 +378,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             said = getattr(exc, "meta", None) or {}   # `unsent`: cut before the model got it, no call
             # With any answer that came as it was cut (`final`): an owner's cut is named so from the start.
             where_kept, files = answer_kept(store.folder, f"{owner_cut_name(halt)}refused-{role}-{attempt + 1}",
-                                            said.get("final", ""), before + said.get("streamed", ""), hide)
+                                            said.get("final", ""), (before or (f"{fixing}\n\n" if fixing is not None
+                                                                              else "")) + said.get("streamed", ""), hide)
             with _lock:
                 store.put(inflight=None, **({} if said.get("unsent") else {"spend": charged(
                     store.get().get("spend"), role, codex, said.get("cost_usd"), time.monotonic() - started,
