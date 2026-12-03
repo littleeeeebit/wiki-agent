@@ -887,7 +887,9 @@ def test_a_rewrite_answers_only_what_changes_and_every_other_item_stays_as_store
     made, _, _, _ = turn(fenced(oneshot_tell.REMOVED, []))   # nothing changes: said so, not by silence
     assert made == design
     for final, why in (("이 답에는 블록이 없다", "하나도 없다"), (fenced(oneshot_tell.REMOVED, ["T999"]), "없는 id"),
-                       (fenced("oneshot-tests", [test]) + fenced(oneshot_tell.REMOVED, [test["id"]]), "지웠다")):
+                       (fenced("oneshot-tests", [test]) + fenced(oneshot_tell.REMOVED, [test["id"]]), "지웠다"),
+                       (fenced("oneshot-spec", None), "가진 객체"), (fenced("oneshot-spec", {}), "가진 객체"),
+                       (fenced("oneshot-spec", {"requirements": {}}), "항목의 목록")):
         with pytest.raises(ValueError, match=why):
             turn(final)
 

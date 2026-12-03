@@ -516,12 +516,11 @@ def by_change(spec: dict, found: dict, kind) -> dict:
 
     out = {block: merged(o["design"].get(name) or [], found.get(block, []), block)
            for name, (block, _, _) in sheet.table(kind).items()}
-    value = found.get("oneshot-spec")
-    if value is not None or any(r["id"] in gone for r in reqs):
-        value = {} if value is None else value
-        if not isinstance(value, dict):
-            raise ValueError("`oneshot-spec` 는 `requirements` 와 `glossary` 를 가진 객체다")
-        out["oneshot-spec"] = {"requirements": merged(reqs, value.get("requirements") or [], "oneshot-spec"),
+    if "oneshot-spec" in found or any(r["id"] in gone for r in reqs):
+        value = found.get("oneshot-spec", {})   # a block given is checked as given: `null` or `{}` is no answer
+        if not isinstance(value, dict) or "oneshot-spec" in found and not {"requirements", "glossary"} & set(value):
+            raise ValueError("`oneshot-spec` 는 `requirements` 나 `glossary` 를 가진 객체다")
+        out["oneshot-spec"] = {"requirements": merged(reqs, value.get("requirements", []), "oneshot-spec"),
                                "glossary": value["glossary"] if "glossary" in value else o.get("glossary") or []}
     return out
 

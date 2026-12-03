@@ -127,7 +127,7 @@ every item the words do not touch. It answers only what changes: each
 changed or new item whole, under its block, and the ids to delete in an
 `oneshot-removed` block. When nothing changes, it gives that block alone,
 empty, and an answer with no block at all is refused. The server lays
-these over the stored design and requirements (`oneshot_spec.by_change`).
+these over the stored design and requirements (`oneshot_tell.by_change`).
 Every item left out stays as stored, and the same check as R1's
 (`design_turn`) accepts the result. A design with 106 tests was too long to
 write out whole in one answer, and the rewrite stopped without taking in the
