@@ -71,10 +71,19 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     measurements = []
     update_observations = []
+    native = {"prepared": None, "actions": []}
+
+    def update_action(command, version):
+        native["prepared"] = version if command == "package_prepare" else None
+        native["actions"].append(command)
+
     with served(fake) as port, sync_playwright() as p:
         browser = p.chromium.launch()
         errors = []
-        page = page_of(browser, errors, viewport={"width": 1040, "height": 760})
+        context = browser.new_context(viewport={"width": 1040, "height": 760})
+        context.expose_function("__fixtureNativeState", lambda: native)
+        context.expose_function("__fixtureUpdateAction", update_action)
+        page = page_of(context, errors)
         page.context.tracing.start(screenshots=False, snapshots=True, sources=False)
         origin = f"http://127.0.0.1:{port}"
         page.goto(origin + "/?page=settings")
@@ -130,20 +139,33 @@ def main():
         page.get_by_role("button", name="폴더 찾기", exact=True).wait_for()
         blank = False
         page.set_viewport_size({"width": 1040, "height": 760})
-        page.add_init_script("""window.__fixtureAvailable = false; window.__fixtureError = false; window.__fixtureDownloadError = true;
+        context.add_init_script("""window.__fixtureAvailable = false;
+          window.__fixtureError = new URLSearchParams(location.search).has('offline'); window.__fixtureDownloadError = true;
           window.__fixtureVersion = '0.1.7'; window.__fixtureChecks = 0;
           window.__TAURI_INTERNALS__ = {metadata:{currentWindow:{label:'updates'},currentWebview:{label:'updates'}},
             transformCallback:()=>1, unregisterCallback:()=>{}, invoke:async (command,args)=> {
               (window.__updateCalls ??= []).push({command,args});
               if(command==='package_update') {
-                window.__fixtureChecks++;
-                if(window.__fixtureError) throw Error('fixture network failure');
-                return {packaged:true,current:'0.1.6',version:window.__fixtureAvailable?window.__fixtureVersion:'0.1.6',available:window.__fixtureAvailable,
+                const id = ++window.__fixtureChecks;
+                const value = {packaged:true,current:'0.1.6',version:window.__fixtureAvailable?window.__fixtureVersion:'0.1.6',available:window.__fixtureAvailable,
                   releases:[null,{version:{},notes:'invalid'}, {version:'0.1.7',notes:'계정 상태와 새 창 개선',date:{}},{version:'0.1.6',notes:'설정과 온보딩 개선'}]};
+                const failed = window.__fixtureHoldChecks
+                  ? await new Promise(resolve => (window.__pendingChecks ??= []).push({id,resolve}))
+                  : window.__fixtureError;
+                if(failed) throw Error('fixture network failure');
+                return value;
+              }
+              if(command==='package_prepared') {
+                const value = (await window.__fixtureNativeState()).prepared;
+                if(new URLSearchParams(location.search).has('hold-prepared')) {
+                  await new Promise(resolve => window.__resolvePrepared = resolve);
+                }
+                return value;
               }
               if(command==='package_prepare' || command==='package_install') {
                 if(command==='package_prepare' && window.__fixtureDownloadError) throw Error('fixture signature failure');
                 (window.__updateActions ??= []).push(command);
+                await window.__fixtureUpdateAction(command,args.version);
                 return null;
               }
               if(command==='package_terminals') return 2;
@@ -163,7 +185,48 @@ def main():
         download.click()
         install = page.get_by_role("button", name="업데이트 설치", exact=True)
         install.wait_for()
-        assert page.evaluate("window.__updateActions") == ["package_prepare"]
+        assert page.evaluate("async () => (await window.__fixtureNativeState()).actions") == ["package_prepare"]
+        page.close()
+        page = page_of(context, errors)
+        page.goto(origin + "/?page=updates&offline=1")
+        install = page.get_by_role("button", name="업데이트 설치", exact=True)
+        download = page.get_by_role("button", name="업데이트 다운로드", exact=True)
+        check = page.get_by_role("button", name="업데이트 확인", exact=True)
+        page.get_by_role("alert").filter(has_text="fixture network failure").wait_for()
+        expect(install).to_be_visible()
+        expect(install).to_be_enabled()
+        expect(page.get_by_role("status").filter(has_text="서명 확인을 마친 0.1.7")).to_be_visible()
+        assert native["actions"] == ["package_prepare"]
+        update_observations.append({"reopenedOffline": True, "preparedVersion": native["prepared"],
+                                    "installEnabled": install.is_enabled(), "prepareCalls": native["actions"].count("package_prepare")})
+        page.evaluate("window.__fixtureAvailable = true")
+        for manual_fails in (False, True):
+            for hourly_fails in (False, True):
+                for order in ("manual-first", "hourly-first"):
+                    before = page.evaluate("window.__fixtureChecks")
+                    page.evaluate("window.__fixtureHoldChecks = true; window.__fixtureVersion = '0.1.8'; window.__pendingChecks = []")
+                    check.click()
+                    page.wait_for_function("window.__pendingChecks.length === 1")
+                    page.evaluate("window.__fixtureVersion = '0.1.9'")
+                    page.clock.fast_forward(3_600_001)
+                    page.wait_for_function("window.__pendingChecks.length === 2")
+                    completions = [(before + 1, manual_fails), (before + 2, hourly_fails)]
+                    if order == "hourly-first":
+                        completions.reverse()
+                    for ticket, fails in completions:
+                        page.evaluate("({ticket,fails}) => window.__pendingChecks.find(p => p.id === ticket).resolve(fails)",
+                                      {"ticket": ticket, "fails": fails})
+                    expect(check).to_be_enabled()
+                    expect(install).to_be_enabled()
+                    if hourly_fails:
+                        expect(page.get_by_role("alert").filter(has_text="fixture network failure")).to_be_visible()
+                    else:
+                        expect(page.get_by_role("alert")).to_have_count(0)
+                        expect(page.locator(".preferences-header")).to_contain_text("게시 버전 0.1.9")
+                    update_observations.append({"overlap": order, "manualFails": manual_fails,
+                                                "hourlyFails": hourly_fails, "checkEnabled": check.is_enabled(),
+                                                "installEnabled": install.is_enabled(), "preparedVersion": native["prepared"]})
+                    page.evaluate("window.__fixtureHoldChecks = false")
         for trigger in ("manual", "hourly"):
             checks = page.evaluate("window.__fixtureChecks")
             page.evaluate("window.__fixtureError = true")
@@ -176,10 +239,10 @@ def main():
             expect(install).to_be_visible()
             expect(install).to_be_enabled()
             expect(download).to_have_count(0)
-            assert page.evaluate("window.__updateActions") == ["package_prepare"]
+            assert page.evaluate("async () => (await window.__fixtureNativeState()).actions") == ["package_prepare"]
             update_observations.append({"trigger": trigger, "discoveryErrorVisible": True,
                                         "installVisible": install.is_visible(), "installEnabled": install.is_enabled(),
-                                        "prepareCalls": page.evaluate("window.__updateActions.filter(a => a === 'package_prepare').length")})
+                                        "prepareCalls": native["actions"].count("package_prepare")})
         page.evaluate("window.__fixtureError = false; window.__fixtureVersion = '0.1.8'")
         page.get_by_role("button", name="업데이트 확인", exact=True).click()
         page.wait_for_function("!document.querySelector('[role=alert]')")
@@ -191,10 +254,10 @@ def main():
         message = prompt.value.message
         assert "도는 작업 1개" in message and "터미널 2개" in message and "모든 창" in message
         assert "0.1.7" in message and "0.1.8" not in message
-        assert page.evaluate("window.__updateActions") == ["package_prepare"]
+        assert page.evaluate("async () => (await window.__fixtureNativeState()).actions") == ["package_prepare"]
         page.once("dialog", lambda dialog: dialog.accept())
         install.click()
-        page.wait_for_function("window.__updateActions.includes('package_install')")
+        page.wait_for_function("window.__updateActions?.includes('package_install')")
         install_calls = page.evaluate("window.__updateCalls.filter(c => c.command === 'package_install')")
         assert install_calls == [{"command": "package_install", "args": {"version": "0.1.7"}}]
         update_observations.append({"discoveredVersion": "0.1.8", "installedVersion": "0.1.7",
@@ -206,12 +269,54 @@ def main():
         page.evaluate("window.__fixtureError = false")
         page.get_by_role("button", name="업데이트 확인", exact=True).click()
         page.wait_for_function("!document.querySelector('[role=alert]')")
+        page.close()
+        page = page_of(context, errors)
+        page.goto(origin + "/?page=updates&offline=1")
+        page.get_by_role("alert").filter(has_text="fixture network failure").wait_for()
+        expect(page.get_by_role("button", name="업데이트 설치", exact=True)).to_have_count(0)
+        assert native["prepared"] is None
+        update_observations.append({"reopenedAfterConsumption": True, "installVisible": False})
+        for phase in ("prepare", "install"):
+            page.evaluate("window.__fixtureError = false; window.__fixtureAvailable = true; window.__fixtureDownloadError = false")
+            page.get_by_role("button", name="업데이트 확인", exact=True).click()
+            baseline_download = page.get_by_role("button", name="업데이트 다운로드", exact=True)
+            baseline_download.click()
+            page.get_by_role("button", name="업데이트 설치", exact=True).wait_for()
+            assert native["prepared"] == "0.1.7"
+            page.close()
+            page = page_of(context, errors)
+            page.goto(origin + "/?page=updates&hold-prepared=1")
+            page.wait_for_function("typeof window.__resolvePrepared === 'function'")
+            page.evaluate("window.__fixtureAvailable = true; window.__fixtureDownloadError = false; window.__fixtureVersion = '0.1.8'")
+            page.get_by_role("button", name="업데이트 확인", exact=True).click()
+            page.get_by_role("button", name="업데이트 다운로드", exact=True).click()
+            newer_install = page.get_by_role("button", name="업데이트 설치", exact=True)
+            expect(newer_install).to_be_enabled()
+            expect(page.get_by_role("status").filter(has_text="서명 확인을 마친 0.1.8")).to_be_visible()
+            if phase == "install":
+                page.once("dialog", lambda dialog: dialog.accept())
+                newer_install.click()
+                page.wait_for_function("async () => (await window.__fixtureNativeState()).prepared === null")
+            page.evaluate("window.__resolvePrepared()")
+            page.clock.run_for(50)
+            if phase == "prepare":
+                expect(page.get_by_role("status").filter(has_text="서명 확인을 마친 0.1.8")).to_be_visible()
+                page.once("dialog", lambda dialog: dialog.accept())
+                newer_install.click()
+                page.wait_for_function("async () => (await window.__fixtureNativeState()).prepared === null")
+            expect(newer_install).to_have_count(0)
+            update_observations.append({"latePreparedReplyAfter": phase, "staleVersion": "0.1.7",
+                                        "newerPreparedVersion": "0.1.8", "staleReplyIgnored": True})
+            page.close()
+            page = page_of(context, errors)
+            page.goto(origin + "/?page=updates&offline=1")
+            page.get_by_role("alert").filter(has_text="fixture network failure").wait_for()
         assert not errors, errors
         page.context.tracing.stop(path=str(OUT / "preferences-trace.zip"))
         browser.close()
     (OUT / "measurements.json").write_text(json.dumps(measurements, indent=2) + "\n", encoding="utf-8")
     (OUT / "update-observations.json").write_text(json.dumps(update_observations, indent=2) + "\n", encoding="utf-8")
-    print("PASS: settings, version history, verified-download handoff, manual/hourly feed failures, all-window confirmation, cancel, install request and retry")
+    print("PASS: settings, verified-download reopening, eight overlapping-check outcomes, late prepared replies, manual/hourly feed failures, cancellation and version-bound install")
 
 
 if __name__ == "__main__":

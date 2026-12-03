@@ -109,6 +109,7 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
   const [recovery, setRecovery] = useState<string | null>(null)
   const generation = useRef(0)
   const checking = useRef(0)
+  const preparedRead = useRef(0)
   useEffect(() => {
     const mine = ++generation.current
     let timer: ReturnType<typeof setTimeout>
@@ -121,6 +122,14 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
       finally { if (mine === generation.current) timer = setTimeout(load, 3_600_000) }
     }
     void load()
+    const preparedTicket = ++preparedRead.current
+    void invoke<string | null>('package_prepared').then((value) => {
+      if (mine === generation.current && preparedTicket === preparedRead.current && value) {
+        setPrepared(value); setProgress('다운로드와 서명 확인을 마쳤습니다.')
+      }
+    }).catch((err) => {
+      if (mine === generation.current && preparedTicket === preparedRead.current) setError(`준비된 업데이트 확인 실패: ${String(err)}. 업데이트 창을 다시 여세요.`)
+    })
     void invoke<string | null>('package_recovery').then((value) => {
       if (mine === generation.current) setRecovery(value)
     }).catch(() => undefined)
@@ -135,11 +144,13 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
     const ticket = ++checking.current
     try { const value = await invoke<PackageUpdate>('package_update'); if (mine === generation.current && ticket === checking.current) setUpdate(value) }
     catch (err) { if (mine === generation.current && ticket === checking.current) setError(`업데이트 확인 실패: ${String(err)}. 다시 확인하세요.`) }
-    finally { if (mine === generation.current && ticket === checking.current) setBusy(false) }
+    // An hourly read may supersede the result while this manual check still owns busy.
+    finally { if (mine === generation.current) setBusy(false) }
   }
   async function download() {
     const mine = generation.current
     if (!update?.available || !update.version) return
+    preparedRead.current++
     setBusy(true); setError(''); setProgress('다운로드 시작…')
     try {
       await invoke('package_prepare', { version: update.version })
@@ -154,6 +165,7 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
     try {
       const terminals = await invoke<number>('package_terminals')
       if (mine !== generation.current || !await leave(false, { version: prepared, terminals }) || mine !== generation.current) return
+      preparedRead.current++
       setPrepared(''); setProgress('Windows 설치 프로그램을 여는 중…')
       await invoke('package_install', { version: prepared })
     } catch (err) {

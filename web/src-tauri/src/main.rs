@@ -31,6 +31,9 @@ struct Layout { root: PathBuf, data: PathBuf }
 struct PreparedUpdate(Mutex<Option<(Update, Vec<u8>)>>);
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
+#[cfg(all(test, windows, debug_assertions))]
+mod tests;
+
 struct Pty {
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
@@ -300,6 +303,12 @@ fn package_recovery(app: AppHandle) -> Option<String> {
 }
 
 #[tauri::command]
+fn package_prepared(app: AppHandle) -> Option<String> {
+    app.state::<PreparedUpdate>().0.lock().unwrap().as_ref()
+        .map(|(update, _)| update.version.clone())
+}
+
+#[tauri::command]
 async fn package_update(app: AppHandle) -> Result<serde_json::Value, String> {
     if !cfg!(desktop_bundle) { return Ok(serde_json::json!({"packaged": false})); }
     let newer = std::sync::Arc::new(AtomicBool::new(false));
@@ -498,7 +507,7 @@ fn main() {
         .manage(Ptys::default())
         .manage(PreparedUpdate::default())
         .manage(Sidecar(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![pty_open, pty_write, pty_resize, pty_close, open_url, restart, new_window, preferences_window, preparation_finished, package_update, package_prepare, package_install, package_terminals, package_recovery])
+        .invoke_handler(tauri::generate_handler![pty_open, pty_write, pty_resize, pty_close, open_url, restart, new_window, preferences_window, preparation_finished, package_update, package_prepare, package_install, package_terminals, package_recovery, package_prepared])
         .on_window_event(|window, event| {
             if let WindowEvent::Destroyed = event {
                 end_terminals(window.app_handle(), window.label());
