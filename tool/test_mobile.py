@@ -85,6 +85,17 @@ def test_install_download_precedes_pairing_without_opening_private_files(compani
             assert phone.get("/mobile-install").status_code == 404
 
 
+def test_packaged_install_qr_uses_public_releases_without_a_local_apk_or_tunnel(companion, tmp_path, monkeypatch):
+    desktop, phone = browsers()
+    companion.origin = ""
+    monkeypatch.setattr(mobile, "PACKAGED", True)
+    monkeypatch.setattr(mobile, "APK", tmp_path / "missing.apk")
+    status = desktop.get("/api/mobile/status").json()
+    assert not status["apk_available"] and not status["enabled"]
+    assert status["apk_url"] == "https://github.com/littleeeeebit/wiki-agent/releases/latest"
+    assert phone.get("/api/mobile/status").status_code == 403
+
+
 def test_pairing_origin_expiry_replay_cookie_and_revocation(companion):
     desktop, phone = browsers()
     assert phone.get("/api/switch").status_code == 401

@@ -1,0 +1,79 @@
+{
+  "implementationRevision": "840cbd2063df8548f87fd7f2d101b11a9022fe3a",
+  "releaseSourceRevision": "217e498c1e354d0cb5594028845b1180d058421c",
+  "round2Capture": "docs/release-review-captures.json",
+  "impact": {
+    "comparison": "git diff --name-status 217e498c..840cbd20",
+    "changedPaths": [
+      "docs/public-release.md",
+      "requirements-dev.txt",
+      "tool/build_android.ps1",
+      "tool/build_android_rust.ps1",
+      "tool/build_desktop.py",
+      "tool/build_public_release.py",
+      "tool/test_android_shell.py",
+      "tool/test_build_public_release.py"
+    ],
+    "unchangedRuntimeInputs": "git diff --exit-code 217e498c HEAD -- android web tool/main tool/common tool/agent requirements-chat.txt requirements-hooks.txt exited zero. Neither mobile client, Windows updater, WebView bundle, nor packaged backend changed. The release scripts and development dependencies changed. The earlier runtime observations apply to the exact previously tested artifacts. They do not validate a new signed rebuild or the new anonymous inventory query.",
+    "followingCommit": "Adds this evidence record only."
+  },
+  "currentChecks": {
+    "offline": {
+      "environment": "Windows 11 Home 10.0.26200, PowerShell 7, Python with cryptography 46.0.3",
+      "command": "python -m pytest -q tool/test_android_shell.py tool/test_build_public_release.py tool/test_mobile.py",
+      "observed": "38 passed. The PowerShell entry removed two stale source trees and three generated configuration files before Cargo in a temporary fixture. The signature tests rejected changed bytes, wrong keys, forged or missing signatures, edited comments, and incorrect or ambiguous versions. The inventory tests rejected additional, missing, replaced, duplicate and incomplete assets before any download."
+    },
+    "api": {
+      "test": "test_public_verifier_uses_anonymous_http_for_inventory_and_both_feeds",
+      "environment": "Isolated HTTP server bound to a disposable loopback port. The GitHub API and download URLs were fixture endpoints.",
+      "expected": "Read the tag, release and complete asset list before downloading exactly six approved assets and both latest feeds. Send no Authorization header and reject unexpected bytes.",
+      "observed": "The test observed all 11 expected anonymous HTTP requests. A changed feed, local APK, tag revision, and approved receipt hash each stopped verification."
+    },
+    "signatureCompatibility": {
+      "expected": "The repaired verifier accepts genuine Tauri signatures and manifests.",
+      "observed": "It verified the actual 0.1.16, 0.1.17 and 0.1.18 installer bytes and authenticated version comments with the public key used by the release build. Each returned signature matched the corresponding manifest."
+    },
+    "browser": {
+      "environment": "Headless Chrome on Windows with the exact 0.1.18 packaged web assets and an isolated fixture for settings and native bridge responses.",
+      "expected": "Show version history, require all-window confirmation before sending an install request, preserve cancellation and allow retry.",
+      "observed": "The preferences browser check passed version history, verified-download handoff, all-window confirmation, cancellation, install request and retry. The native installer was not started by this browser check."
+    },
+    "desktop": {
+      "environment": "Windows 11 Home 10.0.26200, actual WebView2 packages and bundled backends in a disposable profile.",
+      "expected": "The older package closes cleanly and a newer package opens the same profile with its setting and task record intact.",
+      "observed": "Reran 0.1.16 to 0.1.17 with Windows application SHA-256 values 0d9070583d44a31b494c1cc63b5c6b89113e5b16f5e53f8046a89e82f7aca8f5 and d9230d39a937bab239c8f08b5e6f080a5c4c529faabbccae9cd53fc3ac1eb989. Both matched their release receipts. The older app exited, the newer app opened, and the setting and sample task record matched. Restart was manual."
+    },
+    "androidArtifact": {
+      "environment": "Android build-tools 36.0.0 apksigner with JDK 17 on Windows.",
+      "observed": "The previously published 0.1.18 APK still verifies with both v2 and v3 and a single signer with certificate SHA-256 5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b."
+    },
+    "androidCodegen": {
+      "command": "pwsh -NoProfile -File tool/build_android_rust.ps1",
+      "environment": "Detached checkout at the implementation revision on Windows, Cargo offline with the project lockfile, Android NDK 27.2.12479018.",
+      "expected": "Regenerate the ignored Gradle inputs and pass the minimum 16 KB ELF alignment check for each supported ABI.",
+      "observed": "Exit 0. The output contained exactly four expected libraries, nine generated Kotlin files, one Wry rules file and three regenerated Gradle configuration inputs. In the same checkout, gradlew.bat --offline clean testReleaseUnitTest lintRelease then compiled the regenerated inputs and reported BUILD SUCCESSFUL in 1m 16s. This run did not sign or publish a new APK."
+    }
+  },
+  "reusedObservations": {
+    "publicApiAndBrowser": {
+      "release": "https://github.com/littleeeeebit/wiki-agent/releases/tag/v0.1.18",
+      "releaseId": 465870086,
+      "approvedReceiptSha256": "5ad854847fcacca6cb1cc48563a37e358bbba6cb10c305bc7ed6f8db4e5db253",
+      "observed": "On publication, the draft API returned exactly the six approved files with their approved sizes and digests. After publication, an anonymous read resolved the tag to the release source revision and matched six versioned downloads and both latest feed aliases. Chrome in a signed-out context received HTTP 200 and displayed the release heading and asset area. Those production observations predate the repair. The repaired inventory verifier was exercised over loopback."
+    },
+    "publicDiscovery": {
+      "observed": "The packaged Windows 0.1.18 WebView2 app and production Android 0.1.18 APK on an isolated Android API 36 emulator each queried the public feed and reported 0.1.18 as current.",
+      "windowsApplicationSha256": "b21be1c12302778fc7169de185221bbd455220cff4303c88b6771bd79ae31191",
+      "androidApkSha256": "9392f0876d6524f0927f007f5bf1d1dcee8e8411fad5605bc13d8322f2f36e47"
+    },
+    "liveWindowsRetry": {
+      "observed": "A process-scoped HTTPS relay cut the 0.1.16 package's download of 0.1.17 after 524288 encrypted response bytes. The failure appeared, the local backend remained usable, and the retry verified. Canceling the installation confirmation in a separate run left the other window's terminal and shared backend running."
+    },
+    "physicalAndroid": {
+      "environment": "Samsung SM-G996N, Android 15, arm64-v8a, Android WebView 157.0.8103.50.",
+      "observed": "An in-place upgrade kept the saved connection from 0.1.4 to 0.1.16. The real in-app 0.1.16 to 0.1.17 update offered a system confirmation and survived a cancellation and deliberate interruption of the app during another download. The installed 0.1.17 APK matched the rehearsal digest, reopened the paired PC without a new link, and retained the landscape setting. The physical phone also returned the approved 0.1.18 APK digest when the file was checked locally.",
+      "installedApkSha256": "72d49a4876d1e26e4e820b6785c12b31480baf72bc4409ec476e18e9fa6ecf34"
+    }
+  },
+  "ownerDecisions": "The owner waived both fresh-install acceptance checks and the live Windows installer and automatic restart for this release. The physical phone observations were made during the implementation run rather than supplied by the owner."
+}

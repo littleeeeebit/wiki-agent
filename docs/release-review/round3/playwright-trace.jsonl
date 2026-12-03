@@ -1,0 +1,24 @@
+{"type": "before", "callId": "call@229", "startTime": 3133.105, "class": "Frame", "method": "click", "params": {"selector": "internal:role=button[name=\"업데이트 확인\"s]"}}
+{"type": "after", "callId": "call@229", "endTime": 3156.069}
+{"type": "before", "callId": "call@231", "startTime": 3158.573, "class": "Frame", "method": "click", "params": {"selector": "internal:role=button[name=\"업데이트 다운로드\"s]"}}
+{"type": "after", "callId": "call@231", "endTime": 3187.423}
+{"type": "before", "callId": "call@233", "startTime": 3188.579, "class": "Frame", "method": "waitForSelector", "params": {"selector": "internal:role=alert >> internal:has-text=\"fixture signature failure\"i"}}
+{"type": "after", "callId": "call@233", "endTime": 3196.06}
+{"type": "before", "callId": "call@237", "startTime": 3200.533, "class": "Frame", "method": "click", "params": {"selector": "internal:role=button[name=\"업데이트 다운로드\"s]"}}
+{"type": "after", "callId": "call@237", "endTime": 3222.261}
+{"type": "before", "callId": "call@239", "startTime": 3223.512, "class": "Frame", "method": "waitForSelector", "params": {"selector": "internal:role=button[name=\"업데이트 설치\"s]"}}
+{"type": "after", "callId": "call@239", "endTime": 3230.02}
+{"type": "before", "callId": "call@249", "startTime": 3237.177, "class": "Frame", "method": "click", "params": {"selector": "internal:role=button[name=\"업데이트 설치\"s]"}}
+{"type": "after", "callId": "call@249", "endTime": 3268.704}
+{"type": "before", "callId": "call@253", "startTime": 3274.788, "class": "Dialog", "method": "dismiss"}
+{"type": "after", "callId": "call@253", "endTime": 3278.793}
+{"type": "before", "callId": "call@263", "startTime": 3285.194, "class": "Frame", "method": "click", "params": {"selector": "internal:role=button[name=\"업데이트 설치\"s]"}}
+{"type": "after", "callId": "call@263", "endTime": 3325.599}
+{"type": "before", "callId": "call@269", "startTime": 3329.547, "class": "Dialog", "method": "accept"}
+{"type": "after", "callId": "call@269", "endTime": 3333.385}
+{"type": "before", "callId": "call@275", "startTime": 3376.553, "class": "Frame", "method": "click", "params": {"selector": "internal:role=button[name=\"업데이트 확인\"s]"}}
+{"type": "after", "callId": "call@275", "endTime": 3409.869}
+{"type": "before", "callId": "call@277", "startTime": 3411.14, "class": "Frame", "method": "waitForSelector", "params": {"selector": "internal:role=alert >> internal:has-text=\"fixture network failure\"i"}}
+{"type": "after", "callId": "call@277", "endTime": 3418.082}
+{"type": "before", "callId": "call@281", "startTime": 3423.112, "class": "Frame", "method": "click", "params": {"selector": "internal:role=button[name=\"업데이트 확인\"s]"}}
+{"type": "after", "callId": "call@281", "endTime": 3446.831}

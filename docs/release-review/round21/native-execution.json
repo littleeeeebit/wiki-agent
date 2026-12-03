@@ -1,0 +1,35 @@
+{
+  "testedCommit": "59496fbd3f73e48334d929c734421fbfeea89c64",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "native-cache",
+      "argv": [
+        "cargo",
+        "test",
+        "--offline",
+        "--locked",
+        "--manifest-path",
+        "web/src-tauri/Cargo.toml",
+        "-j",
+        "1",
+        "prepared_version_reads_preserve_the_native_cache_offline",
+        "--",
+        "--nocapture"
+      ],
+      "startedAt": "2026-12-03T22:38:55.434208+00:00",
+      "finishedAt": "2026-12-03T22:39:04.166123+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round21/native-cache.log",
+      "stdoutSha256": "355430753a81e687f948777ec2fb1fd69f0cf1e6a3860a4ec9fbb48678f5750f"
+    }
+  ],
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "testExecutableSha256": "470026af0392f819ff2b67372822c17a0e99426664de438a33e7bab6ab8b5b3a",
+  "testExecutableBytes": 24423424,
+  "scope": "Real Windows Tauri/Wry AppHandle, production cache reader and package_install command with synthetic staged bytes. Busy refusal and four nonmatching version forms preserve the exact cached version and bytes without an event. Matching installation consumes once and emits empty state, then a file blocking the disposable recovery-record directory deliberately stops execution before any installer. Temporary files are removed by the test. The same production command is then called on the empty cache and its exact current refusal text is asserted, with no mutation event. No installer download or execution is performed.",
+  "redactions": "Repository/Python installation paths replaced. Text uses UTF-8, LF and normalized trailing whitespace. Native bytes and browser account records are synthetic."
+}

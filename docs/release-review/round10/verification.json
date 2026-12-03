@@ -1,0 +1,48 @@
+{
+  "testedCommit": "92e5c0085c16362bf00be339d996db3a6deb78b9",
+  "host": "Windows-11-10.0.26200-SP0",
+  "androidReleaseBuild": {
+    "environment": "Gradle 8.11.1, JDK 17.0.21.0.2+1, Android SDK 36",
+    "command": "android/gradlew.bat -p <isolated Android checkout> --offline --no-daemon --max-workers=2 testReleaseUnitTest lintRelease assembleRelease",
+    "mode": "Archived exact tracked Android sources at the tested commit and reused the four verified Tauri binaries and generated bridge inputs because the Rust and build inputs were unchanged from 217e498c.",
+    "stdout": "BUILD SUCCESSFUL in 3m 45s",
+    "testsPassed": 9,
+    "updaterTests": [
+      "releaseCodesAdvanceAndRejectMalformedVersions",
+      "invalidDigestsCannotChooseACacheFile",
+      "retryReclaimsAbandonedPartialsAndPreservesInstallerOnFailure",
+      "overlappingDownloadsWaitAndKeepEachConfirmedApk"
+    ]
+  },
+  "signedArtifactAndFileProviderProbe": {
+    "source": "92e5c0085c16362bf00be339d996db3a6deb78b9",
+    "apkSha256": "20aa2a4771172ead311223f26ed5d02a33542be5c664152b1d84659bda7a5a77",
+    "apkSize": 29616650,
+    "signerSha256": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b",
+    "version": "0.1.21",
+    "versionCode": 1021,
+    "signerSchemes": [
+      "v2",
+      "v3"
+    ],
+    "zipAlignmentKiB": 16,
+    "nativeLibrariesReusedFrom": "217e498c",
+    "nativeSha256ByAbi": {
+      "arm64-v8a": "274b976debe98d3e267b1f957b9b388290152e5f9b69e86e71f6707715b759f4",
+      "armeabi-v7a": "7af02bfcc37ffe20f8281c985fd29a810f95e7f38e2a41dafbc41f23f098e578",
+      "x86_64": "775f92b24db9ac16eb5315379407937eb582ddc9e7d950bc752c3d57574ab541",
+      "x86": "93442fa67bd4dee1eaa97e0ea1d7f1b044a4ba59dadb937986911394b2209212"
+    },
+    "androidRuntime": "Read-only API 36 x86_64 emulator running ART",
+    "apkInstallation": "Success",
+    "harness": "A disposable cache and synthetic verified transfer bytes exercised the staged-file code and AndroidX FileProvider from the signed APK. FileProvider read the installed app's manifest metadata.",
+    "probeSha256": "aafd6e38d53afad3741e044c0cffe42f99e1c17be332daa9b94a3e7ac6f20ada",
+    "probeExitCode": 0,
+    "probeStdout": "PASS: FileProvider reopened both verified selections after a later download and an identical retry."
+  },
+  "focusedPython": {
+    "command": "python -m pytest -q -n 0 tool/test_android_shell.py tool/test_mobile.py",
+    "stdout": "16 passed in 26.80s"
+  },
+  "scope": "The probe created and read two actual content URIs using the installed APK provider configuration and a disposable cache. It supplied synthetic transfer bytes and exercised no system installer UI. Earlier physical handset, Windows and first public release observations are reused under their original release identities. The 0.1.21 APK is local only."
+}

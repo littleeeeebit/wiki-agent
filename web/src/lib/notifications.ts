@@ -1,8 +1,9 @@
+import { desktopHost } from '@/lib/host'
 import { invoke } from '@tauri-apps/api/core'
 
 /** Use the desktop plugin explicitly: its permission is independent of WebView permission. */
 export async function requestNotifications(): Promise<boolean> {
-  if ('__TAURI_INTERNALS__' in window) {
+  if (desktopHost) {
     if (await invoke<boolean | null>('plugin:notification|is_permission_granted')) return true
     return await invoke<string>('plugin:notification|request_permission') === 'granted'
   }
@@ -12,7 +13,7 @@ export async function requestNotifications(): Promise<boolean> {
 
 export async function notify(title: string, body: string): Promise<void> {
   try {
-    if ('__TAURI_INTERNALS__' in window) {
+    if (desktopHost) {
       if (await requestNotifications()) await invoke('plugin:notification|notify', { options: { title, body } })
       return
     }

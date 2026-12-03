@@ -1,0 +1,23 @@
+   Compiling wiki-agent v0.1.0 (<repo>\web\src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.61s
+     Running unittests src\main.rs (web\src-tauri\target\debug\deps\wiki_agent-8e781d5ea548c2b6.exe)
+
+running 1 test
+[[33mWARNING[0m] The updater endpoint "http://127.0.0.1:52827/release.json" doesn't use `https` protocol. This is allowed in development but will fail in release builds.
+[[33mWARNING[0m] if this is a desired behavior, you can enable `dangerousInsecureTransportProtocol` in the plugin configuration
+
+thread 'tests::prepared_version_reads_preserve_the_native_cache_offline' (29272) panicked at src\tests.rs:59:9:
+assertion `left == right` failed
+  left: None
+ right: Some("9.0.2")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test tests::prepared_version_reads_preserve_the_native_cache_offline ... FAILED
+
+failures:
+
+failures:
+    tests::prepared_version_reads_preserve_the_native_cache_offline
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+error: test failed, to rerun pass `--bin wiki-agent`

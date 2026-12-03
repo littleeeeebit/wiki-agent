@@ -1,0 +1,11 @@
+{"method": "GET", "route": "/commits/v0.1.18", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/tags/v0.1.18", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/42/assets?per_page=100", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/download/v0.1.18/wiki-agent_0.1.18_x64-setup.exe", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/download/v0.1.18/wiki-agent_0.1.18_x64-setup.exe.sig", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/download/v0.1.18/latest.json", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/latest/download/latest.json", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/download/v0.1.18/wiki-agent-0.1.18.apk", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/download/v0.1.18/android-update.json", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/latest/download/android-update.json", "status": 200, "authorizationHeader": false}
+{"method": "GET", "route": "/releases/download/v0.1.18/release.json", "status": 200, "authorizationHeader": false}

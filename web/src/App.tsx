@@ -1,3 +1,4 @@
+import { desktopHost } from '@/lib/host'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ListOrdered, Settings as Gear } from 'lucide-react'
@@ -5,8 +6,7 @@ import { Agent } from '@/components/Agent'
 import type { Choice } from '@/components/Toolbar'
 import { Btn } from '@/components/Modal'
 import { Peek } from '@/components/Peek'
-import { Query } from '@/components/Query'
-import type { Seed } from '@/components/Query'
+import { Query, type Seed } from '@/components/Query'
 import { Projects } from '@/components/Projects'
 import { RepoMap } from '@/components/RepoMap'
 import { Review } from '@/components/Review'
@@ -34,7 +34,7 @@ type Tab = 'agent' | 'review' | 'terminal'
 const NEW_TASK = '이것 하나를 바로 명세로 만들어라. 되묻지 말고 완료 조건은 네가 정해라. 할 일을 줄이지 말고 전부 담아라.\n할 일: '
 
 const TABS: { id: Tab; label: string }[] = [{ id: 'agent', label: '에이전트' }, { id: 'review', label: '리뷰' },
-  ...('__TAURI_INTERNALS__' in window ? [{ id: 'terminal' as const, label: '터미널' }] : [])]
+  ...(desktopHost ? [{ id: 'terminal' as const, label: '터미널' }] : [])]
 
 // The state word's colour on the right pane's header: the rail's dot, in text.
 const TONE: Record<string, string> = {
@@ -443,7 +443,7 @@ export default function App() {
   // Closing the last app window takes the server down, and every window's work
   // with it (`leave`). A browser tab is not asked: closing it leaves the server.
   useEffect(() => {
-    if (!('__TAURI_INTERNALS__' in window)) return
+    if (!desktopHost) return
     let off: (() => void) | undefined
     let gone = false
     import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>

@@ -107,5 +107,3 @@ def test_a_refused_continuation_is_kept_joined_so_the_next_resume_never_reads_it
     assert "oneshot-modules" in Path(oneshot.load(rid)["pending_answer"]["final"]).read_text(encoding="utf-8")
     assert say(optional_m, "```oneshot-modules\n{\"m\": 2}\n```\n") == ({"m": 2}, {"a": 2}) and len(asked) == 3
     assert "Do not write it again whole" in asked[2]
-
-

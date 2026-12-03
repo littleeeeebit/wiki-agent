@@ -1,0 +1,149 @@
+{
+  "pairedForwardResult": {
+    "status": "observed",
+    "checkoutUnderTest": "3656fdf629d72c329886ddf9c2b7a7fdb081cc68",
+    "evidenceCommit": "79d7c8a42fa13592bae88bf6e328d7bbb5066e29",
+    "receipt": "docs/release-review/round6/paired-forward.json",
+    "receiptSha256": "f2ffe77e840364e658f0db8b23ce857bcbb6e27a7e2d8cd1fa7baa4bb66a100f",
+    "checks": "docs/release-review/round6/paired-forward-checks.xml",
+    "checksSha256": "2c025703134c96d6d9083debd4c81e1debe37f2b18c7c5d3039528e9e313bda9",
+    "acceptance": "The physical Samsung SM-G996N on Android 15 upgraded in-app from signed rehearsal 0.1.18 to 0.1.19. It reconnected on cellular to packaged PC 0.1.18 at revision 217e498c1e354d0cb5594028845b1180d058421c, process 27840, and displayed the new PC-owned test task using its saved pairing."
+  },
+  "physicalApprovalReconnectResult": {
+    "status": "observed",
+    "checkoutUnderTest": "97ddcf52bf435d34680945adee0416f6f35999bb",
+    "receipt": "docs/release-review/round8/phone-approval-reconnect.json",
+    "receiptSha256": "fa84629914ba5b9e2a6ae2e05a06a5cb1ecbb8dd69bb7e536e93212654197af8",
+    "checks": "docs/release-review/round8/phone-approval-checks.xml",
+    "checksSha256": "977670a0b09658dfa44b724cfd7fe3bff2ca26d6737540cf3f0b7a944ed2bd70",
+    "acceptance": "The same SM-G996N on the signed 0.1.19 rehearsal APK accepted one approval through the packaged 0.1.18 PC backend. The phone went offline and joined a new Wi-Fi connection. The same authenticated task stream reattached, the draft remained editable, and the PC recorded one approval delivery and zero draft sends."
+  },
+  "historicalScope": "The remaining entries document earlier attempts. The pending preflight result at eea1fef1 and the round 5 open acceptance describe those attempts. The completed run is linked above.",
+  "examinedHead": "8d118884448f04e2b119257c3868475bb17c6285",
+  "specRevision": 4,
+  "previousReviewHead": "d3f0b094d6e7eade43edd85ec69bb0d0a71ec2eb",
+  "historicalPhoneRun": {
+    "deviceModel": "Samsung SM-G996N",
+    "android": "15",
+    "recordedWebView": "157.0.8103.50",
+    "apkSource": "217e498c1e354d0cb5594028845b1180d058421c",
+    "zone": "Asia/Seoul",
+    "fromVersion": "0.1.16",
+    "fromInstall": "2026-12-02T14:11:35+09:00",
+    "targetVersion": "0.1.17",
+    "targetInstall": "2026-12-02T14:17:00+09:00",
+    "finalObservationFileTime": "2026-12-02T14:18:16+09:00",
+    "reusedPhoneReceipt": "docs/release-review/round5/native.json",
+    "reusedObservation": "The previous phone run recorded a retained connection and app mode after the signed upgrade."
+  },
+  "localArchiveSearch": {
+    "examined": [
+      "Original physical-phone receipts",
+      "Maintenance checkout backend logs",
+      "Installed application profile backend logs",
+      "Windows rehearsal profile backend logs"
+    ],
+    "backendLogFilesChecked": 10,
+    "timeMatchedAuthenticatedRequests": 0,
+    "historicalTunnelToProcessRecordFound": false,
+    "historicalPairedPcRevision": null,
+    "observed": "The available backend logs contained no API or mobile request entries. The identified Windows restart rehearsal log was written at 14:37 local time, after the phone observation files."
+  },
+  "newReadOnlyPhoneObservation": {
+    "method": "ADB package and device properties",
+    "version": "0.1.17",
+    "versionCode": 1017,
+    "lastUpdate": "2026-12-02T14:17:00+09:00",
+    "deviceModel": "SM-G996N",
+    "android": "15"
+  },
+  "negativeControl": {
+    "test": "test_pair_evidence_requires_same_authenticated_service_event",
+    "environment": "Synthetic Python 3.13.9 pytest fixture",
+    "scope": "Same hostname and APK identifiers across controls. The only accepted case links a full PC revision to the matching process, request window and authenticated task event.",
+    "rejectedCases": [
+      "Missing PC revision",
+      "Different process",
+      "Event outside the observation window",
+      "Unauthenticated event",
+      "Unrelated task"
+    ],
+    "stdoutLastLine": "6 passed in 0.68s",
+    "exitCode": 0
+  },
+  "authorizedRehearsalPreflight": {
+    "testedCheckout": "c8d934db2efb0daa29cdf2cc54809ce32cf0e26a",
+    "backend": {
+      "version": "0.1.18",
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "pid": 27840,
+      "startedAt": "2026-12-02T09:11:47.111783+00:00",
+      "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+      "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+      "disposableProfile": true
+    },
+    "transport": {
+      "originSha256": "c900a3978f0284bd072502cd2eb9f901cdc3fff1ce733f506628d59f146504c1",
+      "tunnelPid": 40160,
+      "tunnelParentPid": 27840,
+      "targetPortOwnerMatched": true,
+      "unpairedPublicProbeStatus": 200,
+      "authenticatedPhoneRequests": 0
+    },
+    "feed": {
+      "deployment": "d120dda9-881a-4207-9095-63d11a103496",
+      "targetVersion": "0.1.18",
+      "targetVersionCode": 1018,
+      "apkSha256": "9392f0876d6524f0927f007f5bf1d1dcee8e8411fad5605bc13d8322f2f36e47",
+      "apkSize": 29616650,
+      "apkDownloadedWithAuthorization": false,
+      "unchangedWindowsFeeds": 2
+    },
+    "device": {
+      "model": "SM-G996N",
+      "android": "15",
+      "webView": "157.0.8103.50",
+      "observedVersion": "0.1.17",
+      "versionCode": 1017,
+      "apkSha256": "72d49a4876d1e26e4e820b6785c12b31480baf72bc4409ec476e18e9fa6ecf34",
+      "verifiedSharedSignerSha256": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b"
+    }
+  },
+  "forwardInstallObservation": {
+    "testedCheckout": "eea1fef1",
+    "ownerReport": "The owner reported completing the phone step.",
+    "phone": {
+      "fromVersion": "0.1.17",
+      "installedVersion": "0.1.18",
+      "installedVersionCode": 1018,
+      "installedAt": "2026-12-02T18:25:53+09:00",
+      "observedAt": "2026-12-02T09:27:39.915120+00:00",
+      "installedApkSha256": "9392f0876d6524f0927f007f5bf1d1dcee8e8411fad5605bc13d8322f2f36e47",
+      "installerPackage": "com.google.android.packageinstaller",
+      "originatingPackage": "dev.wikiagent.mobile"
+    },
+    "pc": {
+      "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+      "processId": 27840,
+      "successfulPairedPhoneRequestsCapturedBeforeInstall": 0,
+      "successfulPairedPhoneRequestsCapturedAtFirstPostInstallCheck": 0,
+      "pairRejectionsBeforeInstall": [
+        "2026-12-02T09:21:28.364057+00:00",
+        "2026-12-02T09:24:09.455102+00:00",
+        "2026-12-02T09:24:27.999388+00:00"
+      ],
+      "pairRejectionHttpStatus": 401
+    },
+    "separateDiagnostic": {
+      "test": "Fresh code succeeds once over the real HTTPS tunnel",
+      "client": "Synthetic test client",
+      "freshCodeHttpStatus": 200,
+      "authenticatedStatusHttpStatus": 200,
+      "reusedCodeHttpStatus": 401,
+      "pairedPhoneEvidence": false
+    }
+  },
+  "ownerReports": ["The owner reported completing the phone step."],
+  "ownerAuthorizations": ["Use a physical test phone", "Advance the existing rehearsal feed and open a temporary HTTPS connection"],
+  "earlierRunAcceptance": "The 0.1.17-to-0.1.18 run installed the signed target through wiki-agent. Its pre-update phone pairing remained unverified."
+}

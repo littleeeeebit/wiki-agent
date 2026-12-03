@@ -54,7 +54,7 @@ The packages under `tool/` are pipelines whose imports `tool/lint.py` checks
 | `tool/agent/` | Generative models and host sessions |
 | `tool/main/` | The program: composes the others into the query, work, specification, planning and loop workflows |
 | `web/src/` | The screen; `web/src-tauri/` is the desktop window around it |
-| `android/` | The APK shell: QR pairing, saved HTTPS origin and hardened WebView |
+| `android/` | Tauri Android companion: QR pairing, saved HTTPS origin and hardened managed WebView; execution stays on the PC |
 
 The hooks (`tool/inject.py`, `tool/hook.py` and the other `PreToolUse` checks)
 are separate from the program. They match the hub's rules against the

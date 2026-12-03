@@ -11,7 +11,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import tempfile
 import threading
 import uuid
 
@@ -42,19 +41,25 @@ class PowerShell:
 
 _lock = threading.RLock()
 _detected: tuple[PowerShell, ...] | None = None
-SLOW = object()   # a version probe that timed out, so detection is asked again next time
-# Every hook is a new process, so `_detected` alone probed both executables on each Codex command
-# that `chosen` reached: 0.2-0.5 s here, past the hook's latency bound on CI's runner. Kept on disk,
-# keyed by each executable's path, size and time, so an install or upgrade is probed again.
-PROBED = Path(tempfile.gettempdir()) / "wiki-agent-powershell.json"
 NAMES = ("pwsh", "powershell")
 
 
-def _stamps() -> list | None:
-    """Each name's executable as `[path, mtime_ns, size]`, or None when one cannot be stamped (a bare name)."""
+def _probe_cache() -> Path | None:
+    # Fresh hook processes reuse version probes through a cache with the Windows profile's permissions.
+    if os.name == "nt":
+        try:
+            home = Path.home()
+            if home.is_absolute():
+                return home / ".cache" / "wiki-agent" / "powershell-versions.json"
+        except RuntimeError:
+            pass
+    return None
+
+
+def _stamps(paths: list[str | None]) -> list | None:
+    """Stamp the same executable paths the probes will use, or skip caching."""
     stamps = []
-    for name in NAMES:
-        found = shutil.which(name)
+    for found in paths:
         if found is None:
             stamps.append(None)
             continue
@@ -68,13 +73,43 @@ def _stamps() -> list | None:
     return stamps
 
 
-def _recalled(stamps: list | None) -> tuple[PowerShell, ...] | None:
+def _version(name: str, executable: str, version: object) -> PowerShell | None:
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,10}){1,3}(?:[-+][\w.+-]{1,64})?", version):
+        return None
+    major = int(version.split(".")[0])
+    if name == "pwsh" and major >= 7 or name == "powershell" and version.split(".")[:2] == ["5", "1"]:
+        return PowerShell(executable, version, major)
+    return None
+
+
+def _recalled(cache: Path, stamps: list) -> tuple[PowerShell, ...] | None:
     try:
-        saved = json.loads(PROBED.read_text(encoding="utf-8"))
-        if stamps is not None and saved["stamps"] == stamps:
-            return tuple(PowerShell(**item) for item in saved["found"])
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+        versions = saved["versions"]
+        if saved["stamps"] != stamps or not isinstance(versions, list) or len(versions) != len(NAMES):
+            return None
+        found = []
+        for name, stamp, version in zip(NAMES, stamps, versions):
+            if stamp is None and version is None:
+                continue
+            if stamp is None or (item := _version(name, stamp[0], version)) is None:
+                return None
+            found.append(item)
+        return tuple(found)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def _probe(name: str, executable: str | None) -> PowerShell | None:
+    if executable:
+        try:
+            done = subprocess.run([executable, "-NoProfile", "-NonInteractive", "-Command", VERSION],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=10, **process.background_options())
+            if done.returncode == 0:
+                return _version(name, executable, done.stdout.strip())
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     return None
 
 
@@ -82,50 +117,33 @@ def detect(*, refresh: bool = False) -> tuple[PowerShell, ...]:
     """Probe each executable once, except after an explicit install/re-probe."""
     global _detected
     with _lock:
-        stamps = None if refresh else _stamps()
-        if _detected is None and (recalled := _recalled(stamps)) is not None:
+        if _detected is not None and not refresh:
+            return _detected
+        paths = [shutil.which(name) for name in NAMES]
+        if not paths[0] and os.name == "nt":
+            # Fresh hooks inherit the app's PATH from before installation.
+            installed = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "PowerShell/7/pwsh.exe"
+            paths[0] = str(installed) if installed.is_absolute() and installed.is_file() else None
+        stamps = _stamps(paths)
+        cache = _probe_cache() if stamps is not None else None
+        if stamps is not None and cache is not None and not refresh and (recalled := _recalled(cache, stamps)) is not None:
             _detected = recalled
-        if _detected is None or refresh:
-            def probe(name):
-                executable = shutil.which(name)
-                # An installer cannot change its parent's PATH. Its standard
-                # machine install remains discoverable from this running server.
-                if not executable and refresh and name == "pwsh" and os.name == "nt":
-                    installed = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "PowerShell/7/pwsh.exe"
-                    executable = str(installed) if installed.is_file() else None
-                if not executable:
-                    return None
-                try:
-                    done = subprocess.run([executable, "-NoProfile", "-NonInteractive", "-Command", VERSION],
-                                          capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                          timeout=10, **process.background_options())
-                    version = done.stdout.strip()
-                    major = int(version.split(".")[0])
-                    if done.returncode == 0 and (name == "pwsh" and major >= 7
-                                                 or name == "powershell" and version.split(".")[:2] == ["5", "1"]):
-                        return PowerShell(executable, version, major)
-                except subprocess.TimeoutExpired:
-                    return SLOW
-                except (OSError, ValueError):
-                    pass
-                return None
-
-            with ThreadPoolExecutor(max_workers=2) as probes:
-                results = list(probes.map(probe, NAMES))
-            found = tuple(item for item in results if isinstance(item, PowerShell))
-            # A probe that timed out on a loaded machine is not an answer: kept, it said
-            # "no PowerShell" for the process's life (CI run 42622513677, one worker).
-            _detected = None if SLOW in results else found
-            if _detected is not None and (stamps := _stamps()) is not None:
-                try:
-                    swap = PROBED.with_name(f"{PROBED.name}.{os.getpid()}.tmp")
-                    swap.write_text(json.dumps({"stamps": stamps, "found": [vars(item) for item in found]}),
-                                    encoding="utf-8")
-                    os.replace(swap, PROBED)
-                except OSError:
-                    pass   # unsaved, the next process probes again
-            return found
-        return _detected
+            return recalled
+        with ThreadPoolExecutor(max_workers=2) as probes:
+            results = list(probes.map(_probe, NAMES, paths))
+        found = tuple(item for item in results if item is not None)
+        # An executable that did not answer conclusively can recover without changing on disk.
+        _detected = found if all(path is None or item is not None for path, item in zip(paths, results)) else None
+        if cache is not None and _detected is not None and stamps == _stamps(paths):
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                swap = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
+                swap.write_text(json.dumps({"stamps": stamps, "versions": [item.version if item else None for item in results]}),
+                                encoding="utf-8")
+                os.replace(swap, cache)
+            except OSError:
+                pass   # unsaved, the next process probes again
+        return found
 
 
 def chosen() -> PowerShell:

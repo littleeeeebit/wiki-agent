@@ -1,0 +1,16 @@
+{
+  "testedCommit": "4abf711c139c9787ed0587e01e91ad278b881860",
+  "host": "Windows-11-10.0.26200-SP0",
+  "argv": [
+    "<python>\\python.exe",
+    "-c",
+    "import runpy,sys; runpy.run_path('tool/conftest.py'); sys.path.insert(0,'web/tests'); runpy.run_path('web/tests/preferences_browser.py',run_name='__main__')"
+  ],
+  "startedAt": "2026-12-03T21:57:40.789730+00:00",
+  "finishedAt": "2026-12-03T21:58:25.926343+00:00",
+  "exitCode": 1,
+  "expected": "Regression fails before production correction",
+  "stdout": "docs/release-review/round20/red-browser.log",
+  "stdoutSha256": "ccdfee0b0fa9087ad77f6d711495a736a2bb79eb0bcb64d5a1d47d485d997e23",
+  "browserBuild": "Pre-existing frontend build, not separately inventoried for the failing baseline. Production frontend source inputs match round19; the final passing run rebuilds and inventories the frozen candidate."
+}

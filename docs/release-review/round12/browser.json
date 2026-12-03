@@ -1,0 +1,108 @@
+{
+  "testedHead": "4bd18a58ba4de02e86edcdfdf051afb3c95719dd",
+  "environment": "headless Chromium, loopback fixture, simulated native IPC",
+  "command": "web/tests/preferences_browser.py",
+  "stdout": "PASS: settings, version history, verified-download handoff, all-window confirmation, cancel, install request and retry",
+  "fixtureSha256": "a73c1619ee708f78723942aace07a797bdfe033d1ca8f77551446f1ab6f45dfb",
+  "preferencesTestSha256": "8d3a09b86356d85174cfcb113aa46f91c3c38a9aa9625e22bdeedd9f3ae90f0e",
+  "build": {
+    "index": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+    "files": 110,
+    "inventorySha256": "a4712ceee90a2846c9cd94ce80eb8f45721dd6a0aa0d94ad0c54b22ad275bcd2"
+  },
+  "historicalPublicBuild": {
+    "index": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+    "files": 110,
+    "inventorySha256": "a4712ceee90a2846c9cd94ce80eb8f45721dd6a0aa0d94ad0c54b22ad275bcd2"
+  },
+  "byteIdentical": true,
+  "staleHeadRejected": true,
+  "changedBuildRejected": true,
+  "actions": [
+    {
+      "callId": "call@229",
+      "start": 2791.25,
+      "end": 2827.578,
+      "method": "click",
+      "action": "업데이트 확인"
+    },
+    {
+      "callId": "call@231",
+      "start": 2828.772,
+      "end": 2883.559,
+      "method": "click",
+      "action": "업데이트 다운로드"
+    },
+    {
+      "callId": "call@233",
+      "start": 2884.685,
+      "end": 2897.209,
+      "method": "waitForSelector",
+      "action": "fixture signature failure"
+    },
+    {
+      "callId": "call@237",
+      "start": 2900.926,
+      "end": 2923.317,
+      "method": "click",
+      "action": "업데이트 다운로드"
+    },
+    {
+      "callId": "call@239",
+      "start": 2924.475,
+      "end": 2939.319,
+      "method": "waitForSelector",
+      "action": "업데이트 설치"
+    },
+    {
+      "callId": "call@249",
+      "start": 2949.586,
+      "end": 2989.195,
+      "method": "click",
+      "action": "업데이트 설치"
+    },
+    {
+      "callId": "call@253",
+      "start": 2996.358,
+      "end": 2999.565,
+      "method": "dismiss",
+      "action": "dismiss"
+    },
+    {
+      "callId": "call@263",
+      "start": 3005.412,
+      "end": 3042.157,
+      "method": "click",
+      "action": "업데이트 설치"
+    },
+    {
+      "callId": "call@269",
+      "start": 3049.331,
+      "end": 3051.158,
+      "method": "accept",
+      "action": "accept"
+    },
+    {
+      "callId": "call@275",
+      "start": 3105.583,
+      "end": 3138.325,
+      "method": "click",
+      "action": "업데이트 확인"
+    },
+    {
+      "callId": "call@277",
+      "start": 3139.445,
+      "end": 3143.269,
+      "method": "waitForSelector",
+      "action": "fixture network failure"
+    },
+    {
+      "callId": "call@281",
+      "start": 3146.826,
+      "end": 3188.049,
+      "method": "click",
+      "action": "업데이트 확인"
+    }
+  ],
+  "chromium": "149.0.7827.55"
+}

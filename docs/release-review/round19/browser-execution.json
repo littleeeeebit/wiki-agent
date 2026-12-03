@@ -1,0 +1,56 @@
+{
+  "testedCommit": "e620c1d6555535e1bb30b9f9765e106d4b50cfb2",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "web-lint",
+      "argv": [
+        "C:\\Program Files\\nodejs\\npm.CMD",
+        "--prefix",
+        "web",
+        "run",
+        "lint"
+      ],
+      "startedAt": "2026-12-03T11:14:34.715250+00:00",
+      "finishedAt": "2026-12-03T11:14:37.723359+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round19/web-lint.log",
+      "stdoutSha256": "da962e5a79da704a38fcc547678d88c487821c3913d374037d4510b1aa5d28cd"
+    },
+    {
+      "name": "web-build",
+      "argv": [
+        "C:\\Program Files\\nodejs\\npm.CMD",
+        "--prefix",
+        "web",
+        "run",
+        "build"
+      ],
+      "startedAt": "2026-12-03T11:14:37.726080+00:00",
+      "finishedAt": "2026-12-03T11:15:14.772166+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round19/web-build.log",
+      "stdoutSha256": "927df8e5acd89686f82657507666d192570a2bdc14f80fa630f08e4976914008"
+    },
+    {
+      "name": "preferences-browser",
+      "argv": [
+        "<python>\\python.exe",
+        "-c",
+        "import runpy,sys; runpy.run_path('tool/conftest.py'); sys.path.insert(0,'web/tests'); runpy.run_path('web/tests/preferences_browser.py',run_name='__main__')"
+      ],
+      "startedAt": "2026-12-03T11:15:17.525135+00:00",
+      "finishedAt": "2026-12-03T11:15:48.284399+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round19/preferences-browser.log",
+      "stdoutSha256": "f11fb2e4ddfb365ba2950364e0cbbbe8d2077c0f217d0cc60f2c58f7e3586ede"
+    }
+  ],
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "node": "v24.18.0",
+  "scope": "Production frontend built from the tested commit, isolated loopback API fixture, headless Chromium and persistent simulated native state shared by newly created browser pages. The trace records verification completing after an empty reopened-window snapshot or during listener registration, both with discovery offline and no second download. It also records the separate newer-version download choice, failed replacement retaining the old installer, successful retry and exact-version confirmation, plus the earlier overlap and late-reply cases.",
+  "redactions": "Repository/Python installation paths replaced. Text uses UTF-8, LF and normalized trailing whitespace. Native bytes and browser account records are synthetic."
+}

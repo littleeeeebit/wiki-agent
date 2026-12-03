@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 /// How long the server gets to answer before the window says it did not.
 /// The first start imports FastAPI and reads the wiki; seconds, not minutes.
@@ -27,7 +27,12 @@ const BOOT: Duration = Duration::from_secs(40);
 struct Sidecar(Mutex<Option<Child>>);
 struct ServerPort(u16);
 struct Layout { root: PathBuf, data: PathBuf }
+#[derive(Default)]
+struct PreparedUpdate(Mutex<Option<(Update, Vec<u8>)>>);
 static UPDATING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(all(test, windows, debug_assertions))]
+mod tests;
 
 struct Pty {
     writer: Box<dyn Write + Send>,
@@ -229,6 +234,7 @@ fn stop_sidecar(app: &AppHandle) {
         thread::sleep(Duration::from_millis(100));
     }
     let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// The update card's restart. The page has already asked about running work;
@@ -270,6 +276,44 @@ fn stop_children(app: &AppHandle) {
     stop_sidecar(app);
 }
 
+fn validate_update(update: &Update) -> Result<(), String> {
+    let url = &update.download_url;
+    if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty()
+        || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+        || update.signature.trim().is_empty() || update.body.as_deref().is_none_or(|notes| notes.trim().is_empty()) {
+        return Err("릴리스 정보가 올바르지 않습니다. 잠시 뒤 다시 확인하세요".into());
+    }
+    Ok(())
+}
+
+fn pending_update(app: &AppHandle) -> PathBuf {
+    app.state::<Layout>().data.join("raw/package-update-pending")
+}
+
+#[tauri::command]
+fn package_recovery(app: AppHandle) -> Option<String> {
+    if !cfg!(desktop_bundle) { return None; }
+    let path = pending_update(&app);
+    let version = std::fs::read_to_string(&path).ok()?;
+    let running = &app.package_info().version;
+    if version.parse().ok().is_some_and(|expected| *running >= expected) {
+        return None;
+    }
+    Some(format!("{version} 설치 뒤 새 버전이 시작되지 않았습니다. 업데이트를 다시 받거나 공식 릴리스의 설치 파일과 SHA-256을 확인한 뒤 다시 실행하세요."))
+}
+
+#[tauri::command]
+fn package_prepared(app: AppHandle) -> Option<String> {
+    app.state::<PreparedUpdate>().0.lock().unwrap().as_ref()
+        .map(|(update, _)| update.version.clone())
+}
+
+fn replace_prepared(app: &AppHandle, value: Option<(Update, Vec<u8>)>) -> Option<(Update, Vec<u8>)> {
+    let previous = std::mem::replace(&mut *app.state::<PreparedUpdate>().0.lock().unwrap(), value);
+    let _ = app.emit("package-prepared", ());
+    previous
+}
+
 #[tauri::command]
 async fn package_update(app: AppHandle) -> Result<serde_json::Value, String> {
     if !cfg!(desktop_bundle) { return Ok(serde_json::json!({"packaged": false})); }
@@ -279,32 +323,59 @@ async fn package_update(app: AppHandle) -> Result<serde_json::Value, String> {
     let updater = app.updater_builder().timeout(Duration::from_secs(30))
         .version_comparator(move |current, release| { compared.store(release.version > current, Ordering::SeqCst); true })
         .build().map_err(|e| e.to_string())?;
-    let update = updater.check().await.map_err(|e| e.to_string())?;
-    Ok(match update {
-        Some(update) => serde_json::json!({"packaged": true, "current": update.current_version,
-            "available": newer.load(Ordering::SeqCst), "version": update.version,
-            "notes": update.body, "releases": update.raw_json.get("releases")}),
-        None => serde_json::json!({"packaged": true, "current": app.package_info().version.to_string(), "available": false}),
-    })
+    let update = updater.check().await.map_err(|e| e.to_string())?
+        .ok_or("게시된 릴리스 정보가 없다. 잠시 뒤 다시 확인하세요")?;
+    validate_update(&update)?;
+    Ok(serde_json::json!({"packaged": true, "current": update.current_version,
+        "available": newer.load(Ordering::SeqCst), "version": update.version,
+        "notes": update.body, "releases": update.raw_json.get("releases")}))
 }
 
 #[tauri::command]
-async fn package_install(app: AppHandle, version: String) -> Result<(), String> {
+async fn package_prepare(app: AppHandle, version: String) -> Result<(), String> {
     if !cfg!(desktop_bundle) { return Err("개발 실행에는 설치 업데이트를 적용하지 않는다".into()); }
     if UPDATING.swap(true, Ordering::SeqCst) { return Err("다른 창에서 업데이트 중이다".into()); }
     let result = async {
+        let current = &app.package_info().version;
+        if version.parse().ok().is_none_or(|requested| *current >= requested) {
+            return Err("설치된 버전보다 새 버전을 선택하세요".into());
+        }
         let closing = app.clone();
         let updater = app.updater_builder().timeout(Duration::from_secs(600))
             .on_before_exit(move || { stop_children(&closing); })
             .build().map_err(|e| e.to_string())?;
         let update = updater.check().await.map_err(|e| e.to_string())?.ok_or("게시된 업데이트가 없다")?;
+        validate_update(&update)?;
         if update.version != version { return Err("업데이트가 바뀌었다. 다시 확인하세요".into()); }
         let mut received: u64 = 0;
         let bytes = update.download(|length, total| {
             received += length as u64;
             let _ = app.emit("package-download", serde_json::json!({"received": received, "total": total}));
         }, || {}).await.map_err(|e| e.to_string())?;
-        // The plugin verifies the signature before closing anything. A failed download keeps the app usable.
+        replace_prepared(&app, Some((update, bytes)));
+        Ok(())
+    }.await;
+    UPDATING.store(false, Ordering::SeqCst);
+    result
+}
+
+#[tauri::command]
+async fn package_install(app: AppHandle, version: String) -> Result<(), String> {
+    if UPDATING.swap(true, Ordering::SeqCst) { return Err("다른 창에서 업데이트 중이다".into()); }
+    let result = (|| {
+        let (update, bytes) = {
+            let state = app.state::<PreparedUpdate>();
+            let mut prepared = state.0.lock().unwrap();
+            if prepared.as_ref().is_none_or(|(update, _)| update.version != version) {
+                return Err("선택한 버전의 검증된 다운로드가 없습니다. 준비된 버전을 다시 확인하세요".into());
+            }
+            prepared.take().unwrap()
+        };
+        let _ = app.emit("package-prepared", ());
+        let path = pending_update(&app);
+        let temp = path.with_extension("new");
+        std::fs::write(&temp, &version).and_then(|()| std::fs::rename(temp, path))
+            .map_err(|error| format!("업데이트 복구 기록을 저장하지 못했습니다: {error}"))?;
         if let Err(error) = update.install(bytes) {
             // Windows may fail to launch the installer after the shutdown callback.
             let layout = app.state::<Layout>();
@@ -318,9 +389,14 @@ async fn package_install(app: AppHandle, version: String) -> Result<(), String> 
             return Err(error.to_string());
         }
         Ok(())
-    }.await;
+    })();
     UPDATING.store(false, Ordering::SeqCst);
     result
+}
+
+#[tauri::command]
+fn package_terminals(app: AppHandle) -> usize {
+    app.state::<Ptys>().open.lock().unwrap().len()
 }
 
 // -- The terminal ---------------------------------------------------------
@@ -440,8 +516,9 @@ fn main() {
     let app = app.plugin(tauri_plugin_updater::Builder::new().build());
     let app = app
         .manage(Ptys::default())
+        .manage(PreparedUpdate::default())
         .manage(Sidecar(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![pty_open, pty_write, pty_resize, pty_close, open_url, restart, new_window, preferences_window, preparation_finished, package_update, package_install])
+        .invoke_handler(tauri::generate_handler![pty_open, pty_write, pty_resize, pty_close, open_url, restart, new_window, preferences_window, preparation_finished, package_update, package_prepare, package_install, package_terminals, package_recovery, package_prepared])
         .on_window_event(|window, event| {
             if let WindowEvent::Destroyed = event {
                 end_terminals(window.app_handle(), window.label());
@@ -459,6 +536,16 @@ fn main() {
             let log = data.join("raw/main.log");
             std::fs::create_dir_all(&data)?;
             app.manage(Layout { root: root.clone(), data: data.clone() });
+            if cfg!(desktop_bundle) {
+                let payload = std::fs::read(root.join("release.json")).ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+                let version = app.package_info().version.to_string();
+                if payload.as_ref().and_then(|value| value["version"].as_str()) != Some(version.as_str()) {
+                    app.manage(ServerPort(0));
+                    window(app.handle(), "main", failure("설치가 끝나지 않았습니다. 공식 릴리스의 설치 파일과 SHA-256을 확인한 뒤 다시 실행하세요.", &log))?;
+                    return Ok(());
+                }
+            }
             let (child, port) = match spawn_sidecar(&root, &data, &log, None) {
                 Ok(started) => started,
                 Err(error) => {

@@ -113,7 +113,8 @@ locally with the test receipts; do not upload the receipts.
 | Successful retry | Restore the exact original newer manifest and setup | Update succeeds, the newer version opens, and the original records and CLI login remain |
 
 For each case, redeploy the complete upload folder to the same hostname. In the
-older app choose App update / Check again, then Install update. Record the exact
+older app choose App update / Check again, then Download. Use Install after
+verification and confirm the restart. Record the exact
 displayed error or success, version, timestamp and a backend request before and
 after the action. Do not test a successful upgrade first: after upgrading, that
 same version is no longer an offered update for the remaining failure cases.
@@ -130,3 +131,25 @@ Finish the install, login, hooks, restart and uninstall checks in
 alone does not establish desktop acceptance. Keep the test host isolated from
 production; after collecting results, the owner can retire its deployments
 through the hosting account without deleting local user records.
+## Combined rehearsal on Workers
+
+Use `/rehearsal/latest.json` and `/rehearsal/android-update.json` on the existing
+isolated Workers test hostname. Keep its previous `/updates/` assets in the
+deployment. Cloudflare allows up to 25 MiB per static asset. Gzip the signed
+APK and setup separately and append `.gz` to each original filename under
+`public/rehearsal/`. Check the limit against each compressed file. Copy the two
+manifests into the same directory with their original filenames and URLs.
+The originals stay with the local release receipts.
+
+Set `main` to [worker.mjs](examples/release-rehearsal/worker.mjs) in the test
+Worker's Wrangler configuration. Keep the current `assets.directory` and
+404 handling, set `assets.binding` to `ASSETS`, and set
+`assets.run_worker_first` to `["/rehearsal/*"]`. The Worker streams the
+uncompressed installer at its normal URL. Paths outside `/rehearsal/`
+continue using ordinary static assets.
+
+Before testing either app, download both installers at their manifest URLs
+without signing in. Compare SHA-256 with the original signed files and check
+that the previous `/updates/latest.json` URL still returns its original feed.
+For the outage and signature cases, change the test manifests or remove only
+the corresponding compressed rehearsal file from the deployment.

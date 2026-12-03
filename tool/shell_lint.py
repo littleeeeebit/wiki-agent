@@ -4,6 +4,7 @@ import ast
 import json
 from pathlib import Path
 import re
+import sys
 
 from markdown_it import MarkdownIt
 
@@ -61,7 +62,7 @@ def normalized(line: str) -> str:
     return re.sub(r"\s+", " ", line.split(" #", 1)[0]).strip()
 
 
-def catalogue(root: Path) -> dict:
+def catalogue(root: Path) -> dict[str, Command]:
     """The catalogue of the tree under check: merge preparation lints a PR's checkout from the
     running app, whose imported `COMMANDS` lacks the entries that PR adds. The checkout's file is
     read as data and never executed."""
@@ -83,7 +84,7 @@ def catalogue(root: Path) -> dict:
         return COMMANDS   # an unreadable catalogue leaves the app's: its lines are reported, not a crash
 
 
-def catalogued(line: str, commands: dict = COMMANDS) -> bool:
+def catalogued(line: str, commands: dict[str, Command] = COMMANDS) -> bool:
     for entry in commands.values():
         for form in (entry.pwsh7, entry.ps5, entry.example):
             if not form or any(field in form for field in ("{command}", "{ps5_command}", "{argv}")):
@@ -100,7 +101,8 @@ def catalogued(line: str, commands: dict = COMMANDS) -> bool:
 
 
 def check(root: Path = ROOT) -> list[tuple[str, str]]:
-    findings, commands = [], catalogue(root)
+    commands = catalogue(root)
+    findings = []
     for name, entry in commands.items():
         # Angle-bracket argument placeholders are documentation, not redirection.
         ps5 = re.sub(r"<[^>\n]+>", "placeholder", entry.ps5 or "")
@@ -133,8 +135,6 @@ def check(root: Path = ROOT) -> list[tuple[str, str]]:
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.stdout.reconfigure(encoding="utf-8")
     findings = check()
     for _, message in findings:

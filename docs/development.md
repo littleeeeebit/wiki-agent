@@ -17,13 +17,16 @@ python tool/debt.py check
 npm --prefix web ci
 npm --prefix web run lint
 npm --prefix web run build
-powershell -ExecutionPolicy Bypass -File tool/build_android.ps1
 python tool/graph.py
 python tool/omm_scan.py
 ```
 
 Inside a virtual environment, run with that environment's Python.
 `graph.json` is generated from the shared rules and excluded from git.
+The Android build runs separately and also needs Rust Android targets and NDK
+27.2.12479018. It requires the original release key and verifies its pinned
+certificate before delivery. See [mobile build and acceptance](mobile.md#android-apk).
+
 Building the map against real projects can pull in those projects' paths and
 state, so the result is not added to the public copy. Regenerate the map file
 with the `python tool/graph.py` command above.
@@ -204,6 +207,11 @@ document indexes enter the same maintenance commit and PR. A changed head
 receives another independent review and final gate before the clicked request
 continues. Failure blocks merge and preserves the edits. Completed preparation
 is reused for that exact head; no scan writes into the base after merge.
+PowerShell instruction lint uses the PR worktree's command catalogue when that
+worktree supplies one. It reads the documented command and PowerShell 7 requirement
+lists as literal data alongside the running app's forms. Catalogue code is never
+executed. If the file cannot be parsed, the app's existing catalogue still applies
+and any unregistered instructions are reported.
 Five-second polling only reads saved documents. Repositories without `.omm`
 retain explicit creation through Add .omm. The wiki and evidence maps keep
 their own purposes.

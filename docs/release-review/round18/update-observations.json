@@ -1,0 +1,115 @@
+[
+  {
+    "reopenedOffline": true,
+    "preparedVersion": "0.1.7",
+    "installEnabled": true,
+    "prepareCalls": 1
+  },
+  {
+    "overlap": "manual-first",
+    "manualFails": false,
+    "hourlyFails": false,
+    "checkEnabled": true,
+    "installEnabled": true,
+    "preparedVersion": "0.1.7"
+  },
+  {
+    "overlap": "hourly-first",
+    "manualFails": false,
+    "hourlyFails": false,
+    "checkEnabled": true,
+    "installEnabled": true,
+    "preparedVersion": "0.1.7"
+  },
+  {
+    "overlap": "manual-first",
+    "manualFails": false,
+    "hourlyFails": true,
+    "checkEnabled": true,
+    "installEnabled": true,
+    "preparedVersion": "0.1.7"
+  },
+  {
+    "overlap": "hourly-first",
+    "manualFails": false,
+    "hourlyFails": true,
+    "checkEnabled": true,
+    "installEnabled": true,
+    "preparedVersion": "0.1.7"
+  },
+  {
+    "overlap": "manual-first",
+    "manualFails": true,
+    "hourlyFails": false,
+    "checkEnabled": true,
+    "installEnabled": true,
+    "preparedVersion": "0.1.7"
+  },
+  {
+    "overlap": "hourly-first",
+    "manualFails": true,
+    "hourlyFails": false,
+    "checkEnabled": true,
+    "installEnabled": true,
+    "preparedVersion": "0.1.7"
+  },
+  {
+    "overlap": "manual-first",
+    "manualFails": true,
+    "hourlyFails": true,
+    "checkEnabled": true,
+    "installEnabled": true,
+    "preparedVersion": "0.1.7"
+  },
+  {
+    "overlap": "hourly-first",
+    "manualFails": true,
+    "hourlyFails": true,
+    "checkEnabled": true,
+    "installEnabled": true,
+    "preparedVersion": "0.1.7"
+  },
+  {
+    "trigger": "manual",
+    "discoveryErrorVisible": true,
+    "installVisible": true,
+    "installEnabled": true,
+    "prepareCalls": 1
+  },
+  {
+    "trigger": "hourly",
+    "discoveryErrorVisible": true,
+    "installVisible": true,
+    "installEnabled": true,
+    "prepareCalls": 1
+  },
+  {
+    "discoveredVersion": "0.1.8",
+    "installedVersion": "0.1.7",
+    "cancelPreservedPreparedInstaller": true,
+    "installCalls": [
+      {
+        "command": "package_install",
+        "args": {
+          "version": "0.1.7"
+        }
+      }
+    ]
+  },
+  {
+    "reopenedAfterConsumption": true,
+    "installVisible": false
+  },
+  {
+    "latePreparedReplyAfter": "prepare",
+    "staleVersion": "0.1.7",
+    "newerPreparedVersion": "0.1.8",
+    "staleReplyIgnored": true
+  },
+  {
+    "latePreparedReplyAfter": "install",
+    "staleVersion": "0.1.7",
+    "newerPreparedVersion": "0.1.8",
+    "staleReplyIgnored": true
+  }
+]

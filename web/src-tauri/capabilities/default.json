@@ -18,6 +18,7 @@
     "allow-preferences-window",
     "allow-preparation-finished",
     "allow-package-update",
-    "allow-package-install"
+    "allow-package-recovery",
+    "allow-package-prepared"
   ]
 }

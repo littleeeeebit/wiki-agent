@@ -1,3 +1,4 @@
+import { desktopHost } from '@/lib/host'
 import { useEffect, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -54,7 +55,7 @@ const NARROW = 'rail-folded min-[1280px]:hidden'
 
 // Another window on the same server, in the desktop app only (a browser opens another tab
 // instead; each keeps its own project either way). Offered wide and folded (review R2-1).
-const WINDOWS = '__TAURI_INTERNALS__' in window
+const WINDOWS = desktopHost
 const newWindow = () => void invoke('new_window').catch((err) => window.alert(String(err)))
 
 /** The project, the window's settings and review loop, and the project's

@@ -1,0 +1,136 @@
+{
+  "testedCommit": "4295c6d78e34812c151e240a6737570a03b16051",
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "pytest": "8.3.5",
+  "pytestArgs": [
+    "-n",
+    "auto",
+    "--dist",
+    "load",
+    "--maxschedchunk=1",
+    "--maxfail=1",
+    "--max-worker-restart=0",
+    "-q",
+    "-n",
+    "0",
+    "tool/test_oneshot_build.py::test_the_tree_goes_back_with_the_ordinary_closings_before_the_turn_ends",
+    "tool/test_oneshot_front_build.py::test_the_grant_opens_the_worktrees_adapter_only_while_a_build_turn_runs",
+    "tool/test_oneshot_owner_data.py::test_a_refusal_whose_count_cannot_be_saved_leaves_the_turns_end_its_stop_and_reason",
+    "--junitxml",
+    "artifacts/review-round15/pytest.xml"
+  ],
+  "exitCode": 0,
+  "fixtureObservations": [
+    {
+      "test": "tool/test_oneshot_build.py::test_the_tree_goes_back_with_the_ordinary_closings_before_the_turn_ends",
+      "fixture": "world",
+      "beforeTeardown": {
+        "bases": [
+          "profile/AppData/Roaming",
+          "profile/AppData/Local"
+        ],
+        "stopEventOpen": true,
+        "threadsAlive": 3
+      },
+      "afterTeardown": {
+        "watchRegistered": false,
+        "stopEventOpen": false,
+        "threadsAlive": 0,
+        "watchState": "clean"
+      }
+    },
+    {
+      "test": "tool/test_oneshot_front_build.py::test_the_grant_opens_the_worktrees_adapter_only_while_a_build_turn_runs[model_error]",
+      "fixture": "linked",
+      "beforeTeardown": {
+        "bases": [
+          "profile/AppData/Roaming",
+          "profile/AppData/Local"
+        ],
+        "stopEventOpen": true,
+        "threadsAlive": 3
+      },
+      "afterTeardown": {
+        "watchRegistered": false,
+        "stopEventOpen": false,
+        "threadsAlive": 0,
+        "watchState": "clean"
+      }
+    },
+    {
+      "test": "tool/test_oneshot_front_build.py::test_the_grant_opens_the_worktrees_adapter_only_while_a_build_turn_runs[owner_stop]",
+      "fixture": "linked",
+      "beforeTeardown": {
+        "bases": [
+          "profile/AppData/Roaming",
+          "profile/AppData/Local"
+        ],
+        "stopEventOpen": true,
+        "threadsAlive": 3
+      },
+      "afterTeardown": {
+        "watchRegistered": false,
+        "stopEventOpen": false,
+        "threadsAlive": 0,
+        "watchState": "clean"
+      }
+    },
+    {
+      "test": "tool/test_oneshot_front_build.py::test_the_grant_opens_the_worktrees_adapter_only_while_a_build_turn_runs[refused_check]",
+      "fixture": "linked",
+      "beforeTeardown": {
+        "bases": [
+          "profile/AppData/Roaming",
+          "profile/AppData/Local"
+        ],
+        "stopEventOpen": true,
+        "threadsAlive": 3
+      },
+      "afterTeardown": {
+        "watchRegistered": false,
+        "stopEventOpen": false,
+        "threadsAlive": 0,
+        "watchState": "clean"
+      }
+    }
+  ],
+  "specRevision": 4,
+  "run": {
+    "command": "python artifacts/review-round15/run.py",
+    "stdout": [
+      "5 passed in 8.63s",
+      "Four tracked watches used disposable folders and closed their event and worker threads after teardown."
+    ],
+    "method": "A pytest hook kept a reference to each real Windows watcher at the end of the test body. After pytest finished fixture teardown, it asserted that the budget entry was gone, the stop event was closed, and every worker thread had exited. The former CI failure ran last in the same pytest process.",
+    "redactions": "Removed the JUnit hostname and omitted the absolute path of the local JUnit output.",
+    "fixtureInputSha256": {
+      "tool/test_oneshot_build.py": "cb76e6f0156475d55a67bcbd2e15f979ff8c625e4d8c770f58b009bd6ad5e142",
+      "tool/test_oneshot_spec.py": "7731db85fb76c97cd797925b9a876d7a38a8afd48778094189cc8c7b24ba8978",
+      "tool/test_oneshot_front_build.py": "e0138c0114052a159a6ee0a6fd96e0d7a22a6dd5a2ab8725ec965194e9d36a95",
+      "tool/test_oneshot_owner_data.py": "c9fdfdd2c7f9b5c7de444f47fdf0e08d3f7ad68c46c35ef066590902ba1d8910",
+      "tool/owner_data.py": "bc797e4ffba0b44a3a489f054cc685693628588bf28c8ce019867db51fb23e99",
+      "tool/main/oneshot_owner_data.py": "106f477be92ff7722edccc27a96b3c8408279b378ccb811baf4da5643a7f750e"
+    }
+  },
+  "reuse": {
+    "comparedFrom": "9ee8bbc17ee41a911eb8310bae64bcbdb75ca3b1",
+    "changedPaths": [
+      "docs/release-review/round13/api.json",
+      "docs/release-review/round13/browser.json",
+      "docs/release-review/round13/index.json",
+      "docs/release-review/round13/pytest.xml",
+      "tool/test_oneshot_front_build.py",
+      "tool/test_oneshot_spec.py"
+    ],
+    "currentFocusedWindows": "The watch fixtures changed and were rerun on Windows. The older 102-test run does not establish teardown at this commit.",
+    "apiAndBrowser": "Reused the round 13 loopback and browser observations. Production code, browser fixture and frontend build inputs retain their tracked bytes.",
+    "signedArtifactsAndOwnerReports": "The previously recorded Windows and Android observations, publication approval and waivers retain their original package identities. See round13/index.json."
+  },
+  "artifacts": [
+    {
+      "path": "docs/release-review/round15/pytest.xml",
+      "sha256": "463a6a1a2ac6284ebccc3a0a3de2cd6efce0f627e6bb786decbc3ef949b83778"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+diff --git a/web/src/lib/api.ts b/web/src/lib/api.ts
+index 8858b255..6acbbc17 100644
+--- a/web/src/lib/api.ts
++++ b/web/src/lib/api.ts
+@@ -399,0 +400,2 @@ export type Audience = 'product' | 'hooks' | 'jev'
++export type Intake = 'problem' | 'feature'
++
+@@ -401,2 +403,2 @@ export async function say(id: string, text: string, onEvent: (ev: Ev) => void, p
+-  audiences: Audience[] | null = null): Promise<void> {
+-  await events(await post(`/api/say/${id}`, { text, propose, audiences }), onEvent,
++  audiences: Audience[] | null = null, kind: Intake | null = null): Promise<void> {
++  await events(await post(`/api/say/${id}`, { text, propose, audiences, ...(kind ? { kind } : {}) }), onEvent,
+@@ -587 +589,3 @@ export type Spec = {
+-  source: { focus: string; turn: number; plan: { path: string; row: string } | null; refactor_generation?: number }
++  source: { focus: string; turn: number; plan: { path: string; row: string } | null; refactor_generation?: number
++    /** The maintenance entrance it came through (`[문제 고치기]` or `[기능 추가]`). */
++    kind?: Intake }
+@@ -603,0 +608,2 @@ export type Spec = {
++  /** In the maintenance app: why this problem fix may not merge yet (no `해결됨` on the approved head), or "". */
++  main_unverified?: string
+@@ -875,0 +882,9 @@ export const setResearchSettings = (body: ResearchSettings) =>
++export type NetSettings = { download_mbps: number }
++export const getNetSettings = () => get('/api/net/settings').then((r) => json<NetSettings>(r, '내려받기 속도 상한'))
++export const setNetSettings = (body: NetSettings) =>
++  post('/api/net/settings', body).then((r) => json<NetSettings>(r, '내려받기 속도 상한'))
++/** Whether the server's own measurement launches the product muted (plan 18); heard by default. */
++export type MeasureSettings = { muted: boolean }
++export const getMeasureSettings = () => get('/api/measure/settings').then((r) => json<MeasureSettings>(r, '실측 소리'))
++export const setMeasureSettings = (body: MeasureSettings) =>
++  post('/api/measure/settings', body).then((r) => json<MeasureSettings>(r, '실측 소리'))

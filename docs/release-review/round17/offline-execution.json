@@ -1,0 +1,52 @@
+{
+  "testedCommit": "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "pytest": "8.3.5",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "shell-pytest",
+      "argv": [
+        "<python>\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "0",
+        "tool/test_shell_lint.py",
+        "--junitxml",
+        "<repo>\\docs\\release-review\\round17\\shell-pytest.xml"
+      ],
+      "startedAt": "2026-12-03T10:17:48.000374+00:00",
+      "finishedAt": "2026-12-03T10:17:51.225243+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round17/shell-pytest.log",
+      "stdoutSha256": "4e15def63eb7f04dcbd382b6333a74f8d5e8773fad648bac8eedd5985e9923d0"
+    },
+    {
+      "name": "release-pytest",
+      "argv": [
+        "<python>\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "0",
+        "tool/test_build_public_release.py",
+        "tool/test_android_shell.py",
+        "tool/test_mobile.py",
+        "tool/test_gpu_queue.py",
+        "--junitxml",
+        "<repo>\\docs\\release-review\\round17\\release-pytest.xml"
+      ],
+      "startedAt": "2026-12-03T10:17:51.226693+00:00",
+      "finishedAt": "2026-12-03T10:18:26.152979+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round17/release-pytest.log",
+      "stdoutSha256": "4eba233a8618d10a07497dd27e9742d057a142b801258376e947a22b84862fbe"
+    }
+  ],
+  "redactions": "Repository and Python installation prefixes replaced in logs and trace metadata. JUnit hostname removed. Synthetic fixture records retained. Text line endings normalized to LF. Trailing whitespace removed from the build log."
+}

@@ -10,12 +10,14 @@ here changes that page in the same pull request.
 ## Windows setup executable
 
 1. Download the versioned `wiki-agent_*_x64-setup.exe` from this project's
-   [releases](https://github.com/littleeeeebit/wiki-agent/releases). Run it as
-   your ordinary Windows user. Python, backend packages, the built screen,
+   [releases](https://github.com/littleeeeebit/wiki-agent/releases). Python, backend packages, the built screen,
    and the desktop shell are included; cloning or building the app is unnecessary.
-2. The first release has no Windows publisher signature. Windows may show
-   an unknown-publisher or SmartScreen warning. Check the release source and
-   checksum before choosing whether to continue; do not disable Windows protection.
+2. Before running the setup, compare its SHA-256 with `release.json` from the
+   same official release. If the receipt names a Windows publisher, verify it in
+   Windows file properties. Stop if a required check fails. If `windowsPublisher`
+   is `null`, the installer has no Authenticode signature and Windows may show an
+   unknown-publisher or SmartScreen warning or block installation. Leave Windows
+   protection enabled. After verifying the download, run it as your ordinary Windows user.
 3. Open wiki-agent from the Start menu. Select Codex, Claude Code, or both and use
    the preparation screen to check existing installations. Install only missing
    tools. Installation output remains visible; cancel or retry a failed step.
@@ -63,13 +65,13 @@ the running app's log handles.
 
 ### Packaged updates and troubleshooting
 
-The app checks the published Windows update feed automatically. Its update
-control shows a new version, download progress, failures and retry. Installation
-asks about running work across all windows, verifies the update signature, and
-closes the backend and terminals before replacement. Personal data stays outside
-the installation directory. No Git pull, pip, Node or Rust build runs on the
-user's machine. A Windows publisher signature and the update payload signature
-are different: the first installer is unsigned, but update verification is required.
+The app checks the published Windows update feed automatically. In App Updates,
+read the release notes and choose Download. The app verifies the installer
+before enabling Install. Save work in every window, then choose Install and
+confirm the restart. The app reports active work and closes the backend and
+terminals before replacement. Personal data stays outside the application
+directory. The app checks the installer's Tauri update signature. Source builds
+continue to use the Git-based development tools below.
 
 If download or signature verification fails, the running version remains usable.
 Retry after checking internet access and the release feed. If an installer fails

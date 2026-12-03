@@ -1,0 +1,373 @@
+{
+  "testedCommit": "03c0874264af61287bb228645f6cb2b1347ed720",
+  "reviewedCommit": "78e010627c2138170312d4537dc89d5d907dd9a0",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "python": "3.13.9",
+  "browserUserAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "node": "v24.18.0",
+  "testExecutableSha256": "4d9a0d8cf0f962bcf6c4e322ea4e7543ed4f740e6580d4663f56a137574fd096",
+  "frontendEntryAssets": {
+    "index.html": "feab76040cd7f7cc7e298659cc7baabc8573c35fff8d3c07f2d1ae3298f65d83",
+    "assets/index-BRb6Jio9.js": "7c9a0ab31e6c4904daff6bea8843d6a81d0e854099d2460ed2bb37d145998b79",
+    "assets/index-DRZA6KsB.css": "49ed96106f06acb0b348ad0e1f861dfd66e5cdf5f52b014c1a6d48ff25a9c08d"
+  },
+  "servedFrontendEntries": [
+    {
+      "path": "assets/index-BRb6Jio9.js",
+      "sha256": "7c9a0ab31e6c4904daff6bea8843d6a81d0e854099d2460ed2bb37d145998b79",
+      "observedUrl": "http://127.0.0.1:14697/assets/index-BRb6Jio9.js",
+      "status": 200,
+      "bodyBytes": 1353863
+    },
+    {
+      "path": "assets/index-DRZA6KsB.css",
+      "sha256": "49ed96106f06acb0b348ad0e1f861dfd66e5cdf5f52b014c1a6d48ff25a9c08d",
+      "observedUrl": "http://127.0.0.1:14697/assets/index-DRZA6KsB.css",
+      "status": 200,
+      "bodyBytes": 93197
+    }
+  ],
+  "execution": [
+    "docs/release-review/round20/native-execution.json",
+    "docs/release-review/round20/browser-execution.json"
+  ],
+  "observations": [
+    {
+      "reopenedOffline": true,
+      "preparedVersion": "0.1.7",
+      "installEnabled": true,
+      "prepareCalls": 1
+    },
+    {
+      "overlap": "manual-first",
+      "manualFails": false,
+      "hourlyFails": false,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "hourly-first",
+      "manualFails": false,
+      "hourlyFails": false,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "manual-first",
+      "manualFails": false,
+      "hourlyFails": true,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "hourly-first",
+      "manualFails": false,
+      "hourlyFails": true,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "manual-first",
+      "manualFails": true,
+      "hourlyFails": false,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "hourly-first",
+      "manualFails": true,
+      "hourlyFails": false,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "manual-first",
+      "manualFails": true,
+      "hourlyFails": true,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "hourly-first",
+      "manualFails": true,
+      "hourlyFails": true,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "trigger": "manual",
+      "discoveryErrorVisible": true,
+      "installVisible": true,
+      "installEnabled": true,
+      "prepareCalls": 1
+    },
+    {
+      "trigger": "hourly",
+      "discoveryErrorVisible": true,
+      "installVisible": true,
+      "installEnabled": true,
+      "prepareCalls": 1
+    },
+    {
+      "discoveredVersion": "0.1.8",
+      "installedVersion": "0.1.7",
+      "cancelPreservedPreparedInstaller": true,
+      "installCalls": [
+        {
+          "command": "package_install",
+          "args": {
+            "version": "0.1.7"
+          }
+        }
+      ]
+    },
+    {
+      "reopenedAfterConsumption": true,
+      "installVisible": false
+    },
+    {
+      "latePreparedReplyAfter": "prepare",
+      "staleVersion": "0.1.7",
+      "preparedAfterAttempt": "0.1.8",
+      "staleReplyIgnored": true
+    },
+    {
+      "latePreparedReplyAfter": "install",
+      "staleVersion": "0.1.7",
+      "preparedAfterAttempt": "0.1.8",
+      "staleReplyIgnored": true
+    },
+    {
+      "latePreparedReplyAfter": "failed-prepare",
+      "staleVersion": "0.1.7",
+      "preparedAfterAttempt": "0.1.7",
+      "staleReplyIgnored": true
+    },
+    {
+      "verificationAcrossReopen": "after-snapshot",
+      "preparedVersion": "0.1.7",
+      "discoveryOffline": true,
+      "additionalDownloads": 0,
+      "installEnabled": true
+    },
+    {
+      "verificationAcrossReopen": "during-subscription",
+      "preparedVersion": "0.1.7",
+      "discoveryOffline": true,
+      "additionalDownloads": 0,
+      "installEnabled": true
+    },
+    {
+      "replacementChoice": "0.1.8",
+      "failedReplacementKept": "0.1.7",
+      "retryPrepared": "0.1.8",
+      "cancelKept": "0.1.8",
+      "installedVersion": "0.1.8",
+      "workContinued": true
+    },
+    {
+      "installRefusal": "busy-retained",
+      "reconciledVersion": "0.1.7",
+      "discoveryOffline": true,
+      "additionalDownloads": 0,
+      "retryConsumedExactVersion": "0.1.7",
+      "cacheAfterScenario": null
+    },
+    {
+      "installRefusal": "replacement-finished",
+      "reconciledVersion": "0.1.8",
+      "discoveryOffline": true,
+      "additionalDownloads": 0,
+      "retryConsumedExactVersion": "0.1.8",
+      "cacheAfterScenario": null
+    },
+    {
+      "installRefusal": "stale-confirmation",
+      "reconciledVersion": "0.1.8",
+      "discoveryOffline": true,
+      "additionalDownloads": 0,
+      "retryConsumedExactVersion": "0.1.8",
+      "cacheAfterScenario": null
+    },
+    {
+      "installRefusal": "consumed-refusal",
+      "reconciledVersion": null,
+      "discoveryOffline": true,
+      "additionalDownloads": 0,
+      "retryConsumedExactVersion": null,
+      "cacheAfterScenario": null
+    }
+  ],
+  "failingBaselineExecutions": [
+    {
+      "testedCommit": "4abf711c139c9787ed0587e01e91ad278b881860",
+      "host": "Windows-11-10.0.26200-SP0",
+      "argv": [
+        "<python>\\python.exe",
+        "-c",
+        "import runpy,sys; runpy.run_path('tool/conftest.py'); sys.path.insert(0,'web/tests'); runpy.run_path('web/tests/preferences_browser.py',run_name='__main__')"
+      ],
+      "startedAt": "2026-12-03T21:57:40.789730+00:00",
+      "finishedAt": "2026-12-03T21:58:25.926343+00:00",
+      "exitCode": 1,
+      "expected": "Regression fails before production correction",
+      "stdout": "docs/release-review/round20/red-browser.log",
+      "stdoutSha256": "ccdfee0b0fa9087ad77f6d711495a736a2bb79eb0bcb64d5a1d47d485d997e23",
+      "browserBuild": "Pre-existing frontend build, not separately inventoried for the failing baseline. Production frontend source inputs match round19; the final passing run rebuilds and inventories the frozen candidate."
+    },
+    {
+      "testedCommit": "4abf711c139c9787ed0587e01e91ad278b881860",
+      "host": "Windows-11-10.0.26200-SP0",
+      "argv": [
+        "cargo",
+        "test",
+        "--offline",
+        "--locked",
+        "--manifest-path",
+        "web/src-tauri/Cargo.toml",
+        "-j",
+        "1",
+        "prepared_version_reads_preserve_the_native_cache_offline",
+        "--",
+        "--nocapture"
+      ],
+      "startedAt": "2026-12-03T21:57:41.002458+00:00",
+      "finishedAt": "2026-12-03T21:58:04.426978+00:00",
+      "exitCode": 101,
+      "expected": "Regression fails before production correction",
+      "stdout": "docs/release-review/round20/red-native.log",
+      "stdoutSha256": "2906e2220d2c80e9271cf0bdd34f69a81d5d569be2bedcfc18e119bbcc6f5d7f",
+      "browserBuild": null
+    }
+  ],
+  "browserTraceEvents": 3498,
+  "property": "Installation may consume only the exact confirmed version under the cache lock. Refusal does not imply cache mutation. Every settled install attempt rereads the authoritative cache with lifetime and read-order guards: retained old version, verified replacement, or none after actual consumption.",
+  "relatedLocations": {
+    "F16": {
+      "conditionalProductionConsumer": 1,
+      "otherPreparationWriterAudited": 1,
+      "nativeBusyGuardsAudited": 2
+    },
+    "F13": {
+      "newInstallSettlementRead": 1,
+      "existingDownloadSettlementReadAudited": 1,
+      "discoveryFinalizerAudited": 1
+    }
+  },
+  "nativeScope": "Real Windows Tauri/Wry AppHandle, production cache reader and package_install command with synthetic staged bytes. Busy refusal and four nonmatching version forms preserve the exact cached version and bytes without an event. Matching installation consumes once and emits empty state, then a file blocking the disposable recovery-record directory deliberately stops execution before any installer. Temporary files are removed by the test. No installer download or execution is performed.",
+  "browserScope": "Production frontend built from the tested commit, isolated loopback API fixture, headless Chromium and persistent simulated native state shared by newly created browser pages. The trace records four install settlement outcomes on the production frontend: busy refusal with retained bytes and later replacement failure, replacement completing before refusal delivery, stale confirmation after replacement, and an error after consumption. Recreated windows stay offline, reread authoritative state, retain the error and retry only the reconciled version without extra preparation or discovery. Earlier reopening, overlap and stale-read cases remain included. Native IPC, contention and cache mutation are simulated in process-owned fixture state.",
+  "reuse": "Historical API, publication, Android, Python offline, watcher and phone evidence retain their original tested revisions and artifact identities. Selected inputs match through this candidate. Native handler changes are limited to cache mutation as proven in reuse-inputs.json; new native and browser results are current.",
+  "ownerReports": "The original publication approval and v0.1.18 fresh-install/live-Windows-install/automatic-restart waivers are unchanged. No new phone action or release publication occurred.",
+  "testCleanup": {
+    "audited": [
+      "web/tests/preferences_browser.py",
+      "web/src-tauri/src/tests.rs"
+    ],
+    "removed": [],
+    "reason": "The native cache test now invokes the production refusing and consuming install command instead of duplicating consumption through a helper. The browser table adds retained, replaced, stale-confirmation and consumed error outcomes; earlier lifetime and discovery cases still guard current behavior."
+  },
+  "handoff": "The reporting head adds only this evidence directory after the tested source. Input hashes bind the rebuilt frontend and native test. Final server verification remains pending.",
+  "artifactDigestConvention": "SHA-256 of committed UTF-8 LF text or unchanged binary bytes. Repository/Python prefixes and captured trailing whitespace are normalized.",
+  "artifacts": [
+    {
+      "path": "docs/release-review/round20/browser-execution.json",
+      "sha256": "c980ab707dc3ce43e52c6a851533689853d497ea1cd4561a33b095ccac57138f",
+      "bytes": 2785
+    },
+    {
+      "path": "docs/release-review/round20/browser-trace.zip",
+      "sha256": "7431d4df1fd2eb1114383e30f774b58bc5649a647124239fb9ea1f447dc79d3d",
+      "bytes": 161441
+    },
+    {
+      "path": "docs/release-review/round20/browser.trace",
+      "sha256": "b252096d9a8775112180c52b29ce34079013b443a7c6f44f025abc65e29ba50e",
+      "bytes": 1316906
+    },
+    {
+      "path": "docs/release-review/round20/build-inventory.json",
+      "sha256": "bd5303929b639907c9e0e9efac9c9fac42c170277d53554630b199b42f008947",
+      "bytes": 91428
+    },
+    {
+      "path": "docs/release-review/round20/measurements.json",
+      "sha256": "25b85df5ceffeea69a8f05934211f0c248fd389ea6b410ae1507ea690fb4801d",
+      "bytes": 1987
+    },
+    {
+      "path": "docs/release-review/round20/native-cache.log",
+      "sha256": "c48b6e70dc856d0f20625f1f41ff2a0518bfb8cf4a5cfdc528645f1e72e67af7",
+      "bytes": 663
+    },
+    {
+      "path": "docs/release-review/round20/native-execution.json",
+      "sha256": "9b952f6ff953180900f7fd02502dfa013ad84baeee6651ccdfd2985131f3a2bc",
+      "bytes": 1668
+    },
+    {
+      "path": "docs/release-review/round20/native-input-impact.diff",
+      "sha256": "0463e2a1d6c5171f73aeae29e8f6d69377c8f7d0375f1a63018b7e66b39e7789",
+      "bytes": 3555
+    },
+    {
+      "path": "docs/release-review/round20/preferences-browser.log",
+      "sha256": "f0fcb8a87f517043cbba42c2e5e4af235eafc85a0e7c384c5850bd3adc457059",
+      "bytes": 161
+    },
+    {
+      "path": "docs/release-review/round20/red-browser.json",
+      "sha256": "2d45073bf06899d32a2a7009b526351fd47d3c2aa145ff10aa074b908e994f54",
+      "bytes": 871
+    },
+    {
+      "path": "docs/release-review/round20/red-browser.log",
+      "sha256": "ccdfee0b0fa9087ad77f6d711495a736a2bb79eb0bcb64d5a1d47d485d997e23",
+      "bytes": 3071
+    },
+    {
+      "path": "docs/release-review/round20/red-native.json",
+      "sha256": "2ab6fcd5ead20fdf53dbadab5018c22193b743598e41644f78ce83fa05ec7650",
+      "bytes": 698
+    },
+    {
+      "path": "docs/release-review/round20/red-native.log",
+      "sha256": "2906e2220d2c80e9271cf0bdd34f69a81d5d569be2bedcfc18e119bbcc6f5d7f",
+      "bytes": 1129
+    },
+    {
+      "path": "docs/release-review/round20/reuse-inputs.json",
+      "sha256": "d9cfa0a482aa082fbe9aecce69abd2353f6d5175a426e714ee346c14024b729c",
+      "bytes": 22962
+    },
+    {
+      "path": "docs/release-review/round20/tested-inputs.json",
+      "sha256": "23317ff5c20731984d04bdaca114a0addc603f80ce4914062aa6eb1d9afc8a6e",
+      "bytes": 19542
+    },
+    {
+      "path": "docs/release-review/round20/update-observations.json",
+      "sha256": "6f6d8a3851fe039719828f97d4d6d26537452de09a0f333b8a25a11f91eae15b",
+      "bytes": 4033
+    },
+    {
+      "path": "docs/release-review/round20/web-build.log",
+      "sha256": "9aef17329c18361b6c5e007180f358735d3d655a17af28c3de82f566a9d31239",
+      "bytes": 9355
+    },
+    {
+      "path": "docs/release-review/round20/web-lint.log",
+      "sha256": "8d585d08307044fdf155f8669e8cc207f6b81b0d744502e102ea2c705a786b64",
+      "bytes": 10216
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import { desktopHost } from '@/lib/host'
 import { useEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Settings } from '@/components/Settings'
@@ -43,7 +44,7 @@ export function SettingsWindow({ onClose }: { onClose?: () => void }) {
         if (mine === generation.current) setLoop(next)
         settingsChanged()
       }} onClose={onClose ?? (() => { void leave(true).then((allowed) => {
-        if (allowed) { if ('__TAURI_INTERNALS__' in window) void getCurrentWindow().destroy(); else window.close() }
+        if (allowed) { if (desktopHost) void getCurrentWindow().destroy(); else window.close() }
       }) })} />
   </>
 }

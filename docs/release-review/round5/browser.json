@@ -1,0 +1,108 @@
+{
+  "testedHead": "eebfd8a9291195606f1efd97f519e8986d180ddf",
+  "environment": "headless Chromium, loopback fixture, simulated native IPC",
+  "command": "web/tests/preferences_browser.py",
+  "stdout": "PASS: settings, version history, verified-download handoff, all-window confirmation, cancel, install request and retry",
+  "fixtureSha256": "a73c1619ee708f78723942aace07a797bdfe033d1ca8f77551446f1ab6f45dfb",
+  "preferencesTestSha256": "8d3a09b86356d85174cfcb113aa46f91c3c38a9aa9625e22bdeedd9f3ae90f0e",
+  "build": {
+    "index": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+    "files": 110,
+    "inventorySha256": "a4712ceee90a2846c9cd94ce80eb8f45721dd6a0aa0d94ad0c54b22ad275bcd2"
+  },
+  "historicalPublicBuild": {
+    "index": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+    "files": 110,
+    "inventorySha256": "a4712ceee90a2846c9cd94ce80eb8f45721dd6a0aa0d94ad0c54b22ad275bcd2"
+  },
+  "byteIdentical": true,
+  "staleHeadRejected": true,
+  "changedBuildRejected": true,
+  "actions": [
+    {
+      "callId": "call@229",
+      "start": 4552.652,
+      "end": 4737.972,
+      "method": "click",
+      "action": "\uc5c5\ub370\uc774\ud2b8 \ud655\uc778"
+    },
+    {
+      "callId": "call@231",
+      "start": 4739.177,
+      "end": 5069.614,
+      "method": "click",
+      "action": "\uc5c5\ub370\uc774\ud2b8 \ub2e4\uc6b4\ub85c\ub4dc"
+    },
+    {
+      "callId": "call@233",
+      "start": 5071.086,
+      "end": 5170.886,
+      "method": "waitForSelector",
+      "action": "fixture signature failure"
+    },
+    {
+      "callId": "call@237",
+      "start": 5194.626,
+      "end": 5537.16,
+      "method": "click",
+      "action": "\uc5c5\ub370\uc774\ud2b8 \ub2e4\uc6b4\ub85c\ub4dc"
+    },
+    {
+      "callId": "call@239",
+      "start": 5538.487,
+      "end": 5688.821,
+      "method": "waitForSelector",
+      "action": "\uc5c5\ub370\uc774\ud2b8 \uc124\uce58"
+    },
+    {
+      "callId": "call@249",
+      "start": 5719.695,
+      "end": 6131.641,
+      "method": "click",
+      "action": "\uc5c5\ub370\uc774\ud2b8 \uc124\uce58"
+    },
+    {
+      "callId": "call@253",
+      "start": 6070.673,
+      "end": 6130.627,
+      "method": "dismiss",
+      "action": "dismiss"
+    },
+    {
+      "callId": "call@263",
+      "start": 6143.107,
+      "end": 6459.705,
+      "method": "click",
+      "action": "\uc5c5\ub370\uc774\ud2b8 \uc124\uce58"
+    },
+    {
+      "callId": "call@267",
+      "start": 6425.16,
+      "end": 6459.207,
+      "method": "accept",
+      "action": "accept"
+    },
+    {
+      "callId": "call@275",
+      "start": 6854.358,
+      "end": 7157.824,
+      "method": "click",
+      "action": "\uc5c5\ub370\uc774\ud2b8 \ud655\uc778"
+    },
+    {
+      "callId": "call@277",
+      "start": 7160.896,
+      "end": 7356.161,
+      "method": "waitForSelector",
+      "action": "fixture network failure"
+    },
+    {
+      "callId": "call@281",
+      "start": 7369.25,
+      "end": 7611.294,
+      "method": "click",
+      "action": "\uc5c5\ub370\uc774\ud2b8 \ud655\uc778"
+    }
+  ],
+  "chromium": "149.0.7827.55"
+}

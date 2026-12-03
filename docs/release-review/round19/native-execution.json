@@ -1,0 +1,35 @@
+{
+  "testedCommit": "e620c1d6555535e1bb30b9f9765e106d4b50cfb2",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "native-cache",
+      "argv": [
+        "cargo",
+        "test",
+        "--offline",
+        "--locked",
+        "--manifest-path",
+        "web/src-tauri/Cargo.toml",
+        "-j",
+        "1",
+        "prepared_version_reads_preserve_the_native_cache_offline",
+        "--",
+        "--nocapture"
+      ],
+      "startedAt": "2026-12-03T11:16:09.311158+00:00",
+      "finishedAt": "2026-12-03T11:16:11.636623+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round19/native-cache.log",
+      "stdoutSha256": "8c141d2d9fab1717791d21c563aa1ccc529257e8377ec4ae26ee77927e86fe57"
+    }
+  ],
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "testExecutableSha256": "87c247fc87ac562fcda3c8ed579e86893be45b6ff6195385ef69402c1575e6d1",
+  "testExecutableBytes": 24331264,
+  "scope": "Real Windows Tauri/Wry AppHandle, production cache reader and replacement boundary, and real native event listeners. After closing the loopback metadata server, synthetic staged bytes are read twice, atomically replaced with another version, then consumed. Each mutation delivers a notification whose callback reads the authoritative new state. No installer download or installation is performed.",
+  "redactions": "Repository/Python installation paths replaced. Text uses UTF-8, LF and normalized trailing whitespace. Native bytes and browser account records are synthetic."
+}

@@ -1,0 +1,49 @@
+diff --git a/web/src-tauri/src/main.rs b/web/src-tauri/src/main.rs
+index 803bd99d..091ad9f5 100644
+--- a/web/src-tauri/src/main.rs
++++ b/web/src-tauri/src/main.rs
+@@ -310,0 +311,6 @@ fn package_prepared(app: AppHandle) -> Option<String> {
++fn replace_prepared(app: &AppHandle, value: Option<(Update, Vec<u8>)>) -> Option<(Update, Vec<u8>)> {
++    let previous = std::mem::replace(&mut *app.state::<PreparedUpdate>().0.lock().unwrap(), value);
++    let _ = app.emit("package-prepared", ());
++    previous
++}
++
+@@ -337 +342,0 @@ async fn package_prepare(app: AppHandle, version: String) -> Result<(), String>
+-        app.state::<PreparedUpdate>().0.lock().unwrap().take();
+@@ -350 +355 @@ async fn package_prepare(app: AppHandle, version: String) -> Result<(), String>
+-        app.state::<PreparedUpdate>().0.lock().unwrap().replace((update, bytes));
++        replace_prepared(&app, Some((update, bytes)));
+@@ -361 +366 @@ async fn package_install(app: AppHandle, version: String) -> Result<(), String>
+-        let (update, bytes) = app.state::<PreparedUpdate>().0.lock().unwrap().take()
++        let (update, bytes) = replace_prepared(&app, None)
+diff --git a/web/src-tauri/src/tests.rs b/web/src-tauri/src/tests.rs
+index e5281b77..0e6f9a16 100644
+--- a/web/src-tauri/src/tests.rs
++++ b/web/src-tauri/src/tests.rs
+@@ -1,0 +2 @@ use super::*;
++use tauri::Listener;
+@@ -31,2 +32,9 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
+-    // Seed synthetic bytes after metadata parsing to exercise the reader independently of downloads.
+-    app.state::<PreparedUpdate>().0.lock().unwrap().replace((update, b"fixture payload".to_vec()));
++    // Seed synthetic bytes after metadata parsing to exercise cache notifications independently of downloads.
++    let (sent, received) = std::sync::mpsc::channel();
++    let reader = app.handle().clone();
++    let listener = app.listen("package-prepared", move |_| {
++        sent.send(package_prepared(reader.clone())).unwrap();
++    });
++    let mut newer = update.clone();
++    replace_prepared(app.handle(), Some((update, b"fixture payload".to_vec())));
++    assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), Some("9.0.1".into()));
+@@ -36 +44,2 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
+-    let (update, bytes) = app.state::<PreparedUpdate>().0.lock().unwrap().take().unwrap();
++    newer.version = "9.0.2".into();
++    let (update, bytes) = replace_prepared(app.handle(), Some((newer, b"new fixture payload".to_vec()))).unwrap();
+@@ -38,0 +48,5 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
++    assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), Some("9.0.2".into()));
++    assert_eq!(package_prepared(app.handle().clone()), Some("9.0.2".into()));
++    let (_, bytes) = replace_prepared(app.handle(), None).unwrap();
++    assert_eq!(bytes, b"new fixture payload");
++    assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), None);
+@@ -39,0 +54 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
++    app.unlisten(listener);

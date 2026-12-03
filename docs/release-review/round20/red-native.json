@@ -1,0 +1,24 @@
+{
+  "testedCommit": "4abf711c139c9787ed0587e01e91ad278b881860",
+  "host": "Windows-11-10.0.26200-SP0",
+  "argv": [
+    "cargo",
+    "test",
+    "--offline",
+    "--locked",
+    "--manifest-path",
+    "web/src-tauri/Cargo.toml",
+    "-j",
+    "1",
+    "prepared_version_reads_preserve_the_native_cache_offline",
+    "--",
+    "--nocapture"
+  ],
+  "startedAt": "2026-12-03T21:57:41.002458+00:00",
+  "finishedAt": "2026-12-03T21:58:04.426978+00:00",
+  "exitCode": 101,
+  "expected": "Regression fails before production correction",
+  "stdout": "docs/release-review/round20/red-native.log",
+  "stdoutSha256": "2906e2220d2c80e9271cf0bdd34f69a81d5d569be2bedcfc18e119bbcc6f5d7f",
+  "browserBuild": null
+}

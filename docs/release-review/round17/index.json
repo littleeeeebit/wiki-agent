@@ -1,0 +1,153 @@
+{
+  "testedCommit": "e2bd42c1f66cc0760cd735b1a34e6fd48d5d84e5",
+  "reviewedCommit": "644e45872007d5a922068036b7b199d1ecb368ed",
+  "specRevision": 4,
+  "testedTree": "30175b4a64c5e9e47229538cc9f979013acb087e",
+  "recordedAt": "2026-12-03T10:23:01.508848+00:00",
+  "host": "Windows-11-10.0.26200-SP0",
+  "execution": [
+    "docs/release-review/round17/offline-execution.json",
+    "docs/release-review/round17/browser-execution.json"
+  ],
+  "observations": [
+    {
+      "trigger": "manual",
+      "discoveryErrorVisible": true,
+      "installVisible": true,
+      "installEnabled": true,
+      "prepareCalls": 1
+    },
+    {
+      "trigger": "hourly",
+      "discoveryErrorVisible": true,
+      "installVisible": true,
+      "installEnabled": true,
+      "prepareCalls": 1
+    },
+    {
+      "discoveredVersion": "0.1.8",
+      "installedVersion": "0.1.7",
+      "cancelPreservedPreparedInstaller": true,
+      "installCalls": [
+        {
+          "command": "package_install",
+          "args": {
+            "version": "0.1.7"
+          }
+        }
+      ]
+    }
+  ],
+  "browserContext": {
+    "browserName": "chromium",
+    "sdkLanguage": "python",
+    "platform": "win32",
+    "version": 8
+  },
+  "regression": {
+    "beforeFix": "The new preferences regression failed at Install visibility after the manual feed error against the original frontend. The page still showed completed signature verification.",
+    "afterFix": "Manual and hourly discovery failures each leave Install visible and enabled without another preparation. Discovery of 0.1.8 preserves the verified 0.1.7 selection through cancellation and confirmed install.",
+    "relatedLocations": {
+      "discoveryErrorHandlers": 2,
+      "installVisibilityCondition": 1
+    }
+  },
+  "reuse": "See reuse-inputs.json for full per-file Git identities through the reviewed and tested heads, and exact approval-handler source hashes. Historical native and public observations retain their original build identities. Current browser behavior is newly executed.",
+  "approvalAndWaivers": "Owner-approved v0.1.18 publication from 217e498c. Owner waived fresh Windows/Android installation, live Windows installer execution and automatic restart for v0.1.18. The phone system installation, pairing and network-switch reports retain the round6/round8 identities.",
+  "evidenceFollowup": "Follow-up commits change only this evidence directory. All tested source and fixture inputs are pinned by tested-inputs.json. Final server verification remains pending.",
+  "artifacts": [
+    {
+      "path": "docs/release-review/round17/browser-execution.json",
+      "sha256": "3bc62fd97ed81b29508979331c7e750843e70a7564ab9e854929f589f7d2b428",
+      "bytes": 2091
+    },
+    {
+      "path": "docs/release-review/round17/browser-trace.zip",
+      "sha256": "747da7a30ff1b1448af068c95ffc145d4ea99a9f702e7e055a1be811c426112c",
+      "bytes": 70877
+    },
+    {
+      "path": "docs/release-review/round17/browser.trace",
+      "sha256": "81b63a09d8c586d62fd1b97e52e7f8b16d7364390397f000f3316ea966f60e32",
+      "bytes": 353083
+    },
+    {
+      "path": "docs/release-review/round17/build-inventory.json",
+      "sha256": "d6502adfacd5b3305d097bf8893875d642699f96d666cd78fc753277e37e4dd8",
+      "bytes": 38442
+    },
+    {
+      "path": "docs/release-review/round17/measurements.json",
+      "sha256": "25b85df5ceffeea69a8f05934211f0c248fd389ea6b410ae1507ea690fb4801d",
+      "bytes": 1987
+    },
+    {
+      "path": "docs/release-review/round17/offline-execution.json",
+      "sha256": "ec69c9cc62cd936388c5d6a5c9f557dbc00b0f2323c22f911527c3933c44807b",
+      "bytes": 1735
+    },
+    {
+      "path": "docs/release-review/round17/phone-api-input.diff",
+      "sha256": "cf9c0810806ed8a2e8fc2e5f9c1ca736761d4c362b7110d98701f494c38ef9d9",
+      "bytes": 2117
+    },
+    {
+      "path": "docs/release-review/round17/preferences-browser.log",
+      "sha256": "8b5c0885c488fa9998e7ca88e375697bb440498655a09ab4374f68b3ba8e7043",
+      "bytes": 148
+    },
+    {
+      "path": "docs/release-review/round17/release-pytest.log",
+      "sha256": "4eba233a8618d10a07497dd27e9742d057a142b801258376e947a22b84862fbe",
+      "bytes": 258
+    },
+    {
+      "path": "docs/release-review/round17/release-pytest.xml",
+      "sha256": "ace00ac2424ceb4ed4756de0a535da5a0a8014dfbd6551bacd71506fa3e51ae6",
+      "bytes": 11221
+    },
+    {
+      "path": "docs/release-review/round17/reuse-inputs.json",
+      "sha256": "ccfc95c562974690d1c0754cf848cd9b626da61d1a5bc3059bceb3aa86c0145f",
+      "bytes": 32805
+    },
+    {
+      "path": "docs/release-review/round17/shell-pytest.log",
+      "sha256": "4e15def63eb7f04dcbd382b6333a74f8d5e8773fad648bac8eedd5985e9923d0",
+      "bytes": 174
+    },
+    {
+      "path": "docs/release-review/round17/shell-pytest.xml",
+      "sha256": "099486eb538297ffdb7c4d1d67af5d9feb0889edbcade208fad978d1991a8350",
+      "bytes": 1125
+    },
+    {
+      "path": "docs/release-review/round17/tested-inputs.json",
+      "sha256": "971935044da66d03d4466d11c82865ba17f24db2c34fd282e57f3fdfbee26c0c",
+      "bytes": 17660
+    },
+    {
+      "path": "docs/release-review/round17/update-observations.json",
+      "sha256": "3417a64003fe73f16b28bd25d113839377c94916131c61377b0c40596f3456cf",
+      "bytes": 558
+    },
+    {
+      "path": "docs/release-review/round17/web-build.log",
+      "sha256": "1a6187c1a3367e70273de589ae9e74806e07efeafdf936813e163ef8fafcb332",
+      "bytes": 9355
+    },
+    {
+      "path": "docs/release-review/round17/web-lint.log",
+      "sha256": "3dad8d157542d4e163abd2ebea1267155b51c8c74c3b9473d1a631271a30e8df",
+      "bytes": 10216
+    }
+  ],
+  "node": "v24.18.0",
+  "browserScope": "Fresh production frontend served over loopback in headless Chromium 149.0.7827.55. Native updater IPC is simulated. The trace contains the real browser actions and assertions. Historical native receipts cover unchanged native updater inputs; this browser run launches no Windows installer.",
+  "offlineObserved": {
+    "catalogueTests": 6,
+    "releaseAndroidMobileAndWindowsQueueTests": 80,
+    "unreadableCatalogueFallbackCases": 2
+  },
+  "artifactDigestConvention": "SHA-256 of UTF-8, LF text or unmodified binary bytes, verified against the Git index before commit. The API input diff uses zero context. Capture redactions and build-log trailing whitespace normalization are documented in the execution records."
+}

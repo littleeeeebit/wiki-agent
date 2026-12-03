@@ -1,0 +1,10 @@
+   Compiling wiki-agent v0.1.0 (<repo>\web\src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.80s
+     Running unittests src\main.rs (web\src-tauri\target\debug\deps\wiki_agent-8e781d5ea548c2b6.exe)
+
+running 1 test
+[[33mWARNING[0m] The updater endpoint "http://127.0.0.1:56639/release.json" doesn't use `https` protocol. This is allowed in development but will fail in release builds.
+[[33mWARNING[0m] if this is a desired behavior, you can enable `dangerousInsecureTransportProtocol` in the plugin configuration
+test tests::prepared_version_reads_preserve_the_native_cache_offline ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s

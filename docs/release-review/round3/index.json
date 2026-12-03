@@ -1,0 +1,92 @@
+{
+  "testedHead": "e0a5b310a38fb911008b13892702de67a976b68d",
+  "releaseSource": "217e498c1e354d0cb5594028845b1180d058421c",
+  "binding": "The evidence commit changes only documentation and execution attachments.",
+  "artifactSource": "Captured by the implementation session. The local review server did not execute or independently sign these runs.",
+  "impactComparison": {
+    "command": "git diff --exit-code 217e498c e0a5b31 -- android web tool/main tool/common tool/agent requirements-chat.txt requirements-hooks.txt",
+    "exitCode": 0
+  },
+  "offline": {
+    "python": "3.13.9",
+    "command": "python -m pytest -q tool/test_android_shell.py tool/test_build_public_release.py tool/test_mobile.py",
+    "exitCode": 0,
+    "junit": {
+      "tests": "38",
+      "failures": "0",
+      "errors": "0",
+      "skipped": "0",
+      "time": "8.950"
+    }
+  },
+  "api": {
+    "case": "test_public_verifier_uses_anonymous_http_for_inventory_and_both_feeds",
+    "environment": "Isolated loopback HTTP fixture",
+    "requests": 11,
+    "authorizationHeaders": 0,
+    "allHttpStatus": 200
+  },
+  "browser": {
+    "case": "web/tests/preferences_browser.py",
+    "version": "158.0.8127.37",
+    "environment": "Headless Chrome with loopback-only UI fixtures and simulated native IPC",
+    "packagedVersion": "0.1.18",
+    "indexSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+    "scriptsInventorySha256": "25a6debe6b5079fe1b5ee656054e784c80a3532c038d3e39b435deecc136b7d1",
+    "completedActions": 12
+  },
+  "native": {
+    "environment": "Windows 10.0.26200, actual WebView2 with disposable profile",
+    "exitCode": 0,
+    "approvedExecutableSha256": {
+      "0.1.16": "0d9070583d44a31b494c1cc63b5c6b89113e5b16f5e53f8046a89e82f7aca8f5",
+      "0.1.17": "d9230d39a937bab239c8f08b5e6f080a5c4c529faabbccae9cd53fc3ac1eb989"
+    },
+    "capturedStdout": [
+      "0.1.16 saved setting and read sample record, then exited cleanly.",
+      "{\"versions\": [\"0.1.16\", \"0.1.17\"], \"revision\": \"217e498c1e354d0cb5594028845b1180d058421c\", \"windowsImagesMatchedReceipts\": true, \"olderClosedCleanly\": true, \"newerStarted\": true, \"settingsSurvived\": true, \"taskRecordSurvived\": true, \"installerInvoked\": false}"
+    ]
+  },
+  "hostPolicy": {
+    "test": "test_local_review_uses_supplied_artifacts_without_cloud_receipts",
+    "cases": [
+      "implicit local",
+      "local",
+      "external"
+    ],
+    "passed": 3,
+    "asserted": "All four evidence obligations remain selected. No Cloud catalog is called. The generated instructions direct the reviewer to cited artifacts."
+  },
+  "redactions": "JUnit XML omits the machine hostname. The Playwright extract retains all matching before and after records, including timings and selectors. Other events, browser identifiers, request bodies and machine paths are omitted. Native receipt content is unchanged.",
+  "artifacts": {
+    "pytest.xml": {
+      "path": "docs/release-review/round3/pytest.xml",
+      "sha256": "fa20286eb17d409d9e89fcbee31ffbd612a1ddeb6236ea420a34cbecd3f8984d"
+    },
+    "review-mode.xml": {
+      "path": "docs/release-review/round3/review-mode.xml",
+      "sha256": "d059f87d88031017bb5a1b716cf3b338c0dbc8476c7586dc247229315e88cfe9"
+    },
+    "native-receipt.json": {
+      "path": "docs/release-review/round3/native-receipt.json",
+      "sha256": "bb63c40eb91f1ad2c6f78f319982dc523a0ab141314b7ca8a17117ac586d0e4d"
+    },
+    "playwright-trace.jsonl": {
+      "path": "docs/release-review/round3/playwright-trace.jsonl",
+      "sha256": "8b046498ecdd20b69930c9022041dee492820f81d6f60a1fbeb7502afc80b1a8"
+    },
+    "api-requests.jsonl": {
+      "path": "docs/release-review/round3/api-requests.jsonl",
+      "sha256": "4f9015f44beca0607292e0f7d1d90a9de162fb19e1060af257dc606767cd5caf"
+    }
+  },
+  "reused": {
+    "priorCaptureIndex": "docs/release-review-captures.json",
+    "productionAndPhoneRevision": "217e498c1e354d0cb5594028845b1180d058421c",
+    "ownerReports": [],
+    "ownerWaivers": [
+      "Fresh Windows and Android installation acceptance",
+      "Live Windows installer execution and automatic restart"
+    ]
+  }
+}

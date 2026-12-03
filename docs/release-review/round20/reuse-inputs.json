@@ -1,0 +1,502 @@
+{
+  "groups": [
+    {
+      "flow": "anonymous release verification",
+      "previousReceipt": "docs/release-review/round13/api.json",
+      "previousComparison": "docs/release-review/round19/reuse-inputs.json",
+      "fromTestedCommit": "e620c1d6555535e1bb30b9f9765e106d4b50cfb2",
+      "testedCommit": "03c0874264af61287bb228645f6cb2b1347ed720",
+      "changedInputs": [],
+      "inputs": [
+        {
+          "path": "requirements-chat.txt",
+          "previousBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214",
+          "currentBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214"
+        },
+        {
+          "path": "requirements-dev.txt",
+          "previousBlob": "6eee0a18eeb948b2154c33d28e2e1fb31bf677b5",
+          "currentBlob": "6eee0a18eeb948b2154c33d28e2e1fb31bf677b5"
+        },
+        {
+          "path": "tool/build_desktop.py",
+          "previousBlob": "61b4bcc4e160a9e632938c69de4f708a37c41568",
+          "currentBlob": "61b4bcc4e160a9e632938c69de4f708a37c41568"
+        },
+        {
+          "path": "tool/build_public_release.py",
+          "previousBlob": "7883941b570ed3b4234ebeaeefae241f9fbc21b9",
+          "currentBlob": "7883941b570ed3b4234ebeaeefae241f9fbc21b9"
+        },
+        {
+          "path": "tool/common/process.py",
+          "previousBlob": "00dafdd1be3b2227464a9b1ce84274067ab863c9",
+          "currentBlob": "00dafdd1be3b2227464a9b1ce84274067ab863c9"
+        },
+        {
+          "path": "tool/main/release.py",
+          "previousBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c",
+          "currentBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c"
+        },
+        {
+          "path": "tool/test_build_public_release.py",
+          "previousBlob": "7a38c8784b0a9fc9520c1bab4f556db9218c5836",
+          "currentBlob": "7a38c8784b0a9fc9520c1bab4f556db9218c5836"
+        },
+        {
+          "path": "tool/verify.py",
+          "previousBlob": "39c712e6509d05f0bb193c3675830370df5dd823",
+          "currentBlob": "39c712e6509d05f0bb193c3675830370df5dd823"
+        }
+      ],
+      "scope": "Reused under original environment and artifact identities. All selected input bytes match the prior tested source."
+    },
+    {
+      "flow": "Windows native updater handlers and build inputs",
+      "previousReceipt": "docs/release-review/round13/index.json",
+      "previousComparison": "docs/release-review/round19/reuse-inputs.json",
+      "fromTestedCommit": "e620c1d6555535e1bb30b9f9765e106d4b50cfb2",
+      "testedCommit": "03c0874264af61287bb228645f6cb2b1347ed720",
+      "changedInputs": [
+        "web/src-tauri/src/main.rs"
+      ],
+      "inputs": [
+        {
+          "path": "requirements-chat.txt",
+          "previousBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214",
+          "currentBlob": "6ca87bfd00d6b983fc252aff2aa5f50ff1378214"
+        },
+        {
+          "path": "tool/main/release.py",
+          "previousBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c",
+          "currentBlob": "ac6cb70be3f4fe581f523401d5fc25da119fda0c"
+        },
+        {
+          "path": "web/package-lock.json",
+          "previousBlob": "9c35bd8cba24f9b6f5159135b14b8c144c2c8a72",
+          "currentBlob": "9c35bd8cba24f9b6f5159135b14b8c144c2c8a72"
+        },
+        {
+          "path": "web/package.json",
+          "previousBlob": "045a42f6baecd76012d6f3302a1003ff4eb8de87",
+          "currentBlob": "045a42f6baecd76012d6f3302a1003ff4eb8de87"
+        },
+        {
+          "path": "web/src-tauri/Cargo.lock",
+          "previousBlob": "18616072020397c43afe429b696699443fbf22bb",
+          "currentBlob": "18616072020397c43afe429b696699443fbf22bb"
+        },
+        {
+          "path": "web/src-tauri/Cargo.toml",
+          "previousBlob": "3fcbef709ada5ab7bd89ce8693c6904b8b84bf64",
+          "currentBlob": "3fcbef709ada5ab7bd89ce8693c6904b8b84bf64"
+        },
+        {
+          "path": "web/src-tauri/build.rs",
+          "previousBlob": "5e5b607eae7e863c0950becafa5c1c2fcdd0d186",
+          "currentBlob": "5e5b607eae7e863c0950becafa5c1c2fcdd0d186"
+        },
+        {
+          "path": "web/src-tauri/capabilities/default.json",
+          "previousBlob": "db075761187d3ed23c097a48566b97b31248dc19",
+          "currentBlob": "db075761187d3ed23c097a48566b97b31248dc19"
+        },
+        {
+          "path": "web/src-tauri/capabilities/update-install.json",
+          "previousBlob": "9221e9ed6d306572722939bf8ca5a05ad455973a",
+          "currentBlob": "9221e9ed6d306572722939bf8ca5a05ad455973a"
+        },
+        {
+          "path": "web/src-tauri/icons/128x128.png",
+          "previousBlob": "f4fda8f64cc4d238ccaa6a73e54b6227b089d4f4",
+          "currentBlob": "f4fda8f64cc4d238ccaa6a73e54b6227b089d4f4"
+        },
+        {
+          "path": "web/src-tauri/icons/32x32.png",
+          "previousBlob": "0ca6ef0fd99de25e99f608ffaab99f2f9feb453a",
+          "currentBlob": "0ca6ef0fd99de25e99f608ffaab99f2f9feb453a"
+        },
+        {
+          "path": "web/src-tauri/icons/icon.ico",
+          "previousBlob": "862c03b123d70b55da93518c5d05fbff1bfefbe3",
+          "currentBlob": "862c03b123d70b55da93518c5d05fbff1bfefbe3"
+        },
+        {
+          "path": "web/src-tauri/icons/icon.png",
+          "previousBlob": "fb3fa39be1b64accdc4978836b2359b3c7598393",
+          "currentBlob": "fb3fa39be1b64accdc4978836b2359b3c7598393"
+        },
+        {
+          "path": "web/src-tauri/src/main.rs",
+          "previousBlob": "091ad9f57f355f2e0a160319ea327e26e5dcc857",
+          "currentBlob": "78ce38324f8917d7da8d2d678f0b3981a938c6a2"
+        },
+        {
+          "path": "web/src-tauri/tauri.conf.json",
+          "previousBlob": "70778817d9890e532ac2a4c22386f813e2129311",
+          "currentBlob": "70778817d9890e532ac2a4c22386f813e2129311"
+        }
+      ],
+      "scope": "Only installation cache consumption changes: compare the requested version and take under one lock, notifying only a matching consumption. Current command-level tests cover refusals and post-consumption failure."
+    },
+    {
+      "flow": "Android staged APK identity and interrupted-transfer recovery",
+      "previousReceipt": "docs/release-review/round10/verification.json",
+      "previousComparison": "docs/release-review/round19/reuse-inputs.json",
+      "fromTestedCommit": "e620c1d6555535e1bb30b9f9765e106d4b50cfb2",
+      "testedCommit": "03c0874264af61287bb228645f6cb2b1347ed720",
+      "changedInputs": [],
+      "inputs": [
+        {
+          "path": "android/app/build.gradle",
+          "previousBlob": "e3c180acc60930453407c4827752c1d939fca93c",
+          "currentBlob": "e3c180acc60930453407c4827752c1d939fca93c"
+        },
+        {
+          "path": "android/app/src/main/AndroidManifest.xml",
+          "previousBlob": "7e8b18c758b553e91a23af0a7bb1488fb43d1458",
+          "currentBlob": "7e8b18c758b553e91a23af0a7bb1488fb43d1458"
+        },
+        {
+          "path": "android/app/src/main/java/dev/wikiagent/mobile/AndroidUpdate.java",
+          "previousBlob": "80acb495680dbcc59a44e14cbf7532d584ea3ea0",
+          "currentBlob": "80acb495680dbcc59a44e14cbf7532d584ea3ea0"
+        },
+        {
+          "path": "android/app/src/main/java/dev/wikiagent/mobile/MainActivity.java",
+          "previousBlob": "61fda43716f6e1a7d7827b96a7ee7a9a574653b2",
+          "currentBlob": "61fda43716f6e1a7d7827b96a7ee7a9a574653b2"
+        },
+        {
+          "path": "android/app/src/main/java/dev/wikiagent/mobile/PairingLink.java",
+          "previousBlob": "4c7c8f56d9a1dae5d0a11670f06205a53478370d",
+          "currentBlob": "4c7c8f56d9a1dae5d0a11670f06205a53478370d"
+        },
+        {
+          "path": "android/app/src/main/java/dev/wikiagent/mobile/ScreenMode.java",
+          "previousBlob": "e10650262609caa6dbcbfcc23a6affce53fcdf0a",
+          "currentBlob": "e10650262609caa6dbcbfcc23a6affce53fcdf0a"
+        },
+        {
+          "path": "android/app/src/main/res/drawable-nodpi/app_icon.png",
+          "previousBlob": "63e0320052943ece0fc4a019df32a40741b99a53",
+          "currentBlob": "63e0320052943ece0fc4a019df32a40741b99a53"
+        },
+        {
+          "path": "android/app/src/main/res/values/styles.xml",
+          "previousBlob": "f431c23fa7c2453b86313f3f1de7175aeb102fa4",
+          "currentBlob": "f431c23fa7c2453b86313f3f1de7175aeb102fa4"
+        },
+        {
+          "path": "android/app/src/main/res/xml/data_extraction_rules.xml",
+          "previousBlob": "b853a8d2452fe340b2e07d1899f3437e49fb123b",
+          "currentBlob": "b853a8d2452fe340b2e07d1899f3437e49fb123b"
+        },
+        {
+          "path": "android/app/src/main/res/xml/update_paths.xml",
+          "previousBlob": "b13ea54a8e3298cde71eea97d564590ac8f3a3fe",
+          "currentBlob": "b13ea54a8e3298cde71eea97d564590ac8f3a3fe"
+        },
+        {
+          "path": "android/app/src/test/java/dev/wikiagent/mobile/AndroidUpdateTest.java",
+          "previousBlob": "3c2e67cd0f0fa4a88235c1c54c57f136cfb170a1",
+          "currentBlob": "3c2e67cd0f0fa4a88235c1c54c57f136cfb170a1"
+        },
+        {
+          "path": "android/app/src/test/java/dev/wikiagent/mobile/PairingLinkTest.java",
+          "previousBlob": "206f80bc3005c68992ddfa0c9d36ab9e9cf93c68",
+          "currentBlob": "206f80bc3005c68992ddfa0c9d36ab9e9cf93c68"
+        },
+        {
+          "path": "android/app/src/test/java/dev/wikiagent/mobile/ScreenModeTest.java",
+          "previousBlob": "89e7ba230e42586085ff4da032f98d55d1b68114",
+          "currentBlob": "89e7ba230e42586085ff4da032f98d55d1b68114"
+        },
+        {
+          "path": "android/build.gradle",
+          "previousBlob": "13fb356d6fb6eadbc183503609afa46dfa58d7f7",
+          "currentBlob": "13fb356d6fb6eadbc183503609afa46dfa58d7f7"
+        },
+        {
+          "path": "android/gradle.properties",
+          "previousBlob": "18825f968c6a47c3e86e7dea7949d0f3f842bab2",
+          "currentBlob": "18825f968c6a47c3e86e7dea7949d0f3f842bab2"
+        },
+        {
+          "path": "android/gradle/wrapper/gradle-wrapper.jar",
+          "previousBlob": "a4b76b9530d66f5e68d973ea569d8e19de379189",
+          "currentBlob": "a4b76b9530d66f5e68d973ea569d8e19de379189"
+        },
+        {
+          "path": "android/gradle/wrapper/gradle-wrapper.properties",
+          "previousBlob": "9715a887c231e07811ca44c3fa367faac26604a4",
+          "currentBlob": "9715a887c231e07811ca44c3fa367faac26604a4"
+        },
+        {
+          "path": "android/gradlew",
+          "previousBlob": "f5feea6d6b116baaca5a2642d4d9fa1f47d574a7",
+          "currentBlob": "f5feea6d6b116baaca5a2642d4d9fa1f47d574a7"
+        },
+        {
+          "path": "android/gradlew.bat",
+          "previousBlob": "9d21a21834d5195c278ba17baec3115b2aaab06e",
+          "currentBlob": "9d21a21834d5195c278ba17baec3115b2aaab06e"
+        },
+        {
+          "path": "android/release-signing.sha256",
+          "previousBlob": "f9b229c933a23f14730d578d53e46fe1d2fdf773",
+          "currentBlob": "f9b229c933a23f14730d578d53e46fe1d2fdf773"
+        },
+        {
+          "path": "android/settings.gradle",
+          "previousBlob": "20ab747fbf53dd1334831af1ac7786751b8feb9f",
+          "currentBlob": "20ab747fbf53dd1334831af1ac7786751b8feb9f"
+        },
+        {
+          "path": "android/tauri/Cargo.lock",
+          "previousBlob": "d39b5c70700c6c0c5bd4166a44f9aea197da10a3",
+          "currentBlob": "d39b5c70700c6c0c5bd4166a44f9aea197da10a3"
+        },
+        {
+          "path": "android/tauri/Cargo.toml",
+          "previousBlob": "41403d97ea9b2196df5052169541f55c308ef4ec",
+          "currentBlob": "41403d97ea9b2196df5052169541f55c308ef4ec"
+        },
+        {
+          "path": "android/tauri/build.rs",
+          "previousBlob": "99530f0704f7a5039ef8efd24075c5d07e5b08a4",
+          "currentBlob": "99530f0704f7a5039ef8efd24075c5d07e5b08a4"
+        },
+        {
+          "path": "android/tauri/src/lib.rs",
+          "previousBlob": "04b9ba5833f9668ecaff7a386995f7c0c3282850",
+          "currentBlob": "04b9ba5833f9668ecaff7a386995f7c0c3282850"
+        },
+        {
+          "path": "android/tauri/tauri.conf.json",
+          "previousBlob": "f442b19b58a5a4464f32dd4bde01449c39f89ec2",
+          "currentBlob": "f442b19b58a5a4464f32dd4bde01449c39f89ec2"
+        },
+        {
+          "path": "tool/build_android.ps1",
+          "previousBlob": "741164b2fa444f04b2fc9b077b3bd897647a1f31",
+          "currentBlob": "741164b2fa444f04b2fc9b077b3bd897647a1f31"
+        },
+        {
+          "path": "tool/build_android_rust.ps1",
+          "previousBlob": "215ba28a50354db831419d20616fef7ec08fb4e9",
+          "currentBlob": "215ba28a50354db831419d20616fef7ec08fb4e9"
+        }
+      ],
+      "scope": "Reused under original environment and artifact identities. All selected input bytes match the prior tested source."
+    },
+    {
+      "flow": "Windows watcher teardown",
+      "previousReceipt": "docs/release-review/round15/index.json",
+      "previousComparison": "docs/release-review/round19/reuse-inputs.json",
+      "fromTestedCommit": "e620c1d6555535e1bb30b9f9765e106d4b50cfb2",
+      "testedCommit": "03c0874264af61287bb228645f6cb2b1347ed720",
+      "changedInputs": [],
+      "inputs": [
+        {
+          "path": "tool/main/oneshot_owner_data.py",
+          "previousBlob": "14831101341b70b6d9e05065790bb9ceb847bc14",
+          "currentBlob": "14831101341b70b6d9e05065790bb9ceb847bc14"
+        },
+        {
+          "path": "tool/owner_data.py",
+          "previousBlob": "b7e9055503b0557bc336c04cc76a15b88f92c56b",
+          "currentBlob": "b7e9055503b0557bc336c04cc76a15b88f92c56b"
+        },
+        {
+          "path": "tool/test_oneshot_build.py",
+          "previousBlob": "782abdab9d416519f19654903bfe9ff9e9270e5c",
+          "currentBlob": "782abdab9d416519f19654903bfe9ff9e9270e5c"
+        },
+        {
+          "path": "tool/test_oneshot_front_build.py",
+          "previousBlob": "9db4204fc42c252d60a3878b1076def22af0b1a1",
+          "currentBlob": "9db4204fc42c252d60a3878b1076def22af0b1a1"
+        },
+        {
+          "path": "tool/test_oneshot_owner_data.py",
+          "previousBlob": "c037fdeff6bc84a05cb9bde76d3d89a4393a0f1f",
+          "currentBlob": "c037fdeff6bc84a05cb9bde76d3d89a4393a0f1f"
+        },
+        {
+          "path": "tool/test_oneshot_spec.py",
+          "previousBlob": "68af406120103ac01ec9287f61eb246bcfdf7a1c",
+          "currentBlob": "68af406120103ac01ec9287f61eb246bcfdf7a1c"
+        }
+      ],
+      "scope": "Reused under original environment and artifact identities. All selected input bytes match the prior tested source."
+    },
+    {
+      "flow": "physical-phone transport and draft input",
+      "previousReceipt": "docs/release-review/round8/phone-approval-reconnect.json",
+      "previousComparison": "docs/release-review/round19/reuse-inputs.json",
+      "fromTestedCommit": "e620c1d6555535e1bb30b9f9765e106d4b50cfb2",
+      "testedCommit": "03c0874264af61287bb228645f6cb2b1347ed720",
+      "changedInputs": [],
+      "inputs": [
+        {
+          "path": "tool/main/mobile.py",
+          "previousBlob": "986f24bd145067bdb9e5e657b2aa3d20c71e4455",
+          "currentBlob": "986f24bd145067bdb9e5e657b2aa3d20c71e4455"
+        },
+        {
+          "path": "tool/main/mobile_transport.py",
+          "previousBlob": "5939587d60157c477782936319662475cd2cb504",
+          "currentBlob": "5939587d60157c477782936319662475cd2cb504"
+        },
+        {
+          "path": "web/src/components/Composer.tsx",
+          "previousBlob": "4d6ad2dd98b5ad8934efd11bded9e60e3df1ee59",
+          "currentBlob": "4d6ad2dd98b5ad8934efd11bded9e60e3df1ee59"
+        },
+        {
+          "path": "web/src/lib/api.ts",
+          "previousBlob": "6acbbc175da535759b72bf43b5fbb70d0149d0c7",
+          "currentBlob": "6acbbc175da535759b72bf43b5fbb70d0149d0c7"
+        },
+        {
+          "path": "web/src/lib/mobile.ts",
+          "previousBlob": "f20a618cef1b24891abf54367e61b7b88e437e0d",
+          "currentBlob": "f20a618cef1b24891abf54367e61b7b88e437e0d"
+        }
+      ],
+      "scope": "Reused under original environment and artifact identities. All selected input bytes match the prior tested source."
+    },
+    {
+      "flow": "worktree catalogue regression inputs",
+      "previousReceipt": "docs/release-review/round17/shell-pytest.xml",
+      "previousComparison": "docs/release-review/round19/reuse-inputs.json",
+      "fromTestedCommit": "e620c1d6555535e1bb30b9f9765e106d4b50cfb2",
+      "testedCommit": "03c0874264af61287bb228645f6cb2b1347ed720",
+      "changedInputs": [],
+      "inputs": [
+        {
+          "path": "conftest.py",
+          "previousBlob": "ec29f8f1d546837928ba39256fbfa7850c52785f",
+          "currentBlob": "ec29f8f1d546837928ba39256fbfa7850c52785f"
+        },
+        {
+          "path": "pytest.ini",
+          "previousBlob": "60f655ac8c1ce77c03e40854cd783ca8c9660ba4",
+          "currentBlob": "60f655ac8c1ce77c03e40854cd783ca8c9660ba4"
+        },
+        {
+          "path": "tool/common/powershell_syntax.py",
+          "previousBlob": "5ee5e19ce105e21be6c3390cbc43ae1625ade629",
+          "currentBlob": "5ee5e19ce105e21be6c3390cbc43ae1625ade629"
+        },
+        {
+          "path": "tool/common/shell.py",
+          "previousBlob": "352af1d5cf812492abddb6a1a5dbc8f1094cebe4",
+          "currentBlob": "352af1d5cf812492abddb6a1a5dbc8f1094cebe4"
+        },
+        {
+          "path": "tool/common/shell_catalogue.py",
+          "previousBlob": "554107867f92352668346ac257b31f6d08237d3b",
+          "currentBlob": "554107867f92352668346ac257b31f6d08237d3b"
+        },
+        {
+          "path": "tool/conftest.py",
+          "previousBlob": "cdaf042781bbb78731a5efc8b1b040c6ced6b471",
+          "currentBlob": "cdaf042781bbb78731a5efc8b1b040c6ced6b471"
+        },
+        {
+          "path": "tool/shell_lint.py",
+          "previousBlob": "5612365b3be2c2fd236b55ac348dd54a8ce79026",
+          "currentBlob": "5612365b3be2c2fd236b55ac348dd54a8ce79026"
+        },
+        {
+          "path": "tool/test_shell_lint.py",
+          "previousBlob": "8bafaac83be3dad3bea32caf9b0014150cb2cc25",
+          "currentBlob": "8bafaac83be3dad3bea32caf9b0014150cb2cc25"
+        }
+      ],
+      "scope": "Reused under original environment and artifact identities. All selected input bytes match the prior tested source."
+    }
+  ],
+  "unchangedNativeFunctions": [
+    {
+      "function": "validate_update",
+      "sha256ByCommit": {
+        "e620c1d6555535e1bb30b9f9765e106d4b50cfb2": "7892a8c43d930f8e62db7c39e646bb86f682409c306b733ae32b8f91bae257d1",
+        "78e010627c2138170312d4537dc89d5d907dd9a0": "7892a8c43d930f8e62db7c39e646bb86f682409c306b733ae32b8f91bae257d1",
+        "03c0874264af61287bb228645f6cb2b1347ed720": "7892a8c43d930f8e62db7c39e646bb86f682409c306b733ae32b8f91bae257d1"
+      }
+    },
+    {
+      "function": "pending_update",
+      "sha256ByCommit": {
+        "e620c1d6555535e1bb30b9f9765e106d4b50cfb2": "715e6a8e46047209e479c2bc9518c88e96bc8eca32ca4efe84c81a3804453643",
+        "78e010627c2138170312d4537dc89d5d907dd9a0": "715e6a8e46047209e479c2bc9518c88e96bc8eca32ca4efe84c81a3804453643",
+        "03c0874264af61287bb228645f6cb2b1347ed720": "715e6a8e46047209e479c2bc9518c88e96bc8eca32ca4efe84c81a3804453643"
+      }
+    },
+    {
+      "function": "package_recovery",
+      "sha256ByCommit": {
+        "e620c1d6555535e1bb30b9f9765e106d4b50cfb2": "0a148b69f0c9dde6178be9c5ec39098d1a6f4db991c13dcc655fa1d981adc5c0",
+        "78e010627c2138170312d4537dc89d5d907dd9a0": "0a148b69f0c9dde6178be9c5ec39098d1a6f4db991c13dcc655fa1d981adc5c0",
+        "03c0874264af61287bb228645f6cb2b1347ed720": "0a148b69f0c9dde6178be9c5ec39098d1a6f4db991c13dcc655fa1d981adc5c0"
+      }
+    },
+    {
+      "function": "package_update",
+      "sha256ByCommit": {
+        "e620c1d6555535e1bb30b9f9765e106d4b50cfb2": "8ab1031aac4c0a3914a507f673c798de2c00be8cc95f843af1ff494dc928320b",
+        "78e010627c2138170312d4537dc89d5d907dd9a0": "8ab1031aac4c0a3914a507f673c798de2c00be8cc95f843af1ff494dc928320b",
+        "03c0874264af61287bb228645f6cb2b1347ed720": "8ab1031aac4c0a3914a507f673c798de2c00be8cc95f843af1ff494dc928320b"
+      }
+    },
+    {
+      "function": "package_prepared",
+      "sha256ByCommit": {
+        "e620c1d6555535e1bb30b9f9765e106d4b50cfb2": "b6ce86f147885333e58d6c5bc9427fd03c73607b304a273128371becc6782784",
+        "78e010627c2138170312d4537dc89d5d907dd9a0": "b6ce86f147885333e58d6c5bc9427fd03c73607b304a273128371becc6782784",
+        "03c0874264af61287bb228645f6cb2b1347ed720": "b6ce86f147885333e58d6c5bc9427fd03c73607b304a273128371becc6782784"
+      }
+    },
+    {
+      "function": "package_prepare",
+      "sha256ByCommit": {
+        "e620c1d6555535e1bb30b9f9765e106d4b50cfb2": "9548e0ffd0087243a13089f16b3af9f435f8a8b7717490afa5bff2f4695a85ec",
+        "78e010627c2138170312d4537dc89d5d907dd9a0": "9548e0ffd0087243a13089f16b3af9f435f8a8b7717490afa5bff2f4695a85ec",
+        "03c0874264af61287bb228645f6cb2b1347ed720": "9548e0ffd0087243a13089f16b3af9f435f8a8b7717490afa5bff2f4695a85ec"
+      }
+    },
+    {
+      "function": "replace_prepared",
+      "sha256ByCommit": {
+        "e620c1d6555535e1bb30b9f9765e106d4b50cfb2": "1056703adf2cdcaecffc13ac4874138614b78d6931eda9f7e6ec13c45d99d2a5",
+        "78e010627c2138170312d4537dc89d5d907dd9a0": "1056703adf2cdcaecffc13ac4874138614b78d6931eda9f7e6ec13c45d99d2a5",
+        "03c0874264af61287bb228645f6cb2b1347ed720": "1056703adf2cdcaecffc13ac4874138614b78d6931eda9f7e6ec13c45d99d2a5"
+      }
+    },
+    {
+      "function": "stop_children",
+      "sha256ByCommit": {
+        "e620c1d6555535e1bb30b9f9765e106d4b50cfb2": "5a3d07b2719e9a5fce85663b18a0662a4bd3fbaf6e35efdfa88a3175df1bc4a2",
+        "78e010627c2138170312d4537dc89d5d907dd9a0": "5a3d07b2719e9a5fce85663b18a0662a4bd3fbaf6e35efdfa88a3175df1bc4a2",
+        "03c0874264af61287bb228645f6cb2b1347ed720": "5a3d07b2719e9a5fce85663b18a0662a4bd3fbaf6e35efdfa88a3175df1bc4a2"
+      }
+    },
+    {
+      "function": "stop_sidecar",
+      "sha256ByCommit": {
+        "e620c1d6555535e1bb30b9f9765e106d4b50cfb2": "b5fbd5bbdcb1ef07862f1cc651fafd084c23a124e5013580b229872ce01eb104",
+        "78e010627c2138170312d4537dc89d5d907dd9a0": "b5fbd5bbdcb1ef07862f1cc651fafd084c23a124e5013580b229872ce01eb104",
+        "03c0874264af61287bb228645f6cb2b1347ed720": "b5fbd5bbdcb1ef07862f1cc651fafd084c23a124e5013580b229872ce01eb104"
+      }
+    }
+  ],
+  "nativeHandlerImpact": {
+    "package_prepare": "Byte-identical to the prior tested source, including signature verification and retaining the old cache during replacement.",
+    "package_install": "The only change replaces unconditional take followed by filtering with compare-and-take under one lock and notification after consumption. Recovery markers, shutdown and installer invocation are identical. A refusal preserves both bytes and notification state.",
+    "scope": "Historical signed-package and physical-phone observations retain their own build identities. Current native coverage tests synthetic cache bytes and notifications, not a newly built installer."
+  },
+  "capabilitiesBuildRegistrationAndCargoLockUnchanged": true
+}

@@ -20,7 +20,7 @@ from guard import verdict
 from main import oneshot, oneshot_build, oneshot_front_build as front_build, oneshot_sheet as sheet, oneshot_spec, specs, work
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_look import FIRST, INDEX, MAIN, OPS, SERVE
-from test_oneshot_spec import DESIGN, PROFILE, fenced, world  # noqa: F401 — `world` is a fixture
+from test_oneshot_spec import DESIGN, PROFILE, fenced, owner_profile, world  # noqa: F401 — `world` is a fixture
 
 RUNNER = f'"{sys.executable}" -m pytest -p no:cacheprovider -q --junitxml={{report}}'
 GATE = RUNNER.replace("{report}", oneshot_build.REPORT)
@@ -223,7 +223,8 @@ def linked(tmp_path, monkeypatch):
     specs.save({"id": oneshot.BRANCH, "repo": "budget", "rev": 1, "goal": "가계부", "out": [], "done": [],
                 "worktree": str(tree), "branch": oneshot.BRANCH, "state": "작업 중", "history": [{"ts": 1, "state": "작업 중"}],
                 "oneshot": {"stage": "build-front", "spend": oneshot.ledger(None), "profile": PROFILE}})
-    with patch.object(oneshot, "RUNS", tmp_path / "oneshot"), patch.object(oneshot, "codex_role", lambda role="", store=None: False):
+    with patch.object(oneshot, "RUNS", tmp_path / "oneshot"), \
+         patch.object(oneshot, "codex_role", lambda role="", store=None: False), owner_profile(tmp_path):
         yield original, tree
 
 

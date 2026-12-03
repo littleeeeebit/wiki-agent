@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from common.process import background_options
 from common import errorlog
-from common.paths import RAW
+from common.paths import PACKAGED, RAW
 
 from . import mobile_transport, query
 
@@ -36,6 +36,7 @@ LOCAL = {"127.0.0.1", "localhost"}
 LIFETIME = 30 * 24 * 60 * 60
 # Not under artifacts/: after-merge clears that scratch directory (scratch_dirs).
 APK = RAW / "android" / "wiki-agent.apk"
+PUBLIC_ANDROID_RELEASE = "https://github.com/littleeeeebit/wiki-agent/releases/latest"
 router = APIRouter(prefix="/api/mobile")
 
 
@@ -92,7 +93,8 @@ class Companion:
     def status(self) -> dict:
         with self.lock:
             return {"local": True, "enabled": bool(self.origin) and not self.starting, "starting": self.starting,
-                    "origin": self.origin, "error": self.error, "progress": self.progress, "apk_available": APK.is_file()}
+                    "origin": self.origin, "error": self.error, "progress": self.progress, "apk_available": APK.is_file(),
+                    "apk_url": PUBLIC_ANDROID_RELEASE if PACKAGED else None}
 
     def wait_ready(self, process):
         # Printing an address precedes DNS propagation and connector readiness.

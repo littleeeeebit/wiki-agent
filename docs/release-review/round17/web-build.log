@@ -1,0 +1,117 @@
+
+> web@0.0.0 build
+> tsc -b && vite build
+
+vite v8.2.2 building client environment for production...
+transforming...
+✓ 4449 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                                           1.63 kB │ gzip:   0.74 kB
+dist/assets/index-DRZA6KsB.css                           93.19 kB │ gzip:  16.30 kB
+dist/assets/array-BifhSqXX.js                             0.10 kB │ gzip:   0.11 kB
+dist/assets/channel-DEMNT5mv.js                           0.11 kB │ gzip:   0.12 kB
+dist/assets/pie-XZMESJXO-BsDDaQji.js                      0.12 kB │ gzip:   0.12 kB
+dist/assets/info-OHQRW6UA-BV3lkg67.js                     0.12 kB │ gzip:   0.13 kB
+dist/assets/radar-ABXABTNO-Ckd48kYm.js                    0.12 kB │ gzip:   0.13 kB
+dist/assets/packet-JDAUHWVQ-k8-2hplI.js                   0.12 kB │ gzip:   0.13 kB
+dist/assets/cynefin-EF2NZ3EQ-DPJM66hB.js                  0.12 kB │ gzip:   0.13 kB
+dist/assets/treemap-SAJKECNS-DO3tXb10.js                  0.12 kB │ gzip:   0.13 kB
+dist/assets/wardley-7MLQ67FV-B8PpcUjP.js                  0.12 kB │ gzip:   0.13 kB
+dist/assets/gitGraph-VSP46ZUC-CT688IRT.js                 0.12 kB │ gzip:   0.13 kB
+dist/assets/railroad-I3PHUGI6-UbZhepAE.js                 0.12 kB │ gzip:   0.13 kB
+dist/assets/treeView-D4JQ5SDB-DIi53471.js                 0.12 kB │ gzip:   0.13 kB
+dist/assets/railroad-peg-JR7BVNR7-CRVmOoG_.js             0.13 kB │ gzip:   0.13 kB
+dist/assets/architecture-WOLXFQ4H-7El73Yt2.js             0.13 kB │ gzip:   0.13 kB
+dist/assets/railroad-abnf-LNEFI6M7-DT9YtztP.js            0.13 kB │ gzip:   0.13 kB
+dist/assets/railroad-ebnf-DWYD2UWJ-DF6cz4vo.js            0.13 kB │ gzip:   0.13 kB
+dist/assets/eventmodeling-K75KTNOO-CF4kqOmo.js            0.13 kB │ gzip:   0.13 kB
+dist/assets/init-C-OQMol4.js                              0.14 kB │ gzip:   0.12 kB
+dist/assets/chunk-Y2CYZVJY-DsF7k-Jl.js                    0.15 kB │ gzip:   0.14 kB
+dist/assets/chunk-2Q5K7J3B-C1jixKkw.js                    0.19 kB │ gzip:   0.16 kB
+dist/assets/chunk-JWPE2WC7-DVXcaiue.js                    0.22 kB │ gzip:   0.17 kB
+dist/assets/chunk-XXDRQBXY-B_Xn4nJN.js                    0.26 kB │ gzip:   0.22 kB
+dist/assets/chunk-5VM5RSS4-ZNzvKenW.js                    0.36 kB │ gzip:   0.27 kB
+dist/assets/chunk-KQW6MTUR-BulfGauJ.js                    0.57 kB │ gzip:   0.40 kB
+dist/assets/flowDiagram-OXPTDLAJ-BN1LZZqp.js              0.57 kB │ gzip:   0.31 kB
+dist/assets/chunk-J5ZVWO5B-oDCd-gWO.js                    0.63 kB │ gzip:   0.43 kB
+dist/assets/infoDiagram-5W2HQ5XZ-BqOyTbHd.js              0.65 kB │ gzip:   0.41 kB
+dist/assets/swimlanesDiagram-K3J5GTZL-HipRYqZC.js         0.83 kB │ gzip:   0.48 kB
+dist/assets/sizeCapture-INFHLROL-B0uUizjq.js              0.87 kB │ gzip:   0.51 kB
+dist/assets/chunk-DUW6YSOI-Dgx8z5s3.js                    0.89 kB │ gzip:   0.46 kB
+dist/assets/line-cOFLvigt.js                              0.94 kB │ gzip:   0.47 kB
+dist/assets/ordinal-BDEzSJ7C.js                           1.17 kB │ gzip:   0.56 kB
+dist/assets/chunk-DBDB3WZW-YW0sf3kO.js                    1.41 kB │ gzip:   0.79 kB
+dist/assets/railroadDiagram-SM67HX2B-DPW_k9lv.js          1.65 kB │ gzip:   0.76 kB
+dist/assets/abnfDiagram-YUKMZFIV-Q-FUFLZx.js              1.84 kB │ gzip:   0.89 kB
+dist/assets/chunk-4EA7E6EY-1l5cCj4_.js                    1.95 kB │ gzip:   0.95 kB
+dist/assets/chunk-7TKQ45FW-CDO_deY_.js                    1.97 kB │ gzip:   0.88 kB
+dist/assets/pegDiagram-BGZESJAR-BjZsysCV.js               2.01 kB │ gzip:   0.94 kB
+dist/assets/ebnfDiagram-VR2GEFS7-CxmTS2tw.js              2.05 kB │ gzip:   0.88 kB
+dist/assets/dist-BEutuJ8e.js                              2.16 kB │ gzip:   0.96 kB
+dist/assets/path-fybaL0A-.js                              2.27 kB │ gzip:   0.98 kB
+dist/assets/arc-rQd9GJ7x.js                               3.47 kB │ gzip:   1.46 kB
+dist/assets/diagram-UMYRVEAY-DiCyqOoq.js                  4.34 kB │ gzip:   1.89 kB
+dist/assets/defaultLocale-BFoDCU3G.js                     4.63 kB │ gzip:   2.12 kB
+dist/assets/chunk-HTAEGDNF-C_fXE8tI.js                    5.43 kB │ gzip:   2.49 kB
+dist/assets/linear-CUPvNFnA.js                            5.51 kB │ gzip:   2.25 kB
+dist/assets/chunk-HJ2JQQFS-BAj5ME_x.js                    5.83 kB │ gzip:   2.68 kB
+dist/assets/diagram-YEKJPTXX-Dndsc8r9.js                  6.07 kB │ gzip:   2.56 kB
+dist/assets/pieDiagram-CAPJLFHJ-DrOxWRAd.js               6.22 kB │ gzip:   2.59 kB
+dist/assets/diagram-PFPMY2P6-BGK4evtP.js                  8.19 kB │ gzip:   3.65 kB
+dist/assets/cynefinDiagram-3GCD6N5R-C7sw5m2e.js           9.94 kB │ gzip:   3.51 kB
+dist/assets/chunk-FVRAUYC3-Dh3oTZyl.js                   10.37 kB │ gzip:   4.31 kB
+dist/assets/diagram-ZIFT7M5P-e6KRwX0d.js                 10.92 kB │ gzip:   4.26 kB
+dist/assets/chunk-NTY3LDVX-CzwyA7ky.js                   14.83 kB │ gzip:   4.18 kB
+dist/assets/chunk-AW2ZBBNX-CFcOMei9.js                   15.64 kB │ gzip:   4.35 kB
+dist/assets/diagram-OVF4WLC6-B47xgN1T.js                 15.75 kB │ gzip:   5.52 kB
+dist/assets/mermaid-parser.core-t-RAj_Rv.js              16.45 kB │ gzip:   3.92 kB
+dist/assets/ishikawaDiagram-K3B6WC7H-UsFD6IEO.js         17.30 kB │ gzip:   6.53 kB
+dist/assets/kanban-definition-P3RFRI5V-B8UpQ-eN.js       20.26 kB │ gzip:   7.15 kB
+dist/assets/sankeyDiagram-UM26HJRW-pXdfWD5z.js           22.79 kB │ gzip:   8.25 kB
+dist/assets/journeyDiagram-COXZFDF6-Cjgm8XWL.js          23.15 kB │ gzip:   8.16 kB
+dist/assets/mindmap-definition-LZFPQGKD-CGrnDeNQ.js      23.44 kB │ gzip:   7.98 kB
+dist/assets/graphlib-DS17s2tU.js                         23.90 kB │ gzip:   8.31 kB
+dist/assets/wardleyDiagram-YMQ3BMBF-DbUtIqQv.js          25.20 kB │ gzip:   6.54 kB
+dist/assets/rough.esm-Dy-Kn_BL.js                        27.10 kB │ gzip:   8.85 kB
+dist/assets/gitGraphDiagram-XJZIOB7I-BRM-tCrm.js         29.01 kB │ gzip:   8.55 kB
+dist/assets/timeline-definition-YOQAKGHF-DLC03fXa.js     30.45 kB │ gzip:  10.03 kB
+dist/assets/erDiagram-O2IAPWRE-D95l4ZZo.js               30.65 kB │ gzip:  10.57 kB
+dist/assets/chunk-3YJQHVM4-B6xKs7so.js                   30.75 kB │ gzip:   8.51 kB
+dist/assets/requirementDiagram-X7JNWC4A-DKq0xs_I.js      31.07 kB │ gzip:   9.82 kB
+dist/assets/quadrantDiagram-GDMTTRAM-DRxg2x6T.js         33.52 kB │ gzip:   9.74 kB
+dist/assets/chunk-2BW5OAIV-DQnpuLuR.js                   37.85 kB │ gzip:   8.19 kB
+dist/assets/vennDiagram-BLWOH2XV-BcaxSk-Q.js             41.18 kB │ gzip:  15.11 kB
+dist/assets/stateDiagram-v2-TBUQTH76-BNWVrt-K.js         41.55 kB │ gzip:  13.89 kB
+dist/assets/blockDiagram-E7TT5TSB-DD8aLJmq.js            42.46 kB │ gzip:  13.87 kB
+dist/assets/xychartDiagram-TAQBALBS-BnJq7ZV7.js          44.52 kB │ gzip:  12.35 kB
+dist/assets/src-Is-rPpoF.js                              45.67 kB │ gzip:  16.00 kB
+dist/assets/dagre-W4DXFKR2-v4jdZGoI.js                   47.83 kB │ gzip:  17.10 kB
+dist/assets/classDiagram-v2-K4WV4PDN-BsmF5FOe.js         49.71 kB │ gzip:  16.16 kB
+dist/assets/chunk-E2ZNV5FY-63DSTniS.js                   51.87 kB │ gzip:  16.64 kB
+dist/assets/chunk-EU5HNXII-DZ9bON_9.js                   62.79 kB │ gzip:  20.36 kB
+dist/assets/c4Diagram-CRA5TL53-BFeiJ4sZ.js               65.08 kB │ gzip:  18.60 kB
+dist/assets/ganttDiagram-R7TSEDQI-BnDsudeC.js            70.03 kB │ gzip:  23.01 kB
+dist/assets/diagram-2UJZ2QOL-DxMy5mwh.js                 80.48 kB │ gzip:  25.15 kB
+dist/assets/cose-bilkent-JH36ORCC-DI9C4lew.js            81.25 kB │ gzip:  21.54 kB
+dist/assets/mermaid.core-BRnPyIDd.js                     84.68 kB │ gzip:  29.31 kB
+dist/assets/swimlanes-N4OXWK64-BeR1tCai.js              106.28 kB │ gzip:  36.13 kB
+dist/assets/chunk-XC4XBNZT-cnpBWGDJ.js                  115.49 kB │ gzip:  29.24 kB
+dist/assets/sequenceDiagram-ZO4K6R2Y-DK4-RxOU.js        117.67 kB │ gzip:  31.37 kB
+dist/assets/architectureDiagram-47P4ROYG-DXvNYVe1.js    148.91 kB │ gzip:  41.13 kB
+dist/assets/usecaseDiagram-VIAY4XPW-Bsm2394R.js         187.92 kB │ gzip:  49.21 kB
+dist/assets/chunk-VPRB5NB3-XK7rDhmq.js                  240.43 kB │ gzip:  39.95 kB
+dist/assets/katex-CXMH3UgJ.js                           258.69 kB │ gzip:  77.44 kB
+dist/assets/cytoscape.esm-CECbKnxF.js                   434.92 kB │ gzip: 137.82 kB
+dist/assets/chunk-NGNAAXSQ-BW1P8EP7.js                  629.06 kB │ gzip: 127.31 kB
+dist/assets/index-DxMDRsVo.js                         1,353.26 kB │ gzip: 398.45 kB
+dist/assets/elk-IJKZMXRS-BBp6P2_4.js                  1,464.23 kB │ gzip: 455.59 kB
+
+[33m[INEFFECTIVE_DYNAMIC_IMPORT] [0mnode_modules/@tauri-apps/api/window.js is dynamically imported by src/App.tsx, src/lib/leave.ts, src/main.tsx but also statically imported by src/components/SettingsWindow.tsx, dynamic import will not move module into another chunk.
+
+[plugin builtin:vite-reporter]
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 1.22s

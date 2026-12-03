@@ -1,0 +1,64 @@
+{
+  "testedHead": "eebfd8a9291195606f1efd97f519e8986d180ddf",
+  "specRevision": 4,
+  "mergeBaseAtExecution": "a9b35f8995c78990313ea3a74dfa55da885f7172",
+  "handoff": "Local implementation captures. The evidence commit adds review documents. Executable and test inputs retain the tested tree.",
+  "previousIndexHead": "e0a5b310a38fb911008b13892702de67a976b68d",
+  "postEvidenceChangedExecutableAndTestInputs": [
+    "tool/build_public_release.py",
+    "tool/common/shell_catalogue.py",
+    "web/src/App.tsx",
+    "web/tests/browser_fixture.py",
+    "web/tests/mobile_browser.py"
+  ],
+  "releaseReuse": {
+    "source": "217e498c1e354d0cb5594028845b1180d058421c",
+    "unchangedTrackedRuntimeAndLocks": [
+      "web/src-tauri",
+      "android",
+      "tool/main",
+      "requirements-chat.txt",
+      "requirements-hooks.txt",
+      "web/package.json",
+      "web/package-lock.json"
+    ],
+    "rebuiltFrontendMatchesAllPublicBundleFiles": true,
+    "assetHashesAndSignaturesRecheckedOffline": true,
+    "catalogueImpact": "Only documentation examples changed. The runtime shell resolver reads the unchanged command definitions.",
+    "publicAndRehearsalObservations": "Historical observations retain their original package, publication and environment identities."
+  },
+  "offline": {
+    "command": "python -m pytest -q -n 0 tool/test_android_shell.py tool/test_build_public_release.py tool/test_mobile.py --junitxml artifacts/f4-pytest.xml",
+    "python": "3.13.9",
+    "exitCode": 0,
+    "lastLine": "38 passed in 6.51s"
+  },
+  "browserBuild": {
+    "command": "npm --prefix web run build",
+    "node": "24.18.0",
+    "exitCode": 0
+  },
+  "artifactDigests": "SHA-256 of the committed Git blob bytes, with LF line endings.",
+  "artifacts": {
+    "api.json": {
+      "path": "docs/release-review/round5/api.json",
+      "sha256": "32e15ded7fb8f8e84ac0d667e1ca9488ddcba8df87504dda8ba96d325ca48248"
+    },
+    "browser.json": {
+      "path": "docs/release-review/round5/browser.json",
+      "sha256": "66d2210fb99fc92415e68b80723abdd53cdcbdf2e11643daf9efb78ff30e8e46"
+    },
+    "native.json": {
+      "path": "docs/release-review/round5/native.json",
+      "sha256": "fd56bce3a3d62d63b3adbadf37ad048ea6874e6ea027b028f460501538e7301c"
+    },
+    "pytest.xml": {
+      "path": "docs/release-review/round5/pytest.xml",
+      "sha256": "34e1b6885ec1c5c4bc100cf7a7658bba8ed59560317fec0efae1c2e9d49b8734"
+    }
+  },
+  "openAcceptance": [
+    "The phone installation and reconnection receipts lack a paired PC build identity."
+  ],
+  "redactions": "The JUnit hostname, machine paths, phone serial and live pairing address are omitted."
+}

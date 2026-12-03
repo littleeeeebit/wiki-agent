@@ -14,6 +14,9 @@ from urllib.request import urlopen
 from urllib.parse import quote, urljoin, urlsplit
 import zipfile
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from agent import cli_command
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,11 +30,11 @@ FILES = ("SCHEMA.md", "ENFORCEMENT.md", "MAINTENANCE.md", "README.md", "index.md
          "requirements-hooks.txt", "requirements-chat.txt", "eval/jev/policy.json")
 
 
-def run(argv, **kwargs):
-    subprocess.run(list(map(str, argv)), cwd=ROOT, check=True, **kwargs)
+def run(argv, *, cwd: Path | None = None, **kwargs):
+    subprocess.run(list(map(str, argv)), cwd=ROOT if cwd is None else cwd, check=True, **kwargs)
 
 
-def release_history(version: str) -> list[dict]:
+def release_history(version: str, *, include_rehearsals: bool = True) -> list[dict]:
     rows = json.loads((ROOT / "docs/windows-releases.json").read_text(encoding="utf-8"))
     def number(value):
         return tuple(map(int, value.split(".")))
@@ -40,7 +43,8 @@ def release_history(version: str) -> list[dict]:
         or not isinstance(row.get("notes"), str) or not row["notes"].strip() for row in rows
     ) or len({row["version"] for row in rows}) != len(rows):
         raise ValueError("Release history needs unique numeric versions and nonempty notes")
-    selected = sorted((row for row in rows if number(row["version"]) <= number(version)), key=lambda row: number(row["version"]), reverse=True)
+    selected = sorted((row for row in rows if number(row["version"]) <= number(version)
+                       and (include_rehearsals or not row.get("rehearsal"))), key=lambda row: number(row["version"]), reverse=True)
     if not selected or selected[0]["version"] != version:
         raise ValueError(f"Add release notes for {version} to docs/windows-releases.json before building")
     return selected
@@ -69,6 +73,83 @@ def public_key(path: Path) -> str:
     decoded = base64.b64decode(value, validate=True)
     if not decoded.startswith(b"untrusted comment: minisign public key:"):
         raise ValueError("The updater public-key input must be the generated .pub file, never a private key")
+    return value
+
+
+def revision_of(expected: str | None = None, *, allow_dirty: bool = False) -> str:
+    dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if dirty and not allow_dirty:
+        raise ValueError("Commit source changes before building a publishable installer")
+    if expected is not None and revision != expected:
+        raise ValueError(f"Check out the exact release commit {expected}; HEAD is {revision}")
+    return revision
+
+
+def signing_config(path: Path | None, publisher: str | None) -> dict:
+    if path is None and publisher is None:
+        return {}
+    if path is None or not publisher or not publisher.strip():
+        raise ValueError("Supply --windows-signing and --publisher together")
+    config = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        raise ValueError("Supply a Windows signing configuration and the expected publisher name")
+    if set(config) == {"signCommand"}:
+        command = config["signCommand"]
+        if (isinstance(command, dict) and set(command) == {"cmd", "args"}
+                and isinstance(command["cmd"], str) and Path(command["cmd"]).is_file()
+                and Path(command["cmd"]).is_absolute() and isinstance(command["args"], list)
+                and all(isinstance(arg, str) for arg in command["args"]) and command["args"].count("%1") == 1):
+            return config
+    if (set(config) == {"certificateThumbprint", "digestAlgorithm", "timestampUrl", "tsp"}
+            and isinstance(config["certificateThumbprint"], str)
+            and re.fullmatch(r"[0-9a-fA-F]{40}", config["certificateThumbprint"])
+            and config["digestAlgorithm"] == "sha256" and config["tsp"] is True
+            and isinstance(config["timestampUrl"], str)):
+        https_feed(config["timestampUrl"])
+        return config
+    raise ValueError("Use a certificate thumbprint with SHA-256 and HTTPS timestamping, or a Tauri signCommand with %1")
+
+
+def verify_publisher(file: Path, publisher: str, thumbprint: str = "") -> None:
+    # Use a literal path and check the embedded signature of the final bytes.
+    script = """
+    $ErrorActionPreference = 'Stop'
+    $s = Get-AuthenticodeSignature -LiteralPath $env:WIKI_VERIFY_PE
+    if ($s.Status -ne 'Valid' -or $s.SignatureType -ne 'Authenticode' -or !$s.TimeStamperCertificate) { exit 1 }
+    $c = $s.SignerCertificate
+    if ($c.Subject -eq $c.Issuer -or $c.GetNameInfo('SimpleName', $false) -cne $env:WIKI_VERIFY_PUBLISHER) { exit 2 }
+    if ($env:WIKI_VERIFY_THUMBPRINT -and $c.Thumbprint -ne $env:WIKI_VERIFY_THUMBPRINT) { exit 3 }
+    """
+    try:
+        run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script], timeout=45,
+            env={**os.environ, "WIKI_VERIFY_PE": str(file), "WIKI_VERIFY_PUBLISHER": publisher,
+                 "WIKI_VERIFY_THUMBPRINT": thumbprint})
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"Embedded Windows publisher signature, identity or timestamp failed for {file.name}") from exc
+
+
+def updater_signature(installer: Path, signature: Path, key: str, version: str) -> str:
+    value = signature.read_text(encoding="utf-8").strip()
+    try:
+        _, public_line = base64.b64decode(key, validate=True).decode("utf-8").replace("\r\n", "\n").removesuffix("\n").split("\n")
+        _, signature_line, trusted, global_line = (
+            base64.b64decode(value, validate=True).decode("utf-8").replace("\r\n", "\n").removesuffix("\n").split("\n")
+        )
+        public_data = base64.b64decode(public_line, validate=True)
+        signed_data = base64.b64decode(signature_line, validate=True)
+        if (len(public_data) != 42 or public_data[:2] != b"Ed" or len(signed_data) != 74
+                or signed_data[:10] != b"ED" + public_data[2:10] or not trusted.startswith("trusted comment: ")):
+            raise ValueError("Invalid Tauri signature format or key ID")
+        verifier = Ed25519PublicKey.from_public_bytes(public_data[10:])
+        comment = trusted.removeprefix("trusted comment: ")
+        with installer.open("rb") as stream:
+            verifier.verify(signed_data[10:], hashlib.file_digest(stream, "blake2b").digest())
+        verifier.verify(base64.b64decode(global_line, validate=True), signed_data[10:] + comment.encode("utf-8"))
+    except (ValueError, InvalidSignature) as exc:
+        raise ValueError("The Tauri signature must verify the installer and trusted comment with the configured update key") from exc
+    if [field for field in comment.split("\t") if field.startswith("version:")] != [f"version:{version}"]:
+        raise ValueError("The trusted Tauri signature must name the artifact's release version exactly once")
     return value
 
 
@@ -141,17 +222,23 @@ def main() -> None:
     parser.add_argument("--update-feed", type=https_feed, default=DEFAULT_UPDATE_FEED,
                         help="Build-time HTTPS feed for isolated acceptance; defaults to production GitHub releases")
     parser.add_argument("--allow-dirty", action="store_true", help="Development artifact only; never publish")
+    parser.add_argument("--revision", help="Full source commit SHA required for public release production")
+    parser.add_argument("--windows-signing", type=Path, help="Private build host JSON with Tauri Windows signing settings")
+    parser.add_argument("--publisher", help="Expected Windows certificate display name")
     args = parser.parse_args()
-    if os.name != "nt" or not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
+    if os.name != "nt" or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", args.version):
         parser.error("Use Windows x64 and a numeric MAJOR.MINOR.PATCH version")
+    if args.update_feed == DEFAULT_UPDATE_FEED and (args.allow_dirty or not args.revision):
+        parser.error("Production needs clean source and --revision. Use an isolated feed for development.")
+    try:
+        windows_signing = signing_config(args.windows_signing, args.publisher)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     if not os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
         parser.error("Set TAURI_SIGNING_PRIVATE_KEY to the ignored update key path (not a Windows signing certificate)")
     updater_key = public_key(args.updater_public_key)
-    history = release_history(args.version)
-    dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip()
-    if dirty and not args.allow_dirty:
-        parser.error("Commit source changes before building a publishable installer")
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    history = release_history(args.version, include_rehearsals=args.update_feed != DEFAULT_UPDATE_FEED)
+    revision = revision_of(args.revision, allow_dirty=args.allow_dirty)
     out = ROOT / "raw/desktop/releases" / args.version
     if out.exists():
         parser.error(f"Version output already exists: {out}; use a new version")
@@ -171,13 +258,15 @@ def main() -> None:
     config.write_text(json.dumps({"version": args.version, "bundle": {
         "active": True, "targets": ["nsis"], "createUpdaterArtifacts": True,
         "resources": {str(payload) + "/": "payload/"},
-        "windows": {"nsis": {"installMode": "currentUser", "languages": ["English", "Korean"],
+        "windows": {**windows_signing, "allowDowngrades": False,
+                    "nsis": {"installMode": "currentUser", "languages": ["English", "Korean"],
                               "displayLanguageSelector": True},
                     "webviewInstallMode": {"type": "embedBootstrapper"}}},
         "plugins": {"updater": {"pubkey": updater_key,
             "endpoints": [args.update_feed],
+            "requireSignedVersion": True,
             "windows": {"installMode": "passive"}}}}, indent=2) + "\n", encoding="utf-8")
-    run([*cli_command("npm"), "--prefix", "web", "exec", "--", "tauri", "build", "--config", config],
+    run([*cli_command("npm"), "exec", "--", "tauri", "build", "--config", config], cwd=ROOT / "web",
         env={**os.environ, "WIKI_DESKTOP_BUNDLE": "1", "CARGO_TARGET_DIR": str(ROOT / "raw/desktop/target")})
     bundles = ROOT / "raw/desktop/target/release/bundle/nsis"
     installer = next(bundles.glob(f"*_{args.version}_x64-setup.exe"))
@@ -185,8 +274,12 @@ def main() -> None:
     for file in (installer, signature):
         shutil.copyfile(file, out / file.name)
     shutil.copyfile(ROOT / "raw/desktop/target/release/wiki-agent.exe", out / "wiki-agent.exe")
+    if windows_signing:
+        for file in (out / "wiki-agent.exe", out / installer.name):
+            verify_publisher(file, args.publisher, windows_signing.get("certificateThumbprint", ""))
+    revision_of(revision, allow_dirty=args.allow_dirty)
     (out / "latest.json").write_text(json.dumps({"version": args.version, "notes": history[0]["notes"], "releases": history,
-        "platforms": {"windows-x86_64": {"signature": signature.read_text(encoding="utf-8").strip(),
+        "platforms": {"windows-x86_64": {"signature": updater_signature(out / installer.name, out / signature.name, updater_key, args.version),
             "url": update_asset_url(args.update_feed, args.version, installer.name)}}}, indent=2) + "\n", encoding="utf-8")
     print(f"Installer ready: {out / installer.name}")
 

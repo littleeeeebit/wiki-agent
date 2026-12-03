@@ -1,0 +1,146 @@
+{
+  "testedCommit": "8cda0a3366c9af2d5341d8c5dc119bde11b1778e",
+  "mergeParents": [
+    "f906d38eefb183a4c4f8629348fbe56088e57d97",
+    "3d305fe04e9b847be9d8d29dca63a00b5869d8a9"
+  ],
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "browserUserAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "node": "v24.18.0",
+  "resolution": "Merged ratchet entries by key, preserving every reason from both parents. The source budget is 1246 lines for oneshot and 858 for review, with an explicit reason for the optional hearing observation. Preserved the disposable owner profile and new targeted-repair assertions in the automatically merged fixture. Removed only an incoming trailing blank line.",
+  "focusedResult": {
+    "passed": 105,
+    "skipped": [
+      {
+        "test": "test_a_design_file_that_is_a_link_stops_the_approval_before_anything_is_written",
+        "reason": "this account cannot make symbolic links"
+      }
+    ],
+    "failed": 0,
+    "junit": "docs/release-review/integration-3d305fe0/pytest.xml"
+  },
+  "browserResult": "Current rebuilt frontend passed four install-refusal outcomes and the existing reopening, replacement, overlap and stale-response cases. Native updater IPC is simulated.",
+  "nativeReuse": {
+    "receipt": "docs/release-review/round20/native-execution.json",
+    "testedSource": "03c0874264af61287bb228645f6cb2b1347ed720",
+    "sameInputs": {
+      "web/src-tauri": {
+        "previousObject": "c978910e6a2785a8240f76fcb261acc18f685de0",
+        "currentObject": "c978910e6a2785a8240f76fcb261acc18f685de0"
+      },
+      "web/src/components/UpdateCard.tsx": {
+        "previousObject": "6f6b0b7cb498e4cb22cf6af280f10094f9df6ef4",
+        "currentObject": "6f6b0b7cb498e4cb22cf6af280f10094f9df6ef4"
+      },
+      "web/tests/preferences_browser.py": {
+        "previousObject": "5e2775f247076a2a276f00b82ad56bf5075721e6",
+        "currentObject": "5e2775f247076a2a276f00b82ad56bf5075721e6"
+      },
+      "web/tests/browser_fixture.py": {
+        "previousObject": "d025d82f0a55cea4a2c9c58fb82d98fc7acde7aa",
+        "currentObject": "d025d82f0a55cea4a2c9c58fb82d98fc7acde7aa"
+      },
+      "web/tests/mobile_browser.py": {
+        "previousObject": "6cdc2437f6a52106cf9bb10af37810a47357ee36",
+        "currentObject": "6cdc2437f6a52106cf9bb10af37810a47357ee36"
+      },
+      "tool/common/process.py": {
+        "previousObject": "00dafdd1be3b2227464a9b1ce84274067ab863c9",
+        "currentObject": "00dafdd1be3b2227464a9b1ce84274067ab863c9"
+      },
+      "tool/conftest.py": {
+        "previousObject": "cdaf042781bbb78731a5efc8b1b040c6ced6b471",
+        "currentObject": "cdaf042781bbb78731a5efc8b1b040c6ced6b471"
+      },
+      "conftest.py": {
+        "previousObject": "ec29f8f1d546837928ba39256fbfa7850c52785f",
+        "currentObject": "ec29f8f1d546837928ba39256fbfa7850c52785f"
+      }
+    },
+    "scope": "Native cache-command observations keep their original executable identity. Rust sources, command registration, capabilities, configuration and dependency lock are byte-identical. No native installer or physical phone test was rerun."
+  },
+  "testCleanup": {
+    "audited": [
+      "tool/test_oneshot_spec.py",
+      "tool/test_oneshot_fix.py",
+      "tool/test_oneshot_front_build.py",
+      "web/tests/preferences_browser.py"
+    ],
+    "removed": [],
+    "reason": "The main-side targeted-repair test supersedes the old resume-twice sequence and retains the same cyclic-input guard. The account-dependent symlink skip still occurred. Existing fixture cleanup and updater cases remain applicable."
+  },
+  "handoff": "This integration requires fresh server checks and review; no prior review verdict is carried forward. An evidence-only follow-up retains these tested source inputs.",
+  "artifacts": [
+    {
+      "path": "docs/release-review/integration-3d305fe0/browser-execution.json",
+      "sha256": "07d76ba5288a060610242a9e8eb60534cc66ceae069146af699ff7458593f1a3",
+      "bytes": 2824
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/browser-trace.zip",
+      "sha256": "26b75f094736a3190e86489e965648bb0ecea8b803581a9456eacac752e23b8d",
+      "bytes": 161802
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/browser.trace",
+      "sha256": "ba628c0421d261bab8dc72a6ce4f52c58734dcf78e709c1d0d633589d7b7551a",
+      "bytes": 1311920
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/build-inventory.json",
+      "sha256": "122adaed2a7632fe77b352deefb65679870595cdde680ccd5355cd8221e85e32",
+      "bytes": 100358
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/debt.log",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/focused-execution.json",
+      "sha256": "60b0111480becaa958adc2cc1f20ff4166ba51ffaa944bb11e472f7a25b62dcd",
+      "bytes": 1538
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/measurements.json",
+      "sha256": "25b85df5ceffeea69a8f05934211f0c248fd389ea6b410ae1507ea690fb4801d",
+      "bytes": 1987
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/preferences-browser.log",
+      "sha256": "f0fcb8a87f517043cbba42c2e5e4af235eafc85a0e7c384c5850bd3adc457059",
+      "bytes": 161
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/pytest.xml",
+      "sha256": "b678c6e43c34c8bd743b9658df3f3ea730d27bb04d5beb8dc43ea57dc350ee93",
+      "bytes": 16307
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/python-focused.log",
+      "sha256": "cd571adbc73f2dc5be5efb534645a3efa8b73fb9fa7b3facd9e474dab66e026a",
+      "bytes": 275
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/tested-inputs.json",
+      "sha256": "d00c30e0dcfda65d9ce8a170ca4510b874f07db559504775d09f80bad94d30d7",
+      "bytes": 1253
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/update-observations.json",
+      "sha256": "6f6d8a3851fe039719828f97d4d6d26537452de09a0f333b8a25a11f91eae15b",
+      "bytes": 4033
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/web-build.log",
+      "sha256": "2d90c35778e8040dd40aaeeb10284b08b02da37619c133d8b12a48d1264e1938",
+      "bytes": 9355
+    },
+    {
+      "path": "docs/release-review/integration-3d305fe0/web-lint.log",
+      "sha256": "7d54047fa0a75f1cfc5f3b721db0ad672ae445333df83a669e03c755a8aa3217",
+      "bytes": 10216
+    }
+  ]
+}

@@ -5,7 +5,6 @@ Requires the local Playwright package and Chromium. Never opens a user's app.
 """
 
 import argparse
-import asyncio
 import json
 import os
 from pathlib import Path
@@ -16,11 +15,10 @@ import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import sync_playwright
 import uvicorn
-from browser_fixture import start
+from browser_fixture import fixture, start
 
 ROOT = Path(__file__).resolve().parents[2]
 APK_FIXTURE = b"synthetic-apk-download" + bytes(range(256)) * 8192
@@ -28,66 +26,6 @@ sys.path.insert(0, str(ROOT / "tool"))
 os.environ["WIKI_SEARCH"] = "off"
 
 from main import app, mobile, query  # noqa: E402
-
-
-def fixture(path, method):
-    if path == "onboarding":
-        return {"packaged": False, "complete": True, "agents": ["codex"], "data": "fixture", "version": "development", "restart_required": False,
-                "task": {"running": False, "action": "", "output": "", "error": ""}}
-    if path == "onboarding/detect":
-        return {"tools": {n: {"ready": True, "version": "fixture"} for n in ("git", "pwsh", "gh", "fd", "jq", "codex", "claude")},
-                "accounts": {n: {"authenticated": True, "error": ""} for n in ("codex", "claude", "gh")}}
-    if path == "channels":
-        return [{"id": cid, "label": label, "blurb": "Synthetic conversation", "live": False,
-                 "repo": "fixture", "remote": "", "model": "", "model_name": "Default", "effort": ""}
-                for cid, label in (("next", "다음 작업"), ("wiki", "위키"), ("retro", "회고"))]
-    if path == "options":
-        return {"projects": [{"id": "fixture", "state": "연결 완료", "missing": [], "notes": [], "wired": True}],
-                "models": [{"id": "", "label": "기본", "note": ""}], "efforts": [], "codex_error": ""}
-    if path == "graph":
-        return {"repo": "fixture", "hub": False, "wiki": "fixture", "layers": {
-            "repo": {"nodes": [], "edges": []}, "hub": {"nodes": [], "edges": [], "ladder": []}},
-                "metrics": {"pages": 0, "orphans": 0, "lint": 0}}
-    if path == "switch":
-        return {"translate": False, "usage": {"month": "2026-10", "usd": 0, "limit": 10}}
-    if path == "worktrees":
-        return {"project": "fixture", "repo": "fixture", "rows": [
-            {"path": "fixture-task", "name": "fixture-task", "branch": "fixture", "dirty": False,
-             "merged": False, "live": False, "busy": False}]}
-    if path == "specs":
-        return {"project": "fixture", "specs": []}
-    if path == "prs":
-        return {"project": "fixture", "rows": []}
-    if path == "loops":
-        return {"loops": [], "turns": []}
-    if path == "loop/settings":
-        return {"rounds": 3, "concurrent": 1}
-    if path.startswith("log/"):
-        return [{"role": "assistant", "text": "Synthetic conversation visible on the phone.", "ts": 1}]
-    if path == "work/log":
-        return {"rows": [{"role": "assistant", "text": "Synthetic task reply."}], "session_id": "fixture",
-                "busy": False, "running": None, "rules": [], "queued": None}
-    if path == "work/diff":
-        return {"diff": "+synthetic change", "base": "fixture", "truncated": False, "omitted": [],
-                "files": [{"path": "src/app.ts", "added": 1, "deleted": 0, "binary": False, "untracked": False}],
-                "totals": {"files": 1, "added": 1, "deleted": 0, "binary": 0, "unknown": 0}}
-    if path == "providers/usage":
-        return {"providers": []}
-    if path.startswith("providers/"):
-        return {"provider": "claude", "live": False, "connection_ms": None, "error": "", "quota": [], "usage": {}}
-    if path == "connect":
-        return {"rows": [], "settings": {"survey": False}, "hub": {"name": "fixture", "needed": False, "refused": ""}}
-    if path == "work/settings":
-        return {"bypass": False}
-    if path.endswith("events"):
-        async def idle():
-            yield b"data: null\n\n"
-            await asyncio.sleep(60)
-        return StreamingResponse(idle(), media_type="text/event-stream")
-    if method == "POST" and path.startswith("say/"):
-        return StreamingResponse(iter([b'data: {"kind":"done","text":"Synthetic sent reply.","seq":0}\n\n']),
-                                 media_type="text/event-stream")
-    return {}
 
 
 def inspect_desktop(page, capture):
@@ -505,6 +443,17 @@ def main():
                 installer.close()
                 print("PASS: installation QR, clipboard link, responsive install page and APK download")
                 mobile.companion.origin = ""
+                with patch.object(mobile, "PACKAGED", True), patch.object(mobile, "APK", Path(scratch) / "absent.apk"):
+                    with page.expect_popup() as preferences:
+                        page.get_by_role("button", name="설정", exact=True).click()
+                    packaged_settings = preferences.value
+                    packaged_settings.get_by_role("button", name="휴대폰 연결", exact=True).click()
+                    packaged_settings.get_by_text("외부 연결 꺼짐", exact=True).wait_for()
+                    packaged_settings.get_by_role("img", name="Android 앱 설치 QR 코드", exact=True).wait_for()
+                    packaged_settings.get_by_role("button", name="설치 링크 복사", exact=True).click()
+                    assert packaged_settings.evaluate("navigator.clipboard.readText()") == mobile.PUBLIC_ANDROID_RELEASE
+                    packaged_settings.close()
+                    print("PASS: packaged install QR and link use public releases without a local APK or tunnel")
 
                 # Exercise remote UI locally, without publishing data or needing DNS.
                 mock_phone = browser.new_page(viewport={"width": 400, "height": 800})
@@ -533,7 +482,7 @@ def main():
                     icon["sizes"] for icon in manifest["icons"]
                 } >= {"192x192", "512x512"}, manifest
                 assert any(icon["purpose"] == "maskable" for icon in manifest["icons"]), manifest
-                mock_phone.evaluate("navigator.serviceWorker.ready")
+                mock_phone.wait_for_function("navigator.serviceWorker.controller !== null")
                 cached = mock_phone.evaluate("""async () => {
                   const keys = await caches.keys()
                   return (await Promise.all(keys.map(async key => (await caches.open(key)).keys())))
@@ -551,6 +500,23 @@ def main():
                 print("PASS: offline shell without cached conversations")
                 inspect_modes(mock_phone)
                 mock_phone.close()
+                # Tauri injects its marker into remote pages too; Android must never invoke desktop commands.
+                with browser.new_context(user_agent="wiki-agent-android/0.1.5", viewport={"width": 400, "height": 800}) as android:
+                    android.add_init_script("""Object.defineProperty(window, '__TAURI_INTERNALS__', {
+                      value: { invoke() { throw new Error('Android called a desktop command') } }
+                    })""")
+                    companion = android.new_page()
+                    companion.on("pageerror", lambda error: errors.append(str(error)))
+                    companion.route("https://fonts.googleapis.com/**", lambda route: route.abort())
+                    companion.route("https://fonts.gstatic.com/**", lambda route: route.abort())
+                    companion.route("**/api/mobile/status", lambda route: route.fulfill(json={"local": False, "paired": True}))
+                    companion.route_web_socket("**/api/mobile/request", bridge)
+                    companion.goto(base)
+                    inspect_phone(companion, 400, 800)
+                    inspect_modes(companion)
+                    companion.get_by_role("button", name="설정", exact=True).click()
+                    companion.get_by_role("button", name="닫기", exact=True).wait_for()
+                    print("PASS: Tauri Android marker retains remote layout, drafts and in-page settings without desktop commands")
                 if opts.live_tunnel:
                     page.set_viewport_size({"width": 1440, "height": 900})
                     with page.expect_popup() as preferences:

@@ -1,0 +1,312 @@
+{
+  "testedCheckout": "97ddcf52bf435d34680945adee0416f6f35999bb",
+  "specRevision": 4,
+  "scope": "Physical-phone approval delivery, single write and unsent draft survival across a Wi-Fi disconnection and reconnection. The signed in-app upgrade and Wi-Fi-to-cellular handoff were observed separately in round 6.",
+  "phone": {
+    "model": "SM-G996N",
+    "android": "15",
+    "webView": "158.0.8127.46",
+    "version": "0.1.19",
+    "versionCode": 1019,
+    "apkSha256": "f06c8e898cec7c77869924fa756ab5bd9a6b73890f6fc9a69d1a4ba72fe74a3e",
+    "signerSha256": "5c39b74b68c12a79452189f299e586271c052b4dcdc1a372146484780a2e154b"
+  },
+  "pc": {
+    "os": "Windows-11-10.0.26200-SP0",
+    "pid": 22024,
+    "startMarker": 350580835386000,
+    "revision": "217e498c1e354d0cb5594028845b1180d058421c",
+    "version": "0.1.18",
+    "backendSha256": "2675bfc20cc4dde353d54e82624a5a909a935e115bb10d4394eb27c0625e3221",
+    "frontendSha256": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+    "startedAt": "2026-12-02T23:05:49.165442+00:00",
+    "approvalHandlerSha256": "92c4a2124509a48ef70fd35aa1c2cb7265902f0a3e27b75079313e6a76a72b49",
+    "agentSessionSha256": "a18e89561cd6f66719b58985b6c389f680666330d34fdc4d4a97896b2c7889c4",
+    "disposable": true
+  },
+  "transport": {
+    "observedAt": "2026-12-02T23:07:23.0265262+00:00",
+    "pcPid": 22024,
+    "tunnelPid": 6104,
+    "tunnelParentMatches": true,
+    "loopbackListenerMatches": true,
+    "targetMatchesListener": true,
+    "originSha256": "c138f8f8a347b0a202c89e4cd3aac5eb37254c6240f7fed1ef7c4f02a73742ca"
+  },
+  "fixture": {
+    "task": "paired-phone-approval",
+    "pairing": "The native app consumed a one-use clipboard link over the normal remote authentication route.",
+    "approval": "The physical WebView tapped Allow once on a PC-owned task. The packaged approval handler and ChatSession delivered to a synthetic agent's input sink. Each received reply was appended to the fixture log.",
+    "draftComparison": "Android accessibility returned the exact unsent synthetic value in one editable input before, during and after the interruption.",
+    "draftSha256": "0ec3be4f6d6cfc50efa1df30bb3eb09fc57a43732f4a73a46da8fa7425fe929d"
+  },
+  "phoneBeforeApproval": {
+    "at": "2026-12-02T23:06:31.381068+00:00",
+    "network": {
+      "kind": "WIFI",
+      "handle": "417"
+    },
+    "labels": {
+      "fixture": 1,
+      "approval": 1,
+      "allow": 1,
+      "allowed": 0,
+      "agent": 1,
+      "compose": 0,
+      "paste": 0,
+      "scan": 0,
+      "menu": 1
+    },
+    "inputCount": 1,
+    "draftVisible": false
+  },
+  "phoneAfterApproval": {
+    "at": "2026-12-02T23:06:37.243593+00:00",
+    "network": {
+      "kind": "WIFI",
+      "handle": "417"
+    },
+    "labels": {
+      "fixture": 1,
+      "approval": 0,
+      "allow": 0,
+      "allowed": 1,
+      "agent": 1,
+      "compose": 0,
+      "paste": 0,
+      "scan": 0,
+      "menu": 1
+    },
+    "inputCount": 1,
+    "draftVisible": false
+  },
+  "draftInitiallyTyped": {
+    "at": "2026-12-02T23:06:53.723755+00:00",
+    "network": {
+      "kind": "WIFI",
+      "handle": "417"
+    },
+    "labels": {
+      "fixture": 1,
+      "approval": 0,
+      "allow": 0,
+      "allowed": 1,
+      "agent": 1,
+      "compose": 0,
+      "paste": 0,
+      "scan": 0,
+      "menu": 1
+    },
+    "inputCount": 1,
+    "draftVisible": true
+  },
+  "transition": {
+    "before": {
+      "at": "2026-12-02T23:07:52.705217+00:00",
+      "network": {
+        "kind": "WIFI",
+        "handle": "417"
+      },
+      "labels": {
+        "fixture": 1,
+        "approval": 0,
+        "allow": 0,
+        "allowed": 1,
+        "agent": 1,
+        "compose": 0,
+        "paste": 0,
+        "scan": 0,
+        "menu": 1
+      },
+      "inputCount": 1,
+      "draftVisible": true
+    },
+    "offRequestedAt": "2026-12-02T23:07:52.790059+00:00",
+    "offline": {
+      "at": "2026-12-02T23:07:53.447043+00:00",
+      "kind": null,
+      "handle": null
+    },
+    "draftOffline": {
+      "at": "2026-12-02T23:07:56.208068+00:00",
+      "network": {
+        "kind": null,
+        "handle": null
+      },
+      "labels": {
+        "fixture": 1,
+        "approval": 0,
+        "allow": 0,
+        "allowed": 1,
+        "agent": 1,
+        "compose": 0,
+        "paste": 0,
+        "scan": 0,
+        "menu": 1
+      },
+      "inputCount": 1,
+      "draftVisible": true
+    },
+    "onRequestedAt": "2026-12-02T23:07:56.313718+00:00",
+    "restored": {
+      "at": "2026-12-02T23:08:03.571360+00:00",
+      "kind": "WIFI",
+      "handle": "418"
+    }
+  },
+  "draftAfterReconnect": {
+    "at": "2026-12-02T23:08:07.909081+00:00",
+    "network": {
+      "kind": "WIFI",
+      "handle": "418"
+    },
+    "labels": {
+      "fixture": 1,
+      "approval": 0,
+      "allow": 0,
+      "allowed": 1,
+      "agent": 1,
+      "compose": 0,
+      "paste": 0,
+      "scan": 0,
+      "menu": 1
+    },
+    "inputCount": 1,
+    "draftVisible": true
+  },
+  "pcEvents": [
+    {
+      "event": "companion-status",
+      "at": "2026-12-02T23:05:57.594319+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": false,
+      "status": 200
+    },
+    {
+      "event": "companion-status",
+      "at": "2026-12-02T23:06:07.115734+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": false,
+      "status": 200
+    },
+    {
+      "event": "phone-pair",
+      "at": "2026-12-02T23:06:07.159128+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": false,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T23:06:08.805907+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T23:06:10.118463+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-state",
+      "at": "2026-12-02T23:06:26.145523+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-stream",
+      "at": "2026-12-02T23:06:26.316319+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "approval-sink-write",
+      "at": "2026-12-02T23:06:34.442574+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "approved": true,
+      "fixture": "paired-phone-approval"
+    },
+    {
+      "event": "phone-approval",
+      "at": "2026-12-02T23:06:34.444469+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "companion-status",
+      "at": "2026-12-02T23:08:03.440582+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-state",
+      "at": "2026-12-02T23:08:04.374145+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T23:08:05.350138+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-list",
+      "at": "2026-12-02T23:08:05.513386+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-state",
+      "at": "2026-12-02T23:08:05.693135+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    },
+    {
+      "event": "task-stream",
+      "at": "2026-12-02T23:08:05.814796+00:00",
+      "pid": 22024,
+      "startMarker": 350580835386000,
+      "paired": true,
+      "status": 200
+    }
+  ],
+  "observedCounts": {
+    "approvalPosts": 1,
+    "approvalWrites": 1,
+    "draftPosts": 0
+  },
+  "closure": {
+    "at": "2026-12-02T23:08:59.9189943+00:00",
+    "pcPid": 22024,
+    "temporaryHttpsEnabled": false,
+    "publicOriginCleared": true
+  },
+  "ownerInvolvement": "The owner supplied and connected the test Samsung and approved the temporary rehearsal. The approval tap, network transition and draft observations were obtained over USB. The successful run used the native clipboard option after the QR retry.",
+  "redactions": "Hostnames, phone serial, pairing fragments, cookies, machine paths, unrelated accessibility text and draft value are omitted."
+}

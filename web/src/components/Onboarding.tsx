@@ -1,3 +1,4 @@
+import { desktopHost } from '@/lib/host'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Btn } from '@/components/Modal'
@@ -89,7 +90,7 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
       if (mine !== generation.current || ticket !== sequence.current) return
       setState(next)
       if (path === '/finish') {
-        if ('__TAURI_INTERNALS__' in window) await invoke('preparation_finished')
+        if (desktopHost) await invoke('preparation_finished')
         if (mine === generation.current) location.href = '/'
         return
       }

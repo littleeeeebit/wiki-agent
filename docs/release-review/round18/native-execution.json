@@ -1,0 +1,35 @@
+{
+  "testedCommit": "cd8a0380ee47598472c0e677faff629932a117ca",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "native-cache",
+      "argv": [
+        "cargo",
+        "test",
+        "--offline",
+        "--locked",
+        "--manifest-path",
+        "web/src-tauri/Cargo.toml",
+        "-j",
+        "2",
+        "prepared_version_reads_preserve_the_native_cache_offline",
+        "--",
+        "--nocapture"
+      ],
+      "startedAt": "2026-12-03T10:50:48.268341+00:00",
+      "finishedAt": "2026-12-03T10:50:56.321744+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round18/native-cache.log",
+      "stdoutSha256": "757f7db166376003544fbb6474ae3af2b2f86356c7bc37d2dc4d579c35b67bf7"
+    }
+  ],
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "testExecutableSha256": "23ac48764b880752418b3a6f6197f2c955cd290f898b3f4beacd493a9b5e2e72",
+  "testExecutableBytes": 24276992,
+  "scope": "Real Windows Tauri/Wry AppHandle and the production package_prepared reader. The fixture obtains metadata over loopback, closes that server, seeds synthetic staged bytes, checks two non-consuming reads, consumes the cache and checks None. It performs no installer download or installation.",
+  "redactions": "Repository/Python installation paths replaced. Text uses UTF-8, LF and normalized trailing whitespace. Native bytes and browser account records are synthetic."
+}

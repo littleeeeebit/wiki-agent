@@ -1,0 +1,59 @@
+{
+  "testedCommit": "59496fbd3f73e48334d929c734421fbfeea89c64",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "pytest",
+      "argv": [
+        "<python>\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tool/test_desktop_installation.py",
+        "-k",
+        "packaged_update",
+        "-n",
+        "0",
+        "--junitxml=<repo>\\docs\\release-review\\round21\\pytest.xml"
+      ],
+      "startedAt": "2026-12-03T22:38:55.235864+00:00",
+      "finishedAt": "2026-12-03T22:38:57.380240+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round21/pytest.log",
+      "stdoutSha256": "1770e534a3cde7f8bfbe556bf366aecd9b81ff5d51f6c34c451f649dcb7b2e18"
+    },
+    {
+      "name": "ruff",
+      "argv": [
+        "<python>\\python.exe",
+        "-m",
+        "ruff",
+        "check",
+        "tool/test_desktop_installation.py",
+        "web/tests/packaged_desktop.py"
+      ],
+      "startedAt": "2026-12-03T22:38:57.380692+00:00",
+      "finishedAt": "2026-12-03T22:38:57.893871+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round21/ruff.log",
+      "stdoutSha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18"
+    },
+    {
+      "name": "debt",
+      "argv": [
+        "<python>\\python.exe",
+        "tool/debt.py",
+        "check"
+      ],
+      "startedAt": "2026-12-03T22:38:57.894120+00:00",
+      "finishedAt": "2026-12-03T22:38:59.986478+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round21/debt.log",
+      "stdoutSha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    }
+  ],
+  "redactions": "Repository/Python installation paths replaced. Text uses UTF-8, LF and normalized trailing whitespace. Native bytes and browser account records are synthetic."
+}

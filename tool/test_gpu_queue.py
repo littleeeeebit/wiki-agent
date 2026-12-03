@@ -105,8 +105,42 @@ def test_the_lease_is_exclusive_under_racing_takers(queue):
         t.start()
     for t, raised in threads:
         t.join(60)
-        assert not raised and not t.is_alive(), raised
+        assert not t.is_alive()
+        if raised:
+            raise raised[0]
     assert most[0] == 1 and not list((queue / "queue").iterdir()) and not (queue / "holder").exists()
+
+
+def test_a_stopped_holder_removes_its_place_under_the_queue_mutex(queue, monkeypatch):
+    halt = threading.Event()
+    holder = gpu_queue.Holder("leaving", halt=halt)
+    place = queue / "queue" / str(holder.take())
+    who = place.with_suffix(".who")
+    contenders = []
+    unlink = Path.unlink
+
+    def try_scan():
+        reader = gpu_queue.Holder("scanner")
+        mutex = gpu_queue.K.CreateMutexW(None, False, reader.queue_name)
+        try:
+            result = reader._wait([mutex], 0)
+            contenders.append(result)
+            if result == 0:
+                gpu_queue.K.ReleaseMutex(mutex)
+        finally:
+            gpu_queue.K.CloseHandle(mutex)
+
+    def checked_unlink(path, *args, **kwargs):
+        if path == who:
+            scanner = threading.Thread(target=try_scan)
+            scanner.start()
+            scanner.join(30)
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", checked_unlink)
+    halt.set()
+    holder.drop()
+    assert contenders == [None] and not who.exists() and not place.exists()
 
 
 def test_places_go_in_counter_order_and_a_paused_taker_keeps_its_turn(queue):
@@ -116,14 +150,14 @@ def test_places_go_in_counter_order_and_a_paused_taker_keeps_its_turn(queue):
     paused, go = threading.Event(), threading.Event()
     real = gpu_queue.Holder._locked
 
-    def slow(self, step):   # the taker of place 2 stops inside the queue mutex, before its file exists
+    def slow(self, step, **kwargs):   # the taker of place 2 stops inside the queue mutex, before its file exists
         if self.label == "b" and step.__name__ == "taken":
             def step_after(step=step):
                 paused.set()
                 go.wait(30)
                 return step()
             return real(self, step_after)
-        return real(self, step)
+        return real(self, step, **kwargs)
 
     gpu_queue.Holder._locked = slow
     try:

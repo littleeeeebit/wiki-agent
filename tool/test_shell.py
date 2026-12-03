@@ -1,5 +1,6 @@
 """Version selection and refusal at the actual shell boundary."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -24,8 +25,9 @@ def windows(monkeypatch, *modules):
     ({"pwsh": "7.5.3"}, "pwsh"),
     ({"pwsh": "7.5.3", "powershell": "5.1.19041.1"}, "pwsh"),
 ])
-def test_version_is_probed_once_and_the_preferred_executable_is_exposed(monkeypatch, versions, expected):
+def test_version_is_probed_once_and_the_preferred_executable_is_exposed(monkeypatch, tmp_path, versions, expected):
     calls = []
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.setattr(shell, "_detected", None)
     monkeypatch.setattr(shutil, "which", lambda name: name if name in versions else None)
 
@@ -68,7 +70,8 @@ def test_version_probes_overlap_and_finish_before_cached_detection_returns(monke
 
 
 @pytest.mark.parametrize("failure", ["wrong-version", "exit-failure", "timeout", "missing"])
-def test_a_name_or_failed_probe_is_not_a_version(monkeypatch, failure):
+def test_a_name_or_failed_probe_is_not_a_version(monkeypatch, tmp_path, failure):
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.setattr(shell, "_detected", None)
     monkeypatch.setattr(shutil, "which", lambda name: name if failure != "missing" else None)
 
@@ -82,21 +85,30 @@ def test_a_name_or_failed_probe_is_not_a_version(monkeypatch, failure):
         shell.chosen()
 
 
-def test_a_new_process_reuses_the_probe_until_an_executable_changes(monkeypatch, tmp_path):
-    """Each hook is a new process: the probe is kept on disk, keyed by the executables themselves."""
-    calls = []
+@pytest.fixture
+def probe_files(monkeypatch, tmp_path):
+    windows(monkeypatch)
+    home = tmp_path / "profile"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(shell, "_detected", None)
     exes = {name: tmp_path / f"{name}.exe" for name in ("pwsh", "powershell")}
     for exe in exes.values():
         exe.write_text("x", encoding="utf-8")
-    monkeypatch.setattr(shell, "PROBED", tmp_path / "probed.json")
     monkeypatch.setattr(shutil, "which", lambda name: str(exes[name]) if name in exes else None)
+    return home, exes
+
+
+def test_a_new_process_reuses_the_probe_until_an_executable_changes(monkeypatch, probe_files):
+    """Each hook is a new process: the probe is kept on disk, keyed by the executables themselves."""
+    _, exes = probe_files
+    calls = []
 
     def run(argv, **kwargs):
-        calls.append(Path(argv[0]).stem)
-        return subprocess.CompletedProcess(argv, 0, "7.6.1" if "pwsh" in argv[0] else "5.1.1", "")
+        name = Path(argv[0]).stem
+        calls.append(name)
+        return subprocess.CompletedProcess(argv, 0, "7.6.1" if name == "pwsh" else "5.1.1", "")
 
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(shell, "_detected", None)
     assert shell.chosen().major == 7 and len(calls) == 2
     monkeypatch.setattr(shell, "_detected", None)   # the next hook process
     assert shell.chosen().executable == str(exes["pwsh"]) and len(calls) == 2, "recalled, not probed"
@@ -105,21 +117,97 @@ def test_a_new_process_reuses_the_probe_until_an_executable_changes(monkeypatch,
     assert shell.chosen().major == 7 and len(calls) == 4, "a changed executable is probed again"
 
 
-def test_a_probe_that_timed_out_is_asked_again_rather_than_kept(monkeypatch):
+def test_profiles_that_share_temp_use_separate_probe_caches(monkeypatch, tmp_path, probe_files):
+    home, _ = probe_files
+    shared = tmp_path / "shared"
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        monkeypatch.setenv(key, str(shared))
+    first = shell._probe_cache()
+    assert first.is_relative_to(home)
+    second_home = tmp_path / "other-profile"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: second_home))
+    second = shell._probe_cache()
+    assert second.is_relative_to(second_home) and first != second
+
+
+@pytest.mark.parametrize("shape", ["legacy-path", "non-version", "wrong-family", "missing-version", "extra-version"])
+def test_cache_cannot_override_the_resolved_executable(monkeypatch, tmp_path, probe_files, shape):
+    _, exes = probe_files
+    paths = [str(exes[name]) for name in ("pwsh", "powershell")]
+    outside = str(tmp_path / "outside" / "another.exe")
+    planted = {
+        "legacy-path": {"found": [{"executable": outside, "version": "7.6.1", "major": 7}]},
+        "non-version": {"versions": [outside, "5.1.1"]},
+        "wrong-family": {"versions": ["7.6.1", "8.0.1"]},
+        "missing-version": {"versions": [None, "5.1.1"]},
+        "extra-version": {"versions": ["7.6.1", "5.1.1", "7.6.1"]},
+    }
+    cache = shell._probe_cache()
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({"stamps": shell._stamps(paths), **planted[shape]}), encoding="utf-8")
     calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv[0])
+        assert argv[0] in paths
+        return subprocess.CompletedProcess(argv, 0, "7.6.1" if argv[0] == paths[0] else "5.1.1", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    argv, use_shell = shell.launch("gate", command="Write-Output ready")
+    assert argv[0] == paths[0] and not use_shell and sorted(calls) == sorted(paths)
+
+
+@pytest.mark.parametrize("still_installed", [True, False], ids=["present", "removed"])
+def test_a_fresh_process_revalidates_the_installation_fallback(monkeypatch, tmp_path, probe_files, still_installed):
+    _, exes = probe_files
+    installed = tmp_path / "program-files" / "PowerShell" / "7" / "pwsh.exe"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("ProgramFiles", str(installed.parents[2]))
+    classic = str(exes["powershell"])
+    monkeypatch.setattr(shutil, "which", lambda name: classic if name == "powershell" else None)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv[0])
+        return subprocess.CompletedProcess(argv, 0, "5.1.1" if argv[0] == classic else "7.6.1", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert [item.executable for item in shell.detect(refresh=True)] == [str(installed), classic]
+    if not still_installed:
+        installed.unlink()
+    calls.clear()
     monkeypatch.setattr(shell, "_detected", None)
-    monkeypatch.setattr(shutil, "which", lambda name: name if name == "pwsh" else None)
+    if still_installed:
+        assert shell.chosen().executable == str(installed) and calls == []
+    else:
+        assert shell.chosen().executable == classic and calls == [classic]
+
+
+@pytest.mark.parametrize("failure", ["timeout", "launch-error", "nonzero", "invalid-output"])
+@pytest.mark.parametrize("fresh_process", [False, True])
+def test_an_inconclusive_probe_is_retried(monkeypatch, probe_files, failure, fresh_process):
+    _, exes = probe_files
+    calls = []
+    executable = str(exes["pwsh"])
+    monkeypatch.setattr(shutil, "which", lambda name: executable if name == "pwsh" else None)
 
     def run(argv, **kwargs):
         calls.append(argv[0])
         if len(calls) == 1:
-            raise subprocess.TimeoutExpired(argv, 10)
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, 10)
+            if failure == "launch-error":
+                raise OSError("temporary launch failure")
+            return subprocess.CompletedProcess(argv, int(failure == "nonzero"), "invalid", "")
         return subprocess.CompletedProcess(argv, 0, "7.6.1", "")
 
     monkeypatch.setattr(subprocess, "run", run)
     assert shell.detect() == ()
+    if fresh_process:
+        monkeypatch.setattr(shell, "_detected", None)
     assert shell.chosen().major == 7
-    assert shell.chosen().major == 7 and calls == ["pwsh", "pwsh"], "an answered probe is kept"
+    assert shell.chosen().major == 7 and calls == [executable, executable], "an answered probe is kept"
 
 
 @pytest.mark.parametrize("command", ["gate", "registered-check"])

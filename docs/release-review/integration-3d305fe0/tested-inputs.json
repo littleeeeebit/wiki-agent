@@ -1,0 +1,20 @@
+{
+  "web/src": "33566aa302f717a0fe2bec303c9cbe6791d50f90",
+  "web/src-tauri": "c978910e6a2785a8240f76fcb261acc18f685de0",
+  "web/tests/preferences_browser.py": "5e2775f247076a2a276f00b82ad56bf5075721e6",
+  "web/tests/browser_fixture.py": "d025d82f0a55cea4a2c9c58fb82d98fc7acde7aa",
+  "web/tests/mobile_browser.py": "6cdc2437f6a52106cf9bb10af37810a47357ee36",
+  "web/package.json": "045a42f6baecd76012d6f3302a1003ff4eb8de87",
+  "web/package-lock.json": "9c35bd8cba24f9b6f5159135b14b8c144c2c8a72",
+  "web/index.html": "da31e01645b6379a2db77f097ab754eba6487b2a",
+  "web/vite.config.ts": "57c45d731f26f2680f33362b2ad7dce0326a2b6d",
+  "web/tsconfig.json": "4fa15f44cbe0435a161f6c6c347a7aeb20c8f4f5",
+  "tool/test_oneshot_spec.py": "b24ac459675499dafd8a98a1217f7974f5e04514",
+  "tool/test_oneshot_fix.py": "1a85325d501deeed8a7af222eabec12cd7cb936d",
+  "tool/test_oneshot_front_build.py": "9db4204fc42c252d60a3878b1076def22af0b1a1",
+  "tool/main": "4b80af94c14a672b02da7cecf5f6f2e8e7facb70",
+  ".wiki/ratchet.json": "86fb828d02ea69fccb0a128b95fa37ec5c2ec782",
+  "tool/common/process.py": "00dafdd1be3b2227464a9b1ce84274067ab863c9",
+  "tool/conftest.py": "cdaf042781bbb78731a5efc8b1b040c6ced6b471",
+  "conftest.py": "ec29f8f1d546837928ba39256fbfa7850c52785f"
+}
