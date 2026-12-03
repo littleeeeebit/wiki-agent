@@ -1,0 +1,134 @@
+{
+  "testedCommit": "59496fbd3f73e48334d929c734421fbfeea89c64",
+  "previousHead": "0a05e803b4ced91d2043533f587861252070e097",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "nativeTestExecutableSha256": "470026af0392f819ff2b67372822c17a0e99426664de438a33e7bab6ab8b5b3a",
+  "focusedResult": "6 passed, no failures or skips. Published and current refusal wording each allow two refused preparation/install attempts with a backend check after each. Unexpected success, unrelated errors and backend failure on either attempt are rejected.",
+  "nativeResult": "The Windows Tauri/Wry test passed the real package_install empty-cache command and asserted its exact current refusal with no cache mutation event. Earlier busy, stale-version, replacement and post-consumption checks remain in the same test.",
+  "sourceScope": "The main verifier body is byte-identical after replacing its loop by the helper call. The helper loop has identical Python syntax except the install-refusal matcher and indentation inside its JavaScript strings. Retry count, too-old preparation refusal and backend liveness assertions are retained. All later backend, settings, terminal and window checks are unchanged.",
+  "relatedLocations": {
+    "fixedInstallMatcher": 1,
+    "preparationMatcherAuditedUnchanged": 1,
+    "attemptsRetained": 2,
+    "backendCheckAfterEachAttempt": true
+  },
+  "unchangedProductionInputs": {
+    "web/src": {
+      "previousObject": "33566aa302f717a0fe2bec303c9cbe6791d50f90",
+      "currentObject": "33566aa302f717a0fe2bec303c9cbe6791d50f90"
+    },
+    "web/package.json": {
+      "previousObject": "045a42f6baecd76012d6f3302a1003ff4eb8de87",
+      "currentObject": "045a42f6baecd76012d6f3302a1003ff4eb8de87"
+    },
+    "web/package-lock.json": {
+      "previousObject": "9c35bd8cba24f9b6f5159135b14b8c144c2c8a72",
+      "currentObject": "9c35bd8cba24f9b6f5159135b14b8c144c2c8a72"
+    },
+    "web/src-tauri/src/main.rs": {
+      "previousObject": "78ce38324f8917d7da8d2d678f0b3981a938c6a2",
+      "currentObject": "78ce38324f8917d7da8d2d678f0b3981a938c6a2"
+    },
+    "web/src-tauri/Cargo.toml": {
+      "previousObject": "3fcbef709ada5ab7bd89ce8693c6904b8b84bf64",
+      "currentObject": "3fcbef709ada5ab7bd89ce8693c6904b8b84bf64"
+    },
+    "web/src-tauri/Cargo.lock": {
+      "previousObject": "18616072020397c43afe429b696699443fbf22bb",
+      "currentObject": "18616072020397c43afe429b696699443fbf22bb"
+    },
+    "web/src-tauri/build.rs": {
+      "previousObject": "5e5b607eae7e863c0950becafa5c1c2fcdd0d186",
+      "currentObject": "5e5b607eae7e863c0950becafa5c1c2fcdd0d186"
+    },
+    "web/src-tauri/capabilities": {
+      "previousObject": "d62e377257256adacb5b07cdbfd2800ce710c534",
+      "currentObject": "d62e377257256adacb5b07cdbfd2800ce710c534"
+    },
+    "web/src-tauri/tauri.conf.json": {
+      "previousObject": "70778817d9890e532ac2a4c22386f813e2129311",
+      "currentObject": "70778817d9890e532ac2a4c22386f813e2129311"
+    },
+    "tool/main": {
+      "previousObject": "4b80af94c14a672b02da7cecf5f6f2e8e7facb70",
+      "currentObject": "4b80af94c14a672b02da7cecf5f6f2e8e7facb70"
+    },
+    "tool/common": {
+      "previousObject": "2f1b1c391c3769caa8266728f49d2e4db4790bf7",
+      "currentObject": "2f1b1c391c3769caa8266728f49d2e4db4790bf7"
+    },
+    "web/tests/preferences_browser.py": {
+      "previousObject": "5e2775f247076a2a276f00b82ad56bf5075721e6",
+      "currentObject": "5e2775f247076a2a276f00b82ad56bf5075721e6"
+    },
+    "web/tests/browser_fixture.py": {
+      "previousObject": "d025d82f0a55cea4a2c9c58fb82d98fc7acde7aa",
+      "currentObject": "d025d82f0a55cea4a2c9c58fb82d98fc7acde7aa"
+    },
+    "web/tests/mobile_browser.py": {
+      "previousObject": "6cdc2437f6a52106cf9bb10af37810a47357ee36",
+      "currentObject": "6cdc2437f6a52106cf9bb10af37810a47357ee36"
+    }
+  },
+  "reuse": {
+    "browserAndFocusedWindowsIntegration": "docs/release-review/integration-3d305fe0/index.json",
+    "nativeAndPublicationHistory": "docs/release-review/round20/index.json",
+    "scope": "Prior observations retain original build, environment and artifact identities. Application/frontend/backend inputs are unchanged. Current verification-script tests use stub page transports, complemented by the current real native empty-cache command result."
+  },
+  "limits": "The complete relocated-image check was not rerun, and its later live backend/settings/terminal checks are preserved by source comparison rather than newly observed. No installer or physical-phone acceptance was run, and no waiver is claimed for relocated-image verification.",
+  "testCleanup": {
+    "audited": [
+      "web/tests/packaged_desktop.py",
+      "tool/test_desktop_installation.py",
+      "web/src-tauri/src/tests.rs"
+    ],
+    "removed": [],
+    "reason": "The existing retry loop moved to a callable without losing assertions. Positive wording cases and refusal/backend-failure cases guard distinct outcomes; native cache tests retain their previous assertions."
+  },
+  "handoff": "The evidence-only follow-up preserves this tested source. Final server verification remains pending.",
+  "artifacts": [
+    {
+      "path": "docs/release-review/round21/debt.log",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "path": "docs/release-review/round21/focused-execution.json",
+      "sha256": "c14066d55662a8c1ce3ba9f2ff833b9e86673b8da95226e913373567caa6afd5",
+      "bytes": 1880
+    },
+    {
+      "path": "docs/release-review/round21/native-cache.log",
+      "sha256": "355430753a81e687f948777ec2fb1fd69f0cf1e6a3860a4ec9fbb48678f5750f",
+      "bytes": 717
+    },
+    {
+      "path": "docs/release-review/round21/native-execution.json",
+      "sha256": "454905a576830268a7cd049f1896b81442a9ea2d6f9cafd3ad7367fa0b9a6e09",
+      "bytes": 1802
+    },
+    {
+      "path": "docs/release-review/round21/pytest.log",
+      "sha256": "1770e534a3cde7f8bfbe556bf366aecd9b81ff5d51f6c34c451f649dcb7b2e18",
+      "bytes": 183
+    },
+    {
+      "path": "docs/release-review/round21/pytest.xml",
+      "sha256": "1cf4c8d166d881ef3815b05a35185b7f5c0fadc5a6f2adddcfe33a0ca5583c06",
+      "bytes": 1163
+    },
+    {
+      "path": "docs/release-review/round21/ruff.log",
+      "sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+      "bytes": 19
+    },
+    {
+      "path": "docs/release-review/round21/tested-inputs.json",
+      "sha256": "be23cc59326926ed6f7f52e3e376f3b39f3d95df528f62be4b603aabe731af36",
+      "bytes": 1369
+    }
+  ]
+}

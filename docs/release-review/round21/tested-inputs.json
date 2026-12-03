@@ -1,0 +1,21 @@
+{
+  "web/src": "33566aa302f717a0fe2bec303c9cbe6791d50f90",
+  "web/package.json": "045a42f6baecd76012d6f3302a1003ff4eb8de87",
+  "web/package-lock.json": "9c35bd8cba24f9b6f5159135b14b8c144c2c8a72",
+  "web/src-tauri/src/main.rs": "78ce38324f8917d7da8d2d678f0b3981a938c6a2",
+  "web/src-tauri/Cargo.toml": "3fcbef709ada5ab7bd89ce8693c6904b8b84bf64",
+  "web/src-tauri/Cargo.lock": "18616072020397c43afe429b696699443fbf22bb",
+  "web/src-tauri/build.rs": "5e5b607eae7e863c0950becafa5c1c2fcdd0d186",
+  "web/src-tauri/capabilities": "d62e377257256adacb5b07cdbfd2800ce710c534",
+  "web/src-tauri/tauri.conf.json": "70778817d9890e532ac2a4c22386f813e2129311",
+  "tool/main": "4b80af94c14a672b02da7cecf5f6f2e8e7facb70",
+  "tool/common": "2f1b1c391c3769caa8266728f49d2e4db4790bf7",
+  "web/tests/preferences_browser.py": "5e2775f247076a2a276f00b82ad56bf5075721e6",
+  "web/tests/browser_fixture.py": "d025d82f0a55cea4a2c9c58fb82d98fc7acde7aa",
+  "web/tests/mobile_browser.py": "6cdc2437f6a52106cf9bb10af37810a47357ee36",
+  "web/tests/packaged_desktop.py": "511a38461e82f817b282bfb1bf9b05ffc4972682",
+  "tool/test_desktop_installation.py": "e16edd76429790476a604ecbed8056df6b911e45",
+  "web/src-tauri/src/tests.rs": "cc6e3c5534973db84b57c70d6e25bcb831367fb3",
+  "tool/conftest.py": "cdaf042781bbb78731a5efc8b1b040c6ced6b471",
+  "conftest.py": "ec29f8f1d546837928ba39256fbfa7850c52785f"
+}
