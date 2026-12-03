@@ -1,0 +1,49 @@
+// `[화면 개선]` Live B (`tool/main/ui_live.py`): put into the candidate's page by the relay in front of its dev
+// server. The card turns picking on; the element clicked next goes to the card, and the page never sees the click.
+(() => {
+  let on = false
+  const mark = document.createElement('div')
+  mark.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;outline:2px solid #e11d48;' +
+    'background:rgba(225,29,72,.08);display:none'
+  const show = () => document.documentElement.appendChild(mark)
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', show)
+  else show()
+
+  // A selector the builder can find in the source: an id ends it, else tags with up to two classes and a place.
+  const path = (el) => {
+    const parts = []
+    while (el && el.nodeType === 1 && el !== document.body && parts.length < 6) {
+      const tag = el.tagName.toLowerCase()
+      if (el.id) { parts.unshift(`${tag}#${CSS.escape(el.id)}`); break }
+      const classes = [...el.classList].slice(0, 2).map((c) => `.${CSS.escape(c)}`).join('')
+      const same = el.parentElement ? [...el.parentElement.children].filter((c) => c.tagName === el.tagName) : []
+      parts.unshift(tag + classes + (same.length > 1 ? `:nth-of-type(${same.indexOf(el) + 1})` : ''))
+      el = el.parentElement
+    }
+    return parts.join(' > ')
+  }
+
+  addEventListener('message', (e) => {
+    if (e.source !== parent || !e.data || e.data.type !== 'ui-pick') return
+    on = !!e.data.on
+    if (!on) mark.style.display = 'none'
+  })
+  addEventListener('mousemove', (e) => {
+    if (!on || !(e.target instanceof Element)) return
+    const r = e.target.getBoundingClientRect()
+    Object.assign(mark.style, { display: 'block', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`,
+      height: `${r.height}px` })
+  }, true)
+  for (const kind of ['mousedown', 'mouseup', 'click']) addEventListener(kind, (e) => {
+    if (!on || !(e.target instanceof Element)) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if (kind !== 'click') return
+    const el = e.target
+    on = false
+    mark.style.display = 'none'
+    parent.postMessage({ type: 'ui-picked', tag: el.tagName.toLowerCase(), selector: path(el),
+      text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 160),
+      html: el.outerHTML.slice(0, 800) }, '*')
+  }, true)
+})()

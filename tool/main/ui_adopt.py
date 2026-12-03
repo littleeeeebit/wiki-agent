@@ -110,6 +110,8 @@ def restore(rid: str, cid: int, body: Back) -> dict:
     with ui_improve._files:
         run, item = ui_candidates.finished(repo, rid, cid)
         rounds = item.get("rounds", [])
+        if item.get("variants"):   # the live worktree stands on one of them, off the branch
+            raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 돌아간다")
         if not item.get("since", 0) <= body.round < len(rounds) - 1:
             raise HTTPException(400, "지금 기준 위의 지난 회차로만 돌아간다")
         item = {**item, "state": "restore", "from": item["commit"], "problems": [],
@@ -166,6 +168,7 @@ def rebased(w: ui_improve.Worker, run: dict) -> dict:
         if i["state"] != "dropped":
             refactor.git(w.repo, "branch", "-f", ui_candidates.branch_of(w.rid, i), tip)
             i = {**i, "state": "rebuild", "old": {"base": old, "commit": i["commit"]}, "from": tip, "problems": [],
+                 "variants": None,   # made on the old base
                  "since": len(i.get("rounds", [])), "request": {"text": "최신 기준 위로 옮긴다", "pins": []}}
         items.append(i)
     screens = [{**s, "shots": shots} if s["name"] == screen["name"] else s for s in run["screens"]]

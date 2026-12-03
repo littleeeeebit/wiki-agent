@@ -1,0 +1,170 @@
+"""ui_variants — step 6 of `docs/plans/ui-improve/0-overview.md`, Live B: three variants of one element a person
+picked on a candidate's running screen.
+
+The picker the live relay puts into the page (`ui_pick.js`) hands the card the clicked element. With a named move
+and optional text, the builder makes three variants of it, each its own turn from the candidate's commit and each a
+commit outside its branch. The card switches the live worktree between them, so the frame shows each as the dev
+server reloads. The one the person accepts goes onto the candidate's branch as its next round: shot and held to the
+kept record like any other. The others are given up.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+from . import refactor, specs, ui_candidates, ui_improve, ui_live
+from .query import current_repo
+
+COUNT = 3
+
+
+def variant_text(run: dict, screen: dict, item: dict, kept: dict, k: int, made: list[dict]) -> str:
+    v, c = item["variants"], run["candidates"]
+    e = v["element"]
+    return (f"Make variant {k} of {COUNT} of one element of candidate {item['id']} on {ui_candidates.where(screen)}. "
+            "This worktree holds the candidate as it stands.\n\n"
+            f"Identity, which it keeps: {c['identity']}\n\n"
+            f"The person picked this element on the running screen: `<{e['tag']}>` at `{e['selector']}`"
+            + (f", reading \"{e['text']}\"" if e["text"] else "") + f". Its markup begins:\n\n```html\n{e['html']}\n```\n\n"
+            f"Their direction, the move `{v['move']}`: {ui_candidates.MOVES[v['move']]}"
+            + (f"\n\nTheir note: {v['text']}" if v["text"] else "")
+            + ("\n\nThe variants made already, each a different take; make this one clearly unlike them:\n\n"
+               + "\n".join(f"{m['k']}. {m['summary']}" for m in made) if made else "")
+            + "\n\nChange that element, and only what it needs around it, in the source of this worktree.\n\n"
+            + ui_candidates.held(kept) + "\n\n" + ui_candidates.BLOCK)
+
+
+def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict, dict]:
+    """Each variant still to make: a turn from the candidate's commit, its commit off the branch. The worktree ends
+    on the first, for the frame."""
+
+    screen, v = ui_candidates.screen_of(run), item["variants"]
+    kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
+    kept = kept[screen["name"]][str(ui_improve.KEPT_AT)]
+    images = tuple(Path(item["shots"][str(width)]) for width in ui_improve.SEEN)
+    made = list(v["items"])
+    for k in range(len(made) + 1, COUNT + 1):
+        refactor.git(path, "checkout", "-q", "--detach", item["commit"])
+        task, problem = variant_text(run, screen, item, kept, k, made), ""
+        for _ in range(2):   # a turn that changed nothing goes back once with that said
+            value = ui_improve.asked(w, run, f"variant {item['id']}.{k}", task + problem, "ui-candidate",
+                                     lambda value: ui_candidates.candidate_shape(value, len(screen["findings"])),
+                                     images, where=path, system=ui_candidates.BUILDER, write=True,
+                                     tools=ui_candidates.TOOLS)
+            commit, _ = ui_candidates.committed(path, item)
+            if commit:
+                break
+            problem = "\n\nYou already tried this and the source did not change: change the element this time.\n"
+        made.append({"k": k, "commit": commit or item["commit"], "summary": value["summary"],
+                     "answers": value["answers"]})
+        run, item = ui_candidates.put(w, run, item, variants={**v, "items": made})
+    refactor.git(path, "checkout", "-q", "--detach", made[0]["commit"])
+    return ui_candidates.put(w, run, item, state="done", variants={**v, "items": made, "shown": 1})
+
+
+# -- The routes ----------------------------------------------------------------
+
+class Element(BaseModel):
+    tag: str = Field(min_length=1, max_length=40)
+    selector: str = Field(min_length=1, max_length=400)
+    text: str = Field(default="", max_length=200)
+    html: str = Field(default="", max_length=1000)
+
+
+class Ask(BaseModel):
+    element: Element
+    move: str
+    text: str = Field(default="", max_length=600)
+
+
+def picked(repo: Path, rid: str, cid: int) -> tuple[dict, dict, Path]:
+    """A finished candidate whose live worktree is up, under `_files`: `(run, item, worktree)`."""
+
+    run, item = ui_candidates.finished(repo, rid, cid)
+    if not ui_live.held(rid, cid) or ui_live.status()["state"] != "ready":
+        raise HTTPException(409, "이 후보의 [실시간 보기] 를 켠 뒤에 한다")
+    return run, item, ui_candidates.place(repo, rid, item)
+
+
+def changed(repo: Path, rid: str, run: dict, item: dict) -> dict:
+    c = run["candidates"]
+    return ui_improve.update(repo.name, rid, candidates={
+        **c, "items": [item if i["id"] == item["id"] else i for i in c["items"]]})
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/variants")
+def ask(rid: str, cid: int, body: Ask) -> dict:
+    """Three variants of the element picked on the live screen, made one after another in the live worktree."""
+
+    if body.move not in ui_candidates.MOVES:
+        raise HTTPException(400, f"동작은 {', '.join(ui_candidates.MOVES)} 중 하나다")
+    repo = current_repo()
+    ui_candidates.stale(repo, *ui_candidates.finished(repo, rid, cid))
+    with ui_improve._files:
+        run, item, _ = picked(repo, rid, cid)
+        variants = {"element": body.element.model_dump(), "move": body.move, "text": body.text.strip(), "items": [],
+                    "shown": None}
+        item = {**item, "state": "variants", "variants": variants, "problems": []}
+        c = run["candidates"]
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
+            **c, "items": [item if i["id"] == cid else i for i in c["items"]]})
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/variants/discard")
+def discard(rid: str, cid: int) -> dict:
+    """The variants given up; a live worktree goes back to the candidate as it was."""
+
+    repo = current_repo()
+    with ui_improve._files:
+        run, item = ui_candidates.finished(repo, rid, cid)
+        path = ui_candidates.place(repo, rid, item)
+        if ui_live.held(rid, cid) and path.exists():
+            specs.sh(["git", "checkout", "-q", ui_candidates.branch_of(rid, item)], path, 60)
+        return changed(repo, rid, run, {**item, "variants": None})
+
+
+def chosen(item: dict, k: int) -> dict:
+    found = next((m for m in (item.get("variants") or {}).get("items", []) if m["k"] == k), None)
+    if found is None or len(item["variants"]["items"]) < COUNT:
+        raise HTTPException(409, "다 만들어진 변형만 고른다")
+    return found
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/variants/{k}")
+def show(rid: str, cid: int, k: int) -> dict:
+    """Variant `k` in the live worktree: the frame shows it as the dev server reloads."""
+
+    repo = current_repo()
+    with ui_improve._files:
+        run, item, path = picked(repo, rid, cid)
+        refactor.git(path, "checkout", "-q", "--detach", chosen(item, k)["commit"])
+        return changed(repo, rid, run, {**item, "variants": {**item["variants"], "shown": k}})
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/variants/{k}/accept")
+def accept(rid: str, cid: int, k: int) -> dict:
+    """Variant `k` onto the candidate's branch as its next round, shot and checked; the others are given up."""
+
+    repo = current_repo()
+    ui_candidates.stale(repo, *ui_candidates.finished(repo, rid, cid))
+    with ui_improve._files:
+        run, item, path = picked(repo, rid, cid)
+        one, v = chosen(item, k), item["variants"]
+        refactor.git(path, "checkout", "-q", ui_candidates.branch_of(rid, item))
+        refactor.git(path, "merge", "-q", "--ff-only", one["commit"])
+        where = f"`<{v['element']['tag']}>` {v['element']['selector']}"
+        request = {"text": f"{v['move']}{': ' + v['text'] if v['text'] else ''} — {where}", "pins": [],
+                   "element": v["element"]}
+        item = {**item, "state": "built", "from": item["commit"], "commit": one["commit"], "summary": one["summary"],
+                "answers": one["answers"], "request": request, "variants": None, "problems": []}
+        c = run["candidates"]
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
+            **c, "items": [item if i["id"] == cid else i for i in c["items"]]})
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)

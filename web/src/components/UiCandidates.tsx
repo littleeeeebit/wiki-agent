@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Questions } from '@/components/Questions'
-import { LiveView } from '@/components/UiLive'
+import { LiveView, type Variants } from '@/components/UiLive'
 import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
 import { useLive, type Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
@@ -16,10 +16,10 @@ type Request = { text: string; pins: Pin[]; drawn?: string[]; back?: number }
 type Round = { n: number; commit: string; summary: string; answers: number[]; request: Request | null
   shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[] }
 export type Item = { id: number; preset: string; brief: string
-  state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'done' | 'dropped'
+  state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped'
   repairs: number; commit?: string; branch?: string; summary?: string; answers?: number[]; problems?: string[]
   shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
-  request?: Request; rounds?: Round[]; since?: number }
+  request?: Request; rounds?: Round[]; since?: number; variants?: Variants | null }
 // `adopted`: the candidate that became an ordinary task, and the task that reverts it once merged.
 export type Candidates = { screen: string; depth: string; identity: string; items: Item[]
   adopted?: { id: number; task: string; revert?: string } }
@@ -33,7 +33,8 @@ const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', 
 const DEPTH: Record<string, string> = { polish: '다듬기 — 발견된 것만', restyle: '스타일 — 배치는 그대로',
   full: '전면 — 구성까지' }
 const STATE: Record<Item['state'], string> = { queued: '차례 기다림', built: '촬영·대조 중', repair: '다시 고치는 중',
-  revise: '요청대로 고치는 중', restore: '지난 회차로 돌아가는 중', rebuild: '최신 기준으로 옮기는 중', done: '완료',
+  revise: '요청대로 고치는 중', restore: '지난 회차로 돌아가는 중', rebuild: '최신 기준으로 옮기는 중',
+  variants: '고른 요소의 변형을 만드는 중', done: '완료',
   dropped: '버림' }
 const SHOWN = 1440   // the width a question's previews compare at
 const TIERS: [Tier, string][] = [['floor', '바닥 기준'], ['reflex', '생성형 기본값'], ['finish', '마감']]
@@ -168,7 +169,8 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, live, 
         <li key={n}>{p.side === 'before' ? '전' : '후'} · {p.width}px — {p.note || '(메모 없음)'}</li>)}</ol>}
     </div>}
     {live && <LiveView live={live} widths={widths} width={width} setWidth={setWidth} onStop={() => onLive(false)}
-      before={pictured(pair[0])} />}
+      before={pictured(pair[0])} variants={item.variants} making={item.state === 'variants'} working={working}
+      act={act} t={t} />}
     {item.state === 'done' && shown.shots && <>
       {!framed && <>
         <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
