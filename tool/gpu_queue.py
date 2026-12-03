@@ -469,12 +469,18 @@ class Holder:
         self.noted = True
 
     def _record_gap(self, gap: list[str]) -> None:
-        """One line in `gpu\\gaps.jsonl` for an end released with a gap: what it was and the proof's numbers."""
+        """One line in `gpu\\gaps.jsonl` for an end released with a gap: what it was and the proof's numbers. A tail
+        an earlier write left cut short is dropped first, so every line the file keeps reads as JSON."""
 
         line = json.dumps({"at": time.time(), "label": self.label, "holder": self.me, "root": self.root_identity,
                            "gap": gap, "proof": proven(self.proof)})
-        with open(self.folder / "gaps.jsonl", "a", encoding="utf-8") as log:
-            log.write(line + "\n")
+        with open(self.folder / "gaps.jsonl", "a+b") as log:   # ponytail: reads the whole file; gaps are rare
+            log.seek(0)
+            kept = log.read()
+            whole = kept.rfind(b"\n") + 1
+            if whole != len(kept):
+                log.truncate(whole)
+            log.write(line.encode("utf-8") + b"\n")
 
     # What the caller reports about its job.
     def root(self, identity: dict) -> None:

@@ -294,6 +294,30 @@ def test_a_root_whose_join_message_was_lost_is_still_held_by_its_creation_handle
     assert f"no exit proven for root pid {job.roots[0]['pid']}" in proof["reasons"]
 
 
+def test_a_root_that_joined_but_could_not_be_opened_is_still_held_by_its_creation_handle(job, tmp_path, monkeypatch):
+    import ctypes
+
+    batches = []
+    monkeypatch.setattr(job, "_messages", lambda wait_ms, most=64: batches.pop() if batches else [])
+    root = started(job, tmp_path, SLEEP)
+    opened = job.k.OpenProcess
+
+    def refused(access, inherit, pid):
+        if pid == root["pid"]:
+            ctypes.set_last_error(5)
+            return None
+        return opened(access, inherit, pid)
+    monkeypatch.setattr(job.k, "OpenProcess", refused)
+    batches.append([(owned_job.NEW, root["pid"])])
+    job.members()
+    assert len(job.joined) == 1 and not job.joined[0]["handle"]
+    monkeypatch.setattr(job.k, "TerminateJobObject", lambda *_: 1)   # reported done, the root still running
+
+    proof = job.end(0.5)
+
+    assert proof["held_left"] == 1 and f"no exit proven for root pid {root['pid']}" in proof["reasons"]
+
+
 def test_a_port_that_cannot_be_read_is_never_taken_for_a_quiet_one(job, monkeypatch):
     assert job._messages(0) == [] and job.port_error is None   # an empty port: its timeout, nothing kept
     with monkeypatch.context() as patch:

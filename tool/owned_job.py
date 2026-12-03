@@ -365,7 +365,9 @@ class Job:
         left = [entry["identity"] or {"pid": entry["pid"]} for entry in self.joined if not self._gone(entry)]
         reasons = [f"no exit proven for pid {member['pid']}" for member in left]
         # A root's creation handle is held whether or not its join message came: its exit is proven by it alone.
-        roots_left = [pid for pid in self._roots_left() if all(member["pid"] != pid for member in left)]
+        # Left out only when a joined member holds that same process by its own handle and is already counted.
+        held = {entry["pid"] for entry in self.joined if entry["handle"] and not self._gone(entry)}
+        roots_left = [pid for pid in self._roots_left() if pid not in held]
         reasons += [f"no exit proven for root pid {pid}" for pid in roots_left]
         strays = self._strays()
         if strays:

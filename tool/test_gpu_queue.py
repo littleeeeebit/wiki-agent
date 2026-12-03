@@ -413,6 +413,15 @@ def test_a_gap_whose_record_cannot_be_written_holds_the_lease_until_it_is(queue)
     assert order == ["next"] and json.loads((queue / "gaps.jsonl").read_text(encoding="utf-8"))["label"] == "first"
 
 
+def test_a_gap_record_drops_a_tail_an_earlier_write_cut_short(queue):
+    queue.mkdir(parents=True, exist_ok=True)
+    (queue / "gaps.jsonl").write_bytes(b'{"previous": true}\n{"at": 1, "lab')   # a write cut short by a full disk
+    with gpu_queue.held("after", floor=False, say=Lines()) as holder:
+        holder.ended({"clean": False, "terminated": True, "total": 2, "joined": 1, "unnamed": 0, "members": []})
+    lines = [json.loads(line) for line in (queue / "gaps.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert lines[0] == {"previous": True} and lines[1]["label"] == "after" and len(lines) == 2
+
+
 def test_a_count_below_the_members_that_joined_is_a_failed_proof():
     proof = {"clean": False, "terminated": True, "total": 0, "joined": 1, "unnamed": 0, "members": []}
     assert gpu_queue.unproven(proof, [])[1] is True
