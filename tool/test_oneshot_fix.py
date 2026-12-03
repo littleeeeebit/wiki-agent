@@ -102,3 +102,33 @@ def test_a_continuation_is_read_only_joined_to_the_saved_part_even_when_it_would
     assert got == ({"m": 1}, {"a": 2}) and len(asked) == 2
 
 
+def test_a_refused_continuation_is_kept_joined_so_the_next_resume_never_reads_its_last_message_alone(world):
+    # PR #508 round 3: the kept `final` was the reply alone, so the next `[재개]` passed it and dropped the saved part.
+    def strict(answer, attempt):
+        found = {m.group(1) for m in oneshot.BLOCK.finditer(answer)}
+        modules = oneshot.block(answer, "oneshot-modules") if "oneshot-modules" in found else None
+        if modules not in (None, {"m": 2}):
+            raise ValueError("M1 을 고쳐라")
+        return modules, oneshot.block(answer, "oneshot-api")
+
+    replies = [MODULES + "```oneshot-api\n", "```oneshot-api\n{\"a\": 2}\n```\n", "```oneshot-modules\n{\"m\": 2}\n```\n"]
+    asked = []
+
+    def script(text):
+        asked.append(text)
+        yield SimpleNamespace(kind="delta", text=replies[len(asked) - 1], meta={})
+        if len(asked) == 1:
+            yield SimpleNamespace(kind="error", text="You've hit your 5-hour limit", meta={})
+        else:
+            yield SimpleNamespace(kind="done", text=replies[len(asked) - 1], meta={"cost_usd": 1.0})
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", strict) is None
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", strict) is None   # joined: M1
+        kept = oneshot.load(rid)["pending_answer"]
+        assert "oneshot-modules" in Path(kept["final"]).read_text(encoding="utf-8")
+        got = oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", strict)
+    assert got == ({"m": 2}, {"a": 2}) and len(asked) == 3 and "Do not write it again whole" in asked[2]
+
+

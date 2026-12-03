@@ -54,6 +54,7 @@ INTENT_PROMPT = (ROOT / "tool/prompts/oneshot-intent.md").read_text(encoding="ut
 PROFILE_PROMPT = (ROOT / "tool/prompts/oneshot-profile.md").read_text(encoding="utf-8")
 TOOLS = "Read,Glob,Grep"     # the run folder holds nothing to read; no tool writes
 BLOCK = re.compile(r"^```(oneshot-[a-z]+|choices)[ \t]*\r?\n(.*?)^```[ \t]*$", re.M | re.S)
+OPENED = re.compile(r"^```(oneshot-[a-z]+|choices)[ \t]*\r?$", re.M)   # every block a text opens, closed or not
 MAX_SENTENCE = 2_000
 HEARTBEAT = 30.0   # seconds between a running turn's `inflight.seen` writes
 RECHECK = (0, 5, 20)   # seconds before each look at the machine's wiring while it cannot be checked
@@ -367,13 +368,16 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             final, meta, codex = ask(store, role, system, lead + asked, where, images,
                                      **({"hide": hide} if hide else {}),   # stand-ins in tests take no `hide`
                                      **({"halt": halt} if halt is not None else {}))
-            # The saved part and its continuation, one answer; and, should the model have written the cut block
-            # again whole rather than finish it, the saved part's whole blocks before what came now.
-            also = f"{whole(before)}\n\n{meta.get('streamed', '')}" if before else ""
-            meta["streamed"] = before + meta.get("streamed", "")
-            if fixing is not None:   # the fixed blocks over the saved answer, read and kept as one answer
-                meta["streamed"] = f"{fixing}\n\n{meta['streamed'] or final}"
-                final = whole(meta["streamed"])
+            # A continuation or a fix is one answer with what it goes on from, read and kept only joined, never alone:
+            # alone it may pass a changes-only check and drop the saved changes (#508). A continuation that writes
+            # the cut block again whole, rather than finish it, goes after the saved part's whole blocks.
+            rest = meta.get("streamed", "") or final
+            if before:
+                again = f"{whole(before)}\n\n{rest}"
+                meta["streamed"] = again if set(OPENED.findall(before)[-1:]) <= set(OPENED.findall(rest)) else before + rest
+            elif fixing is not None:   # the fixed blocks over the saved answer
+                meta["streamed"] = f"{fixing}\n\n{rest}"
+            final = whole(meta["streamed"]) if before or fixing is not None else final
         except Exception as exc:   # a broken turn still owes the screen a reason; an unreported cost is unknown, never zero
             said = getattr(exc, "meta", None) or {}   # `unsent`: cut before the model got it, no call
             # With any answer that came as it was cut (`final`): an owner's cut is named so from the start.
@@ -400,9 +404,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         # a cut answer, were lost (2026-11-30), so every block the whole turn wrote is read too.
         # A spec or design is checked as a last attempt at once: what a retry would only warn about (translationese)
         # is shown as a warning beside the answer it came with, never thrown away for another.
-        # A continuation is read only joined to what it continues: alone it may pass a changes-only check (#508 R2).
-        ok, got, reason = checked_answer("" if before else final, meta.get("streamed", ""), name, check,
-                                         1 if role in KEPT_ROLES else attempt, also)
+        ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check, 1 if role in KEPT_ROLES else attempt)
         if not ok:
             where_kept, files = answer_kept(store.folder, f"{owner_cut_name(halt)}refused-{role}-{attempt + 1}",
                                             final, meta.get("streamed", ""), hide)
@@ -504,12 +506,11 @@ def adopted(store: Store, role: str, name: str, text: str) -> dict:
     return kept
 
 
-def checked_answer(final: str, streamed: str, name: str, check, attempt: int, also: str = "") -> tuple[bool, object, str]:
-    """`(passed, value, reason)`: the last message alone, then every block the whole turn wrote (`whole`), then
-    `also`'s (a continuation read after the saved part's whole blocks)."""
+def checked_answer(final: str, streamed: str, name: str, check, attempt: int) -> tuple[bool, object, str]:
+    """`(passed, value, reason)`: the last message alone, then every block the whole turn wrote (`whole`)."""
 
     reason = ""
-    for answer in dict.fromkeys(a for a in (final, whole(streamed), whole(also)) if a) or ("",):
+    for answer in dict.fromkeys(a for a in (final, whole(streamed)) if a) or ("",):
         try:
             return True, check(answer, attempt) if "," in name else check(block(answer, name)), ""
         except (ValueError, TypeError, KeyError, AttributeError) as exc:   # the answer's shape, refused
