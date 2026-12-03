@@ -15,7 +15,7 @@ type Act = (path: string, body?: unknown, method?: string) => Promise<void>
 
 const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
 const select = 'rounded-md border border-input bg-background px-2 py-1 text-[12.5px]'
-export const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', typography: '글꼴 체계',
+const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', typography: '글꼴 체계',
   colour: '색 전략', density: '밀도', decomposition: '구조 나누기', quieter: '차분하게', bolder: '과감하게',
   distill: '덜어내기', typeset: '조판 다듬기' }
 const DEPTH: Record<string, string> = { polish: '다듬기 — 발견된 것만', restyle: '스타일 — 배치는 그대로',
@@ -93,8 +93,7 @@ function CandidateCard({ item, screen, widths, t }: {
       </div>
       <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
         {([['전', screen.shots[String(width)]], ['후', item.shots[String(width)]]] as const).map(([label, src]) =>
-          <figure key={label}>{src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />}
-            <figcaption className="mt-1 text-faint">{label} · {width}px</figcaption></figure>)}
+          <div key={label}>{src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />}</div>)}
       </div>
       <p className="mt-2 text-faint">검사 발견 {TIERS.map(([tier, label]) =>
         `${label} ${count(before, tier)} → ${count(item.findings ?? [], tier)}`).join(' · ')}</p>
