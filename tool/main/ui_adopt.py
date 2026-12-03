@@ -1,0 +1,213 @@
+"""ui_adopt — step 4 of `docs/plans/ui-improve/0-overview.md`: adopt a candidate, and roll back.
+
+Adopting a candidate makes it an ordinary task at once: a new branch and a linked worktree at the candidate's last
+commit, its spec read against the diagnosis's base commit, and its first turn, which runs the gate, opens the pull
+request and goes through the review loop. The candidate's own branch then goes. One screen has one adopted
+improvement in flight at a time.
+
+Before adopting, a candidate goes back to an earlier round as a new round (`restore`) or is dropped with its
+branch. A candidate whose files changed on the base branch is refused (`ui_candidates.stale`) until the run moves
+onto the latest commit: the screen is shot there again for its before pictures and kept record, and each
+candidate's commits are picked onto it, rebuilt by the builder where they conflict. After the adopted task merges,
+its revert is another ordinary task, starting at a commit that reverts the merge on the latest base branch.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+
+from fastapi import HTTPException
+from pydantic import BaseModel
+
+import improvement
+
+from . import refactor, release_repair, specs, ui_candidates, ui_improve
+from .query import current_repo
+
+LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for the screen `{name}` at `{path}`. Its change is "
+        "already committed on this branch, from the base commit `{base}`. Check it with the gate, fix only what "
+        "the gate or the review finds without undoing the design, and open the pull request")
+# Held from a screen's in-flight check until its task exists, so two adoptions never both pass the check.
+_screens = threading.Lock()
+REVERT = ("Revert the `[화면 개선]` change for the screen `{name}` at `{path}`, merged as `{commit}` from task "
+          "`{task}`. The revert commit is already on this branch. Check it with the gate and open the pull request")
+
+
+def active(repo: Path, path: str) -> str | None:
+    """The unmerged task of an adopted improvement to the screen at `path`, if one is in flight."""
+
+    return next((s["id"] for s in specs.listing(repo.name) if (s.get("source") or {}).get("focus") == "ui"
+                 and s["source"].get("screen") == path and s["state"] != "머지됨"), None)
+
+
+def landing(repo: Path, run: dict, item: dict):
+    """The adopted task's spec fields for its gate: what it lands, what it leaves alone, and what was decided."""
+
+    screen, c = ui_candidates.screen_of(run), run["candidates"]
+    asked = [r["request"]["text"] for r in item.get("rounds", []) if r.get("request") and r["request"]["text"]]
+    block = {"goal": LAND.format(id=item["id"], preset=item["preset"], name=screen["name"], path=screen["path"],
+                                 base=run["base"][:12]),
+             "out": ["Features, content, data and API contracts: the candidate changes markup and styles only",
+                     "Another design round: revisions belong to [화면 개선]"],
+             "decisions": [{"what": f"The screen keeps its identity: {c['identity']}",
+                            "why": "Every candidate of a screen reads as the same product"},
+                           {"what": f"Candidate {item['id']} on `{item['preset']}`: {item.get('summary', '')}",
+                            "why": "The person picked it from the candidates, before and after side by side"
+                                   + ("; their requests: " + " / ".join(asked) if asked else "")}],
+             "grounds": {"files": item.get("files", [])}}
+    return lambda gate: specs.fields(repo, block, gate, strict=False)   # files the candidate added are not in the checkout
+
+
+def owned(repo: Path, rid: str, cid: int) -> tuple[dict, dict]:
+    """`ui_candidates.finished`, its stale-base refusal first; under `_files` again for the caller to act on."""
+
+    ui_candidates.stale(repo, *ui_candidates.finished(repo, rid, cid))
+    return ui_candidates.finished(repo, rid, cid)
+
+
+class Back(BaseModel):
+    round: int
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/adopt")
+def adopt(rid: str, cid: int) -> dict:
+    """The candidate as an ordinary task, started now; its branch goes, the task's holds its commits."""
+
+    repo = current_repo()
+    run, item = owned(repo, rid, cid)
+    screen = ui_candidates.screen_of(run)
+    source = {"focus": "ui", "run": rid, "candidate": cid, "screen": screen["path"], "plan": None}
+    name = specs.slugged(f"ui-{screen['name']}-{item['preset']}") or f"ui-{item['preset']}"
+    fault = ""
+    with _screens:
+        if task := active(repo, screen["path"]):
+            raise HTTPException(409, f"이 화면은 채택한 개선 `{task}` 이 아직 머지되지 않았다 — 그 작업이 끝난 뒤 채택한다")
+        try:
+            sid = release_repair.pinned(repo, name, item["commit"], landing(repo, run, item), source,
+                                        run.get("branch") or "main", start_head=run["base"])
+        except release_repair.Started as exc:   # the task is there, waiting in its worktree for the person
+            sid, fault = exc.task, str(exc)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    specs.sh(["git", "branch", "-D", ui_candidates.branch_of(rid, item)], repo, 30)
+    with ui_improve._files:
+        run = ui_improve.load(repo.name, rid)
+        run = ui_improve.update(repo.name, rid, candidates={**run["candidates"], "adopted": {"id": cid, "task": sid}})
+    if fault:
+        raise HTTPException(502, f"작업 `{sid}` 은 만들었지만 첫 턴을 시작하지 못했다: {fault}")
+    return run
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/restore")
+def restore(rid: str, cid: int, body: Back) -> dict:
+    """Back to an earlier round of this base, as the candidate's next round."""
+
+    repo = current_repo()
+    owned(repo, rid, cid)
+    with ui_improve._files:
+        run, item = ui_candidates.finished(repo, rid, cid)
+        rounds = item.get("rounds", [])
+        if not item.get("since", 0) <= body.round < len(rounds) - 1:
+            raise HTTPException(400, "지금 기준 위의 지난 회차로만 돌아간다")
+        item = {**item, "state": "restore", "from": item["commit"], "problems": [],
+                "request": {"text": f"{body.round}회차로 돌아간다", "pins": [], "back": body.round}}
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
+            **run["candidates"], "items": [item if i["id"] == cid else i for i in run["candidates"]["items"]]})
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/drop")
+def drop(rid: str, cid: int) -> dict:
+    """A candidate set aside: its branch goes; its record and pictures stay."""
+
+    repo = current_repo()
+    with ui_improve._files:
+        run, item = ui_candidates.finished(repo, rid, cid)
+        specs.sh(["git", "branch", "-D", ui_candidates.branch_of(rid, item)], repo, 30)
+        return ui_improve.update(repo.name, rid, candidates={**run["candidates"], "items": [
+            {**i, "state": "dropped"} if i["id"] == cid else i for i in run["candidates"]["items"]]})
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/rebuild")
+def rebuild(rid: str) -> dict:
+    """The run moved onto the latest commit its stale-base refusal recorded."""
+
+    repo = current_repo()
+    with ui_improve._files:
+        run = ui_candidates.ready(repo, rid)
+        if not run.get("stale"):
+            raise HTTPException(409, "기준 브랜치가 앞서 나간 것이 확인된 뒤에만 옮긴다")
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="rebase", stopped=None)
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
+def rebased(w: ui_improve.Worker, run: dict) -> dict:
+    """The screen shot again at the latest commit, for its before pictures and kept record; then every candidate
+    moves (`ui_candidates.moved`), each branch set to the new base first. Its earlier rounds stay on its card."""
+
+    c, screen, old, tip = run["candidates"], ui_candidates.screen_of(run), run["base"], run["stale"]["tip"]
+    ui_improve.removed(w.repo, w.rid)
+    run = w.note(base=tip)
+    folder = ui_improve.folder_of(w.repo.name, w.rid) / "bases" / tip[:12]
+    folder.mkdir(parents=True, exist_ok=True)
+    with ui_improve.opened(w, ui_improve.checkout(w, run), run["profile"]["command"]) as take:
+        shots, _, record = take(screen, lambda width: folder / f"{width}.png")
+    ui_improve.removed(w.repo, w.rid)
+    file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"
+    improvement.atomic(file, {**json.loads(file.read_text(encoding="utf-8")), screen["name"]: record})
+    items = []
+    for i in c["items"]:
+        if i["state"] != "dropped":
+            refactor.git(w.repo, "branch", "-f", ui_candidates.branch_of(w.rid, i), tip)
+            i = {**i, "state": "rebuild", "old": {"base": old, "commit": i["commit"]}, "from": tip, "problems": [],
+                 "since": len(i.get("rounds", [])), "request": {"text": "최신 기준 위로 옮긴다", "pins": []}}
+        items.append(i)
+    screens = [{**s, "shots": shots} if s["name"] == screen["name"] else s for s in run["screens"]]
+    return w.note(screens=screens, candidates={**c, "items": items}, stale=None, phase="build")
+
+
+ui_improve.PHASES.update(rebase=rebased)
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/revert")
+def revert(rid: str) -> dict:
+    """The merged adoption's revert, as an ordinary task at a commit that reverts it on the latest base branch."""
+
+    repo = current_repo()
+    run = ui_improve.mine(repo, rid)
+    adopted = (run.get("candidates") or {}).get("adopted") or {}
+    spec = specs.load(repo.name, adopted.get("task", "")) if adopted.get("task") else None
+    if spec is None or spec["state"] != "머지됨" or adopted.get("revert"):
+        raise HTTPException(409, "채택한 작업이 머지된 뒤 한 번만 되돌린다")
+    view = specs.sh(["gh", "pr", "view", str(spec["pr"]["number"]), "--json", "mergeCommit"], repo, 60)
+    commit = ((json.loads(view.stdout or "{}") if not view.returncode else {}).get("mergeCommit") or {}).get("oid")
+    base = spec.get("base") or "main"
+    if not commit or specs.sh(["git", "fetch", "-q", "origin", base], repo, 120).returncode:
+        raise HTTPException(502, "머지 커밋이나 최신 기준 브랜치를 GitHub 에서 읽지 못했다")
+    tip = refactor.git(repo, "rev-parse", f"refs/remotes/origin/{base}")
+    parents = refactor.git(repo, "rev-list", "--parents", "-n", "1", commit).split()[1:]
+    screen = ui_candidates.screen_of(run)
+    block = {"goal": REVERT.format(name=screen["name"], path=screen["path"], commit=commit[:12], task=spec["id"]),
+             "out": ["Anything but the revert: a fix or another design belongs to its own task"]}
+    try:
+        sid = release_repair.pinned(
+            repo, f"revert-{spec['id']}", tip, lambda gate: specs.fields(repo, block, gate),
+            {"focus": "ui", "run": rid, "revert": spec["id"], "screen": screen["path"], "plan": None}, base,
+            prepare=lambda path: refactor.git(path, "revert", "--no-edit", *(["-m", "1"] if len(parents) > 1 else []),
+                                              commit))
+        fault = ""
+    except release_repair.Started as exc:
+        sid, fault = exc.task, str(exc)
+    except (ValueError, RuntimeError, refactor.Stop) as exc:   # a revert that conflicts is undone with its task
+        raise HTTPException(409, str(exc)) from exc
+    with ui_improve._files:
+        run = ui_improve.load(repo.name, rid)
+        run = ui_improve.update(repo.name, rid, candidates={**run["candidates"],
+                                                            "adopted": {**adopted, "revert": sid}})
+    if fault:
+        raise HTTPException(502, f"되돌림 작업 `{sid}` 은 만들었지만 첫 턴을 시작하지 못했다: {fault}")
+    return run

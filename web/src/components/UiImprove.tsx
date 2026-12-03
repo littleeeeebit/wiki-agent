@@ -16,6 +16,7 @@ type Profile = { command: string; routes: Route[]; note: string }
 type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number> }
 type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
   proposed?: Profile; profile?: Profile; screens?: Screen[]; live?: { phase: string }; candidates?: Candidates
+  stale?: { tip: string; files: string[] }; task?: string
   stopped?: { reason: string; detail: string } | null }
 
 const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
@@ -87,7 +88,8 @@ function Report({ run, widths, korean, working, onAct }: {
   const findings = (run.screens ?? []).flatMap((s) => s.findings)
   const items = run.candidates?.items ?? []
   const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '']), run.proposed?.note ?? '',
-    run.candidates?.identity ?? '', ...items.flatMap((i) => [i.brief, i.summary ?? ''])]
+    run.candidates?.identity ?? '', ...items.flatMap((i) => [i.brief, i.summary ?? '',
+      ...(i.rounds ?? []).map((r) => r.summary)])]
   const chosen = run.screens?.find((s) => s.name === run.candidates?.screen)
   const translated = useOverlay(originals, korean)
   const overlay = new Map(originals.map((text, i) => [text, translated[i]]))
@@ -116,7 +118,8 @@ function Report({ run, widths, korean, working, onAct }: {
     {run.state === 'done' && !run.candidates && !!run.screens?.length &&
       <CandidateStart screens={run.screens} runId={run.id} working={working} onAct={onAct} />}
     {run.candidates && chosen && <CandidateList runId={run.id} done={run.state === 'done'} candidates={run.candidates}
-      screen={chosen} widths={widths} working={working} onAct={onAct} t={t} korean={korean} />}
+      screen={chosen} widths={widths} working={working} onAct={onAct} t={t} korean={korean} stale={run.stale}
+      task={run.task} />}
     {(run.screens ?? []).map((s) => <ScreenReport key={s.path} screen={s} widths={widths} t={t} />)}
   </section>
 }

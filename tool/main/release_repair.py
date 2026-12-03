@@ -52,6 +52,19 @@ def start(repo: Path, record: dict) -> str:
     pull request goes to the branch the attempt pinned. The ID is returned once the spec is saved: a turn that
     cannot start raises `Started`, and the task waits in its worktree for the person."""
 
+    return pinned(repo, f"release-fix-{record['version'].replace('.', '-')}", record["sha"],
+                  lambda gate: spec_for(repo, record, gate),
+                  {"focus": "release", "remote": record["remote"], "attempt": record["id"], "plan": None},
+                  record.get("base") or "main")
+
+
+def pinned(repo: Path, name: str, at: str, fields, source: dict, base: str, start_head: str | None = None,
+           prepare=None) -> str:
+    """An ordinary task on its own branch, named from `name`, in a linked worktree at the commit `at`; its spec
+    (`fields(gate)` and `source`) and its first turn. `prepare(path)` may commit in the new worktree before the
+    spec is saved, as a revert does. The diff the task is read against starts at `start_head`, `at` by default.
+    Release repairs and `[화면 개선]`'s adopted candidates and reverts start here."""
+
     known = channels.repo_for(repo.name)   # the turn's end looks the task's project up by name
     if known is None or known.resolve() != repo.resolve():
         raise ValueError(f"`{repo.name}` 은 이 서버가 아는 프로젝트가 아니다 — 수정 작업이 끝날 곳이 없다")
@@ -62,30 +75,32 @@ def start(repo: Path, record: dict) -> str:
     # `_lock` before `_files`, the order `specs.started` takes them in. The hold is taken before the spec is
     # saved, so no other request can take the new worktree before its first turn does.
     with specs._lock, specs._files:
-        sid = specs.unique(repo, f"release-fix-{record['version'].replace('.', '-')}")
+        sid = specs.unique(repo, name)
         path = worktree_home(Path(top)) / sid   # where `create` puts it, spelled as it will
         # Held before it exists: a refused hold has made nothing, and rollback removes only what this made.
         release = specs.hold(work._busy, specs._lock, str(path), "그 작업트리를 다른 요청이 쓰고 있다", kind="turn")
         try:
-            path = specs.create(repo, sid, linked=True, base=record["sha"])
+            path = specs.create(repo, sid, linked=True, base=at)
         except BaseException:
             release()
             raise
+        made = at
         try:
+            if prepare:
+                prepare(path)
+                made = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
             gate = specs.gate_of(repo, path)   # the pinned commit's gate, not the person's branch's
             if not gate:
                 raise ValueError("연결 먼저 — 고정한 커밋의 `.wiki/adapter.toml` 에 `gate_cmd` 가 없다")
-            specs.save({"id": sid, "repo": repo.name, "rev": 1, **spec_for(repo, record, gate),
-                        "source": {"focus": "release", "remote": record["remote"], "attempt": record["id"],
-                                   "turn": now, "plan": None},
+            specs.save({"id": sid, "repo": repo.name, "rev": 1, **fields(gate), "source": {**source, "turn": now},
                         "state": "작업 중", "stopped": None, "worktree": str(path), "branch": sid,
-                        "base": record.get("base") or "main", "return_branch": record.get("base") or "main",
-                        "start_head": record["sha"], "pr": None, "report": None, "gate": None, "fault": None,
+                        "base": base, "return_branch": base,
+                        "start_head": start_head or at, "pr": None, "report": None, "gate": None, "fault": None,
                         "cell": {"model": "", "effort": "", "fast": False},
                         "history": [{"ts": now, "state": "정리됨"}, {"ts": now, "state": "작업 중"}]})
         except BaseException as exc:
             try:
-                left = undo(repo, path, sid, record["sha"])   # while still held
+                left = undo(repo, path, sid, made)   # while still held
             finally:
                 release()
             if left and isinstance(exc, Exception):
