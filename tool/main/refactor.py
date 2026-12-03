@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -64,28 +65,30 @@ def fenced(tag: str, text: str):
 
 # -- The record ----------------------------------------------------------------
 
-def file_of(repo: str, rid: str) -> Path:
-    return RUNS / repo / f"{rid}.json"
+# `runs` is another workflow's folder of the same records: the `[화면 개선]` diagnosis keeps its own.
+
+def file_of(repo: str, rid: str, runs: Path | None = None) -> Path:
+    return (runs or RUNS) / repo / f"{rid}.json"
 
 
-def load(repo: str, rid: str) -> dict | None:
+def load(repo: str, rid: str, runs: Path | None = None) -> dict | None:
     try:
         with _files:
-            return json.loads(file_of(repo, rid).read_text(encoding="utf-8"))
+            return json.loads(file_of(repo, rid, runs).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
 
-def update(repo: str, rid: str, **fields) -> dict:
+def update(repo: str, rid: str, *, runs: Path | None = None, **fields) -> dict:
     with _files:
-        run = load(repo, rid)
+        run = load(repo, rid, runs)
         run.update(fields, updated=time.time())
-        improvement.atomic(file_of(repo, rid), run)
+        improvement.atomic(file_of(repo, rid, runs), run)
         return run
 
 
-def listing(repo: str) -> list[dict]:
-    found = (load(repo, f.stem) for f in sorted((RUNS / repo).glob("*.json")))
+def listing(repo: str, runs: Path | None = None) -> list[dict]:
+    found = (load(repo, f.stem, runs) for f in sorted(((runs or RUNS) / repo).glob("*.json")))
     return sorted((r for r in found if r), key=lambda r: -r["created"])
 
 
@@ -112,7 +115,12 @@ def hotspots(repo: Path, top: int | None = None) -> list[dict]:
 # -- The worker ----------------------------------------------------------------
 
 class Worker:
-    """One run on its own thread. Waiting for review is not charged to its time."""
+    """One run on its own thread. Waiting for review is not charged to its time. The `[화면 개선]` diagnosis
+    drives its runs through `drive` and `launch` too: a subclass names another `home`."""
+
+    home = sys.modules[__name__]   # the module whose `load`, `update`, `PHASES` and `_workers` a run uses
+    area = "refactor"   # the error log's name for a run that broke
+    busy = "이 리팩터링은 이미 돌고 있다"
 
     def __init__(self, repo: Path, run: dict) -> None:
         self.repo, self.rid = repo, run["id"]
@@ -148,7 +156,14 @@ class Worker:
                 "tokens": self.base["tokens"] + self.budget.used["tokens"], "unknown": self.unknown}
 
     def note(self, **fields) -> dict:
-        return update(self.repo.name, self.rid, spent=self.spent(), **fields)
+        return self.home.update(self.repo.name, self.rid, spent=self.spent(), **fields)
+
+    def admit(self, run: dict) -> None:
+        if run.get("kind") != "survey":
+            raise HTTPException(409, "이전 정리·재구성·전면 리팩터링 실행은 읽기만 한다 — 새 모드로 조사해라")
+
+    def ended(self, stop: Stop) -> None:
+        """What a stop leaves to clean before it is recorded: nothing here, `[재개]` reuses the worktree."""
 
 
 def git(repo: Path, *args: str) -> str:
@@ -158,12 +173,13 @@ def git(repo: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-def turn(w: Worker, run: dict, text: str, system: str, where: Path) -> str:
+def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = ()) -> str:
     """One read-only native turn in the worktree `where`, shown in the agent
     pane like any work turn; usage is recorded without a ceiling. It gets read
     tools only — no shell — and must leave HEAD and the tree as it found them.
     Every message of the turn comes back, not the last alone: a hook that has
-    the model go on after its report leaves the report's block in an earlier one."""
+    the model go on after its report leaves the report's block in an earlier one.
+    `images` travel with the text: the `[화면 개선]` critic's screenshots."""
 
     try:
         w.budget.call()
@@ -191,7 +207,7 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path) -> str:
     try:
         work.remember(where, "user", text)
         work.feed.put({"kind": "started", "path": str(where), "turn": active.turn})
-        for ev in chat.say(text, active.halt):
+        for ev in chat.say(text, active.halt, images):
             if w.halt.is_set():
                 active.halt.set()
                 chat.stop(active.halt)
@@ -225,31 +241,32 @@ PHASES = dict(refactor_survey.PHASES)
 
 def drive(w: Worker) -> None:
     try:
-        while (run := load(w.repo.name, w.rid))["phase"] in PHASES:
+        while (run := w.home.load(w.repo.name, w.rid))["phase"] in w.home.PHASES:
             if w.halt.is_set() or runtime.stopping.is_set():
                 raise Stop("cancelled")
-            PHASES[run["phase"]](w, run)
+            w.home.PHASES[run["phase"]](w, run)
     except Stop as stop:
+        w.ended(stop)
         w.note(state="stopped", stopped={"reason": stop.reason, "detail": stop.detail, "ts": time.time()})
     except Exception as exc:  # a broken worker still owes the run a reason
-        errorlog.record("refactor", exc, repo=w.repo.name, run=w.rid)
+        errorlog.record(w.area, exc, repo=w.repo.name, run=w.rid)
         w.note(state="stopped", stopped={"reason": "broken", "detail": f"{type(exc).__name__}: {exc}",
                                          "ts": time.time()})
     finally:
         with _lock:
-            _workers.pop((w.repo.name, w.rid), None)
+            w.home._workers.pop((w.repo.name, w.rid), None)
 
 
-def launch(repo: Path, run: dict) -> None:
+def launch(repo: Path, run: dict, make: type[Worker] = Worker) -> None:
+    w = make(repo, run)
     with _launching, _lock:
         if runtime.stopping.is_set():
             raise HTTPException(503, "서버가 종료 중이다")
-        if run.get("kind") != "survey":
-            raise HTTPException(409, "이전 정리·재구성·전면 리팩터링 실행은 읽기만 한다 — 새 모드로 조사해라")
-        if (repo.name, run["id"]) in _workers:
-            raise HTTPException(409, "이 리팩터링은 이미 돌고 있다")
-        w = _workers[(repo.name, run["id"])] = Worker(repo, run)
-    update(repo.name, run["id"], state="running", stopped=None)
+        w.admit(run)
+        if (repo.name, run["id"]) in w.home._workers:
+            raise HTTPException(409, w.busy)
+        w.home._workers[(repo.name, run["id"])] = w
+    w.note(state="running", stopped=None)
     threading.Thread(target=drive, args=(w,), daemon=True).start()
 
 
