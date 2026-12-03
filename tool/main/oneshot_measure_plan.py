@@ -148,8 +148,14 @@ def checked(value, spec: dict, path: Path) -> dict:
         {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
     from .oneshot_smoke import declared   # it imports this module's neighbours
     smoke = declared(value.get("smoke"))
+    listen = value.get("listen")   # plan 23: the ear hears the output beside the real original
+    if listen is not None and (not isinstance(listen, dict) or not isinstance(listen.get("what"), str)
+                               or not listen["what"].strip() or len(listen["what"]) > 500):
+        raise ValueError("`listen` 은 귀가 들을 것을 한국어로 적은 what(500자 이하)을 담은 객체다 — "
+                         '{"what": "원본 영상 옆에 둔 한국어 더빙"}')
     return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
-            "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips"))}
+            "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
+            **({"listen": {"what": listen["what"].strip()}} if listen else {})}
 
 
 def episodes_of(value, metric_ids: list[str]) -> list[dict]:

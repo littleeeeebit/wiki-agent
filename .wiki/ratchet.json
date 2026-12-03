@@ -128,8 +128,8 @@
     },
     "tool/main/oneshot_measure.py": {
       "dup": 0,
-      "lines": 806,
-      "reason": "Oneshot plan 14a, PR #450 round 5: the measurement's start checks the request (`at_measure`, the stage, no worker, the HEAD), then takes in the owner's waiting words, then reads the old plan; a measurement the owner's words halted hands them on once it lets the worktree go (six lines past the 800-line cap for a file without an entry)."
+      "lines": 823,
+      "reason": "Oneshot plan 23a: the measurement gives a `listen` plan's script its original cache, keeps the ear's windows, has them heard (`oneshot_ear.hear`, an ear failure the owner's stop), fails the server's own measurement on a major quoted finding or missing windows, and puts what was heard first in the repair (seventeen lines; the ear itself lives in `oneshot_ear`). Before that: Oneshot plan 14a, PR #450 round 5: the measurement's start checks the request (`at_measure`, the stage, no worker, the HEAD), then takes in the owner's waiting words, then reads the old plan; a measurement the owner's words halted hands them on once it lets the worktree go (six lines past the 800-line cap for a file without an entry)."
     },
     "tool/main/oneshot_pr.py": {
       "dup": 0,

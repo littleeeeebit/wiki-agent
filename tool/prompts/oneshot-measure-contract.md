@@ -189,6 +189,33 @@ script drives, so the window shows what the script does.
    for everything.
    `minutes` (1–60) cuts a stage that prints nothing for that long. The
    smoke judges no metric: a stage passes when its command exits 0.
+8. `listen`, whenever the product makes sound a person hears:
+   `{"what": "<Korean: what the output is, beside what original>"}`. The
+   server's ear, a model that hears audio, then listens to the whole output
+   beside the real original, and what it hears is the measurement's main
+   judgement: a major fault it hears fails the server's own measurement and
+   comes back to you quoted, with the metrics as support. The script writes
+   `{out}/listen/pairs.json`:
+   `{"windows": [{"start": 63, "original": "listen/o-0063.mp3",
+   "output": "listen/d-0063.mp3"}], "speakers": [{"name": "Gigi",
+   "gender": "여성", "at": 75.0}]}`.
+   - Each window is the real original and the output over the same span,
+     second N of one being second N of the other, 30 s each (60 s at most,
+     8 MB a file at most; mono mp3 is enough), the files directly in
+     `{out}/listen/`. Together they cover the whole output; `start` is the
+     window's second on the input's timeline.
+   - The original never passes through the product's code: the script
+     fetches it itself (a video from its address, with its own downloader)
+     into the folder `ONESHOT_LISTEN_CACHE` names, which the server keeps
+     across measurements, and fetches it only when it is not there. A track
+     the product kept of its input is not the original.
+   - `speakers` is who speaks, as the script knows it without the owner
+     marking anything: a name, the gender where it is known from the
+     source and never from the voice's pitch, and a second where they
+     speak. Leave it out when nothing is known.
+   - The ear reads the requirements: a part they do not cover (another
+     language the product does not convert yet) is out of scope for it,
+     never a fault, so do not cut such parts out of the windows.
 
 ## The guides the owner follows
 
