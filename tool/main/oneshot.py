@@ -400,8 +400,9 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         # a cut answer, were lost (2026-11-30), so every block the whole turn wrote is read too.
         # A spec or design is checked as a last attempt at once: what a retry would only warn about (translationese)
         # is shown as a warning beside the answer it came with, never thrown away for another.
-        ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check, 1 if role in KEPT_ROLES else attempt,
-                                         also)
+        # A continuation is read only joined to what it continues: alone it may pass a changes-only check (#508 R2).
+        ok, got, reason = checked_answer("" if before else final, meta.get("streamed", ""), name, check,
+                                         1 if role in KEPT_ROLES else attempt, also)
         if not ok:
             where_kept, files = answer_kept(store.folder, f"{owner_cut_name(halt)}refused-{role}-{attempt + 1}",
                                             final, meta.get("streamed", ""), hide)

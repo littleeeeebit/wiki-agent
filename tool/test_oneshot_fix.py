@@ -76,3 +76,29 @@ def test_a_fix_cut_by_a_usage_limit_keeps_the_saved_blocks_and_is_continued_over
     assert got == ({"m": 2}, {"a": 1}) and len(asked) == 3 and "Do not start over" in asked[2]
 
 
+def test_a_continuation_is_read_only_joined_to_the_saved_part_even_when_it_would_pass_alone(world):
+    # PR #508 round 2: a changes-only check takes an answer with blocks left out, so a cut block written again whole
+    # passed alone and dropped the saved part's other blocks.
+    def lenient(answer, attempt):
+        found = {m.group(1) for m in oneshot.BLOCK.finditer(answer)}
+        modules = oneshot.block(answer, "oneshot-modules") if "oneshot-modules" in found else None
+        return modules, oneshot.block(answer, "oneshot-api")
+
+    asked = []
+
+    def script(text):
+        asked.append(text)
+        reply = MODULES + "```oneshot-api\n" if len(asked) == 1 else "```oneshot-api\n{\"a\": 2}\n```\n"
+        yield SimpleNamespace(kind="delta", text=reply, meta={})
+        if len(asked) == 1:
+            yield SimpleNamespace(kind="error", text="You've hit your 5-hour limit", meta={})
+        else:
+            yield SimpleNamespace(kind="done", text=reply, meta={"cost_usd": 1.0})
+
+    Chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", Chat):
+        assert oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", lenient) is None
+        got = oneshot.turned(store, "design", "", "q", "oneshot-modules,oneshot-api", lenient)
+    assert got == ({"m": 1}, {"a": 2}) and len(asked) == 2
+
+
