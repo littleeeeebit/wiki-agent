@@ -403,8 +403,11 @@ def turn_for(path: Path, spec: dict, owed: dict) -> str:
 def clipped(text: str, hide: dict[str, str] | None, plain: str) -> str:
     """A text the CLI adapter clipped before anyone could mask it — a tool's preview, a CLI's last lines of stderr
     under its own diagnostic — or, on a turn with values to hide, `plain`, which names it and holds none. `masked`
-    needs the whole value, and a clip can cut one anywhere in the text (PR #495 rounds 2–4)."""
-    return plain if hide else text
+    needs the whole value, and a clip can cut one anywhere in the text (PR #495 rounds 2–4). `plain` is masked
+    too: a hidden value can be any text, a tool's or an exception's name as well."""
+    from common import masked
+
+    return masked(plain, hide) if hide else text
 
 
 def safe(run, reason: str) -> str:

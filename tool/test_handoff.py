@@ -377,6 +377,7 @@ def test_a_oneshot_escalation_holding_a_secret_never_reaches_the_author_or_the_c
     saved = specs.load("proj", sid)
     assert "31415926" not in json.dumps(saved, ensure_ascii=False)
     assert saved["fault"] == "상위 모델 왕복이 실패했다 — RuntimeError"
+    assert handoff.clipped("x", {"RuntimeError": "[N2]"}, "RuntimeError") == "[N2]"   # a name can be a value too
     # An author reply whose decoded value holds it is used for nothing: not saved, not sent on.
     escaped = "Here.\n\n```guidance\n{\"text\": \"use \\u0074ok-31415926\"}\n```\n"   # JSON's \u0074 is "t"
     assert "tok-31415926" not in escaped and "tok-31415926" in needs.decoded(escaped)
