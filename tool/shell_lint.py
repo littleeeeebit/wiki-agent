@@ -1,7 +1,6 @@
 """Reject uncatalogued PowerShell instructions and unsafe ps5 forms."""
 
 import ast
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -9,7 +8,7 @@ import re
 from markdown_it import MarkdownIt
 
 from common.shell import seven_only
-from common.shell_catalogue import COMMANDS
+from common.shell_catalogue import COMMANDS, Command, native
 
 ROOT = Path(__file__).resolve().parents[1]
 START = re.compile(
@@ -64,14 +63,24 @@ def normalized(line: str) -> str:
 
 def catalogue(root: Path) -> dict:
     """The catalogue of the tree under check: merge preparation lints a PR's checkout from the
-    running app, whose imported `COMMANDS` lacks the entries that PR adds."""
+    running app, whose imported `COMMANDS` lacks the entries that PR adds. The checkout's file is
+    read as data and never executed."""
     path = root / "tool/common/shell_catalogue.py"
     if root.resolve() == ROOT or not path.is_file():
         return COMMANDS
-    spec = importlib.util.spec_from_file_location("shell_catalogue_under_check", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.COMMANDS
+    # ponytail: only the DOCUMENTED and REQUIRES_SEVEN literals; a new named entry lands after its merge.
+    literals = {}
+    try:
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id in ("DOCUMENTED", "REQUIRES_SEVEN")):
+                literals[node.targets[0].id] = ast.literal_eval(node.value)
+        return {**COMMANDS,
+                **{line: native(line) for line in literals.get("DOCUMENTED", ())},
+                **{line: Command("", line, None, tuple(features))
+                   for line, features in literals.get("REQUIRES_SEVEN", ())}}
+    except (SyntaxError, ValueError, TypeError):
+        return COMMANDS   # an unreadable catalogue leaves the app's: its lines are reported, not a crash
 
 
 def catalogued(line: str, commands: dict = COMMANDS) -> bool:

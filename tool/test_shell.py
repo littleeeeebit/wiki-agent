@@ -242,7 +242,7 @@ def test_lint_of_another_tree_reads_that_trees_catalogue(tmp_path):
     catalogue = tmp_path / "tool/common/shell_catalogue.py"
     catalogue.parent.mkdir(parents=True)
     source = (Path(shell_lint.__file__).parent / "common/shell_catalogue.py").read_text(encoding="utf-8")
-    catalogue.write_text(source.replace("DOCUMENTED = (\n", "DOCUMENTED = (\n    'pwsh -NoProfile -File tool/added.ps1',\n", 1),
+    catalogue.write_text("raise RuntimeError('a checked tree is never executed')\n" + source.replace("DOCUMENTED = (\n", "DOCUMENTED = (\n    'pwsh -NoProfile -File tool/added.ps1',\n", 1),
                          encoding="utf-8")
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs/evidence.json").write_text('{"command": "pwsh -NoProfile -File tool/added.ps1"}', encoding="utf-8")
