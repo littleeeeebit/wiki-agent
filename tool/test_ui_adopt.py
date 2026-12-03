@@ -5,6 +5,8 @@ back to an earlier round, and one dropped."""
 import json
 import re
 import subprocess
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -114,6 +116,36 @@ def test_an_adopted_candidate_is_a_task_once_per_screen_and_its_merge_reverts_as
     stale = web.post("/api/ui/runs/run-0002/candidates/1/adopt")   # main changed the file this candidate changed
     assert stale.status_code == 409 and "index.html" in stale.json()["detail"]
     assert ui_improve.load(repo.name, "run-0002")["stale"] == {"tip": merged, "files": ["index.html"]}
+
+
+def test_two_adoptions_of_one_screen_at_once_start_one_task(adopting, monkeypatch):
+    """Each request waits after its in-flight check, where the other used to pass the same check."""
+
+    repo, _, make, begun = adopting
+    make("run-0001", "<h1 style='font-size:2em'>Orders</h1>\n")
+    make("run-0002", "<h1 style='color:#333'>Orders</h1>\n")
+    checked = ui_adopt.active
+
+    def slow(repo, path):
+        found = checked(repo, path)
+        time.sleep(1)
+        return found
+
+    monkeypatch.setattr(ui_adopt, "active", slow)
+    outcomes = []
+
+    def adopt(rid):
+        try:
+            outcomes.append(ui_adopt.adopt(rid, 1)["candidates"]["adopted"]["task"])
+        except ui_adopt.HTTPException as exc:
+            outcomes.append(exc.status_code)
+
+    threads = [threading.Thread(target=adopt, args=(rid,)) for rid in ("run-0001", "run-0002")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(outcomes, key=str)[0] == 409 and len(begun) == 1, outcomes
 
 
 PAGE = """<!doctype html><html><body style="margin:0">

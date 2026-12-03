@@ -15,6 +15,7 @@ its revert is another ordinary task, starting at a commit that reverts the merge
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -28,6 +29,8 @@ from .query import current_repo
 LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for the screen `{name}` at `{path}`. Its change is "
         "already committed on this branch, from the base commit `{base}`. Check it with the gate, fix only what "
         "the gate or the review finds without undoing the design, and open the pull request")
+# Held from a screen's in-flight check until its task exists, so two adoptions never both pass the check.
+_screens = threading.Lock()
 REVERT = ("Revert the `[화면 개선]` change for the screen `{name}` at `{path}`, merged as `{commit}` from task "
           "`{task}`. The revert commit is already on this branch. Check it with the gate and open the pull request")
 
@@ -75,18 +78,19 @@ def adopt(rid: str, cid: int) -> dict:
     repo = current_repo()
     run, item = owned(repo, rid, cid)
     screen = ui_candidates.screen_of(run)
-    if task := active(repo, screen["path"]):
-        raise HTTPException(409, f"이 화면은 채택한 개선 `{task}` 이 아직 머지되지 않았다 — 그 작업이 끝난 뒤 채택한다")
     source = {"focus": "ui", "run": rid, "candidate": cid, "screen": screen["path"], "plan": None}
     name = specs.slugged(f"ui-{screen['name']}-{item['preset']}") or f"ui-{item['preset']}"
     fault = ""
-    try:
-        sid = release_repair.pinned(repo, name, item["commit"], landing(repo, run, item), source,
-                                    run.get("branch") or "main", start_head=run["base"])
-    except release_repair.Started as exc:   # the task is there, waiting in its worktree for the person
-        sid, fault = exc.task, str(exc)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    with _screens:
+        if task := active(repo, screen["path"]):
+            raise HTTPException(409, f"이 화면은 채택한 개선 `{task}` 이 아직 머지되지 않았다 — 그 작업이 끝난 뒤 채택한다")
+        try:
+            sid = release_repair.pinned(repo, name, item["commit"], landing(repo, run, item), source,
+                                        run.get("branch") or "main", start_head=run["base"])
+        except release_repair.Started as exc:   # the task is there, waiting in its worktree for the person
+            sid, fault = exc.task, str(exc)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
     specs.sh(["git", "branch", "-D", ui_candidates.branch_of(rid, item)], repo, 30)
     with ui_improve._files:
         run = ui_improve.load(repo.name, rid)
