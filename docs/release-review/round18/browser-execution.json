@@ -1,0 +1,56 @@
+{
+  "testedCommit": "cd8a0380ee47598472c0e677faff629932a117ca",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "playwright": "1.61.0",
+  "runs": [
+    {
+      "name": "web-lint",
+      "argv": [
+        "C:\\Program Files\\nodejs\\npm.CMD",
+        "--prefix",
+        "web",
+        "run",
+        "lint"
+      ],
+      "startedAt": "2026-12-03T10:50:48.171444+00:00",
+      "finishedAt": "2026-12-03T10:50:49.377538+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round18/web-lint.log",
+      "stdoutSha256": "e94181f2d9ac40dd2c7e9655c443db5cfac3e3e558e9dd9d21547bece211cd52"
+    },
+    {
+      "name": "web-build",
+      "argv": [
+        "C:\\Program Files\\nodejs\\npm.CMD",
+        "--prefix",
+        "web",
+        "run",
+        "build"
+      ],
+      "startedAt": "2026-12-03T10:50:49.377834+00:00",
+      "finishedAt": "2026-12-03T10:51:03.868642+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round18/web-build.log",
+      "stdoutSha256": "656be4eb6a62969e24b1306613b93f96bb2f958d03c562bcddf5263262ba2dc6"
+    },
+    {
+      "name": "preferences-browser",
+      "argv": [
+        "<python>\\python.exe",
+        "-c",
+        "import runpy,sys; runpy.run_path('tool/conftest.py'); sys.path.insert(0,'web/tests'); runpy.run_path('web/tests/preferences_browser.py',run_name='__main__')"
+      ],
+      "startedAt": "2026-12-03T10:51:04.394584+00:00",
+      "finishedAt": "2026-12-03T10:51:16.116217+00:00",
+      "exitCode": 0,
+      "stdout": "docs/release-review/round18/preferences-browser.log",
+      "stdoutSha256": "0b0993fc5f0f1a9888d94d428276695fa3b248bfe765b81cdc2cd6334645ddd9"
+    }
+  ],
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "node": "v24.18.0",
+  "scope": "Production frontend built from the tested commit, isolated loopback API fixture, headless Chromium and persistent simulated native state shared by newly created browser pages. The trace records window recreation, eight overlapped outcomes, both late prepared-state replies and the existing confirmation/retry checks.",
+  "redactions": "Repository/Python installation paths replaced. Text uses UTF-8, LF and normalized trailing whitespace. Native bytes and browser account records are synthetic."
+}

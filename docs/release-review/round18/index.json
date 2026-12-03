@@ -1,0 +1,221 @@
+{
+  "testedCommit": "cd8a0380ee47598472c0e677faff629932a117ca",
+  "reviewedCommit": "b76492a53680c619d86e0e89327057164ff585f3",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "testExecutableSha256": "23ac48764b880752418b3a6f6197f2c955cd290f898b3f4beacd493a9b5e2e72",
+  "browserUserAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "python": "3.13.9",
+  "node": "v24.18.0",
+  "execution": [
+    "docs/release-review/round18/native-execution.json",
+    "docs/release-review/round18/browser-execution.json"
+  ],
+  "observations": [
+    {
+      "reopenedOffline": true,
+      "preparedVersion": "0.1.7",
+      "installEnabled": true,
+      "prepareCalls": 1
+    },
+    {
+      "overlap": "manual-first",
+      "manualFails": false,
+      "hourlyFails": false,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "hourly-first",
+      "manualFails": false,
+      "hourlyFails": false,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "manual-first",
+      "manualFails": false,
+      "hourlyFails": true,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "hourly-first",
+      "manualFails": false,
+      "hourlyFails": true,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "manual-first",
+      "manualFails": true,
+      "hourlyFails": false,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "hourly-first",
+      "manualFails": true,
+      "hourlyFails": false,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "manual-first",
+      "manualFails": true,
+      "hourlyFails": true,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "overlap": "hourly-first",
+      "manualFails": true,
+      "hourlyFails": true,
+      "checkEnabled": true,
+      "installEnabled": true,
+      "preparedVersion": "0.1.7"
+    },
+    {
+      "trigger": "manual",
+      "discoveryErrorVisible": true,
+      "installVisible": true,
+      "installEnabled": true,
+      "prepareCalls": 1
+    },
+    {
+      "trigger": "hourly",
+      "discoveryErrorVisible": true,
+      "installVisible": true,
+      "installEnabled": true,
+      "prepareCalls": 1
+    },
+    {
+      "discoveredVersion": "0.1.8",
+      "installedVersion": "0.1.7",
+      "cancelPreservedPreparedInstaller": true,
+      "installCalls": [
+        {
+          "command": "package_install",
+          "args": {
+            "version": "0.1.7"
+          }
+        }
+      ]
+    },
+    {
+      "reopenedAfterConsumption": true,
+      "installVisible": false
+    },
+    {
+      "latePreparedReplyAfter": "prepare",
+      "staleVersion": "0.1.7",
+      "newerPreparedVersion": "0.1.8",
+      "staleReplyIgnored": true
+    },
+    {
+      "latePreparedReplyAfter": "install",
+      "staleVersion": "0.1.7",
+      "newerPreparedVersion": "0.1.8",
+      "staleReplyIgnored": true
+    }
+  ],
+  "browserTraceEvents": 1985,
+  "nativeScope": "Real Windows Tauri/Wry AppHandle and the production package_prepared reader. The fixture obtains metadata over loopback, closes that server, seeds synthetic staged bytes, checks two non-consuming reads, consumes the cache and checks None. It performs no installer download or installation.",
+  "browserScope": "Production frontend built from the tested commit, isolated loopback API fixture, headless Chromium and persistent simulated native state shared by newly created browser pages. The trace records window recreation, eight overlapped outcomes, both late prepared-state replies and the existing confirmation/retry checks.",
+  "property": "Prepared bytes belong to the app process across window lifetimes. Manual busy cleanup belongs to that operation, independent of which discovery result is newest. Reopening and stale replies never consume or resurrect a prepared installer.",
+  "relatedLocations": {
+    "F13": {
+      "nativeReaderRegistrations": 3,
+      "startupHydration": 1,
+      "hydrationInvalidationSites": 2
+    },
+    "F14": {
+      "fixedManualFinalizer": 1,
+      "otherOperationFinalizersAudited": 2
+    }
+  },
+  "reuse": "API/publication, Python offline, Android and phone observations retain their round17 and earlier identities. See reuse-inputs.json for comparisons through this source revision. Existing native download/install functions are byte identical. The new native reader and changed frontend have current executions.",
+  "ownerReports": "Earlier publication approval and fresh-install/live-Windows-install/restart waivers remain scoped to v0.1.18. This repair requested no new phone action and published no new release.",
+  "evidenceFollowup": "Follow-up changes are confined to this evidence directory. The tested source and build inputs are pinned by tested-inputs.json. Final server verification is pending.",
+  "artifactDigestConvention": "SHA-256 of committed UTF-8 LF text or unchanged binary bytes. Repository/Python installation prefixes and trailing whitespace in captured text are normalized.",
+  "artifacts": [
+    {
+      "path": "docs/release-review/round18/browser-execution.json",
+      "sha256": "a05381fc03caa521b9aa5ff28a270201943aa5a4af1c2bd4a0dcfedd509a6db9",
+      "bytes": 2357
+    },
+    {
+      "path": "docs/release-review/round18/browser-trace.zip",
+      "sha256": "9e934c02a21cf0ecf46e2b26367ae44daa72161da11eaccf70f55ea54bf9b343",
+      "bytes": 105617
+    },
+    {
+      "path": "docs/release-review/round18/browser.trace",
+      "sha256": "bc71ec6945bd7b862c5511782c7904fe6899a8bd5f05c06dff31c264fc9a839b",
+      "bytes": 769630
+    },
+    {
+      "path": "docs/release-review/round18/build-inventory.json",
+      "sha256": "1f0cbb0064cff2fa84be63fdf4500def4259620f48a6f4f99b3ec16c98c1d622",
+      "bytes": 56104
+    },
+    {
+      "path": "docs/release-review/round18/measurements.json",
+      "sha256": "25b85df5ceffeea69a8f05934211f0c248fd389ea6b410ae1507ea690fb4801d",
+      "bytes": 1987
+    },
+    {
+      "path": "docs/release-review/round18/native-cache.log",
+      "sha256": "757f7db166376003544fbb6474ae3af2b2f86356c7bc37d2dc4d579c35b67bf7",
+      "bytes": 717
+    },
+    {
+      "path": "docs/release-review/round18/native-execution.json",
+      "sha256": "29027f4c66941c2e3f67c3e5aa514fbc0c9c4aca1f5e10e0cb91e088a1ecb3c5",
+      "bytes": 1471
+    },
+    {
+      "path": "docs/release-review/round18/native-input-impact.diff",
+      "sha256": "b2ac32d6273d6ced6757b2321ab220839240ab359b3f5fa81072aae3a367653e",
+      "bytes": 4471
+    },
+    {
+      "path": "docs/release-review/round18/preferences-browser.log",
+      "sha256": "0b0993fc5f0f1a9888d94d428276695fa3b248bfe765b81cdc2cd6334645ddd9",
+      "bytes": 170
+    },
+    {
+      "path": "docs/release-review/round18/reuse-inputs.json",
+      "sha256": "3afabc9fa1933e2159a94dfc1513c421c54d61c0f72da88b17fc6a4fd73551cd",
+      "bytes": 22642
+    },
+    {
+      "path": "docs/release-review/round18/tested-inputs.json",
+      "sha256": "05ab5a2009541f334adc97b91f14ad6efcd421d344c060ad422f3d7f11d1257b",
+      "bytes": 19318
+    },
+    {
+      "path": "docs/release-review/round18/update-observations.json",
+      "sha256": "275bf3d46abcfa2377ed3de52fe9a76f0193486b395406d2203bf7e38c1f2939",
+      "bytes": 2453
+    },
+    {
+      "path": "docs/release-review/round18/web-build.log",
+      "sha256": "656be4eb6a62969e24b1306613b93f96bb2f958d03c562bcddf5263262ba2dc6",
+      "bytes": 9355
+    },
+    {
+      "path": "docs/release-review/round18/web-lint.log",
+      "sha256": "e94181f2d9ac40dd2c7e9655c443db5cfac3e3e558e9dd9d21547bece211cd52",
+      "bytes": 10216
+    }
+  ]
+}
