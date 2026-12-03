@@ -373,8 +373,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             # the cut block again whole, rather than finish it, goes after the saved part's whole blocks.
             rest = meta.get("streamed", "") or final
             if before:
-                again = f"{whole(before)}\n\n{rest}"
-                meta["streamed"] = again if set(OPENED.findall(before)[-1:]) <= set(OPENED.findall(rest)) else before + rest
+                cut = OPENED.findall(before)[len(BLOCK.findall(before)):]   # the block left open, if a name was
+                meta["streamed"] = f"{whole(before)}\n\n{rest}" if cut and cut[-1] in OPENED.findall(rest) else before + rest
             elif fixing is not None:   # the fixed blocks over the saved answer
                 meta["streamed"] = f"{fixing}\n\n{rest}"
             final = whole(meta["streamed"]) if before or fixing is not None else final
