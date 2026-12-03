@@ -1,15 +1,22 @@
 import { useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
+import { Questions } from '@/components/Questions'
+import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
 import { cn } from '@/lib/utils'
 
 // `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: string; tier: Tier; what: string; widths: number[] }
 type Screen = { name: string; path: string; shots: Record<string, string>; findings: Finding[] }
-export type Item = { id: number; preset: string; brief: string; state: 'queued' | 'built' | 'repair' | 'done'
+type Request = { text: string; pins: Pin[]; drawn?: string[] }
+// A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
+type Round = { n: number; commit: string; summary: string; answers: number[]; request: Request | null
+  shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[] }
+export type Item = { id: number; preset: string; brief: string; state: 'queued' | 'built' | 'repair' | 'revise' | 'done'
   repairs: number; commit?: string; branch?: string; summary?: string; answers?: number[]; problems?: string[]
-  shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[] }
+  shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
+  request?: Request; rounds?: Round[] }
 export type Candidates = { screen: string; depth: string; identity: string; items: Item[] }
 type Act = (path: string, body?: unknown, method?: string) => Promise<void>
 
@@ -20,7 +27,9 @@ const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', 
   distill: '덜어내기', typeset: '조판 다듬기' }
 const DEPTH: Record<string, string> = { polish: '다듬기 — 발견된 것만', restyle: '스타일 — 배치는 그대로',
   full: '전면 — 구성까지' }
-const STATE: Record<Item['state'], string> = { queued: '차례 기다림', built: '촬영·대조 중', repair: '고치는 중', done: '완료' }
+const STATE: Record<Item['state'], string> = { queued: '차례 기다림', built: '촬영·대조 중', repair: '다시 고치는 중',
+  revise: '요청대로 고치는 중', done: '완료' }
+const SHOWN = 1440   // the width a question's previews compare at
 const TIERS: [Tier, string][] = [['floor', '바닥 기준'], ['reflex', '생성형 기본값'], ['finish', '마감']]
 
 /** Where the person picks the screen and the depth of a finished diagnosis's candidates. */
@@ -45,12 +54,15 @@ export function CandidateStart({ screens, working, onAct, runId }: {
 }
 
 /** The screen's identity and its candidates, each before and after at the same width. */
-export function CandidateList({ runId, done, candidates, screen, widths, working, onAct, t }: {
+export function CandidateList({ runId, done, candidates, screen, widths, working, onAct, t, korean }: {
   runId: string; done: boolean; candidates: Candidates; screen: Screen; widths: number[]; working: boolean
-  onAct: Act; t: (s: string) => string
+  onAct: Act; t: (s: string) => string; korean: boolean
 }) {
   const unused = Object.keys(PRESET).filter((p) => !candidates.items.some((i) => i.preset === p))
   const [preset, setPreset] = useState(unused[0] ?? '')
+  const [focus, setFocus] = useState<number | null>(null)
+  const finished = done && candidates.items.length > 0 && candidates.items.every((i) => i.state === 'done')
+  const picture = (path: string | undefined, alt: string) => path ? `![${alt}](<${path.replaceAll('\\', '/')}>)` : ''
   return <section aria-label="후보" className="space-y-3">
     <div className={box}>
       <div className="font-heading text-[13px] font-semibold">후보 · {candidates.screen}
@@ -65,17 +77,37 @@ export function CandidateList({ runId, done, candidates, screen, widths, working
           onClick={() => void onAct(`/api/ui/runs/${runId}/candidates/more`, { preset })}>이 축으로 하나 더</Btn>
       </div>}
     </div>
-    {candidates.items.map((item) => <CandidateCard key={item.id} item={item} screen={screen} widths={widths} t={t} />)}
+    {finished && <div className={box}>
+      <Questions korean={korean} disabled={working} allowCustom={false} questions={[{
+        header: '후보 고르기', question: '어느 후보로 갈까? 고른 후보의 카드에서 그림에 핀을 찍고 요청을 적어 고친다.',
+        options: candidates.items.map((i) => ({ label: `후보 ${i.id} · ${PRESET[i.preset] ?? i.preset}`,
+          description: i.summary ?? '', preview: [picture(screen.shots[String(SHOWN)], `전 · ${SHOWN}px`),
+            picture(i.shots?.[String(SHOWN)], `후 · ${SHOWN}px`)].join(' ') })) }]}
+        onSubmit={(_, picks) => setFocus(candidates.items[picks[0]?.[0] ?? -1]?.id ?? null)} />
+    </div>}
+    {candidates.items.map((item) => <CandidateCard key={item.id} item={item} screen={screen} widths={widths} t={t}
+      focused={finished && focus === item.id} working={working}
+      onRevise={(body) => void onAct(`/api/ui/runs/${runId}/candidates/${item.id}/revise`, body)} />)}
   </section>
 }
 
-function CandidateCard({ item, screen, widths, t }: {
-  item: Item; screen: Screen; widths: number[]; t: (s: string) => string
+function CandidateCard({ item, screen, widths, t, focused, working, onRevise }: {
+  item: Item; screen: Screen; widths: number[]; t: (s: string) => string; focused: boolean; working: boolean
+  onRevise: (body: { text: string; pins: Pin[] }) => void
 }) {
-  const [width, setWidth] = useState(widths.includes(1440) ? 1440 : widths[0])
+  const [width, setWidth] = useState(widths.includes(SHOWN) ? SHOWN : widths[0])
+  const [pins, setPins] = useState<Pin[]>([])
+  const rounds = item.rounds ?? []
+  const [picked, setPicked] = useState<number | null>(null)   // a round's number; none is the latest
+  const round = picked === null ? null : rounds[picked]
+  const shown = round ?? item
+  const current = round ?? rounds[rounds.length - 1]
+  const asked = shown.request
   const before = screen.findings.filter((f) => f.source !== 'critic')
   const count = (list: Finding[], tier: Tier) => list.filter((f) => f.tier === tier).length
-  return <section aria-label={`후보 ${item.id}`} className={box}>
+  const pinning = focused && round === null
+  const pair = [['before', '전', screen.shots[String(width)]], ['after', '후', shown.shots?.[String(width)]]] as const
+  return <section aria-label={`후보 ${item.id}`} className={cn(box, focused && 'border-primary')}>
     <div className="flex flex-wrap items-baseline gap-2">
       <h3 className="font-heading text-[14px] font-semibold">후보 {item.id} · {PRESET[item.preset] ?? item.preset}</h3>
       <span role="status" className="text-muted-foreground">{STATE[item.state]}{item.repairs > 0 && ` · 고침 ${item.repairs}번`}</span>
@@ -85,25 +117,41 @@ function CandidateCard({ item, screen, widths, t }: {
     {item.summary && <p className="mt-1">{t(item.summary)}</p>}
     {item.state === 'repair' && !!item.problems?.length && <ul className="mt-2 list-disc pl-5 text-wait">
       {item.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
-    {item.state === 'done' && item.shots && <>
+    {rounds.length > 1 && <div role="tablist" aria-label="회차" className="mt-2 flex flex-wrap gap-1">
+      {rounds.map((r) => <button key={r.n} type="button" role="tab" aria-selected={r === current}
+        onClick={() => setPicked(r.n === rounds.length - 1 ? null : r.n)}
+        className={cn('rounded-md border px-2 py-1 text-[11.5px]',
+          r === current ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>
+        {r.n === 0 ? '0 만듦' : `${r.n} 수정`}</button>)}
+    </div>}
+    {asked && <div className="mt-2 text-muted-foreground">
+      <div>{round ? `${round.n}회차` : '마지막'} 요청 — {asked.text || '핀만'}</div>
+      {!!asked.pins.length && <ol className="list-decimal pl-5">{asked.pins.map((p, n) =>
+        <li key={n}>{p.side === 'before' ? '전' : '후'} · {p.width}px — {p.note || '(메모 없음)'}</li>)}</ol>}
+    </div>}
+    {item.state === 'done' && shown.shots && <>
       <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
         {widths.map((w) => <button key={w} type="button" role="tab" aria-selected={w === width} onClick={() => setWidth(w)}
           className={cn('rounded-md border px-2 py-1 font-mono text-[11.5px]',
             w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{w}</button>)}
       </div>
       <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
-        {([['전', screen.shots[String(width)]], ['후', item.shots[String(width)]]] as const).map(([label, src]) =>
-          <div key={label}>{src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />}</div>)}
+        {pair.map(([side, label, src]) => <div key={side}>{pinning
+          ? <PinBoard src={src} alt={`${label} · ${width}px`} side={side} width={width} pins={pins}
+            onPin={(p) => setPins([...pins, p])} />
+          : src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />}</div>)}
       </div>
       <p className="mt-2 text-faint">검사 발견 {TIERS.map(([tier, label]) =>
-        `${label} ${count(before, tier)} → ${count(item.findings ?? [], tier)}`).join(' · ')}</p>
-      {!!item.answers?.length && <div className="mt-2">
+        `${label} ${count(before, tier)} → ${count(shown.findings ?? [], tier)}`).join(' · ')}</p>
+      {!!shown.answers?.length && <div className="mt-2">
         <div className="font-heading text-[12px] font-semibold">답한 발견</div>
-        <ul className="mt-1 list-disc pl-5">{item.answers.map((n) => screen.findings[n - 1] &&
+        <ul className="mt-1 list-disc pl-5">{shown.answers.map((n) => screen.findings[n - 1] &&
           <li key={n}>{t(screen.findings[n - 1].what)}</li>)}</ul></div>}
-      {!!item.structural?.length && <p className="mt-2 text-wait">구조 변경 — {item.structural.join(', ')}</p>}
+      {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
       {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}
-      {!!item.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{item.files.join(' · ')}</p>}
+      {!!shown.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{shown.files.join(' · ')}</p>}
+      {pinning && <RevisionForm pins={pins} setPins={setPins} working={working}
+        onSend={(text) => { onRevise({ text, pins }); setPins([]) }} />}
     </>}
   </section>
 }

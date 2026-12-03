@@ -116,7 +116,7 @@ function Report({ run, widths, korean, working, onAct }: {
     {run.state === 'done' && !run.candidates && !!run.screens?.length &&
       <CandidateStart screens={run.screens} runId={run.id} working={working} onAct={onAct} />}
     {run.candidates && chosen && <CandidateList runId={run.id} done={run.state === 'done'} candidates={run.candidates}
-      screen={chosen} widths={widths} working={working} onAct={onAct} t={t} />}
+      screen={chosen} widths={widths} working={working} onAct={onAct} t={t} korean={korean} />}
     {(run.screens ?? []).map((s) => <ScreenReport key={s.path} screen={s} widths={widths} t={t} />)}
   </section>
 }

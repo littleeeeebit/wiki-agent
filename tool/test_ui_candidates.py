@@ -62,7 +62,9 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
             return '```ui-identity\n' + json.dumps({"identity": "A plain order search page", "axes": [
                 {"axis": a, "brief": f"{a} brief"} for a in ("hierarchy", "density", "typography")]}) + "\n```"
         page = (where / "index.html").read_text(encoding="utf-8")
-        if where.name.endswith("-1") and "not finished" not in text:
+        if text.startswith("Revise candidate"):
+            page = page.replace('style="margin:0"', 'style="margin:0;background:#f5f5f5"')
+        elif where.name.endswith("-1") and "not finished" not in text:
             page = page.replace(BUTTON, "")
             (where / "tests" / "page.test.js").write_text("// loosened\n", encoding="utf-8")
         elif where.name.endswith("-1"):
@@ -90,6 +92,24 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
         run = ui_candidates.identified(w, run)
         while run["phase"] == "build":
             run = ui_candidates.built(w, run)
+        built = run
+        with patch.object(ui_candidates, "current_repo", return_value=repo), patch.object(ui_improve, "launch"):
+            run = ui_candidates.revise("run-0001", 2, ui_candidates.Revision(text="calmer", pins=[
+                ui_candidates.Pin(side="after", width=1440, x=0.1, y=0.05, note="this title, larger")]))
+        assert run["phase"] == "build" and run["candidates"]["items"][1]["state"] == "revise"
+        while run["phase"] == "build":
+            run = ui_candidates.built(w, run)
+    run, before = built, run   # the set as the build left it, then the same after one round on candidate 2
+    revised = before["candidates"]["items"][1]
+    assert [r["n"] for r in revised["rounds"]] == [0, 1] and revised["rounds"][0]["request"] is None
+    assert revised["rounds"][1]["request"]["pins"][0]["note"] == "this title, larger"
+    assert revised["rounds"][1]["commit"] == revised["commit"] != revised["rounds"][0]["commit"]
+    assert ui_improve.Path(revised["request"]["drawn"][0]).is_file()
+    assert revised["shots"]["1440"].endswith(str(ui_improve.Path("candidates", "2", "1", "1440.png")))
+    log = subprocess.run(["git", "-C", str(repo), "log", "--format=%s", f"{run['base']}..{revised['branch']}"],
+                         capture_output=True, text=True).stdout.splitlines()
+    assert log == ["ui-improve candidate 2: density, round 1", "ui-improve candidate 2: density"]
+    assert calls[-1]["images"] == 1   # the one pinned picture, pins drawn
     assert run["state"] == "done" and run["candidates"]["identity"] == "A plain order search page"
     first, *rest = run["candidates"]["items"]
     assert [i["preset"] for i in run["candidates"]["items"]] == ["hierarchy", "density", "typography"]
@@ -104,8 +124,9 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
         assert sorted(map(int, item["shots"])) == [375, 1280, 1440]
         assert all(ui_improve.Path(p).is_file() for p in item["shots"].values())
         assert re.fullmatch(r"ui-improve/run-0001/\d-\w+", item["branch"])
-    writes = [c for c in calls if c["write"]]
-    assert len(writes) == 4 and all(c["tools"] == ui_candidates.TOOLS and c["images"] == 2 for c in writes)
+    writes = [c for c in calls if c["write"]]   # three builds, one repair, one revision
+    assert len(writes) == 5 and all(c["tools"] == ui_candidates.TOOLS for c in writes)
+    assert [c["images"] for c in writes[:4]] == [2, 2, 2, 2]
     assert not any((tmp_path / "wt").iterdir())   # every worktree went; the branches stay
     assert subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
                           text=True).stdout.strip() == head
@@ -136,3 +157,16 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_takes_an_unused_
         more = web.post(url + "/more", json={"preset": "bolder"}).json()
         assert more["phase"] == "build" and more["candidates"]["items"][-1]["preset"] == "bolder"
         assert launch.call_count == 2
+        pin = {"side": "after", "width": 1440, "x": 0.5, "y": 0.5, "note": " bigger "}
+        assert web.post(url + "/1/revise", json={"text": "x"}).status_code == 409   # still building
+        ui_improve.update(repo.name, "run-0001", state="done", phase="done", candidates={
+            **more["candidates"], "items": [{"id": 1, "preset": "hierarchy", "state": "done", "commit": "c1"},
+                                            {"id": 2, "preset": "bolder", "state": "queued"}]})
+        assert web.post(url + "/2/revise", json={"text": "x"}).status_code == 409   # not built yet
+        assert web.post(url + "/1/revise", json={"text": "  "}).status_code == 400   # nothing asked
+        assert web.post(url + "/1/revise", json={"pins": [{**pin, "width": 999}]}).status_code == 400
+        assert web.post(url + "/1/revise", json={"pins": [{**pin, "x": 1.5}]}).status_code == 422
+        got = web.post(url + "/1/revise", json={"pins": [pin]}).json()
+        item = got["candidates"]["items"][0]
+        assert item["state"] == "revise" and item["from"] == "c1" and launch.call_count == 3
+        assert item["request"] == {"text": "", "pins": [{**pin, "note": "bigger"}]}
