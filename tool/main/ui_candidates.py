@@ -9,17 +9,24 @@ repaired, as often as it takes, and nothing is refused. A candidate is a preview
 for another on any axis or named move. Its record is the manifest the screen reads: base and candidate commits,
 the shots by width, the findings it answers, the files it changed and the structural changes among them.
 
+Step 3: the person revises a finished candidate with text and numbered pins on its pictures. The request is the
+candidate's next round, a commit on the same branch built, shot and held as the first was; each round is kept, as
+a checkpoint, with its commit, shots and request.
+
 The phases join `ui_improve.PHASES`, so `[재개]`, the stop and a restart work as they do for the diagnosis.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from pathlib import Path
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 from common import worktree_home
 
@@ -107,25 +114,50 @@ def identity_text(screen: dict, depth: str) -> str:
             '"brief": "..."}, ...]} with exactly three axes.\n')
 
 
+def held(kept: dict) -> str:
+    must = {kind: sorted({k for k, _ in kept.get(kind, [])}) for kind in ui_improve.KINDS}
+    return ("These stay on the page, each with its value or text (their wording may change):\n\n"
+            + "\n".join(f"- {label}: {', '.join(must[kind]) or '(none)'}" for kind, label in ui_improve.KINDS.items()))
+
+
+BLOCK = ('End with a fenced block labelled `ui-candidate`: {"answers": [the numbers of the findings this candidate '
+         'addresses], "summary": "what changed and why, two or three sentences, naming any file split, changed props '
+         'or moved state"}.\n')
+
+
 def build_text(run: dict, screen: dict, item: dict, kept: dict) -> str:
     c = run["candidates"]
-    must = {kind: sorted({k for k, _ in kept.get(kind, [])}) for kind in ui_improve.KINDS}
     return (f"Build candidate {item['id']} for {where(screen)}.\n\n"
             f"Identity, which this candidate keeps: {c['identity']}\n\n"
             f"Depth `{c['depth']}`: {DEPTHS[c['depth']]}.\n\n"
             f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item["brief"] or "") + "\n\n"
             "The diagnosis's findings on this screen, numbered:\n\n" + numbered(screen)
-            + "\n\nThese stay on the page, each with its value or text (their wording may change):\n\n"
-            + "\n".join(f"- {label}: {', '.join(must[kind]) or '(none)'}" for kind, label in ui_improve.KINDS.items())
-            + '\n\nEdit the source in this worktree. End with a fenced block labelled `ui-candidate`: {"answers": '
-            '[the numbers of the findings this candidate addresses], "summary": "what changed and why, two or three '
-            'sentences, naming any file split, changed props or moved state"}.\n')
+            + "\n\n" + held(kept) + "\n\nEdit the source in this worktree. " + BLOCK)
+
+
+def revise_text(run: dict, screen: dict, item: dict, kept: dict) -> str:
+    """A person's request on a finished candidate: their text, and each pin with its note; the pictures with the
+    numbered pins drawn on them travel with the turn."""
+
+    request, c = item["request"], run["candidates"]
+    pins = "\n".join(f"{n}. on the {p['side']} picture at {p['width']}px, {round(p['x'] * 100)}% across and "
+                     f"{round(p['y'] * 100)}% down: {p['note'] or '(no note; see the request)'}"
+                     for n, p in enumerate(request["pins"], 1))
+    return (f"Revise candidate {item['id']} of {where(screen)}. This worktree holds it as it stands; the before "
+            "picture is the screen before any candidate.\n\n"
+            f"Identity, which it keeps: {c['identity']}\n\nIts axis `{item['preset']}`: {PRESETS[item['preset']]}. "
+            f"Its last summary: {item.get('summary', '')}\n\n"
+            "The person's request:\n\n" + (request["text"] or "(only the pins)")
+            + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
+            + "\n\nThe diagnosis's findings on this screen, numbered:\n\n" + numbered(screen)
+            + "\n\n" + held(kept) + "\n\nChange the source in this worktree to do what they asked. " + BLOCK)
 
 
 def repair_text(item: dict) -> str:
-    return ("This candidate is not finished:\n\n" + "\n".join(f"- {p}" for p in item["problems"])
-            + "\n\nFix that in this worktree and keep the rest of the change along the same axis. End with the "
-            "same `ui-candidate` block, for the candidate as it now stands.\n")
+    return ("\n\nYou already made a change for this, and it is not finished:\n\n"
+            + "\n".join(f"- {p}" for p in item["problems"])
+            + "\n\nFix that in this worktree and keep the rest of the change. End with the same `ui-candidate` "
+            "block, for the candidate as it now stands.\n")
 
 
 # -- The phases ----------------------------------------------------------------
@@ -167,6 +199,38 @@ def checkout(w: ui_improve.Worker, run: dict, item: dict) -> Path:
     return path
 
 
+def drawn(w: ui_improve.Worker, screen: dict, item: dict, folder: Path) -> list[str]:
+    """Each picture the person pinned, with its pins drawn on it as numbered dots, in `folder`."""
+
+    from playwright.sync_api import sync_playwright
+
+    pins = list(enumerate(item["request"]["pins"], 1))
+    pictures = list(dict.fromkeys((p["side"], p["width"]) for _, p in pins))
+    out = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            page = browser.new_page()
+            for side, width in pictures:
+                w.phase = f"pins {side} {width}"
+                src = Path((screen if side == "before" else item)["shots"][str(width)])
+                dots = "".join(
+                    f'<b style="left:{pin["x"] * 100}%;top:{pin["y"] * 100}%">{n}</b>' for n, pin in pins
+                    if (pin["side"], pin["width"]) == (side, width))
+                page.set_content(
+                    '<style>body{margin:0}div{position:relative;display:inline-block}img{display:block}'
+                    'b{position:absolute;transform:translate(-50%,-50%);width:30px;height:30px;border-radius:50%;'
+                    'background:#e11d48;color:#fff;border:3px solid #fff;font:700 17px sans-serif;display:flex;'
+                    'align-items:center;justify-content:center;box-shadow:0 0 0 2px #000}</style><div><img src="'
+                    f'data:image/png;base64,{base64.b64encode(src.read_bytes()).decode()}">{dots}</div>')
+                picture = folder / f"pins-{side}-{width}.png"
+                page.locator("div").screenshot(path=str(picture))
+                out.append(str(picture))
+        finally:
+            browser.close()
+    return out
+
+
 def committed(path: Path, item: dict) -> tuple[str, list[str]]:
     """What the turn left, committed on the candidate's branch: `(commit, test files put back)`; the commit is empty
     when nothing else changed."""
@@ -182,7 +246,9 @@ def committed(path: Path, item: dict) -> tuple[str, list[str]]:
             (path / name).unlink(missing_ok=True)
     if len(back) == len(staged):
         return "", back
-    refactor.git(path, "commit", "-q", "-m", f"ui-improve candidate {item['id']}: {item['preset']}")
+    n = len(item.get("rounds", []))
+    refactor.git(path, "commit", "-q", "-m", f"ui-improve candidate {item['id']}: {item['preset']}"
+                 + (f", round {n}" if n else ""))
     return refactor.git(path, "rev-parse", "HEAD"), back
 
 
@@ -199,26 +265,35 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
     kept = kept[screen["name"]]
     path = checkout(w, run, item)
     count = len(screen["findings"])
+    folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(
+        len(item.get("rounds", [])))
+    folder.mkdir(parents=True, exist_ok=True)
     while item["state"] != "done":
-        if item["state"] in ("queued", "repair"):
-            text = build_text(run, screen, item, kept[str(ui_improve.KEPT_AT)]) if item["state"] == "queued" \
-                else repair_text(item)
-            value = ui_improve.asked(w, run, f"build {item['id']}", text, "ui-candidate",
-                                     lambda v: candidate_shape(v, count), seen(screen), where=path, system=BUILDER,
-                                     write=True, tools=TOOLS)
+        if item["state"] in ("queued", "revise", "repair"):
+            # A round's task travels with each of its turns, its repairs too: every turn is a fresh session.
+            if item.get("request"):
+                task = revise_text(run, screen, item, kept[str(ui_improve.KEPT_AT)])
+                if item["request"]["pins"] and not item["request"].get("drawn"):
+                    run, item = put(w, run, item, request={**item["request"], "drawn": drawn(w, screen, item, folder)})
+                images = tuple(map(Path, item["request"].get("drawn") or (item["shots"][str(s)]
+                                                                           for s in ui_improve.SEEN)))
+            else:
+                task, images = build_text(run, screen, item, kept[str(ui_improve.KEPT_AT)]), seen(screen)
+            value = ui_improve.asked(w, run, f"build {item['id']}",
+                                     task + (repair_text(item) if item["state"] == "repair" else ""),
+                                     "ui-candidate", lambda v: candidate_shape(v, count), images, where=path,
+                                     system=BUILDER, write=True, tools=TOOLS)
             commit, back = committed(path, item)
             head = refactor.git(path, "rev-parse", "HEAD")
-            if head == run["base"]:
+            if head == item.get("from", run["base"]):
                 run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1, problems=[
-                    "화면 소스에 바뀐 것이 없다 — 이 축으로 화면을 바꿔라"
+                    "화면 소스에 바뀐 것이 없다 — 요청대로 화면을 바꿔라"
                     + (f" (테스트 파일은 되돌렸다: {', '.join(back)})" if back else "")])
                 continue
             run, item = put(w, run, item, state="built", commit=head, branch=branch_of(w.rid, item),
                             reverted=sorted({*item.get("reverted", []), *back}), **value)
-        shots_dir = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"])
-        shots_dir.mkdir(parents=True, exist_ok=True)
         with ui_improve.opened(w, path, run["profile"]["command"]) as take:
-            shots, found, record = take(screen, lambda width: shots_dir / f"{width}.png")
+            shots, found, record = take(screen, lambda width: folder / f"{width}.png")
         gone = list(dict.fromkeys(p for width in ui_improve.WIDTHS
                                   for p in ui_improve.lost(kept[str(width)], record[str(width)])))
         if gone:
@@ -226,10 +301,14 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                             problems=[f"지켜야 할 것을 잃었다: {p}" for p in gone])
             continue
         changes = refactor.git(path, "diff", "--name-status", "--find-renames", run["base"], "HEAD").splitlines()
-        run, item = put(w, run, item, state="done", problems=[], shots=shots, findings=found,
-                        kept={k: len(v) for k, v in record[str(ui_improve.KEPT_AT)].items()},
-                        files=[line.split("\t")[-1] for line in changes],
-                        structural=[line.replace("\t", " ") for line in changes if line[:1] in "ADR"])
+        done = {"shots": shots, "findings": found, "files": [line.split("\t")[-1] for line in changes],
+                "structural": [line.replace("\t", " ") for line in changes if line[:1] in "ADR"]}
+        # Each round is a checkpoint: its commit, its shots and what it was asked, kept for the card.
+        rounds = [*item.get("rounds", []), {"n": len(item.get("rounds", [])), "commit": item["commit"],
+                                            "summary": item["summary"], "answers": item["answers"],
+                                            "request": item.get("request"), **done}]
+        run, item = put(w, run, item, state="done", problems=[], rounds=rounds, **done,
+                        kept={k: len(v) for k, v in record[str(ui_improve.KEPT_AT)].items()})
     specs.sh(["git", "worktree", "remove", "--force", str(path)], w.repo, 120)
     return run
 
@@ -246,6 +325,19 @@ class Pick(BaseModel):
 
 class More(BaseModel):
     preset: str
+
+
+class Pin(BaseModel):
+    side: Literal["before", "after"]
+    width: int
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    note: str = ""
+
+
+class Revision(BaseModel):
+    text: str = ""
+    pins: list[Pin] = []
 
 
 def ready(repo: Path, rid: str) -> dict:
@@ -287,5 +379,29 @@ def more(rid: str, body: More) -> dict:
         item = {"id": len(c["items"]) + 1, "preset": body.preset, "brief": "", "state": "queued", "repairs": 0}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**c, "items": [*c["items"], item]})
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/revise")
+def revise(rid: str, cid: int, body: Revision) -> dict:
+    """The person's request on a finished candidate — text, pins on its before or after pictures, or both — as the
+    next round: a commit on the candidate's branch, shot and checked as the first was."""
+
+    repo = current_repo()
+    with ui_improve._files:
+        run = ready(repo, rid)
+        c = run.get("candidates") or {"items": []}
+        item = next((i for i in c["items"] if i["id"] == cid), None)
+        if item is None or item["state"] != "done":
+            raise HTTPException(409, "다 만들어진 후보만 고친다")
+        if not body.text.strip() and not body.pins:
+            raise HTTPException(400, "요청 글을 적거나 그림에 핀을 찍어라")
+        if any(p.width not in ui_improve.WIDTHS for p in body.pins):
+            raise HTTPException(400, "핀은 찍은 폭의 그림 위에 있어야 한다")
+        request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins]}
+        item = {**item, "state": "revise", "from": item["commit"], "request": request, "problems": []}
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
+            **c, "items": [item if i["id"] == cid else i for i in c["items"]]})
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
