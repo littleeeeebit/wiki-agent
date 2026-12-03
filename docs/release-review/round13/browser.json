@@ -1,0 +1,130 @@
+{
+  "testedHead": "9ee8bbc17ee41a911eb8310bae64bcbdb75ca3b1",
+  "environment": "headless Chromium, loopback fixture, simulated native IPC",
+  "command": "web/tests/preferences_browser.py",
+  "stdout": "PASS: settings, version history, verified-download handoff, all-window confirmation, cancel, install request and retry",
+  "fixtureSha256": "a73c1619ee708f78723942aace07a797bdfe033d1ca8f77551446f1ab6f45dfb",
+  "preferencesTestSha256": "3d4e0cd7001525a24d3173f276e48adf473d9af92a3786b052980d7739517ffc",
+  "build": {
+    "index": "2560d71b23c59d635f84566c76ef74203f8276f245a98f29cc16317975285947",
+    "files": 191,
+    "inventorySha256": "b812796969f31a20a6fc8ee55dfb396357d2e99f9900c44b4351f7445695c720"
+  },
+  "historicalPublicBuild": {
+    "index": "da47613ad0305961f3e64eecfe1a325724e3ab5a188a0c7af53ce2c75e7b093d",
+    "files": 110,
+    "inventorySha256": "a4712ceee90a2846c9cd94ce80eb8f45721dd6a0aa0d94ad0c54b22ad275bcd2"
+  },
+  "byteIdentical": false,
+  "staleHeadRejected": true,
+  "changedBuildRejected": true,
+  "actions": [
+    {
+      "callId": "call@247",
+      "start": 4275.637,
+      "end": 4333.183,
+      "method": "click",
+      "action": "업데이트 확인"
+    },
+    {
+      "callId": "call@249",
+      "start": 4334.898,
+      "end": 4386.353,
+      "method": "click",
+      "action": "업데이트 다운로드"
+    },
+    {
+      "callId": "call@251",
+      "start": 4387.53,
+      "end": 4401.752,
+      "method": "waitForSelector",
+      "action": "fixture signature failure"
+    },
+    {
+      "callId": "call@255",
+      "start": 4407.058,
+      "end": 4443.657,
+      "method": "click",
+      "action": "업데이트 다운로드"
+    },
+    {
+      "callId": "call@257",
+      "start": 4445.396,
+      "end": 4461.593,
+      "method": "waitForSelector",
+      "action": "업데이트 설치"
+    },
+    {
+      "callId": "call@267",
+      "start": 4479.365,
+      "end": 4590.373,
+      "method": "click",
+      "action": "업데이트 설치"
+    },
+    {
+      "callId": "call@271",
+      "start": 4574.829,
+      "end": 4589.907,
+      "method": "dismiss",
+      "action": "dismiss"
+    },
+    {
+      "callId": "call@281",
+      "start": 4600.605,
+      "end": 4657.78,
+      "method": "click",
+      "action": "업데이트 설치"
+    },
+    {
+      "callId": "call@287",
+      "start": 4659.888,
+      "end": 4664.308,
+      "method": "accept",
+      "action": "accept"
+    },
+    {
+      "callId": "call@295",
+      "start": 4723.617,
+      "end": 4776.938,
+      "method": "click",
+      "action": "업데이트 확인"
+    },
+    {
+      "callId": "call@297",
+      "start": 4778.587,
+      "end": 4873.566,
+      "method": "waitForSelector",
+      "action": "fixture network failure"
+    },
+    {
+      "callId": "call@301",
+      "start": 4880.827,
+      "end": 4944.57,
+      "method": "click",
+      "action": "업데이트 확인"
+    }
+  ],
+  "updateDialogs": [
+    {
+      "action": "dismiss",
+      "message": "도는 작업 1개, 터미널 2개가 멈춘다.\n모든 창이 닫힙니다. 입력과 설정을 저장한 뒤 0.1.7 버전을 설치하고 다시 시작할까요?"
+    },
+    {
+      "action": "accept",
+      "message": "도는 작업 1개, 터미널 2개가 멈춘다.\n모든 창이 닫힙니다. 입력과 설정을 저장한 뒤 0.1.7 버전을 설치하고 다시 시작할까요?"
+    }
+  ],
+  "installerCallsBeforeAndAfterCancel": [
+    [
+      "package_prepare"
+    ],
+    [
+      "package_prepare"
+    ]
+  ],
+  "waitResults": {
+    "installerCalledAfterConfirmation": true,
+    "alertClearedAfterRetry": true
+  },
+  "chromium": "149.0.7827.55"
+}

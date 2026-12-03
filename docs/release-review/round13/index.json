@@ -1,0 +1,67 @@
+{
+  "testedCommit": "9ee8bbc17ee41a911eb8310bae64bcbdb75ca3b1",
+  "previousReviewedCommit": "233f9a830723641c123ade64fe9f25a2e7a7ec06",
+  "specRevision": 4,
+  "host": "Windows-11-10.0.26200-SP0",
+  "python": "3.13.9",
+  "pytest": "8.3.5",
+  "evidenceProducer": "Local implementation run. The follow-up evidence commit changes only the four tracked receipts.",
+  "filesChangedSinceReview": [
+    "tool/common/shell.py",
+    "tool/test_shell.py"
+  ],
+  "browser": {
+    "buildCommand": "npm --prefix web run build",
+    "buildExitCode": 0,
+    "buildLastLine": "✓ built in 2.70s",
+    "node": "24.18.0",
+    "command": "python artifacts/round13-experiment.py browser",
+    "entryPoint": "web/tests/preferences_browser.py",
+    "preferencesTestSha256": "3d4e0cd7001525a24d3173f276e48adf473d9af92a3786b052980d7739517ffc",
+    "previousReceiptTestSha256": "8d3a09b86356d85174cfcb113aa46f91c3c38a9aa9625e22bdeedd9f3ae90f0e",
+    "inventorySha256": "b812796969f31a20a6fc8ee55dfb396357d2e99f9900c44b4351f7445695c720",
+    "previousReceiptInventorySha256": "a4712ceee90a2846c9cd94ce80eb8f45721dd6a0aa0d94ad0c54b22ad275bcd2",
+    "stdout": "PASS: settings, version history, verified-download handoff, all-window confirmation, cancel, install request and retry",
+    "scope": "The merge changed the test and frontend. The reviewed merge and the repaired code have identical tracked browser and dependency inputs. The captured browser run used the rebuilt frontend, the loopback fixture and simulated native commands."
+  },
+  "focusedWindows": {
+    "command": "python -m pytest -q -n 0 tool/test_shell.py tool/test_shell_install.py tool/test_guard.py::test_the_hook_subprocess_adds_a_bounded_latency tool/test_oneshot_desktop_front.py::test_a_pc_apps_preview_runs_on_the_owners_desktop_and_r2_shows_its_window_shots tool/test_gpu_queue.py::test_a_stopped_holder_removes_its_place_under_the_queue_mutex tool/test_build_public_release.py tool/test_mobile.py --junitxml artifacts/review-round13/pytest.xml",
+    "exitCode": 0,
+    "lastLine": "102 passed in 60.77s (0:01:00)",
+    "redactions": "The JUnit hostname was removed.",
+    "regression": "The present case failed before the resolver correction when a fresh lookup chose 5.1. Now the present case reused the validated PowerShell 7 version without probing again. When the Program Files executable was removed, a fresh lookup selected Windows PowerShell 5.1.",
+    "native": "The owned desktop preview produced both screen captures and proved teardown. In the stopped-holder case the competing thread could not acquire the GPU queue mutex during cleanup."
+  },
+  "api": {
+    "command": "python artifacts/round13-experiment.py api",
+    "stdout": "PASS: 4 CLI cases; approved inventory and both feeds use 11 anonymous requests",
+    "scope": "The release verifier entry point ran in subprocesses against an isolated loopback HTTP fixture with a synthetic receipt."
+  },
+  "historicalAcceptance": {
+    "originalReleaseSource": "217e498c1e354d0cb5594028845b1180d058421c",
+    "publicDownloadAndDiscovery": "docs/release-review-evidence.json:58-65 and docs/release-review/round12/index.json",
+    "scopedWindows": "docs/release-review/round5/native.json",
+    "pairedPhoneUpgrade": "docs/release-review/round6/paired-forward.json",
+    "phoneApprovalAndDraft": "docs/release-review/round8/phone-approval-reconnect.json",
+    "androidUpdateStorage": [
+      "docs/release-review/round9/verification.json",
+      "docs/release-review/round10/verification.json"
+    ],
+    "scope": "Signed-artifact observations retain their original versions, digests and environments. The Android sources and build scripts agree with the 0.1.21 run. The current browser build has its own identity.",
+    "ownerReports": "The owner approved v0.1.18 publication and waived fresh Windows and Android installations and live Windows installer execution and automatic restart for that version. The owner confirmed pairing, system installation and the physical phone network switch."
+  },
+  "artifacts": [
+    {
+      "path": "docs/release-review/round13/browser.json",
+      "sha256": "33b3eab611a0f78197ad22b87d1e3410b7e03b155b9c7af1707f6e8648644c8d"
+    },
+    {
+      "path": "docs/release-review/round13/api.json",
+      "sha256": "4efe61fa1a7e92cfe03ff4ea5439a0cde20e59fffc3c0d5a346e2932e6fb1ef5"
+    },
+    {
+      "path": "docs/release-review/round13/pytest.xml",
+      "sha256": "2e23ff08c54084e0adaddc977971032acfa8ee3da90bea4062dd2336a4d8fa72"
+    }
+  ]
+}

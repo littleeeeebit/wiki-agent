@@ -1,0 +1,107 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testsuites>
+  <testsuite name="pytest" errors="0" failures="0" skipped="0" tests="102" time="60.718" timestamp="2026-12-03T10:32:43.158302+09:00">
+    <testcase classname="tool.test_shell" name="test_version_is_probed_once_and_the_preferred_executable_is_exposed[versions0-powershell]" time="0.018" />
+    <testcase classname="tool.test_shell" name="test_version_is_probed_once_and_the_preferred_executable_is_exposed[versions1-pwsh]" time="0.009" />
+    <testcase classname="tool.test_shell" name="test_version_is_probed_once_and_the_preferred_executable_is_exposed[versions2-pwsh]" time="0.012" />
+    <testcase classname="tool.test_shell" name="test_version_probes_overlap_and_finish_before_cached_detection_returns" time="0.015" />
+    <testcase classname="tool.test_shell" name="test_a_name_or_failed_probe_is_not_a_version[wrong-version]" time="0.018" />
+    <testcase classname="tool.test_shell" name="test_a_name_or_failed_probe_is_not_a_version[exit-failure]" time="0.070" />
+    <testcase classname="tool.test_shell" name="test_a_name_or_failed_probe_is_not_a_version[timeout]" time="0.013" />
+    <testcase classname="tool.test_shell" name="test_a_name_or_failed_probe_is_not_a_version[missing]" time="0.029" />
+    <testcase classname="tool.test_shell" name="test_a_new_process_reuses_the_probe_until_an_executable_changes" time="0.106" />
+    <testcase classname="tool.test_shell" name="test_profiles_that_share_temp_use_separate_probe_caches" time="0.013" />
+    <testcase classname="tool.test_shell" name="test_cache_cannot_override_the_resolved_executable[legacy-path]" time="0.077" />
+    <testcase classname="tool.test_shell" name="test_cache_cannot_override_the_resolved_executable[non-version]" time="0.074" />
+    <testcase classname="tool.test_shell" name="test_cache_cannot_override_the_resolved_executable[wrong-family]" time="0.065" />
+    <testcase classname="tool.test_shell" name="test_cache_cannot_override_the_resolved_executable[missing-version]" time="0.083" />
+    <testcase classname="tool.test_shell" name="test_cache_cannot_override_the_resolved_executable[extra-version]" time="0.097" />
+    <testcase classname="tool.test_shell" name="test_a_fresh_process_revalidates_the_installation_fallback[present]" time="0.078" />
+    <testcase classname="tool.test_shell" name="test_a_fresh_process_revalidates_the_installation_fallback[removed]" time="0.071" />
+    <testcase classname="tool.test_shell" name="test_an_inconclusive_probe_is_retried[False-timeout]" time="0.053" />
+    <testcase classname="tool.test_shell" name="test_an_inconclusive_probe_is_retried[False-launch-error]" time="0.089" />
+    <testcase classname="tool.test_shell" name="test_an_inconclusive_probe_is_retried[False-nonzero]" time="0.042" />
+    <testcase classname="tool.test_shell" name="test_an_inconclusive_probe_is_retried[False-invalid-output]" time="0.015" />
+    <testcase classname="tool.test_shell" name="test_an_inconclusive_probe_is_retried[True-timeout]" time="0.020" />
+    <testcase classname="tool.test_shell" name="test_an_inconclusive_probe_is_retried[True-launch-error]" time="0.014" />
+    <testcase classname="tool.test_shell" name="test_an_inconclusive_probe_is_retried[True-nonzero]" time="0.014" />
+    <testcase classname="tool.test_shell" name="test_an_inconclusive_probe_is_retried[True-invalid-output]" time="0.017" />
+    <testcase classname="tool.test_shell" name="test_owned_checks_never_launch_through_a_store_package[False-gate]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_owned_checks_never_launch_through_a_store_package[False-registered-check]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_owned_checks_never_launch_through_a_store_package[True-gate]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_owned_checks_never_launch_through_a_store_package[True-registered-check]" time="0.002" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[${x}?.Name-?.]" time="0.002" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[$x ?? 'fallback'-??]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[$x ? 1 : 0-ternary]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[1 | ForEach-Object -Parallel { $_ }-ForEach-Object -Parallel]" time="0.003" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form['{}' | Test-Json-Test-Json]" time="0.003" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[Get-Error-Get-Error]" time="0.006" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[Invoke-WebRequest https://example.test -SkipCertificateCheck--SkipCertificateCheck]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[Set-Content result.txt text-UTF-8 default encoding]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[Write-Output text &gt; result.txt-UTF-8 default encoding]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[Write-Output &quot;tag#$(Get-Error)&quot;-Get-Error]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[Set-Content result.txt &quot;-Encoding utf8&quot;-UTF-8 default encoding]" time="0.002" />
+    <testcase classname="tool.test_shell" name="test_ps5_never_receives_a_seven_only_form[Get-Content -Raw result.txt-UTF-8 default encoding]" time="0.001" />
+    <testcase classname="tool.test_shell" name="test_launch_and_hook_installation_take_the_same_ps5_form" time="0.100" />
+    <testcase classname="tool.test_shell" name="test_a_ps5_hook_is_not_repaired_to_a_missing_pwsh" time="0.044" />
+    <testcase classname="tool.test_shell" name="test_real_shell_preserves_native_exit_code_and_utf8_output[powershell-5]" time="2.792" />
+    <testcase classname="tool.test_shell" name="test_real_shell_preserves_native_exit_code_and_utf8_output[pwsh-7]" time="0.018" />
+    <testcase classname="tool.test_shell" name="test_lint_rejects_uncatalogued_instructions_and_incompatible_ps5" time="33.585" />
+    <testcase classname="tool.test_shell" name="test_native_arguments_and_legacy_quoted_executables_are_powershell_forms" time="0.004" />
+    <testcase classname="tool.test_shell" name="test_ps5_does_not_receive_a_repaired_tee_using_default_encoding" time="0.003" />
+    <testcase classname="tool.test_shell" name="test_a_nested_classic_shell_cannot_receive_seven_syntax_even_from_pwsh7" time="0.001" />
+    <testcase classname="tool.test_shell_install" name="test_install_runs_once_with_live_output_and_refreshes_the_machine" time="0.024" />
+    <testcase classname="tool.test_shell_install" name="test_missing_winget_has_a_reason_and_official_download_without_a_process" time="0.006" />
+    <testcase classname="tool.test_shell_install" name="test_install_stops_with_the_server_and_retains_failure_output" time="0.006" />
+    <testcase classname="tool.test_shell_install" name="test_a_phone_cannot_start_a_machine_install" time="0.006" />
+    <testcase classname="tool.test_shell_install" name="test_status_and_terminal_share_the_chosen_machine_version_without_spawning[5-powershell]" time="0.007" />
+    <testcase classname="tool.test_shell_install" name="test_status_and_terminal_share_the_chosen_machine_version_without_spawning[7-pwsh]" time="0.007" />
+    <testcase classname="tool.test_guard" name="test_the_hook_subprocess_adds_a_bounded_latency" time="8.744" />
+    <testcase classname="tool.test_oneshot_desktop_front" name="test_a_pc_apps_preview_runs_on_the_owners_desktop_and_r2_shows_its_window_shots" time="4.789" />
+    <testcase classname="tool.test_gpu_queue" name="test_a_stopped_holder_removes_its_place_under_the_queue_mutex" time="0.029" />
+    <testcase classname="tool.test_build_public_release" name="test_candidate_records_only_publishable_assets_and_publisher_status[None]" time="0.062" />
+    <testcase classname="tool.test_build_public_release" name="test_candidate_records_only_publishable_assets_and_publisher_status[Publisher]" time="0.048" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_never_exposes_a_candidate_with_mismatched_windows_metadata" time="0.013" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_rejects_changed_installer_before_approvable_assets_exist" time="0.032" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_limits_the_entire_serialized_android_feed[65535-ascii]" time="0.063" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_limits_the_entire_serialized_android_feed[65535-utf8]" time="0.051" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_limits_the_entire_serialized_android_feed[65535-json-escape]" time="0.075" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_limits_the_entire_serialized_android_feed[65536-ascii]" time="0.075" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_limits_the_entire_serialized_android_feed[65536-utf8]" time="0.056" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_limits_the_entire_serialized_android_feed[65536-json-escape]" time="0.069" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_limits_the_entire_serialized_android_feed[65537-ascii]" time="0.048" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_limits_the_entire_serialized_android_feed[65537-utf8]" time="0.042" />
+    <testcase classname="tool.test_build_public_release" name="test_assembly_limits_the_entire_serialized_android_feed[65537-json-escape]" time="0.045" />
+    <testcase classname="tool.test_build_public_release" name="test_public_verifier_refuses_an_oversize_legacy_feed_before_network_io" time="0.062" />
+    <testcase classname="tool.test_build_public_release" name="test_public_verifier_rejects_any_inventory_other_than_the_approved_six[extra]" time="0.046" />
+    <testcase classname="tool.test_build_public_release" name="test_public_verifier_rejects_any_inventory_other_than_the_approved_six[missing]" time="0.041" />
+    <testcase classname="tool.test_build_public_release" name="test_public_verifier_rejects_any_inventory_other_than_the_approved_six[replacement]" time="0.040" />
+    <testcase classname="tool.test_build_public_release" name="test_public_verifier_rejects_any_inventory_other_than_the_approved_six[duplicate]" time="0.037" />
+    <testcase classname="tool.test_build_public_release" name="test_public_verifier_rejects_any_inventory_other_than_the_approved_six[incomplete]" time="0.038" />
+    <testcase classname="tool.test_build_public_release" name="test_public_verifier_uses_anonymous_http_for_inventory_and_both_feeds" time="1.328" />
+    <testcase classname="tool.test_build_public_release" name="test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_builder[optional]" time="0.005" />
+    <testcase classname="tool.test_build_public_release" name="test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_builder[configured]" time="0.006" />
+    <testcase classname="tool.test_build_public_release" name="test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_builder[missing-publisher]" time="0.004" />
+    <testcase classname="tool.test_build_public_release" name="test_prepare_passes_only_complete_authenticode_settings_to_the_desktop_builder[missing-config]" time="0.004" />
+    <testcase classname="tool.test_build_public_release" name="test_updater_signature_requires_authentic_installer_and_unambiguous_version[valid]" time="0.014" />
+    <testcase classname="tool.test_build_public_release" name="test_updater_signature_requires_authentic_installer_and_unambiguous_version[other-key]" time="0.014" />
+    <testcase classname="tool.test_build_public_release" name="test_updater_signature_requires_authentic_installer_and_unambiguous_version[installer]" time="0.014" />
+    <testcase classname="tool.test_build_public_release" name="test_updater_signature_requires_authentic_installer_and_unambiguous_version[signature]" time="0.014" />
+    <testcase classname="tool.test_build_public_release" name="test_updater_signature_requires_authentic_installer_and_unambiguous_version[comment]" time="0.013" />
+    <testcase classname="tool.test_build_public_release" name="test_updater_signature_requires_authentic_installer_and_unambiguous_version[missing-global]" time="0.012" />
+    <testcase classname="tool.test_build_public_release" name="test_updater_signature_requires_authentic_installer_and_unambiguous_version[version]" time="0.013" />
+    <testcase classname="tool.test_build_public_release" name="test_updater_signature_requires_authentic_installer_and_unambiguous_version[two-versions]" time="0.014" />
+    <testcase classname="tool.test_mobile" name="test_served_apk_survives_the_after_merge_scratch_cleanup" time="0.002" />
+    <testcase classname="tool.test_mobile" name="test_install_download_precedes_pairing_without_opening_private_files" time="0.182" />
+    <testcase classname="tool.test_mobile" name="test_packaged_install_qr_uses_public_releases_without_a_local_apk_or_tunnel" time="0.010" />
+    <testcase classname="tool.test_mobile" name="test_pairing_origin_expiry_replay_cookie_and_revocation" time="0.216" />
+    <testcase classname="tool.test_mobile" name="test_websocket_runs_existing_guards_and_delivers_each_chunk" time="0.075" />
+    <testcase classname="tool.test_mobile" name="test_an_early_phone_disconnect_finishes_the_http_stream_and_releases_the_socket" time="0.025" />
+    <testcase classname="tool.test_mobile" name="test_start_prepares_its_own_runtime_and_reaps_the_child" time="0.023" />
+    <testcase classname="tool.test_mobile" name="test_pairing_waits_for_the_public_path" time="0.730" />
+    <testcase classname="tool.test_mobile" name="test_failed_system_dns_uses_app_dns_without_bypassing_public_pairing_check" time="0.287" />
+    <testcase classname="tool.test_mobile" name="test_cancel_during_download_never_launches_a_tunnel" time="0.004" />
+    <testcase classname="tool.test_mobile" name="test_failed_quic_retries_http2_automatically" time="0.005" />
+    <testcase classname="tool.test_mobile" name="test_fixed_origin_cli_normalizes_browser_origins_and_rejects_invalid_urls" time="0.158" />
+  </testsuite>
+</testsuites>
