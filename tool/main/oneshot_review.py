@@ -139,10 +139,13 @@ def measured_text(o: dict, head: str) -> str:
               if m.get("head") == head and (m.get("owner") or {}).get("approve")), None)
     if not m:
         return ""
-    shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": m["owner"].get("note", "")}
+    shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": m["owner"].get("note", ""),
+             **({"ear": m["ear"]} if m.get("ear") else {})}
     return ("\nThe owner ran this HEAD against the real services and approved the measurement: each metric with "
-            "its threshold and whether it passed, the measuring script's notes, and what the owner wrote after "
-            f"listening to the clips.\n\n```json\n{json.dumps(shown, ensure_ascii=False)}\n```\n")
+            "its threshold and whether it passed, the measuring script's notes, what the owner wrote after "
+            "listening to the clips" + (", and what the ear (a model hearing the output beside the real original) "
+                                        "heard" if m.get("ear") else "")
+            + f".\n\n```json\n{json.dumps(shown, ensure_ascii=False)}\n```\n")
 
 
 def answers_text(o: dict) -> str:
