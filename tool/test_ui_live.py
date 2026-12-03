@@ -162,8 +162,10 @@ def test_a_dev_server_that_exits_is_a_failure_not_ready(run):
     ui_improve.update(repo.name, "run-0001", profile=profile)
     client().post("/api/ui/runs/run-0001/candidates/1/live")
     waited("ready")
-    failed = waited("failed", 40)
-    assert "멈췄다" in failed["detail"] and not (trees / "cand-1").exists()
+    thread = ui_live._now["thread"]
+    thread.join(40)   # the failure is shown before its worktree goes
+    assert not thread.is_alive() and "멈췄다" in ui_live.status()["detail"]
+    assert not (trees / "cand-1").exists()
 
 
 def test_a_frame_is_refused_only_where_the_app_refuses_this_origin():
