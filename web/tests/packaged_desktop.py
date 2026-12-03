@@ -19,6 +19,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tool"))
 from common import process  # noqa: E402
 
 
+def check_update_refusals(page, updates):
+    for _ in range(2):
+        refused = updates.evaluate("""async () => {
+          try { await window.__TAURI_INTERNALS__.invoke('package_prepare', {version:'0.0.0'}); return '' }
+          catch (error) { return String(error) }
+        }""")
+        assert '설치된 버전보다 새 버전을 선택하세요' in refused, refused
+        failed = updates.evaluate("""async () => {
+          try { await window.__TAURI_INTERNALS__.invoke('package_install', {version:'0.0.0'}); return '' }
+          catch (error) { return String(error) }
+        }""")
+        assert '검증된 다운로드가 없' in failed, failed
+        assert page.evaluate("fetch('/api/onboarding').then(r => r.ok)")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
@@ -126,18 +141,7 @@ print('PASS: bundled review evidence policy')
             while not any('page=updates' in p.url for c in browser.contexts for p in c.pages) and time.monotonic() < deadline:
                 page.wait_for_timeout(100)
             updates = next(p for c in browser.contexts for p in c.pages if 'page=updates' in p.url)
-            for _ in range(2):
-                refused = updates.evaluate("""async () => {
-                  try { await window.__TAURI_INTERNALS__.invoke('package_prepare', {version:'0.0.0'}); return '' }
-                  catch (error) { return String(error) }
-                }""")
-                assert '설치된 버전보다 새 버전을 선택하세요' in refused, refused
-                failed = updates.evaluate("""async () => {
-                  try { await window.__TAURI_INTERNALS__.invoke('package_install', {version:'0.0.0'}); return '' }
-                  catch (error) { return String(error) }
-                }""")
-                assert '검증된 다운로드가 없다' in failed, failed
-                assert page.evaluate("fetch('/api/onboarding').then(r => r.ok)")
+            check_update_refusals(page, updates)
             updates.evaluate("window.__TAURI_INTERNALS__.invoke('plugin:window|destroy')")
             observed["update_failure_retry"] = True
             assert not page.get_by_role("button", name="폴더 찾기").count()

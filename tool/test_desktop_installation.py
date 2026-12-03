@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import pytest
@@ -18,6 +19,53 @@ import build_desktop
 import desktop_migrate
 from common import paths
 from main import app, onboarding, query, runtime
+from web.tests import packaged_desktop
+
+
+@pytest.mark.parametrize("refusal", [
+    "검증된 다운로드가 없다. 업데이트를 다시 받으세요",
+    "선택한 버전의 검증된 다운로드가 없습니다. 준비된 버전을 다시 확인하세요",
+], ids=["published-wording", "current-wording"])
+def test_packaged_update_refusals_retry_and_check_backend_each_time(refusal):
+    calls = []
+
+    def evaluate(script):
+        calls.append(script)
+        if "package_prepare" in script:
+            return "설치된 버전보다 새 버전을 선택하세요"
+        if "package_install" in script:
+            return refusal
+        assert "/api/onboarding" in script
+        return True
+
+    page = SimpleNamespace(evaluate=evaluate)
+    packaged_desktop.check_update_refusals(page, page)
+    assert len(calls) == 6
+    assert ["/api/onboarding" in script for script in calls] == [False, False, True] * 2
+
+
+@pytest.mark.parametrize("reply", ["", "fixture unexpected error"])
+def test_packaged_update_check_rejects_success_and_unrelated_errors(reply):
+    replies = iter(["설치된 버전보다 새 버전을 선택하세요", reply])
+    page = SimpleNamespace(evaluate=lambda script: next(replies))
+    with pytest.raises(AssertionError):
+        packaged_desktop.check_update_refusals(page, page)
+
+
+@pytest.mark.parametrize("alive", [[False], [True, False]], ids=["first-attempt", "retry"])
+def test_packaged_update_check_requires_a_live_backend_after_each_refusal(alive):
+    states = iter(alive)
+
+    def evaluate(script):
+        if "package_prepare" in script:
+            return "설치된 버전보다 새 버전을 선택하세요"
+        if "package_install" in script:
+            return "선택한 버전의 검증된 다운로드가 없습니다. 준비된 버전을 다시 확인하세요"
+        return next(states)
+
+    page = SimpleNamespace(evaluate=evaluate)
+    with pytest.raises(AssertionError):
+        packaged_desktop.check_update_refusals(page, page)
 
 
 @pytest.fixture

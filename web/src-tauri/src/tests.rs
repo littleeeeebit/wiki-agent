@@ -72,6 +72,9 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
     assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), None);
     assert_eq!(package_prepared(app.handle().clone()), None);
     assert!(!UPDATING.load(Ordering::SeqCst));
+    let missing = tauri::async_runtime::block_on(package_install(app.handle().clone(), "0.0.0".into()));
+    assert_eq!(missing, Err("선택한 버전의 검증된 다운로드가 없습니다. 준비된 버전을 다시 확인하세요".into()));
+    assert_eq!(received.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
     app.unlisten(listener);
     std::fs::remove_file(data.join("raw")).unwrap();
     std::fs::remove_dir(data).unwrap();
