@@ -34,7 +34,7 @@
       "finishedAt": "2026-12-03T10:17:56.716598+00:00",
       "exitCode": 0,
       "stdout": "docs/release-review/round17/web-build.log",
-      "stdoutSha256": "067bac0430a6f260b566f092ca776c83fb1a4d2d46516fd0b58a58caf43ad473"
+      "stdoutSha256": "1a6187c1a3367e70273de589ae9e74806e07efeafdf936813e163ef8fafcb332"
     },
     {
       "name": "preferences-browser",
@@ -50,6 +50,6 @@
       "stdoutSha256": "8b5c0885c488fa9998e7ca88e375697bb440498655a09ab4374f68b3ba8e7043"
     }
   ],
-  "redactions": "Repository and Python installation prefixes replaced in logs and trace metadata. JUnit hostname removed. Synthetic fixture records retained.",
+  "redactions": "Repository and Python installation prefixes replaced in logs and trace metadata. JUnit hostname removed. Synthetic fixture records retained. Text line endings normalized to LF. Trailing whitespace removed from the build log.",
   "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36"
 }

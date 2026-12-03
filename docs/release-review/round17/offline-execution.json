@@ -48,5 +48,5 @@
       "stdoutSha256": "4eba233a8618d10a07497dd27e9742d057a142b801258376e947a22b84862fbe"
     }
   ],
-  "redactions": "Repository and Python installation prefixes replaced in logs and trace metadata. JUnit hostname removed. Synthetic fixture records retained."
+  "redactions": "Repository and Python installation prefixes replaced in logs and trace metadata. JUnit hostname removed. Synthetic fixture records retained. Text line endings normalized to LF. Trailing whitespace removed from the build log."
 }

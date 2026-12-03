@@ -109,7 +109,7 @@ dist/assets/elk-IJKZMXRS-BBp6P2_4.js                  1,464.23 kB │ gzip: 455.
 
 [33m[INEFFECTIVE_DYNAMIC_IMPORT] [0mnode_modules/@tauri-apps/api/window.js is dynamically imported by src/App.tsx, src/lib/leave.ts, src/main.tsx but also statically imported by src/components/SettingsWindow.tsx, dynamic import will not move module into another chunk.
 
-[plugin builtin:vite-reporter] 
+[plugin builtin:vite-reporter]
 (!) Some chunks are larger than 500 kB after minification. Consider:
 - Using dynamic import() to code-split the application
 - Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting

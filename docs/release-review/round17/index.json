@@ -54,12 +54,12 @@
   },
   "reuse": "See reuse-inputs.json for full per-file Git identities through the reviewed and tested heads, and exact approval-handler source hashes. Historical native and public observations retain their original build identities. Current browser behavior is newly executed.",
   "approvalAndWaivers": "Owner-approved v0.1.18 publication from 217e498c. Owner waived fresh Windows/Android installation, live Windows installer execution and automatic restart for v0.1.18. The phone system installation, pairing and network-switch reports retain the round6/round8 identities.",
-  "evidenceFollowup": "The next commit adds only this evidence directory. All tested source and fixture inputs are pinned by tested-inputs.json. Final server verification remains pending.",
+  "evidenceFollowup": "Follow-up commits change only this evidence directory. All tested source and fixture inputs are pinned by tested-inputs.json. Final server verification remains pending.",
   "artifacts": [
     {
       "path": "docs/release-review/round17/browser-execution.json",
-      "sha256": "bf4f042c045b02b469a4ad29bade96aed70ee73e8f6e2a0900dd3d7ff57b952b",
-      "bytes": 2062
+      "sha256": "3bc62fd97ed81b29508979331c7e750843e70a7564ab9e854929f589f7d2b428",
+      "bytes": 2091
     },
     {
       "path": "docs/release-review/round17/browser-trace.zip",
@@ -73,23 +73,23 @@
     },
     {
       "path": "docs/release-review/round17/build-inventory.json",
-      "sha256": "c6011383f02190a60cde6169a8fb4e7886bcba40abced97e292e18a917e5cb36",
-      "bytes": 38796
+      "sha256": "d6502adfacd5b3305d097bf8893875d642699f96d666cd78fc753277e37e4dd8",
+      "bytes": 38442
     },
     {
       "path": "docs/release-review/round17/measurements.json",
-      "sha256": "72cfe11b0a1f48ef83582713f11576c4a4280868ab6593e39e2d26afd6bccead",
-      "bytes": 2109
+      "sha256": "25b85df5ceffeea69a8f05934211f0c248fd389ea6b410ae1507ea690fb4801d",
+      "bytes": 1987
     },
     {
       "path": "docs/release-review/round17/offline-execution.json",
-      "sha256": "cbbaebc3eb462143a9a1de8172f6cfd197e195212e968bd09c6a1df44087086d",
-      "bytes": 1703
+      "sha256": "ec69c9cc62cd936388c5d6a5c9f557dbc00b0f2323c22f911527c3933c44807b",
+      "bytes": 1735
     },
     {
       "path": "docs/release-review/round17/phone-api-input.diff",
-      "sha256": "4cd39a428893baf38bb20790ee4aeacd42025b7152da580885331438e91a067f",
-      "bytes": 3407
+      "sha256": "cf9c0810806ed8a2e8fc2e5f9c1ca736761d4c362b7110d98701f494c38ef9d9",
+      "bytes": 2117
     },
     {
       "path": "docs/release-review/round17/preferences-browser.log",
@@ -103,13 +103,13 @@
     },
     {
       "path": "docs/release-review/round17/release-pytest.xml",
-      "sha256": "76674ce4062a74ebf42b4ffbec87e7630ede9e01b8e300d3a9446684baf61e47",
-      "bytes": 11222
+      "sha256": "ace00ac2424ceb4ed4756de0a535da5a0a8014dfbd6551bacd71506fa3e51ae6",
+      "bytes": 11221
     },
     {
       "path": "docs/release-review/round17/reuse-inputs.json",
-      "sha256": "494c90dfcf125982d490d5a2e9e1015d7dab8172de991e1033c0afb638b6add9",
-      "bytes": 33420
+      "sha256": "ccfc95c562974690d1c0754cf848cd9b626da61d1a5bc3059bceb3aa86c0145f",
+      "bytes": 32805
     },
     {
       "path": "docs/release-review/round17/shell-pytest.log",
@@ -118,23 +118,23 @@
     },
     {
       "path": "docs/release-review/round17/shell-pytest.xml",
-      "sha256": "0781f67bb9539a7fcd22b71db235df8e436bfbf6f5d2e0c650631929fde86516",
-      "bytes": 1126
+      "sha256": "099486eb538297ffdb7c4d1d67af5d9feb0889edbcade208fad978d1991a8350",
+      "bytes": 1125
     },
     {
       "path": "docs/release-review/round17/tested-inputs.json",
-      "sha256": "494225483163a7f7e2e4def3f17516287615967566780550c749a56fe5ac44a9",
-      "bytes": 18054
+      "sha256": "971935044da66d03d4466d11c82865ba17f24db2c34fd282e57f3fdfbee26c0c",
+      "bytes": 17660
     },
     {
       "path": "docs/release-review/round17/update-observations.json",
-      "sha256": "e35ee0c639e6d0bcda62d2cbcce958ddcd11947e9c71eea486266f8c14cc4c14",
-      "bytes": 587
+      "sha256": "3417a64003fe73f16b28bd25d113839377c94916131c61377b0c40596f3456cf",
+      "bytes": 558
     },
     {
       "path": "docs/release-review/round17/web-build.log",
-      "sha256": "067bac0430a6f260b566f092ca776c83fb1a4d2d46516fd0b58a58caf43ad473",
-      "bytes": 9356
+      "sha256": "1a6187c1a3367e70273de589ae9e74806e07efeafdf936813e163ef8fafcb332",
+      "bytes": 9355
     },
     {
       "path": "docs/release-review/round17/web-lint.log",
@@ -148,5 +148,6 @@
     "catalogueTests": 6,
     "releaseAndroidMobileAndWindowsQueueTests": 80,
     "unreadableCatalogueFallbackCases": 2
-  }
+  },
+  "artifactDigestConvention": "SHA-256 of UTF-8, LF text or unmodified binary bytes, verified against the Git index before commit. The API input diff uses zero context. Capture redactions and build-log trailing whitespace normalization are documented in the execution records."
 }
