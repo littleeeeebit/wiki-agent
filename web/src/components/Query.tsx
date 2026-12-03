@@ -10,6 +10,7 @@ import { RefactorSurvey } from '@/components/Refactor'
 import type { RefactorMode } from '@/components/Refactor'
 import { Stream } from '@/components/Stream'
 import { Picker, Toolbar } from '@/components/Toolbar'
+import { UiSurvey } from '@/components/UiImprove'
 import * as api from '@/lib/api'
 import type { Block, Channel, Ev, Kind, Options, Peek as PeekData, RunSummary, Spec, Tokens, Turn, Verification } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -461,7 +462,8 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
               mode={here.refactor_mode ?? 'preserve'} generation={here.refactor_generation ?? 0}
               options={options} korean={on} busy={busy} onSpecs={onSpecs}
               onPinned={() => void api.getChannels().then(onChannels).catch(() => {})}
-              onMode={(mode: RefactorMode) => void apply({ refactor_mode: mode })} />}
+              onMode={(mode: RefactorMode) => void apply({ refactor_mode: mode })} />
+              || active === 'ui' && here && <UiSurvey key={here.repo} repo={here.repo} korean={on} busy={busy} />}
             after={active === 'refactor' && here && <div aria-label="리팩터링 명세" className="space-y-3">
               {specs.filter((s) => s.repo === here.repo && s.refactor?.survey && s.refactor.mode === (here.refactor_mode ?? 'preserve')
                 && !messages.some((m) => m.blocks?.some((b) => b.name === 'spec' && 'id' in b && b.id === s.id)))

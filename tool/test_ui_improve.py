@@ -1,0 +1,169 @@
+"""The `[화면 개선]` diagnosis (`docs/plans/ui-improve/0-overview.md`, step 1): the profile and critique blocks a
+model writes, the detector's findings in Hallmark's tiers, and the shots served only to their own repository."""
+
+import json
+import subprocess
+from unittest.mock import patch
+
+import pytest
+
+from main import app as main_app
+from main import channels as chat_channels
+from main import refactor, ui_improve
+from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
+
+
+def test_a_profile_names_one_command_and_distinct_routes_on_the_apps_own_origin():
+    got = ui_improve.profile_shape({"command": " npm run dev -- --port $env:PORT ",
+                                    "routes": [{"name": "Home", "path": "/"}, {"name": "Settings", "path": "/settings"}]})
+    assert got == {"command": "npm run dev -- --port $env:PORT", "note": "",
+                   "routes": [{"name": "Home", "path": "/"}, {"name": "Settings", "path": "/settings"}]}
+    refused = [
+        {"command": "a\nb", "routes": [{"name": "Home", "path": "/"}]},              # two commands
+        {"command": "x", "routes": []},                                                # no screen
+        {"command": "x", "routes": [{"name": "Out", "path": "//evil.test/"}]},        # another origin
+        {"command": "x", "routes": [{"name": "Out", "path": "http://evil.test/"}]},
+        {"command": "x", "routes": [{"name": "A", "path": "/"}, {"name": "A", "path": "/b"}]},   # the critic keys by name
+        {"command": "x", "routes": [{"name": "A", "path": "/"}, {"name": "B", "path": "/"}]},
+        {"command": "x", "routes": [{"name": str(n), "path": f"/{n}"} for n in range(ui_improve.MAX_ROUTES + 1)]},
+    ]
+    for value in refused:
+        with pytest.raises(ValueError):
+            ui_improve.profile_shape(value)
+
+
+def test_a_critique_finding_names_a_shot_screen_a_shot_width_and_a_tier():
+    names = {"Home"}
+    good = [{"screen": "Home", "width": 1440, "tier": "reflex", "what": "Eyebrow over every heading", "fix": "Drop it"}]
+    assert ui_improve.critique_shape(good, names) == [{"source": "critic", "tier": "reflex", "screen": "Home",
+                                                       "widths": [1440], "what": "Eyebrow over every heading",
+                                                       "fix": "Drop it"}]
+    for bad in ({**good[0], "screen": "Nope"}, {**good[0], "width": 1000}, {**good[0], "tier": "high"},
+                {**good[0], "fix": ""}):
+        with pytest.raises(ValueError):
+            ui_improve.critique_shape([bad], names)
+    assert ui_improve.critique_shape([], names) == []
+
+
+def test_detector_findings_take_hallmarks_tiers_and_merge_across_widths():
+    assert ui_improve.tier("low-contrast", "warning") == "floor"   # contrast is Floor whatever its severity
+    assert ui_improve.tier("script-error", "error") == "floor"
+    assert ui_improve.tier("kicker-above-heading", "warning") == "reflex"
+    assert ui_improve.tier("straggler", "advisory") == "finish"
+    rows = [{"source": "detect", "tier": "reflex", "rule": "r", "what": "w", "where": "s", "widths": [1440]},
+            {"source": "detect", "tier": "reflex", "rule": "r", "what": "w", "where": "s", "widths": [375]},
+            {"source": "page", "tier": "floor", "what": "overflow", "widths": [320]}]
+    assert ui_improve.merged(rows) == [rows[2], {**rows[0], "widths": [375, 1440]}]
+
+
+def test_detect_reads_findings_from_exit_2_and_stops_on_a_scan_that_failed(tmp_path):
+    found = [{"antipattern": "gradient-text", "name": "Gradient text", "description": "d", "severity": "warning",
+              "snippet": "s"}]
+
+    def ran(code, out):
+        return patch.object(ui_improve.subprocess, "run",
+                            return_value=subprocess.CompletedProcess([], code, stdout=out, stderr="boom"))
+
+    with patch.object(ui_improve.shutil, "which", return_value="npx"):
+        with ran(2, json.dumps(found)) as run:
+            got = ui_improve.detected(tmp_path, "http://127.0.0.1:1/", 375)
+        argv, env = run.call_args.args[0], run.call_args.kwargs["env"]
+        assert ui_improve.IMPECCABLE in argv and argv[argv.index("--viewport") + 1] == "375x800"
+        assert env["DO_NOT_TRACK"] == "1"
+        assert got == [{"source": "detect", "tier": "reflex", "rule": "gradient-text", "name": "Gradient text",
+                        "what": "d", "where": "s", "widths": [375]}]
+        with ran(1, ""), pytest.raises(refactor.Stop):   # a page it could not scan is never a clean page
+            ui_improve.detected(tmp_path, "http://127.0.0.1:1/", 375)
+
+
+def test_a_repositorys_shots_are_served_to_it_and_to_no_other(tmp_path):
+    repo, other = _repo(tmp_path), tmp_path / "other"
+    other.mkdir()
+    png = b"\x89PNG\r\n\x1a\n"
+    runs = tmp_path / "runs"
+    shot = runs / repo.name / "r1" / "shots" / "1-1440.png"
+    shot.parent.mkdir(parents=True)
+    shot.write_bytes(png)
+    web = client()
+    # pytest's folders sit in the system's temporary folder, which `/api/image` serves for agents' captures.
+    with patch.object(chat_channels, "repo_for", side_effect=lambda n: {"proj": repo, "other": other}.get(n)), \
+         patch.object(ui_improve, "RUNS", runs), patch.object(main_app.tempfile, "gettempdir", lambda: str(other)):
+        assert web.get("/api/image", params={"repo": "proj", "path": str(shot)}).content == png
+        assert web.get("/api/image", params={"repo": "other", "path": str(shot)}).status_code == 404
+
+
+PAGE = """<!doctype html><html><body style="margin:0">
+<h1>Orders</h1><a href="/new">New order</a><input name="q"><button data-testid="go">Search</button>
+<div style="width:360px">wider than the smallest phone</div></body></html>"""
+SERVE = ("import http.server, os\nhttp.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])),"
+         " http.server.SimpleHTTPRequestHandler).serve_forever()\n")
+
+
+def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_two_widths(tmp_path):
+    """The base commit's app, started from its own worktree: eight shots a screen, the kept record, the page's own
+    findings, then the critic's turn with the desktop and phone shots; the worktree goes when the run is done.
+    The detector and the model are stand-ins; the app, the browser and git are real."""
+
+    import sys
+
+    repo = _repo(tmp_path)
+    (repo / "index.html").write_text(PAGE, encoding="utf-8")
+    (repo / "serve.py").write_text(SERVE, encoding="utf-8")
+    (repo / "web" / "node_modules" / "dep").mkdir(parents=True)
+    (repo / "web" / "node_modules" / "dep" / "index.js").write_text("installed\n", encoding="utf-8")
+    (repo / "web" / "package.json").write_text("{}", encoding="utf-8")
+    (repo / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "page"], check=True)
+    runs, sent = tmp_path / "runs", []
+
+    def turn(w, run, text, system, where, images=()):
+        sent.append(images)
+        assert (where / "index.html").is_file() and system == ui_improve.SYSTEM
+        return '```ui-critique\n[{"screen": "Orders", "width": 1440, "tier": "reflex", "what": "w", "fix": "f"}]\n```'
+
+    run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
+           "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
+    with patch.object(ui_improve, "RUNS", runs), patch.object(ui_improve, "detected", return_value=[]), \
+         patch.object(ui_improve.refactor, "turn", side_effect=turn), \
+         patch.object(ui_improve, "place", lambda r, rid: tmp_path / "wt" / rid):
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
+        w = ui_improve.Worker(repo, run)
+        run = ui_improve.based(w, ui_improve.load(repo.name, run["id"]))
+        linked = tmp_path / "wt" / "run-0001" / "web" / "node_modules" / "dep" / "index.js"
+        assert linked.read_text(encoding="utf-8") == "installed\n"   # the installed dependencies, not a fresh install
+        run = ui_improve.update(repo.name, run["id"], phase="shoot", profile={
+            "command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/"}], "note": ""})
+        run = ui_improve.shot(w, run)
+        screen = run["screens"][0]
+        assert sorted(map(int, screen["shots"])) == list(ui_improve.WIDTHS)
+        assert all(ui_improve.Path(p).is_file() for p in screen["shots"].values())
+        # The link, the field and the button are inline: one rendered line between the heading and the box.
+        assert screen["kept"] == {"links": 1, "fields": 1, "buttons": 1, "testids": 1, "headings": 1, "text": 3}
+        kept = json.loads((runs / repo.name / "run-0001" / "kept.json").read_text(encoding="utf-8"))
+        assert kept["Orders"]["375"]["testids"] == ["go"] and kept["Orders"]["375"]["links"] == ["/new"]
+        assert [f["widths"] for f in screen["findings"] if "가로로 넘친다" in f["what"]] == [[320]]
+        run = ui_improve.critiqued(w, run)
+    assert [len(images) for images in sent] == [2]   # 1440 and 375
+    assert run["state"] == "done" and any(f["source"] == "critic" for f in run["screens"][0]["findings"])
+    assert not (tmp_path / "wt" / "run-0001").exists()
+    # `git worktree remove` follows a junction: the link went first, so the checkout's own install is whole.
+    assert (repo / "web" / "node_modules" / "dep" / "index.js").read_text(encoding="utf-8") == "installed\n"
+
+
+def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while_it_waits(tmp_path):
+    repo = _repo(tmp_path)
+    web = client()
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
+         patch.object(main_app.query, "current_repo", return_value=repo), \
+         patch.object(ui_improve, "current_repo", return_value=repo):
+        first = web.post("/api/ui/runs", json={"request_id": "run-0001"}).json()
+        assert first["phase"] == "base" and launch.call_count == 1
+        ui_improve.update(repo.name, "run-0001", state="waiting", phase="confirm")
+        assert web.post("/api/ui/runs", json={"request_id": "run-0001"}).json()["id"] == "run-0001"   # the same request
+        assert web.post("/api/ui/runs", json={"request_id": "run-0002"}).status_code == 409
+        profile = {"command": "npm run dev", "routes": [{"name": "Home", "path": "/"}]}
+        assert web.put("/api/ui/runs/run-0001/profile", json={**profile, "routes": []}).status_code == 400
+        done = web.put("/api/ui/runs/run-0001/profile", json=profile).json()
+        assert done["phase"] == "shoot" and done["profile"]["routes"] == profile["routes"] and launch.call_count == 2
+        assert web.put("/api/ui/runs/run-0001/profile", json=profile).status_code == 409

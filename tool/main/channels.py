@@ -204,6 +204,18 @@ CHANNELS: list[Channel] = [
                  + (WIKI / "tool/prompts/refactor-task.md").read_text(encoding="utf-8").strip(),
     ),
     Channel(
+        id="ui",
+        label="화면 개선",
+        blurb="화면을 찍어 진단하고, 고칠 곳과 근거를 단계별로 보여 준다",
+        preamble=(
+            "Focus: the selected repository's existing screens (`docs/plans/ui-improve/0-overview.md`). The "
+            "diagnosis above the conversation shoots each screen, runs the detector and a critic, and lists "
+            "findings in three tiers: floor, reflex and finish. Answer questions about those findings and the "
+            "screens from the repository and the diagnosis. Features, content, data and API contracts stay as "
+            "they are; a structural refactoring belongs to the refactoring focus."
+        ),
+    ),
+    Channel(
         id="wiki",
         label="위키",
         blurb="위키와 도구를 본다 — 왜 안 되나는 기록부터",

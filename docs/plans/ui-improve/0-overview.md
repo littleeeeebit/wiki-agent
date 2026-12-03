@@ -83,11 +83,19 @@ under this app's `raw/`, never written into the project during diagnosis.
 | `seed` | Optional API calls that fill the `full` state, in `e2e/seed.json`'s shape |
 | `states` | `as launched` always; `empty`, `full`, `loading` and `error` only where the profile supports them |
 
+Step 1 shoots `as launched` only and takes no seed, so nothing writes into the
+project's data. The app runs from a detached worktree of the base commit, which
+borrows the checkout's installed `node_modules` through a junction; the
+junction is unlinked before `git worktree remove`, which would otherwise empty
+the checkout's install. One command starts one process: a frontend whose
+backend is not started shows its offline state, and its connection errors land
+in the floor tier.
+
 ## Steps
 
 | # | Step | Deliverable | Status |
 | --- | --- | --- | --- |
-| 1 | Plan and read-only diagnosis | This plan. The `[화면 개선]` focus with a repository picker. The screen profile proposal and confirmation. The base shot at eight widths through the harness. The kept record per screen and state. `impeccable detect --json` per route. The critique turn. A per-screen report on the card with its images and findings by tier. No file in the project changes | Not started |
+| 1 | Plan and read-only diagnosis | This plan. The `[화면 개선]` focus with a repository picker. The screen profile proposal and confirmation. The base shot at eight widths through the harness. The kept record per screen and state. `impeccable detect --json` per route. The critique turn. A per-screen report on the card with its images and findings by tier. No file in the project changes | In progress — built in `tool/main/ui_improve.py` and `web/src/components/UiImprove.tsx`; a live run on `ai-generation` (2026-12-03) proposed and confirmed a profile, shot eight widths, ran detect and the critic (2 calls, 298 s) and removed its worktree |
 | 2 | Candidates | Depth and preset choice with previews of the person's own screen; the identity sentence; three candidates on three axes, each on its own branch; the manifest; the kept check; before and after pairs; the structural-change warning | Not started |
 | 3 | Compare and revise | The question preview and the candidate card; pins and text as a revision request; rounds as checkpoints | Not started |
 | 4 | Adopt and roll back | Adoption as an ordinary task; the stale-base refusal and rebuild offer; one active improvement per screen; revert of a round and revert pull request | Not started |
