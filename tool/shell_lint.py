@@ -1,6 +1,7 @@
 """Reject uncatalogued PowerShell instructions and unsafe ps5 forms."""
 
 import ast
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -61,8 +62,20 @@ def normalized(line: str) -> str:
     return re.sub(r"\s+", " ", line.split(" #", 1)[0]).strip()
 
 
-def catalogued(line: str) -> bool:
-    for entry in COMMANDS.values():
+def catalogue(root: Path) -> dict:
+    """The catalogue of the tree under check: merge preparation lints a PR's checkout from the
+    running app, whose imported `COMMANDS` lacks the entries that PR adds."""
+    path = root / "tool/common/shell_catalogue.py"
+    if root.resolve() == ROOT or not path.is_file():
+        return COMMANDS
+    spec = importlib.util.spec_from_file_location("shell_catalogue_under_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.COMMANDS
+
+
+def catalogued(line: str, commands: dict = COMMANDS) -> bool:
+    for entry in commands.values():
         for form in (entry.pwsh7, entry.ps5, entry.example):
             if not form or any(field in form for field in ("{command}", "{ps5_command}", "{argv}")):
                 continue
@@ -78,8 +91,8 @@ def catalogued(line: str) -> bool:
 
 
 def check(root: Path = ROOT) -> list[tuple[str, str]]:
-    findings = []
-    for name, entry in COMMANDS.items():
+    findings, commands = [], catalogue(root)
+    for name, entry in commands.items():
         # Angle-bracket argument placeholders are documentation, not redirection.
         ps5 = re.sub(r"<[^>\n]+>", "placeholder", entry.ps5 or "")
         if entry.ps5 is not None and (features := seven_only(ps5)):
@@ -105,7 +118,7 @@ def check(root: Path = ROOT) -> list[tuple[str, str]]:
                 texts = [text]
             for command in dict.fromkeys(command for text in texts
                                          for command in instructions(text, raw=path.suffix != ".md")):
-                if not catalogued(command):
+                if not catalogued(command, commands):
                     findings.append(("PowerShell 목록", f"{path.relative_to(root).as_posix()}: 미등록 명령 — {command}"))
     return findings
 
