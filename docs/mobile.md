@@ -136,12 +136,9 @@ is available when Play services is unavailable.
 Install Rust with the `aarch64-linux-android`, `armv7-linux-androideabi`,
 `x86_64-linux-android` and `i686-linux-android` targets, JDK 17 or newer,
 Android SDK platform 36, build-tools 36.0.0 and NDK 27.2.12479018,
-then set `JAVA_HOME` and either `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Build and
-run the parser tests with:
-
-```powershell
-pwsh -File tool/build_android.ps1
-```
+then set `JAVA_HOME` and either `ANDROID_HOME` or `ANDROID_SDK_ROOT`. From the
+repository root, run `tool/build_android.ps1` with the `-File` option of PowerShell 7
+to build the app and run the parser tests.
 
 The outputs are the ignored local release files `raw/android/wiki-agent.apk`
 and `raw/android/wiki-agent.aab`. They are runtime data, not scratch: on
@@ -389,8 +386,9 @@ python web/tests/mobile_browser.py
 python web/tests/mobile_sync.py
 python web/tests/mobile_browser.py --live-tunnel
 python web/tests/mobile_connection.py
-pwsh -File tool/build_android.ps1
 ```
+
+Run the [Android build](#android-apk) for the release parser tests, lint and APK checks.
 
 On 2026-10-07, `mobile_connection.py` passed with an empty runtime cache, no
 installed tunnel executable, no APK and forced desktop DNS failures. One click
@@ -460,7 +458,9 @@ acceptance pending.
 1. On the existing signed installation, record its version and confirm a saved connection works
    and select Landscape. Keep the PC's HTTPS hostname and device authorization
    unchanged throughout the upgrade.
-2. Install 0.1.5 over it with the installation QR or `adb -s <serial> install -r raw/android/wiki-agent.apk`.
+2. Install 0.1.5 over it with the installation QR or Android Debug Bridge (`adb`).
+   With `adb`, select the device by serial using `-s` and use `install` with
+   `-r` to upgrade from `raw/android/wiki-agent.apk`.
    Never uninstall or clear storage. Reopen it and
    verify that the saved origin, cookie authorization and selected mode survive
    without scanning a new pairing QR. Stop for an owner decision if this fails.
@@ -488,8 +488,9 @@ loopback TLS sync fixtures remain the companion protocol checks.
 
 ### Migration implementation evidence, 2026-11-14
 
-The write session built 0.1.5 with `pwsh -File tool/build_android.ps1`:
-all four Rust targets, five parser/mode tests and release lint passed.
+The write session built 0.1.5 using PowerShell 7 with `-File` and
+`tool/build_android.ps1`. All four Rust targets, five parser/mode tests and
+release lint passed.
 Lint reported zero errors, nine warnings and one hint. The script verified
 the pinned v2/v3 signer, 16 KB ELF/ZIP alignment, version code 6, API 36,
 non-debuggability and the permission allowlist against the built files.
@@ -500,8 +501,9 @@ non-debuggability and the permission allowlist against the built files.
 | Tauri AAB | `db5cf02151b19c52173b302d242cd640d74c433cd6b74b85be495b7ed9ffac1a` |
 | Retained 0.1.4 APK | `6bb98440092d07a0683df7c1295f693b2dd2cbf89e39aa31033d6d96655988a1` |
 
-`python -m pytest -q tool/test_android_shell.py tool/test_mobile.py tool/test_mobile_transport.py`
-passed 19 tests. Focused Ruff and Cargo formatting passed. Web lint/build and
+Pytest ran through Python with `-m pytest` and `-q` on `tool/test_android_shell.py`,
+`tool/test_mobile.py` and `tool/test_mobile_transport.py`. All 19 tests passed.
+Focused Ruff and Cargo formatting passed. Web lint/build and
 the `mobile_browser.py`, `mobile_sync.py` and `preferences_browser.py` fixtures
 passed, including a simulated Tauri marker, drafts, explicit layout selection,
 authenticated loopback WSS updates and reconnect without duplicate writes.
@@ -512,8 +514,9 @@ An attempt-owned Android 14 Google APIs x86_64 emulator accepted an in-place
 0.1.4-to-0.1.5 installation without uninstalling. An initial candidate then
 crashed on a 16-bit desktop PNG; disabling the unused desktop window icon
 fixed startup while retaining Android's manifest drawable. The final APK above
-was installed with `adb -s emulator-5586 install -r raw/android/wiki-agent.apk`;
-its native connection screen was visually checked. Finishing the root Activity
+was installed from `raw/android/wiki-agent.apk` using `adb` with `-s` to select
+`emulator-5586` and `install` with `-r` to upgrade in place. Its native connection
+screen was visually checked. Finishing the root Activity
 also exposed a process-exit race on immediate reopen. Backgrounding the root
 task fixed that path: immediate and delayed UI hierarchy checks both retained
 the connection heading and QR/clipboard buttons, and the final screenshot was

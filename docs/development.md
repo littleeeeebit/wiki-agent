@@ -17,16 +17,15 @@ python tool/debt.py check
 npm --prefix web ci
 npm --prefix web run lint
 npm --prefix web run build
-pwsh -File tool/build_android.ps1
 python tool/graph.py
 python tool/omm_scan.py
 ```
 
 Inside a virtual environment, run with that environment's Python.
 `graph.json` is generated from the shared rules and excluded from git.
-Android also needs Rust Android targets and NDK 27.2.12479018; see
-[mobile build and acceptance](mobile.md#android-apk). The Android build requires
-the original release key and verifies its pinned certificate before delivery.
+The Android build runs separately and also needs Rust Android targets and NDK
+27.2.12479018. It requires the original release key and verifies its pinned
+certificate before delivery. See [mobile build and acceptance](mobile.md#android-apk).
 
 Building the map against real projects can pull in those projects' paths and
 state, so the result is not added to the public copy. Regenerate the map file
@@ -208,6 +207,10 @@ document indexes enter the same maintenance commit and PR. A changed head
 receives another independent review and final gate before the clicked request
 continues. Failure blocks merge and preserves the edits. Completed preparation
 is reused for that exact head; no scan writes into the base after merge.
+PowerShell instruction lint uses the PR worktree's command catalogue when that
+worktree supplies one. A separate Python process loads those forms, so catalogue
+changes are checked alongside their documentation without replacing the running
+app's forms. A catalogue that fails to load blocks the check.
 Five-second polling only reads saved documents. Repositories without `.omm`
 retain explicit creation through Add .omm. The wiki and evidence maps keep
 their own purposes.

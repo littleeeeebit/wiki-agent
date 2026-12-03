@@ -4,11 +4,14 @@ import ast
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
 
 from markdown_it import MarkdownIt
 
+from common.process import background_options
 from common.shell import seven_only
-from common.shell_catalogue import COMMANDS
+from common.shell_catalogue import COMMANDS, Command
 
 ROOT = Path(__file__).resolve().parents[1]
 START = re.compile(
@@ -61,8 +64,8 @@ def normalized(line: str) -> str:
     return re.sub(r"\s+", " ", line.split(" #", 1)[0]).strip()
 
 
-def catalogued(line: str) -> bool:
-    for entry in COMMANDS.values():
+def catalogued(line: str, commands: dict[str, Command] = COMMANDS) -> bool:
+    for entry in commands.values():
         for form in (entry.pwsh7, entry.ps5, entry.example):
             if not form or any(field in form for field in ("{command}", "{ps5_command}", "{argv}")):
                 continue
@@ -77,9 +80,28 @@ def catalogued(line: str) -> bool:
     return False
 
 
+def catalogue(root: Path) -> dict[str, Command]:
+    path = root.resolve() / "tool/common/shell_catalogue.py"
+    if root.resolve() == ROOT or not path.is_file():
+        return COMMANDS
+    # A linked PR tree owns its forms. Load them outside the running app's module state.
+    export = (
+        "import dataclasses,json,runpy,sys; "
+        "commands = runpy.run_path(sys.argv[1])['COMMANDS']; "
+        "print(json.dumps({name: dataclasses.asdict(entry) for name, entry in commands.items()}))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", export, str(path)],
+        cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=30, check=True,
+        **background_options(),
+    )
+    return {name: Command(**entry) for name, entry in json.loads(result.stdout).items()}
+
+
 def check(root: Path = ROOT) -> list[tuple[str, str]]:
+    commands = catalogue(root)
     findings = []
-    for name, entry in COMMANDS.items():
+    for name, entry in commands.items():
         # Angle-bracket argument placeholders are documentation, not redirection.
         ps5 = re.sub(r"<[^>\n]+>", "placeholder", entry.ps5 or "")
         if entry.ps5 is not None and (features := seven_only(ps5)):
@@ -105,14 +127,12 @@ def check(root: Path = ROOT) -> list[tuple[str, str]]:
                 texts = [text]
             for command in dict.fromkeys(command for text in texts
                                          for command in instructions(text, raw=path.suffix != ".md")):
-                if not catalogued(command):
+                if not catalogued(command, commands):
                     findings.append(("PowerShell 목록", f"{path.relative_to(root).as_posix()}: 미등록 명령 — {command}"))
     return findings
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.stdout.reconfigure(encoding="utf-8")
     findings = check()
     for _, message in findings:

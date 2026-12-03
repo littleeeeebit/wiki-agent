@@ -45,12 +45,10 @@ directories to a release. The asset list below is complete.
    with the actual absolute executable and its arguments. `%1` is Tauri's
    placeholder for each binary. Keep any secret arguments in the provider's
    credential store. Pass the expected certificate display name as `--publisher`.
-4. Prepare the candidate with the Tauri update key and existing Android signing identity available.
-
-   ```powershell
-   python tool/build_public_release.py prepare --revision $releaseSha --version 0.1.18 `
-     --updater-public-key $updatePublicKey
-   ```
+4. Run `tool/build_public_release.py` with Python and the `prepare` subcommand.
+   Keep the Tauri update key and existing Android signing identity available.
+   For the first release, pass `$releaseSha` as `--revision`, `0.1.18` as
+   `--version` and `$updatePublicKey` as `--updater-public-key`.
 
    Add `--windows-signing $signingConfig --publisher $publisher` together when
    using Authenticode. The builder then verifies the embedded, timestamped
@@ -116,11 +114,9 @@ observed results before publishing.
    intended tag and asset digests in the draft, then publish it as the latest
    stable release. Never replace the assets of a published version. If a
    published update needs repair, ship a higher version with the same Tauri and Android keys.
-7. Verify the actual destination without maintainer authentication.
-
-   ```powershell
-   python tool/build_public_release.py verify-public --version 0.1.18 --receipt-sha256 $approvedReceiptSha256
-   ```
+7. Verify the actual destination without maintainer authentication. Run
+   `tool/build_public_release.py` with Python and the `verify-public` subcommand.
+   Pass `0.1.18` as `--version` and `$approvedReceiptSha256` as `--receipt-sha256`.
 
    The verifier checks the approved local receipt, reads the public tag and downloads the versioned assets and
    both `latest/download` manifests anonymously. It compares the exact sizes
