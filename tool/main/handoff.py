@@ -274,14 +274,41 @@ def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
                 chat.stop(run.halt)
                 return
     threading.Thread(target=watch, daemon=True, name="author-stop").start()
+    # The author's turn shows in the implementer's turn as it runs: its steps and its answer, under the
+    # implementer's session (the screen drops another session's events). Before, the screen showed only the
+    # handoff line and the fault, and the person could not tell what the author did (2026-12-03, owner P0).
+    who = f"명세 작성 모델 `{author.get('model') or '기본 모델'}`"
+
+    def show(kind: str, said: str) -> None:
+        run.put({"kind": kind, "text": said, "meta": {}, "session_id": run.chat.id, "parent_id": run.chat.parent_id})
+
+    # A tool line is a clipped preview (`_tool_brief`, a result's first 4,000 characters) and a CLI's failure its
+    # last lines: on a turn with values to hide they show by name only (`clipped`). A command's output comes in
+    # chunks (`item_id`), which `Run.put`'s whole-value mask cannot cover: those never go.
+    hide = getattr(run.chat, "hide", None)
     final, failed = "", ""
     try:
         for ev in chat.say(text_, run.halt):
-            if ev.kind == "done":
+            meta = ev.meta or {}
+            if ev.kind == "tool" and ev.text.strip() and not meta.get("item_id"):
+                show("tool", f"{who} · {clipped(ev.text, hide, str(meta.get('tool') or '도구'))}")
+            elif ev.kind == "progress" and ev.text.strip():
+                # Whole text, so the mask holds. As `said`: a `progress` after the implementer's answer would
+                # empty that answer on the live screen.
+                show("said", f"{who} · {ev.text}")
+            elif ev.kind == "done":
                 final = ev.text
                 failed = (final or "완료된 답이 없다") if (ev.meta or {}).get("error") else ""
+                if not failed:
+                    show("said", f"{who}의 답\n\n{final}")
             elif ev.kind == "error":
                 failed = ev.text
+    except Exception as exc:   # the CLI did not start: shown, and still the person's to settle (`escalated`)
+        show("said", f"{who}의 턴이 실패했다 — {clipped(str(exc), hide, type(exc).__name__)}")
+        raise
+    else:
+        if failed:
+            show("said", f"{who}의 턴이 실패했다 — {clipped(failed, hide, 'CLI 오류')}")
     finally:
         over.set()
         chat.close()
@@ -373,6 +400,13 @@ def turn_for(path: Path, spec: dict, owed: dict) -> str:
     return (f"The spec's author revised it to revision {spec['rev']} in answer to your escalation. It "
             f"replaces the spec in your instructions:\n\n{text(path, spec)}{specs.brief(spec)}\n"
             "Continue the task under this revision.")
+
+
+def clipped(text: str, hide: dict[str, str] | None, plain: str) -> str:
+    """A text the CLI adapter clipped before anyone could mask it — a tool's preview, a CLI's last lines of stderr
+    under its own diagnostic — or, on a turn with values to hide, `plain`, which names it and holds none. `masked`
+    needs the whole value, and a clip can cut one anywhere in the text (PR #495 rounds 2–4)."""
+    return plain if hide else text
 
 
 def safe(run, reason: str) -> str:

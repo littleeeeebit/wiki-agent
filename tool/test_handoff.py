@@ -1,6 +1,7 @@
 """The implementer's first read, and the conflicts it hands back to the spec's author (`main.handoff`)."""
 
 import json
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -116,6 +117,72 @@ def test_guidance_keeps_the_spec_and_resumes_the_implementer(task):
     assert "Commit inside CacheStore.write." in sent[0] and "revision 1" in sent[0]
     spec = specs.load("proj", sid)
     assert spec["rev"] == 1 and spec["escalations"][0]["answer"]["kind"] == "guidance"
+
+
+def test_the_authors_turn_shows_in_the_implementers_turn():
+    """2026-12-03, owner P0: the screen showed only the handoff line while the author worked, so its steps and
+    its answer go into the implementer's turn, under the implementer's session the screen follows."""
+
+    class Chat:
+        def __init__(self, *a, **k):
+            pass
+
+        def say(self, text, halt):
+            yield SimpleNamespace(kind="tool", text="Read src/gemini.rs", meta={})
+            # A command's output chunk: a secret split across chunks would pass the per-event mask, so none go.
+            yield SimpleNamespace(kind="tool", text="sk-part", meta={"tool": "commandExecution", "item_id": "i1"})
+            yield SimpleNamespace(kind="progress", text="Checking the grounding reply", meta={})
+            yield SimpleNamespace(kind="delta", text="part", meta={})
+            yield SimpleNamespace(kind="done", text=block("guidance", {"text": "Go on."}), meta={})
+
+        def stop(self, halt):
+            pass
+
+        def close(self):
+            pass
+
+    run = Run()
+    with patch("agent.ChatSession", Chat):
+        final = handoff.ask(Path("."), {"model": "opus", "effort": "high"}, "system", "text", run)
+    shown = [(e["kind"], e["text"], e["session_id"]) for e in run.events]
+    # Its words go as `said`: a `progress` after the implementer's answer would empty it on the live screen.
+    assert [k for k, _, _ in shown] == ["tool", "said", "said"] and {s for _, _, s in shown} == {"c"}
+    assert shown[0][1] == "명세 작성 모델 `opus` · Read src/gemini.rs" and "Go on." in shown[2][1] and "Go on." in final
+
+    class Broken(Chat):
+        def say(self, text, halt):
+            yield SimpleNamespace(kind="error", text="rate limited", meta={})
+
+    run = Run()
+    with patch("agent.ChatSession", Broken), pytest.raises(RuntimeError, match="rate limited"):
+        handoff.ask(Path("."), {"model": "", "effort": ""}, "system", "text", run)
+    assert run.events[-1]["text"] == "명세 작성 모델 `기본 모델`의 턴이 실패했다 — rate limited"
+
+    class Unstarted(Chat):
+        def say(self, text, halt):
+            raise FileNotFoundError("CLI unavailable")
+            yield   # a generator, as `ChatSession.say` is
+
+    run = Run()
+    with patch("agent.ChatSession", Unstarted), pytest.raises(FileNotFoundError):
+        handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
+    assert run.events[-1]["text"] == "명세 작성 모델 `opus`의 턴이 실패했다 — CLI unavailable"
+
+    # A turn with values to hide: a clipped tool preview or CLI failure could cut one anywhere, past the
+    # whole-value mask, so each shows by name only; the author's own words and answer still show whole.
+    class Clipped(Chat):
+        def say(self, text, halt):
+            yield SimpleNamespace(kind="tool", text="Read · " + "x" * 77 + "fixtureprefix", meta={"tool": "Read"})
+            yield SimpleNamespace(kind="progress", text="Checking the grounding reply", meta={})
+            yield SimpleNamespace(kind="error", text="codex exited: prefix-suffix trace", meta={})
+
+    run = Run()
+    run.chat.hide = {"fixtureprefix-suffix": "[N1]"}
+    with patch("agent.ChatSession", Clipped), pytest.raises(RuntimeError):
+        handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
+    assert [e["text"] for e in run.events] == ["명세 작성 모델 `opus` · Read",
+                                               "명세 작성 모델 `opus` · Checking the grounding reply",
+                                               "명세 작성 모델 `opus`의 턴이 실패했다 — CLI 오류"]
 
 
 def test_the_author_revises_the_spec_and_its_handoff(task):
