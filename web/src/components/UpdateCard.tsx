@@ -117,7 +117,7 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
       try {
         const value = await invoke<PackageUpdate>('package_update')
         if (mine === generation.current && ticket === checking.current) { setUpdate(value); setError('') }
-      } catch (err) { if (mine === generation.current && ticket === checking.current) { setUpdate(null); setError(`업데이트 확인 실패: ${String(err)}. 다시 확인하세요.`) } }
+      } catch (err) { if (mine === generation.current && ticket === checking.current) setError(`업데이트 확인 실패: ${String(err)}. 다시 확인하세요.`) }
       finally { if (mine === generation.current) timer = setTimeout(load, 3_600_000) }
     }
     void load()
@@ -134,7 +134,7 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
     setBusy(true); setError('')
     const ticket = ++checking.current
     try { const value = await invoke<PackageUpdate>('package_update'); if (mine === generation.current && ticket === checking.current) setUpdate(value) }
-    catch (err) { if (mine === generation.current && ticket === checking.current) { setUpdate(null); setError(`업데이트 확인 실패: ${String(err)}. 다시 확인하세요.`) } }
+    catch (err) { if (mine === generation.current && ticket === checking.current) setError(`업데이트 확인 실패: ${String(err)}. 다시 확인하세요.`) }
     finally { if (mine === generation.current && ticket === checking.current) setBusy(false) }
   }
   async function download() {
@@ -173,12 +173,12 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
       <Btn disabled={busy} onClick={() => void check()}>업데이트 확인</Btn></header>
     <div className="preferences-content">
       <section className="space-y-3 border-b border-border pb-4"><h2 className="font-heading text-[14px] font-semibold" role="status">
-        {!update ? (error ? '릴리스 정보를 확인할 수 없습니다' : '업데이트를 확인하는 중…') : !update.packaged ? '개발 실행에서는 소스 업데이트를 사용하세요'
+        {prepared ? `서명 확인을 마친 ${prepared} 버전을 설치할 수 있다` : !update ? (error ? '릴리스 정보를 확인할 수 없습니다' : '업데이트를 확인하는 중…') : !update.packaged ? '개발 실행에서는 소스 업데이트를 사용하세요'
           : update.available ? `새 버전 ${update.version}을 설치할 수 있다` : update.current === update.version ? '최신 버전을 사용하고 있다' : '게시된 새 업데이트가 없습니다'}</h2>
         <p className="text-muted-foreground">다운로드한 뒤 설치 시점을 선택하세요. 설치하면 모든 창이 닫힙니다. 저장한 설정과 기록은 유지됩니다.</p>
-        {update?.available && (prepared === update.version
+        {prepared
           ? <Btn tone="primary" disabled={busy} onClick={() => void install()}>업데이트 설치</Btn>
-          : <Btn tone="primary" disabled={busy} onClick={() => void download()}>업데이트 다운로드</Btn>)}
+          : update?.available && <Btn tone="primary" disabled={busy} onClick={() => void download()}>업데이트 다운로드</Btn>}
         {progress && <p role="status" className="tabular-nums">{progress}</p>}
         {recovery && <p role="status" className="text-destructive">{recovery}</p>}
         {error && <p role="alert" className="break-all text-destructive">{error}</p>}
