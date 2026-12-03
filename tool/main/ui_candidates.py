@@ -353,7 +353,10 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                                             "request": item.get("request"), **done}]
         run, item = put(w, run, item, state="done", problems=[], rounds=rounds, old=None, **done,
                         kept={k: len(v) for k, v in record[str(ui_improve.KEPT_AT)].items()})
-    specs.sh(["git", "worktree", "remove", "--force", str(path)], w.repo, 120)
+    from . import ui_live   # it reads this module's records
+
+    if not ui_live.held(w.rid, item["id"]):   # a live dev server runs from it; it removes the worktree as it stops
+        specs.sh(["git", "worktree", "remove", "--force", str(path)], w.repo, 120)
     return run
 
 

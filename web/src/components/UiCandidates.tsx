@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Questions } from '@/components/Questions'
+import { LiveView } from '@/components/UiLive'
 import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
+import { useLive, type Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
 
 // `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
@@ -65,6 +67,7 @@ export function CandidateList({ runId, done, candidates, screen, widths, working
   const unused = Object.keys(PRESET).filter((p) => !candidates.items.some((i) => i.preset === p))
   const [preset, setPreset] = useState(unused[0] ?? '')
   const [focus, setFocus] = useState<number | null>(null)
+  const [live, onLive] = useLive()
   const adopted = candidates.adopted
   const open = done && !adopted   // the set still takes requests, rounds back, drops and an adoption
   const kept = candidates.items.filter((i) => i.state !== 'dropped')
@@ -108,13 +111,15 @@ export function CandidateList({ runId, done, candidates, screen, widths, working
     </div>}
     {candidates.items.map((item) => <CandidateCard key={item.id} item={item} screen={screen} widths={widths} t={t}
       focused={finished && focus === item.id} open={open} working={working}
+      live={live.rid === runId && live.cid === item.id && live.state !== 'off' ? live : null}
+      onLive={(on) => onLive(on ? `/api/ui/runs/${runId}/candidates/${item.id}/live` : '/api/ui/live/stop')}
       act={(tail, body) => void onAct(`/api/ui/runs/${runId}/candidates/${item.id}/${tail}`, body)} />)}
   </section>
 }
 
-function CandidateCard({ item, screen, widths, t, focused, open, working, act }: {
+function CandidateCard({ item, screen, widths, t, focused, open, working, live, onLive, act }: {
   item: Item; screen: Screen; widths: number[]; t: (s: string) => string; focused: boolean; open: boolean
-  working: boolean; act: (tail: string, body?: unknown) => void
+  working: boolean; live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => void
 }) {
   const [width, setWidth] = useState(widths.includes(SHOWN) ? SHOWN : widths[0])
   const [pins, setPins] = useState<Pin[]>([])
@@ -128,6 +133,11 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, act }:
   const count = (list: Finding[], tier: Tier) => list.filter((f) => f.tier === tier).length
   const pinning = focused && round === null
   const pair = [['before', '전', screen.shots[String(width)]], ['after', '후', shown.shots?.[String(width)]]] as const
+  const pictured = ([side, label, src]: (typeof pair)[number]) => pinning
+    ? <PinBoard src={src} alt={`${label} · ${width}px`} side={side} width={width} pins={pins}
+      onPin={(p) => setPins([...pins, p])} />
+    : src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />
+  const framed = live?.state === 'starting' || live?.state === 'ready'   // the frame stands in for the pictures
   const since = item.since ?? 0   // rounds before it stand on an older base and are kept to read only
   const label = (r: Round) => r.n === 0 ? '0 만듦' : r.request?.back !== undefined ? `${r.n} ←${r.request.back}`
     : r.n === since ? `${r.n} 옮김` : `${r.n} 수정`
@@ -157,18 +167,19 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, act }:
       {!!asked.pins.length && <ol className="list-decimal pl-5">{asked.pins.map((p, n) =>
         <li key={n}>{p.side === 'before' ? '전' : '후'} · {p.width}px — {p.note || '(메모 없음)'}</li>)}</ol>}
     </div>}
+    {live && <LiveView live={live} widths={widths} width={width} setWidth={setWidth} onStop={() => onLive(false)}
+      before={pictured(pair[0])} />}
     {item.state === 'done' && shown.shots && <>
-      <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
-        {widths.map((w) => <button key={w} type="button" role="tab" aria-selected={w === width} onClick={() => setWidth(w)}
-          className={cn('rounded-md border px-2 py-1 font-mono text-[11.5px]',
-            w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{w}</button>)}
-      </div>
-      <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
-        {pair.map(([side, label, src]) => <div key={side}>{pinning
-          ? <PinBoard src={src} alt={`${label} · ${width}px`} side={side} width={width} pins={pins}
-            onPin={(p) => setPins([...pins, p])} />
-          : src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />}</div>)}
-      </div>
+      {!framed && <>
+        <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
+          {widths.map((w) => <button key={w} type="button" role="tab" aria-selected={w === width} onClick={() => setWidth(w)}
+            className={cn('rounded-md border px-2 py-1 font-mono text-[11.5px]',
+              w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{w}</button>)}
+        </div>
+        <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
+          {pair.map((one) => <div key={one[0]}>{pictured(one)}</div>)}
+        </div>
+      </>}
       <p className="mt-2 text-faint">검사 발견 {TIERS.map(([tier, label]) =>
         `${label} ${count(before, tier)} → ${count(shown.findings ?? [], tier)}`).join(' · ')}</p>
       {!!shown.answers?.length && <div className="mt-2">
@@ -182,6 +193,8 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, act }:
         onSend={(text) => { act('revise', { text, pins }); setPins([]) }} />}
       {open && <div className="mt-3 flex flex-wrap gap-2">
         {focused && <Btn tone="primary" disabled={working} onClick={() => act('adopt')}>이 후보 채택</Btn>}
+        {focused && !live && <Btn disabled={working} title="이 후보의 작업 트리에서 개발 서버를 띄워 카드 안에 보여 준다 — 한 번에 하나"
+          onClick={() => onLive(true)}>실시간 보기</Btn>}
         <Btn tone="ghost" disabled={working} onClick={() => act('drop')}>버리기</Btn>
       </div>}
     </>}
