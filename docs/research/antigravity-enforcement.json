@@ -34,13 +34,49 @@
       "Google documents that nonzero command-hook exits are ignored, failing open",
       "The app refuses all agy dispatch until the mandatory failure boundary is resolved"
     ],
-    "failure_behavior_reference": "https://antigravity.google/docs/build-plugins#lifecycle-hooks"
+    "failure_behavior_reference": "https://antigravity.google/docs/build-plugins#lifecycle-hooks",
+    "prompt_free_diagnostics": {
+      "cli_version": "1.5.24",
+      "help_commands": [
+        "agy.exe --help",
+        "agy.exe acp --help",
+        "agy.exe plugin validate --help",
+        "agy.exe agents --help"
+      ],
+      "validator_command": "agy.exe plugin validate <disposable-plugin> --strict --json",
+      "fixture": {
+        "installed": false,
+        "hook_event": "PreToolUse",
+        "matcher": "*",
+        "timeout_seconds": 10,
+        "manifest": {
+          "name": "wiki-agent-enforcement-probe",
+          "version": "1.0.0",
+          "description": "Prompt-free inspection of native hook validation."
+        }
+      },
+      "results": [
+        {"case": "existing hook script containing raise SystemExit(42)", "exit_code": 0, "hook_components": 1, "errors": 0, "warnings": 0, "notes": ["missing optional logo"]},
+        {"case": "same configuration after removing the hook script", "exit_code": 0, "hook_components": 1, "errors": 0, "warnings": 0, "notes": ["missing optional logo"]}
+      ],
+      "inference_calls": 0,
+      "runtime_guard_failure_exercised": false,
+      "permissive_inherited_rules_exercised": false,
+      "fail_closed_control_established": false,
+      "conclusion": "The documented validator inspects configuration without executing the hook. Its success does not establish that ACP withholds tool execution when a mandatory guard is unavailable or fails after binding. No documented prompt-free diagnostic establishing that boundary was found in the installed CLI help or the referenced official documentation.",
+      "references": [
+        "https://antigravity.google/docs/build-plugins#validate-and-test-locally-agy-plugin-validate",
+        "https://antigravity.google/docs/build-plugins#lifecycle-hooks",
+        "https://antigravity.google/docs/ide/extensions/acp#flags",
+        "https://antigravity.google/docs/hooks/"
+      ]
+    }
   },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},
     {"id": "next-task", "attempts": 0, "state": "pending"},
     {"id": "coding", "attempts": 0, "state": "pending"},
-    {"id": "planning", "attempts": 1, "selected_model": "agy:gemini-4-neon-high", "provider_model": "gemini-4-neon-high", "state": "corroboration completed; app acceptance open; no further live run authorized"},
+    {"id": "planning", "attempts": 1, "authorized_run_cap": 1, "selected_model": "agy:gemini-4-neon-high", "provider_model": "gemini-4-neon-high", "credited_native_corroboration": ["exact model selection", "bounded repository read", "native edit denied while the guard was running"], "windows_app_entry_point_verified": false, "expected_app_planning_output_verified": false, "state": "corroboration completed; app acceptance open; no further live run authorized"},
     {"id": "refactoring", "attempts": 0, "state": "pending"},
     {"id": "review-loop", "attempts": 0, "state": "pending-person-review-loop-action"},
     {"id": "oneshot", "attempts": 0, "state": "pending"},

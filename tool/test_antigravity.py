@@ -139,8 +139,9 @@ def test_app_served_reads_use_the_tracked_inventory_and_recheck_the_policy(tmp_p
         assert all("error" in json.loads(line) for line in output.getvalue().splitlines())
 
 
-def test_no_gemini_selection_can_fall_through_to_claude_before_enforcement_is_proven(tmp_path):
-    chat = ChatSession(tmp_path, model="agy:gemini-example")
+@pytest.mark.parametrize("resume", [None, "saved-agy-session"])
+def test_no_gemini_selection_can_fall_through_to_claude_before_enforcement_is_proven(tmp_path, resume):
+    chat = ChatSession(tmp_path, model="agy:gemini-example", resume=resume)
     with pytest.raises(RuntimeError, match="ACP"):
         chat.ensure()
-    assert chat._proc is None
+    assert chat._proc is None and chat.session_id == resume
