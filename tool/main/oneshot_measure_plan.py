@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import oneshot_build, oneshot_measure_app as product, oneshot_needs, oneshot_profile
+from . import oneshot_build, oneshot_listening, oneshot_measure_app as product, oneshot_needs, oneshot_profile
 from .oneshot_kept import LISTEN, committed, launched, strict
 
 PLAN = ".wiki/measure.json"
@@ -249,6 +249,19 @@ def episodes_of(value, metric_ids: list[str]) -> list[dict]:
     if left := [i for i in metric_ids if i not in seen]:
         raise ValueError(f"측정값 {', '.join(left)} 을 재는 에피소드가 없다 — 모든 측정값은 한 에피소드에 속한다")
     return episodes
+
+
+def gate_adapter_env(path: Path) -> dict:
+    """Only a committed v2 listening plan opts its contract tests into the Node adapter."""
+    raw = committed(path, "HEAD", PLAN)
+    if raw is None:
+        return {}
+    try:
+        plan = strict(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return {}  # planned() reports invalid plans at build acceptance.
+    listen = plan.get("listen") if isinstance(plan, dict) else None
+    return oneshot_listening.adapter_env() if isinstance(listen, dict) and listen.get("version") == 2 else {}
 
 
 def planned(path: Path, spec: dict, rev: str | None = None) -> dict:
