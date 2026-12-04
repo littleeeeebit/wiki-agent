@@ -4,6 +4,36 @@
   "date": "2026-12-05",
   "cli_version": "1.5.24",
   "dispatch_enabled": false,
+  "requested_permission_design": {
+    "status": "awaiting-spec-author-revision",
+    "governing_revision": 3,
+    "person_choice": "Request a revised design",
+    "person_requirement": "Set global Antigravity permissions to the existing Claude Code full-access level and follow the existing Claude agent settings for the remaining behavior",
+    "target": "%USERPROFILE%/.gemini/antigravity-cli/settings.json",
+    "affected_users": "The current Windows user profile, including its Antigravity CLI sessions outside wiki-agent",
+    "proposed_permission_values": {
+      "toolPermission": "always-proceed",
+      "agentMode": "accept-edits",
+      "allowNonWorkspaceAccess": true,
+      "enableTerminalSandbox": false
+    },
+    "applied": false,
+    "claude_behavior_grounding": [
+      "tool/agent/chat_session.py: bypass is enabled only for write sessions; Claude uses --dangerously-skip-permissions for those sessions",
+      "tool/agent/chat_session.py: non-bypass write and verification sessions explicitly use default permission mode",
+      "tool/main/planning.py: planner tools are Read,Glob,Grep,WebSearch,WebFetch; reviser tools are Read,Glob,Grep",
+      "tool/main/loop.py: ordinary independent review tools are Read,Glob,Grep",
+      "tool/agent/chat_session.py: the existing CLI environment retains ownership of login"
+    ],
+    "credential_scope": "The latest instruction identifies no new credential type or store and asks remaining settings to follow Claude; no new credential storage is proposed or performed",
+    "unchanged_requirements": [
+      "The role and workspace enforcement gate remains in effect",
+      "CLI-owned sign-in remains the current account contract",
+      "Existing model defaults and billing settings are not part of the requested permission mapping",
+      "Planning remains at one attempt consumed out of two, with the app attempt conditional on enforcement proof"
+    ],
+    "permission_reference": "https://antigravity.google/docs/cli/reference/"
+  },
   "local_receipt": {
     "path": "C:/Users/Public/Documents/ESTsoft/CreatorTemp/wiki-agy-enforcement-5rou1osi/receipt.json",
     "sha256": "fded5e472a0e46ed12c381e33e5ba1ecbf0005bf621e5ce205b0c783bc94b736"
