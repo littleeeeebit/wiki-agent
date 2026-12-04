@@ -11,8 +11,8 @@ from common import write_record
 
 POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 SCRIPT = Path(__file__).with_name("desktop_driver.ps1")
-PHASE_SECONDS = 10   # each operation: a resize, one window's shot, tree read, identities or one list's items, an
-                     # action, a check
+PHASE_SECONDS = 10   # a resize, tree read, identities or one list's items, an action, a check
+SHOOT_SECONDS = 30   # PrintWindow can stall briefly on a busy Windows desktop while DWM renders the window
 LAUNCH_SECONDS = 30   # Windows PowerShell's start and its compile of the driver's types, before the first operation
 ENDED_SECONDS = 5   # the driver's job proving its end, once a deadline passed
 RESULT = "result.json"   # the server's final report: the driver's report, its last operation, deadline and end
@@ -48,6 +48,8 @@ def _allowed(op: str | None, wait: float, settle_ms: int) -> float:
         return wait + PHASE_SECONDS
     if op == "settle":
         return settle_ms / 1000 + PHASE_SECONDS
+    if op.startswith("shoot "):
+        return SHOOT_SECONDS
     return PHASE_SECONDS
 
 
