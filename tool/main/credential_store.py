@@ -5,12 +5,11 @@ import os
 import time
 from contextlib import ExitStack, contextmanager
 from ctypes import wintypes
-from pathlib import Path
 
+import owner_data
 import verify
 from common import is_junction
 
-CREDENTIALS = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / "wiki-agent-data" / "credential-manager"
 LOCK_SECONDS = 60
 GENERIC, LOCAL_MACHINE, NOT_FOUND = 1, 2, 1168
 
@@ -38,7 +37,9 @@ def credentials():
     """Serialize reads too: concurrent native calls can lose writes to unrelated targets."""
 
     ctypes, api = _advapi()
-    folder = CREDENTIALS.absolute()
+    if (local := owner_data.known(owner_data.LOCAL)) is None:
+        raise OSError("자격 증명 잠금에 쓸 실제 사용자 폴더를 확인하지 못했다")
+    folder = (local / "wiki-agent-data" / "credential-manager").absolute()
     if os.path.normcase(os.path.realpath(folder)) != os.path.normcase(str(folder)) or \
             folder.is_symlink() or is_junction(folder):
         raise OSError("자격 증명 잠금 경로가 링크를 거친다")

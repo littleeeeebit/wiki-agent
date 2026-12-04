@@ -14,7 +14,7 @@ from main import credential_store, oneshot_needs, release
 
 
 def test_a_busy_vault_never_reaches_the_native_api(tmp_path, monkeypatch):
-    monkeypatch.setattr(credential_store, "CREDENTIALS", tmp_path)
+    monkeypatch.setattr(credential_store.owner_data, "known", lambda _: tmp_path)
     monkeypatch.setattr(credential_store, "LOCK_SECONDS", 0)
     monkeypatch.setattr(credential_store, "_advapi", lambda: (ctypes, object()))
     with credential_store.credentials():
@@ -23,6 +23,41 @@ def test_a_busy_vault_never_reaches_the_native_api(tmp_path, monkeypatch):
             with pytest.raises(OSError, match="다른 요청"):
                 action()
         assert oneshot_needs.kept("test") == []
+
+
+def test_an_unknown_account_profile_never_uses_an_environment_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(credential_store.owner_data, "known", lambda _: None)
+    monkeypatch.setattr(credential_store, "_advapi", lambda: (ctypes, object()))
+    with pytest.raises(OSError, match="실제 사용자 폴더"):
+        release.secret_write("test", "value")
+    assert not (tmp_path / "wiki-agent-data").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Credential Manager is Windows only")
+def test_redirected_appdata_cannot_split_the_account_vault_lock(tmp_path):
+    script = """import sys
+sys.path.insert(0, sys.argv[1])
+from main import credential_store as store
+store._advapi = lambda: (None, None)
+store.LOCK_SECONDS = 0
+try:
+    with store.credentials():
+        print('entered')
+except OSError as error:
+    assert '다른 요청' in str(error)
+    print('blocked')
+"""
+    def run(where):
+        result = subprocess.run([sys.executable, "-c", script, str(Path(__file__).parent)], capture_output=True,
+                                text=True, encoding="utf-8", timeout=30,
+                                env={**os.environ, "LOCALAPPDATA": str(tmp_path / where)}, **background_options())
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    with credential_store.credentials():   # holds only the lock; no native credential operation
+        assert run("first") == run("second") == "blocked"
+    assert run("second") == "entered"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Credential Manager is Windows only")
