@@ -256,6 +256,56 @@ def test_count_from_running_after_partial_pull_and_failed_fetch(checkouts):
         update.apply()
 
 
+def test_overlapping_reads_return_the_completed_fetch(monkeypatch, tmp_path):
+    import threading
+
+    fetching, second_read, release, fetched = (threading.Event() for _ in range(4))
+    answers, errors = {}, []
+
+    def snapshot():
+        if threading.current_thread().name == "second":
+            second_read.set()
+        return {"state": "available", "behind": 3} if fetched.is_set() else {"state": "current"}
+
+    def fetch(*args, **kwargs):
+        fetching.set()
+        assert release.wait(10)
+        fetched.set()
+        return subprocess.CompletedProcess(args, 0)
+
+    def read(name):
+        try:
+            answers[name] = update.status()
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr(update, "PACKAGED", False)
+    monkeypatch.setattr(update, "WIKI", tmp_path)
+    monkeypatch.setattr(update, "_last_fetch", None)
+    monkeypatch.setattr(update, "_fetch_failed", False)
+    monkeypatch.setattr(update, "_checked_main", "")
+    monkeypatch.setattr(update, "_lock", threading.Lock())
+    monkeypatch.setattr(update, "check", snapshot)
+    monkeypatch.setattr(update, "git", fetch)
+    monkeypatch.setattr(update, "later", lambda: "")
+    first = threading.Thread(target=read, args=("first",), name="first")
+    second = threading.Thread(target=read, args=("second",), name="second")
+    try:
+        first.start()
+        assert fetching.wait(10)
+        second.start()
+        assert second_read.wait(10)
+        assert update.status(local_only=True)["state"] == "current", "focus never waits for the network"
+    finally:
+        release.set()
+        first.join(10)
+        if second.ident:
+            second.join(10)
+    assert not first.is_alive() and not second.is_alive() and not errors
+    assert answers["first"] == answers["second"]
+    assert answers["second"]["state"] == "available" and answers["second"]["behind"] == 3
+
+
 def test_a_missing_npm_is_a_failed_step_not_a_lost_card(checkouts, monkeypatch):
     local, other = checkouts
 

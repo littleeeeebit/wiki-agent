@@ -37,6 +37,8 @@ export function UpdateCard() {
       try {
         const found = await getUpdate(query)
         if (alive && ticket === latest) setData(found)
+        // A focus read may finish before the overlapping remote fetch.
+        else if (alive && !query) void load('?local_only=true')
       } catch {
         if (alive && ticket === latest) setData((last) => ({ ...(last ?? { state: 'unknown' }), stale: true }))
       }

@@ -157,9 +157,7 @@ def status(force: bool = False, local_only: bool = False) -> dict:
                     _fetch_failed = True
                 _last_fetch = time.monotonic()
                 _checked_main = missing
-                found = check()
-            elif missing and missing == _checked_main:
-                found = check()
+            found = check()
     return {**found, "stale": source and (_fetch_failed or found["state"] == "unknown"), "later": later()}
 
 
