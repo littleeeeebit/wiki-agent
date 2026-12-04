@@ -179,7 +179,19 @@ export type Ev = {
 export type Kind = '교정' | '재입력' | '부분수행' | '되돌림'
 export const KINDS: Kind[] = ['교정', '재입력', '부분수행', '되돌림']
 
+export type ReviewSource = { repo: string; task: string; header: string }
+export type OpenCitation = (path: string, line: number, review?: ReviewSource) => void
+
+export function reviewSource(repo: string, task: string, original: string): ReviewSource {
+  return { repo, task, header: original.trimStart().split('\n', 1)[0].slice(0, 200) }
+}
+
+export const reviewPeek = ({ repo, task, header }: ReviewSource, path: string, line: number) =>
+  get(`/api/specs/${encodeURIComponent(task)}/review/file?${new URLSearchParams({ header, path, line: String(line) })}`, repo)
+    .then((r) => json<Peek>(r, '리뷰 원본'))
+
 export type Peek = {
+  revision?: string
   path: string
   start: number
   line: number

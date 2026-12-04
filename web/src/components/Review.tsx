@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
+import { Answer } from '@/components/Answer'
 import { Reply } from '@/components/Agent'
 import { Toolbar, type Choice } from '@/components/Toolbar'
 import { useReview } from '@/lib/work'
@@ -16,7 +17,7 @@ import { GateOr } from '@/components/TaskRail'
  *  stopped, and the buttons that act on it. Which spec and PR it is, the
  *  pane's header says. */
 type Props = { spec: Spec | null; onChanged: () => void; on: boolean; progressOn?: boolean; options: Options | null;
-  settings: LoopSettings | null; onSettings: (s: LoopSettings) => Promise<void>; onPeek: (path: string, line: number) => void
+  settings: LoopSettings | null; onSettings: (s: LoopSettings) => Promise<void>; onPeek: api.OpenCitation
   /** The work model the agent pane has chosen: [계속] fills a spec that names none. */
   choice?: Choice
   /** The selected task's repository, another project's included: the reviewer is picked for it alone. */
@@ -66,7 +67,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
   const [fault, setFault] = useState('')
   const [note, setNote] = useState('')
   const [limits, setLimits] = useState({ seconds: '', calls: '', tokens: '' })
-  const [file, setFile] = useState<{ title: string; text: string } | null>(null)
+  const [file, setFile] = useState<{ title: string; text: string; result: boolean } | null>(null)
   const generation = useRef(0)
   const turns = useReview(spec?.repo ?? '', spec?.id ?? '')
   const shownFile = useParagraphOverlay(file?.text ?? '', on)
@@ -96,7 +97,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
     const ticket = generation.current
     try {
       const { path, text } = await api.roundFile(spec!.id, n, what, spec!.repo)
-      if (generation.current === ticket) setFile({ title: path, text })
+      if (generation.current === ticket) setFile({ title: path, text, result: what === 'result' })
     } catch (err) {
       if (generation.current === ticket) setFault(String(err instanceof Error ? err.message : err))
     }
@@ -179,7 +180,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
 
       {turns.length > 0 && <section aria-label="리뷰 진행상황" className="mt-4 space-y-4 border-t border-border pt-3">
         <div className="font-heading text-[11px] font-semibold text-faint">독립 리뷰 진행상황</div>
-        {turns.map((turn) => <Reply key={turn.key} turn={turn} on={on} progressOn={progressOn} onPeek={onPeek} onAnswer={() => {}} />)}
+        {turns.map((turn) => <Reply key={turn.key} turn={turn} review={api.reviewSource(spec.repo, spec.id, turn.text)} on={on} progressOn={progressOn} onPeek={onPeek} onAnswer={() => {}} />)}
       </section>}
 
       {/^PR #\d+$/.test(spec.state) && spec.fault && (
@@ -298,7 +299,9 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
             <span className="min-w-0 break-all">{file.title}</span>
             <button type="button" className="ml-auto" onClick={() => setFile(null)}>닫기</button>
           </div>
-          <pre className="mt-1 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-secondary p-2 text-[12px]">{shownFile}</pre>
+          {file.result
+            ? <Answer text={shownFile} korean={on} remote="" review={api.reviewSource(spec.repo, spec.id, file.text)} onPeek={onPeek} />
+            : <pre className="mt-1 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-secondary p-2 text-[12px]">{shownFile}</pre>}
         </div>
       )}
     </div>

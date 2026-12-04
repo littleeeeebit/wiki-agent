@@ -52,6 +52,30 @@ def commit(path: Path, name: str, text: str = "x\n") -> str:
     return git(path, "rev-parse", "HEAD")
 
 
+def test_review_file_opens_the_recorded_round_after_the_checkout_changes(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    head = commit(repo, "Answer.svelte", "first\nreviewed\n")
+    current = commit(repo, "Answer.svelte", "first\nchanged\n")
+    spec = {"pr": {"number": 27, "head": current}, "worktree": str(repo),
+            "rounds": [{"n": 1, "head": head}, {"n": 2, "head": current}]}
+    monkeypatch.setattr(loop, "mine", lambda sid: (repo, spec))
+    header = f"Round 1 · PR #27 · {head[:7]}"
+    def read(header=header, path="Answer.svelte", line=2):
+        return client().get("/api/specs/task/review/file", params={"header": header, "path": path, "line": line})
+    assert read().json() == {"path": "Answer.svelte", "line": 2, "start": 1, "total": 2,
+                             "lines": ["first", "reviewed"], "revision": head}
+    assert read(header.replace(head[:7], current[:7])).status_code == 404
+    assert read(header.replace("#27", "#28")).status_code == 404
+    assert read(path="../other.txt").status_code == 400
+    assert read(path="absent.ts").status_code == read(line=3).status_code == 404
+    commit(repo, "a%23b.svelte", "first\nREVIEWED\n")
+    literal_head = commit(repo, "a#b.svelte", "first\nOTHER FILE\n")
+    spec["rounds"].append({"n": 3, "head": literal_head})
+    literal_header = f"Round 3 · PR #27 · {literal_head[:7]}"
+    assert read(literal_header, "a%23b.svelte").json()["lines"][1] == "REVIEWED"
+    assert read(literal_header, "a#b.svelte").json()["lines"][1] == "OTHER FILE"
+
+
 def waited(test, seconds: float = INTEGRATION_WAIT) -> None:
     end = time.monotonic() + seconds
     while time.monotonic() < end:

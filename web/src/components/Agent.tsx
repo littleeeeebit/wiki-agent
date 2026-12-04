@@ -11,7 +11,7 @@ import { PictureRoot } from '@/lib/picture'
 import { Btn, ClearAsk } from '@/components/Modal'
 import { Toolbar } from '@/components/Toolbar'
 import type { Choice } from '@/components/Toolbar'
-import type { Keep, Kept, Options, Rule, Worktree } from '@/lib/api'
+import type { OpenCitation, ReviewSource, Keep, Kept, Options, Rule, Worktree } from '@/lib/api'
 import type { Answered } from '@/lib/oneshot'
 import { useOverlay, useParagraphOverlay } from '@/lib/overlay'
 import { choicesOf } from '@/lib/work'
@@ -46,7 +46,7 @@ type Props = {
   rules: Rule[]
   onClearRules: () => void
   onReset: (keep: Keep) => Promise<Kept>
-  onPeek: (path: string, line: number) => void
+  onPeek: OpenCitation
 }
 
 /** The selected worktree's agent. Its answers get the Korean overlay; what it
@@ -201,7 +201,8 @@ export function Agent({
   )
 }
 
-export function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend }: {
+export function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend, review }: {
+  review?: ReviewSource
   turn: Turn
   on: boolean
   progressOn?: boolean
@@ -234,7 +235,7 @@ export function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend }: {
           {s.kind === 'compaction' ? <p role="status" className="text-[12.5px] text-primary">
             {s.phase === 'started' ? '문맥 압축 시작 · 대화 기록을 요약한다' : '문맥 압축 완료'}
             {s.pre_tokens != null && ` · 압축 전 ${s.pre_tokens.toLocaleString()} 토큰`}
-          </p> : s.kind === 'progress' ? <Progress text={s.text} on={progressOn} onPeek={onPeek} />
+          </p> : s.kind === 'progress' ? <Progress text={s.text} on={progressOn} onPeek={(p, l) => onPeek(p, l, review)} />
             : s.kind === 'tool' ? <Tool text={s.text} diff={s.diff} on={progressOn && !s.command} />
             : s.kind === 'said' ? <Said text={s.text} />
               : s.kind === 'hook' ? <Hook text={s.text} context={s.context} />
@@ -248,7 +249,7 @@ export function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend }: {
   return (
     <div className="space-y-2">
       {list(0, cut)}
-      {body && <Answer text={text} korean={on} remote="" onPeek={onPeek} />}
+      {body && <Answer text={text} korean={on} remote="" review={review} onPeek={onPeek} />}
       {asked && <div data-question-pending={onSend ? 'true' : undefined}>
         <Choices value={asked} korean={on} busy={!onSend} onSay={(said, asked) => onSend?.(said, asked)} />
       </div>}

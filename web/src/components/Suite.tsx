@@ -12,9 +12,9 @@ const STATUS = { running: '실행 중', waiting: '응답 대기', stopping: '멈
 const ACTIVE = new Set<SuiteCell['status']>(['running', 'waiting', 'stopping'])
 
 export function Suite({ repo, korean, progressOn = korean, onPeek, onOpen }: {
-  repo: string; korean: boolean; progressOn?: boolean; onPeek: (path: string, line: number) => void; onOpen: (cell: SuiteCell) => void
+  repo: string; korean: boolean; progressOn?: boolean; onPeek: api.OpenCitation; onOpen: (cell: SuiteCell) => void
 }) {
-  const [data, setData] = useState<{ rows: SuiteCell[]; history_limit: number } | null>(null)
+  const [data, setData] = useState<{ repo: string; rows: SuiteCell[]; history_limit: number } | null>(null)
   const [fault, setFault] = useState('')
   const [filter, setFilter] = useState('all')
   useEffect(() => {
@@ -33,7 +33,7 @@ export function Suite({ repo, korean, progressOn = korean, onPeek, onOpen }: {
     void read()
     return () => { stopped = true; window.clearTimeout(timer) }
   }, [repo])
-  const rows = (data?.rows ?? []).filter((r) => filter === 'all' || (filter === 'active'
+  const rows = (data?.repo === repo ? data.rows : []).filter((r) => filter === 'all' || (filter === 'active'
     ? ACTIVE.has(r.status) : filter === 'failed' ? r.status === 'failed' || r.status === 'interrupted'
     : r.status === filter))
   return <section aria-label="스위트 · 셀 실행 목록" className="flex h-full min-h-0 flex-col">
@@ -51,14 +51,14 @@ export function Suite({ repo, korean, progressOn = korean, onPeek, onOpen }: {
     <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
       {!data && !fault && <p role="status" className="text-[13.5px] text-muted-foreground">실행 목록을 읽는 중…</p>}
       {data && !rows.length && <p className="text-[13.5px] text-muted-foreground">표시할 셀 실행이 없다.</p>}
-      <ul className="space-y-2">{rows.map((cell) => <Cell key={cell.id} cell={cell}
+      <ul className="space-y-2">{rows.map((cell) => <Cell key={cell.id} repo={repo} cell={cell}
         korean={korean && (progressOn || !ACTIVE.has(cell.status))} onPeek={onPeek} onOpen={onOpen} />)}</ul>
     </div>
   </section>
 }
 
-function Cell({ cell, korean, onPeek, onOpen }: {
-  cell: SuiteCell; korean: boolean; onPeek: (path: string, line: number) => void; onOpen: (cell: SuiteCell) => void
+function Cell({ repo, cell, korean, onPeek, onOpen }: {
+  repo: string; cell: SuiteCell; korean: boolean; onPeek: api.OpenCitation; onOpen: (cell: SuiteCell) => void
 }) {
   const [open, setOpen] = useState(false)
   const started = cell.started_at ? new Date(cell.started_at * 1000).toLocaleString('ko-KR') : '시간 기록 없음'
@@ -72,13 +72,13 @@ function Cell({ cell, korean, onPeek, onOpen }: {
         <span className="mt-1 block break-all text-[12.5px] text-muted-foreground">{cell.model || '모델 기록 없음'}</span>
         <span className="mt-1 block font-mono text-[10.5px] text-muted-foreground">{started}{duration !== null ? ` · ${duration}초` : ''}</span>
       </summary>
-      {open && <Detail cell={cell} korean={korean} onPeek={onPeek} onOpen={onOpen} />}
+      {open && <Detail repo={repo} cell={cell} korean={korean} onPeek={onPeek} onOpen={onOpen} />}
     </details>
   </li>
 }
 
-function Detail({ cell, korean, onPeek, onOpen }: {
-  cell: SuiteCell; korean: boolean; onPeek: (path: string, line: number) => void; onOpen: (cell: SuiteCell) => void
+function Detail({ repo, cell, korean, onPeek, onOpen }: {
+  repo: string; cell: SuiteCell; korean: boolean; onPeek: api.OpenCitation; onOpen: (cell: SuiteCell) => void
 }) {
   const text = useParagraphOverlay(cell.text, korean)
   return <div className="min-w-0 space-y-3 border-t border-border px-3 py-3">
@@ -93,6 +93,7 @@ function Detail({ cell, korean, onPeek, onOpen }: {
         {step.text}{step.answer ? ` · ${step.answer}` : ''}
       </li>)}</ol>}
     {cell.error && <p className="whitespace-pre-wrap break-words text-[12.5px] text-destructive">{cell.error}</p>}
-    {cell.text && <Answer text={text} korean={korean} remote="" onPeek={onPeek} />}
+    {cell.text && <Answer text={text} korean={korean} remote="" onPeek={onPeek}
+      review={cell.kind === 'review' ? api.reviewSource(repo, cell.target, cell.text) : undefined} />}
   </div>
 }
