@@ -33,7 +33,7 @@ def test_the_main_window_is_sized_to_the_card_shot_and_read(tmp_path):
         report = desktop_driver.drive(look, "app", (640, 480), [], settle_ms=500)
 
     saved = json.loads((tmp_path / "tk" / "evidence" / "driver" / "result.json").read_text(encoding="utf-8"))
-    assert report["phase"] == "done" and report["main"]["title"] == "fixture", report
+    assert report["phase"] == "done" and report["main"]["title"] == "fixture", desktop_driver.findings(report)
     assert report["size"]["frame"][2:] == [640, 480]
     assert desktop_driver.findings(report) == desktop_driver.findings(saved) == []   # the saved evidence agrees
     start = report["states"][0]
@@ -65,7 +65,7 @@ def test_a_window_a_later_child_of_the_app_opens_is_the_apps(tmp_path):
         root = look.start("app", [sys.executable, "-c", LATER, str(look.folder)], tmp_path)
         report = desktop_driver.drive(look, "app", (640, 480), [], settle_ms=500)
 
-    assert report["phase"] == "done" and report["main"]["title"] == "fixture", report
+    assert report["phase"] == "done" and report["main"]["title"] == "fixture", desktop_driver.findings(report)
     assert report["main"]["pid"] != root["pid"] and desktop_driver.findings(report) == []
 
 
@@ -115,7 +115,7 @@ def test_a_window_the_main_window_owns_at_startup_is_no_candidate_and_is_shot_wi
         look.start("app", python(OWNED), tmp_path)
         report = desktop_driver.drive(look, "app", (640, 480), [], settle_ms=500)
 
-    assert report["phase"] == "done" and report["main"]["title"] == "main", report
+    assert report["phase"] == "done" and report["main"]["title"] == "main", desktop_driver.findings(report)
     start = report["states"][0]
     assert sorted(w["title"] for w in start["windows"]) == ["dialog", "main"] and all(s["drawn"] for s in start["shots"])
     owners = {w["title"]: w["owner"] for w in start["windows"]}
@@ -192,8 +192,10 @@ DONE = {"phase": "done", "size": {"asked": [640, 480], "moved": True, "frame": [
 
 
 def test_operations_each_within_their_own_deadline_are_never_summed(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_driver, "SHOOT_SECONDS", 2)
     report, _ = stand_in(tmp_path, monkeypatch, [["op", ["choose", 0.7]], ["op", ["resize", 0.7]],
-                                                 ["op", ["read size", 0.7]], ["op", ["done", 0]], ["report", DONE]])
+                                                 ["op", ["read size", 0.7]], ["op", ["shoot s00 123", 1.3]],
+                                                 ["op", ["done", 0]], ["report", DONE]])
 
     assert report["ended"] is None and report["last"] == "done", report
     assert desktop_driver.findings(report) == []

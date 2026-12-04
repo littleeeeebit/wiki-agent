@@ -957,9 +957,10 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
                 finished = True
                 metadata = {k: v for k, v in spent.items() if k != "error"}
                 if cid in ("next", "refactor"):
-                    found = asked_first(cid, specs.blocks(out["rest"])[1], cfg["model"] or "")
-                    cited = {c["evidence_id"]: c for c in verification["citations"]}
-                    accepted = {e: cited[c] for e, c in out["evidence_ids"].items() if c in cited}
+                    interaction = out.get("interaction", out)
+                    found = asked_first(cid, specs.blocks(interaction["rest"])[1], cfg["model"] or "")
+                    cited = {c["evidence_id"]: c for c in interaction["verified"]["citations"]}
+                    accepted = {e: cited[c] for e, c in interaction["evidence_ids"].items() if c in cited}
                     source = {"focus": cid, "turn": time.time(), "session": metadata.get("session_id", ""),
                               "author": author(cfg, metadata), **({"kind": body.kind} if body.kind else {})}
                     if cid == "refactor":

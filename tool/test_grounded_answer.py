@@ -289,6 +289,36 @@ def test_a_checked_answer_that_searched_the_web_is_synthesized_with_what_it_foun
     assert out["verified"]["status"] == "partial" and len(messages) == 1
 
 
+@pytest.mark.parametrize("block", [
+    '```spec\n{"slug":"port-note"}\n```',
+    '```choices\n{"question":"Scope?","options":[{"label":"Port"}]}\n```',
+    '```candidates\n[{"title":"Document the port"}]\n```',
+    '```spec\n{broken JSON}\n```',
+])
+def test_web_synthesis_retains_interaction_blocks_including_validation_errors(tmp_path, block):
+    ports = item(tmp_path, "docs/ports.md", PORTS)
+    replies = [draft(claim("c1", "The search daemon listens on port 8791.")) + block,
+               "The specification is ready."]
+    messages = []
+
+    def generate(message):
+        messages.append(message)
+        yield {"kind": "tool", "text": "model documentation", "tool": "webSearch"}
+        return replies.pop(0)
+
+    flow = knowledge.grounded("question", None, "", {**dossier([ports]), "progress": "no"},
+                              generate, CFG, cache=None, evaluate=Judge())
+    with pytest.raises(StopIteration) as done:
+        while True:
+            next(flow)
+    out = done.value.value
+    assert out["text"] == "The specification is ready."
+    assert out["verified"]["reason"] == "fallback:web"
+    assert specs.blocks(out["interaction"]["rest"])[1] == specs.blocks(block)[1]
+    assert "Rewrite only the explanatory prose" in messages[1]
+    assert len(messages) == 2
+
+
 def test_a_supported_claim_is_published_complete_with_its_citation(tmp_path):
     ports = item(tmp_path, "docs/ports.md", PORTS)
     judge = Judge()
@@ -1321,6 +1351,46 @@ def test_a_spec_keeps_known_provenance_without_approving_the_proposal(tmp_path, 
     assert card["grounds"]["evidence"] == [{"id": ports["chunk_id"], "cite": "docs/ports.md:3",
                                             "revision": ports["revision"]}]
     assert card["state"] == "정리됨", "verified evidence approved the proposal"
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+@pytest.mark.parametrize("supported", [False, True])
+def test_next_task_saves_the_original_spec_and_grounds_after_web_synthesis(tmp_path, active, replacement, supported):
+    d, _ = mixed(tmp_path)
+    d["progress"] = "no"
+    active.verdicts["c1"] = ("supports", 0.95 if supported else 0.4)
+    spec = {"slug": "port-note", "goal": "Document the daemon port.",
+            "task": {"kind": "docs", "what": "Document the daemon port."},
+            "precedence": [{"ref": "docs/architecture.md", "role": "current"}],
+            "grounds": {"files": ["docs/ports.md:3", "docs/owners.md:3"], "evidence": ["e1", "e2"]}}
+    checked = draft(claim("c1", "The search daemon listens on port 8791."))
+    original = f"\n```spec\n{json.dumps(spec)}\n```\n"
+    rewritten = f"\n```spec\n{json.dumps({**spec, 'slug': 'replacement'})}\n```\n" if replacement else ""
+    replies = [checked + original, "The specification is ready [e1, e2]." + rewritten]
+    sent = []
+
+    class Session:
+        def say(self, text, halt=None):
+            sent.append(text)
+            yield Event("tool", "model documentation", {"tool": "webSearch"})
+            yield Event("done", replies.pop(0), {"session_id": "grounded", "model": "test", "ms": 1})
+
+    with patch.object(chat, "prepare", return_value=d), patch.object(chat, "session", return_value=Session()), \
+         patch.object(chat, "grounded", side_effect=lambda *a, **kw: knowledge.grounded(*a, cache=None, **kw)), \
+         patch.object(chat, "explain", return_value=iter([Event("done", "Simple explanation")])), \
+         patch.object(specs, "gate_of", return_value="python -m pytest"):
+        response = Screen(main_app.app, base_url="http://127.0.0.1:8787").post("/api/say/next",
+                                                                               json={"text": "Write the spec"})
+    events = events_of(response)
+    shown = next(e for e in events if e["kind"] == "blocks")["blocks"]
+    assert shown == [{"name": "spec", "id": "port-note"}]
+    card = specs.load(chat.current_repo().name, "port-note")
+    assert card["grounds"]["files"] == (["docs/ports.md:3"] if supported else [])
+    assert [e["id"] for e in card["grounds"]["evidence"]] == ([d["evidence"][0]["chunk_id"]] if supported else [])
+    assert card["state"] == "정리됨"
+    assert len(sent) == 2
+    assert chat.recall("next")[-1]["blocks"] == shown
+    assert next(e for e in events if e["kind"] == "done")["verification"]["verified"] is False
 
 
 def test_memory_keeps_only_what_was_said_and_labels_what_was_checked(tmp_path):
