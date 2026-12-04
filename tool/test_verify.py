@@ -511,6 +511,33 @@ def test_workflow_runs_only_requested_candidates_and_refuses_private_jobs():
     assert "npm --prefix web run build" in steps and "task_browser.py" in steps
 
 
+def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, monkeypatch):
+    import yaml
+
+    root = Path(ci.__file__).resolve().parent.parent
+    job = yaml.load((root / '.github/workflows/verify.yml').read_text(encoding='utf-8'),
+                    Loader=yaml.BaseLoader)['jobs']['python']
+    step = next(s for s in job['steps'] if s.get('shell') == 'python')
+    assert job['strategy']['fail-fast'] == 'false'
+    files = ['tool/test_a.py', 'tool/test_b.py', 'tool/nested/c_test.py', 'tool/test_b_test.py']
+    for name in files:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    monkeypatch.setattr(subprocess, 'call', lambda args: calls.append(args) or 1)
+    for shard in job['strategy']['matrix']['shard']:
+        monkeypatch.setenv('PYTEST_SHARD', shard)
+        with pytest.raises(SystemExit) as stopped:
+            exec(step['run'], {})
+        assert stopped.value.code == 1
+    selected = [str(Path(arg).as_posix()) for call in calls for arg in call if arg.endswith('.py')]
+    assert sorted(selected) == sorted(files)
+    assert all('-u' in call and '-v' in call and call[call.index('-n') + 1] == '4' for call in calls)
+    assert '${{ matrix.shard }}' in job['steps'][-1]['with']['name']
+
+
 def test_frozen_local_contract_never_dispatches_ci(hosted_repo, monkeypatch):
     monkeypatch.setattr(ci, "backend", lambda *_: pytest.fail("Frozen local contract cannot select CI"))
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))

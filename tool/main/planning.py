@@ -560,10 +560,8 @@ def opened(path: Path, chat: ChatSession) -> work.Run:
 
 
 def consume(path: Path, run: work.Run, text: str) -> tuple[str, str, dict, int, int]:
-    """One turn of `run.chat` onto `run`, kept on the worktree's record:
-    `(final, failed, meta, tools, web)`. The record leaves out the CLI's
-    session id, so a later session in this worktree never resumes this one."""
-
+    """Stream and record one turn, returning (final, failed, meta, tools, web).
+    Omit its CLI session id from history so future worktree sessions cannot resume it."""
     work.remember(path, "user", text, provider=deepseek.of(run.chat))
     final, failed, meta, tools, web = "", "", {}, 0, 0
     try:
@@ -577,10 +575,13 @@ def consume(path: Path, run: work.Run, text: str) -> tuple[str, str, dict, int, 
                     failed = final or "완료된 답이 없다"
             elif ev.kind == "error":
                 failed = ev.text
+            if run.deadline_error and ev.kind in ("error", "done"):
+                final, failed = "", run.deadline_error
+                ev.kind, ev.text = "error", failed
             run.put({"kind": ev.kind, "text": ev.text, "meta": ev.meta, "session_id": ev.session_id,
                      "parent_id": ev.parent_id})
     except Exception as exc:  # a broken turn still owes the screen a reason
-        failed = f"{type(exc).__name__}: {exc}"
+        failed = run.deadline_error or f"{type(exc).__name__}: {exc}"
         run.put({"kind": "error", "text": failed, "meta": {}, "session_id": run.chat.id, "parent_id": None})
     finally:
         with run.wake:
@@ -669,10 +670,9 @@ class Worker:
         run = self.run = opened(path, chat)
         if self.halt.is_set():
             run.halt.set()
-        expired = threading.Event()
 
         def expire() -> None:
-            expired.set()
+            run.deadline_error = "시간 한도에 닿아 턴을 끊었다"
             run.halt.set()
             chat.stop(run.halt)
 
@@ -710,8 +710,8 @@ class Worker:
             sessions = (specs.load(self.repo, self.sid) or spec)["planning"].get("sessions", {})
             fields["sessions"] = {**sessions, "planner": {**sessions.get("planner", {}), "session_id": chat.session_id}}
         planned(self.repo, self.sid, **fields)
-        if expired.is_set():
-            self.stop("deadline", "시간 한도에 닿아 턴을 끊었다")
+        if run.deadline_error:
+            self.stop("deadline", run.deadline_error)
         elif run.halt.is_set() or self.halt.is_set():
             self.halt.set()
             self.stop(self.reason)

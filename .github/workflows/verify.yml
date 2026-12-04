@@ -74,7 +74,11 @@ jobs:
   python:
     needs: identity
     runs-on: windows-2025
-    # The full suite takes 27–40 minutes on a hosted runner; 35 cut three Final runs with no failure.
+    # Recent full runs took 44–52 minutes and one hit 60. Split modules across runners for headroom.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -94,11 +98,22 @@ jobs:
       - name: Own the checkout as the account the suite runs as
         run: takeown /F "$env:GITHUB_WORKSPACE" | Out-Null
       - name: Full Windows suite, including owned native fixtures
-        run: python -m pytest tool -n 4 --maxfail=0 --durations=25 --junitxml=pytest-windows.xml
+        shell: python
+        env:
+          PYTEST_SHARD: ${{ matrix.shard }}
+        run: |
+          import os, subprocess, sys
+          from pathlib import Path
+          files = sorted(set(Path('tool').rglob('test_*.py')) | set(Path('tool').rglob('*_test.py')))
+          selected = files[int(os.environ['PYTEST_SHARD'])::2]
+          assert selected, 'The test shard is empty'
+          raise SystemExit(subprocess.call([
+              sys.executable, '-u', '-m', 'pytest', *map(str, selected), '-n', '4', '-v',
+              '--maxfail=0', '--durations=25', '--junitxml=pytest-windows.xml']))
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: pytest-windows
+          name: pytest-windows-${{ matrix.shard }}
           path: pytest-windows.xml
           retention-days: 3
 

@@ -658,8 +658,7 @@ class Run:
     Each event is the screen's payload plus three fields.
     `seq` is its place here from 0: a screen that reattaches after `seq` k
     gets k+1 onwards. `turn` tells this turn's events from the next one's.
-    `ts` is when it came:
-    a screen that reattaches still knows how long the last step has run.
+    `ts` lets a reconnecting screen show how long the last step has run.
     """
 
     def __init__(self, chat: ChatSession, person: bool = False, task: bool = False) -> None:
@@ -675,6 +674,7 @@ class Run:
         self.asked: dict[str, list] = {}   # a question's options as asked (`Veil.options`), until it is answered
         self.done = False
         self.halt = Halt()   # set by a stop; the session reads it too; a server launch is ordered with it
+        self.deadline_error = ""   # set by a budget timer before it stops the CLI
         self.saving = threading.Lock()   # held over a save this turn decided on (`handoff`); a stop waits on it
         self.wake = threading.Condition()
         self.diff_base: str | None = None
