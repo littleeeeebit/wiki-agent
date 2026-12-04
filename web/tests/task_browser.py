@@ -75,6 +75,8 @@ def main():
     spec["report"] = [{"item": "git --version", "pass": True}]
     review_header = "Round 1 · PR #7 · abcdef0"
     suite_rows[1]["text"] = (review_header + "\n\n[P1] ui/Answer.svelte:29 — Synthetic finding"
+                            "\n\n[P1] ui/a%23b.svelte:2 — Literal percent filename"
+                            "\n\n[P1] ui/a#b.svelte:2 — Hash filename"
                             "\n\n```\nui/Answer.svelte:29\n```\n\n```finding-meta\n[]\n```")
 
     @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
@@ -264,6 +266,11 @@ def main():
             return Response(PNG, media_type="image/png")
         if path == "specs/fixture-task/review/file":
             assert request.headers["x-project"] == "fixture"
+            if request.query_params["line"] == "2":
+                file = request.query_params["path"]
+                assert file in ("ui/a%23b.svelte", "ui/a#b.svelte")
+                return {"path": file, "line": 2, "start": 2, "total": 2,
+                        "lines": [file], "revision": "abcdef0" + "a" * 33}
             assert dict(request.query_params) == {"header": review_header, "path": "ui/Answer.svelte", "line": "29"}
             return {"path": "ui/Answer.svelte", "line": 29, "start": 29, "total": 29,
                     "lines": ["Reviewed source line"], "revision": "abcdef0" + "a" * 33}
@@ -565,6 +572,11 @@ def main():
             drawer = page.locator(".file-peek").filter(has_text="Reviewed source line")
             drawer.get_by_text("리뷰 커밋 abcdef0").wait_for()
             drawer.get_by_role("button", name="닫기").click()
+            for file in ("ui/a%23b.svelte", "ui/a#b.svelte"):
+                answer.get_by_role("button", name=file + ":2", exact=True).click()
+                pane = page.locator(".file-peek")
+                expect(pane.locator("pre")).to_contain_text(file)
+                pane.get_by_role("button", name="닫기").click()
             suite.get_by_role("button", name="리뷰에서 열기", exact=True).click()
             assert page.get_by_role("tab", name="리뷰", exact=True).get_attribute("aria-selected") == "true"
             suite.get_by_label("실행 상태").select_option("all")

@@ -118,13 +118,14 @@ export const Answer = memo(function Answer({ text, korean, remote, onPeek, onDec
             // Every other fence stands as it is.
             if (className || String(children).endsWith('\n')) return <code className={className}>{children}</code>
 
+            // Review locations are literal Git filenames, so percent strings must survive.
+            const location = review && raw.match(/^([^\s]+):(\d+)$/)
+            if (location) return <button type="button" className="cite"
+              onClick={() => open(location[1], Number(location[2]))}>{raw}</button>
             const linked = fileLink(raw)
             const file = raw.match(FILE)
             if (linked && !file) return <button type="button" className="cite"
               onClick={() => open(linked.path, linked.line)}>{raw}</button>
-            const location = review && !linked && raw.match(/^([^\s:]+):(\d+)$/)
-            if (location) return <button type="button" className="cite"
-              onClick={() => open(location[1], Number(location[2]))}>{raw}</button>
             if (file) {
               const line = file[2] ? Number(file[2]) : 1
               return (
