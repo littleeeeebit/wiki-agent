@@ -102,6 +102,16 @@ The live project resumed its build at 20:42 KST. Its Node reporter (SHA-256 pref
 
 ## Verification evidence
 
+### Closing the rejected speaker 4 reference
+
+- [x] Validate the field candidate, pinned tests, compiled sources, eight completed windows and both permanent ledgers before recording the R112 rejection. Reject conflicting completion claims.
+- [x] Apply the approved maintenance decision through the main app's resume endpoint. Verify that the build turn closes with T156 failed, the ordinary gate unstarted and T129 unmeasured.
+- [x] Submit the same request again, restart the native app and compare the persisted result, receipts, ledger files and measurement history.
+
+The main app on `44a01864` recorded `terminal_rejected` for product candidate `2cf65fafa2a5`. After the duplicate request and a second native launch, the complete stored result matched the first response. All six completion receipts and all five JSON files under `data/background-recovery` retained their hashes. The server still had 42 judged measurements, no active worker and no turn in flight. Reference use remained 1/1 and WeSep calls 0/42. The fresh `dub13` field check remains open.
+
+### Earlier field and regression evidence
+
 - The registered app on `abb4452b` reproduced a second refusal: three earlier handoff documents quoted planned test names, so the tests stage asked to add them to the pins. Server `de5816c4` used the original fixture start, kept the existing runner and checked the same case identities. The server repinned product commit `83bc91a510e38abdd64b36336b394aab6c1f8453` and entered build with 43 files and 163 cases. Only `contract.rs` and `watch_completion.rs` changed. The focused product execution passed T140, T162 and the two nested transcription requests with `more.len() == [0, 0]`.
 - The actual Node CLI on the product worktree rejected a wrong Git candidate and a wrong executable hash in separate runs. Each exited 1 before creating an output directory, writing JUnit or spending a reservation.
 - On December 4 at 21:37 KST the main app sidecar (PID 27188) launched Node (PID 31140), which launched the real smoke executable (PID 15100). Its own report matched source `44ff17852f8a` and build `5ee391dbc381`. The executable SHA-256 began `d93ebeaff51e`. Runtime setup refreshed the shipped worker from local sources. The native main thread then overflowed its stack at the start of separation, exit `0xC00000FD`. The producer retained the negative diagnostic, spent zero WeSep reservations and started the ordinary gate zero times. The server recorded exit 1 and returned the failure to the build worker.
