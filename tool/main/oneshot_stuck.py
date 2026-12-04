@@ -97,6 +97,34 @@ def proposal(spec: dict) -> dict | None:
 oneshot_spec.VIEWS.append(lambda spec: {"proposal": proposal(spec)})
 
 
+def approved_fixture_transition(spec: dict) -> str:
+    """Recover the approved fixture subset when a maintenance decision requests the tests stage."""
+    o = spec["oneshot"]
+    entries = spec.get("escalations") or []
+    if not entries or o.get("stage") != "build" or (o.get("stopped") or {}).get("reason") != "maintenance":
+        return ""
+    last = entries[-1]
+    target = (last.get("escalation") or {}).get("target")
+    value = (last.get("answer") or {}).get("value") or {}
+    if not target or value.get("scope") != "maintenance" or not any(
+            c.get("id") == target + ".stage-transition" for c in value.get("changes", [])):
+        return ""
+    accepted = {w.get("text") for w in o.get("told") or []}
+    maintenance = word(spec, value)
+    if maintenance != o["stopped"].get("detail") or maintenance not in accepted:
+        return ""
+    for entry in reversed(entries[:-1]):
+        key = entry.get("conflict_key") or []
+        if (len(key) < 4 or key[0] != target or key[3] != o.get("tests_head")
+                or (entry.get("escalation") or {}).get("target") != target):
+            continue
+        prior = (entry.get("answer") or {}).get("value") or {}
+        changes = [c for c in prior.get("changes", []) if c.get("scope") == "fixtures"]
+        if changes and word(spec, prior) in accepted:
+            return word(spec, {"reason": "승인된 고정 테스트 자료만 교정하고 기존 승인 기준으로 다시 고정합니다.", "changes": changes})
+    return ""
+
+
 class Shown(BaseModel):
     ts: float   # the proposal the owner's screen shows
     text: str | None = None

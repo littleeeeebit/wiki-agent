@@ -4,9 +4,7 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import tempfile
-from fractions import Fraction
 from pathlib import Path, PureWindowsPath
 
 import gpu_queue
@@ -21,10 +19,11 @@ RANGES = Path(__file__).resolve().parents[2] / "adapters/vtuber-ko-dub/approved-
 RANGES_SHA256 = "091af9925fc1b0aecf53738c706aa1b520beba7b62bfb0267c828fc67bc7e95b"
 SNAPSHOT_SHA256 = "6fd7dacd92cbd6abdd79c852b264e85750d8edee2dda80780a64cd213a086421"
 EVIDENCE = "VKD_BACKGROUND_REPAIR_EVIDENCE"
+RUNNER = "node scripts/test.mjs {report} --contracts"
 REQUEST = ('\nFor T156, the server can run the approved short diagnostic before the ordinary gate. '
            'Commit the candidate, then request the diagnostic without claiming a passing gate:\n'
            '```pre-gate-diagnostic\n{"test":"T156"}\n```\n'
-           'Use the returned report through VKD_BACKGROUND_REPAIR_EVIDENCE. The server owns inference and its ledger.')
+           'The server supplies the evidence, runs the ordinary gate once and retains its JUnit result. Submit the done-report after success.')
 
 
 class MissingHistory(ValueError):
@@ -66,12 +65,6 @@ def load(path: Path) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"T156 자료 형식 오류 · {path}")
     return value
-
-
-def checked_report(path: Path) -> dict:
-    if digest(path) != load(path.with_name("completed.json")).get("report"):
-        raise ValueError(f"T156 진단 보고서가 일반 검사 중 변경됐습니다 · {path}")
-    return load(path)
 
 
 def install(path: Path, content: bytes) -> None:
@@ -150,128 +143,105 @@ def authority(data: Path, spec: dict) -> tuple[dict, Path]:
     return auth, ledger
 
 
-def link_ranges(report: dict, auth: dict) -> None:
-    """Join approved source-clock intervals to independent checks of an actual final render."""
-    checks = [c for c in report.get("background_evidence", [])
-              if c.get("complete") is True and c.get("audio") and any(
-                  r.get("reconciliation") == "matched" and c["render_revision"] == r.get("render_revision")
-                  and c["audio"] in r.get("background", []) for r in report.get("render_evidence", []))]
-    for fixed in auth["fixed_ranges"]:
-        core, spans, ids, defect = fixed["core"], [], set(), False
-        for check in checks:
-            audio = check["audio"]
-            rate = audio["sample_rate"]
-            start, end = (core[k] * rate for k in ("start_sample", "end_sample"))
-            # Product check coordinates are absolute on the rendered audio's own sample clock.
-            if any(f["span"]["start_sample"] * 44100 < end and start < f["span"]["end_sample"] * 44100
-                   for f in [*check["residual_speech"], *check["uncertain"]]):
-                defect = True
-            for s in check["checked_ranges"]:
-                if s["start_sample"] * 44100 < end and start < s["end_sample"] * 44100:
-                    spans.append((Fraction(s["start_sample"], rate), Fraction(s["end_sample"], rate)))
-                    ids.add(audio["sha256"])
-        through = Fraction(core["start_sample"], 44100)
-        for begin, end in sorted(spans):
-            if begin > through:
-                break
-            through = max(through, end)
-        verdict = "resolved" if through >= Fraction(core["end_sample"], 44100) and not defect else "unverified"
-        prior = [s for s in report["reported_spans"] if s.get("range_id") == fixed["id"]]
-        if not prior:
-            report["reported_spans"].append({"range_id": fixed["id"], "core": core, "verdict": verdict,
-                                             "evidence_ids": sorted(ids)})
-        elif (len(prior) != 1 or prior[0].get("core") != core or prior[0].get("verdict") != "resolved"
-              or not prior[0].get("evidence_ids") or not set(prior[0]["evidence_ids"]) <= ids):
-            verdict = "unverified"
-        if verdict != "resolved":
-            report["unverified"].append("fixed range: " + fixed["id"])
+def prepare(path: Path, run, spec: dict, head: str) -> dict:
+    """One producer invocation owns both the diagnostic and the pinned ordinary gate."""
+    from xml.etree import ElementTree
+    from . import oneshot_build, oneshot_calls, oneshot_measure
+    from .oneshot_listening import adapter_env
 
-
-def prepare(path: Path, run, spec: dict, head: str) -> Path:
-    """Produce once per candidate and pin. A partial run retains its artifacts and spent calls."""
-
-    from . import oneshot_build, oneshot_measure
-
-    app = oneshot_measure_app.folder(spec)
+    path = path.resolve()
+    app = oneshot_measure_app.folder(spec).resolve()
     data, results = app / "data", app / "agent/results/background-repair"
-    pins = spec["oneshot"]["tests_head"]
-    if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", rev or "") for rev in (head, pins)):
+    o = spec["oneshot"]
+    pins = o["tests_head"]
+    if not all(re.fullmatch(r"[0-9a-f]{40}", rev or "") for rev in (head, pins)):
         raise ValueError("T156 실행 후보와 계약 커밋 식별자가 필요합니다")
-    out = results / "gate" / head / pins
-    report, receipt = out / "gate-evidence.json", out / "completed.json"
-    if not head or oneshot_build.head(path) != head or specs.dirty(path):
-        raise ValueError("T156 진단에는 커밋된 깨끗한 후보가 필요합니다")
+    if pins == "7b605380177f622a10060da5cf8378005db31312":
+        raise ValueError("T156 진단 전에 승인된 두 픽스처를 tests 단계에서 다시 고정해야 합니다")
+    if o.get("runner") != RUNNER or o.get("gate") != RUNNER.replace("{report}", oneshot_build.REPORT):
+        raise ValueError("T156 생산자의 일반 검사와 고정된 테스트 명령이 다릅니다")
+
+    def check_candidate():
+        if (run.halt.is_set() or oneshot_build.head(path) != head or specs.dirty(path)
+                or oneshot_build.pinned(path, o)):
+            raise ValueError("T156 실행 후보 또는 고정 테스트가 바뀌었거나 실행이 중단됐습니다")
+
+    folder = results / "gate" / head / pins
+    out, receipt = folder / "producer", folder / "completed.json"
+    report, junit = out / "diagnostic.json", folder / "gate.xml"
+    check_candidate()
     with gpu_queue.launched("T156", run.halt, say=lambda s: specs.note(run, s)):
+        check_candidate()
         auth, ledger = authority(data, spec)
         if receipt.exists():
             saved = load(receipt)
-            if saved == {"head": head, "report": digest(report), "ledger": digest(ledger),
-                         "manifest": auth["ranges_manifest_sha256"]}:
-                return report
-            raise ValueError(f"T156 보관한 진단과 현재 원장이 다릅니다 · {out}")
-        if out.exists():
-            raise ValueError(f"T156 이전 진단의 결과를 확인하세요 · {out}")
+            if (saved["head"] != head or saved["pins"] != pins or saved["ledger"] != digest(ledger)
+                    or saved["diagnostic_sha256"] != (digest(report) if report.exists() else None)):
+                raise ValueError(f"T156 보관한 검사 결과와 현재 후보·근거·원장이 다릅니다 · {folder}")
+            return saved["verdict"]
+        if folder.exists():
+            raise ValueError(f"T156 이전 실행 자료가 남아 있습니다 · {folder}")
         cached = results / "rerun1/input"
-        received = load(cached / "received.json")
-        if (received.get("audio") != {"file": "audio.webm", "duration_ms": 92061}
-                or digest(cached / "audio.webm") != auth["source_sha256"]):
-            raise ValueError("T156 승인된 92.061초 캐시 원본을 확인할 수 없습니다")
-        env, hide = oneshot_measure.env_of(spec, oneshot_measure.planned(path, spec, head))
-        if run.halt.is_set() or oneshot_build.head(path) != head or specs.dirty(path):
-            raise ValueError("T156 실행 전에 후보가 바뀌었거나 실행이 중단됐습니다")
-        out.mkdir(parents=True)
         snapshot = results / "readonly-20261204b/before.json"
         if digest(snapshot) != SNAPSHOT_SHA256:
             raise ValueError("T156 승인 당시 캐시 자료 목록이 달라졌습니다")
         for name, expected in load(snapshot).items():
             parts = PureWindowsPath(name).parts
-            if parts[0] == "input" and ".." not in parts:
-                target = out.joinpath(*parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(results.joinpath("rerun1", *parts), target)
-                if digest(target) != expected:
-                    raise ValueError(f"T156 보관된 입력의 해시가 다릅니다 · {name}")
-        if digest(out / "input/audio.webm") != auth["source_sha256"]:
-            raise ValueError("T156 실행용 원본의 해시가 달라졌습니다")
+            if parts[0] == "input" and ".." not in parts and digest(results.joinpath("rerun1", *parts)) != expected:
+                raise ValueError(f"T156 보관된 입력의 해시가 다릅니다 · {name}")
         descriptor = data / "recovery-authorization.json"
-        if not descriptor.exists():
-            install(descriptor, json.dumps(auth, ensure_ascii=False).encode())
+        install(descriptor, json.dumps(auth, ensure_ascii=False).encode())
         if load(descriptor) != auth:
             raise MissingHistory("T156 진단 준비 중 제품의 승인 등록이 달라졌습니다")
-        candidate = {"candidate_id": head, "build_id": build_id(path)}
-        invocation = {"candidate": candidate, "recovery_authorization": auth, "recovery_ledger_path": str(ledger),
-                      "prior_calls": load(ledger)["calls"]}
-        oneshot_kept.written(out / "diagnostic-run.json", json.dumps(invocation, ensure_ascii=False))
-        stages = (["cargo", "run", "--locked", "--offline", "--jobs", "2", "--bin", "vtuber-smoke", "--", "dub",
-                   str(out / "input"), str(out / "smoke"), str(data)],
-                  ["node", "scripts/background-repair-report.mjs", str(out)])
-        issues = []
+        env, hide = oneshot_measure.env_of(spec, oneshot_measure.planned(path, spec, head))
+        env.update(adapter_env())
+        for name in (EVIDENCE, "ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD"):
+            env.pop(name, None)
+
+        def execute(argv):
+            return specs.judge(path, [shell.command_line(argv)], run.halt, lambda s: specs.note(run, s),
+                               env=env, hide=hide, expect=head, argv=argv, timeout=7200)
+
+        build = execute(["cargo", "build", "--locked", "--offline", "--jobs", "2", "--bin", "vtuber-smoke",
+                         "--target-dir", str(path / "target")])
+        if not build["ok"]:
+            return build
+        check_candidate()
+        candidate = {"candidate_id": head, "build_id": build_id(path),
+                     "executable_sha256": digest(path / "target/debug/vtuber-smoke.exe")}
+        folder.mkdir(parents=True)
+        options = folder / "options.json"
+        oneshot_kept.written(options, json.dumps({"root": str(path), "input": str(cached), "out": str(out),
+                             "data": str(data), "agent_dir": str(app / "agent"), "candidate": candidate,
+                             "gate_report": str(junit)}, ensure_ascii=False))
         try:
-            for argv in stages:
-                if run.halt.is_set():
-                    raise ValueError(f"T156 진단 중단 · {out}")
-                specs.note(run, f"T156 진단 · {argv[0]} · {out}")
-                code, tail, cut = specs.gate(shell.command_line(argv), path, run.halt, env=env, hide=hide, argv=argv,
-                                             timeout=7200, idle=1800)
-                if argv[0] == "cargo":
-                    oneshot_kept.written(out / "smoke-execution.json", json.dumps({"exit_code": code, "error": cut}))
-                if code != 0 or cut:
-                    issues.append(f"{argv[0]} · {cut or code} · {tail[-600:]}")
+            verdict = execute(["node", "scripts/background-repair-gate.mjs", str(options)])
+            auth, ledger = authority(data, spec)
+            check_candidate()
+            lines = verdict["tail"].strip().splitlines()
+            try:
+                result = json.loads(lines[-1]) if lines else {}
+            except ValueError:
+                result = {}
+            valid = (isinstance(result, dict) and result.get("candidate") == candidate
+                     and result.get("diagnostic") == str(report) and result.get("measured_pass") is False
+                     and type(result.get("exit_code")) is int and result["exit_code"] == verdict["code"])
+            if valid:
+                evidence = load(report)
+                valid = (evidence.get("build_id") == candidate["build_id"] and evidence.get("source_sha256") == auth["source_sha256"]
+                         and evidence.get("failures") == [] and evidence.get("unverified") == []
+                         and (evidence.get("recovery_ledger") or {}).get("sha256") == digest(ledger))
+            if valid and oneshot_kept.plain(junit):
+                found = oneshot_calls.listed(ElementTree.parse(junit).getroot())
+                if any(secret in field for secret in hide for case in found for field in case[:3]):
+                    raise ValueError("T156 일반 검사 사례 이름에 비밀 값이 들어 있습니다")
+                oneshot_calls.reached(spec, found)
+                verdict.update(gate_cases=found, diagnostic=str(report), diagnostic_sha256=digest(report))
+            elif verdict["ok"]:
+                verdict.update(ok=False, reason="T156 생산자 결과 또는 일반 검사 JUnit을 확인할 수 없습니다")
+            oneshot_kept.written(receipt, json.dumps({"head": head, "pins": pins, "ledger": digest(ledger),
+                                 "diagnostic_sha256": digest(report) if report.exists() else None,
+                                 "verdict": verdict}, ensure_ascii=False))
+            return verdict
         finally:
-            authority(data, spec)
-        actual = load(out / "diagnostic.json")
-        if actual.get("source_sha256") != auth["source_sha256"]:
-            raise ValueError(f"T156 보고서의 원본 식별자가 다릅니다 · {out}")
-        if actual.get("build_id") != candidate["build_id"] or actual.get("candidate", candidate) != candidate:
-            actual["unverified"].append("compiled diagnostic candidate")
-        link_ranges(actual, auth)
-        if (actual.get("recovery_ledger") or {}).get("sha256") != digest(ledger):
-            actual["unverified"].append("permanent call ledger")
-        actual["failures"].extend(issues)
-        if oneshot_build.head(path) != head or specs.dirty(path) or run.halt.is_set():
-            raise ValueError(f"T156 진단 도중 후보가 바뀌었거나 중단됐습니다 · {out}")
-        # A finished negative report goes to the ordinary JUnit case as well.
-        oneshot_kept.written(report, json.dumps(actual, ensure_ascii=False))
-        oneshot_kept.written(receipt, json.dumps({"head": head, "report": digest(report), "ledger": digest(ledger),
-                                                  "manifest": auth["ranges_manifest_sha256"]}))
-        return report
+            junit.unlink(missing_ok=True)

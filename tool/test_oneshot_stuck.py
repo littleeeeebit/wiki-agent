@@ -29,6 +29,26 @@ def test_a_word_that_changes_contract_tests_takes_the_tests_turn_even_when_the_d
     assert sent == [("budget", "build", "BUILD")]
 
 
+def test_maintenance_resume_recovers_only_previously_accepted_fixtures_on_the_same_baseline():
+    change = dict(id="T140", before="old", after="new", scope="fixtures")
+    plan = dict(scope="plan", changes=[change, {**change, "id": "producer", "scope": "plan"}])
+    maintenance = dict(scope="maintenance", changes=[{**change, "id": "target.stage-transition"}])
+    def entry(value):
+        return dict(escalation={"target": "target"}, conflict_key=["target", "maintenance", "candidate", "pin"],
+                    answer={"value": value})
+    o = dict(stage="build", tests_head="pin", stopped={"reason": "maintenance"}, told=[])
+    spec = dict(oneshot=o, escalations=[entry(plan), entry(maintenance)])
+    o["told"] = [{"text": oneshot_stuck.word(spec, v)} for v in (plan, maintenance)]
+    o["stopped"]["detail"] = o["told"][-1]["text"]
+    result = oneshot_stuck.approved_fixture_transition(spec)
+    assert "T140" in result and "producer" not in result
+    o["tests_head"] = "new-pin"
+    assert not oneshot_stuck.approved_fixture_transition(spec)
+    o["tests_head"] = "pin"
+    o["told"].pop(0)
+    assert not oneshot_stuck.approved_fixture_transition(spec)
+
+
 def test_fixture_only_approval_runs_the_tests_turn_without_a_design_model_call(world):  # noqa: F811
     pending = [{"text": "T29: update the fixture to the approved lifecycle", "stage": "build",
                 "contract": True, "fixtures_only": True}]

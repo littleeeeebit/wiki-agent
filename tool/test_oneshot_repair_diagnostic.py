@@ -70,7 +70,11 @@ def test_builder_can_request_the_server_diagnostic_before_its_done_report(approv
     monkeypatch.setattr(oneshot_build, "pinned", lambda *args: "")
     monkeypatch.setattr(oneshot_build, "head", lambda tree: "a" * 40)
     report = tmp_path / "gate-evidence.json"
-    monkeypatch.setattr(diagnostic, "prepare", lambda *args: report)
+    save(report, {})
+    monkeypatch.setattr(diagnostic, "prepare", lambda *args: {"ok": True, "head": "a" * 40, "diagnostic": str(report),
+                                                              "diagnostic_sha256": diagnostic.digest(report),
+                                                              "gate_cases": [(*diagnostic.PIN, "passed")]})
+    monkeypatch.setattr(specs, "dirty", lambda p: False)
     response = oneshot_build.built(tmp_path, SimpleNamespace(), spec, diagnostic.REQUEST)
     assert isinstance(response, oneshot_answers.Again) and str(report) in response
 
@@ -97,26 +101,8 @@ def test_bad_bindings_are_refused_before_a_call(approved, defect):
         diagnostic.authority(app / "data", spec)
 
 
-def test_render_bound_checks_keep_the_original_ranges_on_failure(approved):
-    spec, app, _ = approved
-    auth, _ = diagnostic.authority(app / "data", spec)
-    first, second = auth["fixed_ranges"][:2]
-    audio = {"sample_rate": 44100, "sha256": "artifact"}
-    evidence = {"render_revision": 4, "complete": True, "audio": audio, "checked_ranges": [first["core"], second["core"]],
-                "residual_speech": [{"span": second["core"]}], "uncertain": []}
-    report = {"render_evidence": [{"render_revision": 4, "reconciliation": "matched", "background": [audio]}],
-              "background_evidence": [evidence], "reported_spans": [], "unverified": []}
-    diagnostic.link_ranges(report, auth)
-    assert [s["range_id"] for s in report["reported_spans"]] == [f["id"] for f in auth["fixed_ranges"]]
-    assert [s["verdict"] for s in report["reported_spans"]] == ["resolved", *["unverified"] * 13]
-    report["render_evidence"].clear()
-    report["reported_spans"].clear()
-    diagnostic.link_ranges(report, auth)
-    assert all(s["verdict"] == "unverified" for s in report["reported_spans"])
-
-
-@pytest.mark.parametrize("outcome", ["ready", "cancelled", "failed"])
-def test_gate_uses_one_diagnostic_and_preserves_interrupted_attempts(approved, monkeypatch, tmp_path, outcome):
+@pytest.mark.parametrize("outcome", ["ready", "gate-failure", "unverified", "mismatch", "missing-case"])
+def test_producer_owns_one_gate_and_its_junit(approved, monkeypatch, tmp_path, outcome):
     spec, app, ledger = approved
     head = "a" * 40
     raw = tmp_path / "cached"
@@ -149,63 +135,54 @@ def test_gate_uses_one_diagnostic_and_preserves_interrupted_attempts(approved, m
     monkeypatch.setattr(oneshot_measure, "env_of", lambda *a: ({}, {}))
     monkeypatch.setattr(specs, "note", lambda *a: None)
     run = SimpleNamespace(halt=threading.Event())
+    o = spec["oneshot"]
+    gate = diagnostic.RUNNER.replace("{report}", oneshot_build.REPORT)
+    o.update(runner=diagnostic.RUNNER, gate=gate)
+    monkeypatch.setattr(oneshot_build, "pinned", lambda *a: "")
+    exe = tmp_path / "target/debug/vtuber-smoke.exe"
+    exe.parent.mkdir(parents=True)
     events = []
 
-    def command(_, path, halt, *, argv, **kwargs):
+    def execute(path, commands, halt, note, *, argv, expect, **kw):
+        assert expect == head and path == tmp_path
         events.append(argv[0])
-        if argv[0] == "cargo" and outcome == "cancelled":
-            halt.set()
-            return 1, "", "stop"
-        if argv[0] == "node":
-            audio = {"sha256": "final", "sample_rate": 44100}
-            out = Path(argv[-1])
-            invocation = diagnostic.load(out / "diagnostic-run.json")
-            assert invocation["prior_calls"] == diagnostic.load(ledger)["calls"]
-            assert diagnostic.load(out / "smoke-execution.json")["exit_code"] == (1 if outcome == "failed" else 0)
-            save(out / "diagnostic.json",
-                 {"source_sha256": frozen["source_sha256"], "build_id": invocation["candidate"]["build_id"],
-                  "failures": [], "unverified": [], "reported_spans": [],
-                  "recovery_ledger": {"sha256": diagnostic.digest(ledger)},
-                  "render_evidence": [{"render_revision": 4, "reconciliation": "matched", "background": [audio]}],
-                  "background_evidence": [{"audio": audio, "complete": True, "render_revision": 4,
-                                          "checked_ranges": [x["core"] for x in frozen["fixed_ranges"]],
-                                          "residual_speech": [], "uncertain": []}]})
-        return (1 if outcome == "failed" else 0), "", ""
+        code, tail = 0, ""
+        if argv[0] == "cargo":
+            assert argv[1] == "build"
+            exe.write_bytes(b"built executable")
+        else:
+            assert argv[1] == "scripts/background-repair-gate.mjs" and Path(argv[2]).is_absolute()
+            options = diagnostic.load(Path(argv[2]))
+            out = Path(options["out"])
+            assert not out.exists() and Path(options["input"]) == cached
+            candidate = options["candidate"]
+            assert candidate == {"candidate_id": head, "build_id": diagnostic.build_id(path),
+                                 "executable_sha256": diagnostic.digest(exe)}
+            assert diagnostic.EVIDENCE not in kw["env"]
+            evidence = out / "diagnostic.json"
+            save(evidence, {"build_id": candidate["build_id"], "source_sha256": frozen["source_sha256"],
+                            "recovery_ledger": {"sha256": diagnostic.digest(ledger)}, "failures": [], "unverified": []})
+            if outcome == "unverified":
+                code, tail = 1, "short diagnostic failed or remains unverified; the gate was not started"
+            else:
+                code = 7 if outcome == "gate-failure" else 0
+                case = '<testcase classname="%s" name="%s" file="%s"/>' % tuple(diagnostic.PIN)
+                Path(options["gate_report"]).write_text("<testsuite>" + ("" if outcome == "missing-case" else case)
+                                                       + "</testsuite>", encoding="utf-8")
+                tail = json.dumps({"candidate": {} if outcome == "mismatch" else candidate, "diagnostic": str(evidence),
+                                   "exit_code": code, "measured_pass": False})
+        return {"ok": code == 0, "code": code, "tail": tail, "head": head, "reason": "" if not code else "failed"}
 
-    monkeypatch.setattr(specs, "gate", command)
-    monkeypatch.setattr(oneshot_build.oneshot_spec, "store", lambda _: SimpleNamespace(folder=app.parent))
-    monkeypatch.setattr(oneshot_build.oneshot_needs, "hidden", lambda *a: {})
-    monkeypatch.setattr(oneshot_build.oneshot_calls, "ran", lambda *a: None)
-
-    def judge(path, commands, halt, note, *, env, **kw):
-        events.append(env[diagnostic.EVIDENCE])
-        assert kw["expect"] == head
-        return {"ok": True, "head": head}
-
-    monkeypatch.setattr(specs, "judge", judge)
-    if outcome == "cancelled":
-        with pytest.raises(ValueError, match="T156"):
-            oneshot_build.judged(tmp_path, run, spec, ["gate"], {})
-        assert events == ["cargo"]
-        run.halt.clear()
-        with pytest.raises(ValueError, match="이전 진단"):
-            diagnostic.prepare(tmp_path, run, spec, head)
-        assert len(diagnostic.load(ledger)["calls"]) == 1
-        return
-    verdict = oneshot_build.judged(tmp_path, run, spec, ["gate"], {})
-    selected = verdict["gate_evidence"][diagnostic.EVIDENCE]
-    assert events == ["cargo", "node", selected]
-    assert str(diagnostic.prepare(tmp_path, run, spec, head)) == selected and len(events) == 3
-    if outcome == "failed":
-        assert not verdict["ok"] and diagnostic.load(Path(selected))["failures"]
-        return
-    spec["oneshot"]["runner"] = "runner"
-    def junit(*args, gate_evidence):
-        assert gate_evidence[diagnostic.EVIDENCE] == selected
-        return [(*diagnostic.PIN, "passed")]
-    monkeypatch.setattr(oneshot_build, "junit", junit)
-    assert not oneshot_build.held(tmp_path, run, spec, verdict)
+    monkeypatch.setattr(specs, "judge", execute)
+    def run_gate():
+        return oneshot_build.judged(tmp_path, run, spec, [gate], {})
+    verdict = run_gate()
+    assert verdict["ok"] == (outcome in ("ready", "missing-case"))
+    assert verdict["code"] == (7 if outcome == "gate-failure" else 1 if outcome == "unverified" else 0)
+    if verdict["ok"]:
+        assert bool(oneshot_build.held(tmp_path, run, spec, verdict)) == (outcome == "missing-case")
+    assert run_gate()["ok"] == verdict["ok"] and events == ["cargo", "node"]
+    assert not list(app.rglob("gate.xml"))
     save(ledger, {**diagnostic.load(ledger), "calls": []})
     with pytest.raises(ValueError, match="원장"):
-        diagnostic.prepare(tmp_path, run, spec, head)
-    assert events == ["cargo", "node", selected]
+        run_gate()

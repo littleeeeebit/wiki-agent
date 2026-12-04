@@ -932,8 +932,12 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     if diagnostic.requested(spec, final):
         if why := sent.unchanged(path, o, getattr(run, "token", None)) or pinned(path, o):
             return why
-        report = diagnostic.prepare(path, run, spec, head(path))
-        return sent.Again(f"사전 진단 결과 · {report} · 이 근거로 일반 검사를 마치고 완료 보고를 제출하세요")
+        verdict = diagnostic.prepare(path, run, spec, head(path))
+        if not verdict["ok"]:
+            return f"T156 사전 진단·일반 검사 실패 — {verdict['reason']}\n{verdict['tail']}"
+        if why := held(path, run, spec, verdict):
+            return why
+        return sent.Again(f"일반 검사 완료 · {verdict['diagnostic']} · 완료 보고를 제출하세요")
     if why := sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final) or pinned(path, o):
         return why
     try:
@@ -964,11 +968,26 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
     from .oneshot_listening import adapter_env
     from . import oneshot_repair_diagnostic as diagnostic
     env = {**(os.environ if env is None else env), **adapter_env()}
-    gate_evidence = {}
+    producer = None
     if diagnostic.required(spec):
         candidate = kw.get("expect") or head(path)
-        gate_evidence[diagnostic.EVIDENCE] = str(diagnostic.prepare(path, run, spec, candidate))
-        env.update(gate_evidence)
+        backend = run_as(spec["oneshot"]["gate"], spec["oneshot"], path)
+        if not commands or commands[0] != backend:
+            raise ValueError("T156 생산자와 요청된 일반 검사 명령이 다릅니다")
+        producer = diagnostic.prepare(path, run, spec, candidate)
+        if not producer["ok"] or len(commands) == 1:
+            return producer
+        suffixes = []
+        for command in commands[1:]:
+            if command == backend:
+                continue
+            prefix = command.removeprefix(backend).lstrip()
+            if prefix == command.lstrip() or not prefix.startswith("&&"):
+                raise ValueError("T156 이후 어댑터 검사에 고정된 일반 검사 접두사가 없습니다")
+            suffixes.append(prefix[2:].lstrip())
+        if not suffixes:
+            return producer
+        commands = suffixes
         kw["expect"] = candidate
     reports = [oneshot_spec.store(spec["repo"]).folder / "junit" / f"gate-{time.time_ns()}-{i}.xml" for i in range(len(commands))]
     reports[0].parent.mkdir(parents=True, exist_ok=True)
@@ -976,12 +995,8 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
         verdict = specs.judge(path, [c.replace(REPORT, literal(r.as_posix())) for c, r in zip(commands, reports)], run.halt,
                               lambda text: specs.note(run, text), env=env, hide=oneshot_needs.hidden(spec, env), **kw)
         oneshot_calls.ran(spec, reports)
-        if gate_evidence:
-            verdict["gate_evidence"] = gate_evidence
-            report = diagnostic.checked_report(Path(gate_evidence[diagnostic.EVIDENCE]))
-            if verdict["ok"] and (report["failures"] or report["unverified"]):
-                verdict.update(ok=False, reason="일반 검사는 통과했지만 선행 진단에 실패하거나 확인되지 않은 항목이 있습니다",
-                               tail=gate_evidence[diagnostic.EVIDENCE])
+        if producer:
+            verdict.update({k: producer[k] for k in ("gate_cases", "diagnostic", "diagnostic_sha256")})
         return verdict
     finally:
         for r in reports: r.unlink(missing_ok=True)  # noqa: E701
@@ -999,12 +1014,14 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> s
             return why
         if candidate_changed(path, approved["head"], verdict["head"]):
             return Remeasure("실측 뒤 구현이나 입력이 바뀌었다 — 현재 후보를 다시 빌드하고 실측한 뒤 승인한다")
-    options = {"gate_evidence": verdict["gate_evidence"]} if verdict.get("gate_evidence") else {}
-    if why := green(o["cases"], found := junit(path, run, spec, o["runner"], **options), deferred(o)) or also(found):
+    found = verdict["gate_cases"] if "gate_cases" in verdict else junit(path, run, spec, o["runner"])
+    if why := green(o["cases"], found, deferred(o)) or also(found):
         return why
-    if options:
+    if "diagnostic" in verdict:
         from . import oneshot_repair_diagnostic as diagnostic
-        diagnostic.checked_report(Path(options["gate_evidence"][diagnostic.EVIDENCE]))
+        evidence = Path(verdict["diagnostic"])
+        if not evidence.is_file() or diagnostic.digest(evidence) != verdict["diagnostic_sha256"]:
+            return "T156 일반 검사에 전달한 진단 파일이 변경됐습니다"
     if head(path) != verdict["head"] or specs.dirty(path):
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
     return ""
