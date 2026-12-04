@@ -27,8 +27,9 @@ An unfinished oneshot has an approved design. For each escalation, name the chec
 One approval dispatches one stage. When independent blockers have different owners, propose the first
 actionable set for a single owner. Identify remaining blockers by stable ID and owner in the reason.
 The host runs the ordinary gate, then its stage smoke, then measurement episodes. A project plan can
-change a smoke command but cannot move the host's smoke before its gate. A check that needs a new
-server-owned diagnostic before the ordinary gate belongs to maintenance. If two pinned fixtures can
+change a smoke command but cannot move the host's smoke before its gate. When the builder has a
+server diagnostic request for a check, use it before the ordinary gate. A missing host capability
+belongs to maintenance. If two pinned fixtures can
 already be corrected against the approved design, propose those together for the tests stage.
 
 - Give guidance for a correction the current stage can make.

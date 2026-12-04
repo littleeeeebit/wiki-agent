@@ -482,13 +482,15 @@ MEASURE_CONTRACT = (ROOT / "tool/prompts/oneshot-measure-contract.md").read_text
 
 
 def build_text(spec: dict) -> str:
+    from . import oneshot_repair_diagnostic as diagnostic
     o = spec["oneshot"]
     kind = shape(o)
     text = oneshot.prompt("build", kind).replace("{tests_head}", o["tests_head"]).replace("{gate}", o["gate"]) \
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
     return owner().told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android" else text) \
-        + "\n" + MEASURE_CONTRACT + evidence_contract(o) + oneshot_owner_data.resources_text(spec)
+        + "\n" + MEASURE_CONTRACT + evidence_contract(o) + oneshot_owner_data.resources_text(spec) \
+        + (diagnostic.REQUEST if diagnostic.required(spec) else "")
 
 
 def begin(repo: str) -> None:
@@ -558,7 +560,8 @@ def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[
             "root": "" if folder == "." else folder, "after": after}
 
 
-def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None) -> list[tuple[str, str, str, str]]:
+def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None,
+          *, gate_evidence: dict | None = None) -> list[tuple[str, str, str, str]]:
     """One run of `command`: every testcase of its JUnit report as `(classname, name, file, outcome)`, where
     `file` is empty when the report carries none and the outcome is `passed`, `failure`, `error` or `skipped`.
     The report goes to the run's folder, outside the tree."""
@@ -569,7 +572,7 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     from .oneshot_listening import adapter_env
     env = {k: v for k, v in (os.environ if env is None else env).items()
            if k.upper() not in ("ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD")}
-    env.update(adapter_env(), **(evidence or {}))
+    env.update(adapter_env(), **(gate_evidence or {}), **(evidence or {}))
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
         code, text, cut = specs.gate(run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
@@ -771,6 +774,7 @@ def checked(path: Path, run, spec: dict, final: str):
 
 
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
+    from . import oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
     if not why and (hand := HANDOVERS.get(stage)) and hand[0](spec):
         return hand[1](path, run, spec, final)
@@ -783,6 +787,10 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     check, stop, _, after = STAGES[stage]
     try:
         why = why or check(path, run, spec, final)
+    except diagnostic.MissingHistory as exc:
+        detail = oneshot_owner_data.joined(repo, run, str(exc))
+        oneshot_spec.store(repo).stop("block", masked(detail, hide))
+        return None
     except (ValueError, OSError) as exc:
         why = str(exc)
     except Exception as exc:   # an unforeseen failure still stops with a reason, never leaves the stage running
@@ -920,7 +928,12 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     every node id pinned at the tests commit passing: then the run moves to the backend review."""
 
     o = spec["oneshot"]
-    from . import oneshot_answers as sent, oneshot_measure, oneshot_smoke   # they import this module
+    from . import oneshot_answers as sent, oneshot_measure, oneshot_repair_diagnostic as diagnostic, oneshot_smoke
+    if diagnostic.requested(spec, final):
+        if why := sent.unchanged(path, o, getattr(run, "token", None)) or pinned(path, o):
+            return why
+        report = diagnostic.prepare(path, run, spec, head(path))
+        return sent.Again(f"사전 진단 결과 · {report} · 이 근거로 일반 검사를 마치고 완료 보고를 제출하세요")
     if why := sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final) or pinned(path, o):
         return why
     try:
@@ -949,13 +962,26 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
     each command's JUnit report, which may quote one, is written outside the tree, counted and deleted after."""
 
     from .oneshot_listening import adapter_env
+    from . import oneshot_repair_diagnostic as diagnostic
     env = {**(os.environ if env is None else env), **adapter_env()}
+    gate_evidence = {}
+    if diagnostic.required(spec):
+        candidate = kw.get("expect") or head(path)
+        gate_evidence[diagnostic.EVIDENCE] = str(diagnostic.prepare(path, run, spec, candidate))
+        env.update(gate_evidence)
+        kw["expect"] = candidate
     reports = [oneshot_spec.store(spec["repo"]).folder / "junit" / f"gate-{time.time_ns()}-{i}.xml" for i in range(len(commands))]
     reports[0].parent.mkdir(parents=True, exist_ok=True)
     try:
         verdict = specs.judge(path, [c.replace(REPORT, literal(r.as_posix())) for c, r in zip(commands, reports)], run.halt,
                               lambda text: specs.note(run, text), env=env, hide=oneshot_needs.hidden(spec, env), **kw)
         oneshot_calls.ran(spec, reports)
+        if gate_evidence:
+            verdict["gate_evidence"] = gate_evidence
+            report = diagnostic.checked_report(Path(gate_evidence[diagnostic.EVIDENCE]))
+            if verdict["ok"] and (report["failures"] or report["unverified"]):
+                verdict.update(ok=False, reason="일반 검사는 통과했지만 선행 진단에 실패하거나 확인되지 않은 항목이 있습니다",
+                               tail=gate_evidence[diagnostic.EVIDENCE])
         return verdict
     finally:
         for r in reports: r.unlink(missing_ok=True)  # noqa: E701
@@ -973,8 +999,12 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> s
             return why
         if candidate_changed(path, approved["head"], verdict["head"]):
             return Remeasure("실측 뒤 구현이나 입력이 바뀌었다 — 현재 후보를 다시 빌드하고 실측한 뒤 승인한다")
-    if why := green(o["cases"], found := junit(path, run, spec, o["runner"]), deferred(o)) or also(found):
+    options = {"gate_evidence": verdict["gate_evidence"]} if verdict.get("gate_evidence") else {}
+    if why := green(o["cases"], found := junit(path, run, spec, o["runner"], **options), deferred(o)) or also(found):
         return why
+    if options:
+        from . import oneshot_repair_diagnostic as diagnostic
+        diagnostic.checked_report(Path(options["gate_evidence"][diagnostic.EVIDENCE]))
     if head(path) != verdict["head"] or specs.dirty(path):
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
     return ""

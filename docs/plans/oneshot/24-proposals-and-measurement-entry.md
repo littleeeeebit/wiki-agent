@@ -68,6 +68,32 @@ Use paired examples in the generation prompt. The examples below show the conten
 - [ ] Observe a new server measurement start. Record its number, candidate and episode artifacts, the listening source actually consumed and T129's actual verdict against fresh `dub13` evidence. If an earlier episode fails, report its evidence and leave the T129 field check open.
 - [x] Keep the changes and these check results on one PR. Distinguish code verification, observed measurement entry and product quality in the PR record.
 
+## T156 before the ordinary gate
+
+- [x] Recover the approved interval IDs and exact sample coordinates from the inspection linked in the owner's original decision. Verify the inspection and source digests.
+- [x] Bind the existing approval to a durable manifest and the product's permanent call-ledger location. Reject missing history, changed coordinates and over-budget calls before starting inference.
+- [ ] Run the committed product on the approved cached input from the host before the ordinary gate. Retain the report and artifacts on failures and pass the selected report to both invocations of the pinned test.
+- [x] Exercise successful preparation, missing or invalid history, cancellation and repeat attempts. Record the actual project's readiness and diagnostic result separately from the test fixtures.
+
+At 14:28:19 KST on December 4, the owner selected `Authorize bounded WeSep` on the result from product commit `8b04f34`. Its inspection records fourteen finding IDs and their source sample intervals at 44,100 Hz. The adapter preserves those values in [approved-ranges.json](../../../adapters/vtuber-ko-dub/approved-ranges.json). The raw inspection SHA-256 starts with `e3a04d1d570d`, the cached audio with `44ff17852f8a`. All 25 cached input files matched the inventory retained before inspection.
+
+Paths below are relative to the run's `measure-app` directory under `%LOCALAPPDATA%/wiki-agent-data/oneshot/spec-vtuber-ko-dub`.
+
+| File | Purpose |
+| --- | --- |
+| `data/background-recovery/approved-ranges.json` | Installed immutable manifest. Its full SHA-256 is `091af9925fc1b0aecf53738c706aa1b520beba7b62bfb0267c828fc67bc7e95b`. |
+| `data/background-recovery/<manifest-sha256>-calls.json` | The product's permanent extraction ledger. Reservations, failures and completions all consume a call. |
+| `data/background-recovery/recovery-<sha256-of-authorization-id>` | Product binding of the original authorization, manifest hash and absolute ledger path. The server checks this before inference. |
+| `data/background-recovery/observed-calls.json` | The server's last observed prefix of the original ledger. A rollback blocks further calls. |
+| `data/recovery-authorization.json` | The descriptor read by the product's smoke binary. Its original linked manifest and ledger are retained when already configured. |
+| `agent/results/background-repair/gate/<candidate>/<tests-head>/` | A single attempt with the cached input, raw product report, range evidence and completion receipt. An interrupted attempt retains its output. |
+
+The ordinary gate runs the committed product's short diagnostic before JUnit and supplies the same `VKD_BACKGROUND_REPAIR_EVIDENCE` report for the pinned rerun. The builder can request it on a clean candidate with a `pre-gate-diagnostic` block containing `{"test":"T156"}`. The server checks the original approval and ledger, reserves the GPU, runs the product against the retained input and invokes its reporter. A negative completed report goes to the ordinary test. A missing ledger stops before either extraction or JUnit.
+
+The verification branch ran this gate entry on actual product candidate `a890873` and pin `7b60538`. It installed the approved manifest. The ledger and its original binding were absent, so inference did not start. The retained field measurement, interrupted attempt and smoke precede this approval. A search of both project worktrees, the server's run data and the product's local data found no original ledger. The registered run history alone does not establish a lifetime extraction count.
+
+The live project resumed its build at 20:42 KST. Its updated Node reporter (SHA-256 prefix `6cec9984ccc0`) read the host invocation format with the real cached source in a temporary directory. With no ledger or render, it exited 1 and retained both owner-reported intervals and all 14 original IDs as unverified. The host kept all 16 entries without duplicating any. Eleven focused diagnostic checks passed, including a failed producer, a cancelled run, rollback protection and report handoff to both ordinary test invocations.
+
 ## Verification evidence
 
 - Historical composed proposals of 12,375 and 15,345 characters were accepted without an editor. The browser and API boundary checks include Korean and a supplementary Unicode character. The regenerated fixture correction names the contract tests, the 1,000 Hz sample clock and the 42,000–44,000 sample interval.
