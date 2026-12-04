@@ -1,8 +1,8 @@
 """update — say when GitHub's `origin/main` moved past the build the person opened.
 
 Orca's way: check quietly in the background, never interrupt, let the person
-pick the moment. A failed check stays silent; an update is a card, not a
-dialog; "later" hides that one version only; nothing restarts on its own.
+pick the moment. The card marks stale results when a check fails.
+"Later" hides that one version only and nothing restarts on its own.
 
 `STARTED` is the commit this server loaded. A pull while it runs changes the
 checkout, not the running code, so the card then asks for a restart instead —
@@ -58,54 +58,64 @@ STARTED = "" if PACKAGED else git("rev-parse", "HEAD").stdout.strip()
 LATER = RAW / "update-later"
 _lock = threading.Lock()
 _applying = threading.Lock()
-_cached: tuple[float, dict] | None = None
+_last_fetch: float | None = None
+_fetch_failed = False
+_checked_main = ""
 _prepared = ""    # the HEAD whose packages and screen `apply` brought up to date
 _failed = ""      # why the last preparation stopped; shown until one succeeds
 
 
 def check() -> dict:
-    """The update state, from a fresh fetch of `origin/main`."""
+    """Read the current checkout and the last fetched origin/main."""
 
     if PACKAGED:
         return {"state": "current", "packaged": True}
     if (WIKI / "raw" / "verifying.json").is_file():   # a maintenance fix is checked out on purpose (`verify_main`)
         return {"state": "verifying", "running": STARTED[:7]}
     try:
-        if git("fetch", "--quiet", "origin", "main", timeout=60).returncode:
+        refs = git("rev-parse", "origin/main", "HEAD")
+        if refs.returncode:
             return {"state": "unknown"}
-        remote = git("rev-parse", "origin/main").stdout.strip()
-        if channels.MAINTENANCE:
-            remote = followed(remote)
-        head = git("rev-parse", "HEAD").stdout.strip()
-        if not remote or not STARTED or ancestor(remote, STARTED):
+        tip, head = refs.stdout.split()
+        remote = main_ran() if channels.MAINTENANCE else tip
+        if remote and remote != tip and not ancestor(remote, tip):
+            return {"state": "unknown", "unconfirmed_main": remote}
+        if not remote or not STARTED or remote == STARTED or ancestor(remote, STARTED):
             return {"state": "current", "running": STARTED[:7]}
-        pulled = ancestor(remote, head)
-        if pulled and (head == _prepared or not steps(changed(STARTED, head))):
-            return {"state": "ready", "running": STARTED[:7], "remote": remote[:7]}
-        # Not pulled yet, or pulled and not yet prepared: counted from the running build.
-        since = STARTED if pulled else "HEAD"
-        rows = git("log", f"--max-count={SHOWN}", "--format=%h%x1f%s%x1f%cI", f"{since}..{remote}").stdout.splitlines()
-        behind = int(git("rev-list", "--count", f"{since}..{remote}").stdout.strip() or 0)
+        pulled = remote == head or (head != STARTED and ancestor(remote, head))
+        past_cap = channels.MAINTENANCE and pulled and head != remote
+        target = head if pulled and not past_cap else remote
+        span = f"{STARTED}..{target}"
+        details = {"running": STARTED[:7], "remote": remote[:7], "target": target[:7],
+                   "behind": int(git("rev-list", "--count", span).stdout),
+                   "follows_main": channels.MAINTENANCE, "on_disk": pulled}
+        if channels.MAINTENANCE and remote != tip:
+            details["waiting_for_main"] = int(git("rev-list", "--count", f"{remote}..{tip}").stdout)
+        if pulled and not past_cap and (head == _prepared or not steps(changed(STARTED, head))):
+            return {"state": "ready", **details}
+        rows = git("log", f"--max-count={SHOWN}", "--format=%h%x1f%s%x1f%cI", span).stdout.splitlines()
         branch = git("branch", "--show-current").stdout.strip()
-        blocked = ("main 브랜치에서만 업데이트할 수 있습니다" if branch != "main"
+        blocked = ("유지보수 체크아웃이 메인 앱이 실행한 커밋보다 앞서 있습니다" if past_cap
+                   else "main 브랜치에서만 업데이트할 수 있습니다" if branch != "main"
                    else "커밋하지 않은 변경이 있습니다" if git("status", "--porcelain", "--untracked-files=no").stdout.strip()
                    else "로컬 main 이 origin/main 과 갈라졌습니다" if not pulled and not ancestor(head, remote)
                    else "")
-        return {"state": "available", "running": STARTED[:7], "remote": remote[:7], "behind": behind,
-                "follows_main": channels.MAINTENANCE,
+        return {"state": "available", **details,
                 "commits": [dict(zip(("sha", "subject", "at"), r.split("\x1f"))) for r in rows],
                 "blocked": blocked, **({"error": _failed} if _failed else {})}
     except (OSError, subprocess.SubprocessError, ValueError):
         return {"state": "unknown"}
 
 
-def followed(remote: str) -> str:
-    """The maintenance app's target: the `main` commit the main app last started on, once it is on
-    `origin/main` (`verify_main.record_ran`). "" while the main app has started on none."""
-
+def main_ran() -> str:
     from . import verify_main   # it imports this module
     main = verify_main.main_of(WIKI)
-    ran = verify_main.ran_on(main) if main else ""
+    return verify_main.ran_on(main) if main else ""
+
+
+def followed(remote: str) -> str:
+    """Only follow a recorded main launch once its commit is on origin/main."""
+    ran = main_ran()
     return ran if ran and ancestor(ran, remote) else ""
 
 
@@ -125,12 +135,25 @@ def later() -> str:
         return ""
 
 
-def status(force: bool = False) -> dict:
-    global _cached
-    with _lock:
-        if force or _cached is None or time.monotonic() - _cached[0] > CHECK_EVERY:
-            _cached = (time.monotonic(), check())
-        return {**_cached[1], "later": later()}
+def status(force: bool = False, local_only: bool = False) -> dict:
+    global _last_fetch, _fetch_failed, _checked_main
+    found = check()
+    missing = found.get("unconfirmed_main", "")
+    source = not PACKAGED and not (WIKI / "raw" / "verifying.json").is_file()
+    if source and (force or not local_only or missing):
+        with _lock:
+            due = not local_only and (_last_fetch is None or time.monotonic() - _last_fetch > CHECK_EVERY)
+            if force or due or (missing and missing != _checked_main):
+                try:
+                    _fetch_failed = git("fetch", "--quiet", "origin", "main", timeout=60).returncode != 0
+                except (OSError, subprocess.SubprocessError):
+                    _fetch_failed = True
+                _last_fetch = time.monotonic()
+                _checked_main = missing
+                found = check()
+            elif missing and missing == _checked_main:
+                found = check()
+    return {**found, "stale": source and (_fetch_failed or found["state"] == "unknown"), "later": later()}
 
 
 def changed(before: str, after: str) -> list[str]:
@@ -153,6 +176,8 @@ def apply() -> dict:
         raise HTTPException(409, "업데이트를 이미 받는 중입니다")
     try:
         found = status(force=True)
+        if found["stale"]:
+            raise HTTPException(503, "원격 업데이트 확인에 실패했습니다. 다시 시도하세요.")
         if found["state"] != "available":
             return found
         if found["blocked"]:
@@ -285,8 +310,8 @@ def steps(paths: list[str]) -> list[tuple[str, object, list[str]]]:
 
 
 @router.get("/api/update")
-def update_state(force: bool = False) -> dict:
-    return status(force)
+def update_state(force: bool = False, local_only: bool = False) -> dict:
+    return status(force, local_only)
 
 
 @router.post("/api/update")

@@ -37,6 +37,9 @@ def checkouts(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "STARTED", git(local, "rev-parse", "HEAD"))
     monkeypatch.setattr(update, "_prepared", "")
     monkeypatch.setattr(update, "_failed", "")
+    monkeypatch.setattr(update, "_last_fetch", None)
+    monkeypatch.setattr(update, "_fetch_failed", False)
+    monkeypatch.setattr(update, "_checked_main", "")
     return local, other
 
 
@@ -236,6 +239,23 @@ def test_a_failed_preparation_keeps_the_button_and_is_retried(checkouts, tmp_pat
     assert "requirements-chat.txt" in ran[-1] and "error" not in update.status()
 
 
+def test_count_from_running_after_partial_pull_and_failed_fetch(checkouts):
+    local, other = checkouts
+    for subject in ("second", "third", "fourth"):
+        git(other, "commit", "-q", "--allow-empty", "-m", subject)
+    git(other, "push", "-q", "origin", "HEAD:main")
+    tip = update.status(force=True)["target"]
+    git(local, "merge", "--ff-only", "origin/main~1")
+    found = update.status(local_only=True)
+    assert found["behind"] == 3 and found["target"] == tip and not found["on_disk"]
+    assert [c["subject"] for c in found["commits"]] == ["fourth", "third", "second"]
+    git(local, "remote", "set-url", "origin", str(local / "missing"))
+    offline = update.status(force=True)
+    assert offline["stale"] and offline["target"] == tip and offline["behind"] == 3
+    with pytest.raises(HTTPException, match="원격 업데이트"):
+        update.apply()
+
+
 def test_a_missing_npm_is_a_failed_step_not_a_lost_card(checkouts, monkeypatch):
     local, other = checkouts
 
@@ -288,8 +308,20 @@ def test_the_maintenance_app_follows_only_what_the_main_app_started_on(checkouts
     found = update.status(force=True)
     assert found["state"] == "available" and found["follows_main"]
     assert [c["subject"] for c in found["commits"]] == ["second"]
-    assert update.apply()["state"] == "ready"
+    ready = update.apply()
+    assert ready["state"] == "ready" and ready["behind"] == ready["waiting_for_main"] == 1
+    assert ready["target"] == second[:7] and ready["follows_main"]
     assert git(local, "log", "-1", "--format=%s") == "second", "never past what the main app ran"
+    monkeypatch.setattr(update, "STARTED", second)
+    assert update.status(local_only=True)["state"] == "current"
+    third = git(other, "rev-parse", "HEAD")
+    verify_main.write(main / "raw" / verify_main.RAN, {"commit": third, "at": 2})
+    assert update.status(local_only=True)["target"] == third[:7]
+    git(other, "commit", "-q", "--allow-empty", "-m", "new since the hourly fetch")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    fourth = git(other, "rev-parse", "HEAD")
+    verify_main.write(main / "raw" / verify_main.RAN, {"commit": fourth, "at": 3})
+    assert update.status(local_only=True)["target"] == fourth[:7]
 
 
 def test_the_main_app_records_the_main_commit_it_came_up_on(checkouts, monkeypatch):
