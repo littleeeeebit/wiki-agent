@@ -199,3 +199,18 @@ def cut_text(spec: dict) -> str:
             + (f"\n\nIts report's notes:\n\n```\n{cut['notes']}\n```" if cut.get("notes") else "")
             + f"\n\nThe end of the measuring script's output:\n\n```\n{cut.get('tail', '')[-1500:]}\n```"
             + (f"\n\n{logs}" if (logs := oneshot_logs.note(cut.get("logs") or [])) else "") + "\n\n")
+
+
+def failure(record: dict) -> str:
+    from . import oneshot_ear as ear_
+    if record.get("error"):
+        return record["error"]
+    bad = [f"{m['id']}={m['value']} (기준 {m['pass']['op']} {m['pass']['value']})" for m in failed_metrics(record)]
+    return "; ".join(filter(None, [ear_.failing(record), ", ".join(bad)])) or f"실측 명령이 {record.get('code')} 로 끝났다"
+
+
+def failed_metrics(record: dict) -> list[dict]:
+    """The metrics that failed the measurement: in the server's own, only those that need no person."""
+
+    return [m for m in record.get("metrics") or [] if not m["ok"]
+            and (record.get("mode") != "auto" or not m.get("person"))]

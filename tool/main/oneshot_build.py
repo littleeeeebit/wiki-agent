@@ -30,7 +30,7 @@ from fastapi import HTTPException
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
                oneshot_needs, oneshot_owner_data, oneshot_pins, oneshot_spec, oneshot_switch, runtime, specs, work)
 from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green, missing_evidence,
-                               named as named, planned, red)
+                               named as named, planned, red, reported)
 from .oneshot_pins import pinned as pinned
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
@@ -756,23 +756,8 @@ def checked(path: Path, run, spec: dict, final: str):
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
     from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
-    if stage == "build":
-        blocks = specs.blocks(final)[1]
-        stopped = (spec["oneshot"].get("stopped") or {}).get("reason") == terminal.OUTCOME
-        if stopped or any(b["name"] == "terminal-report" for b in blocks):
-            try:
-                if why or len(blocks) != 1 or blocks[0]["name"] != "terminal-report" or not isinstance(blocks[0].get("value"), dict):
-                    raise ValueError(why or "거부된 실행은 단독 terminal-report 로만 보고할 수 있습니다")
-                result = terminal.report(path, spec, blocks[0]["value"])
-                if problem := oneshot_owner_data.close(repo, oneshot_spec.store(repo), getattr(run, "token", None)):
-                    raise ValueError(problem)
-                terminal.close(repo, result)
-            except (ValueError, OSError) as exc:
-                specs.note(run, masked(str(exc), hide))
-                if not stopped:
-                    oneshot_spec.store(repo).stop("block", masked(str(exc), hide))
-            run.checked = True
-            return None
+    if stage == "build" and terminal.checked(path, run, spec, final, hide, why):
+        return None
     if not why and oneshot_pins.hold(path, run, spec):
         return None
     if not why and (hand := HANDOVERS.get(stage)) and hand[0](spec):
@@ -940,18 +925,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
 
     o = spec["oneshot"]
     from . import oneshot_answers as sent, oneshot_measure, oneshot_repair_diagnostic as diagnostic, oneshot_smoke
-    terminal = o.get("terminal_result")
-    if terminal and terminal["build_id"] == diagnostic.build_id(path):
-        return "이 빌드는 등록 거부로 종료되었습니다. 동일한 근거로 재실행하거나 완료 처리할 수 없습니다."
-    if diagnostic.requested(spec, final):
-        if why := sent.unchanged(path, o, getattr(run, "token", None)) or pinned(path, o):
-            return why
-        verdict = diagnostic.prepare(path, run, spec, head(path))
-        if not verdict["ok"]:
-            return f"T156 사전 진단·일반 검사 실패 — {verdict['reason']}\n{verdict['tail']}"
-        if why := held(path, run, spec, verdict):
-            return why
-        return sent.Again(f"일반 검사 완료 · {verdict['diagnostic']} · 완료 보고를 제출하세요")
+    if (response := diagnostic.build_report(path, run, spec, final)) is not None:
+        return response
     if why := sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final) or pinned(path, o):
         return why
     try:
@@ -985,23 +960,9 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
     producer = None
     if diagnostic.required(spec):
         candidate = kw.get("expect") or head(path)
-        backend = run_as(spec["oneshot"]["gate"], spec["oneshot"], path)
-        if not commands or commands[0] != backend:
-            raise ValueError("T156 생산자와 요청된 일반 검사 명령이 다릅니다")
-        producer = diagnostic.prepare(path, run, spec, candidate)
-        if not producer["ok"] or len(commands) == 1:
+        producer, commands = diagnostic.gate_commands(path, run, spec, commands, candidate)
+        if not commands:
             return producer
-        suffixes = []
-        for command in commands[1:]:
-            if command == backend:
-                continue
-            prefix = command.removeprefix(backend).lstrip()
-            if prefix == command.lstrip() or not prefix.startswith("&&"):
-                raise ValueError("T156 이후 어댑터 검사에 고정된 일반 검사 접두사가 없습니다")
-            suffixes.append(prefix[2:].lstrip())
-        if not suffixes:
-            return producer
-        commands = suffixes
         kw["expect"] = candidate
     reports = [oneshot_spec.store(spec["repo"]).folder / "junit" / f"gate-{time.time_ns()}-{i}.xml" for i in range(len(commands))]
     reports[0].parent.mkdir(parents=True, exist_ok=True)
@@ -1039,15 +1000,6 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> s
     if head(path) != verdict["head"] or specs.dirty(path):
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
     return ""
-
-
-def reported(spec: dict, final: str) -> str:
-    """Empty when the answer's `done-report` meets every item of the spec's `done`, or why not."""
-
-    report = next((b for b in specs.blocks(final)[1] if b["name"] == "done-report"), None)
-    if report is None or "error" in report or not specs.valid(report.get("value")):
-        return "완료 보고(`done-report`)가 없거나 형식이 틀렸다 — 항목마다 item 과 pass 를 적는다"
-    return specs.shortfall(report["value"], spec) or ""
 
 
 def review_module():

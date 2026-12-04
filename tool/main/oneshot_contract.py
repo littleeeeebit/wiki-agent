@@ -7,6 +7,15 @@ class Remeasure(str):
     """The accepted candidate has changed since the owner approved its measurement."""
 
 
+def reported(spec: dict, final: str) -> str:
+    """Empty when the answer's `done-report` meets every item of the spec's `done`, or why not."""
+    from . import specs
+    report = next((b for b in specs.blocks(final)[1] if b["name"] == "done-report"), None)
+    if report is None or "error" in report or not specs.valid(report.get("value")):
+        return "완료 보고(`done-report`)가 없거나 형식이 틀렸다 — 항목마다 item 과 pass 를 적는다"
+    return specs.shortfall(report["value"], spec) or ""
+
+
 def candidate_changed(path, measured: str, candidate: str) -> bool:
     from . import specs
     # Only server-written design and adapter metadata may differ without another product measurement.

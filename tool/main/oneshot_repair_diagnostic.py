@@ -258,3 +258,41 @@ def prepare(path: Path, run, spec: dict, head: str) -> dict:
             return verdict
         finally:
             junit.unlink(missing_ok=True)
+
+
+def gate_commands(path: Path, run, spec: dict, commands: list[str], candidate: str) -> tuple[dict, list[str]]:
+    """Run the pre-gate producer once and retain only subsequent adapter commands."""
+    from . import oneshot_build
+    backend = oneshot_build.run_as(spec["oneshot"]["gate"], spec["oneshot"], path)
+    if not commands or commands[0] != backend:
+        raise ValueError("T156 생산자와 요청된 일반 검사 명령이 다릅니다")
+    producer = prepare(path, run, spec, candidate)
+    if not producer["ok"] or len(commands) == 1:
+        return producer, []
+    suffixes = []
+    for command in commands[1:]:
+        if command == backend:
+            continue
+        prefix = command.removeprefix(backend).lstrip()
+        if prefix == command.lstrip() or not prefix.startswith("&&"):
+            raise ValueError("T156 이후 어댑터 검사에 고정된 일반 검사 접두사가 없습니다")
+        suffixes.append(prefix[2:].lstrip())
+    return producer, suffixes
+
+
+def build_report(path: Path, run, spec: dict, final: str) -> str | None:
+    from . import oneshot_answers as sent, oneshot_build
+    o = spec["oneshot"]
+    terminal = o.get("terminal_result")
+    if terminal and terminal["build_id"] == build_id(path):
+        return "이 빌드는 등록 거부로 종료되었습니다. 동일한 근거로 재실행하거나 완료 처리할 수 없습니다."
+    if requested(spec, final):
+        if why := sent.unchanged(path, o, getattr(run, "token", None)) or oneshot_build.pinned(path, o):
+            return why
+        verdict = prepare(path, run, spec, oneshot_build.head(path))
+        if not verdict["ok"]:
+            return f"T156 사전 진단·일반 검사 실패 — {verdict['reason']}\n{verdict['tail']}"
+        if why := oneshot_build.held(path, run, spec, verdict):
+            return why
+        return sent.Again(f"일반 검사 완료 · {verdict['diagnostic']} · 완료 보고를 제출하세요")
+    return None

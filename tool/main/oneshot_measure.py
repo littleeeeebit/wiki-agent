@@ -45,7 +45,7 @@ from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fres
                            spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    checked, planned, step_problem)
-from .oneshot_measure_episodes import TOLD, cut_text, last_cut, next_mode, oneshot_state, set_aside  # noqa: F401
+from .oneshot_measure_episodes import TOLD, cut_text, last_cut, next_mode, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
 from .oneshot_publish import commented
 from .query import _lock as work_lock, hold
 
@@ -460,20 +460,6 @@ def repair(repo: str, fields: dict, fix: str = "measure"):
 
     text = fixing(oneshot_spec.saved(repo, oneshot={**fields, "fix": fix, "attempts": 0, "working": "build", "stopped": None}))
     return lambda: oneshot_build.send(repo, "build", text)
-
-
-def failure(record: dict) -> str:
-    if record.get("error"):
-        return record["error"]
-    bad = [f"{m['id']}={m['value']} (기준 {m['pass']['op']} {m['pass']['value']})" for m in failed_metrics(record)]
-    return "; ".join(filter(None, [ear_.failing(record), ", ".join(bad)])) or f"실측 명령이 {record.get('code')} 로 끝났다"
-
-
-def failed_metrics(record: dict) -> list[dict]:
-    """The metrics that failed the measurement: in the server's own, only those that need no person."""
-
-    return [m for m in record.get("metrics") or [] if not m["ok"]
-            and (record.get("mode") != "auto" or not m.get("person"))]
 
 
 def fixing(spec: dict) -> str:

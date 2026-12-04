@@ -77,6 +77,9 @@ def drive(request, service):
 
 
 if __name__ == "__main__":
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+
     def service(action, args):
         print(json.dumps({"action": action, "args": args}, allow_nan=False), flush=True)
         response = json.loads(input())

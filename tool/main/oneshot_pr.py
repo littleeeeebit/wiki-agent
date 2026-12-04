@@ -25,11 +25,12 @@ from pathlib import Path
 import yaml
 
 import android_owned
-from common import errorlog, masked, shell
+from common import errorlog, masked
 from wiki import slots_for
 
 from . import github_release, oneshot_build, oneshot_calls, oneshot_ci, oneshot_device, oneshot_needs, oneshot_spec
 from . import oneshot_owner_data, oneshot_publish, pr_text, release, release_desktop, specs
+from .oneshot_ci import ci_gate as ci_gate
 from .oneshot_profile import kinds_of
 from .query import ROOT
 
@@ -179,12 +180,6 @@ def workflows(path: Path) -> dict[str, str]:
 # The gate was proven in this machine's shell (`shell.launch`): PowerShell on Windows, bash elsewhere, and its commands
 # may be the platform's own (`gradlew.bat`, `xcrun`). The runner is of the same system, its default shell alike.
 RUNNER = {"win32": "windows-latest", "darwin": "macos-latest"}.get(sys.platform, "ubuntu-latest")
-
-
-def ci_gate(gate: str) -> str:
-    """The gate as the server's shell ran it: PowerShell's call operator before a quoted program (`shell.invoked`)."""
-
-    return shell.invoked(gate) if os.name == "nt" else gate
 
 
 def ci_file(path: Path, mode: str | None, gate: str, before: list[dict] = ()) -> bool:

@@ -3,7 +3,9 @@
 import re
 from pathlib import Path
 
-from . import oneshot, oneshot_measure_app, oneshot_repair_diagnostic as diagnostic, oneshot_spec
+from common import masked
+
+from . import oneshot, oneshot_owner_data, specs, oneshot_measure_app, oneshot_repair_diagnostic as diagnostic, oneshot_spec
 
 OUTCOME = "terminal_rejected"
 TARGET = "R112"
@@ -103,3 +105,24 @@ def close(repo: str, result: dict) -> dict:
             return spec
         return oneshot_spec.saved(repo, oneshot={"working": None, "terminal_result": result,
                                   "stopped": {"state": "build", "reason": OUTCOME, "detail": DETAIL}})
+
+
+def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool:
+    repo = spec["repo"]
+    blocks = specs.blocks(final)[1]
+    stopped = (spec["oneshot"].get("stopped") or {}).get("reason") == OUTCOME
+    if stopped or any(b["name"] == "terminal-report" for b in blocks):
+        try:
+            if why or len(blocks) != 1 or blocks[0]["name"] != "terminal-report" or not isinstance(blocks[0].get("value"), dict):
+                raise ValueError(why or "거부된 실행은 단독 terminal-report 로만 보고할 수 있습니다")
+            result = report(path, spec, blocks[0]["value"])
+            if problem := oneshot_owner_data.close(repo, oneshot_spec.store(repo), getattr(run, "token", None)):
+                raise ValueError(problem)
+            close(repo, result)
+        except (ValueError, OSError) as exc:
+            specs.note(run, masked(str(exc), hide))
+            if not stopped:
+                oneshot_spec.store(repo).stop("block", masked(str(exc), hide))
+        run.checked = True
+        return True
+    return False

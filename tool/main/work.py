@@ -533,14 +533,13 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     cached CLI of another role starts again, as for changed secrets.
     """
 
-    from . import oneshot_needs, release_repair, specs  # they import this module
+    from . import oneshot_listening, oneshot_needs, release_repair, specs  # they import this module
 
     spec = specs.owner(path)
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec)
-    from .oneshot_listening import adapter_env
     env = {**release_repair.unshared(spec).get("env", {}), **secrets, **({SECRETS_HELD: "1"} if hide else {}),
-           **(adapter_env() if (spec or {}).get("oneshot") else {}), **({"WIKI_AGENT_ROLE": role} if role else {})}
+           **(oneshot_listening.adapter_env() if (spec or {}).get("oneshot") else {}), **({"WIKI_AGENT_ROLE": role} if role else {})}
     # A refactoring card's work cell was fixed at its survey's start, a oneshot's at its run's: nothing moves it.
     if any(((spec or {}).get(k) or {}).get(f) for k, f in (("refactor", "roles"), ("oneshot", "models"))):
         model, effort, fast = spec["cell"]["model"], spec["cell"]["effort"], spec["cell"].get("fast", False)
