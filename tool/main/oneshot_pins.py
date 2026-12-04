@@ -1,0 +1,82 @@
+"""Contract pins shared by build verification and the turn-end routing hook."""
+
+import subprocess
+import time
+from pathlib import Path
+
+from common import errorlog
+
+from . import refactor_run, specs
+from .oneshot_profile import turn_stage
+
+
+def differences(path: Path, o: dict):
+    base = o["tests_head"]
+    if specs.sh(["git", "merge-base", "--is-ancestor", base, "HEAD"], path).returncode:
+        yield "", "", "", f"HEAD 가 계약 테스트 커밋 {base[:12]} 위에 있지 않다"
+        return
+    names = o["contract"]
+    # Compare in one batch on the usual clean turn; use individual reads for errors and long Windows commands.
+    before_ids, after_ids = [], []
+    if names and sum(len(base) + len(n) + 5 for n in names) < 12000:
+        old = specs.sh(["git", "rev-parse", *(f"{base}:{n}" for n in names)], path)
+        now = specs.sh(["git", "hash-object", "--", *names], path)
+        if not old.returncode and not now.returncode:
+            before_ids, after_ids = old.stdout.splitlines(), now.stdout.splitlines()
+    batch = len(before_ids) == len(after_ids) == len(names)
+    for i, name in enumerate(names):
+        if batch and before_ids[i] == after_ids[i]:
+            continue
+        try:
+            new = (path / name).read_bytes()
+        except OSError:
+            yield name, "", "", f"계약 테스트 `{name}` 가 없다 — 새 테스트는 새 파일에 쓴다"
+            continue
+        if batch:
+            before, after = before_ids[i], after_ids[i]
+        else:
+            old = specs.sh(["git", "rev-parse", "--verify", f"{base}:{name}"], path)
+            now = specs.sh(["git", "hash-object", "--", name], path)
+            if old.returncode or now.returncode:
+                yield name, "", "", f"계약 테스트 `{name}` 의 고정 내용을 확인할 수 없다"
+                continue
+            before, after = old.stdout.strip(), now.stdout.strip()
+            if before == after:
+                continue
+        blob = subprocess.run(["git", "cat-file", "blob", before], cwd=path, capture_output=True)
+        if blob.returncode:
+            yield name, "", "", f"계약 테스트 `{name}` 의 고정 내용을 읽을 수 없다"
+        elif not refactor_run.equivalent(name, blob.stdout, new):
+            yield name, before, after, f"계약 테스트 `{name}` 가 바뀌었다 — 계약 테스트와 그 설정은 고치지 않는다. 새 테스트는 새 파일에 쓴다"
+
+
+def pinned(path: Path, o: dict) -> str:
+    return next((why for _, _, _, why in differences(path, o)), "")
+
+
+def hold(path: Path, run, spec: dict) -> bool:
+    """Route verified content differences independently of the builder's reply or escalation history."""
+    from . import handoff
+
+    o = spec["oneshot"]
+    if turn_stage(o) not in ("build", "build-front") or not o.get("tests_head") or not o.get("contract"):
+        return False
+    past = spec.get("escalations") or []
+    try:
+        changed = list(differences(path, o))
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Routing is optional; the build's mandatory pin check still owns acceptance.
+        errorlog.record("oneshot-pin-routing", type(exc).__name__)
+        return False
+    if not changed or any(not after for _, _, after, _ in changed):
+        return False
+    reason = (f"고정 기준 {o['tests_head']}에서 변경된 파일을 계약 테스트 단계에서 검토합니다. "
+              "각 차이를 승인된 설계와 대조해 필요한 테스트 데이터 수정만 남기고, 그 밖의 차이는 복원하세요. "
+              "기존 검증 조건과 실측 요구를 유지하고 계약 테스트를 다시 검증하세요.")
+    changes = [{"id": name, "before": before, "after": after} for name, before, after, _ in changed]
+    entry = {"ts": time.time(), "rev": spec["rev"], "source": "pin-check", "turn": run.turn,
+             "escalation": {"condition": "구현 단계에서 고정된 계약 파일의 내용이 변경됐습니다"},
+             "answer": {"kind": "person", "proposed": "spec-update",
+                        "value": {"scope": "fixtures", "reason": reason, "changes": changes}}}
+    handoff.person(spec, run, [*past, entry], "고정된 계약 파일이 변경됐습니다. 계약 테스트 단계에서 검토할지 결정하세요.")
+    return True

@@ -169,12 +169,15 @@ function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<Spec
     if (editing === 'needed') shorten()
   }, [editing, shorten])
   return (
-    <section aria-label="상위 모델의 제안" className="flex flex-col gap-2 rounded-lg border border-wait/40 bg-card px-4 py-3">
+    <section aria-label={proposal.pin_conflict ? "고정 계약 테스트 검토" : "상위 모델의 제안"} className="flex flex-col gap-2 rounded-lg border border-wait/40 bg-card px-4 py-3">
       <p className="font-heading text-[15px] font-semibold">
-        {route[0]}</p>
+        {proposal.pin_conflict ? '서버가 고정된 계약 파일의 변경을 발견했습니다' : route[0]}</p>
       <p className="text-muted-foreground">
-        구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. {route[1]}
+        {proposal.pin_conflict ? '적용하면 계약 테스트 단계에서 아래 파일의 차이를 검토하고 승인된 설계에 맞게 검증합니다.' :
+          <>구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. {route[1]}</>}
       </p>
+      {proposal.pin_details && <details><summary>검토할 전체 파일과 내용 해시</summary>
+        <pre className="max-h-80 overflow-auto whitespace-pre-wrap">{proposal.pin_details}</pre></details>}
       {(editing === 'needed' || editing === 'running') && <p role="status">설계 모델이 제안을 줄이고 원문과 대조하고 있습니다.</p>}
       {editing === 'failed' && <p role="alert">원문을 유지했습니다. {proposal.edit_error}</p>}
       {(editing === 'failed' || (editing === 'needed' && fault)) &&
@@ -182,7 +185,7 @@ function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<Spec
       {editing === 'ready' && <details><summary>설계 모델 수정 전 원문 보기</summary>
         <pre className="max-h-80 overflow-auto whitespace-pre-wrap">{proposal.original}</pre></details>}
       {editing === 'ready' && draft !== null && <Btn onClick={() => setDraft(null)}>설계 모델 수정본 보기</Btn>}
-      <textarea aria-label="적용할 설계 변경" rows={8} value={text} disabled={busy}
+      <textarea aria-label={proposal.pin_conflict ? '검토할 계약 파일' : '적용할 설계 변경'} rows={8} value={text} disabled={busy} readOnly={proposal.pin_conflict}
         className="w-full resize-y rounded border border-border bg-background p-2" onChange={e => setDraft(e.target.value)} />
       <span aria-live="polite">{length} / {limit}자{length > limit && draft !== null && " · 적용할 변경만 남겨 주세요"}</span>
       <span>

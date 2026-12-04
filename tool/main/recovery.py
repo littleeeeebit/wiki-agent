@@ -6,7 +6,7 @@ in a pull request requires research before the next correction turn. The
 barrier is `loop.corrected`: it asks `prepared` before any correction goes
 out, and nothing sends an ordinary fix while an issue's research is owed.
 
-The research is one bounded read-only turn with web tools, on the work cell's
+The research is one bounded read-only turn with web tools, on the spec author's
 model, within the settings' limits (`SETTINGS`: 10 minutes, 40 calls, 200k
 tokens unless changed). Its page is written and committed in the task's
 worktree before the fix, as a draft; the fix records the observed result on
@@ -34,7 +34,7 @@ from common.budget import Budget, Cancelled, Exhausted
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from . import planning, specs
+from . import handoff, planning, specs
 from .query import ROOT
 
 PROMPT = (ROOT / "tool/prompts/recovery-research.md").read_text(encoding="utf-8")
@@ -279,7 +279,8 @@ def asked(spec: dict, key: str, s: dict) -> str:
     rounds = loop.counted(spec)
     t = s["trigger"]
     lines = [f"Review research for issue `{key}` ({t['kind']}, rounds {t['rounds']}), "
-             f"cycle {s['active']['cycle']} of {CYCLES}.", "", "## The finding as the reviews raised it", ""]
+             f"cycle {s['active']['cycle']} of {CYCLES}.", "", "## Task specification", specs.brief(spec),
+             "## The finding as the reviews raised it", ""]
     for r in rounds:
         for f in r.get("items") or []:
             if issue_of(f) == key and f["grade"] in SERIOUS:
@@ -372,7 +373,18 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
     budget = Budget(seconds=max(0.0, limits["seconds"] - spent["seconds"]),
                     calls=max(0, limits["calls"] - spent["calls"]), candidates=0,
                     tokens=max(0, limits["tokens"] - spent["tokens"]), cancel=lp.halt)
-    chosen = spec.get("cell") or {}
+    active = s["active"]
+    if chosen := handoff.author_of(spec):
+        source = "spec_author"
+    elif chosen := ((spec.get("planning") or {}).get("roles") or {}).get("planner"):
+        source = "planner"
+    elif chosen := active.get("researcher"):
+        source = active["researcher_source"]
+    else:
+        chosen, source = handoff.configured(spec), "project_settings"
+    if not chosen:
+        halt(lp, {key: s}, "host", "재조사를 맡을 명세 작성 모델을 찾지 못했다. 명세 모델 설정을 확인한 뒤 [계속] 한다")
+        return False
     text = asked(spec, key, s)
     found = None
     for attempt in range(2):
@@ -383,18 +395,17 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
             return False
         except Cancelled:
             return False
-        s["active"]["inflight"] = True
-        charge(lp, key, s, calls=s["spent"]["calls"] + 1)
         chat = ChatSession(path, tools=TOOLS, system=PROMPT, model=chosen.get("model") or None,
                            effort=chosen.get("effort") or None)
+        active.update(inflight=True, researcher=chosen, researcher_source=source, research_cell=chat.id)
+        charge(lp, key, s, calls=s["spent"]["calls"] + 1)
         started = time.monotonic()
-        expired = threading.Event()
         run = lp.run = planning.opened(path, chat)
         if lp.halt.is_set():
             run.halt.set()
 
         def expire() -> None:
-            expired.set()
+            run.deadline_error = f"리서치 시간 한도({limits['seconds']:g}초)에 도달했다. 한도를 늘린 뒤 [계속]을 누르면 된다."
             run.halt.set()
             chat.stop(run.halt)
 
@@ -421,8 +432,8 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
                accepted=bool(s["spent"].get("accepted")) and known)
         if lp.halt.is_set():
             return False
-        if expired.is_set():
-            halt(lp, {key: s}, "deadline", "리서치 시간 한도에 닿아 턴을 끊었다 — 한도를 늘려 [계속] 한다")
+        if run.deadline_error:
+            halt(lp, {key: s}, "deadline", run.deadline_error)
             return False
         if cut:
             halt(lp, {key: s}, "host", "리서치 턴을 멈췄다 — [계속] 하면 같은 사이클의 리서치를 다시 돈다")
