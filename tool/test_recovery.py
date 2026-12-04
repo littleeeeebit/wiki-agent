@@ -17,7 +17,8 @@ from unittest.mock import patch
 
 import pytest
 
-from main import loop, recovery, specs
+from agent.chat_events import Event
+from main import loop, recovery, specs, work
 from test_loop import (CLEANED, GATE, Reviewer, allow, commit, denied, fixed, git, meta, pr_spec, template,  # noqa: F401
                        waited, world)
 from test_main import client, no_machine_settings  # noqa: F401 — the fixture is autouse
@@ -289,6 +290,24 @@ def test_a_cut_turn_s_spend_is_unknown_until_the_person_accepts_it(world):
 def cut_turn(text, halt):
     halt.set()   # `/api/work/stop` on the research turn, after its answer was complete
     return researched()
+
+
+def test_research_deadline_reaches_the_live_turn_and_transcript(world, monkeypatch):
+    limits = {**LIMITS, "seconds": 0.5}
+    lp, spec = correcting(world, "deadline", {"F1": {**recovery.fresh("F1"), "limits": limits}})
+    path = Path(spec["worktree"])
+
+    def interrupted(self, text, halt):
+        assert halt.wait(5)
+        yield Event("error", '프로세스가 닫혔다. [claude-code:unrecognized_model] {"model":"deepseek-flash"}')
+
+    monkeypatch.setattr(Host, "say", interrupted)
+    _, after = prepared(lp, spec)
+    state = after["recovery"]["F1"]
+    assert state["phase"] == "deadline" and state["spent"]["unknown"] and state["spent"]["calls"] == 1
+    error = work._runs[str(path)].events[-1]
+    assert error["kind"] == "error" and "시간 한도" in error["text"] and "0.5초" in error["text"]
+    assert work.recall(path)[-1]["error"] == error["text"] and error["text"] in after["stopped"]["detail"]
 
 
 @pytest.mark.parametrize("reply, phase", [((researched(), False, {"in": 1, "out": 1}), "web_unavailable"),

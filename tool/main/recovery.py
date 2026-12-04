@@ -388,13 +388,12 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
         chat = ChatSession(path, tools=TOOLS, system=PROMPT, model=chosen.get("model") or None,
                            effort=chosen.get("effort") or None)
         started = time.monotonic()
-        expired = threading.Event()
         run = lp.run = planning.opened(path, chat)
         if lp.halt.is_set():
             run.halt.set()
 
         def expire() -> None:
-            expired.set()
+            run.deadline_error = f"리서치 시간 한도({limits['seconds']:g}초)에 도달했다. 한도를 늘린 뒤 [계속]을 누르면 된다."
             run.halt.set()
             chat.stop(run.halt)
 
@@ -421,8 +420,8 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
                accepted=bool(s["spent"].get("accepted")) and known)
         if lp.halt.is_set():
             return False
-        if expired.is_set():
-            halt(lp, {key: s}, "deadline", "리서치 시간 한도에 닿아 턴을 끊었다 — 한도를 늘려 [계속] 한다")
+        if run.deadline_error:
+            halt(lp, {key: s}, "deadline", run.deadline_error)
             return False
         if cut:
             halt(lp, {key: s}, "host", "리서치 턴을 멈췄다 — [계속] 하면 같은 사이클의 리서치를 다시 돈다")
