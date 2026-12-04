@@ -94,3 +94,15 @@ def test_unbound_or_changed_evidence_never_closes_the_turn(field):
     with pytest.raises(ValueError):
         terminal.report(tree, spec)
     assert "terminal_result" not in oneshot_spec.spec_of("budget")["oneshot"]
+
+
+def test_packaged_terminal_report_checks_the_retained_approval_digest(field, monkeypatch):
+    tree, reference, _ = field
+    retained = reference.with_name("approved-ranges.json")
+    retained.write_bytes(diagnostic.RANGES.read_bytes())
+    monkeypatch.setattr(diagnostic, "RANGES", tree / "absent-in-package.json")
+    spec = oneshot_spec.spec_of("budget")
+    assert terminal.report(tree, spec)["outcome"] == terminal.OUTCOME
+    retained.write_bytes(retained.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="SHA-256"):
+        terminal.report(tree, spec)

@@ -87,15 +87,20 @@ def install(path: Path, content: bytes) -> None:
         part.unlink(missing_ok=True)
 
 
+def approved_ranges(local_ranges: Path) -> Path:
+    source = RANGES if RANGES.exists() else local_ranges
+    if not oneshot_kept.plain(source) or digest(source) != RANGES_SHA256:
+        raise ValueError(f"T156 승인 자료의 SHA-256이 다릅니다 · {source}")
+    return source
+
+
 def authority(data: Path, spec: dict) -> tuple[dict, Path]:
     if not any(t.get("ts") == APPROVAL and t.get("text") == "Authorize bounded WeSep"
                for t in spec["oneshot"].get("told", [])):
         raise ValueError("T156 기존 WeSep 승인 기록을 확인할 수 없습니다")
     local_ranges = data / "background-recovery" / "approved-ranges.json"
-    source = RANGES if RANGES.exists() else local_ranges
+    source = approved_ranges(local_ranges)
     approved = load(source)
-    if digest(source) != RANGES_SHA256:
-        raise ValueError(f"T156 승인 자료의 SHA-256이 다릅니다 · {source}")
     descriptor = data / "recovery-authorization.json"
     if descriptor.exists():
         auth = load(descriptor)

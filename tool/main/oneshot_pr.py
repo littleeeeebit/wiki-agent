@@ -275,7 +275,11 @@ def readied(path: Path, run, spec: dict, final: str) -> str:
     if android and (why := oneshot_device.cleared(path, o["device"])):   # the gate makes the APK frozen below
         return why
     env = oneshot_build.built_env(spec)   # read once: the freeze scan below looks for exactly these values
-    verdict = oneshot_build.judged(path, run, spec, ran, env, expect=checked)
+    try:
+        commands = [oneshot_build.run_as(command, o, path) for command in ran]
+    except ValueError as exc:
+        return str(exc)
+    verdict = oneshot_build.judged(path, run, spec, commands, env, expect=checked)
     if not verdict["ok"]:
         return f"최종 게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     # Each file S8 attaches, frozen before a later command can rebuild it: the APK the gate built, and the

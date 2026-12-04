@@ -52,9 +52,9 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
             or observed.get("t129") != "not_run" or receipt.get("diagnostic_sha256") != diagnostic.digest(proof)
             or build.get("candidate_id") != candidate or build.get("build_id") != diagnostic.build_id(path)):
         raise ValueError("현재 빌드와 일치하는 서버의 T156 거부 기록이 필요합니다")
-    approved = diagnostic.load(diagnostic.RANGES)
-    source, auth = approved["source_sha256"], approved["authorization_id"]
     data = app / "data/background-recovery"
+    approved = diagnostic.load(diagnostic.approved_ranges(data / "approved-ranges.json"))
+    source, auth = approved["source_sha256"], approved["authorization_id"]
     reference = data / f"reference-acquisition-{source}.json"
     ledger = diagnostic.load(reference)
     record = Path(ledger.get("record_path") or "").resolve()
