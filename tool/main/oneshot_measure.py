@@ -72,6 +72,12 @@ def kept(spec: dict) -> dict:
 
 
 def has(spec: dict, x: dict) -> bool:
+    if x.get("resolve"):
+        from .oneshot_episode_listen import history
+        try:
+            return bool(history(spec))
+        except (ValueError, OSError):
+            return False
     if x["kind"] == "secret":
         try:
             return release.secret_read(oneshot_needs.name(spec["repo"], x["env"])) is not None
@@ -103,6 +109,12 @@ def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict
             env.pop(x["env"], None)
             if value:
                 env[x["env"]] = secrets[x["env"]] = value
+        elif x.get("resolve"):
+            from .oneshot_episode_listen import history
+            value = history(spec)["url"]
+            if (kept(spec).get(x["env"]) or {}).get("value") not in (None, "", value):
+                raise ValueError("등록한 에피소드 입력이 기존 dub13 기록의 원본과 다릅니다")
+            env[x["env"]] = texts[x["env"]] = value
         elif value := (kept(spec).get(x["env"]) or {}).get("value"):
             env[x["env"]] = texts[x["env"]] = value
     # A value the server holds under a credential's name is masked as well, though no input names it: a script
@@ -313,6 +325,12 @@ def measure(repo: str, mode: str | None = None) -> None:
         if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
             found = {k: v for k, v in found.items() if k != "input_error"} \
                 | {"error": "; ".join(filter(None, [found.get("error"), seen])), "watch": seen}
+        for episode in record.get("episodes", []):
+            if folder := episode.get("folder"):
+                kept = out.parent / folder
+                for name in clips_of(kept, hide):
+                    (out / "clips").mkdir(exist_ok=True)
+                    shutil.copyfile(kept / "clips" / name, out / "clips" / f"{episode['id']}-{name}")
         record |= found | {"clips": clips_of(out, hide), "code": code}
         if bad := [e["id"] for e in record.get("episodes") or [] if not e["ok"]]:
             record["episode"] = bad[0]   # where it stopped: the next measurement starts there

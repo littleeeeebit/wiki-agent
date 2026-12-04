@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from agent import cli_command
 from common import errorlog
-from common.paths import PACKAGED, RAW
+from common.paths import PACKAGED, RAW, release as packaged_release
 
 from . import channels, mobile
 from .channels import WIKI
@@ -52,7 +52,7 @@ def ancestor(older: str, newer: str) -> bool:
     return git("merge-base", "--is-ancestor", older, newer).returncode == 0
 
 
-STARTED = "" if PACKAGED else git("rev-parse", "HEAD").stdout.strip()
+STARTED = packaged_release().get("revision", "") if PACKAGED else git("rev-parse", "HEAD").stdout.strip()
 # `나중에` outlives the window: the app's page gets a new port, so a new
 # browser storage, every time it opens.
 LATER = RAW / "update-later"

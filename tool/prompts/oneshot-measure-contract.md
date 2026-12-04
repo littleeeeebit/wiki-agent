@@ -208,6 +208,18 @@ script drives, so the window shows what the script does.
      run's measurements, so the original never passes through the
      product's code. Leave `source` out when there is no original (speech
      made from text): the ear then hears the output alone.
+   - For distinct originals use top-level `listen.version: 2`, common `what` and
+     `output`, and `episodes[].listen.source: {"input":"M4","start_s":0}`.
+     Each episode may replace the whole source and its output path. Each receives
+     a fresh `{out}`. When the origin depends on live capture, set `start_s` to
+     `{"artifact":"listen-source.json","field":"start_s"}`. The host starts an independent
+     video and audio recording before invoking the episode. Publish `{out}/listen-output.json`
+     with `state: "ready"`, the run_id, episode_id, candidate, input_id and input_value from
+     `JSON.parse(process.env.ONESHOT_LISTEN_CONTEXT)`, the whole output's relative path and SHA-256
+     under `output`, and an ordered `files` array of retained video fragments (relative path,
+     SHA-256 under `sha256`, integer `seq`). The host matches decoded scenes and writes the
+     verified source coordinate. In Node contracts import `consumeListeningEpisode` from the
+     absolute module path supplied in `ONESHOT_LISTEN_CONSUMER_MODULE`.
    - Optional, beside the output: `{out}/listen/speakers.json`
      (`{"speakers": [{"name": "Gigi", "gender": "여성", "at": 75.0}]}`, who
      speaks as the script knows it without the owner marking anything; a

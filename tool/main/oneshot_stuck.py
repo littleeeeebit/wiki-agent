@@ -8,16 +8,18 @@ are taken in at once rather than after it.
 
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from . import oneshot, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
+from . import oneshot, oneshot_contract, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
 
 router = APIRouter()
 
 # The proposal is the server's own composition, not the owner's typing: a longer bound than `MAX_TELL`, still one
 # the design turn reads whole.
-MAX_PROPOSAL = 3 * oneshot_tell.MAX_TELL
+MAX_PROPOSAL = 30_000
 
 
 def word(spec: dict, value: dict) -> str:
@@ -55,8 +57,14 @@ def proposal(spec: dict) -> dict | None:
         return None
     if any(w.get("ts", 0) >= last["ts"] for w in o.get("told") or []):   # the owner answered it with a word
         return None
+    binding = None
     try:
         text = word(spec, answer["value"]).strip()
+        if answer["value"].get("scope") == "timing":
+            test, resolved = oneshot_contract.proposed_binding(spec, answer["value"].get("timing"))
+            binding = {"test": test, **resolved}
+            name = next(t["test_name"] for t in o["design"]["tests"] if t["id"] == test)
+            text += f"\n\n{test} · {resolved['classname']}::{name} · {resolved['file']} → {resolved['episode']}"
     except ValueError as exc:
         text = ""
         condition = str(exc)
@@ -80,6 +88,8 @@ def proposal(spec: dict) -> dict | None:
         else:
             edit = {"editing": "needed"}
     return {"ts": last["ts"], "text": text, "limit": MAX_PROPOSAL, "condition": condition, **edit,
+            "scope": answer["value"].get("scope", "design"),
+            **({"binding": binding} if binding else {}),
             "fixtures_only": answer["value"].get("scope") == "fixtures" and bool(answer["value"].get("changes")),
             "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or new_builder)}
 
@@ -97,6 +107,36 @@ class EditRequest(BaseModel):
     retry: bool = False
 
 
+class Timing(BaseModel):
+    test: str
+    episode: str
+    confirmed: dict | None = None
+
+
+@router.post("/api/oneshot/spec/{repo}/timing")
+def timing(repo: str, body: Timing) -> dict:
+    """Preview the pinned identity for an existing run. Applying requires echoing this revision's preview."""
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        try:
+            test, bound = oneshot_contract.proposed_binding(spec, {"test": body.test, "episode": body.episode})
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        case = next(t for t in o["design"]["tests"] if t["id"] == test)
+        binding = {"test": test, **bound}
+        preview = {**binding, "name": case["test_name"], "design_head": o.get("design_head"),
+                   "tests_head": o.get("tests_head")}
+        if body.confirmed is None:
+            return {"binding": preview}
+        if preview != body.confirmed:
+            raise HTTPException(409, "확인한 검사 또는 설계가 달라졌습니다. 다시 읽어 주세요")
+        if case.get("after_measure") == bound:
+            return {"binding": preview, "applied": True}
+        text = f"{test} · {bound['classname']}::{case['test_name']} · {bound['file']} 검사를 {bound['episode']} 실측 후에 실행합니다."
+        return oneshot_tell.take(repo, text, contract=True, binding=binding)
+
+
 @router.post("/api/oneshot/spec/{repo}/proposal/shorten")
 def shorten(repo: str, body: EditRequest) -> dict:
     oneshot_proposal_edit.schedule(repo, body.ts, retry=body.retry)
@@ -109,6 +149,8 @@ def apply(repo: str, body: Shown) -> dict:
         shown = proposal(oneshot_spec.spec_of(repo))
         if shown is None or shown["ts"] != body.ts:
             raise HTTPException(409, "화면의 제안이 지금 것이 아니다 — 새로 읽어라")
+        if shown.get("scope") == "timing" and body.text is None:
+            raise HTTPException(409, "고정된 검사와 에피소드를 확인하고 표시된 제안을 승인하세요")
         text = (shown["text"] if body.text is None else body.text).strip()
         if not text:
             raise HTTPException(400, "적용할 설계 변경을 적어 주세요")
@@ -122,7 +164,16 @@ def apply(repo: str, body: Shown) -> dict:
             if text == shown["text"] and shown.get("edit_error"):
                 raise HTTPException(409, f"원문을 유지했습니다. 설계 모델에 다시 요청할 수 있습니다. {shown['edit_error']}")
             raise HTTPException(409, f"제안이 {MAX_PROPOSAL}자를 넘는다 — 줄여서 설계 변경으로 보내라")
-        return oneshot_tell.take(repo, text, contract=True,
+        scope = shown.get("scope") if text == shown["text"] else "design"
+        if scope == "maintenance":
+            from . import update
+            state = oneshot_spec.spec_of(repo)["oneshot"]
+            stop = {"reason": "maintenance", "state": state["stage"], "detail": text, "server": update.STARTED}
+            return oneshot_spec.view(oneshot_spec.saved(repo, oneshot={"stopped": stop, "told": [
+                *(state.get("told") or []), {"text": text, "ts": time.time(), "stage": state["stage"]}]}))
+        return oneshot_tell.take(repo, text, contract=scope != "plan",
+                                 **({"plan_only": True} if scope == "plan" else {}),
+                                 **({"binding": shown["binding"]} if shown.get("binding") and text == shown["text"] else {}),
                                  fixtures_only=shown["fixtures_only"] and text == shown["text"])
 
 

@@ -72,7 +72,7 @@ def test_applying_the_proposal_sends_it_as_a_contract_word_and_the_stopped_run_r
 
 def test_an_overlong_legacy_proposal_can_be_edited_without_losing_the_contract_turn(world):  # noqa: F811
     at("build", stopped={"reason": "block", "detail": "held"})
-    held(1000.0, done=["x" * 12001])
+    held(1000.0, done=["x" * (oneshot_stuck.MAX_PROPOSAL + 1)])
     with patch.object(oneshot_stuck.oneshot_proposal_edit, "schedule") as schedule:
         assert oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000))["proposal"]["editing"] == "needed"
         schedule.assert_called_once_with("budget", 1000)
@@ -89,6 +89,85 @@ def test_a_delta_preserves_a_real_edit_with_the_same_requirement_id():
     text = oneshot_stuck.word({"done": ["R7: old"]}, {"reason": "evidence", "done": ["R8: noisy restatement"],
                               "changes": [{"id": "R7", "before": "old", "after": "new"}]})
     assert "R7: old → new" in text and "R8" not in text
+
+
+def test_timing_is_resolved_from_pinned_case_then_saved_through_retell(world):  # noqa: F811
+    import subprocess
+    from main import oneshot_contract as contract
+    test = sheet.parsed(DESIGN)["tests"][0]
+    pin = ["suite", test["test_name"], "contract.py"]
+    plan = world / ".wiki/measure.json"
+    plan.parent.mkdir(exist_ok=True)
+    plan.write_text('{"episodes":[{"id":"audio"}]}', encoding="utf-8")
+    subprocess.run(["git", "add", ".wiki/measure.json"], cwd=world, check=True)
+    subprocess.run(["git", "commit", "-m", "episode"], cwd=world, check=True)
+    timing = {"test": test["id"], "episode": "audio"}
+    at("build", cases=[pin, pin])
+    with pytest.raises(ValueError, match="2개"):
+        contract.proposed_binding(oneshot_spec.spec_of("budget"), timing)
+    at("build", cases=[pin], stopped={"reason": "block"})
+    request = oneshot_stuck.Timing(**timing)
+    preview = oneshot_stuck.timing("budget", request)["binding"]
+    assert preview["name"] == pin[1] and preview["file"] == pin[2]
+    with pytest.raises(HTTPException, match="다시 읽어"):
+        oneshot_stuck.timing("budget", oneshot_stuck.Timing(**timing, confirmed={**preview, "file": "old.py"}))
+    held(1000)
+    spec = oneshot_spec.spec_of("budget")
+    spec["escalations"][-1]["answer"]["value"].update(scope="timing", timing=timing, changes=[
+        {"id": test["id"], "before": "ordinary gate", "after": "after audio"}])
+    specs.save(spec)
+    shown = oneshot_stuck.proposal(spec)
+    assert "suite" in shown["text"] and "contract.py" in shown["text"]
+    with patch.object(oneshot_spec, "start"):
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000, text=shown["text"]))
+    sent, commits, asked = retold(sheet.parsed(DESIGN), REQS, cases=[pin], pending=o()["tell_pending"])
+    assert commits and not asked and sent == [("budget", "tests", "TESTS")]
+    spec = oneshot_spec.spec_of("budget")
+    assert contract.deferred(spec["oneshot"]) == {tuple(pin): "audio"}
+    block = sheet.table("webapp")["tests"][0]
+    changed = oneshot_tell.by_change(spec, {block: [{**test, "then": "edited"}]}, "webapp")
+    assert changed[block][0]["after_measure"]["episode"] == "audio"
+
+
+@pytest.mark.parametrize("scope", ["plan", "maintenance"])
+def test_measurement_proposals_go_to_the_responsible_stage(world, scope):  # noqa: F811
+    at("build", stopped={"reason": "block"})
+    held(1000)
+    spec = oneshot_spec.spec_of("budget")
+    spec["escalations"][-1]["answer"]["value"].update(scope=scope, changes=[
+        {"id": "episode-listening", "before": "single source", "after": "per episode"}])
+    specs.save(spec)
+    with patch.object(oneshot_spec, "start"):
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000))
+    if scope == "plan":
+        sent, commits, asked = retold(sheet.parsed(DESIGN), REQS, pending=o()["tell_pending"])
+        assert sent == [("budget", "build", "BUILD")] and not commits and not asked
+    else:
+        assert o()["stopped"]["reason"] == "maintenance" and not o().get("tell_pending")
+        with pytest.raises(HTTPException, match="유지보수"):
+            oneshot_spec.resume("budget")
+
+
+@pytest.mark.parametrize("scope,target", [("fixtures", "recovery_authorization"), ("plan", "episode-listening")])
+def test_same_checkout_and_target_reuse_the_stored_decision(world, scope, target):  # noqa: F811
+    import subprocess
+    from main import handoff
+    from test_handoff import ESCALATION, Run, block
+    at("build", models={"spec": {"model": "opus"}})
+    oneshot_spec.saved("budget", author={"model": "opus"})
+    raw = block("escalation", {**ESCALATION, "target": target, "scope": scope})
+    answer = block("spec-update", {"scope": scope, "reason": "approved requirement",
+                   "changes": [{"id": target, "before": "old", "after": "new"}]})
+    with patch.object(handoff, "ask", return_value=answer) as ask:
+        for n in range(3):
+            if n == 2:
+                subprocess.run(["git", "commit", "--allow-empty", "-m", "new candidate"], cwd=world, check=True)
+            oneshot_spec.saved("budget", oneshot={"working": "build", "stopped": None})
+            handoff.escalated(world, world, Run(), oneshot_spec.spec_of("budget"), raw)
+            fresh = oneshot_spec.spec_of("budget")
+            assert oneshot_stuck.proposal(fresh)["scope"] == scope
+            assert ask.call_count == (2 if n == 2 else 1)
+            assert ("reused" in fresh["escalations"][-1]) == (n == 1)
 
 
 @pytest.mark.parametrize("manual", [False, True])

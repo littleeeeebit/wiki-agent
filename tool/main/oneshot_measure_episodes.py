@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 from common import errorlog, masked
 
 from . import oneshot_build, oneshot_contract, oneshot_logs, oneshot_measure_app as product, oneshot_spec, oneshot_state, specs
-from .oneshot_kept import RUNNING, SCRIPT_LOG, plain, strict
+from .oneshot_kept import RUNNING, SCRIPT_LOG, plain, removed, strict, written
 
 
 def next_mode(o: dict) -> str:
@@ -68,8 +69,6 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
 
     episodes = plan["episodes"]
     first = first_episode(o, plan, how)
-    command = oneshot_build.run_as(plan["measure"]["command"].replace(
-        "{out}", oneshot_build.literal(raw.as_posix())), o, tree)
     record |= {"from": episodes[first]["id"], "episodes": []}
     code, texts, cut, ran, merged = None, [], None, [], {"metrics": {}, "notes": []}
     # What the program does is watched in every round (`oneshot_state`); the whole-tree stop only in the server's
@@ -79,40 +78,76 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     if bindings:
         record["tests_head"] = o["tests_head"]
     for e in episodes[first:]:
+        # Version two gives each producer a fresh output directory, including on a retry of the same HEAD.
+        episodic = "listen" in e
+        output = Path(tempfile.mkdtemp(dir=raw.parent, prefix=f"{raw.stem}-{e['id']}-", suffix=".raw")) if episodic else raw
+        command = oneshot_build.run_as(plan["measure"]["command"].replace(
+            "{out}", oneshot_build.literal(output.as_posix())), o, tree)
         RUNNING[repo].update(cut=time.time(), episode=e["id"])   # when the episode began
         # No bound on how long it works (owner, 2026-12-01): only `minutes` with no output at all is a hang, and
         # a failed or stopped task, or nothing at all happening, is a stop (`oneshot_state.Watch`).
-        code, said, cut = specs.gate(command, tree, halt, env={**env, product.EPISODE: e["id"]}, timeout=math.inf,
-                                     idle=e["minutes"] * 60, hide=hide, log=raw / SCRIPT_LOG.format(e["id"]),
-                                     stalled=oneshot_state.Watch(members, halt.data, tree=how == "auto")
-                                     if members else None)
+        launch_env = {**env, product.EPISODE: e["id"]}
+        if episodic:
+            launch_env.update(ONESHOT_LISTEN_RUN=output.name, ONESHOT_LISTEN_HEAD=o["built_head"])
+        episode = {"id": e["id"], "ok": False}
+        record["episodes"].append(episode)
+        ok, said, cut, code = False, "", None, None
+
+        def run_product():
+            nonlocal code, said, cut, ok
+            code, said, cut = specs.gate(command, tree, halt, env=launch_env, timeout=math.inf,
+                                         idle=e["minutes"] * 60, hide=hide, log=raw / SCRIPT_LOG.format(e["id"]),
+                                         stalled=oneshot_state.Watch(members, halt.data, tree=how == "auto")
+                                         if members else None)
+            found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
+            judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
+            ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes"}) and all(m["ok"] for m in judged)
+            episode["ok"] = ok
+            if episodic and plain(output / "report.json"):
+                written(raw / "report.json", (output / "report.json").read_text(encoding="utf-8"))
+            return ok
+
+        def run_checks():
+            nonlocal ok, cut
+            pins = [k for k, eid in bindings.items() if eid == e["id"]]
+            if ok and pins:
+                try:
+                    evidence = {"ONESHOT_EVIDENCE_DIR": str(output.resolve()), "ONESHOT_EVIDENCE_HEAD": o["built_head"],
+                                product.EPISODE: e["id"]}
+                    results = oneshot_build.junit(tree, SimpleNamespace(halt=halt), oneshot_spec.spec_of(repo), o["runner"], evidence)
+                    episode["contract_results"] = [{"case": list(row[:3]), "outcome": row[3]} for row in results
+                                                   if tuple(row[:3]) in pins]
+                    why = oneshot_contract.green(pins, results)
+                except (ValueError, OSError) as exc:
+                    why = masked(str(exc), hide) or "실측 후 계약 검사 실패"
+                if why:
+                    ok, cut = False, why
+                episode.update(ok=ok, contracts=[list(k) for k in pins], contracts_passed=ok,
+                               **({"contract_error": why} if why else {}))
+            return ok
+
+        try:
+            if episodic:
+                from .oneshot_episode_listen import listen_episode
+                why = listen_episode(repo, output, plan, e, episode, launch_env, halt, hide, record, tree,
+                                     run_product, run_checks)
+                if why:
+                    ok, cut = False, masked(why, hide)
+                    episode.update(ok=False, error=cut)
+            else:
+                run_product()
+                run_checks()
+        finally:
+            if episodic and (why := removed(output)):
+                raise OSError(why)
         texts.append(f"[{e['id']}]\n{(said or '').strip()}")
         ran.append(e["id"])
-        found = report_of(raw, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
-        judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
-        ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes"}) and all(m["ok"] for m in judged)
-        episode = {"id": e["id"], "ok": ok}
-        pins = [k for k, eid in bindings.items() if eid == e["id"]]
-        if ok and pins:
-            try:
-                evidence = {"ONESHOT_EVIDENCE_DIR": str(raw.resolve()), "ONESHOT_EVIDENCE_HEAD": o["built_head"],
-                            product.EPISODE: e["id"]}
-                results = oneshot_build.junit(tree, SimpleNamespace(halt=halt), oneshot_spec.spec_of(repo), o["runner"], evidence)
-                why = oneshot_contract.green(pins, results)
-            except (ValueError, OSError) as exc:
-                why = masked(str(exc), hide) or "실측 후 계약 검사 실패"
-            if why:
-                ok, cut = False, why
-            episode.update(ok=ok, contracts=[list(k) for k in pins], contracts_passed=ok)
-        record["episodes"].append(episode)
         if not folded(raw, merged, e["id"]) or not ok:
             break
     if not (raw / "report.json").exists():   # what was measured, as one report to keep
         (raw / "report.json").write_text(json.dumps({"metrics": merged["metrics"], "notes": "\n".join(
             merged["notes"])}, ensure_ascii=False), encoding="utf-8")
     return code, "\n\n".join(texts), cut, ran
-
-
 # -- A measurement that ends without a verdict (owner, 2026-12-02: a cause is never unknown) ---------------
 
 TOLD = "주인이 결함을 보고해 실측을 끊고 빌드 에이전트의 수리로 넘겼다"

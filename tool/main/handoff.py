@@ -253,10 +253,7 @@ def question(spec: dict, escalation: dict) -> str:
     from . import specs
     instructions = ""
     if (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
-        from .oneshot_stuck import MAX_PROPOSAL
-        instructions = (f" This is an unfinished oneshot. Aim for {MAX_PROPOSAL} characters for the reason and "
-                        "the changed items together. Include every condition even if this takes more space; "
-                        "the design model edits oversized proposals separately. Read the approved contract under docs/design.")
+        instructions = " This is an unfinished oneshot. Read the approved contract under docs/design."
         if past := spec.get("escalations"):
             last = past[-1]
             prior = {"conflict": (last.get("escalation") or {}).get("conflict"),
@@ -346,6 +343,22 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         return ended(spec, run, "`escalation` 블록은 conflict·where·question 을 담은 JSON 객체 하나여야 한다")
     author, past = author_of(spec) or configured(spec), spec.get("escalations") or []
     entry = {"ts": time.time(), "rev": spec["rev"], "escalation": value}
+    if (o := spec.get("oneshot") or {}).get("stage") not in (None, "done") and isinstance(value.get("target"), str) \
+            and value["target"].strip() and value.get("scope") in ("plan", "fixtures", "timing", "design", "maintenance"):
+        head = specs.sh(["git", "rev-parse", "HEAD"], path)
+        if not head.returncode and not specs.dirty(path):
+            entry["conflict_key"] = [value["target"], value["scope"], head.stdout.strip(), o.get("tests_head"),
+                                     o.get("design_head"), spec["rev"], o.get("models", {}).get("spec")]
+            if value["scope"] == "maintenance":
+                from . import update
+                entry["conflict_key"].append(update.STARTED)
+            prior = next((e for e in reversed(past) if e.get("conflict_key") == entry["conflict_key"]
+                          and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
+            if prior and prior.get("answer", {}).get("value"):
+                previous = prior["answer"]
+                reason = previous["value"].get("text") or previous["value"].get("reason", "")
+                return person(spec, run, [*past, {**entry, "answer": previous, "reused": prior["ts"]}],
+                              f"같은 {value['target']} 충돌이 같은 개정에서 반복됐습니다. 이전 결정: {reason}")
     # A record with an empty model is the CLI's default the spec was written on; no record is an older card.
     # No count of the author's answers stops the task: a cap of two per revision and four in a row kept
     # handing working tasks to the person (realtime-screen-translator).
@@ -497,6 +510,13 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
         elif oneshot and (not isinstance(value, dict) or not isinstance(value.get("reason"), str)):
             raise ValueError("원샷 설계 변경은 이유와 변경 항목을 담은 객체여야 한다")
         elif oneshot:   # a oneshot's contract is its committed design: only the person changes it mid-build
+            if value.get("scope", "design") not in ("design", "fixtures", "timing", "plan", "maintenance"):
+                raise ValueError("제안을 적용할 단계를 확인할 수 없습니다")
+            if value.get("scope") in ("plan", "maintenance", "timing"):
+                from . import oneshot_stuck
+                if not value.get("changes"):
+                    raise ValueError("해당 단계에 적용할 변경 항목이 없습니다")
+                oneshot_stuck.word(spec, value)
             result = person(spec, run, held, f"상위 모델이 원샷 설계를 바꾸자고 답했다 ({name}) — 사람이 정한다")
             from . import oneshot_proposal_edit
             oneshot_proposal_edit.schedule(spec["repo"], entry["ts"])

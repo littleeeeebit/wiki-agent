@@ -188,7 +188,7 @@ export type SpecView = SpecSummary & {
   /** The server's caps on a stage's tries. */
   limits?: { attempts: number; refusals: number; critiques: number }
   /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
-  proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; condition: string
+  proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; condition: string; scope?: string
     editing?: 'needed' | 'running' | 'ready' | 'failed'; original?: string; edit_error?: string } | null
   /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
   switchable?: boolean

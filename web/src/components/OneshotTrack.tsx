@@ -148,10 +148,17 @@ function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<Spec
   const [draft, setDraft] = useState<string | null>(null)
   const text = draft ?? proposal.text
   const length = Array.from(text.trim()).length
-  const limit = proposal.limit ?? 12000
+  const limit = proposal.limit ?? 12000 // Older servers enforced this limit without advertising it.
   const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState('')
   const editing = proposal.editing
+  const destination = text.trim() === proposal.text ? (proposal.scope ?? (proposal.fixtures_only ? 'fixtures' : 'design')) : 'design'
+  const route = ({
+    maintenance: ['wiki-agent 서버 기능이 필요합니다', '적용하면 서버 업데이트를 기다립니다.'],
+    plan: ['프로젝트 실측 계획 수정', '적용하면 빌드 단계에서 실측 계획과 출력을 고칩니다.'],
+    timing: ['계약 검사 실행 시점 변경', '표시된 검사를 해당 에피소드의 실측 뒤에 실행합니다.'],
+    fixtures: ['상위 모델이 계약 테스트 수정을 제안했다', '승인된 설계를 기준으로 테스트 데이터를 고칩니다.'],
+  } as Record<string, string[]>)[destination] ?? ['상위 모델이 설계를 바꾸자고 제안했다', '적용하면 설계를 갱신하고 계약 테스트부터 고칩니다.']
   const { ts } = proposal
   const shorten = useCallback((retry = false) => {
     setFault('')
@@ -164,9 +171,9 @@ function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<Spec
   return (
     <section aria-label="상위 모델의 제안" className="flex flex-col gap-2 rounded-lg border border-wait/40 bg-card px-4 py-3">
       <p className="font-heading text-[15px] font-semibold">
-        {proposal.fixtures_only ? '상위 모델이 계약 테스트 수정을 제안했다' : '상위 모델이 설계를 바꾸자고 제안했다'}</p>
+        {route[0]}</p>
       <p className="text-muted-foreground">
-        구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. 변경 내용을 확인하고 필요한 부분을 고치세요. {proposal.fixtures_only ? '적용하면 승인된 설계를 기준으로 테스트 데이터를 고칩니다.' : '적용하면 설계를 갱신하고 계약 테스트부터 고칩니다.'}
+        구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. {route[1]}
       </p>
       {(editing === 'needed' || editing === 'running') && <p role="status">설계 모델이 제안을 줄이고 원문과 대조하고 있습니다.</p>}
       {editing === 'failed' && <p role="alert">원문을 유지했습니다. {proposal.edit_error}</p>}

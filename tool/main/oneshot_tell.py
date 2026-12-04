@@ -140,7 +140,7 @@ def tell(repo: str, body: Tell) -> dict:
 
 
 def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract: bool = False,
-         fixtures_only: bool = False) -> dict:
+         fixtures_only: bool = False, binding: dict | None = None, plan_only: bool = False) -> dict:
     """A design word, checked by its caller. `contract`: the word changes contract tests the design may not name
     (a higher model's proposal the owner applied), so its rewrite always has the tests turn (`rewritten`)."""
 
@@ -160,6 +160,7 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
             raise HTTPException(409, "이 질문의 답은 이미 받았다 — 설계에 반영되는 중이다")   # one choice per question
         word = {"text": text, "stage": stage, "ts": said["ts"], **({"asked": asked} if asked else {}),
                 **({"contract": True} if contract else {}), **({"fixtures_only": True} if fixtures_only else {}),
+                **({"binding": binding} if binding else {}), **({"plan_only": True} if plan_only else {}),
                 # said to a run stopped on its question: the answer (naming that turn), which `answered` hands on
                 **({"answers": stop.get("turn") or True} if stop.get("reason") == "asked" else {})}   # as it lets go
         o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],   # kept for the rewrite first:
@@ -180,7 +181,7 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
         # meets them (`diverted`); a run that parks with words waiting shows them, and `[지금 반영]` takes them in.
         if due(o) and not parked(spec):
             start(oneshot_spec.store(repo))
-        elif word.get("answers") or contract:   # the tree or the turn's mark is still held: handed on when let go
+        elif word.get("answers") or contract or plan_only:
             _waiting[str(spec["worktree"])] = repo
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
@@ -272,7 +273,7 @@ def answered(store: oneshot.Store) -> bool:
         o = spec["oneshot"]
         stop, words = (o.get("stopped") or {}).get("reason"), taken(o)
         if not (stop == "asked" and any(w.get("answers") for w in words)
-                or stop and stop not in HARD and any(w.get("contract") for w in words)):
+                or stop and stop not in HARD and any(w.get("contract") or w.get("plan_only") for w in words)):
             return False
         if parked(spec):
             return True
@@ -513,6 +514,13 @@ def by_change(spec: dict, found: dict, kind) -> dict:
             raise ValueError(f"`{block}`: 같은 id 를 두 번 냈다")
         if both := sorted(set(new) & set(gone)):
             raise ValueError(f"`{block}`: 바꾸면서 지웠다 — {', '.join(both)}")
+        for item in old:
+            if "after_measure" in item and item["id"] in new:
+                replacement = dict(new[item["id"]])
+                replacement.setdefault("after_measure", item["after_measure"])
+                if replacement["after_measure"] is None:
+                    del replacement["after_measure"]
+                new[item["id"]] = replacement
         return [new.pop(i["id"], i) for i in old if i["id"] not in gone] + list(new.values())
 
     out = {block: merged(o["design"].get(name) or [], found.get(block, []), block)
@@ -545,7 +553,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                         store.put(working=None)
                 return None
             words, said = [w["text"] for w in pending], [spoken(w) for w in pending]
-            if all(w.get("fixtures_only") for w in pending):
+            if all(w.get("fixtures_only") or w.get("binding") or w.get("plan_only") for w in pending):
                 found = (o["design"], reqs, o.get("glossary") or [], [])
                 break
             text = (oneshot_spec.design_text(spec) + f"\nThe current design:\n\n{json.dumps(o['design'], ensure_ascii=False)}"
@@ -558,7 +566,8 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                     "a component, a choice such as the model a part runs, and every item built on what changed. Here, "
                     "unlike the instructions above about returning blocks whole, return only what changes: in each "
                     "design block, only the items that change or are new, each whole with its id; leave out a block "
-                    "where nothing changes. Every item you leave out stays exactly as it is. List the ids of items to "
+                    "where nothing changes. Omitted test timing stays approved. Set after_measure to null to "
+                    "explicitly return a bound case to the workspace. List the ids of items to "
                     f"delete in an `{REMOVED}` block (a JSON list of ids; leave it out when none; when nothing in the "
                     "design changes, that block alone, empty). When a requirement changes or is added, an "
                     "`oneshot-spec` block with `requirements` holding only those requirements, whole, and `glossary` "
@@ -577,6 +586,17 @@ def rewritten(repo: str) -> tuple[str, str] | None:
     if found is None:   # stopped with its reason; the words still wait, so `[재개]` takes them in again
         return None
     made, new_reqs, glossary, _ = found
+    for w in pending:
+        if approved := w.get("binding"):
+            from .oneshot_contract import proposed_binding
+            try:
+                test, bound = proposed_binding(spec, {"test": approved["test"], "episode": approved["episode"]})
+                if approved != {"test": test, **bound} or not any(t["id"] == test for t in made["tests"]):
+                    raise ValueError("승인된 실측 검사와 현재 고정 검사가 달라졌습니다")
+            except ValueError as exc:
+                store.stop("block", str(exc))
+                return None
+            made = {**made, "tests": [{**t, "after_measure": bound} if t["id"] == test else t for t in made["tests"]]}
     old, new = sheet.every(o["design"], reqs), sheet.every(made, new_reqs)
     moved = sorted(i for i in {*old, *new} if old.get(i) != new.get(i))
     again, changes = {"attempts": 0, "fix": None, "measure_fails": 0, "working": None}, {}
@@ -595,6 +615,8 @@ def rewritten(repo: str) -> tuple[str, str] | None:
     # A contract word changes pinned tests whether or not the design moved: the build never meets them unchanged.
     contract = any(w.get("contract") for w in pending)
     stage = back if o.get("tests_head") and not moved and not contract and o["stage"] != "tests" else "tests"
+    if all(w.get("plan_only") for w in pending) and o.get("tests_head"):
+        stage = back
     if stage == "tests" and back == "build-front" and oneshot_build.deferred({"design": made}):
         back = "build"   # repinned evidence assertions need a new backend measurement before returning to the UI
     # One save: the design, its requirements and head, the queue and the stage stand or fall together. Only the words

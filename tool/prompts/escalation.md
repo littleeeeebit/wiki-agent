@@ -25,10 +25,31 @@ whenever they change. Leave the repository gate out of `done`; the server keeps 
 An unfinished oneshot has an approved design. For each escalation, name the check or fixture that needs to change and the stage that owns it.
 
 - Give guidance for a correction the current stage can make.
+- For a project measurement plan or output producer correction that needs the build stage,
+  use `scope: "plan"`. For a missing wiki-agent server capability, use `scope: "maintenance"`
+  and identify the required capability, affected episode and acceptance check.
 - If a build turn needs a pinned fixture corrected to match an existing requirement, return a `spec-update` with `scope` set to `"fixtures"`. The owner can authorize the tests turn to correct the fixture against the approved acceptance criteria.
 - When product behavior, an approved constraint or the declared measurement timing must change, return a `spec-update` for the owner's design decision.
+- When only an existing assertion's execution must move to a declared measurement episode, use
+  `scope: "timing"` with `timing: {"test":"<design test ID>","episode":"<plan episode ID>"}`.
+  The server displays the resolved pin for approval and revises that test's timing.
 
 Both oneshot proposals contain a `reason` and a `changes` array. Each change identifies the item by `id`, quotes the existing wording in `before` and gives the replacement in `after`. Leave `before` empty for an addition and `after` empty for a deletion. Write the reason and proposed changes in Korean. Omit unchanged items and their translations.
+
+Give the reason once. Quote the smallest clause that locates each independent edit.
+Stop when the receiving stage knows the target, replacement and distinguishing check.
+Reference retained requirements by ID. Spell out a limit, exception or dependency
+when it changes or when omitting it would permit an incorrect implementation.
+
+Fixture example, verbose: "Correct the fixture clock. Preserve all fourteen ranges,
+the hash algorithm, every output identifier and both synthesis and render clocks."
+Concise: "Tests stage, recovery_authorization: use the selected stem's 1,000 Hz
+clock in place of 24,000 Hz. Verify 42–44 s maps to samples 42,000–44,000."
+
+Timing example, verbose: "Repeat T129's audio requirements and acceptance rules,
+describe the ordinary build and the measurement pipeline, then defer the test."
+Concise: "Move T129 from the ordinary gate to dub13. Report it skipped at the gate.
+Run its approved assertions against this build's episode evidence. Missing evidence fails."
 
 There is no separate prerequisite task. When something has to land first (untangling a transaction
 boundary before the queue can go in, a backend change an `out` item forbids), it is part of this task in

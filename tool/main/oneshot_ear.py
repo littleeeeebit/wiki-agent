@@ -316,7 +316,7 @@ def cut(source: Path, prefix: Path, start: float, halt, length: float | None = N
                 f"{prefix}-%03d.mp3"], halt, CUT_SECONDS, "귀가 들을 구간을 자르지 못했다") is not None
 
 
-def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt) -> bool:
+def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt, original: Path | None = None) -> bool:
     """`pairs.json` in `folder`: the output the script left cut into windows, each beside the same span of the
     original when the plan names one, the whole output removed once its windows stand for it; `False` when `halt`
     stopped it."""
@@ -330,7 +330,7 @@ def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt) -> bool:
     if source := listen.get("source"):
         name = next(x["env"] for x in plan["inputs"] if x["id"] == source["input"])
         # The original only over the output's own span: its last window then ends where the output's does.
-        if (original := fetched(env.get(name) or "", cache, halt)) is None \
+        if (original := original or fetched(env.get(name) or "", cache, halt)) is None \
                 or (length := seconds(output, halt)) is None \
                 or not cut(original, cuts / "o", source["start"], halt, length):
             return False
@@ -340,12 +340,15 @@ def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt) -> bool:
                for i, d in enumerate(outs)]
     if not windows:
         raise Deaf("귀가 들을 구간이 하나도 나오지 않았다 — 출력에 소리가 있는지 확인한다")
+    if source and any("original" not in w for w in windows) and plan.get("episode_listening"):
+        raise Deaf("독립 원본이 출력의 모든 듣기 구간을 덮지 못했습니다")
     output.unlink()
     written(folder / "pairs.json", json.dumps({"windows": windows}, ensure_ascii=False, indent=1))
     return True
 
 
-def hear(folder: Path, spec: dict, plan: dict, env: dict, cache: Path, halt, hide: dict[str, str]) -> dict:
+def hear(folder: Path, spec: dict, plan: dict, env: dict, cache: Path, halt, hide: dict[str, str],
+         original: Path | None = None) -> dict:
     """The output in `folder` (`{out}/listen`) prepared and heard with the app's own Gemini key (`.env` beside the
     repository); `{}` when `halt` stopped it. Every way it fails is `Deaf`, its reason masked."""
 
@@ -354,7 +357,7 @@ def hear(folder: Path, spec: dict, plan: dict, env: dict, cache: Path, halt, hid
     try:
         if not (key := translate.setting("GEMINI_API_KEY")):   # before any download: no key, nothing fetched
             raise Deaf("Gemini 키가 없어 귀가 듣지 못한다 — `.env` 에 GEMINI_API_KEY 를 넣고 [실측 시작]을 누른다")
-        if not prepared(folder, plan, env, cache, halt):
+        if not prepared(folder, plan, env, cache, halt, **({"original": original} if original else {})):
             return {}
         return heard(folder, spec, plan, key, halt) or {}
     except Deaf as exc:   # masked whole, then cut: a cut first could leave part of a secret no mask matches
@@ -387,6 +390,8 @@ def text(measures: Path, record: dict) -> str:
     """What a repair reads of `record`'s ear, its folder under `measures`: every major finding quoted, then the minor
     ones, from `ear.json`; empty for a measurement the ear did not hear."""
 
+    if heard := [e for e in record.get("episodes", []) if e.get("ear") and e.get("folder")]:
+        return "".join(f"Episode {e['id']} ({e['input']}, {e['start_s']} s)\n" + text(measures, e) for e in heard)
     if not (ear := record.get("ear")):
         return ""
     folder = measures / record["folder"] / "listen"

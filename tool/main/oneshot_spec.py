@@ -795,6 +795,10 @@ def resume(repo: str) -> dict:
         supported(o)
         if not o.get("stopped") or o.get("working"):
             raise HTTPException(409, "멈춘 단계가 아니다")
+        if o["stopped"].get("reason") == "maintenance":
+            from . import update
+            if update.STARTED and update.STARTED == o["stopped"].get("server"):
+                raise HTTPException(409, "이 서버에서 필요한 기능이 확인되지 않았습니다. 유지보수 변경을 적용한 뒤 재개하세요.")
         from . import oneshot_stuck
         if (oneshot_stuck.proposal(spec) or {}).get("blocks_resume"):
             raise HTTPException(409, "같은 빌드 지시가 반복됩니다. 제안을 적용하거나 수정 지시를 입력하세요.")

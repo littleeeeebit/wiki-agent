@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -39,7 +40,7 @@ ENV = re.compile(r"[A-Z][A-Z0-9_]*")
 # What the agent's launch sets or drops (`common.host.environment`, `agent.deepseek.environment`), and what an
 # agent CLI reads as its own login: a need of that name would never reach the agent as given.
 LAUNCH = re.compile(r"WIKI_AGENT_.*|ORCA_.*|RELEASE_KEY_PASSWORD|ANTHROPIC_.*|CLAUDE_.*|DEEPSEEK_API_KEY|"
-                    r"OPENAI_API_KEY|CODEX_.*")
+                    r"OPENAI_API_KEY|CODEX_.*|ONESHOT_LISTEN_.*|ONESHOT_AGENT_DIR")
 # What a look sets when it starts the product (`oneshot_look.served`, `oneshot_desktop.LOOK_ENV` and `OWNED_ENV`), and
 # the measurement's mode (plan 13): a need of that name would reach the started app as that value, never the owner's.
 STARTED = re.compile(r"PORT|APP_DATA_DIR|PYTHONUNBUFFERED|ONESHOT_(SCREEN|STATE|MEASURE)|APPDATA|LOCALAPPDATA|TEMP|TMP")
@@ -237,6 +238,9 @@ def gate_env(spec: dict, env: dict | None, strict: bool = False) -> dict | None:
     does not hold is removed, so a variable of that name the server happens to have never stands in for it.
     `strict`: a store that cannot be read raises `ValueError` (`_given`)."""
 
+    if spec.get("oneshot"):
+        env = {**(os.environ if env is None else env), "ONESHOT_LISTEN_PYTHON": sys.executable,
+               "ONESHOT_LISTEN_CONSUMER_MODULE": str(Path(__file__).with_name("oneshot_listening.mjs").resolve())}
     if not (declared := {n["env"].upper() for _, n in secret_needs(spec)}):
         return env
     base = {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in declared}
