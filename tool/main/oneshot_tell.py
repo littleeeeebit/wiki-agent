@@ -628,6 +628,8 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         spec = oneshot_measure.retire(now, "주인의 변경을 반영한다 — 다시 빌드한 뒤 다시 잰다", changes, **again,
             tell_pending=[w for w in now["oneshot"].get("tell_pending") or [] if w not in pending], stage=stage,
             retell_to=back if stage == "tests" else None,
+            fixture_from=oneshot_build.head(Path(spec["worktree"])) if stage == "tests" and o.get("tests_head")
+            and all(w.get("fixtures_only") for w in pending) else None,
             retold=[*(o.get("retold") or []), {"words": words, "said": said, "changed": moved, "ts": time.time()}])
     return stage, oneshot_build.tests_text(spec) if stage == "tests" else next_build(spec)
 

@@ -101,7 +101,7 @@ def test_bad_bindings_are_refused_before_a_call(approved, defect):
         diagnostic.authority(app / "data", spec)
 
 
-@pytest.mark.parametrize("outcome", ["ready", "gate-failure", "unverified", "mismatch", "missing-case"])
+@pytest.mark.parametrize("outcome", ["ready", "gate-failure", "unverified", "mismatch", "missing-case", "cancelled"])
 def test_producer_owns_one_gate_and_its_junit(approved, monkeypatch, tmp_path, outcome):
     spec, app, ledger = approved
     head = "a" * 40
@@ -160,6 +160,10 @@ def test_producer_owns_one_gate_and_its_junit(approved, monkeypatch, tmp_path, o
                                  "executable_sha256": diagnostic.digest(exe)}
             assert diagnostic.EVIDENCE not in kw["env"]
             evidence = out / "diagnostic.json"
+            if outcome == "cancelled":
+                save(out / "diagnostic-run.json", options)
+                halt.set()
+                return {"ok": False, "code": None, "reason": "stopped", "tail": "", "head": head}
             save(evidence, {"build_id": candidate["build_id"], "source_sha256": frozen["source_sha256"],
                             "recovery_ledger": {"sha256": diagnostic.digest(ledger)}, "failures": [], "unverified": []})
             if outcome == "unverified":
@@ -176,6 +180,14 @@ def test_producer_owns_one_gate_and_its_junit(approved, monkeypatch, tmp_path, o
     monkeypatch.setattr(specs, "judge", execute)
     def run_gate():
         return oneshot_build.judged(tmp_path, run, spec, [gate], {})
+    if outcome == "cancelled":
+        with pytest.raises(ValueError, match="중단"):
+            run_gate()
+        run.halt.clear()
+        with pytest.raises(ValueError, match="이전 실행"):
+            run_gate()
+        assert events == ["cargo", "node"] and len(diagnostic.load(ledger)["calls"]) == 1
+        return
     verdict = run_gate()
     assert verdict["ok"] == (outcome in ("ready", "missing-case"))
     assert verdict["code"] == (7 if outcome == "gate-failure" else 1 if outcome == "unverified" else 0)

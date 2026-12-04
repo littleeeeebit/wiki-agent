@@ -97,11 +97,11 @@ def proposal(spec: dict) -> dict | None:
 oneshot_spec.VIEWS.append(lambda spec: {"proposal": proposal(spec)})
 
 
-def approved_fixture_transition(spec: dict) -> str:
+def approved_fixture_transition(spec: dict, *, replay=False) -> str:
     """Recover the approved fixture subset when a maintenance decision requests the tests stage."""
     o = spec["oneshot"]
     entries = spec.get("escalations") or []
-    if not entries or o.get("stage") != "build" or (o.get("stopped") or {}).get("reason") != "maintenance":
+    if not entries or (not replay and (o.get("stage") != "build" or (o.get("stopped") or {}).get("reason") != "maintenance")):
         return ""
     last = entries[-1]
     target = (last.get("escalation") or {}).get("target")
@@ -111,7 +111,7 @@ def approved_fixture_transition(spec: dict) -> str:
         return ""
     accepted = {w.get("text") for w in o.get("told") or []}
     maintenance = word(spec, value)
-    if maintenance != o["stopped"].get("detail") or maintenance not in accepted:
+    if maintenance not in accepted or (not replay and maintenance != o["stopped"].get("detail")):
         return ""
     for entry in reversed(entries[:-1]):
         key = entry.get("conflict_key") or []
@@ -121,7 +121,16 @@ def approved_fixture_transition(spec: dict) -> str:
         prior = (entry.get("answer") or {}).get("value") or {}
         changes = [c for c in prior.get("changes", []) if c.get("scope") == "fixtures"]
         if changes and word(spec, prior) in accepted:
-            return word(spec, {"reason": "승인된 고정 테스트 자료만 교정하고 기존 승인 기준으로 다시 고정합니다.", "changes": changes})
+            instruction = word(spec, {"reason": "승인된 고정 테스트 자료만 교정하고 기존 승인 기준으로 다시 고정합니다.", "changes": changes})
+            if replay:
+                # A tests turn started before fixture_from was persisted can recover the approved starting commit.
+                latest = last.get("conflict_key") or []
+                retold = (o.get("retold") or [{}])[-1]
+                if (o.get("stage") == "tests" and retold.get("words") == [instruction] and len(latest) >= 4
+                        and latest[0] == target and latest[3] == o.get("tests_head")):
+                    return latest[2]
+                return ""
+            return instruction
     return ""
 
 

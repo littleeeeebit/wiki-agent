@@ -865,8 +865,18 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     again = bool(o.get("tests_head"))   # the design changed mid-build: the code exists, so a planned test may pass
     if specs.sh(["git", "merge-base", "--is-ancestor", o["design_head"], "HEAD"], path).returncode:
         return f"HEAD 가 승인된 설계 커밋 {o['design_head'][:12]} 위에 있지 않다"
-    runner = declared(path, final, shape(o), tools(o))   # several kinds: the core's tests alone, each kind's build is 9c's
-    names = moved = changed(path, o["design_head"])
+    from . import oneshot_stuck
+    fixture_from = o.get("fixture_from") or oneshot_stuck.approved_fixture_transition(spec, replay=True)
+    base = fixture_from or o["design_head"]
+    names = moved = changed(path, base)
+    if fixture_from:
+        if specs.sh(["git", "merge-base", "--is-ancestor", base, "HEAD"], path).returncode:
+            return "픽스처 교정을 시작한 커밋과 현재 후보가 이어지지 않습니다"
+        if not moved or (extras := sorted(set(moved) - set(o["contract"]))):
+            return "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) if moved else "변경 없음")
+        runner = {"command": o["runner"], "root": o.get("runner_root", ""), "contract": o["contract"], "config": []}
+    else:
+        runner = declared(path, final, shape(o), tools(o))
     if again:   # only the contract is committed here: the build's own changes stay for the build turn after
         names = [n for n in names if n in runner["contract"] + runner["config"]]
     # Pinned by class and name, by file only when named: a planned test outside them could be weakened unseen.
@@ -884,9 +894,11 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
                           if c[2] and any(named(t, c[1]) for t in tests)}
                          - set(runner["contract"])):
         return "계획 테스트 사례가 `contract` 에 없는 파일에서 나왔다 — " + ", ".join(outside[:10])
-    if (snapshot(path, moved), head(path), changed(path, o["design_head"])) != before:
+    if fixture_from and {tuple(c) for c in cases(spec, found)} != {tuple(c) for c in o["cases"]}:
+        return "픽스처 교정 뒤 고정 검사 목록이 달라졌습니다"
+    if (snapshot(path, moved), head(path), changed(path, base)) != before:
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
-    gate =" && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
+    gate = o["gate"] if fixture_from else " && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
     adapter = path / ".wiki" / "adapter.toml"
     try:   # every table but `[slots]` is kept as written; one that is there but unreadable is never replaced
         old = adapter.read_bytes().decode("utf-8") if adapter.exists() else ""   # its line endings as they are
@@ -913,7 +925,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     oneshot_spec.saved(spec["repo"], done=spec.get("done") if o.get("retell_to") == "build-front" else [gate, *scenarios],   # R2's screens stay
                        # the record is version 2's now, whatever version the run started at
                        oneshot={"version": max(o.get("version", 1), 2), "stage": o.get("retell_to") or "build",
-                                "retell_to": None, "tests_head": tests_head, "contract": runner["contract"] + runner["config"],
+                                "retell_to": None, "fixture_from": None, "tests_head": tests_head, "contract": runner["contract"] + runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins, "attempts": 0, "working": None})
     specs.note(run, f"계약 테스트 커밋 {tests_head[:12]} · 파일 {len(runner['contract'])}개 · 테스트 {len(pins)}개 고정")
     return ""

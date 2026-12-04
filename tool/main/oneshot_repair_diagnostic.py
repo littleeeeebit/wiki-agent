@@ -199,6 +199,11 @@ def prepare(path: Path, run, spec: dict, head: str) -> dict:
             env.pop(name, None)
 
         def execute(argv):
+            if oneshot_build.tools(o) is not None:
+                declared = (o.get("toolpaths") or {}).get("paths") or {}
+                if not declared.get(argv[0]):
+                    raise ValueError(f"T156 서버 실행 도구 경로가 확정되지 않았습니다 · {argv[0]}")
+                argv = [declared[argv[0]], *argv[1:]]
             return specs.judge(path, [shell.command_line(argv)], run.halt, lambda s: specs.note(run, s),
                                env=env, hide=hide, expect=head, argv=argv, timeout=7200)
 
