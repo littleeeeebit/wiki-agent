@@ -80,25 +80,32 @@ def check() -> dict:
         remote = main_ran() if channels.MAINTENANCE else tip
         if remote and remote != tip and not ancestor(remote, tip):
             return {"state": "unknown", "unconfirmed_main": remote}
-        if not remote or not STARTED or remote == STARTED or ancestor(remote, STARTED):
+        if not remote or not STARTED or remote == STARTED:
+            return {"state": "current", "running": STARTED[:7]}
+        ahead, behind = map(int, git("rev-list", "--left-right", "--count", f"{STARTED}...{remote}").stdout.split())
+        if not behind:
             return {"state": "current", "running": STARTED[:7]}
         pulled = remote == head or (head != STARTED and ancestor(remote, head))
         past_cap = channels.MAINTENANCE and pulled and head != remote
         target = head if pulled and not past_cap else remote
         span = f"{STARTED}..{target}"
         details = {"running": STARTED[:7], "remote": remote[:7], "target": target[:7],
-                   "behind": int(git("rev-list", "--count", span).stdout),
+                   "behind": behind if target == remote else int(git("rev-list", "--count", span).stdout),
                    "follows_main": channels.MAINTENANCE, "on_disk": pulled}
         if channels.MAINTENANCE and remote != tip:
             details["waiting_for_main"] = int(git("rev-list", "--count", f"{remote}..{tip}").stdout)
         if pulled and not past_cap and (head == _prepared or not steps(changed(STARTED, head))):
             return {"state": "ready", **details}
         rows = git("log", f"--max-count={SHOWN}", "--format=%h%x1f%s%x1f%cI", span).stdout.splitlines()
-        branch = git("branch", "--show-current").stdout.strip()
+        tree = git("status", "--porcelain=v1", "--branch", "--untracked-files=no")
+        if tree.returncode:
+            return {"state": "unknown"}
+        branch, *changes = tree.stdout.splitlines()
+        diverged = bool(ahead) if head == STARTED else not pulled and not ancestor(head, remote)
         blocked = ("유지보수 체크아웃이 메인 앱이 실행한 커밋보다 앞서 있습니다" if past_cap
-                   else "main 브랜치에서만 업데이트할 수 있습니다" if branch != "main"
-                   else "커밋하지 않은 변경이 있습니다" if git("status", "--porcelain", "--untracked-files=no").stdout.strip()
-                   else "로컬 main 이 origin/main 과 갈라졌습니다" if not pulled and not ancestor(head, remote)
+                   else "main 브랜치에서만 업데이트할 수 있습니다" if branch.split("...", 1)[0] != "## main"
+                   else "커밋하지 않은 변경이 있습니다" if changes
+                   else "로컬 main 이 origin/main 과 갈라졌습니다" if diverged
                    else "")
         return {"state": "available", **details,
                 "commits": [dict(zip(("sha", "subject", "at"), r.split("\x1f"))) for r in rows],
