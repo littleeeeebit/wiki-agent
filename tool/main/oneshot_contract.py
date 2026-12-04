@@ -52,6 +52,30 @@ def owing(found: dict) -> list[dict]:
              "head": found["head"]} for n, f in enumerate((f for f in found["findings"] if "device" in f), 1)]
 
 
+def evidence_return(o: dict, found: dict) -> dict | None:
+    """Resume completed validation, carrying new device obligations into a frontend rebuild."""
+
+    from . import oneshot_critique, oneshot_desktop, oneshot_pc, oneshot_review
+    back = o.get("evidence_return") or {}
+    if back.get("stage") not in ("pr", "build-front") or oneshot_review.later_of(o, found) != (o.get("later") or []):
+        return None
+    checks = list(o.get("owed") or [])
+    def obligation(check):
+        return {k: check[k] for k in ("kind", "requirement", "check", "source", "act", "expect", "observe") if k in check}
+    added = False
+    for check in owing(found):
+        if not any(obligation(check) == obligation(old) for old in checks):
+            checks.append({**check, "id": f"O{len(checks) + 1}"})
+            added = True
+    current = {**o, "owed": checks}
+    android = any(c["kind"] == "android" for c in checks)
+    desktop = any(c["kind"] == "desktop" for c in checks)
+    proven = not (android and not oneshot_pc.phoned(current) or desktop and (
+        oneshot_critique.stale(current) or oneshot_desktop.owner_owed(current) and not oneshot_pc.passed(current)))
+    stage = back["stage"] if back.get("head") == found["head"] and not added and proven else "build-front"
+    return {"stage": stage, "owed": checks, "evidence_return": None, "working": stage, "fix": None, "attempts": 0}
+
+
 def deferred(o: dict) -> dict[tuple[str, str, str], str]:
     return {(b["classname"], t["test_name"], b["file"]): b["episode"]
             for t in (o.get("design") or {}).get("tests", []) if (b := t.get("after_measure"))}

@@ -152,7 +152,7 @@ The runner reads `ONESHOT_EPISODE`, `ONESHOT_EVIDENCE_HEAD` and `ONESHOT_EVIDENC
 
 Frontend and final gates compare the candidate with the approved measurement's commit. A change to tracked product files, tests, configuration or inputs returns the run to the backend build and measurement before another approval. Only generated design documents and the adapter metadata may differ without another measurement.
 
-The run keeps the stage and candidate that requested this evidence refresh. After measurement, owner approval and backend review, it resumes that stage with the completed frontend baseline and owner decisions. A final README can therefore pass validation without a second required rewrite. If repairs change the candidate during the detour, frontend validation runs again. A changed design or newly deferred frontend checks follow the usual design and frontend stages.
+The run keeps the stage and candidate that requested this evidence refresh. After measurement, owner approval and backend review, it resumes that stage with the completed frontend baseline and owner decisions. A final README can therefore pass validation without a second required rewrite. If repairs change the candidate during the detour, frontend validation runs again. Repeated device checks retain their IDs and must have passing evidence for the current frontend build. New or unproven device checks join the existing obligations and return to frontend validation. A changed design follows the usual design and frontend stages. The entry and return transitions both record their pending work before dispatch so a server restart leaves them resumable.
 
 ### What goes away
 

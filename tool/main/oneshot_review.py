@@ -32,7 +32,7 @@ from agent import read_tools
 from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_front, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
-from .oneshot_contract import owing as owing
+from .oneshot_contract import evidence_return, owing as owing
 
 SEVERITIES = ("P0", "P1", "P2")
 DEVICE_KINDS = ("android", "desktop")   # the kinds whose S7 runs the app on a device the host's tests cannot
@@ -579,11 +579,8 @@ def decided(repo: str, store, spec: dict, found: dict):
     o = spec["oneshot"]
     reviews = [*(o.get("reviews") or []), {**found, "ts": time.time()}]
     if found["verdict"] == "approve":
-        if (back := o.get("evidence_return") or {}).get("stage") in ("pr", "build-front") and not owing(found) \
-                and later_of(o, found) == (o.get("later") or []):
-            stage = back["stage"] if back.get("head") == found["head"] else "build-front"
-            oneshot_spec.saved(repo, oneshot={"stage": stage, "reviews": reviews, "evidence_return": None,
-                                              "later": later_of(o, found), "working": stage, "fix": None, "attempts": 0})
+        if fields := evidence_return(o, found):
+            oneshot_spec.saved(repo, oneshot={**fields, "reviews": reviews})
             return lambda: oneshot_build.resume(repo)
         # `working` names the split before its worker starts: a server that dies in between leaves it for `recover`.
         oneshot_spec.saved(repo, oneshot={"stage": "split", "reviews": reviews, "owed": owing(found), "evidence_return": None,

@@ -798,7 +798,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     why = why and type(why)(masked(why, hide))   # a check's reason can quote what the turn wrote; an `Again` stays one
     if isinstance(why, Remeasure):
         specs.note(run, why)
-        oneshot_spec.saved(repo, oneshot={"stage": "build", "working": None, "fix": None, "attempts": 0,
+        oneshot_spec.saved(repo, oneshot={"stage": "build", "working": "build", "fix": None, "attempts": 0,
                                          "evidence_return": {"stage": stage, "head": head(path)}})
         return unless_stopped(run, repo, lambda: send(repo, "build", build_text(oneshot_spec.spec_of(repo))))
     if not why:

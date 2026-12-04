@@ -501,6 +501,19 @@ def test_frontend_changes_cannot_reuse_evidence_for_the_previous_candidate(built
     assert o()["stage"] == "build" and sent[-1][:2] == ("budget", "build")
 
 
+def test_a_restart_before_evidence_refresh_dispatch_leaves_a_resumable_build(built_world):
+    from main.oneshot_contract import Remeasure
+    tree, sent = built_world
+    oneshot_spec.saved("budget", oneshot={"stage": "pr", "working": "pr"})
+    follow = oneshot_build.judged_turn(tree, Turn(), spec(), "", "pr", {}, Remeasure("new candidate"))
+    assert follow is not None and not sent and o()["working"] == "build"
+    oneshot_spec.recover()
+    assert o()["stopped"]["reason"] == "restart" and not o()["working"]
+    with patch.object(oneshot_build, "build_text", return_value="resume evidence build"):
+        oneshot_spec.resume("budget")
+    assert sent[-1][:2] == ("budget", "build")
+
+
 # -- The build ----------------------------------------------------------------------
 
 def test_a_build_with_a_full_report_a_green_gate_and_every_planned_test_passing_moves_to_the_measurement(built_world):
