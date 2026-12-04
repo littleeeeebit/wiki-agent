@@ -10,7 +10,9 @@ the worktree in place (`held`); when it stops, the worktree goes unless a round 
 
 from __future__ import annotations
 
+import contextlib
 import socket
+import socketserver
 import tempfile
 import threading
 import time
@@ -84,6 +86,136 @@ def framed(url: str, parent: str) -> bool:
         return True   # it answered the harness a moment ago; the frame shows what it shows
 
 
+# -- The relay -----------------------------------------------------------------
+# Between the frame and the dev server: each page it serves carries the picker (`ui_pick.js`), so the card can ask
+# which element a person clicked. A WebSocket, the dev server's reload channel, passes through untouched; every
+# other request goes upstream as `Connection: close` and uncompressed, so a page is read whole and changed in one
+# place; any other answer, an event stream too, passes on as it arrives.
+
+PICK = (Path(__file__).with_name("ui_pick.js")).read_bytes()
+SCRIPT = b'<script src="/__ui_pick.js"></script>'
+
+
+def received(sock: socket.socket) -> bytes:
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def dechunked(body: bytes) -> bytes:
+    out = b""
+    while body:
+        size, _, body = body.partition(b"\r\n")
+        n = int(size.split(b";")[0] or b"0", 16)
+        if n == 0:
+            break
+        out, body = out + body[:n], body[n + 2:]
+    return out
+
+
+def injected(answer: bytes) -> bytes:
+    """An upstream answer, its HTML carrying the picker."""
+
+    head, _, body = answer.partition(b"\r\n\r\n")
+    lines = head.split(b"\r\n")
+    fields = {line.split(b":", 1)[0].strip().lower(): line.split(b":", 1)[1].strip() for line in lines[1:] if b":" in line}
+    if b"text/html" not in fields.get(b"content-type", b""):
+        return answer
+    if b"chunked" in fields.get(b"transfer-encoding", b"").lower():
+        body = dechunked(body)
+    at = body.lower().find(b"</head>")
+    body = body[:at] + SCRIPT + body[at:] if at >= 0 else SCRIPT + body
+    kept = [line for line in lines[1:]
+            if line.split(b":", 1)[0].strip().lower() not in (b"content-length", b"transfer-encoding")]
+    # ponytail: a policy whose `script-src` holds only hashes or nonces refuses the picker; the frame still shows
+    return b"\r\n".join([lines[0], *kept, b"Content-Length: %d" % len(body), b"", body])
+
+
+def piped(a: socket.socket, b: socket.socket) -> None:
+    def copy(src, dst):
+        try:
+            while chunk := src.recv(65536):
+                dst.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            for s in (src, dst):
+                with contextlib.suppress(OSError):
+                    s.shutdown(socket.SHUT_RDWR)
+
+    back = threading.Thread(target=copy, args=(b, a), daemon=True)
+    back.start()
+    copy(a, b)
+    back.join()
+
+
+class Relayed(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        got = received(self.request)
+        head, _, rest = got.partition(b"\r\n\r\n")
+        if not head:
+            return
+        lines = head.decode("latin-1").split("\r\n")
+        target = (lines[0].split(" ") + ["", ""])[1]
+        if target.split("?")[0] == "/__ui_pick.js":
+            self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nCache-Control: no-store\r\n"
+                                 b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(PICK) + PICK)
+            return
+        fields = [line for line in lines[1:] if line]
+        try:
+            up = socket.create_connection(self.server.target, timeout=10)
+        except OSError:
+            return
+        with up:
+            if any(f.lower().startswith("upgrade:") for f in fields):
+                up.settimeout(None)   # a reload channel sits idle for as long as nothing changes
+                up.sendall(got)
+                piped(self.request, up)
+                return
+            up.settimeout(300)   # a dev server's first request may compile for a while
+            sent = [f for f in fields if f.split(":")[0].strip().lower() not in ("accept-encoding", "connection",
+                                                                                   "keep-alive")]
+            up.sendall("\r\n".join([lines[0], *sent, "Accept-Encoding: identity", "Connection: close", "", ""])
+                       .encode("latin-1") + rest)
+            length = next((int(f.split(":", 1)[1]) for f in fields if f.lower().startswith("content-length:")), 0)
+            # ponytail: a chunked request body is not relayed; a dev page sends none to its own server
+            while len(rest) < length and (chunk := self.request.recv(65536)):
+                rest += chunk
+                up.sendall(chunk)
+            answer = received(up)
+            if b"text/html" not in answer.partition(b"\r\n\r\n")[0].lower():
+                up.settimeout(None)   # an event stream stays open: each part goes on as it comes
+                self.request.sendall(answer)
+                while chunk := up.recv(65536):
+                    self.request.sendall(chunk)
+                return
+            while chunk := up.recv(65536):   # only a page is held whole, to carry the picker
+                answer += chunk
+            self.request.sendall(injected(answer))
+
+
+class Relay(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self, origin: str):
+        parts = urlsplit(origin)
+        self.target = (parts.hostname, parts.port)
+        super().__init__(("127.0.0.1", 0), Relayed)
+        threading.Thread(target=self.serve_forever, daemon=True, name="ui-live-relay").start()
+
+    @property
+    def origin(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+    def close(self) -> None:
+        self.shutdown()
+        self.server_close()
+
+
 def answering(url: str) -> bool:
     parts = urlsplit(url)
     try:
@@ -100,9 +232,12 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
     path = ui_candidates.place(repo, run["id"], item)
     try:
         ui_candidates.checkout(SimpleNamespace(repo=repo, rid=run["id"]), run, item)
+        if shown := (item.get("variants") or {}).get("shown"):   # the variant on show when it last ran
+            refactor.git(path, "checkout", "-q", "--detach", item["variants"]["items"][shown - 1]["commit"])
         with tempfile.TemporaryDirectory() as data, \
-                oneshot_look.served(path, run["profile"]["command"], Path(data), entry["stop"].is_set) as origin:
-            url = origin + ui_candidates.screen_of(run)["path"]
+                oneshot_look.served(path, run["profile"]["command"], Path(data), entry["stop"].is_set) as origin, \
+                contextlib.closing(Relay(origin)) as relay:
+            url = relay.origin + ui_candidates.screen_of(run)["path"]
             entry.update(url=url, state="ready" if framed(url, entry["parent"]) else "refused")
             missed = 0   # two misses in a row, ten seconds: a dev server reloading still answers in between
             while not entry["stop"].wait(5) and time.monotonic() - entry["seen"] < IDLE:

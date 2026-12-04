@@ -89,7 +89,7 @@ function Report({ run, widths, korean, working, onAct }: {
   const items = run.candidates?.items ?? []
   const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '']), run.proposed?.note ?? '',
     run.candidates?.identity ?? '', ...items.flatMap((i) => [i.brief, i.summary ?? '',
-      ...(i.rounds ?? []).map((r) => r.summary)])]
+      ...(i.rounds ?? []).map((r) => r.summary), ...(i.variants?.items ?? []).map((v) => v.summary)])]
   const chosen = run.screens?.find((s) => s.name === run.candidates?.screen)
   const translated = useOverlay(originals, korean)
   const overlay = new Map(originals.map((text, i) => [text, translated[i]]))

@@ -306,6 +306,11 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
         len(item.get("rounds", [])))
     folder.mkdir(parents=True, exist_ok=True)
     while item["state"] != "done":
+        if item["state"] == "variants":   # a picked element's variants: commits off the branch, no round yet
+            from . import ui_variants
+
+            run, item = ui_variants.varied(w, run, item, path)
+            continue
         if item["state"] == "restore":
             run, item = restored(w, run, item, path)
         if item["state"] == "rebuild":
@@ -469,6 +474,8 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
     with ui_improve._files:
         run, item = finished(repo, rid, cid)
         c = run["candidates"]
+        if item.get("variants"):   # the live worktree stands on one of them, off the branch
+            raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 고친다")
         if not body.text.strip() and not body.pins:
             raise HTTPException(400, "요청 글을 적거나 그림에 핀을 찍어라")
         if any(p.width not in ui_improve.WIDTHS for p in body.pins):

@@ -2,6 +2,7 @@
 flight per screen, the merged adoption reverted as another task, a stale base refused and moved onto, a candidate
 back to an earlier round, and one dropped."""
 
+import contextlib
 import json
 import re
 import subprocess
@@ -21,6 +22,23 @@ from test_ui_improve import SERVE
 def git(cwd, *args) -> str:
     return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
                           capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+
+@contextlib.contextmanager
+def stood(tmp_path, repo, turn, *routes):
+    """A run under `tmp_path`: stand-in model and detector, real git and app; `routes` read `repo` as current."""
+
+    with contextlib.ExitStack() as stack:
+        for args in [(ui_improve, "RUNS", tmp_path / "runs"), (ui_improve, "WIDTHS", (375, 1280)),
+                     (ui_improve, "SEEN", (1280, 375)), (ui_improve, "place", lambda r, rid: tmp_path / "wt" / rid),
+                     (ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}")]:
+            stack.enter_context(patch.object(*args))
+        stack.enter_context(patch.object(ui_improve, "detected", return_value=[]))
+        stack.enter_context(patch.object(ui_improve.refactor, "turn", side_effect=turn))
+        stack.enter_context(patch.object(ui_improve, "launch"))
+        for module in (query, ui_candidates, *routes):
+            stack.enter_context(patch.object(module, "current_repo", return_value=repo))
+        yield
 
 
 def committed(repo, name: str, text: str, message: str) -> str:
@@ -205,14 +223,7 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
             run = ui_improve.PHASES[run["phase"]](w, ui_improve.load(repo.name, "run-0001"))
         return run
 
-    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "detected", return_value=[]), \
-         patch.object(ui_improve, "WIDTHS", (375, 1280)), patch.object(ui_improve, "SEEN", (1280, 375)), \
-         patch.object(ui_improve.refactor, "turn", side_effect=turn), patch.object(ui_improve, "launch"), \
-         patch.object(ui_improve, "place", lambda r, rid: tmp_path / "wt" / rid), \
-         patch.object(ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}"), \
-         patch.object(query, "current_repo", return_value=repo), \
-         patch.object(ui_candidates, "current_repo", return_value=repo), \
-         patch.object(ui_adopt, "current_repo", return_value=repo):
+    with stood(tmp_path, repo, turn, ui_adopt):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         w = ui_improve.Worker(repo, run)
         drive(diagnosed(w, repo))
