@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import tempfile
 from fractions import Fraction
 from pathlib import Path, PureWindowsPath
 
@@ -72,6 +74,23 @@ def checked_report(path: Path) -> dict:
     return load(path)
 
 
+def install(path: Path, content: bytes) -> None:
+    """Publish complete registration data without replacing a concurrently restored file."""
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    part = Path(temp.name)
+    try:
+        with temp:
+            temp.write(content)
+        if os.name == "nt":
+            part.rename(path)   # on Windows this never overwrites
+        else:
+            os.link(part, path)
+    except FileExistsError:
+        pass
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def authority(data: Path, spec: dict) -> tuple[dict, Path]:
     if not any(t.get("ts") == APPROVAL and t.get("text") == "Authorize bounded WeSep"
                for t in spec["oneshot"].get("told", [])):
@@ -91,8 +110,7 @@ def authority(data: Path, spec: dict) -> tuple[dict, Path]:
         manifest = local_ranges
         manifest.parent.mkdir(parents=True, exist_ok=True)
         if not manifest.exists():
-            with manifest.open("xb") as out:
-                out.write(source.read_bytes())
+            install(manifest, source.read_bytes())
         auth = {**approved, "ranges_manifest": str(manifest), "ranges_manifest_sha256": RANGES_SHA256}
     frozen = load(manifest)
     if (any(frozen.get(k) != approved[k] for k in ("source_sha256", "fixed_ranges"))
@@ -162,7 +180,8 @@ def link_ranges(report: dict, auth: dict) -> None:
         if not prior:
             report["reported_spans"].append({"range_id": fixed["id"], "core": core, "verdict": verdict,
                                              "evidence_ids": sorted(ids)})
-        elif len(prior) != 1 or prior[0].get("core") != core or prior[0].get("verdict") != "resolved":
+        elif (len(prior) != 1 or prior[0].get("core") != core or prior[0].get("verdict") != "resolved"
+              or not prior[0].get("evidence_ids") or not set(prior[0]["evidence_ids"]) <= ids):
             verdict = "unverified"
         if verdict != "resolved":
             report["unverified"].append("fixed range: " + fixed["id"])
@@ -216,8 +235,9 @@ def prepare(path: Path, run, spec: dict, head: str) -> Path:
             raise ValueError("T156 실행용 원본의 해시가 달라졌습니다")
         descriptor = data / "recovery-authorization.json"
         if not descriptor.exists():
-            with descriptor.open("x", encoding="utf-8", newline="\n") as stream:
-                json.dump(auth, stream, ensure_ascii=False)
+            install(descriptor, json.dumps(auth, ensure_ascii=False).encode())
+        if load(descriptor) != auth:
+            raise MissingHistory("T156 진단 준비 중 제품의 승인 등록이 달라졌습니다")
         candidate = {"candidate_id": head, "build_id": build_id(path)}
         invocation = {"candidate": candidate, "recovery_authorization": auth, "recovery_ledger_path": str(ledger),
                       "prior_calls": load(ledger)["calls"]}

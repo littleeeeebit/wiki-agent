@@ -15,6 +15,13 @@ def save(path, value):
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
+def test_registration_preserves_an_existing_file_and_leaves_no_partial_copy(tmp_path):
+    path = tmp_path / "registered.json"
+    diagnostic.install(path, b"original")
+    diagnostic.install(path, b"different")
+    assert path.read_bytes() == b"original" and list(tmp_path.iterdir()) == [path]
+
+
 @pytest.fixture
 def approved(tmp_path, monkeypatch):
     spec = {"repo": "vtuber-ko-dub", "id": "oneshot-initial",
