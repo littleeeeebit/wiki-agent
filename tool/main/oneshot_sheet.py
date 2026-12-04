@@ -11,6 +11,8 @@ import json
 import re
 import unicodedata
 
+from .oneshot_contract import binding_label, checked_binding
+
 # A requirement: where it came from, whether it is decided, and its conditions.
 SOURCES = ("original", "policy", "repository", "decision")
 STATUSES = ("confirmed", "assumed", "undecided", "not_applicable")
@@ -142,8 +144,9 @@ def _items(name: str, value, kinds: dict = KINDS) -> list[dict]:
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             raise ValueError(f"{where}: `depends_on` 은 id 목록이어야 한다")
         made = {"id": item["id"], "depends_on": list(dict.fromkeys(deps))}
-        for key in keys:
-            made[key] = item.get(key)
+        made.update({key: item.get(key) for key in keys})
+        if name == "tests" and "after_measure" in item:
+            made["after_measure"] = checked_binding(item["after_measure"], where)
         out.append(_kind(name, made, where))
     from .oneshot_calls import twins   # a case finds its planned test by name: one name, one test
     if name == "tests" and (twice := twins(out)):
@@ -570,7 +573,7 @@ def folded_tail(design: dict, glossary: list[dict], mark) -> list[str]:
     lines = [f"- **{a['id']}**{mark(a['id'])} {a['what']} — 이유: {a['why']} / 버린 안: {a['rejected']}"
              for a in design["assumptions"][MAX_ASSUMPTIONS:]]
     lines += ["", *[f"- **{t['id']}**{mark(t['id'])} `{t['test_name']}`: {t['given']} / {t['when']} / {t['then']}"
-                    for t in design["tests"]]]
+                    + binding_label(t) for t in design["tests"]]]
     return lines + ["", *[f"- {g['term']}: {g['meaning']}" for g in glossary], "", "</details>", ""]
 
 

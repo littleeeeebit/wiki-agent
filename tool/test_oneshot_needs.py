@@ -317,7 +317,7 @@ def test_a_host_without_credential_manager_shows_the_sheet_and_refuses_a_secret(
     def absent():
         raise ValueError("Windows only")
 
-    monkeypatch.setattr(release, "_advapi", absent)   # this machine has it; the host the check is about does not
+    monkeypatch.setattr(needs.credential_store, "_advapi", absent)   # this machine has it; the host the check is about does not
     view = oneshot_spec.status("budget")
     assert not set(view["secrets_kept"]) & OURS and not next(n for n in view["needs"] if n["id"] == "N1")["given"]
     with pytest.raises(HTTPException, match="자격 증명 관리자가 없다") as e:

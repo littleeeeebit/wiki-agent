@@ -21,7 +21,7 @@ export function Track({ view, halt, post, apply }: {
     <Split label={`${stageLabel(view.stage, kinds)} 진행`} sideLabel="기록" side={<Record view={view} />}>
       <div className="flex flex-col gap-5 px-10 pt-5 pb-8 max-[1500px]:px-7 max-[560px]:px-4">
         {halt}
-        {view.proposal && <Proposal repo={view.repo} proposal={view.proposal} />}
+        {view.proposal && <Proposal key={view.repo + view.proposal.ts} repo={view.repo} proposal={view.proposal} />}
         {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
         <Log path={view.worktree ?? ''} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
@@ -144,21 +144,44 @@ function useSince(from: number) {
 
 /** A higher model's design change the run stopped on: `[재개]` alone resends the same build turn, so the owner
  *  reads it here and `[제안 적용]` sends it as a design word that also reaches the contract tests. */
-function Proposal({ repo, proposal }: { repo: string; proposal: { ts: number; text: string; condition: string } }) {
+function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<SpecView['proposal']> }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const text = draft ?? proposal.text
+  const length = Array.from(text.trim()).length
+  const limit = proposal.limit ?? 12000
   const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState('')
+  const editing = proposal.editing
+  const { ts } = proposal
+  const shorten = useCallback((retry = false) => {
+    setFault('')
+    api.proposalShorten(repo, ts, retry).then(() => window.dispatchEvent(new Event('spec-changed')))
+      .catch((err) => setFault(String(err)))
+  }, [repo, ts])
+  useEffect(() => {
+    if (editing === 'needed') shorten()
+  }, [editing, shorten])
   return (
     <section aria-label="상위 모델의 제안" className="flex flex-col gap-2 rounded-lg border border-wait/40 bg-card px-4 py-3">
-      <p className="font-heading text-[15px] font-semibold">상위 모델이 설계를 바꾸자고 제안했다</p>
+      <p className="font-heading text-[15px] font-semibold">
+        {proposal.fixtures_only ? '상위 모델이 계약 테스트 수정을 제안했다' : '상위 모델이 설계를 바꾸자고 제안했다'}</p>
       <p className="text-muted-foreground">
-        구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. [재개]만 누르면 같은 빌드 지시가 다시
-        나간다. [제안 적용]은 이 제안을 설계 변경으로 보내고, 설계를 다시 쓴 뒤 계약 테스트부터 고친다.
+        구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. 변경 내용을 확인하고 필요한 부분을 고치세요. {proposal.fixtures_only ? '적용하면 승인된 설계를 기준으로 테스트 데이터를 고칩니다.' : '적용하면 설계를 갱신하고 계약 테스트부터 고칩니다.'}
       </p>
-      <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted px-3 py-2 text-[12.5px]">{proposal.text}</pre>
+      {(editing === 'needed' || editing === 'running') && <p role="status">설계 모델이 제안을 줄이고 원문과 대조하고 있습니다.</p>}
+      {editing === 'failed' && <p role="alert">원문을 유지했습니다. {proposal.edit_error}</p>}
+      {(editing === 'failed' || (editing === 'needed' && fault)) &&
+        <Btn onClick={() => shorten(true)}>설계 모델에 다시 요청</Btn>}
+      {editing === 'ready' && <details><summary>설계 모델 수정 전 원문 보기</summary>
+        <pre className="max-h-80 overflow-auto whitespace-pre-wrap">{proposal.original}</pre></details>}
+      {editing === 'ready' && draft !== null && <Btn onClick={() => setDraft(null)}>설계 모델 수정본 보기</Btn>}
+      <textarea aria-label="적용할 설계 변경" rows={8} value={text} disabled={busy}
+        className="w-full resize-y rounded border border-border bg-background p-2" onChange={e => setDraft(e.target.value)} />
+      <span aria-live="polite">{length} / {limit}자{length > limit && draft !== null && " · 적용할 변경만 남겨 주세요"}</span>
       <span>
-        <Btn disabled={busy} onClick={() => {
+        <Btn disabled={busy || !length || length > limit} onClick={() => {
           setBusy(true); setFault('')
-          api.proposalApply(repo, proposal.ts).catch((err) => setFault(String(err))).finally(() => setBusy(false))
+          api.proposalApply(repo, proposal.ts, text.trim()).catch((err) => setFault(String(err))).finally(() => setBusy(false))
         }}>제안 적용</Btn>
       </span>
       {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}

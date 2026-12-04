@@ -7,7 +7,6 @@ clone and an optional `--ref`."""
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import re
@@ -20,7 +19,6 @@ import threading
 import time
 import tomllib
 from contextlib import contextmanager, nullcontext
-from ctypes import wintypes
 from pathlib import Path
 
 import android_owned
@@ -28,6 +26,7 @@ import verify
 from common import errorlog, host, is_junction, paths, process
 
 from . import oneshot_android, release_desktop, specs
+from .credential_store import secret_delete as secret_delete, secret_read as secret_read, secret_write as secret_write, target
 
 WORK = paths.RAW / "release-work"   # release-owned checkouts: server state, outside every task worktree home
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)   # SemVer's core: ASCII, no leading zeros
@@ -588,59 +587,6 @@ def remote(repo: Path) -> str:
     if not found or {found.group(1), found.group(2)} & {".", ".."}:
         raise ValueError("origin 이 GitHub 저장소 주소가 아니다")   # never echoed: a URL can carry a token
     return f"github.com/{found.group(1)}/{found.group(2)}".lower()
-
-
-def target(name: str) -> str:   # a oneshot's secret is already whole: `wiki-agent/oneshot/<repo>/<env>`
-    return name if name.startswith("wiki-agent/") else f"wiki-agent release key {name}"
-
-
-class _Credential(ctypes.Structure):   # CREDENTIALW
-    _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD), ("TargetName", wintypes.LPWSTR),
-                ("Comment", wintypes.LPWSTR), ("LastWritten", wintypes.FILETIME),
-                ("CredentialBlobSize", wintypes.DWORD), ("CredentialBlob", ctypes.c_void_p),
-                ("Persist", wintypes.DWORD), ("AttributeCount", wintypes.DWORD), ("Attributes", ctypes.c_void_p),
-                ("TargetAlias", wintypes.LPWSTR), ("UserName", wintypes.LPWSTR)]
-
-
-def _advapi():
-    if os.name != "nt":
-        raise ValueError("정식 서명 키의 비밀번호는 Windows 자격 증명 관리자에만 둔다")
-    return ctypes, ctypes.WinDLL("advapi32", use_last_error=True)
-
-
-GENERIC, LOCAL_MACHINE, NOT_FOUND = 1, 2, 1168
-
-
-def secret_read(name: str) -> str | None:
-    ctypes, a = _advapi()
-    found = ctypes.POINTER(_Credential)()
-    if not a.CredReadW(target(name), GENERIC, 0, ctypes.byref(found)):
-        if ctypes.get_last_error() == NOT_FOUND:
-            return None
-        raise OSError(f"자격 증명을 읽지 못했다: {ctypes.get_last_error()}")
-    try:
-        blob = found.contents
-        return ctypes.string_at(blob.CredentialBlob, blob.CredentialBlobSize).decode("utf-16-le")
-    finally:
-        a.CredFree(found)
-
-
-def secret_write(name: str, value: str) -> None:
-    ctypes, a = _advapi()
-    data = value.encode("utf-16-le")
-    blob = ctypes.create_string_buffer(data, len(data))
-    cred = _Credential(Type=GENERIC, TargetName=target(name), CredentialBlobSize=len(data),
-                       CredentialBlob=ctypes.cast(blob, ctypes.c_void_p), Persist=LOCAL_MACHINE,
-                       UserName="wiki-agent")
-    if not a.CredWriteW(ctypes.byref(cred), 0):
-        raise OSError(f"자격 증명을 쓰지 못했다: {ctypes.get_last_error()}")
-
-
-def secret_delete(name: str) -> bool:   # whether one was there: one already gone is no error
-    ctypes, a = _advapi()
-    if not (done := a.CredDeleteW(target(name), GENERIC, 0)) and ctypes.get_last_error() != NOT_FOUND:
-        raise OSError(f"자격 증명을 지우지 못했다: {ctypes.get_last_error()}")
-    return bool(done)
 
 
 LOCK_SECONDS = 60

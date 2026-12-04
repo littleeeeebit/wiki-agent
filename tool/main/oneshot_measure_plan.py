@@ -136,8 +136,10 @@ def checked(value, spec: dict, path: Path) -> dict:
     if missing := sorted(calls - covered):
         raise ValueError(f"실측이 닿지 않는 바깥 호출이 있다: {', '.join(missing)} — 측정값의 `calls` 에 넣어 진짜로 부른다")
     episodes = episodes_of(value.get("episodes"), [m["id"] for m in metrics])
+    if missing := set(oneshot_build.deferred(o).values()) - {e["id"] for e in episodes}:
+        raise ValueError("실측 후 계약 검사에 필요한 에피소드가 없다: " + ", ".join(sorted(missing)))
     if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec)
-                           if n["env"].upper() in (product.MODE, product.EPISODE)}):
+                           if n["env"].upper() in (product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD")}):
         raise ValueError(f"디자인의 비밀 값 이름 `{reserved[0]}` 는 실측이 스크립트와 프로그램에 넘기는 이름이다 — 디자인에서 "
                          "그 비밀 값의 이름을 바꾼다")
     if desktop and (clash := sorted(({x["env"].upper() for x in inputs} | {n["env"].upper() for _, n in

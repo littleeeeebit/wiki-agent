@@ -139,7 +139,8 @@ def tell(repo: str, body: Tell) -> dict:
     return take(repo, text, asked, body.turn)
 
 
-def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract: bool = False) -> dict:
+def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract: bool = False,
+         fixtures_only: bool = False) -> dict:
     """A design word, checked by its caller. `contract`: the word changes contract tests the design may not name
     (a higher model's proposal the owner applied), so its rewrite always has the tests turn (`rewritten`)."""
 
@@ -158,7 +159,7 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
         if asked and any(w.get("asked") and w.get("answers") == turn for w in o.get("tell_pending") or []):
             raise HTTPException(409, "이 질문의 답은 이미 받았다 — 설계에 반영되는 중이다")   # one choice per question
         word = {"text": text, "stage": stage, "ts": said["ts"], **({"asked": asked} if asked else {}),
-                **({"contract": True} if contract else {}),
+                **({"contract": True} if contract else {}), **({"fixtures_only": True} if fixtures_only else {}),
                 # said to a run stopped on its question: the answer (naming that turn), which `answered` hands on
                 **({"answers": stop.get("turn") or True} if stop.get("reason") == "asked" else {})}   # as it lets go
         o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],   # kept for the rewrite first:
@@ -544,6 +545,9 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                         store.put(working=None)
                 return None
             words, said = [w["text"] for w in pending], [spoken(w) for w in pending]
+            if all(w.get("fixtures_only") for w in pending):
+                found = (o["design"], reqs, o.get("glossary") or [], [])
+                break
             text = (oneshot_spec.design_text(spec) + f"\nThe current design:\n\n{json.dumps(o['design'], ensure_ascii=False)}"
                     "\n\nWhile the product was being built, the owner said this, in their own words. An entry with `answering` "
                     "answers the build agent's questions: each with its chapter, its options as the owner saw them, and the "
@@ -577,6 +581,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
     moved = sorted(i for i in {*old, *new} if old.get(i) != new.get(i))
     again, changes = {"attempts": 0, "fix": None, "measure_fails": 0, "working": None}, {}
     if moved:   # committed before the run's record holds it: a failed commit leaves the record as the files are
+        again["evidence_return"] = None   # a new design needs the usual split and owner approvals
         candidate = {**spec, "requirements": new_reqs, "oneshot": {**o, "design": made, "glossary": glossary}}
         if not (head := oneshot_spec.design_committed(repo, "Record the design the owner changed during the build",
                                                       candidate)):
@@ -590,13 +595,15 @@ def rewritten(repo: str) -> tuple[str, str] | None:
     # A contract word changes pinned tests whether or not the design moved: the build never meets them unchanged.
     contract = any(w.get("contract") for w in pending)
     stage = back if o.get("tests_head") and not moved and not contract and o["stage"] != "tests" else "tests"
+    if stage == "tests" and back == "build-front" and oneshot_build.deferred({"design": made}):
+        back = "build"   # repinned evidence assertions need a new backend measurement before returning to the UI
     # One save: the design, its requirements and head, the queue and the stage stand or fall together. Only the words
     # taken in leave the queue; one said during the turn, or kept for the frontend build, waits. A result that
     # waited for the owner's verdict no longer stands for what is built next.
     from . import oneshot_measure   # it imports this module's neighbours
     with oneshot._lock:
         now = oneshot_spec.spec_of(repo)
-        spec = oneshot_measure.retire(now, "주인의 말로 설계를 다시 썼다 — 다시 빌드한 뒤 다시 잰다", changes, **again,
+        spec = oneshot_measure.retire(now, "주인의 변경을 반영한다 — 다시 빌드한 뒤 다시 잰다", changes, **again,
             tell_pending=[w for w in now["oneshot"].get("tell_pending") or [] if w not in pending], stage=stage,
             retell_to=back if stage == "tests" else None,
             retold=[*(o.get("retold") or []), {"words": words, "said": said, "changed": moved, "ts": time.time()}])

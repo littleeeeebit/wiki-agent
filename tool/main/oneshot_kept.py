@@ -91,7 +91,7 @@ LAUNCHER = frozenset({
     "SECONDS", "SRANDOM", "EPOCHSECONDS", "EPOCHREALTIME", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE", "UID",
     "EUID", "GROUPS", "SHELLOPTS", "BASHOPTS", "BASH", "HISTCMD", "HISTFILE", "HISTSIZE", "MAILCHECK", "DIRSTACK",
     "FUNCNAME", "PIPESTATUS", "COLUMNS", "LINES", "POSIXLY_CORRECT", "BASHPID",
-    "ONESHOT_MEASURE"})   # the server's own: `auto` or `owner` (plan 13)
+    "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_EPISODE", "ONESHOT_MEASURE"})   # the server's own: `auto` or `owner` (plan 13)
 
 
 def launched(name: str) -> bool:

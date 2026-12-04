@@ -72,6 +72,47 @@ def at_measure(built_world):  # noqa: F811 — the imported fixture, by its name
     oneshot_needs.stored("budget", ENV, None)
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_measurement_only_case_runs_against_the_current_episode_before_approval(built_world, matches):  # noqa: F811
+    from test_oneshot_build import RUNNER, TESTS, told
+    tree, _ = built_world
+    design = o()["design"]
+    test = next(t for t in design["tests"] if t["test_name"] == "test_a_month_lists_its_spendings")
+    test["after_measure"] = {"episode": "total", "classname": "test_budget", "file": "test_budget.py"}
+    oneshot_spec.saved("budget", oneshot={"design": design})
+    body = ('    import json, os, pathlib, pytest, subprocess\n'
+            '    if "ONESHOT_EVIDENCE_DIR" not in os.environ: pytest.skip("after total")\n'
+            '    assert os.environ["ONESHOT_EPISODE"] == "total"\n'
+            '    assert os.environ["ONESHOT_EVIDENCE_HEAD"] == subprocess.check_output('
+            '["git", "rev-parse", "HEAD"], text=True).strip()\n'
+            '    data = pathlib.Path(os.environ["ONESHOT_EVIDENCE_DIR"]) / "report.json"\n'
+            '    assert json.loads(data.read_text())["metrics"]["total_ok"]\n'
+            f'    assert {matches!r}, "candidate evidence mismatch"\n')
+    write(tree, "test_budget.py", TESTS.replace("    from app import month", body + "    from app import month"))
+    check(tree, told(command=RUNNER + " -o junit_family=xunit1"))
+    assert o()["stage"] == "build"
+    write(tree, "app.py", APP)
+    write(tree, "measure.py", 'import sys,pathlib\n(pathlib.Path(sys.argv[1]) / "report.json").write_text('
+          '\'{"metrics":{"total_ok":true}}\')')
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "build")
+    check(tree, report())
+    assert o()["stage"] == "measure"
+    built = o()["built_head"]
+    oneshot_spec.saved("budget", oneshot={"working": None, "pr1": {"head": built}})
+    measure.give("budget", "M1", measure.Value(value="url", head=built, env="BUDGET_URL", kind="text"))
+    measure.measure("budget", "auto")
+    run = o()["measures"][-1]
+    assert run["episodes"][0]["contracts_passed"] is matches
+    if matches:
+        assert run["status"] == "passed" and measure.next_mode(o()) == "owner"
+        only_skipped = {**run, "episodes": []}
+        assert measure.next_mode({**o(), "measures": [only_skipped]}) == "auto"
+    else:
+        assert run["status"] == "failed" and run["episode"] == "total"
+        assert o()["fix"] == "measure" and "실측 후 계약 검사" in run["error"]
+
+
 def given(key=KEY, url="https://example.test/live"):
     head = o()["built_head"]
     measure.give("budget", "M1", measure.Value(value=url, head=head, env="BUDGET_URL", kind="text"))

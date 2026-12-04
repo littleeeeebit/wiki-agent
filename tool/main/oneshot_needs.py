@@ -30,7 +30,7 @@ from pydantic import BaseModel
 
 from common import errorlog, folded, masked, overlaps, unescaped
 
-from . import oneshot, oneshot_brief as brief, oneshot_sheet as sheet, release, specs
+from . import credential_store, oneshot, oneshot_brief as brief, oneshot_sheet as sheet, release, specs
 from .oneshot_spec import VIEWS, idle, saved, spec_of, view
 
 router = APIRouter()
@@ -600,18 +600,7 @@ def kept(repo: str) -> list[str]:
     """The `env` names Credential Manager holds a secret of this repository under, whatever the design or the stage
     says now: a redesign that renames or drops a need leaves its secret there, and the owner can still remove it."""
 
-    try:
-        ctypes, a = release._advapi()
-    except ValueError:   # no Credential Manager on this host
-        return []
-    prefix, count = name(repo, ""), ctypes.c_uint32()
-    found = ctypes.POINTER(ctypes.POINTER(release._Credential))()
-    if not a.CredEnumerateW(prefix + "*", 0, ctypes.byref(count), ctypes.byref(found)):
-        return []   # none stored (`ERROR_NOT_FOUND`), or a store that cannot be listed
-    try:
-        return sorted(found[i].contents.TargetName[len(prefix):] for i in range(count.value))
-    finally:
-        a.CredFree(found)
+    return credential_store.names(name(repo, ""))
 
 
 VIEWS.append(lambda spec: {"needs": shown(spec), "secrets_kept": kept(spec["repo"])} if spec["oneshot"].get("design")

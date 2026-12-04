@@ -144,6 +144,16 @@ their reason, as before (`oneshot_escalate`).
 - The same reason at the cap after its deep search is the only stop. It
   goes to the owner with the reason as evidence.
 
+### Contract tests that read episode evidence
+
+An approved test may declare `after_measure` with its episode ID, exact JUnit classname and file. The ordinary runner reports that case as skipped. Every other pinned case still runs in the workspace. After the episode produces its evidence and passes its metrics, the server invokes the pinned runner again with a fresh JUnit report path.
+
+The runner reads `ONESHOT_EPISODE`, `ONESHOT_EVIDENCE_HEAD` and `ONESHOT_EVIDENCE_DIR` to select its assertions and this run's raw evidence. Projects with a separate evidence-checking command dispatch it from their pinned runner. The runner checks the candidate and input identity against the evidence and reports each designated case exactly once. A missing case, a skip or a failing exit sends the episode to repair. The measurement record keeps the episode and the cases that passed for the measured HEAD.
+
+Frontend and final gates compare the candidate with the approved measurement's commit. A change to tracked product files, tests, configuration or inputs returns the run to the backend build and measurement before another approval. Only generated design documents and the adapter metadata may differ without another measurement.
+
+The run keeps the stage and candidate that requested this evidence refresh. After measurement, owner approval and backend review, it resumes that stage with the completed frontend baseline and owner decisions. A final README can therefore pass validation without a second required rewrite. If repairs change the candidate during the detour, frontend validation runs again. Repeated device checks retain their IDs and must have passing evidence for the current frontend build. New or unproven device checks join the existing obligations and return to frontend validation. A changed design follows the usual design and frontend stages. The entry and return transitions both record their pending work before dispatch so a server restart leaves them resumable.
+
 ### What goes away
 
 The trial measurement (`oneshot_trial`, `measure-request`, its state and

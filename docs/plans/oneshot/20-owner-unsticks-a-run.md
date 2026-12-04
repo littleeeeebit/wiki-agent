@@ -40,7 +40,7 @@ After a rewrite, the tests turn (`oneshot_tell.AGAIN`) is told two things:
 
 ### A contract word always reaches the tests turn
 
-A word sent by `[제안 적용]` carries `contract: true` (`oneshot_tell.take`). A rewrite that took such a word has the tests turn next even when no design item moved. Other words behave as in step 14.
+A word sent by `[제안 적용]` carries `contract: true` (`oneshot_tell.take`). A rewrite that took such a word has the tests turn next even when no design item moved. For an approved `fixtures` proposal, the tests turn corrects the fixture against the existing design. When the same queue also holds a design change, the design turn reads all the words together before the tests run. Other words behave as in step 14.
 
 ### The held proposal
 
@@ -50,11 +50,15 @@ A word sent by `[제안 적용]` carries `contract: true` (`oneshot_tell.take`).
 - The last escalation's answer is a `spec-update` the server held for the person.
 - No word was said since.
 
-Its text is the design word the proposal amounts to: the higher model's reason, the done items it adds or changes against the task's, and the out items it adds. The view also carries the build agent's stated condition.
+The proposal shows the reason and the changed design items. For older proposals the screen still shows added or changed done and out items. The owner can edit the text before applying it. The counter uses the same character limit as the server.
+
+When the proposal exceeds 12,000 characters, the run's design model edits its full text. A fresh call to the same model compares the edit with the original, checks both directions for changed meaning and quotes the edited wording covering each source line. The server checks the length, literal references and quoted evidence. A rejected edit gets one correction attempt. If the model cannot preserve the meaning within the limit, the original stays available for review and retry.
+
+New proposals start editing when the server holds them. Opening an older oversized proposal starts the same process. The owner can compare the verified edit with its original and apply it explicitly. A local draft survives the arrival of a model edit.
 
 `POST /api/oneshot/spec/{repo}/proposal/apply`:
 
-- It takes the `ts` the screen shows and refuses another proposal than that one.
+- It accepts the proposal timestamp and the edited text. It checks the timestamp under the run lock and sends the original proposal when an older client omits the text.
 - It sends the word through `oneshot_tell.take(contract=True)`.
 - It is bounded at three times `MAX_TELL`, since the server composed it and the owner did not type it.
 

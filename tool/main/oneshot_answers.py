@@ -97,9 +97,10 @@ class Composed(str):
     turn, sent between its composing and its sending, can take it or clear it."""
 
     refusal: dict | None = None
+    retry: list | None = None
 
 
-def composed(text: str, refusal: dict | None) -> str:
+def composed(text: str, refusal: dict | None) -> Composed:
     out = Composed(text)
     out.refusal = refusal
     return out

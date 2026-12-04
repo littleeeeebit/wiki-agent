@@ -20,7 +20,7 @@ import pytest
 import android_owned
 from main import github_release as gh
 from main import oneshot, oneshot_build, oneshot_critique as critique, oneshot_device, oneshot_pr, oneshot_publish
-from main import oneshot_spec, pr_text
+from main import oneshot_review, oneshot_spec, pr_text
 from main import release, specs
 from test_github_release import FakeGitHub
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
@@ -91,6 +91,69 @@ def readme(tree, *more):
 
 
 # -- The README turn and the final gate -------------------------------------------------------
+
+
+@pytest.mark.parametrize("repaired", [False, True])
+@pytest.mark.parametrize("device_check", ["none", "passed", "unproven", "new"])
+def test_evidence_refresh_returns_to_final_acceptance_without_requiring_another_readme(finished, repaired, device_check):
+    tree, sent = finished
+    baseline = o()["front_built_head"]
+    pin = o()["cases"][0]
+    design = {"tests": [{"id": "T1", "test_name": pin[1], "after_measure": {
+        "episode": "total", "classname": pin[0], "file": pin[2]}}]}
+    def measured(head):
+        return {"head": head, "tests_head": o()["tests_head"], "owner": {"approve": True},
+                "episodes": [{"id": "total", "ok": True, "contracts_passed": True, "contracts": [pin]}]}
+    oneshot_spec.saved("budget", oneshot={"design": design, "built_head": baseline, "measures": [measured(baseline)]})
+    readme(tree)
+    candidate = git(tree, "rev-parse", "HEAD")
+    follow = check(tree, report())
+    assert o()["stage"] == "build" and o()["evidence_return"] == {"stage": "pr", "head": candidate}
+    assert follow is not None
+    # The backend build, current-candidate measurement and owner's approval complete without another code change.
+    if repaired:
+        write(tree, "app.py", "fixed during measurement")
+        git(tree, "add", "app.py")
+        git(tree, "commit", "-m", "repair during evidence refresh")
+    review_head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"stage": "review", "built_head": review_head,
+                                          "working": "review", "measures": [measured(baseline), measured(review_head)]})
+    found = {"verdict": "approve", "head": review_head, "findings": []}
+    if device_check != "none":
+        finding = {"location": "app.py:1", "severity": "P1", "reason": "needs phone", "evidence": "phone",
+                   "device": {"kind": "android", "requirement": "R1", "check": "check total", "source": "owner"}}
+        found["findings"] = [finding]
+        old = oneshot_review.owing({**found, "head": baseline}) if device_check != "new" else []
+        oneshot_spec.saved("budget", oneshot={"owed": old, "front_build": "front-1", "apks": {"app": "frozen"},
+            "phone": {"status": "passed" if device_check == "passed" else "failed", "head": baseline,
+                      "front_build": "front-1", "apks": {"app": "frozen"}}})
+    follow = oneshot_review.decided("budget", oneshot_spec.store("budget"), spec(), found)
+    if repaired or device_check in ("unproven", "new"):
+        assert o()["stage"] == "build-front" and o()["evidence_return"] is None
+        if device_check != "none":
+            assert len(o()["owed"]) == 1
+        return
+    follow()
+    assert o()["stage"] == "pr" and o()["front_built_head"] == baseline and o()["evidence_return"] is None
+    assert sent[-1][:2] == ("budget", "pr")
+    results = [(*p, "skipped" if p == pin else "passed") for p in o()["cases"]]
+    with patch.object(oneshot_build, "junit", return_value=results):
+        assert oneshot_pr.readied(tree, Run(), spec(), report()) == ""
+    assert o()["final_head"] == candidate and o()["r2"]["decisions"] == {"S1": {"approve": True}}
+
+@pytest.mark.parametrize("proven", [True, False])
+def test_evidence_refresh_checks_the_existing_desktop_proof(proven):
+    from main.oneshot_contract import evidence_return, owing
+    finding = {"location": "app:1", "severity": "P1", "reason": "device check", "evidence": "device",
+               "device": {"kind": "desktop", "requirement": "R1", "check": "check total", "source": "owner"}}
+    found = {"head": "candidate", "findings": [finding]}
+    o = {"evidence_return": {"stage": "pr", "head": "candidate"}, "owed": owing(found), "front_build": "front-1",
+         "desktop_build": {"head": "front", "freeze": "freeze-1"}, "pc": {
+             "status": "passed", "head": "front", "freeze": "freeze-1" if proven else "stale",
+             "front_build": "front-1", "passed": ["O1"]}}
+    fields = evidence_return(o, found)
+    assert fields["stage"] == ("pr" if proven else "build-front") and fields["owed"] == o["owed"]
+
 
 def test_r3s_approval_sends_the_readme_turn_for_both_systems_and_no_workflow_for_a_private_repository(finished):
     _, sent = finished

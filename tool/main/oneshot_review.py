@@ -32,6 +32,7 @@ from agent import read_tools
 from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_front, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
+from .oneshot_contract import evidence_return, owing as owing
 
 SEVERITIES = ("P0", "P1", "P2")
 DEVICE_KINDS = ("android", "desktop")   # the kinds whose S7 runs the app on a device the host's tests cannot
@@ -483,14 +484,6 @@ def held(f: dict, rules: dict) -> None:
                          f"가리키거나, 이 HEAD 에서 재현하는 `repro` 를 적는다 — {f['location']} 는 바뀐 줄이 아니다")
 
 
-def owing(found: dict) -> list[dict]:
-    """The approving review's deferred findings, numbered `O<n>`: the spec's `owed` list, each a check its
-    kind's S7 loop must pass on the device."""
-
-    return [{"id": f"O{n}", **f["device"], **{k: f[k] for k in ("location", "severity", "reason", "evidence")},
-             "head": found["head"]} for n, f in enumerate((f for f in found["findings"] if "device" in f), 1)]
-
-
 def review(repo: str) -> None:
     def body(store, spec, tree):
         if not measured_text(spec["oneshot"], spec["oneshot"].get("built_head")):
@@ -586,8 +579,11 @@ def decided(repo: str, store, spec: dict, found: dict):
     o = spec["oneshot"]
     reviews = [*(o.get("reviews") or []), {**found, "ts": time.time()}]
     if found["verdict"] == "approve":
+        if fields := evidence_return(o, found):
+            oneshot_spec.saved(repo, oneshot={**fields, "reviews": reviews})
+            return lambda: oneshot_build.resume(repo)
         # `working` names the split before its worker starts: a server that dies in between leaves it for `recover`.
-        oneshot_spec.saved(repo, oneshot={"stage": "split", "reviews": reviews, "owed": owing(found),
+        oneshot_spec.saved(repo, oneshot={"stage": "split", "reviews": reviews, "owed": owing(found), "evidence_return": None,
                                           "later": later_of(o, found), "working": "split"})
         return lambda: oneshot_spec.handoff(repo, "split") or True   # the split holds the tree itself
     # A fake in a pinned contract test is one no build turn may fix: the run stops, and the owner sees it.

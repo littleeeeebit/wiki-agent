@@ -251,10 +251,21 @@ def question(spec: dict, escalation: dict) -> str:
     """The author's turn: the spec as the implementer has it, and what it ran into."""
 
     from . import specs
+    instructions = ""
+    if (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
+        from .oneshot_stuck import MAX_PROPOSAL
+        instructions = (f" This is an unfinished oneshot. Aim for {MAX_PROPOSAL} characters for the reason and "
+                        "the changed items together. Include every condition even if this takes more space; "
+                        "the design model edits oversized proposals separately. Read the approved contract under docs/design.")
+        if past := spec.get("escalations"):
+            last = past[-1]
+            prior = {"conflict": (last.get("escalation") or {}).get("conflict"),
+                     "answer": last.get("answer")}
+            instructions += "\nPrevious escalation and decision:\n" + json.dumps(prior, ensure_ascii=False)[:4000]
     return (f"The task spec, revision {spec['rev']}:\n\n{text(Path(spec['worktree']), spec)}{specs.brief(spec)}\n"
             f"The implementer stopped and handed back:\n\n```json\n{json.dumps(escalation, ensure_ascii=False, indent=2)}"
             f"\n```\n\nRead the code and documents it cites in this checkout, then answer with exactly one of "
-            f"{', '.join(f'`{a}`' for a in ANSWERS)} as your instructions describe.")
+            f"{', '.join(f'`{a}`' for a in ANSWERS)} as your instructions describe.{instructions}")
 
 
 def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
@@ -483,8 +494,13 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
             # One write: a loop's answer is never saved without the delivery it owes (`loop.handed`).
             spec = specs.update(spec["repo"], spec["id"], escalations=history, **(
                 {"handoff_owed": {**owed, "report_at": spec.get("report_at")}} if looping else {})) or spec
+        elif oneshot and (not isinstance(value, dict) or not isinstance(value.get("reason"), str)):
+            raise ValueError("원샷 설계 변경은 이유와 변경 항목을 담은 객체여야 한다")
         elif oneshot:   # a oneshot's contract is its committed design: only the person changes it mid-build
-            return person(spec, run, held, f"상위 모델이 원샷 설계를 바꾸자고 답했다 ({name}) — 사람이 정한다")
+            result = person(spec, run, held, f"상위 모델이 원샷 설계를 바꾸자고 답했다 ({name}) — 사람이 정한다")
+            from . import oneshot_proposal_edit
+            oneshot_proposal_edit.schedule(spec["repo"], entry["ts"])
+            return result
         elif name == "spec-update":
             # A Stop sets the halt, then waits on `run.saving`: one before this check owns the result, one after
             # it answers once the revision, validation included, is saved, and no follow-up starts.

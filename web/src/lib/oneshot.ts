@@ -188,7 +188,8 @@ export type SpecView = SpecSummary & {
   /** The server's caps on a stage's tries. */
   limits?: { attempts: number; refusals: number; critiques: number }
   /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
-  proposal?: { ts: number; text: string; condition: string } | null
+  proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; condition: string
+    editing?: 'needed' | 'running' | 'ready' | 'failed'; original?: string; edit_error?: string } | null
   /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
   switchable?: boolean
   /** Stopped, with a worker still ending or a turn holding the worktree: the switch waits, so the screen reads on. */
@@ -278,7 +279,9 @@ export const api = {
   // A stuck run (`oneshot_stuck`): its running work turn stopped, and a held proposal put into the design.
   // `turn`: the work turn the screen shows (`inflight.turn`); the server refuses a later one on the same tree.
   stop: (repo: string, turn: string) => post(`${base(repo)}/stop`, { turn }).then(answer),
-  proposalApply: (repo: string, ts: number) => post(`${base(repo)}/proposal/apply`, { ts }).then(answer),
+  proposalApply: (repo: string, ts: number, text: string) => post(`${base(repo)}/proposal/apply`, { ts, text }).then(answer),
+  proposalShorten: (repo: string, ts: number, retry = false) => post(`${base(repo)}/proposal/shorten`, { ts, retry })
+    .then(r => json<Pick<SpecView, 'proposal'>>(r, '제안 수정')),
   // A deep search (`oneshot_research`): asked, resumed after a stop, and its answer put into the design.
   research: (repo: string, text: string) => post(`${base(repo)}/research`, { text }).then(answer),
   researchResume: (repo: string) => post(`${base(repo)}/research/resume`, {}).then(answer),
