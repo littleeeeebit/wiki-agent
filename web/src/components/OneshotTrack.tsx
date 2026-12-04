@@ -169,6 +169,8 @@ function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<Spec
         {proposal.pin_conflict ? '적용하면 계약 테스트 단계에서 아래 파일의 차이를 검토하고 승인된 설계에 맞게 검증합니다.' :
           <>구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. 변경 내용을 확인하고 필요한 부분을 고치세요. {proposal.fixtures_only ? '적용하면 승인된 설계를 기준으로 테스트 데이터를 고칩니다.' : '적용하면 설계를 갱신하고 계약 테스트부터 고칩니다.'}</>}
       </p>
+      {proposal.pin_details && <details><summary>검토할 전체 파일과 내용 해시</summary>
+        <pre className="max-h-80 overflow-auto whitespace-pre-wrap">{proposal.pin_details}</pre></details>}
       {(editing === 'needed' || editing === 'running') && <p role="status">설계 모델이 제안을 줄이고 원문과 대조하고 있습니다.</p>}
       {editing === 'failed' && <p role="alert">원문을 유지했습니다. {proposal.edit_error}</p>}
       {(editing === 'failed' || (editing === 'needed' && fault)) &&

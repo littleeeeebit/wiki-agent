@@ -7,6 +7,7 @@ from pathlib import Path
 from common import errorlog
 
 from . import refactor_run, specs
+from .oneshot_profile import turn_stage
 
 
 def differences(path: Path, o: dict):
@@ -58,7 +59,7 @@ def hold(path: Path, run, spec: dict) -> bool:
     from . import handoff
 
     o = spec["oneshot"]
-    if o.get("stage") != "build" or not o.get("tests_head") or not o.get("contract"):
+    if turn_stage(o) not in ("build", "build-front") or not o.get("tests_head") or not o.get("contract"):
         return False
     past = spec.get("escalations") or []
     try:

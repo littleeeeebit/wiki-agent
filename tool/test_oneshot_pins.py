@@ -12,7 +12,8 @@ from test_oneshot_spec import world  # noqa: F401
 
 
 @pytest.mark.parametrize("reply", ["choices", "escalation", "app-handoff", "done-report"])
-def test_a_build_conflicting_with_recorded_pins_goes_to_contract_review(built_world, reply):  # noqa: F811
+@pytest.mark.parametrize("stage,fix", [("build", None), ("measure", "measure"), ("build-front", None)])
+def test_a_build_conflicting_with_recorded_pins_goes_to_contract_review(built_world, reply, stage, fix):  # noqa: F811
     tree, sent = built_world
     names = ["contract.rs", "support.rs"]
     for name in names:
@@ -22,7 +23,7 @@ def test_a_build_conflicting_with_recorded_pins_goes_to_contract_review(built_wo
     base = git(tree, "rev-parse", "HEAD")
     oneshot_spec.saved("budget", escalations=[{"ts": 1, "escalation": {"where": ["support.rs:12"]},
                                                "answer": {"kind": "guidance"}}],
-                       oneshot={"stage": "build", "working": "build", "tests_head": base, "contract": names})
+                       oneshot={"stage": stage, "fix": fix, "working": "build", "tests_head": base, "contract": names})
     for name in names:
         write(tree, name, "changed fixture\n")
     # One change is already committed, the other still in the working tree.
@@ -41,13 +42,39 @@ def test_a_build_conflicting_with_recorded_pins_goes_to_contract_review(built_wo
     proposal = oneshot_stuck.proposal(spec())
     assert proposal["pin_conflict"] and proposal["fixtures_only"] and proposal["blocks_resume"]
     for name in names:
-        assert name in proposal["text"] and git(tree, "hash-object", "--", name) in proposal["text"]
+        assert name in proposal["pin_details"] and git(tree, "hash-object", "--", name) in proposal["pin_details"]
     with pytest.raises(HTTPException) as edited:
         oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=proposal["ts"], text="rewrite product design"))
     assert edited.value.status_code == 409
     with patch.object(oneshot_spec, "start"):
         oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=proposal["ts"]))
     assert o()["tell_pending"][-1]["fixtures_only"] and o()["tests_head"] == base
+    assert o()["tell_pending"][-1]["text"] == proposal["pin_details"]
+
+
+def test_an_unshortenable_pin_list_reaches_the_tests_turn_whole(built_world):  # noqa: F811
+    from main import oneshot_tell
+    from test_oneshot_tell import retold
+    from test_oneshot_spec import DESIGN, REQS
+    from main import oneshot_sheet as sheet
+
+    changes = [{"id": f"contract_{i:03}.rs", "before": "a" * 40, "after": "b" * 40} for i in range(130)]
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "stopped": {"reason": "block"}, "working": None},
+                       escalations=[{"ts": 1, "source": "pin-check", "answer": {
+                           "kind": "person", "proposed": "spec-update",
+                           "value": {"scope": "fixtures", "reason": "review fixtures", "changes": changes}}}])
+    proposal = oneshot_stuck.proposal(spec())
+    assert len(proposal["pin_details"]) > 12000 and len(proposal["text"]) < 12000
+    assert "editing" not in proposal
+    with patch.object(oneshot_spec, "start"):
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1))
+    pending = o()["tell_pending"]
+    assert pending[-1]["fixtures_only"] and pending[-1]["text"] == proposal["pin_details"]
+    sent, _, _ = retold(sheet.parsed(DESIGN), REQS, pending=pending)
+    assert sent[0][:2] == ("budget", "tests")
+    prompt = oneshot_tell.tests_told(o(), "tests")
+    for change in changes:
+        assert change["id"] in prompt and change["before"] in prompt and change["after"] in prompt
 
 
 def test_a_routing_read_failure_leaves_mandatory_verification_in_force(tmp_path):

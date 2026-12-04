@@ -66,7 +66,11 @@ def proposal(spec: dict) -> dict | None:
     switched = o.get("switched") or {}
     new_builder = switched.get("ts", 0) > last["ts"] and "build" in (switched.get("roles") or [])
     edit = {}
-    if len(text) > MAX_PROPOSAL:
+    if last.get("source") == "pin-check" and text:
+        edit = {"pin_details": text}
+        text = (f"고정 계약 파일 {len(answer['value']['changes'])}개의 변경을 계약 테스트 단계에서 검토합니다. "
+                "아래 전체 파일 목록과 내용 해시에 대한 검토를 승인합니다.")
+    elif len(text) > MAX_PROPOSAL:
         saved = last.get("proposal_edit") or {}
         if saved.get("source") != text:
             saved = {}
@@ -125,7 +129,7 @@ def apply(repo: str, body: Shown) -> dict:
             raise HTTPException(409, f"제안이 {MAX_PROPOSAL}자를 넘는다 — 줄여서 설계 변경으로 보내라")
         if shown.get("pin_conflict") and text != shown["text"]:
             raise HTTPException(409, "서버가 확인한 고정 파일 목록이 달라졌습니다. 제안을 다시 확인하세요.")
-        return oneshot_tell.take(repo, text, contract=True,
+        return oneshot_tell.take(repo, shown.get("pin_details", text), contract=True,
                                  fixtures_only=shown["fixtures_only"] and text == shown["text"])
 
 

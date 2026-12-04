@@ -189,7 +189,7 @@ export type SpecView = SpecSummary & {
   limits?: { attempts: number; refusals: number; critiques: number }
   /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
   proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; pin_conflict?: boolean; condition: string
-    editing?: 'needed' | 'running' | 'ready' | 'failed'; original?: string; edit_error?: string } | null
+    editing?: 'needed' | 'running' | 'ready' | 'failed'; original?: string; edit_error?: string; pin_details?: string } | null
   /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
   switchable?: boolean
   /** Stopped, with a worker still ending or a turn holding the worktree: the switch waits, so the screen reads on. */
