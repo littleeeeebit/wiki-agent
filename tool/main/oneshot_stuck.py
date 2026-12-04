@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from . import oneshot, oneshot_spec, oneshot_tell, work
+from . import oneshot, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
 
 router = APIRouter()
 
@@ -22,6 +22,17 @@ MAX_PROPOSAL = 3 * oneshot_tell.MAX_TELL
 
 def word(spec: dict, value: dict) -> str:
     """The design word a proposal amounts to: its reason, and the items it adds or changes against the task's."""
+
+    if "changes" in value:
+        changes = value["changes"]
+        if not isinstance(changes, list) or not changes or not all(
+                isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ("id", "before", "after"))
+                and c["id"].strip() and (c["before"].strip() or c["after"].strip()) for c in changes):
+            raise ValueError("변경 항목마다 id, before, after를 적어야 한다")
+        lines = [f"{c['id']}: {c['before'] or '(추가)'} → {c['after'] or '(삭제)'}" for c in changes if c["before"] != c["after"]]
+        if not lines:
+            raise ValueError("변경 전후가 같다 — 적용할 변경만 적어 주세요")
+        return "\n\n".join([str(value.get("reason") or "").strip(), *lines]).strip()
 
     done = [x for x in value.get("done") or [] if isinstance(x, str) and x not in (spec.get("done") or [])]
     out = [x for x in value.get("out") or [] if isinstance(x, str) and x not in (spec.get("out") or [])]
@@ -44,8 +55,33 @@ def proposal(spec: dict) -> dict | None:
         return None
     if any(w.get("ts", 0) >= last["ts"] for w in o.get("told") or []):   # the owner answered it with a word
         return None
-    return {"ts": last["ts"], "text": word(spec, answer["value"]),
-            "condition": str((last.get("escalation") or {}).get("condition") or "")}
+    try:
+        text = word(spec, answer["value"]).strip()
+    except ValueError as exc:
+        text = ""
+        condition = str(exc)
+    else:
+        escalation = last.get("escalation") or {}
+        condition = str(escalation.get("condition") or escalation.get("conflict") or "")
+    switched = o.get("switched") or {}
+    new_builder = switched.get("ts", 0) > last["ts"] and "build" in (switched.get("roles") or [])
+    edit = {}
+    if len(text) > MAX_PROPOSAL:
+        saved = last.get("proposal_edit") or {}
+        if saved.get("source") != text:
+            saved = {}
+        if saved.get("text"):
+            edit = {"editing": "ready", "original": text}
+            text = saved["text"]
+        elif (spec["repo"], last["ts"]) in oneshot_proposal_edit.ACTIVE:
+            edit = {"editing": "running"}
+        elif saved.get("error"):
+            edit = {"editing": "failed", "edit_error": saved["error"]}
+        else:
+            edit = {"editing": "needed"}
+    return {"ts": last["ts"], "text": text, "limit": MAX_PROPOSAL, "condition": condition, **edit,
+            "fixtures_only": answer["value"].get("scope") == "fixtures" and bool(answer["value"].get("changes")),
+            "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or new_builder)}
 
 
 oneshot_spec.VIEWS.append(lambda spec: {"proposal": proposal(spec)})
@@ -53,6 +89,18 @@ oneshot_spec.VIEWS.append(lambda spec: {"proposal": proposal(spec)})
 
 class Shown(BaseModel):
     ts: float   # the proposal the owner's screen shows
+    text: str | None = None
+
+
+class EditRequest(BaseModel):
+    ts: float
+    retry: bool = False
+
+
+@router.post("/api/oneshot/spec/{repo}/proposal/shorten")
+def shorten(repo: str, body: EditRequest) -> dict:
+    oneshot_proposal_edit.schedule(repo, body.ts, retry=body.retry)
+    return {"proposal": proposal(oneshot_spec.spec_of(repo))}
 
 
 @router.post("/api/oneshot/spec/{repo}/proposal/apply")
@@ -61,9 +109,20 @@ def apply(repo: str, body: Shown) -> dict:
         shown = proposal(oneshot_spec.spec_of(repo))
         if shown is None or shown["ts"] != body.ts:
             raise HTTPException(409, "화면의 제안이 지금 것이 아니다 — 새로 읽어라")
-        if len(shown["text"]) > MAX_PROPOSAL:
+        text = (shown["text"] if body.text is None else body.text).strip()
+        if not text:
+            raise HTTPException(400, "적용할 설계 변경을 적어 주세요")
+        if len(text) > MAX_PROPOSAL:
+            if text == shown.get("original"):
+                return oneshot_spec.view(oneshot_spec.spec_of(repo))   # the caller still shows the unedited source
+            if text == shown["text"] and shown.get("editing") in ("needed", "running"):
+                if shown["editing"] == "needed":
+                    oneshot_proposal_edit.schedule(repo, body.ts)
+                return oneshot_spec.view(oneshot_spec.spec_of(repo))
+            if text == shown["text"] and shown.get("edit_error"):
+                raise HTTPException(409, f"원문을 유지했습니다. 설계 모델에 다시 요청할 수 있습니다. {shown['edit_error']}")
             raise HTTPException(409, f"제안이 {MAX_PROPOSAL}자를 넘는다 — 줄여서 설계 변경으로 보내라")
-        return oneshot_tell.take(repo, shown["text"], contract=True)
+        return oneshot_tell.take(repo, text, contract=True, fixtures_only=shown["fixtures_only"])
 
 
 class Running(BaseModel):

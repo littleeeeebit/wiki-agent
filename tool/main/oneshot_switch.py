@@ -287,6 +287,7 @@ def document(store: oneshot.Store) -> str:
         # A design or screens still under review are proposals: only what the owner approved (R1 sets
         # `design_head`, R2 `front_head`) is handed over as approved; a proposal is the stop's to redo.
         if o.get("design") and o.get("design_head"):   # as the owner read it on the R1 sheet
+            out += [f"Complete approved design at {o['design_head']}: " + ", ".join(oneshot_spec.design_files(o))]
             try:
                 out += ["", "## The approved design", clip(oneshot_sheet.sheet(spec), MAX_SHEET)]
             except Exception:  # noqa: BLE001 -- a sheet this version cannot render: the design stays in the files
@@ -313,6 +314,19 @@ def document(store: oneshot.Store) -> str:
     stopped = (o.get("switched") or {}).get("stopped") or o.get("stopped") or (spec or {}).get("stopped")
     if stopped:
         out += ["", "## Why the run stopped", f"`{stopped.get('reason')}`: {cut(stopped.get('detail'))}"]
+    for key, label in (("measures", "Last measured result"), ("cut_measures", "Last interrupted measurement")):
+        if entries := o.get(key):
+            m = entries[-1]
+            from . import oneshot_measure
+            reason = oneshot_measure.failure(m) if m.get("status") == "failed" else (
+                m.get("why") or m.get("error") or m.get("notes") or m.get("tail"))
+            out += [f"{label} #{m.get('n')} at {m.get('head')}: {m.get('status', 'interrupted')}; "
+                    f"episode {m.get('episode') or m.get('from')}; evidence: {(store.folder / 'measure' / str(m.get('folder') or '')).as_posix()}. "
+                    f"{cut(reason)}"]
+    if spec and (entries := spec.get("escalations")):
+        last = entries[-1]
+        out += [f"Last escalation: {cut((last.get('escalation') or {}).get('conflict'))}",
+                f"Author's decision: {cut(last.get('answer'))}"]
     if o.get("broken"):
         out += ["", f"Last broken check: {cut(o['broken'])}"]
     if isinstance(fix := o.get("fix"), dict) and fix.get("findings"):

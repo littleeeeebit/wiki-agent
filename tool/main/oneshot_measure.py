@@ -45,7 +45,7 @@ from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fres
                            spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    checked, planned, step_problem)
-from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside  # noqa: F401
+from .oneshot_measure_episodes import TOLD, cut_text, last_cut, next_mode, oneshot_state, set_aside  # noqa: F401
 from .oneshot_publish import commented
 from .query import _lock as work_lock, hold
 
@@ -157,15 +157,6 @@ def waiting(record: dict | None) -> bool:
     is: the server measures again. An approval the owner gave before plan 13 stands, as the plan says."""
 
     return bool(record) and record["status"] == "owner" and record.get("mode") == "owner" and not record.get("owner")
-
-
-def next_mode(o: dict) -> str:
-    """`owner` once the server's own measurement of the built HEAD passed every metric that needs no person, and
-    nothing since; else `auto`: the owner is called only when a machine has nothing left to find."""
-
-    last = (o.get("measures") or [None])[-1]
-    return "owner" if last and last.get("mode") == "auto" and last["status"] == "passed" \
-        and last["head"] == o.get("built_head") else "auto"
 
 
 # -- One measurement ---------------------------------------------------------------------------------------
@@ -722,6 +713,8 @@ def decide(repo: str, body: Decision) -> dict:
         if not last or last["head"] != o.get("built_head") or body.head != last["head"] or body.n != last["n"] \
                 or not waiting(last):
             raise HTTPException(409, "판정할 실측이 없다 — 다시 불러온다")
+        if body.approve and (why := oneshot_build.missing_evidence(o, last)):
+            raise HTTPException(409, why)
         if not body.approve and not note:
             raise HTTPException(400, "거절하려면 들은 것과 무엇이 틀렸는지 적는다")
         if len(note) > MAX_TEXT:

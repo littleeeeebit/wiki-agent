@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from common import is_junction
 
 from . import oneshot, oneshot_brief as brief, oneshot_sheet as sheet, specs, work
+from .oneshot_contract import design_prompt
 from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, off_host, stacked, tooled,
                               turn_stage, unsettled)
 
@@ -283,12 +284,6 @@ def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None =
     if warnings and attempt == 0:
         raise ValueError("다음을 고쳐 다시 내라 — " + " / ".join(warnings[:12]))
     return design, reqs, glossary, warnings
-
-
-def design_prompt(kinds: list[str]) -> str:
-    """S3's instructions: one kind's, or the core several kinds share."""
-
-    return oneshot.prompt("design-kinds") if len(kinds) > 1 else oneshot.prompt("design", kinds[0])
 
 
 def design_text(spec: dict) -> str:
@@ -795,10 +790,14 @@ def resume(repo: str) -> dict:
     from . import oneshot_build   # it imports this module
     oneshot_build.unstuck(repo)   # a turn gone without clearing its marks never holds `[재개]`
     with oneshot._lock:
-        o = spec_of(repo)["oneshot"]
+        spec = spec_of(repo)
+        o = spec["oneshot"]
         supported(o)
         if not o.get("stopped") or o.get("working"):
             raise HTTPException(409, "멈춘 단계가 아니다")
+        from . import oneshot_stuck
+        if (oneshot_stuck.proposal(spec) or {}).get("blocks_resume"):
+            raise HTTPException(409, "같은 빌드 지시가 반복됩니다. 제안을 적용하거나 수정 지시를 입력하세요.")
         o = waiting(repo, o)
         # The kind's next stage is not in this version, or the owner kept a requirement the kind cannot meet.
         if o["stopped"]["reason"] in ("kind", "rekind", "fake"):

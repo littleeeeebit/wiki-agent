@@ -123,7 +123,10 @@ def built_world(world):  # noqa: F811 — the imported fixture, requested by nam
         "glossary": GLOSSARY, "stage": "tests", "design": sheet.parsed(DESIGN), "design_head": git(world, "rev-parse", "HEAD"),
         "working": "tests"})
     sent = []
-    with patch.object(oneshot_build, "send", lambda *a: sent.append(a)):
+    def send(*args):
+        oneshot_spec.saved("budget", oneshot={"last_build_retry": getattr(args[2], "retry", None)})
+        sent.append(args)
+    with patch.object(oneshot_build, "send", send):
         yield world, sent
 
 
@@ -437,6 +440,34 @@ def test_the_same_refusal_at_the_cap_is_researched_then_stops_only_if_it_holds_a
     assert o()["stopped"]["reason"] == "tests" and "딥서칭 뒤에도" in o()["stopped"]["detail"]
 
 
+def test_only_the_exact_approved_case_waits_for_its_episode():
+    from main import oneshot_contract as contract
+    binding = {"episode": "dub13", "classname": "contract", "file": "tests/audio.rs"}
+    spec = {"oneshot": {"design": {"tests": [{"test_name": "test_audio", "after_measure": binding},
+                                             {"test_name": "test_input"}]}}}
+    deferred = ("contract", "test_audio", "tests/audio.rs", "skipped")
+    ordinary = ("contract", "test_input", "tests/input.rs", "failure")
+    assert contract.red(spec, [deferred, ordinary]) == ""
+    for rows in ([ordinary], [deferred, deferred, ordinary], [("wrong", *deferred[1:]), ordinary],
+                 [deferred, (*ordinary[:3], "skipped")]):
+        assert contract.red(spec, rows)
+    pins = [deferred[:3]]
+    for rows in ([], [deferred], [(*deferred[:3], "passed")] * 2, [("wrong", *deferred[1:3], "passed")]):
+        assert contract.green(pins, rows)
+    assert not contract.green(pins, [(*deferred[:3], "passed")])
+
+
+def test_a_build_repeating_the_same_refusal_on_the_same_head_goes_to_research(built_world):
+    tree, sent = built_world
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build", "turn_head": git(tree, "rev-parse", "HEAD")})
+    def refused():
+        return oneshot_build.judged_turn(tree, Turn(), spec(), "", "build", {}, "same stage smoke failure")
+    with patch.object(oneshot_build.oneshot_escalate, "stuck") as research:
+        refused()()
+        assert len(sent) == 1 and not research.called
+        assert refused() is None and len(sent) == 1 and research.call_count == 1
+
+
 # -- The build ----------------------------------------------------------------------
 
 def test_a_build_with_a_full_report_a_green_gate_and_every_planned_test_passing_moves_to_the_measurement(built_world):
@@ -498,9 +529,10 @@ def test_a_build_sent_back_by_the_review_commits_and_answers_with_a_test_it_comm
     assert o()["attempts"] == 1   # HEAD moved, and the gate still refused it: counted
     # Turns that start on this HEAD (`send` records it), a resumed one included, and end on it without a commit.
     oneshot_spec.saved("budget", oneshot={"turn_head": git(tree, "rev-parse", "HEAD")})
-    for _ in range(oneshot_build.MAX_ATTEMPTS):
-        check(tree, said.replace("test_a_refund_is_negative", "test_missing"))()
-    assert o()["attempts"] == 1 and not o().get("stopped")
+    with patch.object(oneshot_build.oneshot_escalate, "stuck") as research:
+        assert check(tree, said.replace("test_a_refund_is_negative", "test_missing")) is None
+        assert research.call_args.args[3] == "build" and "test_missing" in research.call_args.args[4]
+    assert o()["attempts"] == 1   # identical missing evidence is investigated without charging a commit
     oneshot_spec.saved("budget", oneshot={"attempts": 0})   # under the attempt cap for the cases below
     write(tree, "ghost.py", "def test_ghost():\n    pass\n")   # a definition the test command never collects
     check(tree, said.replace("test_refund.py::test_a_refund_is_negative", "ghost.py::test_ghost"))()

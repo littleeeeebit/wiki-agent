@@ -8,6 +8,7 @@ Nothing here pushes or opens a pull request.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import posixpath
@@ -30,6 +31,7 @@ from fastapi import HTTPException
 
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
                oneshot_needs, oneshot_owner_data, oneshot_spec, oneshot_switch, refactor_run, runtime, specs, work)
+from .oneshot_contract import cases, deferred, evidence_contract, green, missing_evidence, named as named, planned, red
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -285,6 +287,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
                       working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
                       inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
                       sent_refusal=due and {**due, "turn": turn.token}, owner_note=None,
+                      last_build_retry=getattr(text, "retry", None),
                       **({"defects_pending": []} if stage in ("build", "build-front") else {}))   # carried (`told`)
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
@@ -420,11 +423,6 @@ def idle(path: Path) -> None:
     work.dispatch(path, SimpleNamespace(halt=runtime.stopping, turn=""))
 
 
-def planned(spec: dict) -> list[dict]:
-    return [{k: t[k] for k in ("id", "test_name", "given", "when", "then", "depends_on") if k in t}
-            for t in spec["oneshot"]["design"]["tests"]]
-
-
 TOOLCHAIN = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_USER_HOME", "GRADLE_USER_HOME")
 
 
@@ -476,7 +474,7 @@ def tests_text(spec: dict) -> str:
         .replace("{profile}", environment(spec["oneshot"])).replace("{tools}", tools_text(spec["oneshot"])) \
         .replace("{needs}", oneshot_needs.told(spec))
     return owner().tests_told(spec["oneshot"], text.replace("{toolchain}", toolchain_text(spec)) if kind == "android"
-                              else text) + oneshot_owner_data.resources_text(spec)
+                              else text) + evidence_contract(spec["oneshot"]) + oneshot_owner_data.resources_text(spec)
 
 
 # Every build turn ends on the real measurement it must be ready for (`oneshot_measure`).
@@ -490,7 +488,7 @@ def build_text(spec: dict) -> str:
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
     return owner().told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android" else text) \
-        + "\n" + MEASURE_CONTRACT + oneshot_owner_data.resources_text(spec)
+        + "\n" + MEASURE_CONTRACT + evidence_contract(o) + oneshot_owner_data.resources_text(spec)
 
 
 def begin(repo: str) -> None:
@@ -560,7 +558,7 @@ def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[
             "root": "" if folder == "." else folder, "after": after}
 
 
-def junit(path: Path, run, spec: dict, command: str) -> list[tuple[str, str, str, str]]:
+def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None) -> list[tuple[str, str, str, str]]:
     """One run of `command`: every testcase of its JUnit report as `(classname, name, file, outcome)`, where
     `file` is empty when the report carries none and the outcome is `passed`, `failure`, `error` or `skipped`.
     The report goes to the run's folder, outside the tree."""
@@ -568,13 +566,22 @@ def junit(path: Path, run, spec: dict, command: str) -> list[tuple[str, str, str
     folder = oneshot_spec.store(spec["repo"]).folder / "junit"
     folder.mkdir(parents=True, exist_ok=True)
     report, env = folder / f"run-{time.time_ns()}.xml", toolchain(spec)
+    env = {k: v for k, v in (os.environ if env is None else env).items()
+           if k.upper() not in ("ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD")}
+    env.update(evidence or {})
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
-        _, text, cut = specs.gate(run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
+        code, text, cut = specs.gate(run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
                                   path, run.halt, env=env, timeout=RUN_SECONDS, hide=hide)
+        if evidence and code != 0 and not cut:
+            raise ValueError(f"실측 후 계약 검사 실패 (종료 코드 {code}) — {text.strip()[-800:]}")
         if cut:
             raise ValueError(f"계약 테스트 실행이 끊겼다 ({cut}) — {text.strip()[-800:]}")
         try:
+            if evidence:
+                from .oneshot_kept import plain
+                if not plain(report):
+                    raise ValueError("실측 후 계약 검사의 JUnit 파일이 없거나 올바르지 않다")
             root = ElementTree.parse(report).getroot()
         except (OSError, ElementTree.ParseError):
             raise ValueError(f"테스트 명령이 `{{report}}` 에 JUnit 보고서를 쓰지 않았다 — {text.strip()[-800:]}") from None
@@ -697,14 +704,6 @@ def published(gate: str, backend: str) -> str:
     return ""
 
 
-def named(name: str, case: str) -> bool:
-    """A testcase's name is the planned `name`, in any case, or a parameter case of it (`name[…]`, `name (…)`)."""
-
-    case, name = case.lower(), name.lower()
-    return case == name or (case.startswith(name + "[") and case.endswith("]")
-                            or case.startswith(name + " (") and case.endswith(")"))
-
-
 def source(path: Path, file: str, root: str) -> str:
     """A report's `file`, as a worktree path. An absolute one is made relative; a relative one is read from
     `root`, the folder the runner block says its tool names files from (`web` for `cd web && …`)."""
@@ -716,42 +715,6 @@ def source(path: Path, file: str, root: str) -> str:
         return p.resolve().relative_to(path.resolve()).as_posix()
     except ValueError:
         return p.as_posix()
-
-
-def red(spec: dict, found: list[tuple[str, str, str, str]], again: bool = False) -> str:
-    """Why the planned tests do not all fail now, before any application exists, or empty. `again`: the design
-    changed mid-build and the application exists, so a planned test may pass; every one still runs, unskipped."""
-
-    names = [t["test_name"] for t in planned(spec)]
-    if missing := [n for n in names if not any(named(n, c[1]) for c in found)]:
-        return "JUnit 보고서에 없는 계획 테스트: " + ", ".join(missing) + " — 테스트 이름이 `test_name` 그대로여야 한다"
-    for want, label in (() if again else (("passed", "아직 구현이 없는데 통과하는 테스트는 아무것도 확인하지 않는다:"),)) \
-            + (("skipped", "건너뛴"),):
-        if bad := sorted({c[1] for c in found if c[3] == want and any(named(n, c[1]) for n in names)}):
-            return f"{label} 계획 테스트: " + ", ".join(bad)
-    keys = [c[:3] for c in found if any(named(n, c[1]) for n in names)]
-    if twice := sorted({"::".join(filter(None, k)) for k in keys if keys.count(k) > 1}):
-        return "보고서가 구별하지 못하는 계획 테스트 사례(같은 classname·name·file): " + ", ".join(twice)
-    return ""
-
-
-def cases(spec: dict, found: list[tuple[str, str, str, str]]) -> list[list[str]]:
-    """Each planned test's cases, `[classname, name, file]`, as the report names them: what the build must pass."""
-
-    names = [t["test_name"] for t in planned(spec)]
-    return sorted({c[:3] for c in found if any(named(n, c[1]) for n in names)})
-
-
-def green(pins: list[list[str]], found: list[tuple[str, str, str, str]]) -> str:
-    """Why a case pinned at the tests commit did not run and pass exactly once, or empty. A same-named test
-    in another class, or in another file the report names, never stands in for it."""
-
-    by: dict[tuple[str, ...], list[str]] = {}
-    for *key, kind in found:
-        by.setdefault(tuple(key), []).append(kind)
-    bad = [f"{'::'.join(filter(None, pin))}({'돌지 않음' if not k else '두 번 이상 보고됨' if len(k) > 1 else k[0]})"
-           for pin in pins if (k := by.get(tuple(pin), [])) != ["passed"]]
-    return "통과하지 못한 계획 테스트: " + ", ".join(bad) if bad else ""
 
 
 def pinned(path: Path, o: dict) -> str:
@@ -855,6 +818,13 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     text = sent.composed(masked(   # as composed: a value can span the words; the machine's section again, as a
         f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again"   # resend can open a
         + (f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if type(why) is str else "."), hide) + more + oneshot_owner_data.resources_text(spec), due)   # noqa: E501 — new chat
+    if stage == "build" and now and now != "unread" and type(why) is str:
+        retry = [now, hashlib.sha256((why + more).encode("utf-8")).hexdigest(),
+                 (was.get("switched") or {}).get("ts"), (was.get("told") or [{}])[-1].get("ts")]
+        if was.get("last_build_retry") == retry:
+            oneshot_escalate.stuck(repo, store, "check", stage, why, stop)
+            return None
+        text.retry = retry
     return unless_stopped(run, repo, lambda: send(repo, stage, text))
 
 
@@ -988,7 +958,12 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> s
     nothing wrong with that run's cases, and the run left HEAD and the worktree as the green gate saw them."""
 
     o = spec["oneshot"]
-    if why := green(o["cases"], found := junit(path, run, spec, o["runner"])) or also(found):
+    if o.get("stage") in ("build-front", "pr") and deferred(o):
+        approved = next((m for m in reversed(o.get("measures") or []) if m.get("head") == o.get("built_head")
+                         and (m.get("owner") or {}).get("approve")), {})
+        if why := missing_evidence(o, approved):
+            return why
+    if why := green(o["cases"], found := junit(path, run, spec, o["runner"]), deferred(o)) or also(found):
         return why
     if head(path) != verdict["head"] or specs.dirty(path):
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"

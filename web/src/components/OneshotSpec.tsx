@@ -103,7 +103,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   // shut until it ends: read on while it lasts (`ending`, the Review Loop's stop past the PR too), not on a stop
   // only the owner can move.
   const working = !!view?.working || (view?.stopped?.reason === 'asked' && !!view.oneshot.tell_pending?.some((w) => w.answers))
-    || !!view?.ending
+    || !!view?.ending || view?.proposal?.editing === 'running' || view?.proposal?.editing === 'needed'
   useEffect(() => {
     if (!working) return
     const timer = window.setInterval(() => read(true), 1500)
@@ -155,7 +155,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const switching = view.switchable && (
     <SwitchModels current={o.models} lost={view.lost} busy={busy} save={(m) => act(() => api.switchModels(repo, m))} />)
   const resume = <>
-    {!['kind', 'rekind', 'fake'].includes(view.stopped?.reason ?? '') && (
+    {!view.proposal?.blocks_resume && !['kind', 'rekind', 'fake'].includes(view.stopped?.reason ?? '') && (
       <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}
     {switching}
   </>

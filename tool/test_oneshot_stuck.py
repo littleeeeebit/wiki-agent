@@ -29,6 +29,14 @@ def test_a_word_that_changes_contract_tests_takes_the_tests_turn_even_when_the_d
     assert sent == [("budget", "build", "BUILD")]
 
 
+def test_fixture_only_approval_runs_the_tests_turn_without_a_design_model_call(world):  # noqa: F811
+    pending = [{"text": "T29: update the fixture to the approved lifecycle", "stage": "build",
+                "contract": True, "fixtures_only": True}]
+    sent, commits, design_calls = retold(sheet.parsed(DESIGN), REQS, pending=pending)
+    assert sent == [("budget", "tests", "TESTS")] and not commits and not design_calls
+    assert o()["retold"][-1]["changed"] == [] and o()["retell_to"] == "build"
+
+
 def test_the_tests_turn_after_a_rewrite_names_what_changed_and_forbids_tests_the_design_contradicts(world):  # noqa: F811
     at("tests", tests_head="t" * 40, retold=[{"words": ["w"], "said": ["w"], "changed": ["A1", "T29"], "ts": 1.0}])
     text = oneshot_tell.tests_told(o(), "BODY")
@@ -60,6 +68,27 @@ def test_applying_the_proposal_sends_it_as_a_contract_word_and_the_stopped_run_r
     word = o()["tell_pending"][-1]
     assert word["contract"] is True and "C1: T29" in word["text"] and started.called
     assert oneshot_spec.view(specs.load("budget", oneshot.BRANCH))["proposal"] is None   # answered by that word
+
+
+def test_an_overlong_legacy_proposal_can_be_edited_without_losing_the_contract_turn(world):  # noqa: F811
+    at("build", stopped={"reason": "block", "detail": "held"})
+    held(1000.0, done=["x" * 12001])
+    with patch.object(oneshot_stuck.oneshot_proposal_edit, "schedule") as schedule:
+        assert oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000))["proposal"]["editing"] == "needed"
+        schedule.assert_called_once_with("budget", 1000)
+    with pytest.raises(HTTPException, match="같은 빌드"):
+        oneshot_spec.resume("budget")
+    with patch.object(oneshot_spec, "start"):
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000, text="R7: change one window"))
+    assert o()["tell_pending"][-1]["contract"] and o()["tell_pending"][-1]["text"] == "R7: change one window"
+    with pytest.raises(HTTPException, match="지금 것이 아니다"):
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000, text="second"))
+
+
+def test_a_delta_preserves_a_real_edit_with_the_same_requirement_id():
+    text = oneshot_stuck.word({"done": ["R7: old"]}, {"reason": "evidence", "done": ["R8: noisy restatement"],
+                              "changes": [{"id": "R7", "before": "old", "after": "new"}]})
+    assert "R7: old → new" in text and "R8" not in text
 
 
 def test_the_runs_screen_stops_only_the_work_turn_it_shows(world):  # noqa: F811
