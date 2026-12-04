@@ -150,6 +150,8 @@ An approved test may declare `after_measure` with its episode ID, exact JUnit cl
 
 The runner reads `ONESHOT_EPISODE`, `ONESHOT_EVIDENCE_HEAD` and `ONESHOT_EVIDENCE_DIR` to select its assertions and this run's raw evidence. Projects with a separate evidence-checking command dispatch it from their pinned runner. The runner checks the candidate and input identity against the evidence and reports each designated case exactly once. A missing case, a skip or a failing exit sends the episode to repair. The measurement record keeps the episode and the cases that passed for the measured HEAD.
 
+Frontend and final gates compare the candidate with the approved measurement's commit. A change to tracked product files, tests, configuration or inputs returns the run to the backend build and measurement before another approval. Only generated design documents and the adapter metadata may differ without another measurement.
+
 ### What goes away
 
 The trial measurement (`oneshot_trial`, `measure-request`, its state and

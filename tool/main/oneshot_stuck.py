@@ -122,7 +122,8 @@ def apply(repo: str, body: Shown) -> dict:
             if text == shown["text"] and shown.get("edit_error"):
                 raise HTTPException(409, f"원문을 유지했습니다. 설계 모델에 다시 요청할 수 있습니다. {shown['edit_error']}")
             raise HTTPException(409, f"제안이 {MAX_PROPOSAL}자를 넘는다 — 줄여서 설계 변경으로 보내라")
-        return oneshot_tell.take(repo, text, contract=True, fixtures_only=shown["fixtures_only"])
+        return oneshot_tell.take(repo, text, contract=True,
+                                 fixtures_only=shown["fixtures_only"] and text == shown["text"])
 
 
 class Running(BaseModel):

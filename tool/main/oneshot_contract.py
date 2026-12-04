@@ -3,6 +3,20 @@
 import re
 
 
+class Remeasure(str):
+    """The accepted candidate has changed since the owner approved its measurement."""
+
+
+def candidate_changed(path, measured: str, candidate: str) -> bool:
+    from . import specs
+    # Only server-written design and adapter metadata may differ without another product measurement.
+    done = specs.sh(["git", "diff", "--quiet", measured, candidate, "--", ".",
+                     ":(exclude)docs/design/**", ":(exclude).wiki/adapter.toml"], path)
+    if done.returncode not in (0, 1):
+        raise ValueError("실측한 구현과 현재 후보를 비교하지 못했다")
+    return done.returncode == 1
+
+
 def design_prompt(kinds: list[str]) -> str:
     """S3's instructions: one kind's, or the core several kinds share."""
 

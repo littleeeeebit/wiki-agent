@@ -8,7 +8,6 @@ Nothing here pushes or opens a pull request.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import posixpath
@@ -31,7 +30,8 @@ from fastapi import HTTPException
 
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
                oneshot_needs, oneshot_owner_data, oneshot_spec, oneshot_switch, refactor_run, runtime, specs, work)
-from .oneshot_contract import cases, deferred, evidence_contract, green, missing_evidence, named as named, planned, red
+from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green, missing_evidence,
+                               named as named, planned, red)
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -796,6 +796,10 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         now = "unread"
     why = oneshot_owner_data.joined(repo, run, why)   # a refusal says it too; a pass is told it in the log
     why = why and type(why)(masked(why, hide))   # a check's reason can quote what the turn wrote; an `Again` stays one
+    if isinstance(why, Remeasure):
+        specs.note(run, why)
+        oneshot_spec.saved(repo, oneshot={"stage": "build", "working": None, "fix": None, "attempts": 0})
+        return unless_stopped(run, repo, lambda: send(repo, "build", build_text(oneshot_spec.spec_of(repo))))
     if not why:
         run.passed = True   # what follows moves the run on: the turn's end scan (`oneshot_needs.settle`) gates it
         held = kind_held(oneshot_spec.spec_of(repo)["oneshot"])   # the pass left the run at its kind's stop: no next
@@ -819,7 +823,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again"   # resend can open a
         + (f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if type(why) is str else "."), hide) + more + oneshot_owner_data.resources_text(spec), due)   # noqa: E501 — new chat
     if stage == "build" and now and now != "unread" and type(why) is str:
-        retry = [now, hashlib.sha256((why + more).encode("utf-8")).hexdigest(),
+        retry = [now, "\n".join(oneshot_escalate.key(line) for line in (why + more).splitlines()),
                  (was.get("switched") or {}).get("ts"), (was.get("told") or [{}])[-1].get("ts")]
         if was.get("last_build_retry") == retry:
             oneshot_escalate.stuck(repo, store, "check", stage, why, stop)
@@ -963,6 +967,8 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> s
                          and (m.get("owner") or {}).get("approve")), {})
         if why := missing_evidence(o, approved):
             return why
+        if candidate_changed(path, approved["head"], verdict["head"]):
+            return Remeasure("실측 뒤 구현이나 입력이 바뀌었다 — 현재 후보를 다시 빌드하고 실측한 뒤 승인한다")
     if why := green(o["cases"], found := junit(path, run, spec, o["runner"]), deferred(o)) or also(found):
         return why
     if head(path) != verdict["head"] or specs.dirty(path):

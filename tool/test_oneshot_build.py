@@ -457,15 +457,48 @@ def test_only_the_exact_approved_case_waits_for_its_episode():
     assert not contract.green(pins, [(*deferred[:3], "passed")])
 
 
-def test_a_build_repeating_the_same_refusal_on_the_same_head_goes_to_research(built_world):
+@pytest.mark.parametrize("tails", [("same stage smoke failure", "same stage smoke failure"),
+                                  ("gate failed\n1 failed in 0.11s", "gate failed\n1 failed in 0.12s")])
+def test_a_build_repeating_the_same_refusal_on_the_same_head_goes_to_research(built_world, tails):
     tree, sent = built_world
     oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build", "turn_head": git(tree, "rev-parse", "HEAD")})
+    reasons = iter(tails)
     def refused():
-        return oneshot_build.judged_turn(tree, Turn(), spec(), "", "build", {}, "same stage smoke failure")
+        return oneshot_build.judged_turn(tree, Turn(), spec(), "", "build", {}, next(reasons))
     with patch.object(oneshot_build.oneshot_escalate, "stuck") as research:
         refused()()
         assert len(sent) == 1 and not research.called
         assert refused() is None and len(sent) == 1 and research.call_count == 1
+
+
+def test_frontend_changes_cannot_reuse_evidence_for_the_previous_candidate(built_world):
+    from main.oneshot_contract import Remeasure, candidate_changed
+    tree, sent = built_world
+    to_build(tree, sent)
+    measured = git(tree, "rev-parse", "HEAD")
+    design = o()["design"]
+    test = design["tests"][0]
+    pin = next(p for p in o()["cases"] if p[1] == test["test_name"])
+    test["after_measure"] = {"episode": "total", "classname": pin[0], "file": pin[2]}
+    record = {"head": measured, "tests_head": o()["tests_head"], "owner": {"approve": True},
+              "episodes": [{"id": "total", "ok": True, "contracts_passed": True, "contracts": [pin]}]}
+    oneshot_spec.saved("budget", oneshot={"design": design, "stage": "build-front", "built_head": measured,
+                                          "measures": [record], "working": "build-front"})
+    write(tree, "docs/design/front.md", "approved screen")
+    git(tree, "add", "docs/design/front.md")
+    git(tree, "commit", "-m", "screen design")
+    assert not candidate_changed(tree, measured, git(tree, "rev-parse", "HEAD"))
+    write(tree, "app.py", "changed backend")
+    git(tree, "add", "app.py")
+    git(tree, "commit", "-m", "changed implementation")
+    new = git(tree, "rev-parse", "HEAD")
+    with patch.object(oneshot_build, "junit") as runner:
+        why = oneshot_build.held(tree, Turn(), spec(), {"head": new})
+    assert isinstance(why, Remeasure) and not runner.called
+    with patch.object(oneshot_build, "build_text", return_value="Rebuild before measuring"):
+        follow = oneshot_build.judged_turn(tree, Turn(), spec(), "", "build-front", {}, why)
+        follow()
+    assert o()["stage"] == "build" and sent[-1][:2] == ("budget", "build")
 
 
 # -- The build ----------------------------------------------------------------------

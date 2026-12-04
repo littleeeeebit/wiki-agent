@@ -91,6 +91,21 @@ def test_a_delta_preserves_a_real_edit_with_the_same_requirement_id():
     assert "R7: old → new" in text and "R8" not in text
 
 
+@pytest.mark.parametrize("manual", [False, True])
+def test_only_the_unchanged_fixture_proposal_skips_design_rewriting(world, manual):  # noqa: F811
+    at("build", stopped={"reason": "block", "detail": "fixture"})
+    held(1000)
+    spec = oneshot_spec.spec_of("budget")
+    spec["escalations"][-1]["answer"]["value"].update(
+        scope="fixtures", changes=[{"id": "T1", "before": "old fixture", "after": "correct fixture"}])
+    specs.save(spec)
+    shown = oneshot_stuck.proposal(spec)
+    text = "R1: change the latency bound to 500ms" if manual else shown["text"]
+    with patch.object(oneshot_tell, "take", return_value={}) as take:
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000, text=text))
+    assert take.call_args.kwargs["fixtures_only"] is (not manual)
+
+
 def test_the_runs_screen_stops_only_the_work_turn_it_shows(world):  # noqa: F811
     at("build", working="build")
     tree = str(specs.load("budget", oneshot.BRANCH)["worktree"])
