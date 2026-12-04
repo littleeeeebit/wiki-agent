@@ -45,7 +45,7 @@ Use paired examples in the generation prompt. The examples below show the conten
 - [x] Launch a separate audio/video capture before the product command, verify the first media bytes arrived, and release its process on success, failed alignment, stop, or product failure.
 - [x] Match retained product scenes against the independent recording on the decoded audio timeline. Verify a mid-broadcast start, different transport timestamps, repeated scenes, gaps, overlapping ranges and insufficient reference footage.
 - [x] Run the project's Node consumer contract against the host's production controller. Verify source selection, callback order, stale-run rejection, unsupported versions, and cleanup.
-- [ ] Freeze the historical source and producer identity for the actual version-two project. Verify its committed plan, input binding, and output report against the host parser and consumer.
+- [x] Freeze the historical source and producer identity for the actual version-two project. Verify its committed plan, input binding, and output report against the host parser and consumer.
 
 ## 3. Route a conflict to the stage that can resolve it
 
@@ -64,14 +64,17 @@ Use paired examples in the generation prompt. The examples below show the conten
 ## Verification for the single PR
 
 - [ ] Run the targeted handoff, proposal API/card, contract gate, episode, ear and routing tests on the final diff. Record which previously failing cases now pass.
-- [ ] On the server build containing the change, re-read the live run before resuming it. Record the server revision, candidate and test heads, previous measure number and effective bindings. Use the normal approval and resume paths.
+- [x] On the server build containing the change, re-read the live run before resuming it. Record the server revision, candidate and test heads, previous measure number and effective bindings. Use the normal approval and resume paths.
 - [ ] Observe a new server measurement start. Record its number, candidate and episode artifacts, the listening source actually consumed and T129's actual verdict against fresh `dub13` evidence. If an earlier episode fails, report its evidence and leave the T129 field check open.
-- [ ] Keep the changes and these check results on one PR. Distinguish code verification, observed measurement entry and product quality in the PR record.
+- [x] Keep the changes and these check results on one PR. Distinguish code verification, observed measurement entry and product quality in the PR record.
 
 ## Verification evidence
 
 - Historical composed proposals of 12,375 and 15,345 characters were accepted without an editor. The browser and API boundary checks include Korean and a supplementary Unicode character. The regenerated fixture correction names the contract tests, the 1,000 Hz sample clock and the 42,000–44,000 sample interval.
+- Reconstructing the 14 held design proposals in this run produced three over 12,000 characters, including both most recent proposals. The format writes the reason once, then both sides of each changed item. The prior prompt aimed for the server limit, requested every condition and promised a later edit. The saved designs support replacement by stable item identity. There is no fixed increment per revision.
 - The retained design and 163 pinned cases reproduced the T129 ordinary-gate failure. Binding the exact classname, name and file to `dub13` accepted the same report. The timing regression reloads the binding and preserves it through a later partial edit. Episode tests exercise the actual JUnit evidence path with a matching and a failing fixture.
 - Plan, fixture, design and host-maintenance cases cover stage transitions, owner-edited proposals, repeated target and revision, and a changed checkout.
 - The product's Node contract ran the host controller with three episode bindings and rejected stale, unsupported and unverified inputs. FFmpeg independently recorded 220,336 bytes from a local HTTP media feed. Normal and mid-broadcast MPEG-TS fixtures aligned at 2.09 s against the 2.10 s reference. Ambiguous, gapped, overlapping and insufficient recordings were rejected.
 - The working product plan parsed with video M4, historical dub13 M8 and live M5. The registered history and marker were present, with input document SHA-256 prefix `553157188445`. These checks used no field measurement verdict.
+- A producer integration replay passed the host's actual invocation file into the project's `frozenListeningRun` and `assertListeningRun` for video and dub13. The product accepted the host's plan, producer and source identities. Its implementation was committed at `3f05da1`.
+- Draft PR [#517](https://github.com/littleeeeebit/wiki-agent/pull/517) carries the changes. The main app restarted on `a3efcef7`. Before resume its saved build was `b56833caa88c`, pinned tests were `300d7997da8d` and design was `58d604af5e13`. Measurement 42 was the last judged attempt and 43 was interrupted on December 3. The new server resolved and accepted the named T129 pin through its timing endpoint. It committed design `6c3da0a018a1`, reloaded the `dub13` binding and launched the contract-test turn.
