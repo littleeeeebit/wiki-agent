@@ -211,7 +211,8 @@ def test_the_stop_reason_is_the_loop_s():
 
 
 def test_the_fourth_raise_is_researched_with_the_settings_limits_and_committed_before_the_fix(world):
-    spec = pr_spec(world, "recur", 7)
+    author = {"model": "codex:gpt-6-astra", "effort": "high"}
+    spec = pr_spec(world, "recur", 7, author=author, cell={"model": "deepseek-flash", "effort": ""})
     sid, page = spec["id"], "docs/research/review-recur-f1-1.md"
     order = []
     again = denied([FINDING], meta(("loader", "reads its file", "F1")))
@@ -220,6 +221,7 @@ def test_the_fourth_raise_is_researched_with_the_settings_limits_and_committed_b
     def research(text, halt):
         order.append("research")
         assert "Round 4" in text and "Correction then: fixed" in text
+        assert spec["goal"] in text
         return researched()
 
     def recorded(path, halt):
@@ -240,11 +242,16 @@ def test_the_fourth_raise_is_researched_with_the_settings_limits_and_committed_b
     assert done["state"] == "머지 가능" and len(done["rounds"]) == 5, done["stopped"]
     assert order == ["research", "fix"], "no person was asked for limits; the fourth fix waited for the page"
     assert Host.made[0].tools == recovery.TOOLS
+    assert (Host.made[0].model, Host.made[0].effort) == (author["model"], author["effort"])
+    assert Worker.made[-1].model == "deepseek-flash"
     assert "`F1` (recurrence, rounds [1, 2, 3, 4]), cycle 1 of 2" in Worker.made[-1].heard[-1]
     assert page in git(world.origin, "diff", "--name-only", "main", sid).splitlines(), "the page is in the fix PR"
     s = done["recovery"]["F1"]
     assert s["phase"] == "fixed" and s["cycles_started"] == 1 and s["active"] is None
     assert s["limits"] == recovery.defaults()
+    attempt = s["attempts"][0]
+    assert (attempt["researcher"], attempt["researcher_source"], attempt["research_cell"]) == (
+        author, "spec_author", Host.made[0].id)
     assert s["attempts"][0]["outcome"]["result"] == "cleared" and s["attempts"][0]["page"] == page
     assert s["spent"]["calls"] == 1 and s["spent"]["tokens"] == 15 and not s["spent"]["unknown"]
 
@@ -266,6 +273,27 @@ def prepared(lp, spec) -> tuple[dict | None, dict]:
     with patch.object(recovery, "ChatSession", Host):
         got = recovery.prepared(lp, spec, Path(spec["worktree"]))
     return got, specs.load("proj", lp.sid)
+
+
+def test_missing_author_waits_then_reuses_the_configured_spec_model_on_retry(world):
+    lp, spec = correcting(world, "legacy-route", {})
+    with patch.object(recovery.handoff, "configured", return_value={}):
+        got, after = prepared(lp, spec)
+    issue = after["recovery"]["F1"]
+    assert got is None and issue["phase"] == "host" and issue["spent"]["calls"] == 0 and not Host.made
+
+    def resumed(card):
+        return specs.update("proj", lp.sid, **recovery.resumed(card, None, ""), state="고치는 중 R4")
+
+    author = {"model": "opus", "effort": "high"}
+    Host.replies = [cut_turn, researched()]
+    with patch.object(recovery.handoff, "configured", return_value=author):
+        got, after = prepared(lp, resumed(after))
+    assert got is None and after["recovery"]["F1"]["active"]["researcher_source"] == "project_settings"
+    with patch.object(recovery.handoff, "configured", side_effect=AssertionError("already selected")):
+        got, after = prepared(lp, resumed(after))
+    assert got and [chat.model for chat in Host.made] == ["opus", "opus"]
+    assert got[0]["cycles_started"] == 1 and got[0]["spent"]["calls"] == 2
 
 
 def test_two_cycles_then_the_person_decides(world):
@@ -355,10 +383,12 @@ def test_every_owed_issue_is_researched_before_the_one_fix(world):
 
 def test_a_plan_spec_s_research_lands_only_in_its_artifact_root(world):
     lp, spec = correcting(world, "plan-x", {"F1": {**recovery.fresh("F1"), "limits": LIMITS}})
-    spec = specs.update("proj", "plan-x", planning={"artifact_root": "docs/plans/plan-x"})
+    planner = {"model": "opus", "effort": "high"}
+    spec = specs.update("proj", "plan-x", planning={"artifact_root": "docs/plans/plan-x", "roles": {"planner": planner}})
     Host.replies = [researched()]
     got, after = prepared(lp, spec)
     path, page = Path(spec["worktree"]), got[0]["active"]["page"]
+    assert (Host.made[0].model, Host.made[0].effort) == (planner["model"], planner["effort"])
     assert page == "docs/plans/plan-x/research-f1-1.md" and got[0]["phase"] == "fixing"
     assert git(path, "show", "--name-only", "--format=", "HEAD").splitlines() == [page]
     assert "plan-file" in recovery.briefed(after, got), "the reviser returns the page; nothing else writes it"

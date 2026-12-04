@@ -14,7 +14,7 @@ identical issues. PR 6's identity contract is authoritative.
 
 On trigger, code removes ordinary fix from the allowed candidates. Jev chooses
 among legal research/context/clarification transitions; it cannot bypass required
-research. Existing implementation session searches host web tools before patching,
+research. The specification author searches host web tools before the implementer patches,
 or stops visibly if search is unavailable. Research tools retain existing execution
 permissions and budgets.
 
@@ -106,8 +106,8 @@ The barrier is at the correction dispatch boundary, not merely in a prompt.
 Mandatory research runs with read/search capabilities and no code editing. After
 its output is validated and the evidence page is materialized, the ordinary write
 session receives the experiment and findings. Do not force one runtime session to
-switch permissions unsafely: role identity can be the same configured implementation
-model while the research phase uses a separate bounded read-only turn.
+switch permissions unsafely: the specification author researches in a separate
+bounded read-only turn and the implementation model receives the committed page.
 
 A spec reviewed under PR 6's plan profile (a PR 7 planning spec) uses the same
 trigger and read-only research, but keeps PR 7's write boundary: no ordinary write
@@ -196,8 +196,14 @@ write lands inside its artifact root.
   an unknown spend (`unknown` replaces `budget_unknown`), missing web tools, a
   malformed answer after one retry, a page that could not be committed, and two
   exhausted cycles, which resume only with a note that becomes a ruling.
-- The research turn is a separate read-only `ChatSession` on the work cell's
-  model. Its page is committed by the server under the worktree hold, so the
+- The research turn is a separate read-only `ChatSession` on the spec author's
+  model and effort, resolved through `handoff.author_of`, including oneshot
+  spec-model switches. Planning tasks use their planner when no author is recorded.
+  Older ordinary tasks use the project's specification model settings and retain
+  that selection on retry. An unavailable route stops before dispatch. Each attempt
+  records the researcher, route source and session id. The prompt includes the task
+  specification alongside the recurring findings and failed fixes.
+  Its page is committed by the server under the worktree hold, so the
   fix's HEAD check compares against the page commit and the fix must fill the
   page's `## Result` before the next review.
 - A cycle abandoned before its fix went out stays in `attempts` as `abandoned`
