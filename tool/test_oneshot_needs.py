@@ -521,14 +521,17 @@ def test_a_build_session_carries_each_given_secret_and_starts_again_when_it_chan
 
     turned = lambda sid: work.remember(at_r1, "assistant", "끝냈다", session_id=sid, model="claude-opus-5-5")  # noqa: E731
     turned("the conversation before")
+    adapter = {"ONESHOT_LISTEN_CONSUMER_MODULE": str(Path(build.__file__).with_name("oneshot_listening.mjs")),
+               "ONESHOT_LISTEN_PYTHON": sys.executable}
+    assert Path(adapter["ONESHOT_LISTEN_CONSUMER_MODULE"]).is_file()
     with patch.object(work, "ChatSession", Chat), patch.dict(work._sessions, clear=True):
         first = work.session(at_r1, "opus", "low")
-        assert made == [{ENV: None}] and first.hide == {}   # not given: the server's own variable is dropped
+        assert made == [{**adapter, ENV: None}] and first.hide == {}   # the server's own secret is dropped
         value = f"key-{uuid.uuid4().hex}"
         give("N1", value=value)
         second = work.session(at_r1, "opus", "low")
         # A session carrying a value is marked: its agent never pushes; the server does after its secret check.
-        assert first.closed and made[-1] == {ENV: value, SECRETS_HELD: "1"} and second.hide == {value: "[N1]"}
+        assert first.closed and made[-1] == {**adapter, ENV: value, SECRETS_HELD: "1"} and second.hide == {value: "[N1]"}
         assert second.session_id is None   # a conversation that held other values never resumes
         work._sessions.clear()   # a restart before the new conversation's first turn: still not resumed
         assert work.session(at_r1, "opus", "low").session_id is None
@@ -539,7 +542,7 @@ def test_a_build_session_carries_each_given_secret_and_starts_again_when_it_chan
         assert work.session(at_r1, "opus", "low") is second   # nothing changed: the same session goes on
         assert needs.take_back("budget", "N1", src())
         third = work.session(at_r1, "opus", "low")
-        assert third is not second and second.closed and made[-1] == {ENV: None} and third.session_id is None
+        assert third is not second and second.closed and made[-1] == {**adapter, ENV: None} and third.session_id is None
     kept = json.dumps([specs.load("budget", oneshot.BRANCH), work.recall(at_r1, 0)], ensure_ascii=False)
     assert value not in kept and "비밀 값이 바뀌었다" in kept   # only a digest is kept
     assert ENV not in host.environment({ENV: None})   # `None` drops the variable from the child
