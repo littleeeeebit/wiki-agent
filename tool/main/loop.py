@@ -3216,6 +3216,45 @@ def round_file(sid: str, n: int, what: Literal["order", "result"] = "result") ->
     return {"path": str(file), "text": file.read_text(encoding="utf-8")}
 
 
+@router.get("/api/specs/{sid}/review/file")
+def review_file(sid: str, header: str, path: str, line: int = 1) -> dict:
+    """Open the blob at the head this review actually read, including stale rounds."""
+
+    repo, spec = mine(sid)
+    first = FIRST.match(bare(header)) if len(header) <= 200 else None
+    pr = spec.get("pr") or {}
+    if not first or int(first[2]) != pr.get("number"):
+        raise HTTPException(404, "리뷰의 PR과 라운드를 확인할 수 없다")
+    n = int(first[1])
+    heads = {r["head"] for r in spec.get("rounds") or [] if r["n"] == n}
+    if spec.get("state") == f"리뷰 R{n}" and pr.get("head"):
+        heads.add(pr["head"])
+    matches = [h for h in heads if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", h) and h.startswith(first[3])]
+    if len(matches) != 1:
+        raise HTTPException(404, "이 라운드가 검토한 커밋을 확인할 수 없다")
+    head = matches[0]
+    name = Path(path.replace("\\", "/"))
+    if name.is_absolute() and spec.get("worktree") and name.is_relative_to(spec["worktree"]):
+        name = name.relative_to(spec["worktree"])
+    if name.anchor or ".." in name.parts or not name.parts or "\x00" in path:
+        raise HTTPException(400, "저장소 안의 파일 경로가 필요하다")
+    blob = f"{head}:{name.as_posix()}"
+    size = specs.sh(["git", "cat-file", "-s", blob], repo)
+    if size.returncode or not size.stdout.strip().isdigit():
+        raise HTTPException(404, "리뷰 커밋에 그 파일이 없다")
+    if int(size.stdout) > 2_000_000:
+        raise HTTPException(413, "너무 크다")
+    content = specs.sh(["git", "cat-file", "blob", blob], repo)
+    if content.returncode:
+        raise HTTPException(404, "리뷰 커밋의 파일을 읽을 수 없다")
+    rows = content.stdout.splitlines()
+    if not 1 <= line <= len(rows):
+        raise HTTPException(404, "리뷰 커밋에 그 줄이 없다")
+    start = max(1, line - 25)
+    return {"path": name.as_posix(), "line": line, "start": start, "total": len(rows),
+            "lines": rows[start - 1:line + 25], "revision": head}
+
+
 @router.get("/api/specs/{sid}/review/log")
 def review_log(sid: str) -> dict:
     repo, spec = mine(sid)

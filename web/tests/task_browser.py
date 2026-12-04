@@ -73,6 +73,9 @@ def main():
             "grounds": {"pages": [], "files": [], "rules": []}, "decisions": [], "history": [],
             "source": {"plan": None}, "missing": []}
     spec["report"] = [{"item": "git --version", "pass": True}]
+    review_header = "Round 1 · PR #7 · abcdef0"
+    suite_rows[1]["text"] = (review_header + "\n\n[P1] ui/Answer.svelte:29 — Synthetic finding"
+                            "\n\n```\nui/Answer.svelte:29\n```\n\n```finding-meta\n[]\n```")
 
     @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
     async def api(path: str, request: Request):
@@ -259,6 +262,11 @@ def main():
                 return Response(status_code=404)
             pictures.append(query)
             return Response(PNG, media_type="image/png")
+        if path == "specs/fixture-task/review/file":
+            assert request.headers["x-project"] == "fixture"
+            assert dict(request.query_params) == {"header": review_header, "path": "ui/Answer.svelte", "line": "29"}
+            return {"path": "ui/Answer.svelte", "line": 29, "start": 29, "total": 29,
+                    "lines": ["Reviewed source line"], "revision": "abcdef0" + "a" * 33}
         if path == "file":
             params = parse_qs(urlparse(str(request.url)).query)
             citations.append(params)
@@ -550,6 +558,13 @@ def main():
             suite.get_by_label("실행 상태").select_option("failed")
             suite.locator("summary").filter(has_text="리뷰 · fixture-task").click()
             suite.get_by_text("Synthetic review failure", exact=True).wait_for()
+            answer = suite.locator(".prose-answer").filter(has_text=review_header)
+            answer.get_by_role("button", name="ui/Answer.svelte:29", exact=True).click()
+            assert not answer.locator("pre button").count()
+            assert not answer.locator(".language-finding-meta").is_visible()
+            drawer = page.locator(".file-peek").filter(has_text="Reviewed source line")
+            drawer.get_by_text("리뷰 커밋 abcdef0").wait_for()
+            drawer.get_by_role("button", name="닫기").click()
             suite.get_by_role("button", name="리뷰에서 열기", exact=True).click()
             assert page.get_by_role("tab", name="리뷰", exact=True).get_attribute("aria-selected") == "true"
             suite.get_by_label("실행 상태").select_option("all")

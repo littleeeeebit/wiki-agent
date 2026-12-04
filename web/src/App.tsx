@@ -548,13 +548,16 @@ export default function App() {
     setMobilePane('task')
   }, [readSpecs, refresh, work])
 
-  const showPeek = useCallback(async (file: string, line: number) => {
-    if (!path) return
+  const peekRequest = useRef(0)
+  const showPeek = useCallback(async (file: string, line: number, review?: api.ReviewSource) => {
+    if (!review && !path) return
+    const ticket = ++peekRequest.current
     setPeek({ data: null })
     try {
-      setPeek({ data: await api.peek(path, file, line) })
+      const data = review ? await api.reviewPeek(review, file, line) : await api.peek(path, file, line)
+      if (ticket === peekRequest.current) setPeek({ data })
     } catch (err) {
-      setPeek({ data: null, error: String(err) })
+      if (ticket === peekRequest.current) setPeek({ data: null, error: String(err) })
     }
   }, [path])
 
@@ -881,7 +884,8 @@ export default function App() {
               <Terminal cwd={path} theme={theme} on={full} locked={foreign} />
             </div>
           </div>
-          {peek && <Peek data={peek.data} error={peek.error} onClose={() => setPeek(null)} />}
+          {peek && <Peek data={peek.data} error={peek.error} note={peek.data?.revision && `리뷰 커밋 ${peek.data.revision.slice(0, 7)}`}
+            onClose={() => { peekRequest.current++; setPeek(null) }} />}
         </div>
       </section>
 
