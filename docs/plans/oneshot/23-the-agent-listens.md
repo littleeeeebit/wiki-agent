@@ -40,7 +40,10 @@ whether a Gemini model can be that ear:
 | --- | --- |
 | The ear | `gemini-4-hydrogen`, safety filters off, thinking level `medium`, temperature 0 |
 | A major finding | Fails the server's own measurement and goes straight to the build's repair with the ear's notes; the owner hears only a build the ear passed |
-| The original | The measuring script fetches it itself, outside the product's code, and keeps it across measurements |
+| Which products | Every plan with `clips` declares `listen`, or says in Korean why its output makes no sound (`silent`); the build check refuses it otherwise, so the build turn fixes it and the design never carries it |
+| Who does the work | wiki-agent: the product only leaves its whole output; fetching the original, cutting the windows and listening are the server's own, never built by a product or written into its design |
+| The original | wiki-agent fetches it itself (`yt-dlp`, through the download ceiling), outside the product's code, and keeps it across the run's measurements |
+| No original (speech made from text) | The ear hears the output alone, against the requirements and the text the output should say |
 | Spans the product does not cover yet | The ear reads the requirements and marks such a span out of scope; it is never a fault |
 | Speakers | A rule that pitch never tells a speaker's gender and low-voiced women are common, and the speakers the script knows (name, gender, a sample time), when it knows them; the ear names speakers, never guesses their gender |
 
@@ -48,46 +51,69 @@ whether a Gemini model can be that ear:
 
 ### What the script gives the ear
 
-The plan (`.wiki/measure.json`) gains `listen`, declared only by a product
-that makes sound:
+The plan (`.wiki/measure.json`) gains `listen`, required of every plan with
+`clips`:
 
 ```json
-"listen": {"what": "<Korean: what the output is, beside what original>"}
+"listen": {"what": "<Korean: what the output is>", "output": "listen/dub.mp3",
+           "source": {"input": "M1", "start": 63}}
 ```
 
-The measuring script then writes `{out}/listen/pairs.json`:
+or `{"silent": "<Korean: why the output makes no sound>"}`, which the
+measurement card shows the owner.
 
-```json
-{"windows": [{"start": 63, "original": "listen/o-0063.mp3", "output": "listen/d-0063.mp3"}],
- "speakers": [{"name": "Gigi", "gender": "여성", "at": 75.0, "note": "<Korean, optional>"}]}
-```
+- The script writes the product's whole output sound as one file at
+  `{out}/<output>`, directly in `listen/` (`.wav`, `.mp3`, `.flac`, `.ogg`,
+  `.m4a`, 2 GB at most). That is all the product does for the ear.
+- `source` names the text input holding the original's address (or the full
+  path of the owner's own file) and the second of the original that the
+  output's second 0 matches. Without it, the output is speech made from
+  text and is heard alone.
+- Beside the output, optional: `listen/speakers.json`
+  (`{"speakers": [{"name": "Gigi", "gender": "여성", "at": 75.0}]}`, who
+  speaks as the script knows it without the owner marking anything) and
+  `listen/text.txt` (the text the output should say).
+- `checked` refuses a plan with `clips` and no `listen`, a `listen` with no
+  `what`, an `output` outside `listen/` or not a sound file, and a `source`
+  naming a secret or a negative start. The refusal goes to the build turn as
+  any broken plan does.
+- The measurement fails with `귀가 들을 출력이 없다` when the script left no
+  output, as a missing clip does.
 
-- Each window is the real original and the product's output over the same
-  span, second N of one being second N of the other: 30 s each (60 s at
-  most, 6 MB a file at most, so both fit one request), mono is enough. Together they cover the whole
-  output, never a sample. `start` is where the window begins on the input's
-  timeline, so the ear's times read as the owner's. The script cuts them,
-  so the server needs no audio tool of its own.
-- The original never comes through the product's code: the script fetches
-  it itself (for a video, from its address) and keeps it in
-  `ONESHOT_LISTEN_CACHE`, a folder the server keeps across the run's
-  measurements, so it is fetched once. The download ceiling (step 17)
-  applies to it as to any other call.
-- `speakers` is optional: who speaks, as the script knows it without the
-  owner marking anything (part 3 of the contract). The ear is told it.
-- `checked` refuses a plan whose `listen` has no `what`, and the measurement
-  fails with `귀가 들을 짝이 없다 — {out}/listen/pairs.json` when a plan with
-  `listen` produced no readable pairs, as a missing clip does now.
+### What wiki-agent does before the ear
+
+`oneshot_ear.prepared`, once the measurement kept the output in
+`{out}/listen/`:
+
+- It fetches the original with `yt-dlp` (best audio, no playlist, no live
+  stream) from the input's address, through the download ceiling's proxy
+  (step 17), into `listen-cache/` in the run's store, named by the
+  address's hash, so it is fetched once per run. A full path to an existing
+  file is read where it is.
+- It cuts the output from 0 s, and the original from `source.start` over
+  the output's own length (`ffprobe`), into 30 s mono mp3 windows with
+  `ffmpeg` (`{out}/listen/windows/`), so the last pair ends together, and
+  writes `pairs.json`.
+- Each child runs in one job with everything it starts (yt-dlp hands a
+  download to ffmpeg), so a stop, the deadline or the server ending ends
+  them all. A download is kept only once it finished: yt-dlp writes into a
+  folder of its own, whose one finished file then moves into the cache. A
+  window's `start` is on the original's timeline, so the ear's times read
+  as the owner's. The whole output is then removed.
+- No Gemini key, no `ffmpeg`, a failed or overlong download (60 min) or cut
+  (20 min) stops the measurement for the owner with the reason, never
+  counted against the build. The key is checked before anything is fetched.
 
 ### The ear
 
 `tool/main/oneshot_ear.py`, called from `oneshot_measure.measure` once the
-script ended with its report and the windows are kept in `{out}/listen/`,
+script ended with its report and the output is kept in `{out}/listen/`,
 before the record's status is decided, in every mode:
 
 - Each window is one `generateContent` call carrying the original's window,
   then the output's, with the requirements, `listen.what`, the speakers and
-  the rules below. Four windows run at once; a stop the owner presses
+  the rules below. A window with no original carries the output alone and
+  the text it should say. Four windows run at once; a stop the owner presses
   (`HALTS`) ends the ear between windows.
 - The key is the app's `GEMINI_API_KEY` setting (`translate.setting`). With
   none, the measurement stops for the owner with `Gemini 키가 없어 귀가
@@ -141,8 +167,13 @@ verdict stands.
   the metrics as the measurement's numbers.
 - The review (`oneshot_review.measured_text`) reads the ear's notes of the
   measurement the owner approved, beside the metrics and the owner's words.
-- The build turn writes `listen` and `pairs.json` as part 8 of
+- The build turn writes `listen` and the whole output as part 8 of
   `tool/prompts/oneshot-measure-contract.md`.
+- A design rewrite (`oneshot_tell.rewritten`) is told that how wiki-agent
+  measures, the ear included, is never part of the product: the owner's
+  words about it change no requirement, module or test, and the build turn
+  takes them into its plan. On 2026-12-03 a `vtuber-ko-dub` rewrite put the
+  ear into the product's design and was refused twice.
 
 Ceiling: the ear is one model on one video's evidence. Three models were
 wrong together once, and the owner's verdict on the build the ear passes
@@ -150,19 +181,24 @@ remains the last word.
 
 ## Done when
 
-- A measurement of a `listen` plan records the ear's windows, and a major
+- A measurement of a `listen` plan records the ear's windows, cut by
+  wiki-agent from the output and the original it fetched, and a major
   finding fails the server's measurement with the ear's reason, the repair
   text quoting it first.
 - A finding without both quotes never fails a measurement.
-- A plan with `listen` and no pairs fails with its reason, in Korean.
-- No Gemini key stops the run for the owner without counting against the
-  build.
-- `vtuber-ko-dub`'s measurement gives the ear the downloaded original from
-  1:03 on and its speaker list, and the ear's notes reach the build.
+- A plan with `clips` and no `listen` is refused at the build check; a plan
+  whose script left no output fails with its reason, in Korean.
+- Speech made from text is heard alone, with the text it should say.
+- No Gemini key stops the run for the owner before anything is fetched,
+  without counting against the build.
+- `vtuber-ko-dub`'s measurement leaves its whole dub, the ear hears it
+  beside the original wiki-agent fetched from 1:03 on, and the ear's notes
+  reach the build.
 
 ## Steps
 
 | Step | What | Status |
 | --- | --- | --- |
-| 23a | `listen` in the plan and the contract, `oneshot_ear`, the record, the repair and review text, tests; this plan rides in the same pull request | Not started |
-| 23b | `vtuber-ko-dub` declares `listen`: its script fetches the original and writes the pairs and speakers, at its next build check after 23a is live | Not started |
+| 23a | `listen` in the plan and the contract, `oneshot_ear`, the record, the repair and review text, tests; this plan rides in the same pull request | Done (#506, `b95cdae4`) |
+| 23c | wiki-agent fetches the original and cuts the windows itself; `listen` required of every plan with `clips` (`silent` with a reason otherwise); speech made from text heard alone; a design rewrite leaves the ear out | In progress |
+| 23b | `vtuber-ko-dub` declares `listen`: its script leaves the whole dub, `source` names its video input, at its next build check after 23c is live | Not started |

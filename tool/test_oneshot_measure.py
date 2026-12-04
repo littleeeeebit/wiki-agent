@@ -59,6 +59,7 @@ def at_measure(built_world):  # noqa: F811 — the imported fixture, by its name
     plan["inputs"].append({"id": "M2", "what": "서비스 키", "kind": "secret", "env": ENV,
                            "guide": [step, step, {**step, "copy": "키"}]})
     plan["clips"] = True
+    plan["listen"] = {"silent": "이 대역의 클립은 소리 없는 머리글뿐이다"}   # plan 23: a plan with clips says what is heard
     write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "build")

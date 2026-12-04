@@ -40,7 +40,7 @@ from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as 
                oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_smoke, oneshot_spec, release,
                runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
-from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, NO_PAIRS, clips_of, committed, fresh,  # noqa: F401
+from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
@@ -239,7 +239,6 @@ def measure(repo: str, mode: str | None = None) -> None:
                 return None
             since = (secrets := reads(now, plan)), changes(repo, secrets)
             env[product.MODE] = how   # the script and the program both know whose measurement it is
-            env |= {ear_.CACHE: ear_.cache(store.folder)} if "listen" in plan else {}
         out = store.folder / "measure" / f"m{n}-{o['built_head'][:12]}"
         raw = out.with_name(out.name + ".raw")   # what the script writes; only `kept_from` copies leave it
         if why := fresh(out, raw, hide):   # made only once the run goes ahead: an early stop leaves no folder
@@ -278,7 +277,7 @@ def measure(repo: str, mode: str | None = None) -> None:
             finally:
                 listen = ear_.listened(raw, plan, hide)
                 left = kept_from(raw, out, hide,   # every exit, a stop or a failed read included, keeps no secret
-                                 listen if listen and "windows" in listen else None)
+                                 listen if listen and "output" in listen else None)
                 if data:
                     record["logs"] = oneshot_logs.measured(data, logs, hide, repo, record, out)
         halt.seen = seen   # this attempt's (`halt` is fresh per start): every later stop of it says it (`halted`)
@@ -304,10 +303,11 @@ def measure(repo: str, mode: str | None = None) -> None:
         if found.get("io"):   # the report could not be read off the disk: the owner's, the build is not charged
             return unjudged(found["io"])
         # The ear hears what the script ended on with its report: a metric that failed still gets its notes.
-        if listen and "windows" in listen and not cut and not code and not halt.is_set() \
+        if listen and "output" in listen and not cut and not code and not halt.is_set() \
                 and not {"error", "input_error"} & found.keys():
-            try:
-                record |= {"ear": e} if (e := ear_.hear(out / "listen", now, plan, halt, hide)) else {}
+            try:   # wiki-agent fetches the original itself, never the product (owner, 2026-12-03)
+                record |= {"ear": e} if (e := ear_.hear(out / "listen", now, plan, env, store.folder / "listen-cache",
+                                                         halt, hide)) else {}
             except ear_.Deaf as exc:   # Gemini's, never the build's: the owner's stop, unless they spoke meanwhile
                 if not getattr(halt, "told", False):
                     return unjudged(str(exc))
@@ -328,7 +328,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         # A run from a later episode, the earlier ones passed before: the whole pass from the first still follows.
         partial = bool(ran) and record.get("from") != plan["episodes"][0]["id"]
         unheard = plan["clips"] and not record["clips"] and not partial   # clips may come from an episode not run
-        unpaired = "listen" in plan and "ear" not in record and not partial   # so may the ear's windows
+        unpaired = ear_.hears(plan) and "ear" not in record and not partial   # so may the ear's output
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
         if "input_error" in found:
@@ -340,7 +340,7 @@ def measure(repo: str, mode: str | None = None) -> None:
             if not found.get("error") and unheard:
                 record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
             elif not found.get("error") and not code and unpaired:
-                record["error"] = (listen or {}).get("error") or NO_PAIRS
+                record["error"] = (listen or {}).get("error") or ear_.NO_OUTPUT
         else:
             record["status"] = "owner" if how == "owner" else "episodes" if partial else "passed"
         return lambda: decided(repo, store, record, since, hide)

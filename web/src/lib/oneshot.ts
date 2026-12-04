@@ -151,6 +151,8 @@ export type MeasureRun = {
 export type MeasureView = {
   plan: { serve?: { command: string; health: string }; app?: { health: string }; measure: { command: string }
           inputs: MeasureInput[]; during: Step[]; metrics: Metric[]; clips: boolean
+          /** Plan 23: what the server's ear hears, or why the output makes no sound. */
+          listen?: { what: string } | { silent: string }
           episodes: { id: string; what: string; metrics: string[]; minutes: number }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
   /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */

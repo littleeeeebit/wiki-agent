@@ -1,12 +1,18 @@
-"""oneshot step 23: the ear hears the output beside the real original, and what it hears leads the repair.
+"""oneshot step 23: the ear hears the product's output beside the real original, and what it hears leads the repair.
 
 See `docs/plans/oneshot/23-the-agent-listens.md`. The measuring script is the stand-in of `test_oneshot_measure`,
-writing the ear's windows too; Gemini is not reached (`oneshot_ear.ask` is replaced).
+leaving the product's whole output; wiki-agent fetches the original and cuts the windows itself. Gemini is not
+reached (`oneshot_ear.ask` is replaced), nor the network (`oneshot_ear.fetched` is), and ffmpeg is stood in for
+except where a test needs the real one.
 """
 
 import json
-import math
+import shutil
+import subprocess
+import sys
 import threading
+import wave
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -14,23 +20,19 @@ import pytest
 import translate
 from main import oneshot_ear, oneshot_spec
 from main import oneshot_measure as measure
-from main.oneshot_kept import MAX_WINDOW, listen_of
+from main.oneshot_kept import listen_of
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
 from test_oneshot_measure import SCRIPT, at_measure, given  # noqa: F401 — `at_measure` is a fixture
 from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
 
 LISTEN = SCRIPT + '''
-cache = pathlib.Path(os.environ["ONESHOT_LISTEN_CACHE"])   # the original, fetched once and kept
-if not (cache / "orig.mp3").exists():
-    (cache / "orig.mp3").write_bytes(b"ID3orig")
 (out / "listen").mkdir()
-(out / "listen" / "o-0063.mp3").write_bytes((cache / "orig.mp3").read_bytes())
-(out / "listen" / "d-0063.mp3").write_bytes(b"ID3dub")
-(out / "listen" / "pairs.json").write_text(json.dumps({
-    "windows": [{"start": 63, "original": "listen/o-0063.mp3", "output": "listen/d-0063.mp3"}],
-    "speakers": [{"name": "Gigi", "gender": "여성", "at": 75}]}), encoding="utf-8")
+(out / "listen" / "dub.mp3").write_bytes(b"ID3dub")   # the product's whole output, nothing else
+(out / "listen" / "speakers.json").write_text(json.dumps({"speakers": [{"name": "Gigi", "gender": "여성", "at": 75}]}),
+                                              encoding="utf-8")
 '''
+PLAN = {"what": "원본 영상 옆에 둔 한국어 더빙", "output": "listen/dub.mp3", "source": {"input": "M1", "start": 63}}
 LOST = {"start": 2, "end": 5, "kind": "completeness", "severity": "major", "original": "ドアを開けて",
         "output": "무음", "heard": "Gigi 의 대사가 더빙되지 않고 빠졌다"}
 
@@ -48,12 +50,23 @@ def answered(*findings):
     return ask, asked
 
 
+def windows(n_output, n_original):
+    """ffmpeg's stand-in: the output cuts into `n_output` windows, the original into `n_original`."""
+
+    def cut(source, prefix, start, halt, length=None):
+        prefix.parent.mkdir(exist_ok=True)
+        for i in range(n_output if prefix.name == "d" else n_original):
+            prefix.with_name(f"{prefix.name}-{i:03d}.mp3").write_bytes(b"ID3" + prefix.name.encode())
+        return True
+    return cut
+
+
 @pytest.fixture
-def listening(at_measure):  # noqa: F811 — the imported fixture, by its name
+def listening(at_measure, tmp_path):  # noqa: F811 — the imported fixture, by its name
     tree, sent = at_measure
     write(tree, "measure.py", LISTEN)
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
-    plan["listen"] = {"what": "원본 영상 옆에 둔 한국어 더빙"}
+    plan["listen"] = PLAN
     write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "listen")
@@ -61,27 +74,40 @@ def listening(at_measure):  # noqa: F811 — the imported fixture, by its name
     check(tree, "만들었다.\n" + report())
     oneshot_spec.saved("budget", oneshot={"working": None})
     given()
-    with patch.object(translate, "setting", lambda name: "gemini-key" if name == "GEMINI_API_KEY" else None):
-        yield tree, sent
+    original, fetches = tmp_path / "original.webm", []
+    original.write_bytes(b"original")
+
+    def fetched(url, cache, halt):
+        fetches.append((url, cache))
+        return original
+
+    with patch.object(translate, "setting", lambda name: "gemini-key" if name == "GEMINI_API_KEY" else None), \
+            patch.object(oneshot_ear, "fetched", fetched), patch.object(oneshot_ear, "cut", windows(2, 2)), \
+            patch.object(oneshot_ear, "seconds", lambda source, halt: 35.0):
+        yield tree, sent, fetches
 
 
 def test_a_major_quoted_finding_fails_the_servers_measurement_and_leads_the_repair(listening):
-    _, sent = listening
+    _, sent, fetches = listening
     ask, asked = answered(LOST, {**LOST, "start": 20, "end": 22, "kind": "scope", "heard": "영어 구간"})
     with patch.object(oneshot_ear, "ask", ask):
         measure.measure("budget")
     run = o()["measures"][-1]
     assert run["status"] == "failed" and run["metrics"][0]["ok"]   # every metric passed; the ear did not
-    assert run["ear"]["majors"] == 1 and run["ear"]["major"][0]["start"] == 65.0   # on the input's timeline
+    assert run["ear"]["majors"] == 2 and [f["start"] for f in run["ear"]["major"]] == [65.0, 95.0]   # original's time
     text = sent[-1][2]
-    assert sent[-1][1] == "build" and "귀가 큰 문제 1개를 들었다 — 1:05 Gigi" in text
+    assert sent[-1][1] == "build" and "귀가 큰 문제 2개를 들었다 — 1:05 Gigi" in text
     assert text.index("«ドアを開けて» / output «무음»") < text.index("The metrics")   # what was heard comes first
+    # wiki-agent fetched the original from the input's address itself, into the run's own cache
+    store = oneshot_spec.store("budget").folder
+    assert fetches == [("https://example.test/live", store / "listen-cache")]
     prompt = asked[0][1][0]["text"]
     assert asked[0][0] == "gemini-key" and '"Gigi"' in prompt and "Pitch never tells a speaker's gender" in prompt
-    assert [p["inline_data"]["mime_type"] for p in asked[0][1] if "inline_data" in p] == ["audio/mpeg"] * 2
-    kept = oneshot_spec.store("budget").folder / "measure" / run["folder"] / "listen"
-    assert sorted(p.name for p in kept.iterdir()) == ["d-0063.mp3", "ear.json", "o-0063.mp3", "pairs.json"]
-    assert (oneshot_spec.store("budget").folder / "listen-cache" / "orig.mp3").exists()   # kept for the next run
+    assert "ORIGINAL, the real" in prompt and [p["text"] for p in asked[0][1] if p.get("text", "").endswith(":")] \
+        == ["ORIGINAL:", "OUTPUT:"]
+    kept = store / "measure" / run["folder"] / "listen"
+    assert sorted(p.name for p in kept.iterdir()) == ["ear.json", "heard.json", "pairs.json", "windows"]
+    assert sorted(p.name for p in (kept / "windows").iterdir()) == ["d-000.mp3", "d-001.mp3", "o-000.mp3", "o-001.mp3"]
 
 
 def test_a_finding_without_both_quotes_or_out_of_scope_never_fails_a_measurement(listening):
@@ -89,24 +115,44 @@ def test_a_finding_without_both_quotes_or_out_of_scope_never_fails_a_measurement
     with patch.object(oneshot_ear, "ask", answered(vague, {**LOST, "kind": "scope"})[0]):
         measure.measure("budget")
     run = o()["measures"][-1]
-    assert run["status"] == "passed" and run["ear"]["majors"] == 0 and run["ear"]["minor"] == 2
+    assert run["status"] == "passed" and run["ear"]["majors"] == 0 and run["ear"]["minor"] == 4
 
 
-def test_no_key_stops_for_the_owner_and_is_never_counted_against_the_build(listening):
-    with patch.object(translate, "setting", lambda name: None), patch.object(oneshot_ear, "ask", answered()[0]):
-        measure.measure("budget")
-    assert "Gemini 키가 없어" in o()["stopped"]["detail"] and not o().get("measure_fails")
-
-
-def test_a_plan_with_listen_and_no_windows_fails_with_its_reason(listening):
-    tree, _ = listening
-    write(tree, "measure.py", SCRIPT)   # the plan still declares `listen`
-    git(tree, "commit", "-am", "no windows")
+def rebuilt(tree, message):
+    git(tree, "commit", "-am", message)
     oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
     check(tree, "고쳤다.\n" + report())
     oneshot_spec.saved("budget", oneshot={"working": None})
+
+
+def test_speech_made_from_text_is_heard_alone_against_what_it_should_say(listening):
+    tree, _, fetches = listening
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    plan["listen"] = {"what": "입력 문장을 읽은 한국어 음성", "output": "listen/dub.mp3"}
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, "measure.py", LISTEN + '(out / "listen" / "text.txt").write_text("안녕하세요 여러분", encoding="utf-8")\n')
+    rebuilt(tree, "tts")
+    ask, asked = answered()
+    with patch.object(oneshot_ear, "ask", ask):
+        measure.measure("budget")
+    assert o()["measures"][-1]["status"] == "passed" and not fetches
+    assert [p["text"] for p in asked[0][1] if p.get("text", "").endswith(":")] == ["OUTPUT:"]
+    assert "안녕하세요 여러분" in asked[0][1][0]["text"] and "there is no original sound" in asked[0][1][0]["text"]
+
+
+def test_no_key_stops_for_the_owner_before_anything_is_fetched(listening):
+    _, _, fetches = listening
+    with patch.object(translate, "setting", lambda name: None), patch.object(oneshot_ear, "ask", answered()[0]):
+        measure.measure("budget")
+    assert "Gemini 키가 없어" in o()["stopped"]["detail"] and not o().get("measure_fails") and not fetches
+
+
+def test_a_plan_with_listen_and_no_output_fails_with_its_reason(listening):
+    tree, _, _ = listening
+    write(tree, "measure.py", SCRIPT)   # the plan still declares `listen`
+    rebuilt(tree, "no output")
     measure.measure("budget")
-    assert o()["measures"][-1]["status"] == "failed" and "귀가 들을 짝이 없다" in o()["measures"][-1]["error"]
+    assert o()["measures"][-1]["status"] == "failed" and "귀가 들을 출력이 없다" in o()["measures"][-1]["error"]
 
 
 def test_a_defect_reported_while_the_ear_listens_reaches_the_repair(listening):
@@ -124,11 +170,31 @@ def test_a_defect_reported_while_the_ear_listens_reaches_the_repair(listening):
     assert handed and not o().get("stopped")
 
 
+def test_a_plan_with_clips_must_say_what_the_ear_hears(listening):
+    tree, _, _ = listening
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    del plan["listen"]
+    with pytest.raises(ValueError, match="listen"):   # the build turn's to fix, never the design's
+        measure.checked(plan, spec(), tree)
+    assert measure.checked({**plan, "clips": False}, spec(), tree).get("listen") is None
+    assert measure.checked({**plan, "listen": {"silent": "그림만 만든다"}}, spec(), tree)["listen"] == {
+        "silent": "그림만 만든다"}
+    for bad in ({"what": " ", "output": "listen/a.mp3"}, {**PLAN, "output": "../a.mp3"},
+                {**PLAN, "output": "listen/a.txt"}, {**PLAN, "source": {"input": "M2"}},   # a secret holds no address
+                {**PLAN, "source": {"input": "M1", "start": -1}}, {"silent": ""}):
+        with pytest.raises(ValueError, match="listen"):
+            measure.checked({**plan, "listen": bad}, spec(), tree)
+    assert measure.checked({**plan, "listen": PLAN}, spec(), tree)["listen"] == {
+        **PLAN, "source": {"input": "M1", "start": 63.0}}
+
+
 def windows_in(folder, n):
     (folder / "listen").mkdir()
     (folder / "listen" / "a.mp3").write_bytes(b"ID3")
     pairs = {"windows": [{"start": 30 * i, "original": "a.mp3", "output": "a.mp3"} for i in range(n)]}
     (folder / "listen" / "pairs.json").write_text(json.dumps(pairs), encoding="utf-8")
+    (folder / "listen" / "heard.json").write_text(json.dumps({"output": "a.mp3", "speakers": [], "text": ""}),
+                                                  encoding="utf-8")
     return folder / "listen"
 
 
@@ -154,24 +220,77 @@ def test_no_window_is_asked_after_one_fails(tmp_path):
     assert len(asked) <= oneshot_ear.AT_ONCE
 
 
-def test_two_windows_of_the_largest_size_fit_one_request():
-    encoded = 2 * 4 * math.ceil(MAX_WINDOW / 3)   # base64 of the original and the output
-    assert encoded + 100_000 < 20_000_000   # Gemini's inline request bound, with room for the prompt
-
-
-def test_the_plan_and_the_windows_are_read_strictly(tmp_path, listening):
-    tree, _ = listening
-    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
-    with pytest.raises(ValueError, match="listen"):
-        measure.checked({**plan, "listen": {"what": " "}}, spec(), tree)
+def test_what_the_script_left_is_read_strictly(tmp_path):
+    listen = {"output": "listen/dub.mp3"}
+    assert "귀가 들을 출력이 없다" in listen_of(tmp_path, listen, {})["error"]
     (tmp_path / "listen").mkdir()
-    (tmp_path / "listen" / "a.mp3").write_bytes(b"x")
-    for windows in ([{"start": 0, "original": "listen/a.mp3", "output": "../a.mp3"}],   # outside `listen/`
-                    [{"start": 0, "original": "listen/a.mp3", "output": "listen/a.txt"}],   # not a sound file
-                    [{"start": -1, "original": "listen/a.mp3", "output": "listen/a.mp3"}], []):
-        (tmp_path / "listen" / "pairs.json").write_text(json.dumps({"windows": windows}), encoding="utf-8")
-        assert "error" in listen_of(tmp_path, {})
-    good = [{"start": 3, "original": "listen/a.mp3", "output": "listen/a.mp3"}]
-    (tmp_path / "listen" / "pairs.json").write_text(json.dumps({"windows": good}), encoding="utf-8")
-    assert listen_of(tmp_path, {}) == {"windows": [{"start": 3.0, "original": "a.mp3", "output": "a.mp3"}],
-                                       "speakers": []}
+    (tmp_path / "listen" / "dub.mp3").write_bytes(b"ID3")
+    (tmp_path / "listen" / "speakers.json").write_text(json.dumps({"speakers": [{"gender": "여성"}]}), encoding="utf-8")
+    assert "speakers" in listen_of(tmp_path, listen, {})["error"]   # a speaker with no name
+    (tmp_path / "listen" / "speakers.json").unlink()
+    (tmp_path / "listen" / "text.txt").write_text("읽을 글 sk-1", encoding="utf-8")
+    assert listen_of(tmp_path, listen, {"sk-1": "[K]"}) == {"output": "dub.mp3", "speakers": [], "text": "읽을 글 [K]"}
+    (tmp_path / "listen" / "text.txt").write_bytes(b"x" * (2 * 1024 * 1024))   # sized before it is read
+    assert "text.txt" in listen_of(tmp_path, listen, {})["error"]
+    (tmp_path / "listen" / "text.txt").unlink()
+    (tmp_path / "listen" / "sk-1.mp3").write_bytes(b"ID3")   # a secret in the name is never kept
+    error = listen_of(tmp_path, {"output": "listen/sk-1.mp3"}, {"sk-1": "[K]"})["error"]
+    assert "귀가 들을 출력이 없다" in error and "sk-1" not in error
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a junction is Windows'")
+def test_a_linked_listen_folder_is_never_read_through(tmp_path):
+    outside, raw = tmp_path / "outside", tmp_path / "raw"
+    outside.mkdir()
+    raw.mkdir()
+    (outside / "dub.mp3").write_bytes(b"ID3theirs")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(raw / "listen"), str(outside)], check=True, capture_output=True)
+    assert "error" in listen_of(raw, {"output": "listen/dub.mp3"}, {})
+
+
+def test_only_a_finished_download_is_kept_as_the_original(tmp_path):
+    calls = []
+
+    def ran(command, halt, seconds, what):   # yt-dlp's stand-in: stopped once mid-merge, then done
+        part = Path(command[command.index("-o") + 1]).parent
+        part.mkdir(exist_ok=True)
+        calls.append(1)
+        (part / ("original.webm.part-Frag1" if len(calls) == 1 else "original.webm")).write_bytes(b"x")
+        return True
+
+    with patch.object(oneshot_ear, "ran", ran):
+        with pytest.raises(oneshot_ear.Deaf, match="받지 못했다"):
+            oneshot_ear.fetched("https://example.test/v", tmp_path, threading.Event())
+        got = oneshot_ear.fetched("https://example.test/v", tmp_path, threading.Event())
+        assert got.parent == tmp_path and got.suffix == ".webm"
+        assert oneshot_ear.fetched("https://example.test/v", tmp_path, threading.Event()) == got and len(calls) == 2
+    assert [p.name for p in tmp_path.iterdir()] == [got.name]   # no piece left beside it
+
+
+def test_a_childs_error_keeps_its_whole_text_for_the_mask(tmp_path):
+    secret = "sk-" + "9" * 20
+    failing = [sys.executable, "-c", f"import sys; sys.stderr.write({secret!r} + 'x' * 400); sys.exit(3)"]
+    with pytest.raises(oneshot_ear.Deaf, match=secret):   # masked by `hear` before any cut
+        oneshot_ear.ran(failing, threading.Event(), 60, "자식이 실패했다")
+    with patch.object(oneshot_ear, "prepared", lambda *a: oneshot_ear.ran(failing, threading.Event(), 60, "w")), \
+            patch.object(translate, "setting", lambda name: "k"), pytest.raises(oneshot_ear.Deaf) as caught:
+        oneshot_ear.hear(tmp_path, {}, {}, {}, tmp_path, threading.Event(), {secret: "[KEY]"})
+    assert secret not in str(caught.value) and "[KEY]" in str(caught.value)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg is not on this machine")
+def test_ffmpeg_cuts_the_original_over_the_outputs_span_only(tmp_path):
+    source = tmp_path / "s.wav"
+    with wave.open(str(source), "wb") as w:   # 70 s of silence
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\0\0" * 8000 * 70)
+    assert oneshot_ear.cut(source, tmp_path / "w" / "o", 5, threading.Event())   # from 5 s: 65 s left
+    assert [p.name for p in sorted((tmp_path / "w").iterdir())] == ["o-000.mp3", "o-001.mp3", "o-002.mp3"]
+    assert oneshot_ear.cut(source, tmp_path / "v" / "o", 5, threading.Event(), 35.0)   # an output of 35 s
+    last = sorted((tmp_path / "v").iterdir())
+    assert len(last) == 2 and abs(oneshot_ear.seconds(last[1], threading.Event()) - 5) < 0.5   # ends with the output
+    stopped = threading.Event()
+    stopped.set()   # the owner's stop ends the length's read as it ends a cut, and it is no failure
+    assert oneshot_ear.seconds(source, stopped) is None and not oneshot_ear.cut(source, tmp_path / "u" / "o", 0, stopped)

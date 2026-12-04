@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from . import oneshot_build, oneshot_measure_app as product, oneshot_needs, oneshot_profile
-from .oneshot_kept import committed, launched, strict
+from .oneshot_kept import LISTEN, committed, launched, strict
 
 PLAN = ".wiki/measure.json"
 IID = re.compile(r"M[1-9]\d*")
@@ -148,14 +148,42 @@ def checked(value, spec: dict, path: Path) -> dict:
         {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
     from .oneshot_smoke import declared   # it imports this module's neighbours
     smoke = declared(value.get("smoke"))
-    listen = value.get("listen")   # plan 23: the ear hears the output beside the real original
-    if listen is not None and (not isinstance(listen, dict) or not isinstance(listen.get("what"), str)
-                               or not listen["what"].strip() or len(listen["what"]) > 500):
-        raise ValueError("`listen` 은 귀가 들을 것을 한국어로 적은 what(500자 이하)을 담은 객체다 — "
-                         '{"what": "원본 영상 옆에 둔 한국어 더빙"}')
+    listen = listened(value.get("listen"), bool(value.get("clips")), inputs)
     return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
-            **({"listen": {"what": listen["what"].strip()}} if listen else {})}
+            **({"listen": listen} if listen else {})}
+
+
+def listened(value, clips: bool, inputs: list[dict]) -> dict | None:
+    """`listen` as the ear takes it (plan 23): required of a plan with clips, so a product that makes sound is
+    always heard; `{"silent": <why>}` for one whose output makes none. `ValueError` in the owner's words."""
+
+    shape = ('{"what": "원본 영상 옆에 둔 한국어 더빙", "output": "listen/dub.mp3", "source": {"input": "M1", '
+             '"start": 0}} — 소리가 없는 결과물이면 {"silent": "<소리가 없는 이유>"}')
+    if value is None:
+        if clips:
+            raise ValueError(f"들리거나 보이는 결과물(clips)이 있는 계획은 `listen` 을 적는다 — {shape}")
+        return None
+    def words(v) -> bool:
+        return isinstance(v, str) and bool(v.strip()) and len(v) <= 500
+
+    if isinstance(value, dict) and set(value) == {"silent"} and words(value["silent"]):
+        return {"silent": value["silent"].strip()}
+    output, source = (value.get("output"), value.get("source")) if isinstance(value, dict) else (None, None)
+    if not isinstance(value, dict) or not words(value.get("what")) or not isinstance(output, str) \
+            or not re.fullmatch(r"listen/[\w.-]+", output) or Path(output).suffix.lower() not in LISTEN \
+            or set(value) - {"what", "output", "source"}:
+        raise ValueError(f"`listen` 은 귀가 들을 것(what), 출력 전체의 소리 파일(output, `listen/` 바로 아래, "
+                         f"{', '.join(LISTEN)})을 담는다 — {shape}")
+    if source is not None:
+        texts = {x["id"] for x in inputs if x["kind"] != "secret"}
+        start = source.get("start", 0) if isinstance(source, dict) else None
+        if not isinstance(source, dict) or source.get("input") not in texts or set(source) - {"input", "start"} \
+                or isinstance(start, bool) or not isinstance(start, (int, float)) or start < 0:
+            raise ValueError("`listen.source` 는 원본 주소를 담은 입력의 id(input, 비밀값이 아닌 입력)와, 출력의 0초가 "
+                             f"원본의 몇 초인지(start, 0 이상)다 — {shape}")
+        source = {"input": source["input"], "start": float(start)}
+    return {"what": value["what"].strip(), "output": output, **({"source": source} if source else {})}
 
 
 def episodes_of(value, metric_ids: list[str]) -> list[dict]:
