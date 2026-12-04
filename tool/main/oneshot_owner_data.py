@@ -114,7 +114,7 @@ def escalated(repo, path: Path, run, spec: dict, final: str):
     sees anything. A turn that wrote the owner's data is refused as its check refuses it, never handed up; a
     clean one goes up, and its watch closes on every way out, a later change told in the turn's log."""
 
-    from . import handoff, oneshot_build   # they import this module
+    from . import handoff, oneshot_build, oneshot_pins   # they import this module
 
     if not building(run, spec):   # a person's turn, or one at an owner gate: its session and marks are its own
         return handoff.escalated(repo, path, run, spec, final)
@@ -122,6 +122,8 @@ def escalated(repo, path: Path, run, spec: dict, final: str):
     if read(spec["repo"]):
         return oneshot_build.checked(path, run, spec, final)
     try:
+        if oneshot_pins.hold(path, run, spec):
+            return None
         return handoff.escalated(repo, path, run, spec, final)
     finally:
         joined(spec["repo"], run)
