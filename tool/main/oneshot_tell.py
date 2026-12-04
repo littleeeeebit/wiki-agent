@@ -581,6 +581,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
     moved = sorted(i for i in {*old, *new} if old.get(i) != new.get(i))
     again, changes = {"attempts": 0, "fix": None, "measure_fails": 0, "working": None}, {}
     if moved:   # committed before the run's record holds it: a failed commit leaves the record as the files are
+        again["evidence_return"] = None   # a new design needs the usual split and owner approvals
         candidate = {**spec, "requirements": new_reqs, "oneshot": {**o, "design": made, "glossary": glossary}}
         if not (head := oneshot_spec.design_committed(repo, "Record the design the owner changed during the build",
                                                       candidate)):

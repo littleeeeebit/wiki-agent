@@ -45,6 +45,13 @@ def binding_label(test: dict) -> str:
     return f" · 실측 후 검사: {b['episode']} / {b['classname']} / {b['file']}" if b else ""
 
 
+def owing(found: dict) -> list[dict]:
+    """The approving review's deferred device checks, numbered for the frontend build."""
+
+    return [{"id": f"O{n}", **f["device"], **{k: f[k] for k in ("location", "severity", "reason", "evidence")},
+             "head": found["head"]} for n, f in enumerate((f for f in found["findings"] if "device" in f), 1)]
+
+
 def deferred(o: dict) -> dict[tuple[str, str, str], str]:
     return {(b["classname"], t["test_name"], b["file"]): b["episode"]
             for t in (o.get("design") or {}).get("tests", []) if (b := t.get("after_measure"))}

@@ -20,7 +20,7 @@ import pytest
 import android_owned
 from main import github_release as gh
 from main import oneshot, oneshot_build, oneshot_critique as critique, oneshot_device, oneshot_pr, oneshot_publish
-from main import oneshot_spec, pr_text
+from main import oneshot_review, oneshot_spec, pr_text
 from main import release, specs
 from test_github_release import FakeGitHub
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
@@ -91,6 +91,44 @@ def readme(tree, *more):
 
 
 # -- The README turn and the final gate -------------------------------------------------------
+
+
+@pytest.mark.parametrize("repaired", [False, True])
+def test_evidence_refresh_returns_to_final_acceptance_without_requiring_another_readme(finished, repaired):
+    tree, sent = finished
+    baseline = o()["front_built_head"]
+    pin = o()["cases"][0]
+    design = {"tests": [{"id": "T1", "test_name": pin[1], "after_measure": {
+        "episode": "total", "classname": pin[0], "file": pin[2]}}]}
+    def measured(head):
+        return {"head": head, "tests_head": o()["tests_head"], "owner": {"approve": True},
+                "episodes": [{"id": "total", "ok": True, "contracts_passed": True, "contracts": [pin]}]}
+    oneshot_spec.saved("budget", oneshot={"design": design, "built_head": baseline, "measures": [measured(baseline)]})
+    readme(tree)
+    candidate = git(tree, "rev-parse", "HEAD")
+    follow = check(tree, report())
+    assert o()["stage"] == "build" and o()["evidence_return"] == {"stage": "pr", "head": candidate}
+    assert follow is not None
+    # The backend build, current-candidate measurement and owner's approval complete without another code change.
+    if repaired:
+        write(tree, "app.py", "fixed during measurement")
+        git(tree, "add", "app.py")
+        git(tree, "commit", "-m", "repair during evidence refresh")
+    review_head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"stage": "review", "built_head": review_head,
+                                          "working": "review", "measures": [measured(baseline), measured(review_head)]})
+    found = {"verdict": "approve", "head": review_head, "findings": []}
+    follow = oneshot_review.decided("budget", oneshot_spec.store("budget"), spec(), found)
+    if repaired:
+        assert o()["stage"] == "build-front" and o()["evidence_return"] is None
+        return
+    follow()
+    assert o()["stage"] == "pr" and o()["front_built_head"] == baseline and o()["evidence_return"] is None
+    assert sent[-1][:2] == ("budget", "pr")
+    results = [(*p, "skipped" if p == pin else "passed") for p in o()["cases"]]
+    with patch.object(oneshot_build, "junit", return_value=results):
+        assert oneshot_pr.readied(tree, Run(), spec(), report()) == ""
+    assert o()["final_head"] == candidate and o()["r2"]["decisions"] == {"S1": {"approve": True}}
 
 def test_r3s_approval_sends_the_readme_turn_for_both_systems_and_no_workflow_for_a_private_repository(finished):
     _, sent = finished
