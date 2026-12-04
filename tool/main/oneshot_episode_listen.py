@@ -66,6 +66,7 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
     owned.mkdir()
     recorder = original = given = None
     env["ONESHOT_LISTEN_CONTEXT"] = json.dumps(ctx, ensure_ascii=False)
+    env.update(oneshot_listening.adapter_env())
     captured = isinstance(source["start"], dict)
     host_error = None
 

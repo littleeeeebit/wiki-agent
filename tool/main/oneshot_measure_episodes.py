@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from common import errorlog, masked
 
 from . import oneshot_build, oneshot_contract, oneshot_logs, oneshot_measure_app as product, oneshot_spec, oneshot_state, specs
-from .oneshot_kept import RUNNING, SCRIPT_LOG, plain, removed, strict, written
+from .oneshot_kept import RUNNING, SCRIPT_LOG, kept_from, plain, strict, written
 
 
 def next_mode(o: dict) -> str:
@@ -138,8 +138,11 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                 run_product()
                 run_checks()
         finally:
-            if episodic and (why := removed(output)):
-                raise OSError(why)
+            if episodic and output.exists():
+                kept = output.with_suffix("")
+                if why := kept_from(output, kept, hide):
+                    raise OSError(why)
+                episode["folder"] = kept.name
         texts.append(f"[{e['id']}]\n{(said or '').strip()}")
         ran.append(e["id"])
         if not folded(raw, merged, e["id"]) or not ok:

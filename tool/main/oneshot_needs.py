@@ -22,7 +22,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -238,9 +237,6 @@ def gate_env(spec: dict, env: dict | None, strict: bool = False) -> dict | None:
     does not hold is removed, so a variable of that name the server happens to have never stands in for it.
     `strict`: a store that cannot be read raises `ValueError` (`_given`)."""
 
-    if spec.get("oneshot"):
-        env = {**(os.environ if env is None else env), "ONESHOT_LISTEN_PYTHON": sys.executable,
-               "ONESHOT_LISTEN_CONSUMER_MODULE": str(Path(__file__).with_name("oneshot_listening.mjs").resolve())}
     if not (declared := {n["env"].upper() for _, n in secret_needs(spec)}):
         return env
     base = {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in declared}

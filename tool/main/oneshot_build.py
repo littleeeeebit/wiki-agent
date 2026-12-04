@@ -566,9 +566,10 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     folder = oneshot_spec.store(spec["repo"]).folder / "junit"
     folder.mkdir(parents=True, exist_ok=True)
     report, env = folder / f"run-{time.time_ns()}.xml", toolchain(spec)
+    from .oneshot_listening import adapter_env
     env = {k: v for k, v in (os.environ if env is None else env).items()
            if k.upper() not in ("ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD")}
-    env.update(evidence or {})
+    env.update(adapter_env(), **(evidence or {}))
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
         code, text, cut = specs.gate(run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
@@ -947,6 +948,8 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
     """`specs.judge` of `commands` in `env` as the server runs a gate: the output shows no secret `env` carries, and
     each command's JUnit report, which may quote one, is written outside the tree, counted and deleted after."""
 
+    from .oneshot_listening import adapter_env
+    env = {**(os.environ if env is None else env), **adapter_env()}
     reports = [oneshot_spec.store(spec["repo"]).folder / "junit" / f"gate-{time.time_ns()}-{i}.xml" for i in range(len(commands))]
     reports[0].parent.mkdir(parents=True, exist_ok=True)
     try:

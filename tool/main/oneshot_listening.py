@@ -6,6 +6,11 @@ import re
 import sys
 
 
+def adapter_env():
+    return {"ONESHOT_LISTEN_PYTHON": sys.executable,
+            "ONESHOT_LISTEN_CONSUMER_MODULE": str(Path(__file__).with_suffix(".mjs").resolve())}
+
+
 def seconds(n):
     return type(n) in (int, float) and 0 <= n <= sys.float_info.max
 
