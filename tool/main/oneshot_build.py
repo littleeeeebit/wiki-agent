@@ -45,7 +45,7 @@ RUNNER = "oneshot-runner"   # the tests turn's block: the project's own test com
 REPORT = "artifacts/junit.xml"   # where the adapter's gate writes the report; the server's runs write elsewhere
 # The block a stage's turn closes with besides a `done-report`: the tests turn's runner, the PR body's
 # summary. Only that turn reads it as closing, so a background wait it left does not hold it for good.
-CLOSES = {"tests": RUNNER, "pr": "pr-summary"}
+CLOSES = {"tests": RUNNER, "pr": "pr-summary", "build": "terminal-report|pre-gate-diagnostic"}
 
 
 class Turn(work.Run):
@@ -754,8 +754,25 @@ def checked(path: Path, run, spec: dict, final: str):
 
 
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
-    from . import oneshot_repair_diagnostic as diagnostic
+    from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
+    if stage == "build":
+        blocks = specs.blocks(final)[1]
+        stopped = (spec["oneshot"].get("stopped") or {}).get("reason") == terminal.OUTCOME
+        if stopped or any(b["name"] == "terminal-report" for b in blocks):
+            try:
+                if why or len(blocks) != 1 or blocks[0]["name"] != "terminal-report" or not isinstance(blocks[0].get("value"), dict):
+                    raise ValueError(why or "거부된 실행은 단독 terminal-report 로만 보고할 수 있습니다")
+                result = terminal.report(path, spec, blocks[0]["value"])
+                if problem := oneshot_owner_data.close(repo, oneshot_spec.store(repo), getattr(run, "token", None)):
+                    raise ValueError(problem)
+                terminal.close(repo, result)
+            except (ValueError, OSError) as exc:
+                specs.note(run, masked(str(exc), hide))
+                if not stopped:
+                    oneshot_spec.store(repo).stop("block", masked(str(exc), hide))
+            run.checked = True
+            return None
     if not why and oneshot_pins.hold(path, run, spec):
         return None
     if not why and (hand := HANDOVERS.get(stage)) and hand[0](spec):
@@ -923,6 +940,9 @@ def built(path: Path, run, spec: dict, final: str) -> str:
 
     o = spec["oneshot"]
     from . import oneshot_answers as sent, oneshot_measure, oneshot_repair_diagnostic as diagnostic, oneshot_smoke
+    terminal = o.get("terminal_result")
+    if terminal and terminal["build_id"] == diagnostic.build_id(path):
+        return "이 빌드는 등록 거부로 종료되었습니다. 동일한 근거로 재실행하거나 완료 처리할 수 없습니다."
     if diagnostic.requested(spec, final):
         if why := sent.unchanged(path, o, getattr(run, "token", None)) or pinned(path, o):
             return why

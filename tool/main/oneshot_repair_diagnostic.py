@@ -23,7 +23,10 @@ RUNNER = "node scripts/test.mjs {report} --contracts"
 REQUEST = ('\nFor T156, the server can run the approved short diagnostic before the ordinary gate. '
            'Commit the candidate, then request the diagnostic without claiming a passing gate:\n'
            '```pre-gate-diagnostic\n{"test":"T156"}\n```\n'
-           'The server supplies the evidence, runs the ordinary gate once and retains its JUnit result. Submit the done-report after success.')
+           'The server supplies the evidence, runs the ordinary gate once and retains its JUnit result. Submit the done-report after success. '
+           'For a spent and rejected R112 reference, record the field result in docs/reference-acquisition-build-handoff.json. '
+           'Close the build turn with a single terminal-report JSON block containing target "R112", outcome "terminal_rejected" '
+           'and candidate (the full field commit). The server reads the retained evidence and ledgers.')
 
 
 class MissingHistory(ValueError):

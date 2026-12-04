@@ -155,7 +155,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const switching = view.switchable && (
     <SwitchModels current={o.models} lost={view.lost} busy={busy} save={(m) => act(() => api.switchModels(repo, m))} />)
   const resume = <>
-    {!view.proposal?.blocks_resume && !['kind', 'rekind', 'fake'].includes(view.stopped?.reason ?? '') && (
+    {!view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'terminal_rejected'].includes(view.stopped?.reason ?? '') && (
       <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}
     {switching}
   </>

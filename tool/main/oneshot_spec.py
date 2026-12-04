@@ -795,6 +795,9 @@ def resume(repo: str) -> dict:
         supported(o)
         if not o.get("stopped") or o.get("working"):
             raise HTTPException(409, "멈춘 단계가 아니다")
+        from . import oneshot_reference_result as terminal
+        if o["stopped"].get("reason") == terminal.OUTCOME:
+            return view(spec)
         if o["stopped"].get("reason") == "maintenance":
             from . import update
             if update.STARTED and update.STARTED == o["stopped"].get("server"):
@@ -811,6 +814,11 @@ def resume(repo: str) -> dict:
             o = saved(repo, oneshot=settle)["oneshot"]
         if o.get("inflight"):   # its `Turn.finish` has not run: the next turn would lose that turn's charge
             raise HTTPException(409, "앞 턴의 비용을 아직 매기는 중이다 — 잠시 뒤 다시 하라")
+        if terminal.maintenance(spec):
+            try:
+                return view(terminal.close(repo, terminal.report(Path(spec["worktree"]), spec)))
+            except (ValueError, OSError) as exc:
+                raise HTTPException(409, str(exc)) from exc
         if fixtures := oneshot_stuck.approved_fixture_transition(spec):
             from . import oneshot_tell
             return oneshot_tell.take(repo, fixtures, contract=True, fixtures_only=True)
