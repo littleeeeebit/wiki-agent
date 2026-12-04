@@ -80,6 +80,7 @@ def proposal(spec: dict) -> dict | None:
         else:
             edit = {"editing": "needed"}
     return {"ts": last["ts"], "text": text, "limit": MAX_PROPOSAL, "condition": condition, **edit,
+            "pin_conflict": last.get("source") == "pin-check",
             "fixtures_only": answer["value"].get("scope") == "fixtures" and bool(answer["value"].get("changes")),
             "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or new_builder)}
 
@@ -122,6 +123,8 @@ def apply(repo: str, body: Shown) -> dict:
             if text == shown["text"] and shown.get("edit_error"):
                 raise HTTPException(409, f"원문을 유지했습니다. 설계 모델에 다시 요청할 수 있습니다. {shown['edit_error']}")
             raise HTTPException(409, f"제안이 {MAX_PROPOSAL}자를 넘는다 — 줄여서 설계 변경으로 보내라")
+        if shown.get("pin_conflict") and text != shown["text"]:
+            raise HTTPException(409, "서버가 확인한 고정 파일 목록이 달라졌습니다. 제안을 다시 확인하세요.")
         return oneshot_tell.take(repo, text, contract=True,
                                  fixtures_only=shown["fixtures_only"] and text == shown["text"])
 

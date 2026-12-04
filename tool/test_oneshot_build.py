@@ -630,6 +630,12 @@ def test_a_weakened_contract_is_refused_even_when_the_gate_is_green(built_world,
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "build")
     then = check(tree, "만들었다.\n" + report())
+    if said == "바뀌었다":
+        assert then is None and o()["stage"] == "build" and o()["stopped"]["reason"] == "block"
+        proposal = oneshot_spec.view(spec())["proposal"]
+        assert proposal["pin_conflict"] and "test_budget.py" in proposal["text"]
+        assert o()["tests_head"] != git(tree, "rev-parse", "HEAD")
+        return
     assert o()["stage"] == "build" and o()["attempts"] == 1
     then()
     assert sent[-1][:2] == ("budget", "build") and said in sent[-1][2]
@@ -658,8 +664,8 @@ def test_a_named_configuration_file_is_pinned_with_the_contract(built_world):
     write(tree, "pytest.ini", "[pytest]\naddopts = -q\n")
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "build")
-    check(tree, "만들었다.\n" + report())()
-    assert "`pytest.ini` 가 바뀌었다" in sent[-1][2]
+    assert check(tree, "만들었다.\n" + report()) is None
+    assert "pytest.ini" in oneshot_spec.view(spec())["proposal"]["text"]
 
 
 ANYIO = '''import pytest

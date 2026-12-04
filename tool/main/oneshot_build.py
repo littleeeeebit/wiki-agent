@@ -14,7 +14,6 @@ import posixpath
 import re
 import shlex
 import shutil
-import subprocess
 import threading
 import time
 import tomllib
@@ -29,9 +28,10 @@ from common.powershell_syntax import syntax
 from fastapi import HTTPException
 
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
-               oneshot_needs, oneshot_owner_data, oneshot_spec, oneshot_switch, refactor_run, runtime, specs, work)
+               oneshot_needs, oneshot_owner_data, oneshot_pins, oneshot_spec, oneshot_switch, runtime, specs, work)
 from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green, missing_evidence,
                                named as named, planned, red)
+from .oneshot_pins import pinned as pinned
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -717,26 +717,6 @@ def source(path: Path, file: str, root: str) -> str:
         return p.as_posix()
 
 
-def pinned(path: Path, o: dict) -> str:
-    """Why the contract is no longer what was committed at `tests_head`, or empty: a contract test file or a
-    file the tests turn named as the test tool's configuration changed."""
-
-    if specs.sh(["git", "merge-base", "--is-ancestor", o["tests_head"], "HEAD"], path).returncode:
-        return f"HEAD 가 계약 테스트 커밋 {o['tests_head'][:12]} 위에 있지 않다"
-    for name in o["contract"]:
-        try:
-            new = (path / name).read_bytes()
-        except OSError:
-            return f"계약 테스트 `{name}` 가 없다 — 새 테스트는 새 파일에 쓴다"
-        # The blob `git add` would write now (filters, line endings) against the committed bytes: never decoded text.
-        blob = specs.sh(["git", "rev-parse", f"{o['tests_head']}:{name}"], path).stdout.strip()
-        now = specs.sh(["git", "hash-object", "--", name], path).stdout.strip()
-        old = subprocess.run(["git", "cat-file", "blob", blob], cwd=path, capture_output=True).stdout if blob else None
-        if not blob or now != blob and not refactor_run.equivalent(name, old, new):
-            return f"계약 테스트 `{name}` 가 바뀌었다 — 계약 테스트와 그 설정은 고치지 않는다. 새 테스트는 새 파일에 쓴다"
-    return ""
-
-
 def snapshot(path: Path, names: list[str]) -> dict[str, bytes | None]:
     return {n: (path / n).read_bytes() if (path / n).is_file() else None for n in names}
 
@@ -771,6 +751,8 @@ def checked(path: Path, run, spec: dict, final: str):
 
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
     repo = spec["repo"]
+    if not why and oneshot_pins.hold(path, run, spec):
+        return None
     if not why and (hand := HANDOVERS.get(stage)) and hand[0](spec):
         return hand[1](path, run, spec, final)
     if not why and stage in owner().OPEN and specs.asks(final):   # the owner answers it in the work log (`oneshot_tell`)
