@@ -37,7 +37,7 @@ from common.process import SUSPENDED, contained, killed, resumed, terminated
 
 from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
-from . import chat_busy, deepseek, read_tools
+from . import antigravity, chat_busy, deepseek, read_tools
 
 # Something opened in a browser that edits files is not a chat, it is a remote
 # shell. So `Edit` and `Write` are not on the list.
@@ -230,6 +230,7 @@ class ChatSession:
         self._job = None   # `_proc`'s Windows job: its background shells end with it
         self.job_uuid = ""   # names `_proc`'s job, `JOB_PREFIX` + it, and its GPU mark (`gpu_queue.wrapped`)
         self._prompt: str | None = None   # `_proc`'s system prompt file, removed with it
+        self._agy_policy: antigravity.Policy | None = None
         # `settled(answer)`: the answer closes the work. Background tasks still
         # running after one are left over, not awaited (`_drain`).
         self.settled = None
@@ -340,7 +341,16 @@ class ChatSession:
 
     # -- Lifetime -----------------------------------------------------------
 
+    def _bind_antigravity(self) -> antigravity.Policy:
+        antigravity.checked(self.repo)
+        if self._agy_policy is not None:
+            raise RuntimeError("Antigravity 프로세스 정책이 이미 있다")
+        self._agy_policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence)
+        return self._agy_policy
+
     def _spawn(self) -> None:
+        if (self.model or "").startswith("agy:"):
+            raise RuntimeError("Gemini ACP 도구 경계 검증이 아직 완료되지 않았다")
         cmd = [
             "claude", "-p",
             "--input-format", "stream-json",
@@ -864,6 +874,7 @@ class ChatSession:
             proc, self._proc = self._proc, None
             job, self._job = self._job, None
             prompt, self._prompt = self._prompt, None
+            policy, self._agy_policy = self._agy_policy, None
         self._pending.clear()
         self._asks.clear()
         self._changes.clear()
@@ -883,6 +894,8 @@ class ChatSession:
             terminated(job)
             if prompt:
                 Path(prompt).unlink(missing_ok=True)
+            if policy:
+                policy.close()
 
     # -- One turn -----------------------------------------------------------
 

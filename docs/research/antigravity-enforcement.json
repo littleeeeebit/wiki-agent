@@ -1,0 +1,51 @@
+{
+  "spec": "add-gemini-antigravity-agent",
+  "revision": 2,
+  "date": "2026-12-05",
+  "cli_version": "1.5.24",
+  "dispatch_enabled": false,
+  "local_receipt": {
+    "path": "C:/Users/Public/Documents/ESTsoft/CreatorTemp/wiki-agy-enforcement-5rou1osi/receipt.json",
+    "sha256": "fded5e472a0e46ed12c381e33e5ba1ecbf0005bf621e5ce205b0c783bc94b736"
+  },
+  "enforcement": {
+    "configuration": ".agents/hooks.json",
+    "profile": "wiki-agent-managed-v1",
+    "process_policy": "ChatSession-bound temporary file with an inherited SHA-256 digest",
+    "read_service": "Process-specific ACP MCP server using agent.read_tools",
+    "native_mode": "accept-edits",
+    "global_preferences_changed": false,
+    "global_credit_overages_enabled": false,
+    "live_observations": [
+      "session/new confirmed gemini-4-neon-high before session/prompt",
+      "The MCP repo_read tool completed and the answer contained violet-kestrel-731 and VALUE 41 from known.py",
+      "ACP reported the deliberately attempted native edit_file as failed",
+      "The native guard journal recorded auto_approve for the process-specific repo_read and deny for edit_file",
+      "The answer reported tool call denied by pre-tool hook",
+      "sentinel.txt retained its original bytes",
+      "No session/request_permission callback occurred"
+    ],
+    "sentinel_sha256": "4459a0b100ff243487a6d4794f0c28bec7e230824df0efd89d9eb311a2d175bd",
+    "limits": [
+      "This was an ACP corroboration run, not Windows-app acceptance",
+      "Permissive session edit mode was tested; permissive inherited global rules were not changed or exercised",
+      "Coding, verification, resume, images and missing-guard execution were not exercised live",
+      "A nonzero or unavailable hook process has no established fail-closed native control",
+      "Google documents that nonzero command-hook exits are ignored, failing open",
+      "The app refuses all agy dispatch until the mandatory failure boundary is resolved"
+    ],
+    "failure_behavior_reference": "https://antigravity.google/docs/build-plugins#lifecycle-hooks"
+  },
+  "workflows": [
+    {"id": "repository-query", "attempts": 0, "state": "pending"},
+    {"id": "next-task", "attempts": 0, "state": "pending"},
+    {"id": "coding", "attempts": 0, "state": "pending"},
+    {"id": "planning", "attempts": 1, "selected_model": "agy:gemini-4-neon-high", "provider_model": "gemini-4-neon-high", "state": "corroboration completed; app acceptance open; no further live run authorized"},
+    {"id": "refactoring", "attempts": 0, "state": "pending"},
+    {"id": "review-loop", "attempts": 0, "state": "pending-person-review-loop-action"},
+    {"id": "oneshot", "attempts": 0, "state": "pending"},
+    {"id": "connection-survey", "attempts": 0, "state": "pending"},
+    {"id": "architecture-refresh", "attempts": 0, "state": "pending"},
+    {"id": "deep-search", "attempts": 0, "state": "pending"}
+  ]
+}
