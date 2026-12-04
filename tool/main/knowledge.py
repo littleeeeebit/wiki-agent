@@ -2142,17 +2142,28 @@ def grounded(question: str, project: str | Path | None, state: str, dossier: dic
         step(stage, "recorded" if job.analysis else "checked", claims=checks(verified(run, job, text)))
         for record in job.called[sent:] if run is not None else ():
             run.called(record)
+    interaction = None
     synthesized = job.analysis
     fell = job.published()["verified"]["status"] if job.verify_claims is None and not synthesized else None
     # A draft that searched the web found what no claim may cite: checked, the web part was simply dropped.
     fell = "web" if fell and web else fell
     if fell in ("abstained", "verification_unavailable", "web") and not job.cancel.is_set():
+        from . import specs
+
+        previous = job.published()
+        if specs.blocks(previous["rest"])[1]:
+            # Rewriting prose must not replace task blocks or upgrade their original grounds.
+            interaction = {k: previous[k] for k in ("rest", "evidence_ids", "verified")}
         # Nothing shown answered the question: an ordinary answer synthesizes instead of refusing (#59).
         # Should this turn be unusable too, the checked generation before it is what is published.
         job.analysis = True
         yield {"progress": "draft"}
         step("draft", "fallback", after=fell)
-        text = yield from generate(job.brief())
+        brief = job.brief()
+        if interaction is not None:
+            brief += ("\n\nThe server has retained your interaction blocks and their original grounds. "
+                      "Rewrite only the explanatory prose; do not emit replacement interaction blocks.")
+        text = yield from generate(brief)
         gen = verified(run, job, text)
         gen["fallback"] = fell
         yield {"progress": "attribute"}
@@ -2160,6 +2171,8 @@ def grounded(question: str, project: str | Path | None, state: str, dossier: dic
     if job.analysis and all(g["draft"] is None for g in job.generations):
         raise RuntimeError("The host returned no usable answer")
     out = job.published()
+    if interaction is not None:
+        out["interaction"] = interaction
     v = out["verified"]
     step("publish", v["status"], reason=v["reason"], citations=[c["evidence_id"] for c in v["citations"]],
          missing=[r["id"] for r in v["missing_requirements"]])
