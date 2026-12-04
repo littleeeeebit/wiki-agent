@@ -8,11 +8,12 @@ import { Btn } from '@/components/Modal'
 import { openPreferences } from '@/lib/desktop'
 
 /** `origin/main` against the build this server loaded (`tool/main/update.py`). */
-type UpdateState = { state: 'current' | 'unknown' | 'available' | 'ready'; running?: string; remote?: string
+type UpdateState = { state: 'current' | 'verifying' | 'unknown' | 'available' | 'ready'; running?: string; remote?: string
+  target?: string; on_disk?: boolean; stale?: boolean; waiting_for_main?: number
   behind?: number; commits?: { sha: string; subject: string; at: string }[]; blocked?: string; error?: string; later?: string; packaged?: boolean
   /** The maintenance app: `remote` is the `main` commit the main app last started on, not origin/main's tip. */
   follows_main?: boolean }
-const getUpdate = () => get('/api/update').then((r) => json<UpdateState>(r, '업데이트 확인'))
+const getUpdate = (query = '') => get('/api/update' + query).then((r) => json<UpdateState>(r, '업데이트 확인'))
 const applyUpdate = () => post('/api/update').then((r) => json<UpdateState>(r, '업데이트'))
 // Kept by the server: the app's page gets a new port, so new browser storage, every launch.
 const putLater = (remote: string) => post('/api/update/later', { remote }).then((r) => json<UpdateState>(r, '나중에'))
@@ -28,19 +29,40 @@ export function UpdateCard() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
+    if (busy) return
     let alive = true
-    let timer: ReturnType<typeof setTimeout>
-    const load = async () => {
-      // The server fetches at most hourly; this only reads its answer.
-      try { const found = await getUpdate(); if (alive) setData(found) } catch { /* A failed check stays silent. */ }
-      finally { if (alive) timer = setTimeout(load, 600_000) }
+    let latest = 0
+    const load = async (query = '') => {
+      const ticket = ++latest
+      try {
+        const found = await getUpdate(query)
+        if (alive && ticket === latest) setData(found)
+        // A focus read may finish before the overlapping remote fetch.
+        else if (alive && !query) void load('?local_only=true')
+      } catch {
+        if (alive && ticket === latest) setData((last) => ({ ...(last ?? { state: 'unknown' }), stale: true }))
+      }
     }
+    const focus = () => { void load('?local_only=true') }
     void load()
-    return () => { alive = false; clearTimeout(timer) }
-  }, [])
+    window.addEventListener('focus', focus)
+    const timer = setInterval(() => void load(), 600_000)
+    return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', focus) }
+  }, [busy])
   if (data?.packaged) return WINDOW ? <InstalledUpdateCard /> : null
-  if (!data || (data.state !== 'available' && data.state !== 'ready') || (data.state === 'available' && data.later === data.remote)) return null
+  if (!data) return null
+  if (data.stale) return <section aria-label="업데이트" className="shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">
+    <p role="status">업데이트 확인 실패{data.behind != null && ` · 마지막 확인 기준 ${data.behind}개 커밋`}</p>
+    <Btn disabled={busy} onClick={async () => {
+      setBusy(true)
+      try { setData(await getUpdate('?force=true')) } catch { /* Keep the retry available. */ }
+      finally { setBusy(false) }
+    }}>다시 확인</Btn>
+  </section>
+  if ((data.state !== 'available' && data.state !== 'ready') || (data.state === 'available' && data.later === data.remote)) return null
   const ready = data.state === 'ready'
+  const count = data.behind == null ? '업데이트' : `${data.behind}개 커밋`
+  const summary = `${count} ${ready ? '준비됨 · 다시 시작' : data.on_disk ? '적용 준비 필요' : '업데이트 가능'}`
   // A failed preparation comes back as `data.error`, with the button kept for a retry.
   const update = async () => {
     setBusy(true)
@@ -67,20 +89,21 @@ export function UpdateCard() {
   return <div aria-label="업데이트" className="shrink-0 border-t border-sidebar-border p-3 text-[12.5px] leading-relaxed">
     <details>
       <summary className="cursor-pointer font-heading text-[11px] font-semibold text-st-ready">
-        <span className="rail-expanded max-[1280px]:hidden">{ready ? '업데이트 준비됨 · 재시작 필요' : `업데이트 있음 · ${data.behind}개 커밋`}</span>
+        <span className="rail-expanded max-[1280px]:hidden">{summary}</span>
         <span className="rail-folded min-[1280px]:hidden">업데이트</span>
       </summary>
       <div className="mt-2 space-y-2">
+        <p className="min-[1280px]:hidden">{summary}</p>
+        <p className="text-muted-foreground">실행 중 <code>{data.running}</code> → 적용 목표 <code>{data.target ?? data.remote}</code>
+          {' '}({data.follows_main ? '메인 앱이 실행한 main' : data.target && data.target !== data.remote ? '현재 체크아웃' : 'origin/main'})</p>
+        {!!data.waiting_for_main && <p>이후 {data.waiting_for_main}개 커밋은 메인 앱이 해당 버전으로 시작하면 받을 수 있습니다.</p>}
         {ready ? WINDOW ? <>
-          <p>받은 업데이트({data.remote})는 다시 시작하면 적용됩니다.</p>
           <Btn tone="primary" disabled={busy} onClick={() => void restart()}>{busy ? '다시 시작하는 중…' : '다시 시작'}</Btn>
-        </> : <p>받은 업데이트({data.remote})는 앱을 다시 열면 적용됩니다. 창을 닫고 <code className="font-mono text-[12px]">{RESTART}</code> 로 다시 여세요.</p> : <>
-          <p className="text-muted-foreground">실행 중 <span className="font-mono">{data.running}</span> → {data.follows_main
-            ? '메인 앱이 뜬 main' : 'origin/main'} <span className="font-mono">{data.remote}</span></p>
+        </> : <p>창을 닫고 <code className="font-mono text-[12px]">{RESTART}</code> 로 다시 여세요.</p> : <>
           <ul className="max-h-40 space-y-1 overflow-y-auto">
             {data.commits?.map((c) => <li key={c.sha} className="flex gap-2"><span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">{c.sha}</span><span className="min-w-0">{c.subject}</span></li>)}
           </ul>
-          {data.blocked && <p role="status" className="text-wait">{data.blocked} — 터미널에서 직접 <code className="font-mono text-[12px]">git pull</code> 하세요.</p>}
+          {data.blocked && <p role="status" className="text-wait">{data.blocked}</p>}
           <div className="flex gap-2">
             <Btn tone="primary" disabled={busy || !!data.blocked} onClick={() => void update()}>{busy ? '받는 중…' : '업데이트'}</Btn>
             <Btn tone="ghost" disabled={busy} onClick={() => void putLater(data.remote ?? '').then(setData, (err) =>
