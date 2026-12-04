@@ -10,9 +10,9 @@ from oneshot_browser import fixture, oneshot_window, posting, run
 
 def main():
     app, calls, requested = FastAPI(), [], Event()
-    source = "긴 제안 " * 3000 + "T129"
+    source = "🎧" + "가" * 30000
     short = "T129에서 현재 빌드의 증거를 확인한다."
-    proposal = {"ts": 123, "limit": 12000, "condition": "계약 검사", "blocks_resume": True,
+    proposal = {"ts": 123, "limit": 30000, "condition": "계약 검사", "blocks_resume": True,
                 "text": source, "editing": "needed"}
     view = run("proposal-demo", "build", stopped={"reason": "block", "detail": "설계 결정 대기"}, proposal=proposal)
 
@@ -37,6 +37,12 @@ def main():
         apply = page.get_by_role("button", name="제안 적용", exact=True)
         expect(field).to_have_value(source)
         expect(apply).to_be_disabled()
+        for length in (29999, 30000, 30001):
+            field.fill("🎧" + "가" * (length - 1))
+            if length <= 30000:
+                expect(apply).to_be_enabled()
+            else:
+                expect(apply).to_be_disabled()
         field.fill("먼저 입력한 지시")
         expect(page.get_by_role("status").filter(has_text="원문과 대조")).to_be_visible()
         assert requested.wait(5), calls

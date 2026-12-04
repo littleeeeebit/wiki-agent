@@ -19,7 +19,7 @@ def block(name, value):
 
 def test_a_new_oversized_escalation_starts_the_editor_without_opening_the_screen(world):  # noqa: F811
     at("build", working="build")
-    proposal = {"reason": "반복을 줄인다", "changes": [{"id": "T129", "before": "", "after": "조건 " * 4100}]}
+    proposal = {"reason": "반복을 줄인다", "changes": [{"id": "T129", "before": "", "after": "조건 " * 10100}]}
     threads = []
     with patch.object(edit.threading.Thread, "start", lambda t: threads.append(t)), \
             patch.object(oneshot, "ask", return_value=(block("oneshot-edit", {"unable": "조건을 모두 담을 수 없다"}), {}, True)):
@@ -33,7 +33,7 @@ def test_a_new_oversized_escalation_starts_the_editor_without_opening_the_screen
 def test_the_design_model_rewrites_and_checks_the_full_original_before_the_owner_can_apply(world):  # noqa: F811
     author = {"model": "codex:gpt-6-astra", "effort": "high"}
     at("build", stopped={"reason": "block"}, design_author=author)
-    held(1000, done=["T129 " + "현재 빌드의 증거를 확인한다. " * 1000 + "200ms 이내."])
+    held(1000, done=["T129 " + "현재 빌드의 증거를 확인한다. " * 2000 + "200ms 이내."])
     spec = oneshot_spec.spec_of("budget")
     original = stuck.proposal(spec)["text"]
     compact = "묶음 방식과 어긋난 고정 테스트를 고친다. T129에서 현재 빌드의 증거와 200ms 이내 조건을 확인한다. 설치하지 않는다."
@@ -110,7 +110,7 @@ def test_approval_without_evidence_for_each_original_line_is_refused(coverage):
 
 def test_a_failed_edit_keeps_the_original_and_waits_for_an_explicit_retry(world):  # noqa: F811
     at("build", stopped={"reason": "block"})
-    held(1000, done=["가" * 12001])
+    held(1000, done=["가" * (stuck.MAX_PROPOSAL + 1)])
     threads = []
     with patch.object(edit.threading.Thread, "start", lambda t: threads.append(t)), \
             patch.object(oneshot, "ask", side_effect=RuntimeError("quota")):
@@ -128,11 +128,19 @@ def test_a_failed_edit_keeps_the_original_and_waits_for_an_explicit_retry(world)
         assert stuck.proposal(fresh)["ts"] == 2000 and "proposal_edit" not in fresh["escalations"][-1]
 
 
-def test_exact_limit_needs_no_model_call(world):  # noqa: F811
+@pytest.mark.parametrize("length", [12375, 15345, 29999, 30000, 30001])
+def test_composed_unicode_limit_on_shorten_and_apply(world, length):  # noqa: F811
     at("build", stopped={"reason": "block"})
     held(1000, done=["x"])
     n = len(stuck.proposal(oneshot_spec.spec_of("budget"))["text"])
-    held(1000, done=["x" * (1 + stuck.MAX_PROPOSAL - n)])
-    with patch.object(edit.threading.Thread, "start") as start:
-        edit.schedule("budget", 1000)
-    assert not start.called and len(stuck.proposal(oneshot_spec.spec_of("budget"))["text"]) == stuck.MAX_PROPOSAL
+    held(1000, done=["🎧" + "가" * (length - n)])
+    try:
+        with patch.object(edit.threading.Thread, "start") as start, patch.object(oneshot_spec, "start"):
+            shown = stuck.shorten("budget", stuck.EditRequest(ts=1000))["proposal"]
+            assert len(shown["text"]) == length
+            stuck.apply("budget", stuck.Shown(ts=1000))
+            assert start.call_count == int(length > 30000)
+            assert bool(o().get("tell_pending")) == (length <= 30000)
+    finally:
+        edit.ACTIVE.discard(("spec:budget", 1000))
+        edit.ACTIVE.discard(("budget", 1000))

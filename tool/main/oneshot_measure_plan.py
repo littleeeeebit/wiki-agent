@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import operator
 import re
+import sys
 from pathlib import Path
 
-from . import oneshot_build, oneshot_measure_app as product, oneshot_needs, oneshot_profile
+from . import oneshot_build, oneshot_listening, oneshot_measure_app as product, oneshot_needs, oneshot_profile
 from .oneshot_kept import LISTEN, committed, launched, strict
 
 PLAN = ".wiki/measure.json"
@@ -82,16 +83,21 @@ def checked(value, spec: dict, path: Path) -> dict:
             raise ValueError(f"{where} {x['id']}: `{x['env']}` 는 설계의 비밀 값이다 — kind 를 secret 으로 적는다")
         if not isinstance(x.get("what"), str) or not x["what"].strip():
             raise ValueError(f"{where} {x['id']}: `what` 이 비었다")
-        guide = x.get("guide")
-        if not isinstance(guide, list) or len(guide) < 3:
+        guide = x.get("guide", [] if "resolve" in x else None)
+        if not isinstance(guide, list) or len(guide) < 3 and "resolve" not in x:
             raise ValueError(f"{where} {x['id']}: `guide` 는 그 값을 얻는 단계를 처음부터 셋 이상 적은 목록이다")
         for m, s in enumerate(guide, 1):
             if why := step_problem(s, f"{where} {x['id']} {m}단계"):
                 raise ValueError(why)
-        if "copy" not in guide[-1]:
+        if guide and "copy" not in guide[-1]:
             raise ValueError(f"{where} {x['id']}: 마지막 단계의 `copy` 에 그 화면에서 복사해 넣을 값을 적는다")
         envs.add(x["env"])
         inputs.append({k: x[k] for k in ("id", "kind", "env")} | {"what": " ".join(x["what"].split()), "guide": guide})
+        if "resolve" in x:
+            if x["resolve"] != {"kind": "dub13-history"} or (x["id"], x["env"], x["kind"]) != (
+                    "M8", "VKD_DUB13_URL", "text") or not isinstance(value.get("listen"), dict) or value["listen"].get("version") != 2:
+                raise ValueError(f"{where}: 지원하지 않는 원본 입력 확인 방식입니다")
+            inputs[-1]["resolve"] = x["resolve"]
     if len({x["id"] for x in inputs}) != len(inputs):
         raise ValueError("`inputs` 의 id 가 겹친다")
     during = value.get("during") or []
@@ -150,13 +156,29 @@ def checked(value, spec: dict, path: Path) -> dict:
         {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
     from .oneshot_smoke import declared   # it imports this module's neighbours
     smoke = declared(value.get("smoke"))
-    listen = listened(value.get("listen"), bool(value.get("clips")), inputs)
+    common = value.get("listen")
+    episodic = isinstance(common, dict) and "version" in common
+    if episodic:
+        if type(common["version"]) is not int or common["version"] != 2 or set(common) - {"version", "what", "source", "output"}:
+            raise ValueError("지원하지 않는 listen 버전 또는 필드입니다")
+        for episode, declared_episode in zip(episodes, value["episodes"]):
+            override = declared_episode.get("listen", {})
+            if not isinstance(override, dict) or set(override) - {"source", "output"}:
+                raise ValueError(f"{episode['id']}: listen에는 source와 output을 지정합니다")
+            effective = {**common, **override}
+            del effective["version"]
+            episode["listen"] = listened(effective, True, inputs, episodic=True)
+        listen = None
+    else:
+        if any("listen" in e for e in value["episodes"]):
+            raise ValueError("에피소드별 listen에는 최상위 listen.version = 2가 필요합니다")
+        listen = listened(common, bool(value.get("clips")), inputs)
     return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
             **({"listen": listen} if listen else {})}
 
 
-def listened(value, clips: bool, inputs: list[dict]) -> dict | None:
+def listened(value, clips: bool, inputs: list[dict], episodic: bool = False) -> dict | None:
     """`listen` as the ear takes it (plan 23): required of a plan with clips, so a product that makes sound is
     always heard; `{"silent": <why>}` for one whose output makes none. `ValueError` in the owner's words."""
 
@@ -177,15 +199,21 @@ def listened(value, clips: bool, inputs: list[dict]) -> dict | None:
             or set(value) - {"what", "output", "source"}:
         raise ValueError(f"`listen` 은 귀가 들을 것(what), 출력 전체의 소리 파일(output, `listen/` 바로 아래, "
                          f"{', '.join(LISTEN)})을 담는다 — {shape}")
-    if source is not None:
+    if source is not None or episodic:
         texts = {x["id"] for x in inputs if x["kind"] != "secret"}
-        start = source.get("start", 0) if isinstance(source, dict) else None
-        if not isinstance(source, dict) or source.get("input") not in texts or set(source) - {"input", "start"} \
-                or isinstance(start, bool) or not isinstance(start, (int, float)) or start < 0:
+        key = "start_s" if episodic else "start"
+        start = source.get(key, None if episodic else 0) if isinstance(source, dict) else None
+        captured = episodic and start == {"artifact": "listen-source.json", "field": "start_s"}
+        if not isinstance(source, dict) or source.get("input") not in texts or set(source) - {"input", key} \
+                or not captured and not valid_seconds(start):
             raise ValueError("`listen.source` 는 원본 주소를 담은 입력의 id(input, 비밀값이 아닌 입력)와, 출력의 0초가 "
                              f"원본의 몇 초인지(start, 0 이상)다 — {shape}")
-        source = {"input": source["input"], "start": float(start)}
+        source = {"input": source["input"], "start": start if captured else float(start)}
     return {"what": value["what"].strip(), "output": output, **({"source": source} if source else {})}
+
+
+def valid_seconds(value) -> bool:
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
 def episodes_of(value, metric_ids: list[str]) -> list[dict]:
@@ -221,6 +249,19 @@ def episodes_of(value, metric_ids: list[str]) -> list[dict]:
     if left := [i for i in metric_ids if i not in seen]:
         raise ValueError(f"측정값 {', '.join(left)} 을 재는 에피소드가 없다 — 모든 측정값은 한 에피소드에 속한다")
     return episodes
+
+
+def gate_adapter_env(path: Path) -> dict:
+    """Only a committed v2 listening plan opts its contract tests into the Node adapter."""
+    raw = committed(path, "HEAD", PLAN)
+    if raw is None:
+        return {}
+    try:
+        plan = strict(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return {}  # planned() reports invalid plans at build acceptance.
+    listen = plan.get("listen") if isinstance(plan, dict) else None
+    return oneshot_listening.adapter_env() if isinstance(listen, dict) and listen.get("version") == 2 else {}
 
 
 def planned(path: Path, spec: dict, rev: str | None = None) -> dict:

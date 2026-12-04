@@ -148,10 +148,17 @@ function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<Spec
   const [draft, setDraft] = useState<string | null>(null)
   const text = draft ?? proposal.text
   const length = Array.from(text.trim()).length
-  const limit = proposal.limit ?? 12000
+  const limit = proposal.limit ?? 12000 // Older servers enforced this limit without advertising it.
   const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState('')
   const editing = proposal.editing
+  const destination = text.trim() === proposal.text ? (proposal.scope ?? (proposal.fixtures_only ? 'fixtures' : 'design')) : 'design'
+  const route = ({
+    maintenance: ['wiki-agent 서버 기능이 필요합니다', '적용하면 서버 업데이트를 기다립니다.'],
+    plan: ['프로젝트 실측 계획 수정', '적용하면 빌드 단계에서 실측 계획과 출력을 고칩니다.'],
+    timing: ['계약 검사 실행 시점 변경', '표시된 검사를 해당 에피소드의 실측 뒤에 실행합니다.'],
+    fixtures: ['상위 모델이 계약 테스트 수정을 제안했다', '승인된 설계를 기준으로 테스트 데이터를 고칩니다.'],
+  } as Record<string, string[]>)[destination] ?? ['상위 모델이 설계를 바꾸자고 제안했다', '적용하면 설계를 갱신하고 계약 테스트부터 고칩니다.']
   const { ts } = proposal
   const shorten = useCallback((retry = false) => {
     setFault('')
@@ -164,10 +171,10 @@ function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<Spec
   return (
     <section aria-label={proposal.pin_conflict ? "고정 계약 테스트 검토" : "상위 모델의 제안"} className="flex flex-col gap-2 rounded-lg border border-wait/40 bg-card px-4 py-3">
       <p className="font-heading text-[15px] font-semibold">
-        {proposal.pin_conflict ? '서버가 고정된 계약 파일의 변경을 발견했습니다' : proposal.fixtures_only ? '상위 모델이 계약 테스트 수정을 제안했다' : '상위 모델이 설계를 바꾸자고 제안했다'}</p>
+        {proposal.pin_conflict ? '서버가 고정된 계약 파일의 변경을 발견했습니다' : route[0]}</p>
       <p className="text-muted-foreground">
         {proposal.pin_conflict ? '적용하면 계약 테스트 단계에서 아래 파일의 차이를 검토하고 승인된 설계에 맞게 검증합니다.' :
-          <>구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. 변경 내용을 확인하고 필요한 부분을 고치세요. {proposal.fixtures_only ? '적용하면 승인된 설계를 기준으로 테스트 데이터를 고칩니다.' : '적용하면 설계를 갱신하고 계약 테스트부터 고칩니다.'}</>}
+          <>구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. {route[1]}</>}
       </p>
       {proposal.pin_details && <details><summary>검토할 전체 파일과 내용 해시</summary>
         <pre className="max-h-80 overflow-auto whitespace-pre-wrap">{proposal.pin_details}</pre></details>}

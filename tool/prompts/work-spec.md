@@ -21,6 +21,9 @@ The person's later instructions update the assignment as work progresses.
 
   An escalation is for architecture and contract decisions. A failing test,
   a typo or a missing import is yours to fix.
+  In an unfinished oneshot include a stable `target` (test ID, fixture symbol or
+  server capability) and `scope` (fixtures, timing, plan, maintenance or design).
+  Reuse the same target and scope while that decision remains unresolved.
 - Commit what you change, following this repository's commit message
   conventions. Leave nothing uncommitted when you report done.
 - Execution permissions are preconfigured with full access. Run the commands

@@ -266,6 +266,26 @@ def test_a_tests_turn_is_refused_with_the_reason_and_sent_back(built_world, file
     assert sent[-1][:2] == ("budget", "tests") and said in sent[-1][2]
 
 
+def test_fixture_repin_uses_its_starting_commit_and_preserves_the_pinned_inventory(built_world):
+    tree, _ = built_world
+    write(tree, "test_budget.py", TESTS)
+    assert check(tree, told()) is not None
+    pinned = o()
+    write(tree, "docs/handoff.json", json.dumps({"example": "test_a_month_lists_its_spendings"}))
+    git(tree, "add", "docs/handoff.json")
+    git(tree, "commit", "-m", "document the earlier build")
+    base = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"stage": "tests", "working": "tests", "retell_to": "build", "fixture_from": base})
+    write(tree, "test_budget.py", TESTS + "\n# corrected fixture\n")
+    write(tree, "extra.py", "changed = True\n")
+    assert "extra.py" in oneshot_build.tested(tree, None, spec())
+    (tree / "extra.py").unlink()
+    assert check(tree, told(contract=["test_budget.py", "docs/handoff.json"])) is not None
+    result = o()
+    assert result["stage"] == "build" and result["tests_head"] != base and not result.get("fixture_from")
+    assert all(result[k] == pinned[k] for k in ("runner", "gate", "contract", "cases"))
+
+
 def test_each_parameter_case_is_pinned_and_only_the_turns_files_are_committed(built_world):
     tree, sent = built_world
     write(tree, "app.py", APP)

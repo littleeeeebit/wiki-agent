@@ -239,7 +239,16 @@ def test_an_android_runner_names_its_lint_and_apk_as_plain_chains(android, bad):
         oneshot_build.declared(android, fenced("oneshot-runner", {**RUNNER, **bad}), "android")
 
 
-def test_the_contract_runs_and_the_gate_get_the_toolchain_and_the_turns_are_told_it(android):
+@pytest.mark.parametrize("listening", [False, True])
+def test_the_contract_runs_and_the_gate_get_the_toolchain_and_the_turns_are_told_it(android, listening):
+    from main import oneshot_listening
+
+    if listening:
+        plan = android / ".wiki/measure.json"
+        plan.parent.mkdir(exist_ok=True)
+        plan.write_text(json.dumps({"listen": {"version": 2}}), encoding="utf-8")
+        subprocess.run(["git", "add", ".wiki/measure.json"], cwd=android, check=True)
+        subprocess.run(["git", "commit", "-m", "opt into listening"], cwd=android, check=True)
     env = {"JAVA_HOME": "C:/app/jdk-17", "ANDROID_HOME": "C:/app/sdk", "ANDROID_USER_HOME": "C:/app/user",
            "GRADLE_USER_HOME": "C:/app/gradle", "PATH": "C:/app/jdk-17/bin"}
     oneshot_spec.saved("budget", oneshot={"design": sheet.parsed(DESIGN, "android"), "tests_head": "abc",
@@ -254,7 +263,8 @@ def test_the_contract_runs_and_the_gate_get_the_toolchain_and_the_turns_are_told
     with patch.object(oneshot_build.oneshot_android, "build_env", lambda: env), patch.object(specs, "gate", gate):
         with pytest.raises(ValueError, match="끊겼다"):
             oneshot_build.junit(android, type("Run", (), {"halt": None})(), spec, "gradlew.bat test {report}")
-        assert seen == [env] and oneshot_build.toolchain(spec) is env
+        expected = {**env, **oneshot_listening.adapter_env()} if listening else env
+        assert seen == [expected] and oneshot_build.toolchain(spec) is env
         for text in (oneshot_build.tests_text(spec), oneshot_build.build_text(spec)):
             assert "- `JAVA_HOME=C:/app/jdk-17`" in text and "- `GRADLE_USER_HOME=C:/app/gradle`" in text
         assert "docs/design/core.json" in oneshot_build.tests_text(spec) and "debug APK" in oneshot_build.build_text(spec)
