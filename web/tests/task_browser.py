@@ -170,7 +170,7 @@ def main():
                                       {"name": "seven_day", "used_percent": 40, "resets_at": 1800600000}]),
                                       ("codex", [{"name": "codex · secondary", "window_minutes": 10080, "used_percent": 10, "resets_at": 1800600000}])]]}
         if path.startswith("providers/"):
-            return {"provider": "codex", "quota": [], "usage": {"input_tokens": 1234, "output_tokens": 56, "scope": "thread"},
+            return {"provider": path.split("/")[1], "quota": [], "usage": {"input_tokens": 1234, "output_tokens": 56, "scope": "thread"},
                     "error": "", "live": True, "connection_ms": 400}
         if path == "loops/events":
             feed_requests.append(dict(request.query_params))
