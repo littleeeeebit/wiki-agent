@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
-from . import oneshot_look, refactor, specs, ui_candidates, ui_improve
+from . import oneshot_look, refactor, ui_candidates, ui_improve
 from .query import current_repo
 
 IDLE = 30 * 60
