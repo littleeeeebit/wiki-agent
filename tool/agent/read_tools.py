@@ -2,9 +2,11 @@
 
 import fnmatch
 import hashlib
+import os
 import re
 import subprocess
 from pathlib import Path
+from common import is_junction
 
 
 # A saved Codex thread keeps the tools it started with: a new tool is a new profile.
@@ -33,7 +35,7 @@ for name, description, properties, required in (
 
 def private(path: Path) -> bool:
     name = path.name.lower()
-    return (any(p.lower() in {".git", ".codex", ".claude", ".sandbox-secrets"} for p in path.parts)
+    return (any(p.lower() in {".git", ".codex", ".claude", ".gemini", ".agents", ".sandbox-secrets"} for p in path.parts)
             or (name.startswith(".env") and not name.endswith((".example", ".sample", ".template")))
             or name.endswith((".pem", ".key", ".p12", ".pfx"))
             or name in {"auth.json", "credentials.json", "sandbox_users.json", "id_rsa", "id_ed25519"})
@@ -82,7 +84,8 @@ def numbered(content: list[str], args: dict) -> str:
     return result if len(result) <= 60_000 else result[:60_000] + "\n(출력 제한: limit을 줄여 다시 읽어라)"
 
 
-def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = None) -> str:
+def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = None, *,
+         workspace=False, artifacts: Path | None = None) -> str:
     """Only fixed git inventory and bounded file reads; no model command is executed.
     `evidence` maps the untracked local files a prerequisite review declared to their
     pinned SHA-256: `repo_read` opens exactly those too, while their bytes match."""
@@ -106,19 +109,44 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
         except (OSError, subprocess.SubprocessError) as error:
             raise ValueError("이번 회차의 PR diff 가 없다") from error
         return numbered(content, args)
-    inventory = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
-                               capture_output=True, timeout=10, check=True).stdout.decode("utf-8").split("\0")
+    def local_files(directory):
+        for base, folders, names in os.walk(directory):
+            here = Path(base)
+            folders[:] = [d for d in folders if not private(Path(d)) and not (here / d).is_symlink()
+                          and not is_junction(here / d)]
+            for name in names:
+                file = here / name
+                if not file.is_symlink() and not private(file.relative_to(directory)):
+                    yield file
+
+    if workspace and not (root / ".git").exists():
+        inventory = [p.relative_to(root).as_posix() for p in local_files(root)]
+    else:
+        include = ["--cached", "--others", "--exclude-standard"] if workspace else []
+        inventory = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+                                    "-C", str(root), "ls-files", "-z", *include],
+                                   capture_output=True, timeout=10, check=True).stdout.decode("utf-8").split("\0")
     evidence = evidence or {}
     # Declared evidence is never read as ordinary source, even if it became tracked mid-round.
     declared = {(root / name).absolute() for name in evidence}
     paths = {name: root / name for name in inventory
              if name and not private(Path(name)) and (root / name).absolute() not in declared}
+    if artifacts:
+        artifacts = artifacts.resolve(strict=True)
+        for file in local_files(artifacts):
+            if file.absolute() not in declared and not (file.is_relative_to(root) and private(file.relative_to(root))):
+                paths[file.relative_to(root).as_posix() if file.is_relative_to(root) else file.as_posix()] = file
 
     def lines(path: Path, pinned: str | None = None) -> list[str]:
         resolved = path.resolve()
-        if root not in resolved.parents or private(resolved.relative_to(root)) or not resolved.is_file():
+        scope = artifacts if artifacts and path.is_relative_to(artifacts) else root
+        if scope not in resolved.parents or private(resolved.relative_to(scope)) or not resolved.is_file():
             raise ValueError("리뷰 범위 밖 파일이다")
+        if (workspace or artifacts) and path.absolute() != resolved:
+            raise ValueError("연결된 경로는 읽을 수 없다")
         with resolved.open("rb") as stream:
+            if (workspace or artifacts) and os.fstat(stream.fileno()).st_nlink != 1:
+                raise ValueError("여러 경로가 공유하는 파일은 읽을 수 없다")
             data = stream.read(2_000_001)
         if len(data) > 2_000_000 or b"\0" in data:
             raise ValueError("2 MB 이하 텍스트 파일만 읽을 수 있다")

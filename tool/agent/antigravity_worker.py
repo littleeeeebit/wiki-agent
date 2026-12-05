@@ -95,9 +95,11 @@ def save_conversation(runtime: Path, session_id: str) -> bool:
     staged = conv_dir / f".{session_id}-{uuid.uuid4().hex}.db"
     try:
         # SQLite backup safely captures WAL-mode state even if the worker still holds the file open.
-        with closing(sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)) as source, closing(sqlite3.connect(staged)) as dest:
+        with closing(sqlite3.connect(src_db.as_uri() + "?mode=ro", uri=True)) as source, closing(sqlite3.connect(staged)) as dest:
             source.backup(dest)
         staged.replace(conv_dir / f"{session_id}.db")
+    except sqlite3.Error as exc:
+        raise OSError("Gemini 대화 백업에 실패했습니다") from exc
     finally:
         staged.unlink(missing_ok=True)
     src_brain = src_root / "brain" / session_id

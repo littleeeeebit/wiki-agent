@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes as c
 from ctypes import wintypes as w
-import msvcrt
 import os
 from pathlib import Path
 import shutil
@@ -138,6 +137,8 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
 
 def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dict[str, str], *,
                     timeout: int, readonly: bool, permit, on_output=None) -> tuple[int, str]:
+    import msvcrt
+
     class Startup(c.Structure):
         _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
                     ("position", w.DWORD * 4), ("characters", w.DWORD * 2), ("fill", w.DWORD),

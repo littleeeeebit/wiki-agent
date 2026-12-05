@@ -61,9 +61,8 @@ def checked(body: oneshot.Models) -> dict:
         del models["research"]
     try:
         if not models["review"]["model"]:   # "the Review Loop's model" is named now, so a later settings change moves nothing
-            from . import loop   # it imports `specs`, which imports this module's neighbours
-            models["review"] = {"model": loop.review_model(),
-                                "effort": models["review"]["effort"] or loop.settings()["review_effort"]}
+            default = oneshot.ROLES["review"]()
+            models["review"] = {**default, "effort": models["review"]["effort"] or default["effort"]}
         for name, role in models.items():
             if channels.checked_agy(role["model"], role["effort"]):
                 continue

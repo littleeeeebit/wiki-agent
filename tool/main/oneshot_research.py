@@ -40,13 +40,17 @@ def settings() -> dict:
 def astra() -> str:
     """The default researcher: Codex's Astra model when the catalogue lists one, else Codex's default."""
 
+    from . import onboarding
+    if onboarding.selected() == ["agy"]:
+        return loop.review_model("")
     models = channels.codex_models()
     return next((m["id"] for m in models if "astra" in m["id"]), loop.review_model(""))
 
 
 def researcher() -> dict:
     s = settings()
-    return {"model": s["deep_model"] or astra(), "effort": s["deep_effort"]}
+    model = s["deep_model"] or astra()
+    return {"model": model, "effort": "" if model.startswith("agy:") else s["deep_effort"]}
 
 
 def rebutter() -> dict:

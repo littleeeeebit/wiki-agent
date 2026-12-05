@@ -1493,7 +1493,7 @@ def test_http_executor_serves_supplied_diff_and_pinned_evidence(tmp_path, http_c
 def test_http_read_finishing_after_retirement_discards_its_result(tmp_path, http_client, monkeypatch):
     entered, release = threading.Event(), threading.Event()
 
-    def delayed(*_):
+    def delayed(*_, **kwargs):
         entered.set()
         assert release.wait(timeout=4)
         return "late read result"
@@ -1777,6 +1777,57 @@ def test_ask_user_reaches_person_even_in_bypass_coding_and_handles_decline(tmp_p
         assert "declined" in box[0]["body"]["result"]["content"][0]["text"]
     finally:
         chat.close()
+
+
+def test_concurrent_questions_receive_their_own_answer(tmp_path, monkeypatch):
+    cards = queue.Queue()
+    policy = antigravity.Policy(tmp_path, "AskUserQuestion", False, None, report=cards.put)
+    monkeypatch.setattr(policy, "_grant", lambda *_: None)
+    monkeypatch.setattr(policy, "_process", SimpleNamespace(alive=lambda: True))
+    results = {}
+
+    def ask(label):
+        args = {"questions": [{"question": label, "options": [{"label": "A"}, {"label": "B"}]}]}
+        results[label] = policy._ask_response(label, policy.data, args, None, None)
+
+    threads = [threading.Thread(target=ask, args=(label,), daemon=True) for label in ("first", "second")]
+    try:
+        threads[0].start()
+        first = cards.get(timeout=5)
+        threads[1].start()
+        with pytest.raises(queue.Empty):
+            cards.get(timeout=0.2)
+        assert policy.answer(first.meta["id"], True, answers=["A"])
+        second = cards.get(timeout=5)
+        assert second.meta["id"] != first.meta["id"]
+        assert policy.answer(second.meta["id"], True, answers=["B"])
+        for thread in threads:
+            thread.join(timeout=5)
+        for label, expected in (("first", "A"), ("second", "B")):
+            assert json.loads(results[label]["result"]["content"][0]["text"]) == {"answers": {label: expected}}
+    finally:
+        monkeypatch.setattr(policy, "_process", None)
+        policy.close()
+
+
+@pytest.mark.parametrize("git", [True, False])
+def test_coding_inventory_reads_new_source_and_verification_outputs(tmp_path, git):
+    from agent import read_tools
+    repo, artifacts = tmp_path / "source", tmp_path / "outputs"
+    repo.mkdir()
+    artifacts.mkdir()
+    if git:
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "new.py").write_text("source", encoding="utf-8")
+    (repo / ".gemini").mkdir()
+    (repo / ".gemini" / "settings.json").write_text("private", encoding="utf-8")
+    report = artifacts / "result.txt"
+    report.write_text("result", encoding="utf-8")
+    options = {"workspace": True, "artifacts": artifacts}
+    paths = read_tools.call(repo, "repo_glob", {"pattern": "*"}, **options).splitlines()
+    assert set(paths) == {"new.py", report.as_posix()}
+    assert "1: source" in read_tools.call(repo, "repo_read", {"path": "new.py"}, **options)
+    assert "1: result" in read_tools.call(repo, "repo_read", {"path": str(report)}, **options)
 
 
 def test_guard_allows_granted_command_and_ask_but_denies_native_tools(tmp_path):

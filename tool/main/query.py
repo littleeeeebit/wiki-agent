@@ -155,6 +155,14 @@ def picked(name: str, cid: str, pick: dict | None = None) -> dict:
     default = channels.LOCAL.get("model", channel.model)
     pick = (chosen(name).get(cid) or {}) if pick is None else pick
     model, effort = pick.get("model", default), pick.get("effort", channel.effort)
+    if model.startswith("agy:"):
+        from . import onboarding
+        available = channels.agy_models() if onboarding.agy_selected() else []
+        ids = [m["id"] for m in available]
+        if model in ids:
+            return {"model": model, "effort": ""}
+        model = default if not default.startswith("agy:") or default in ids else (ids[0] if ids else channel.model)
+        effort = "" if model.startswith("agy:") else channel.effort
     if model.startswith("codex:"):
         try:
             listed = channels.codex_models()

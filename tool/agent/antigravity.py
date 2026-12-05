@@ -207,6 +207,7 @@ class Policy:
         self._command_env = dict(command_env or {})
         self._results = results
         self._approval = threading.Condition()
+        self._prompt_slot = threading.Lock()
         self._waiting = None
         self._waiting_ask = None
         self._answer = None
@@ -435,7 +436,7 @@ class Policy:
             key = uuid.uuid4().hex
             meta = {"id": key, "tool": "Bash", "input": {"command": command, "cwd": str(cwd)}, "session": False}
             text = f"Bash · $ {command.strip()[:160]}"
-            with self._approval:
+            with self._prompt_slot, self._approval:
                 self._grant(peer, port)
                 if data["write"] or data["verification"]:
                     if self._report is None:
@@ -484,7 +485,7 @@ class Policy:
             key = uuid.uuid4().hex
             meta = {"id": key, "tool": "AskUserQuestion", "input": {"questions": questions}, "session": False}
             text = " · ".join(str(q.get("question") or "") for q in questions)[:300]
-            with self._approval:
+            with self._prompt_slot, self._approval:
                 self._grant(peer, port)
                 if self._report is None:
                     raise ValueError("질문을 표시할 화면이 없습니다")
@@ -521,7 +522,7 @@ class Policy:
             key = uuid.uuid4().hex
             meta = {"id": key, "tool": tool, "input": {**args, "file_path": str(change.path)}, "session": False}
             text = f"{tool} · {change.path}"
-            with self._approval:
+            with self._prompt_slot, self._approval:
                 self._grant(peer, port)
                 if self._report is None:
                     raise ValueError("파일 작업을 표시할 승인 화면이 없습니다")
@@ -643,7 +644,10 @@ def read_response(request: dict, data: dict) -> dict:
             result = {"tools": [{k: v for k, v in spec.items() if k != "type"}
                                 for spec in read_tools.SPECS if spec["name"] in granted]}
         elif method == "tools/call" and params.get("name") in granted:
-            text = read_tools.call(Path(data["repo"]), params["name"], params.get("arguments"), data["evidence"])
+            root = Path(data["repo"])
+            text = read_tools.call(root, params["name"], params.get("arguments"), data["evidence"],
+                                   workspace=data["write"] or not (root / ".git").exists(),
+                                   artifacts=Path(data["verification"]) if data["verification"] else None)
             result = {"content": [{"type": "text", "text": text}], "isError": False}
         else:
             return {"jsonrpc": "2.0", "id": request["id"],

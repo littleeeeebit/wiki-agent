@@ -492,6 +492,7 @@ class ChatSession:
                     pass
 
     def _spawn_agy(self, *, images: bool = False) -> None:
+        from apply import installed_agents
         from .antigravity_acp import PreviousSessionUnavailable
         from .antigravity_windows import require_recovered
         from .antigravity_worker import save_conversation
@@ -503,7 +504,8 @@ class ChatSession:
                 _live.add(self)
         if refused:
             raise OSError("서버가 꺼지는 중이라 새 세션을 시작하지 않는다")
-        check_wiring = not self.isolated or (self.repo / ".git").exists()
+        # Managed workers have their own mandatory hooks. Check an explicit project installation for drift too.
+        check_wiring = (self.repo / antigravity.FILE).exists() or "agy" in (installed_agents(self.repo) or [])
         instructions = "__managed__"
         saved_id = [""]
 
