@@ -7,17 +7,47 @@ from pathlib import Path
 import json
 import os
 import shutil
-import sys
+import subprocess
 import threading
 import time
 import uuid
 
 from . import antigravity, antigravity_cli
 from .antigravity_windows import Leases, RecoveryError, journal_directory
+from common.paths import PACKAGED
+from common.process import background_options
 
 
 WORKER_ARGS = ["acp", "--worker", "--gemini_dir=.gemini", "--app_data_dir=antigravity-cli",
                "--cloud_code_endpoint=https://daily-cloudcode-pa.googleapis.com", "--disable_telemetry"]
+
+GUARD_SOURCE = antigravity.GUARD.with_name("agy_native_guard.rs")
+
+
+def build_guard(destination):
+    rustc = shutil.which("rustc")
+    if not rustc:
+        raise FileNotFoundError("소스 빌드에서 Gemini 검사기를 만들려면 Windows Rust 도구가 필요합니다")
+    subprocess.run([rustc, str(GUARD_SOURCE), "--edition=2021", "--target=x86_64-pc-windows-msvc",
+                    "--remap-path-prefix", f"{GUARD_SOURCE.parent}=tool",
+                    "-C", "opt-level=s", "-C", "target-feature=+crt-static", "-C", "panic=abort",
+                    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800", "-C", "link-arg=/DEBUG:NONE",
+                    "-o", str(destination)], check=True, timeout=60, **background_options())
+    result = subprocess.run([str(destination)], input=b"", capture_output=True, timeout=5, check=True,
+                            **background_options())
+    if json.loads(result.stdout) != {"decision": "deny"}:
+        raise RecoveryError("The built guard did not deny an unbound invocation")
+
+
+def guard_wiring(argv):
+    path, port = argv
+    if not port.isascii() or not port.isdigit() or not 0 < int(port) <= 65535:
+        raise ValueError("Gemini 검사기 포트가 유효하지 않습니다")
+    if any(ch in path for ch in '\"\r\n$\x60%!?&|<>^'):
+        raise ValueError("Gemini 검사기 경로에 지원하지 않는 셸 문자가 있습니다")
+    command = f'"{Path(path).as_posix()}" {port}'
+    return {antigravity.PROFILE: {"PreToolUse": [{"matcher": "*", "hooks": [
+        {"type": "command", "command": command, "timeout": 10}]}]}}
 
 
 class DebugEvent(c.Structure):
@@ -32,12 +62,13 @@ def launch_inputs(repo):
     antigravity.checked(repo)
     binary = antigravity_cli.executable(antigravity_cli.configured_path())
     relative_profile = Path(".gemini/antigravity-cli/settings.json")
-    if not antigravity_cli.permissions_match(json.loads((Path.home() / relative_profile).read_text(encoding="utf-8"))):
-        raise ValueError("PC 준비에서 Gemini 계정 설정 네 항목을 적용하세요")
     sid = "S-1-5-21-" + "-".join(str(int.from_bytes(uuid.uuid4().bytes[:4], "little")) for _ in range(4))
     runtime = Path(os.environ["LOCALAPPDATA"]).resolve() / "Temp" / ("wiki-agy-session-" + uuid.uuid4().hex)
     win = leases.win
-    with win.launch_token(sid) as token, win.lifetime() as (name, job):
+    user_profile = Path.home() / relative_profile
+    with win.handle(user_profile, access=0x80000000, share=1), win.launch_token(sid) as token, win.lifetime() as (name, job):
+        if not antigravity_cli.permissions_match(json.loads(user_profile.read_bytes())):
+            raise ValueError("PC 준비에서 Gemini 계정 설정 네 항목을 적용하세요")
         win.runtime_directory(runtime, sid)
         with win.handle(runtime, access=0x80) as directory:
             identity = win.file_identity(directory)
@@ -46,16 +77,22 @@ def launch_inputs(repo):
             profile = Path(env["HOME"]) / relative_profile
             profile.parent.mkdir(parents=True)
             profile.write_text(json.dumps(antigravity_cli.PERMISSIONS), encoding="utf-8")
-            hooks = {}
-            antigravity.configure(hooks, sys.executable)
             hook_file = runtime / antigravity.FILE
             hook_file.parent.mkdir()
-            hook_file.write_text(json.dumps(hooks), encoding="utf-8")
-            yield leases, token, sid, name, job, binary, runtime, env, profile
+            helper = runtime / "guard" / "agy_native_guard.exe"
+            win.private_directory(helper.parent)
+            if PACKAGED:
+                shutil.copyfile(GUARD_SOURCE.with_suffix(".exe"), helper)
+            else:
+                build_guard(helper)
+            yield leases, token, sid, name, job, binary, runtime, env, profile, helper
         finally:
             with win.handle(runtime, access=0x80) as directory:
                 if not win.job_empty(name) or win.file_identity(directory) != identity:
                     raise RecoveryError("Cannot retire the private Gemini runtime")
+            with leases.locked():
+                if any(Path(obj["path"]).is_relative_to(runtime) for obj in leases.read()["objects"].values()):
+                    raise RecoveryError("Gemini runtime still contains a journaled lease object")
             shutil.rmtree(runtime)
 
 
@@ -85,7 +122,7 @@ def _arguments(win, process):
 
 
 @contextmanager
-def worker_session(win, token, sid, job, binary, cwd, env, policy, stop):
+def worker_session(win, token, sid, job, binary, cwd, env, policy, stop, guard_argv, guard_image):
     """Own the debug thread throughout ACP I/O. Only the documented worker receives the grant."""
     argv = [str(binary), "acp", "--process-per-session", "--disable-telemetry"]
     ready = threading.Event()
@@ -99,7 +136,7 @@ def worker_session(win, token, sid, job, binary, cwd, env, policy, stop):
                 def started():
                     streams.extend(pipes)
                     ready.set()
-                _watch(win, sid, job, parent, argv, image, policy, started, stop)
+                _watch(win, sid, job, parent, argv, image, policy, started, stop, guard_argv, guard_image)
         except BaseException as exc:
             errors.append(exc)
         finally:
@@ -121,7 +158,7 @@ def worker_session(win, token, sid, job, binary, cwd, env, policy, stop):
             raise errors[0]
 
 
-def _watch(win, sid, job, parent, argv, image, policy, started, stop):
+def _watch(win, sid, job, parent, argv, image, policy, started, stop, guard_argv, guard_image):
     k = win.k
     k.WaitForDebugEvent.argtypes = [c.POINTER(DebugEvent), w.DWORD]
     k.ContinueDebugEvent.argtypes = [w.DWORD, w.DWORD, w.DWORD]
@@ -131,12 +168,13 @@ def _watch(win, sid, job, parent, argv, image, policy, started, stop):
         raise RecoveryError("Cannot locate the system console executable")
     console = Path(directory.value) / "conhost.exe"
     worker, failure, deadline = None, None, None
-    consoles, live = set(), set()
+    consoles, guards, live = set(), set(), set()
     win.check(k.DebugSetProcessKillOnExit(True))
     if k.ResumeThread(parent.thread) != 1:
         raise RecoveryError("Cannot release the suspended ACP parent to admission")
     with win.handle(console, access=0x80000000, share=1) as console_image:
         image_id, console_id = win.file_identity(image), win.file_identity(console_image)
+        guard_id = win.file_identity(guard_image)
         while True:
             if stop.is_set() and deadline is None:
                 policy.retire()
@@ -169,12 +207,19 @@ def _watch(win, sid, job, parent, argv, image, policy, started, stop):
                               and name == Path(argv[0]) and args[1:] == WORKER_ARGS):
                             policy.bind(event.pid, proc)
                             worker = event.pid
+                        elif (worker in live and creator == worker and image_key == guard_id
+                              and name == Path(guard_argv[0]) and args[1:] == guard_argv[1:]):
+                            policy.bind_guard(event.pid, proc)
+                            guards.add(event.pid)
                         elif (creator in live and creator in (parent.pid, worker) and creator not in consoles
                               and image_key == console_id and name == console and args[1:] == ["0x4"]):
                             consoles.add(creator)
                         else:
                             raise RecoveryError("ACP child did not match the documented image, parent and invocation")
                 elif event.code == 5:
+                    if event.pid in guards:
+                        policy.release_guard(event.pid)
+                        guards.remove(event.pid)
                     live.discard(event.pid)
                     if event.pid == parent.pid or event.pid == worker:
                         policy.retire()

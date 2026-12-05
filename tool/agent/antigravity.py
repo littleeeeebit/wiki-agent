@@ -155,6 +155,7 @@ class Policy:
         self._retired = threading.Event()
         self._lock = threading.RLock()
         self._process: _BoundProcess | None = None
+        self._guards: dict[int, _BoundProcess] = {}
         self._http: HTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._token = secrets.token_urlsafe(32)
@@ -180,13 +181,14 @@ class Policy:
 
                 def do_POST(self):
                     try:
-                        if (self.path != "/mcp" or self.client_address[0] != "127.0.0.1"
+                        if (self.path not in ("/mcp", "/guard") or self.client_address[0] != "127.0.0.1"
                                 or self.headers.get_all("Host") != [f"127.0.0.1:{self.server.server_port}"]
-                                or self.headers.get_all("Authorization") is None
-                                or len(self.headers.get_all("Authorization")) != 1
-                                or not secrets.compare_digest(self.headers["Authorization"], "Bearer " + held._token)
                                 or any(k.lower() == "origin" or k.lower().startswith(("x-forwarded-", "cf-"))
                                        for k in self.headers)):
+                            self.respond(403)
+                            return
+                        if self.path == "/mcp" and (len(self.headers.get_all("Authorization") or []) != 1
+                                or not secrets.compare_digest(self.headers["Authorization"], "Bearer " + held._token)):
                             self.respond(403)
                             return
                         lengths = self.headers.get_all("Content-Length") or []
@@ -200,7 +202,10 @@ class Policy:
                             self.respond(400)
                             return
                         request = json.loads(body.decode("utf-8"))
-                        response = held.execute(request, self.client_address, self.server.server_port)
+                        if self.path == "/guard":
+                            response = held.guard_decision(request, self.client_address, self.server.server_port)
+                        else:
+                            response = held.execute(request, self.client_address, self.server.server_port)
                         self.respond(202 if response is None else 200, response)
                     except Exception:
                         self.respond(403)
@@ -240,6 +245,36 @@ class Policy:
             loaded(self.env)
             self._callbacks_ready()
             self._process = _BoundProcess(pid, handle)
+
+    def bind_guard(self, pid: int, handle: int) -> None:
+        with self._lock:
+            if not self.bound or pid in self._guards:
+                raise ValueError("Cannot bind the native guard to this worker")
+            self._guards[pid] = _BoundProcess(pid, handle)
+
+    def release_guard(self, pid: int) -> None:
+        with self._lock:
+            guard = self._guards.pop(pid, None)
+            if guard is not None:
+                guard.close()
+
+    def guard_decision(self, event: dict, peer: tuple[str, int], port: int) -> bool:
+        with self._lock:
+            pid = _peer_pid(peer, port)
+            guard = self._guards.get(pid)
+            if not self.bound or guard is None or not guard.alive():
+                raise ValueError("No live native guard owns this connection")
+            try:
+                if event.get("hookEventName") != "PreToolUse":
+                    return False
+                verdict = decision(event, loaded(self.env))["decision"]
+                with self.path.with_name("decisions.jsonl").open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"tool": (event.get("toolCall") or {}).get("name"),
+                                             "decision": verdict, "guard_pid": pid,
+                                             "worker_pid": self._process.pid}) + "\n")
+                return verdict == "auto_approve" and self.bound
+            finally:
+                self.release_guard(pid)
 
     def _callbacks_ready(self) -> None:
         if any(tool in self.data["tools"] and not callable(self._web.get(tool))
@@ -328,6 +363,8 @@ class Policy:
     def close(self) -> None:
         self.retire()
         with self._lock:
+            for pid in list(self._guards):
+                self.release_guard(pid)
             server, self._http = self._http, None
             thread, self._thread = self._thread, None
             proc, self._process = self._process, None

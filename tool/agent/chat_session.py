@@ -364,13 +364,15 @@ class ChatSession:
     def _antigravity_worker(self, *, images=False):
         """Prepare this caller's signed-in ACP session under a fresh lease and worker grant."""
         from .antigravity_windows import ALL
-        from .antigravity_worker import launch_inputs, worker_session
+        from .antigravity_worker import guard_wiring, launch_inputs, worker_session
         from .antigravity_acp import Session
+        from urllib.parse import urlsplit
 
         if deepseek.provider(self.model) != "agy":
             raise ValueError("Gemini 모델을 선택하세요")
         with ExitStack() as stack:
-            leases, token, sid, job_name, job, binary, runtime, env, profile = stack.enter_context(launch_inputs(self.repo))
+            leases, token, sid, job_name, job, binary, runtime, env, profile, guard = stack.enter_context(
+                launch_inputs(self.repo))
             with self._halting:
                 policy = self._bind_antigravity(runtime)
                 stop = self._agy_stop = threading.Event()
@@ -384,16 +386,24 @@ class ChatSession:
             stack.callback(release_policy)
             env.update(policy.env)
             endpoint = policy.listen()
+            guard_argv = [str(guard), str(urlsplit(endpoint["url"]).port)]
+            hook_file = runtime / antigravity.FILE
+            wiring = guard_wiring(guard_argv)
+            hook_file.write_text(json.dumps(wiring), encoding="utf-8")
             objects = leases.traversal_inputs([binary, runtime], token)
-            objects.extend([(binary, 0x1200a9, False), (self.repo, ALL, True)])
+            objects.extend((path, 0x1200a9, False) for path in (binary, guard.parent, guard, hook_file.parent, hook_file))
+            objects.append((self.repo, ALL, True))
             if self.verification:
                 objects.append((self.verification, ALL, True))
             lease = leases.acquire(sid, job_name, objects, token=token)
             stack.callback(leases.release, lease, retired=True)
-            for path in (policy.path, profile, runtime / antigravity.FILE):
+            for path in (policy.path, profile, hook_file):
                 stack.enter_context(leases.win.handle(path, access=0x80000000, share=1))
-            antigravity.checked(runtime)
-            streams = stack.enter_context(worker_session(leases.win, token, sid, job, binary, runtime, env, policy, stop))
+            if json.loads(hook_file.read_bytes()) != wiring:
+                raise ValueError("Gemini 실행 폴더의 검사기 설정이 변경됐습니다")
+            guard_image = stack.enter_context(leases.win.handle(guard, access=0x80000000, share=1))
+            streams = stack.enter_context(worker_session(leases.win, token, sid, job, binary, runtime, env, policy,
+                                                        stop, guard_argv, guard_image))
             session = Session(streams)
             session.open(runtime, endpoint, self.model.removeprefix("agy:"), resume=self._resume, images=images)
             if not policy.bound:

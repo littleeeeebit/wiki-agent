@@ -1,4 +1,4 @@
-"""Native failure-path acceptance remains open; these checks never start agy."""
+"""Windows enforcement fixtures and opt-in, prompt-free checks of the installed CLI."""
 
 import hashlib
 import io
@@ -76,7 +76,7 @@ def test_acp_resume_requires_the_requested_sessions_model_update(tmp_path, readb
 
 @pytest.mark.skipif(os.environ.get("WIKI_AGY_WORKER_PREFLIGHT") != "1", reason="Installed 1.5.24 subscription check")
 @pytest.mark.parametrize("ending", ["close", "cancel", "resume", "refuse"])
-def test_installed_worker_session_without_a_prompt(tmp_path, ending, monkeypatch):
+def test_installed_worker_session_without_a_prompt(tmp_path, ending, monkeypatch, record_property):
     from agent import antigravity_worker
     from agent.antigravity_acp import PreviousSessionUnavailable
     from agent.antigravity_windows import Leases, RecoveryError, journal_directory
@@ -93,7 +93,9 @@ def test_installed_worker_session_without_a_prompt(tmp_path, ending, monkeypatch
     profile = Path.home() / ".gemini/antigravity-cli/settings.json"
     original = profile.read_bytes()
     installed = {model["id"].removeprefix("agy:") for model in antigravity_cli.models()}
+    assert profile.read_bytes() == original, "Model discovery changed the user's settings"
     assert antigravity_cli.quota()
+    assert profile.read_bytes() == original, "Quota discovery changed the user's settings"
     chat = ChatSession(checkout, tools="Read", model="agy:gemini-4-neon-xhigh")
     try:
         if ending == "refuse":
@@ -107,7 +109,9 @@ def test_installed_worker_session_without_a_prompt(tmp_path, ending, monkeypatch
             runtime = Path(policy.data["runtime"])
             assert policy.bound and session.images and session.available == installed
             assert "agy:" + session.model == chat.model
-            print("ACP worker", policy._process.pid, "selected", session.model, "available", len(installed), "prompts", 0)
+            record_property("worker", policy._process.pid)
+            record_property("selected_model", session.model)
+            record_property("model_count", len(installed))
             session.select("gemini-pro-orchestrator")
             assert session.model == "gemini-pro-orchestrator"
             first_id = session.id
@@ -124,7 +128,7 @@ def test_installed_worker_session_without_a_prompt(tmp_path, ending, monkeypatch
             except PreviousSessionUnavailable:
                 # A zero-turn conversation may have no provider-persisted history in the fresh private home.
                 assert resumed._resume == first_id and resumed._agy_policy is None
-                print("session/load refused the zero-turn conversation (-32002), no replacement session")
+                record_property("resume_result", "zero-turn session/load refused (-32002)")
             finally:
                 resumed.close()
         assert manager.read() == baseline and profile.read_bytes() == original
@@ -1164,6 +1168,107 @@ def http_client():
         reader.join(timeout=1)
         proc.stdout.close()
         proc.stderr.close()
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("rustc"), reason="Windows native build fixture")
+@pytest.mark.parametrize("extra_argument", [False, True])
+def test_supervisor_admits_only_the_exact_native_hook_child(acl_fixture, monkeypatch, extra_argument):
+    from agent import antigravity_worker as launcher
+    from agent.antigravity_windows import RecoveryError
+    manager, base = acl_fixture
+    win, sid = manager.win, launch_sid()
+    runtime = base / "runtime"
+    win.runtime_directory(runtime, sid)
+    guard = runtime / "guard" / "agy_native_guard.exe"
+    win.private_directory(guard.parent)
+    launcher.build_guard(guard)
+    # A fixture worker supplies a hook event without asking a model to use a tool.
+    source, binary = base / "fixture.rs", base / "fixture.exe"
+    source.write_text(r'''
+use std::{env, process::{Command, ExitCode}};
+fn main() -> ExitCode {
+    let child = if env::args().nth(2).as_deref() == Some("--process-per-session") {
+        Command::new(env::current_exe().unwrap()).args([WORKER_ARGS]).status()
+    } else {
+        let mut cmd = Command::new(env::current_dir().unwrap().join("guard/agy_native_guard.exe"));
+        cmd.arg(env::var("FIXTURE_PORT").unwrap());
+        if env::var_os("FIXTURE_EXTRA").is_some() { cmd.arg("fixture"); }
+        cmd.status()
+    };
+    if child.is_ok_and(|status| status.success()) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+'''.replace("WORKER_ARGS", ", ".join(map(json.dumps, launcher.WORKER_ARGS))), encoding="utf-8")
+    subprocess.run(["rustc", str(source), "--edition=2021", "-C", "target-feature=+crt-static", "-o", str(binary)],
+                   check=True, timeout=60)
+    monkeypatch.setattr(antigravity_cli, "BUILD_SHA256", hashlib.sha256(binary.read_bytes()).hexdigest())
+    with antigravity.Policy(base, "Read", False, None, runtime=runtime) as held, win.launch_token(sid) as token, \
+            win.lifetime() as (name, job):
+        port = str(urlsplit(held.listen()["url"]).port)
+        env = {**antigravity_cli.runtime_environment(runtime), "FIXTURE_PORT": port}
+        if extra_argument:
+            env["FIXTURE_EXTRA"] = "1"
+        objects = manager.traversal_inputs([binary, runtime], token)
+        objects.extend((path, 0x1200a9, False) for path in (binary, guard.parent, guard))
+        lease = manager.acquire(sid, name, objects, token=token)
+        try:
+            stop = threading.Event()
+            timeout = threading.Timer(15, stop.set)
+            timeout.start()
+            try:
+                with win.handle(guard, access=0x80000000, share=1) as image, launcher.worker_session(
+                    win, token, sid, job, binary, runtime, env, held, stop, [str(guard), port], image,
+                ) as streams:
+                    value = {**event(runtime, "call_mcp_tool", {"ServerName": held.server, "ToolName": "repo_read"}),
+                             "hookEventName": "PreToolUse"}
+                    streams[0].write(json.dumps(value).encode())
+                    streams[0].close()
+                    reply = streams[1].readline()
+            except RecoveryError as exc:
+                assert extra_argument and "invocation" in str(exc)
+                assert not held.path.with_name("decisions.jsonl").exists()
+            else:
+                assert not extra_argument and json.loads(reply) == {"decision": "auto_approve"}
+                audit = json.loads(held.path.with_name("decisions.jsonl").read_bytes())
+                assert audit["worker_pid"] == held._process.pid and audit["guard_pid"] != audit["worker_pid"]
+            finally:
+                timeout.cancel()
+            assert win.job_empty(name)
+        finally:
+            manager.release(lease, retired=True)
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("rustc"), reason="Windows native build fixture")
+def test_native_guard_consults_only_its_own_live_policy(tmp_path, http_client):
+    from agent.antigravity_worker import build_guard
+    helper = tmp_path / "native guard.exe"
+    build_guard(helper)
+    worker, _ = http_client()
+    with antigravity.Policy(tmp_path, "Read", False, None) as held:
+        port = str(urlsplit(held.listen()["url"]).port)
+        held.bind(worker.pid, int(worker._handle))
+        allowed = {**event(tmp_path, "call_mcp_tool", {"ServerName": held.server, "ToolName": "repo_read"}),
+                   "hookEventName": "PreToolUse"}
+        denied = {**allowed, "toolCall": {"name": "write_file", "args": {}}}
+
+        def invoke(value, *, bind=True):
+            with subprocess.Popen([str(helper), port], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                if bind:
+                    held.bind_guard(child.pid, int(child._handle))
+                stdout, _ = child.communicate(json.dumps(value).encode(), timeout=5)
+                assert child.returncode == 0
+                return json.loads(stdout)["decision"]
+
+        assert invoke(allowed) == "auto_approve"
+        assert invoke(denied) == "deny"
+        assert invoke(allowed, bind=False) == "deny"
+        assert invoke({**allowed, "hookEventName": "PostToolUse"}) == "deny"
+        assert invoke({**allowed, "cwd": str(tmp_path.parent)}) == "deny"
+        decisions = list(map(json.loads, held.path.with_name("decisions.jsonl").read_bytes().splitlines()))
+        assert [d["decision"] for d in decisions] == ["auto_approve", "deny", "deny"]
+        assert all(d["worker_pid"] == worker.pid and d["guard_pid"] != worker.pid for d in decisions)
+        held.retire()
+        assert invoke(allowed, bind=False) == "deny"
+    assert json.loads(subprocess.check_output([str(helper), port], input=b"{}", timeout=5)) == {"decision": "deny"}
 
 
 def test_http_executor_reads_are_process_bound_and_recheck_the_grant(tmp_path, http_client):

@@ -66,6 +66,15 @@
       "model_prompts": 0,
       "workflow_attempts_consumed": 0
     },
+    "orca_native_guard_admission": {
+      "component_check": "A fixture worker in a restricted Windows job ran the compiled guard as its direct child. The executor recorded the distinct worker and guard process IDs and allowed its bounded read request. Adding one argument to the guard invocation terminated the job before an audit entry. The guard also denied an unrelated client, native write request, wrong workspace, wrong event, retired policy and unavailable endpoint.",
+      "installed_cli": "On the installed 1.5.24 build, workers 37700, 42456 and 7108 opened signed-in sessions with 20 models and selected gemini-4-neon-xhigh. Close, cancel, fresh-worker resume of the zero-turn session (-32002) and mismatched invocation refusal passed. These procedures did not call a provider tool.",
+      "settings": "The pre-fix test for worker 19768 observed a changed user profile across discovery and close. Explicit setup restored the missing enableTerminalSandbox field. The app now holds the existing settings file read-only across each discovery and managed worker lifetime. The repeated suite checked identical user profile bytes after models, quota and worker retirement.",
+      "command": "WIKI_AGY_WORKER_PREFLIGHT=1 python -m pytest -q -s tool/test_antigravity.py --tb=short",
+      "tests_passed": 83,
+      "model_prompts": 0,
+      "workflow_attempts_consumed": 0
+    },
     "new_and_resumed_dispatch_enabled": false,
     "model_attempts_consumed": 0
   },
@@ -623,7 +632,7 @@
       "Handle-bound volume and 128-bit file identities, raw ACE preservation, OWNER RIGHTS READ_CONTROL and explicit original-owner recovery access",
       "Native NtSetSecurityObject with AUTO_INHERIT_REQ when retaining AUTO_INHERITED; fixture readback verifies no descendant propagation or inheritance conversion",
       "Preflight effective access for the ordinary app and actual restricted token; a fresh normal app process reopens the leased fixture for restoration",
-      "Write-ahead per-object apply and release transitions, reverse-order partial unwind, shared ACE dependencies and individual launch SID contributions",
+      "Journal entries precede each object's apply and release transitions, including reverse-order partial unwind, shared ACE dependencies and individual launch SID contributions",
       "Fresh-process recovery after forced termination before and after acquisition and release ACL writes, and during active use; repeated recovery preserves another app process live lease",
       "Host startup recovery and new/resumed ChatSession checks report and block ambiguous or malformed recovery state"
     ],

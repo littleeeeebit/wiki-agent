@@ -1,5 +1,6 @@
 """Prompt-free discovery through the installed subscription CLI."""
 
+from contextlib import nullcontext
 from datetime import datetime
 import hashlib
 import json
@@ -68,8 +69,10 @@ def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedPro
     argv = [str(binary), *args]
     win = Windows()
     temporary = Path(os.environ["LOCALAPPDATA"]) / "Temp"
+    profile = Path.home() / ".gemini/antigravity-cli/settings.json"
+    keep_settings = win.handle(profile, access=0x80000000, share=1) if profile.exists() else nullcontext()
     try:
-        with tempfile.TemporaryDirectory(prefix="wiki-agy-discovery-", dir=temporary) as runtime, win.verified_image(
+        with keep_settings, tempfile.TemporaryDirectory(prefix="wiki-agy-discovery-", dir=temporary) as runtime, win.verified_image(
             binary, BUILD_SHA256,
         ) as image, subprocess.Popen(
             argv, executable=str(binary), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

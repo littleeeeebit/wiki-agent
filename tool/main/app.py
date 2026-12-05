@@ -70,7 +70,7 @@ async def lifespan(application: FastAPI):
     """
 
     with server_owner(specs.SPECS.parent):
-        from agent.antigravity_windows import recover as recover_antigravity_acls
+        from agent import recover_antigravity_acls
         if failure := recover_antigravity_acls():
             errorlog.record("antigravity-acl-recovery", RuntimeError(failure))
         onboarding.desktop_migrate.resume_import(onboarding.DATA)
