@@ -583,6 +583,21 @@ class Windows:
         finally:
             self.k.LocalFree(sd)
 
+    @contextmanager
+    def locked(self, name):
+        with self.security() as attributes:
+            handle = self.k.CreateMutexW(c.byref(attributes), False, name)
+        self.check(handle)
+        try:
+            if self.k.WaitForSingleObject(handle, 30000) not in (0, 0x80):
+                raise RecoveryError("Antigravity operation lock is unavailable")
+            try:
+                yield
+            finally:
+                self.k.ReleaseMutex(handle)
+        finally:
+            self.k.CloseHandle(handle)
+
     def private(self, path):
         with self.handle(path, RC | 0x80) as handle:
             actual = self.snapshot(handle)
@@ -718,26 +733,15 @@ class Leases:
 
     @contextmanager
     def locked(self):
-        with self.win.security() as attributes:
-            handle = self.win.k.CreateMutexW(c.byref(attributes), False, self.mutex)
-        self.win.check(handle)
-        try:
-            if self.win.k.WaitForSingleObject(handle, 30000) not in (0, 0x80):
-                raise RecoveryError("Antigravity ACL journal lock is unavailable")
-            try:
-                created = False
-                if not self.directory.exists():
-                    self.win.private_directory(self.directory)
-                    created = True
-                with self.win.handle(self.directory, RC | 0x80):
-                    self.win.private(self.directory)
-                    if created:
-                        self.save({"version": 1, "leases": {}, "objects": {}})
-                    yield
-            finally:
-                self.win.k.ReleaseMutex(handle)
-        finally:
-            self.win.k.CloseHandle(handle)
+        with self.win.locked(self.mutex):
+            created = not self.directory.exists()
+            if created:
+                self.win.private_directory(self.directory)
+            with self.win.handle(self.directory, RC | 0x80):
+                self.win.private(self.directory)
+                if created:
+                    self.save({"version": 1, "leases": {}, "objects": {}})
+                yield
 
     def _raw(self):
         with self.win.handle(self.file, RC | 0x81):

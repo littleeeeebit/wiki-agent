@@ -78,6 +78,13 @@
       "model_prompts": 0,
       "workflow_attempts_consumed": 0
     },
+    "orca_executor_file_edits": {
+      "scope": "The app executor exposes repo_edit and repo_write only for the individual Edit and Write grants on coding and verification roles. The native guard permits only the named app executor. The app checks the worker connection, destination, file identity and contents before publishing a change.",
+      "windows_fixture": "A separate client process sent HTTP MCP calls. The coding session emitted an approval card consumed through ChatSession.answer. A one-use approval edited a UTF-8 fixture and preserved its CRLF line ending. Denial, retirement and an intervening owner edit preserved the appropriate contents. The write-and-bypass case and an independent verification role created a nested artifact. A tracked file within the verification folder also remained unchanged.",
+      "tests": "7 passed: python -m pytest -q tool/test_antigravity.py -k 'file_edit_uses or bypass_and_verification or verification_skips'",
+      "model_prompts": 0,
+      "remaining": "The fixture exercises the process-bound executor and app approval interface. The production model turn and visual approval flow remain open."
+    },
     "new_and_resumed_dispatch_enabled": false,
     "model_attempts_consumed": 0
   },

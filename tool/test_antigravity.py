@@ -1274,6 +1274,87 @@ def test_native_guard_consults_only_its_own_live_policy(tmp_path, http_client):
     assert json.loads(subprocess.check_output([str(helper), port], input=b"{}", timeout=5)) == {"decision": "deny"}
 
 
+@pytest.mark.parametrize("answer", ["allow", "deny", "changed", "retired"])
+def test_file_edit_uses_the_app_answer_for_one_worker_and_one_version(tmp_path, http_client, answer):
+    from concurrent.futures import ThreadPoolExecutor
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    wired(tmp_path)
+    target = tmp_path / "text.txt"
+    target.write_bytes(b"first\r\n")
+    worker, ask = http_client()
+    chat = ChatSession(tmp_path, write=True, bypass=False, model="agy:fixture")
+    try:
+        policy = chat._bind_antigravity()
+        config = policy.listen()
+        policy.bind(worker.pid, int(worker._handle))
+        params = {"name": "repo_edit", "arguments": {"file_path": "text.txt", "old_string": "first", "new_string": "둘째"}}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(ask, config, "tools/call", params)
+            item = chat._events.get(timeout=5)
+            card = item["event"]
+            assert item["grant"] == policy.server and card.kind == "approval"
+            assert card.meta["input"]["file_path"] == str(target) and not card.meta["session"]
+            assert target.read_bytes() == b"first\r\n" and policy.waiting
+            key = card.meta["id"]
+            assert not chat.answer("stale", True)
+            with pytest.raises(ValueError):
+                chat.answer(key, True, "session")
+            if answer == "changed":
+                target.write_bytes(b"owner edit")
+            if answer == "retired":
+                policy.retire()
+            assert chat.answer(key, answer != "deny") == (answer != "retired")
+            response = result.result(timeout=6)
+            assert not chat.answer(key, True) and not policy.waiting
+        assert ("result" in (response["body"] or {})) == (answer == "allow")
+        assert target.read_bytes() == {"allow": "둘째\r\n".encode(), "changed": b"owner edit"}.get(answer, b"first\r\n")
+    finally:
+        chat.close()
+
+
+@pytest.mark.parametrize("verification", [False, True])
+def test_bypass_and_verification_write_only_their_granted_folder(tmp_path, http_client, verification):
+    repo, artifacts = tmp_path / "repo", tmp_path / "artifacts"
+    repo.mkdir()
+    artifacts.mkdir()
+    worker, ask = http_client()
+    root = artifacts if verification else repo
+    events = []
+    with antigravity.Policy(repo, "Write", not verification, artifacts if verification else None,
+                            bypass=True, report=events.append) as held:
+        config = held.listen()
+        held.bind(worker.pid, int(worker._handle))
+        names = {tool["name"] for tool in ask(config)["body"]["result"]["tools"]}
+        assert names == {"repo_write"}
+        def write(path):
+            return ask(config, "tools/call", {"name": "repo_write", "arguments": {"file_path": str(path), "content": "내용"}})
+        assert "result" in write("nested/fresh.txt")["body"]
+        assert (root / "nested/fresh.txt").read_bytes() == "내용".encode()
+        assert events[0].meta["by"] == ("verification" if verification else "session")
+        for path in [tmp_path / "outside.txt", (repo if verification else artifacts) / "source.txt", ".agents/hooks.json"]:
+            assert "error" in write(path)["body"]
+        assert len(events) == 2 and not (tmp_path / "outside.txt").exists()
+
+
+def test_verification_skips_tracked_files_inside_the_artifact_folder(tmp_path, http_client):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    folder = tmp_path / "artifacts"
+    folder.mkdir()
+    tracked = folder / "source.txt"
+    tracked.write_bytes(b"source")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "--", "artifacts/source.txt"], check=True)
+    worker, ask = http_client()
+    events = []
+    with antigravity.Policy(tmp_path, "Write", False, folder, report=events.append) as held:
+        config = held.listen()
+        held.bind(worker.pid, int(worker._handle))
+        for name in ("source.txt", "receipt.txt"):
+            result = ask(config, "tools/call", {"name": "repo_write", "arguments": {"file_path": name, "content": "checked"}})
+            assert ("result" in result["body"]) == (name == "receipt.txt")
+        assert tracked.read_bytes() == b"source" and (folder / "receipt.txt").read_bytes() == b"checked"
+        assert [e.kind for e in events] == ["approval", "tool"]
+
+
 def test_http_executor_reads_are_process_bound_and_recheck_the_grant(tmp_path, http_client):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
     (tmp_path / "known.txt").write_text("distinctive source detail", encoding="utf-8")

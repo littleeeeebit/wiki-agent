@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -11,13 +12,14 @@ import re
 import secrets
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
 from typing import Callable
 import uuid
 
-from . import read_tools
+from . import antigravity_edits, read_tools
 from .chat_events import Event
 
 PROFILE = "wiki-agent-managed-v1"
@@ -161,6 +163,9 @@ class Policy:
         self._token = secrets.token_urlsafe(32)
         self._web = dict(web or {})
         self._report = report
+        self._approval = threading.Condition()
+        self._waiting = None
+        self._answer = None
 
     def listen(self) -> dict:
         """Start before launch; requests stay denied until the admitted worker is bound."""
@@ -301,7 +306,11 @@ class Policy:
                     raise ValueError("Unsupported executor notification")
                 return None
             params = request.get("params") or {}
-            if (request["method"] == "tools/call" and isinstance(params, dict)
+            is_edit = (request["method"] == "tools/call" and isinstance(params, dict)
+                       and params.get("name") in antigravity_edits.granted(data))
+            if is_edit:
+                change = (data, params["name"], params.get("arguments"))
+            elif (request["method"] == "tools/call" and isinstance(params, dict)
                     and params.get("name") in WEB_GRANTS
                     and WEB_GRANTS[params["name"]][0] in data["tools"]):
                 response = self._web_response(request, peer, port)
@@ -310,9 +319,69 @@ class Policy:
                 if request["method"] == "tools/list" and "result" in response:
                     response["result"]["tools"] += [spec for spec in WEB_SPECS
                                                      if WEB_GRANTS[spec["name"]][0] in data["tools"]]
-            if self._retired.is_set() or not self._process.alive():
+                    response["result"]["tools"] += [spec for spec in antigravity_edits.SPECS
+                                                     if spec["name"] in antigravity_edits.granted(data)]
+        if is_edit:
+            response = self._edit_response(request["id"], *change, peer, port)
+        with self._lock:
+            if self.retired or self._process is None or not self._process.alive():
                 raise ValueError("The executor grant ended during this request")
             return response
+
+    @property
+    def waiting(self):
+        with self._approval:
+            return self._waiting is not None
+
+    def answer(self, key, allow, scope):
+        with self._approval:
+            if (self.retired or self._waiting is None or self._waiting != key or self._answer is not None
+                    or self._process is None or not self._process.alive()):
+                return False
+            if scope != "once":
+                raise ValueError("이 파일 작업은 한 번만 승인할 수 있습니다")
+            self._answer = bool(allow)
+            self._approval.notify_all()
+            return True
+
+    def _edit_response(self, rid, data, name, args, peer, port):
+        @contextmanager
+        def permit():
+            with self._approval:
+                self._grant(peer, port)
+                yield
+
+        try:
+            change = antigravity_edits.Change(data, name, args)
+            tool = antigravity_edits.GRANTS[name]
+            key = uuid.uuid4().hex
+            meta = {"id": key, "tool": tool, "input": {**args, "file_path": str(change.path)}, "session": False}
+            text = f"{tool} · {change.path}"
+            with self._approval:
+                self._grant(peer, port)
+                if self._report is None:
+                    raise ValueError("파일 작업을 표시할 승인 화면이 없습니다")
+                if data["verification"] or data["bypass"]:
+                    self._report(Event("approval", text, {**meta, "answer": "allow",
+                                       "by": "verification" if data["verification"] else "session"}))
+                else:
+                    self._waiting, self._answer = key, None
+                    try:
+                        self._report(Event("approval", text, meta))
+                        while self._answer is None:
+                            self._approval.wait(timeout=1)
+                            self._grant(peer, port)
+                        if not self._answer:
+                            raise ValueError("파일 변경을 거절했습니다")
+                    finally:
+                        self._waiting, self._answer = None, None
+            change.commit(permit)
+            self._report(Event("tool", text, {"tool": tool}))
+            return {"jsonrpc": "2.0", "id": rid, "result": {
+                "content": [{"type": "text", "text": "파일을 변경했습니다"}], "isError": False}}
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else "파일 또는 실행 권한이 변경되었습니다"
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": reason}}
 
     def _web_response(self, request: dict, peer: tuple[str, int], port: int) -> dict:
         tool, argument = WEB_GRANTS[request["params"]["name"]]
@@ -354,7 +423,10 @@ class Policy:
         return self._retired.is_set()
 
     def retire(self) -> None:
-        self._retired.set()
+        with self._approval:
+            self._retired.set()
+            self._waiting = None
+            self._approval.notify_all()
         try:
             self.path.unlink(missing_ok=True)
         except OSError:
@@ -394,7 +466,6 @@ def loaded(env: dict) -> dict:
 
 
 def read_response(request: dict, data: dict) -> dict:
-    # shortcut: Write and command operations stay absent until their independent scopes are proven.
     try:
         granted = {name for name, tool in READ_GRANTS.items() if tool in data["tools"]}
         method, params = request["method"], request.get("params") or {}
@@ -430,7 +501,8 @@ def decision(event: dict, data: dict) -> dict:
         return denied
     tools = set(data["tools"])
     reads = ({name for name, tool in READ_GRANTS.items() if tool in tools}
-             | {name for name, (tool, _) in WEB_GRANTS.items() if tool in tools})
+             | {name for name, (tool, _) in WEB_GRANTS.items() if tool in tools}
+             | antigravity_edits.granted(data))
     native = f'mcp_{data["server"]}_'
     if ((name == "call_mcp_tool" and args.get("ServerName") == data["server"] and args.get("ToolName") in reads)
             or (isinstance(name, str) and name.startswith(native) and name[len(native):] in reads)):

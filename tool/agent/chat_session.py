@@ -711,6 +711,9 @@ class ChatSession:
         numbers its requests afresh in each one.
         """
 
+        policy = self._agy_policy
+        if policy is not None and policy.answer(approval_id, allow, scope):
+            return True
         if scope == "session" and allow and approval_id in self._pending and self._pending[approval_id][2] is None:
             raise ValueError("이 요청은 세션 동안 허용할 수 없다")
         # A question answered is one answer per question; declining needs none.
@@ -1118,7 +1121,7 @@ class ChatSession:
                 elif held is not None:
                     ev, followups, expired = held, 0, True
                 # The CLI is silent because it waits on a person. Not a hang.
-                elif self._pending:
+                elif self._pending or (self._agy_policy is not None and self._agy_policy.waiting):
                     continue
                 else:
                     self.close()
