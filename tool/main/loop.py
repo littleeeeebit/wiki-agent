@@ -3339,15 +3339,19 @@ def set_settings(body: Settings) -> dict:
     # Checked against the model it will run on: an effort that model does not
     # take was saved, and every review round then failed on it.
     try:
-        allowed = channels.efforts_of(review_model(model))
+        effective_model = review_model(model)
+        allowed = channels.efforts_of(effective_model)
     except Exception as exc:
-        raise HTTPException(503, f"Codex 모델 목록 확인 실패: {exc}") from exc
-    if body.review_effort not in allowed:
+        raise HTTPException(503, f"리뷰 모델 목록 조회 실패: {exc}") from exc
+    effort = body.review_effort
+    if not model and effective_model.startswith("agy:") and effort == settings()["review_effort"]:
+        effort = ""
+    if effort not in allowed:
         raise HTTPException(400, "이 모델이 지원하지 않는 추론 강도")
     if repo := body.repo.strip():   # that entry alone, merged under the file's lock: the tab's copy of the rest is stale
-        settings_file.saved(_file(), {}, deep={"review_models": {repo: {"model": model, "effort": body.review_effort}}})
+        settings_file.saved(_file(), {}, deep={"review_models": {repo: {"model": model, "effort": effort}}})
     else:
-        store(rounds=body.rounds, concurrent=body.concurrent, review_model=model, review_effort=body.review_effort,
+        store(rounds=body.rounds, concurrent=body.concurrent, review_model=model, review_effort=effort,
               auto_merge=False)
     with _seats:
         _seats.notify_all()   # more seats may be free now

@@ -667,6 +667,22 @@ def test_an_effort_the_review_or_survey_model_does_not_take_is_refused(tmp_path)
         assert web.post("/api/connect/settings", json={**survey, "survey_effort": "max"}).json()["survey_effort"] == "max"
 
 
+def test_gemini_only_review_settings_save_with_inherited_effort(tmp_path):
+    from main import loop, onboarding
+
+    model = "agy:fixture"
+    web = client()
+    with patch.object(onboarding, "selected", return_value=["agy"]), \
+         patch.object(chat_channels, "agy_models", return_value=[{"id": model}]), \
+         patch.object(loop, "_file", return_value=tmp_path / "loop.json"):
+        old = web.get("/api/loop/settings").json()
+        assert old["review_model"] == "" and old["review_effort"] == "high"
+        new = web.post("/api/loop/settings", json={**old, "rounds": 5})
+        assert new.status_code == 200 and new.json()["review_effort"] == ""
+        assert web.get("/api/loop/settings").json()["rounds"] == 5
+        assert web.post("/api/loop/settings", json={**old, "review_model": model}).status_code == 400
+
+
 def test_a_memory_the_model_got_wrong_keeps_the_transcript(tmp_path):
     repo = tmp_path / "a"
     (repo / ".git").mkdir(parents=True)
