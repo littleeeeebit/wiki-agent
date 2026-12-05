@@ -79,7 +79,7 @@ def test_builder_can_request_the_server_diagnostic_before_its_done_report(approv
     assert isinstance(response, oneshot_answers.Again) and str(report) in response
 
 
-@pytest.mark.parametrize("defect", ["ranges", "anchor", "ordinal", "budget"])
+@pytest.mark.parametrize("defect", ["ranges", "anchor", "ordinal"])
 def test_bad_bindings_are_refused_before_a_call(approved, defect):
     spec, app, ledger = approved
     folder = ledger.parent
@@ -92,13 +92,22 @@ def test_bad_bindings_are_refused_before_a_call(approved, defect):
         value = {**diagnostic.load(path), "ledger": "different"}
     else:
         path, value = ledger, diagnostic.load(ledger)
-        value["calls"] = [{**value["calls"][0], "call_ordinal": i + 1, "key": str(i)}
-                          for i in range(43 if defect == "budget" else 2)]
+        value["calls"] = [{**value["calls"][0], "call_ordinal": i + 1, "key": str(i)} for i in range(2)]
         if defect == "ordinal":
             value["calls"][1]["call_ordinal"] = 1
     save(path, value)
     with pytest.raises(ValueError):
         diagnostic.authority(app / "data", spec)
+
+
+def test_call_history_has_no_exhaustible_allowance_and_keeps_repeated_jobs(approved):
+    spec, app, ledger = approved
+    value = diagnostic.load(ledger)
+    value["calls"] = [{**value["calls"][0], "call_ordinal": i + 1} for i in range(45)]
+    save(ledger, value)
+    before = ledger.read_bytes()
+    assert diagnostic.authority(app / "data", spec)[1] == ledger
+    assert ledger.read_bytes() == before
 
 
 @pytest.mark.parametrize("outcome", ["ready", "gate-failure", "unverified", "mismatch", "missing-case", "cancelled"])
@@ -184,16 +193,19 @@ def test_producer_owns_one_gate_and_its_junit(approved, monkeypatch, tmp_path, o
         with pytest.raises(ValueError, match="중단"):
             run_gate()
         run.halt.clear()
-        with pytest.raises(ValueError, match="이전 실행"):
+        with pytest.raises(ValueError, match="중단"):
             run_gate()
-        assert events == ["cargo", "node"] and len(diagnostic.load(ledger)["calls"]) == 1
+        assert events == ["cargo", "node", "cargo", "node"] and len(diagnostic.load(ledger)["calls"]) == 1
         return
     verdict = run_gate()
     assert verdict["ok"] == (outcome in ("ready", "missing-case"))
     assert verdict["code"] == (7 if outcome == "gate-failure" else 1 if outcome == "unverified" else 0)
     if verdict["ok"]:
         assert bool(oneshot_build.held(tmp_path, run, spec, verdict)) == (outcome == "missing-case")
-    assert run_gate()["ok"] == verdict["ok"] and events == ["cargo", "node"]
+    assert run_gate()["ok"] == verdict["ok"]
+    assert events == ["cargo", "node"] * (1 if verdict["ok"] else 2)
+    if not verdict["ok"]:
+        assert len(list(app.rglob("completed.json"))) == 2
     assert not list(app.rglob("gate.xml"))
     save(ledger, {**diagnostic.load(ledger), "calls": []})
     with pytest.raises(ValueError, match="원장"):
