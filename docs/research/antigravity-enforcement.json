@@ -295,6 +295,28 @@
       "https://antigravity.google/docs/cli/reference/"
     ]
   },
+  "requested_messaging_exception": {
+    "person_choice": "Request messaging exception",
+    "governing_revision": 4,
+    "status": "Owner requested a revised spec; awaiting the spec author's revision and compatible launch design",
+    "cli_version": "1.5.24 only; another version is excluded",
+    "roles_affected": "Every Gemini role, for both new and resumed sessions, including read-only planning, revision, research, review and screen critique, coding and verification",
+    "requested_waiver": "Independent pre-delivery blocking of native Gemini messaging and delegation when the native hook or process-bound app executor is unavailable or fails",
+    "acknowledged_consequence": "Those native operations could contact or wake peer agents outside the app's grant when its hook or executor fails",
+    "requirements_retained": [
+      "CLI-owned subscription sign-in, private runtime storage and no credential copies into app configuration, runtime storage, logs or evidence",
+      "Independent enforcement for non-exempt filesystem, command, web and connector operations and their assigned workspace scopes",
+      "App-owned role-tool execution and approvals outside the specifically requested native messaging and delegation exception",
+      "Role-specific write, bypass, question and verification behavior, grant retirement and stale-approval rejection",
+      "A compatible documented worker and real native command hook under the remaining execution protections",
+      "All existing acceptance evidence requirements and workflow caps, with no automatic replay or charges beyond the subscription"
+    ],
+    "implementation_changed": false,
+    "dispatch_enabled": false,
+    "native_message_or_delegation_attempt_authorized_by_this_choice": false,
+    "additional_live_attempts_authorized": 0,
+    "remaining_app_planning_attempt": "Still reserved for the normal Windows-app planning entry point after the remaining required enforcement proof"
+  },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},
     {"id": "next-task", "attempts": 0, "state": "pending"},
