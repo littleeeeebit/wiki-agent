@@ -1,0 +1,1 @@
+oneshot_stuck.review_key uses the retained result's evidence hash for a terminal_rejected stop. design_review can queue reconsideration on the owner's request; close also queues it when earlier design reviews exist. queue_review includes the failed result, matching project handoff context, and prior design changes while instructing the design author to preserve execution history.

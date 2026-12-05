@@ -1,0 +1,1 @@
+OneshotSpec renders the stopped result with design review controls and a Resume button for terminal_rejected. The button calls api.resume(repo) when no proposal blocks resumption.
