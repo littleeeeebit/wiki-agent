@@ -46,6 +46,92 @@ def launch_sid():
     return "S-1-5-21-" + "-".join(str(int.from_bytes(uuid.uuid4().bytes[:4], "little")) for _ in range(4))
 
 
+@pytest.mark.parametrize("readback", ["high", "low"])
+def test_acp_resume_requires_the_requested_sessions_model_update(tmp_path, readback):
+    from agent.antigravity_acp import Session
+    def reply(number, result):
+        return {"jsonrpc": "2.0", "id": number, "result": result}
+    def update(owner, level):
+        return {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": owner, "update": {
+            "sessionUpdate": "config_option_update", "configOptions": [{"id": "model", "currentValue": "fixture"},
+                                                                       {"id": "thought_level", "currentValue": level}]}}}
+    records = [
+        reply(1, {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}),
+        reply(2, {"models": {"currentModelId": "fixture-low", "availableModels": [{"modelId": "fixture-high"}]}}),
+        update("another-session", "high"), reply(3, {}), update("original", readback),
+    ]
+    writer = io.BytesIO()
+    session = Session([writer, io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in records)), io.BytesIO()])
+    if readback == "high":
+        session.open(tmp_path, {}, "fixture-high", resume="original")
+        assert session.id == "original" and session.model == "fixture-high"
+    else:
+        with pytest.raises(ValueError, match="모델"):
+            session.open(tmp_path, {}, "fixture-high", resume="original")
+        assert session.model == ""
+    calls = [json.loads(line) for line in writer.getvalue().splitlines()]
+    assert [call["method"] for call in calls] == ["initialize", "session/load", "session/set_model"]
+    assert calls[1]["params"]["sessionId"] == "original"
+
+
+@pytest.mark.skipif(os.environ.get("WIKI_AGY_WORKER_PREFLIGHT") != "1", reason="Installed 1.5.24 subscription check")
+@pytest.mark.parametrize("ending", ["close", "cancel", "resume", "refuse"])
+def test_installed_worker_session_without_a_prompt(tmp_path, ending, monkeypatch):
+    from agent import antigravity_worker
+    from agent.antigravity_acp import PreviousSessionUnavailable
+    from agent.antigravity_windows import Leases, RecoveryError, journal_directory
+
+    checkout = tmp_path / "checkout"
+    hook = checkout / antigravity.FILE
+    hook.parent.mkdir(parents=True)
+    hooks = {}
+    antigravity.configure(hooks, sys.executable)
+    hook.write_text(json.dumps(hooks), encoding="utf-8")
+    manager = Leases(journal_directory())
+    manager.recover()
+    baseline = manager.read()
+    profile = Path.home() / ".gemini/antigravity-cli/settings.json"
+    original = profile.read_bytes()
+    installed = {model["id"].removeprefix("agy:") for model in antigravity_cli.models()}
+    assert antigravity_cli.quota()
+    chat = ChatSession(checkout, tools="Read", model="agy:gemini-4-neon-xhigh")
+    try:
+        if ending == "refuse":
+            monkeypatch.setattr(antigravity_worker, "WORKER_ARGS", [*antigravity_worker.WORKER_ARGS, "fixture"])
+            with pytest.raises(RecoveryError, match="invocation"), chat._antigravity_worker():
+                pytest.fail("The changed worker contract passed admission")
+            assert chat._agy_policy is None and manager.read() == baseline and profile.read_bytes() == original
+            return
+        with chat._antigravity_worker(images=True) as session:
+            policy = chat._agy_policy
+            runtime = Path(policy.data["runtime"])
+            assert policy.bound and session.images and session.available == installed
+            assert "agy:" + session.model == chat.model
+            print("ACP worker", policy._process.pid, "selected", session.model, "available", len(installed), "prompts", 0)
+            session.select("gemini-pro-orchestrator")
+            assert session.model == "gemini-pro-orchestrator"
+            first_id = session.id
+            if ending == "cancel":
+                chat.end()
+                assert policy.retired
+        assert not policy.bound and not runtime.exists()
+        if ending == "resume":
+            resumed = ChatSession(checkout, tools="Read", model=chat.model, resume=first_id)
+            try:
+                with resumed._antigravity_worker() as loaded:
+                    assert loaded.id == first_id and "agy:" + loaded.model == chat.model
+                    assert resumed._agy_policy.bound and resumed._agy_policy.server != policy.server
+            except PreviousSessionUnavailable:
+                # A zero-turn conversation may have no provider-persisted history in the fresh private home.
+                assert resumed._resume == first_id and resumed._agy_policy is None
+                print("session/load refused the zero-turn conversation (-32002), no replacement session")
+            finally:
+                resumed.close()
+        assert manager.read() == baseline and profile.read_bytes() == original
+    finally:
+        chat.close()
+
+
 @pytest.fixture
 def process_probe(acl_fixture, request):
     """A native fixture avoids borrowing permissions from a managed runtime."""
@@ -978,7 +1064,8 @@ def test_healthy_guard_denies_native_messaging_and_delegation_for_every_grant(
     try:
         held = chat._bind_antigravity()
         assert held.data["bypass"] is (write and bypass)
-        env = {**os.environ, **held.env, "WIKI_AGENT_MANAGED": "1"}
+        env = {**os.environ, **held.env}
+        assert held.env["WIKI_AGENT_MANAGED"] == "1"
         for tool in ("send_message", "invoke_subagent", "define_subagent", "manage_subagents"):
             result = subprocess.run([sys.executable, str(antigravity.GUARD)],
                                     input=json.dumps(event(repo, tool)), env=env, capture_output=True,

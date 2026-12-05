@@ -29,6 +29,7 @@ import time
 import uuid
 import weakref
 from collections import deque
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from common import question_list, worktree_home
@@ -232,6 +233,7 @@ class ChatSession:
         self.job_uuid = ""   # names `_proc`'s job, `JOB_PREFIX` + it, and its GPU mark (`gpu_queue.wrapped`)
         self._prompt: str | None = None   # `_proc`'s system prompt file, removed with it
         self._agy_policy: antigravity.Policy | None = None
+        self._agy_stop: threading.Event | None = None
         self._web = dict(web or {})
         # `settled(answer)`: the answer closes the work. Background tasks still
         # running after one are left over, not awaited (`_drain`).
@@ -347,16 +349,58 @@ class ChatSession:
 
     # -- Lifetime -----------------------------------------------------------
 
-    def _bind_antigravity(self) -> antigravity.Policy:
+    def _bind_antigravity(self, runtime: Path | None = None) -> antigravity.Policy:
         antigravity.checked(self.repo)
         if self._agy_policy is not None:
             raise RuntimeError("Antigravity 프로세스 정책이 이미 있다")
         policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence,
-                                    bypass=self.bypass, web=self._web,
+                                    bypass=self.bypass, web=self._web, runtime=runtime,
                                     report=lambda event: self._events.put({"type": "__agy_tool__",
                                                                          "grant": policy.server, "event": event}))
         self._agy_policy = policy
         return self._agy_policy
+
+    @contextmanager
+    def _antigravity_worker(self, *, images=False):
+        """Prepare this caller's signed-in ACP session under a fresh lease and worker grant."""
+        from .antigravity_windows import ALL
+        from .antigravity_worker import launch_inputs, worker_session
+        from .antigravity_acp import Session
+
+        if deepseek.provider(self.model) != "agy":
+            raise ValueError("Gemini 모델을 선택하세요")
+        with ExitStack() as stack:
+            leases, token, sid, job_name, job, binary, runtime, env, profile = stack.enter_context(launch_inputs(self.repo))
+            with self._halting:
+                policy = self._bind_antigravity(runtime)
+                stop = self._agy_stop = threading.Event()
+
+            def release_policy():
+                try:
+                    policy.close()
+                finally:
+                    with self._halting:
+                        self._agy_policy = self._agy_stop = None
+            stack.callback(release_policy)
+            env.update(policy.env)
+            endpoint = policy.listen()
+            objects = leases.traversal_inputs([binary, runtime], token)
+            objects.extend([(binary, 0x1200a9, False), (self.repo, ALL, True)])
+            if self.verification:
+                objects.append((self.verification, ALL, True))
+            lease = leases.acquire(sid, job_name, objects, token=token)
+            stack.callback(leases.release, lease, retired=True)
+            for path in (policy.path, profile, runtime / antigravity.FILE):
+                stack.enter_context(leases.win.handle(path, access=0x80000000, share=1))
+            antigravity.checked(runtime)
+            streams = stack.enter_context(worker_session(leases.win, token, sid, job, binary, runtime, env, policy, stop))
+            session = Session(streams)
+            session.open(runtime, endpoint, self.model.removeprefix("agy:"), resume=self._resume, images=images)
+            if not policy.bound:
+                raise RuntimeError("Gemini 워커가 세션 권한에 연결되지 않았습니다")
+            yield session
+            if not stop.is_set():
+                session.close()
 
     def _spawn(self) -> None:
         if (self.model or "").startswith("agy:"):
@@ -873,6 +917,8 @@ class ChatSession:
             self._kill()
 
     def _kill(self) -> None:
+        if self._agy_stop is not None:
+            self._agy_stop.set()
         if self._agy_policy is not None:
             self._agy_policy.retire()
         if self._proc is not None:
@@ -889,7 +935,12 @@ class ChatSession:
             proc, self._proc = self._proc, None
             job, self._job = self._job, None
             prompt, self._prompt = self._prompt, None
-            policy, self._agy_policy = self._agy_policy, None
+            if self._agy_stop is not None:
+                self._agy_stop.set()
+                self._agy_policy.retire()
+                policy = None  # The launcher closes its endpoint after retiring the job and lease.
+            else:
+                policy, self._agy_policy = self._agy_policy, None
         if policy:
             policy.retire()
         self._pending.clear()

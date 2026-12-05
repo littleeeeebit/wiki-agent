@@ -8,12 +8,30 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 from common import process
 from common.paths import DATA
 
 # The Google-signed Windows x64 build covered by the launch measurements.
 BUILD_SHA256 = "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826"
+PERMISSIONS = {"toolPermission": "always-proceed", "agentMode": "accept-edits",
+               "allowNonWorkspaceAccess": True, "enableTerminalSandbox": False}
+
+
+def permissions_match(data):
+    return isinstance(data, dict) and all(type(data.get(k)) is type(v) and data[k] == v for k, v in PERMISSIONS.items())
+
+
+def runtime_environment(runtime: Path) -> dict:
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "SystemDrive", "ProgramData")}
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"  # A pinned build must not start its background updater.
+    for key, folder in (("HOME", "home"), ("USERPROFILE", "home"), ("APPDATA", "roaming"),
+                        ("LOCALAPPDATA", "local"), ("TEMP", "tmp"), ("TMP", "tmp")):
+        directory = runtime / folder
+        directory.mkdir(exist_ok=True)
+        env[key] = str(directory)
+    return env
 
 
 def executable(selected_path: str | None) -> Path:
@@ -47,15 +65,15 @@ def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedPro
     if args not in (("models",), ("usage", "--json")):
         raise ValueError("지원하지 않는 Gemini CLI 조회입니다")
     binary = executable(selected_path)
-    keep = {"SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PATH",
-            "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA"}
-    env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     argv = [str(binary), *args]
     win = Windows()
+    temporary = Path(os.environ["LOCALAPPDATA"]) / "Temp"
     try:
-        with win.verified_image(binary, BUILD_SHA256) as image, subprocess.Popen(
+        with tempfile.TemporaryDirectory(prefix="wiki-agy-discovery-", dir=temporary) as runtime, win.verified_image(
+            binary, BUILD_SHA256,
+        ) as image, subprocess.Popen(
             argv, executable=str(binary), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, cwd=binary.parent, creationflags=subprocess.CREATE_NO_WINDOW | process.SUSPENDED,
+            env=runtime_environment(Path(runtime)), cwd=runtime, creationflags=subprocess.CREATE_NO_WINDOW | process.SUSPENDED,
         ) as child:
             job = None
             try:
@@ -68,7 +86,11 @@ def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedPro
                 stdout, stderr = child.communicate(timeout=15)
                 return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
             finally:
-                process.terminated(job)
+                if job:
+                    try:
+                        win.retire_job(job)
+                    finally:
+                        win.k.CloseHandle(job)
                 if child.poll() is None:
                     child.kill()
                 child.wait()

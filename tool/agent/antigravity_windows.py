@@ -419,7 +419,7 @@ class Windows:
             if self.file_identity(actual) != self.file_identity(expected):
                 raise RecoveryError("The suspended process image differs from the selected executable")
 
-    def check_command_line(self, process, argv):
+    def command_line(self, process):
         """Inspect the suspended launch through its existing process handle."""
         class UnicodeString(c.Structure):
             _fields_ = [("length", w.USHORT), ("capacity", w.USHORT), ("address", c.c_void_p)]
@@ -439,12 +439,26 @@ class Windows:
         if not value.address or value.length % 2 or value.length > value.capacity or not (
                 start + c.sizeof(UnicodeString) <= value.address <= start + returned.value - value.length):
             raise RecoveryError("Invalid command line returned for the suspended process")
-        actual = c.string_at(value.address, value.length).decode("utf-16-le")
-        if actual != subprocess.list2cmdline(argv):
+        return c.string_at(value.address, value.length).decode("utf-16-le")
+
+    def check_command_line(self, process, argv):
+        if self.command_line(process) != subprocess.list2cmdline(argv):
             raise RecoveryError("The suspended process command line differs from the selected invocation")
 
+    def check_job_token(self, process, job, sid, *, low_candidate=False):
+        admitted = w.BOOL()
+        self.check(self.k.IsProcessInJob(process, job, c.byref(admitted)))
+        if not admitted:
+            raise RecoveryError("The suspended provider is not in its lifetime job")
+        actual = w.HANDLE()
+        self.check(self.a.OpenProcessToken(process, 8, c.byref(actual)))
+        try:
+            self.check_launch_token(actual, sid, low_candidate=low_candidate)
+        finally:
+            self.k.CloseHandle(actual)
+
     @contextmanager
-    def suspended(self, token, sid, job, argv, cwd, env, *, low_candidate=False):
+    def suspended(self, token, sid, job, argv, cwd, env, *, low_candidate=False, debug_children=False):
         """Own the three ACP streams and a child atomically created in its lifetime job."""
         import msvcrt
         from .antigravity_cli import BUILD_SHA256
@@ -505,20 +519,11 @@ class Windows:
             with self.verified_image(argv[0], BUILD_SHA256) as image:
                 with self.security(launch_sid=sid, access=0x1fffff, low=low_candidate, kernel=True) as security:
                     self.check(self.a.CreateProcessAsUserW(token, argv[0], command, c.byref(security),
-                        c.byref(security), True, 0x08080404, environment, str(cwd),
+                        c.byref(security), True, 0x08080404 | int(debug_children), environment, str(cwd),
                         c.byref(startup), c.byref(info)))
                 self.check_process_image(info.process, image)
                 self.check_command_line(info.process, argv)
-            admitted = w.BOOL()
-            self.check(self.k.IsProcessInJob(info.process, job, c.byref(admitted)))
-            if not admitted:
-                raise RecoveryError("The suspended provider is not in its lifetime job")
-            actual = w.HANDLE()
-            self.check(self.a.OpenProcessToken(info.process, 8, c.byref(actual)))
-            try:
-                self.check_launch_token(actual, sid, low_candidate=low_candidate)
-            finally:
-                self.k.CloseHandle(actual)
+            self.check_job_token(info.process, job, sid, low_candidate=low_candidate)
             for handle in child:
                 self.k.CloseHandle(handle)
                 handles.remove(handle)
@@ -530,16 +535,7 @@ class Windows:
         finally:
             try:
                 if info.process:
-                    self.check(self.k.TerminateJobObject(job, 130))
-                    deadline = time.monotonic() + 5
-                    while True:
-                        accounting = c.create_string_buffer(48)
-                        self.check(self.k.QueryInformationJobObject(job, 1, accounting, len(accounting), None))
-                        if not struct.unpack_from("<I", accounting, 40)[0]:
-                            break
-                        if time.monotonic() >= deadline:
-                            raise RecoveryError("The restricted lifetime job still has survivors")
-                        time.sleep(0.02)
+                    self.retire_job(job)
             finally:
                 if info.process:
                     self.k.CloseHandle(info.thread)
@@ -617,6 +613,19 @@ class Windows:
         finally:
             self.k.CloseHandle(handle)
 
+    def job_count(self, job):
+        accounting = c.create_string_buffer(48)
+        self.check(self.k.QueryInformationJobObject(job, 1, accounting, len(accounting), None))
+        return struct.unpack_from("<I", accounting, 40)[0]
+
+    def retire_job(self, job):
+        self.check(self.k.TerminateJobObject(job, 130))
+        deadline = time.monotonic() + 5
+        while self.job_count(job):
+            if time.monotonic() >= deadline:
+                raise RecoveryError("The restricted lifetime job still has survivors")
+            time.sleep(0.02)
+
     def job_empty(self, name):
         handle = self.k.OpenJobObjectW(4, False, name)
         if not handle:
@@ -624,9 +633,7 @@ class Windows:
                 return True
             raise c.WinError(c.get_last_error())
         try:
-            accounting = c.create_string_buffer(48)
-            self.check(self.k.QueryInformationJobObject(handle, 1, accounting, len(accounting), None))
-            return struct.unpack_from("<I", accounting, 40)[0] == 0
+            return self.job_count(handle) == 0
         finally:
             self.k.CloseHandle(handle)
 

@@ -29,8 +29,7 @@ FILE = DATA / "onboarding.json"
 PACKAGES = {"git": "Git.Git", "pwsh": "Microsoft.PowerShell", "gh": "GitHub.cli",
             "claude": "Anthropic.ClaudeCode", "fd": "sharkdp.fd", "jq": "jqlang.jq"}
 KEYS = {"GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
-AGY_PERMISSIONS = {"toolPermission": "always-proceed", "agentMode": "accept-edits",
-                   "allowNonWorkspaceAccess": True, "enableTerminalSandbox": False}
+AGY_PERMISSIONS = antigravity_cli.PERMISSIONS
 AGY_PENDING = "Gemini 세션 준비 중 · 작업 프로세스의 도구 실행 전 권한 검사 대기"
 _lock = threading.RLock()
 _thread: threading.Thread | None = None
@@ -255,9 +254,7 @@ def configure_antigravity() -> dict:
             existing = json.loads(original.decode("utf-8")) if original is not None else {}
             if not isinstance(existing, dict):
                 raise ValueError("profile is not an object")
-            def matches(data):
-                return all(type(data.get(k)) is type(v) and data[k] == v for k, v in AGY_PERMISSIONS.items())
-            changed = not matches(existing)
+            changed = not antigravity_cli.permissions_match(existing)
             if changed:
                 profile.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=profile.parent, prefix=".wiki-agy-", suffix=".tmp", delete=False) as out:
@@ -265,7 +262,7 @@ def configure_antigravity() -> dict:
                     out.write((json.dumps({**existing, **AGY_PERMISSIONS}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
                 swap(temporary, profile)
             checked = json.loads(profile.read_text(encoding="utf-8"))
-            if not isinstance(checked, dict) or not matches(checked):
+            if not antigravity_cli.permissions_match(checked):
                 raise ValueError("profile readback did not match")
             return {"changed": changed, "values": {k: checked[k] for k in AGY_PERMISSIONS}}
         except (OSError, ValueError, TypeError):

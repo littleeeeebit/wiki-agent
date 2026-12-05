@@ -136,18 +136,22 @@ class Policy:
 
     def __init__(self, repo: Path, tools: str, write: bool, verification: Path | None,
                  evidence: dict[str, str] | None = None, *, bypass: bool = False,
-                 web: dict[str, Callable] | None = None, report: Callable[[Event], None] | None = None) -> None:
+                 web: dict[str, Callable] | None = None, report: Callable[[Event], None] | None = None,
+                 runtime: Path | None = None) -> None:
         self.repo = repo.resolve()
-        self.folder = tempfile.TemporaryDirectory(prefix="wiki-agy-policy-", ignore_cleanup_errors=True)
+        private_temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if runtime is not None and os.name == "nt" else None
+        self.folder = tempfile.TemporaryDirectory(prefix="wiki-agy-policy-", dir=private_temp, ignore_cleanup_errors=True)
         self.path = Path(self.folder.name) / "policy.json"
         self.server = "wiki_reads_" + uuid.uuid4().hex
         self.data = {"profile": PROFILE, "repo": str(self.repo), "tools": tools.split(",") if tools else [],
                      "write": write, "bypass": bool(write and bypass),
                      "verification": str(verification.resolve()) if verification else None,
                      "server": self.server, "evidence": evidence or {}}
+        if runtime is not None:
+            self.data["runtime"] = str(runtime.resolve(strict=True))
         content = json.dumps(self.data, ensure_ascii=False).encode("utf-8")
         self.path.write_bytes(content)
-        self.env = {POLICY: str(self.path), DIGEST: hashlib.sha256(content).hexdigest()}
+        self.env = {POLICY: str(self.path), DIGEST: hashlib.sha256(content).hexdigest(), "WIKI_AGENT_MANAGED": "1"}
         self._retired = threading.Event()
         self._lock = threading.RLock()
         self._process: _BoundProcess | None = None
@@ -306,6 +310,11 @@ class Policy:
                     "error": {"code": -32000, "message": f"웹 작업 실패: {reason}"}}
 
     @property
+    def bound(self) -> bool:
+        with self._lock:
+            return not self.retired and self._process is not None and self._process.alive()
+
+    @property
     def retired(self) -> bool:
         return self._retired.is_set()
 
@@ -372,7 +381,7 @@ def read_response(request: dict, data: dict) -> dict:
 
 def decision(event: dict, data: dict) -> dict:
     denied = {"decision": "deny", "reason": "이 역할의 도구·작업 폴더 범위를 벗어났다"}
-    repo = Path(data["repo"]).resolve()
+    repo = Path(data.get("runtime", data["repo"])).resolve()
     if Path(event.get("cwd") or "").resolve() != repo:
         return denied
     workspaces = event.get("workspacePaths")

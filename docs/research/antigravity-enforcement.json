@@ -52,6 +52,20 @@
       "trigger": "The CLI documents PreToolUse on tool execution. No supported 1.5.24 prompt-free trigger for this event was identified in the ACP, hooks or CLI references.",
       "references": ["https://antigravity.google/docs/hooks/", "https://antigravity.google/docs/cli/acp/", "https://antigravity.google/docs/cli/reference/"]
     },
+    "orca_guarded_worker": {
+      "cli_version": "1.5.24",
+      "entry": "ChatSession._antigravity_worker on an unelevated Windows account, in a disposable checkout with the installed subscription login. The normal message gate remains closed.",
+      "operation": "The app creates its private profile, fresh token and private job, acquires the checkout and executable lease and verifies the debug creation event before continuing each participant. Only the matching worker receives the HTTP grant. The console helper has its own image and invocation check.",
+      "account_and_model": "The signed-in worker reported 20 models, the same IDs as CLI discovery, and advertised image input. The provider started at gemini-4-neon-high. Setting gemini-4-neon-xhigh returned an empty success response followed by a session-specific config_option_update with family gemini-4-neon and thought_level xhigh. Selecting gemini-pro-orchestrator returned that model with no thought_level option.",
+      "retirement": "Fresh workers 44764 and 38884 completed the normal close and app cancellation fixtures. The bound grant retired, the private runtime was removed, the file journal matched its prelaunch contents, and user settings bytes matched. An intentionally different expected worker argument in the admission fixture refused the actual worker.",
+      "resume": "The no-prompt session's ID was submitted to session/load on a new worker with a fresh home, grant and lease. ACP returned -32002. The app reported the rejected resume without opening another session. A fixture verifies the readback path for an accepted load; a conversation containing model turns still needs a Windows-app check.",
+      "profile": "The user's enableTerminalSandbox key was missing during inspection. Explicit local setup restored false and repeated setup retained all four typed values. Discovery now has its own profile and temp directories. A transient update.lock sharing violation during quota discovery led to disabling the self-updater only in managed child environments and waiting for the query job to empty. This does not identify which process previously removed the key.",
+      "profile_reference": "https://antigravity.google/docs/cli/troubleshooting/",
+      "checks": "WIKI_AGY_WORKER_PREFLIGHT=1 python -m pytest -q -s tool/test_antigravity.py -k installed_worker_session_without_a_prompt",
+      "limits": "The actual worker and its subscription, session options and lifecycle were exercised. The four approved settings were installed and pinned in its private profile. A real PreToolUse decision, proof of all four settings in provider behavior, independent web/connector enforcement and Windows-app inference remain open.",
+      "model_prompts": 0,
+      "workflow_attempts_consumed": 0
+    },
     "new_and_resumed_dispatch_enabled": false,
     "model_attempts_consumed": 0
   },

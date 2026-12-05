@@ -8,11 +8,13 @@ import sys
 def main() -> None:
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
-    result = {"decision": "deny", "reason": "Antigravity 필수 세션 정책을 확인하지 못했다"}
+    denied = {"decision": "deny", "reason": "Antigravity 관리 세션 정책 검증 실패"}
+    result = denied
     try:
-        if os.environ.get("WIKI_AGENT_MANAGED") != "1":
+        managed = os.environ.get("WIKI_AGENT_MANAGED") == "1"
+        if not managed and not any(key in os.environ for key in ("WIKI_AGY_POLICY", "WIKI_AGY_POLICY_SHA256")):
             result = {"decision": "allow"}
-        else:
+        elif managed:
             from agent import antigravity
             event = json.load(sys.stdin)
             result = antigravity.decision(event, antigravity.loaded(os.environ))
@@ -22,7 +24,7 @@ def main() -> None:
                 stream.write(json.dumps({"tool": (event.get("toolCall") or {}).get("name"),
                                          "decision": result["decision"]}) + "\n")
     except Exception:
-        result = {"decision": "deny", "reason": "Antigravity 필수 세션 정책을 확인하지 못했다"}
+        result = denied
     print(json.dumps(result, ensure_ascii=False))
 
 
