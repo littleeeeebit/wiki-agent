@@ -151,9 +151,9 @@ class Windows:
             self.k.LocalFree(pointer)
 
     @contextmanager
-    def handle(self, path, access=RC | WD | 0x80, *, pin=True):
+    def handle(self, path, access=RC | WD | 0x80, *, share=3):
         path = Path(path).absolute()
-        handle = self.k.CreateFileW(str(path), access, 3 if pin else 7,
+        handle = self.k.CreateFileW(str(path), access, share,
                                     None, 3, 0x02200000, None)
         if handle == w.HANDLE(-1).value:
             failure = c.WinError(c.get_last_error())
@@ -174,6 +174,19 @@ class Windows:
         identity = c.create_string_buffer(24)
         self.check(self.k.GetFileInformationByHandleEx(handle, 18, identity, 24))
         return identity.raw.hex()
+
+    @contextmanager
+    def verified_image(self, path, expected_digest):
+        """Hold the hashed image against writes and replacement until the caller releases it."""
+        import msvcrt
+        # An attributes-only open does not enforce Windows data sharing restrictions.
+        with self.handle(path, access=0x80000000, share=1) as image:
+            with open(path, "rb") as stream:
+                if self.file_identity(msvcrt.get_osfhandle(stream.fileno())) != self.file_identity(image):
+                    raise ValueError("Gemini CLI 실행 파일 경로가 검증 중 변경됐습니다")
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected_digest:
+                    raise ValueError("Gemini CLI 실행 파일이 지정한 빌드와 다릅니다")
+            yield image
 
     def snapshot(self, handle):
         identity = self.file_identity(handle)
@@ -434,6 +447,7 @@ class Windows:
     def suspended(self, token, sid, job, argv, cwd, env, *, low_candidate=False):
         """Own the three ACP streams and a child atomically created in its lifetime job."""
         import msvcrt
+        from .antigravity_cli import BUILD_SHA256
 
         class Startup(c.Structure):
             _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
@@ -488,7 +502,7 @@ class Windows:
             environment = c.create_unicode_buffer("\0".join(f"{key}={value}" for key, value in sorted(
                 env.items(), key=lambda item: item[0].upper())) + "\0\0")
             command = c.create_unicode_buffer(subprocess.list2cmdline(argv))
-            with self.handle(argv[0], access=0x80) as image:
+            with self.verified_image(argv[0], BUILD_SHA256) as image:
                 with self.security(launch_sid=sid, access=0x1fffff, low=low_candidate, kernel=True) as security:
                     self.check(self.a.CreateProcessAsUserW(token, argv[0], command, c.byref(security),
                         c.byref(security), True, 0x08080404, environment, str(cwd),
@@ -708,7 +722,7 @@ class Leases:
                 if not self.directory.exists():
                     self.win.private_directory(self.directory)
                     created = True
-                with self.win.handle(self.directory, RC | 0x80, pin=True):
+                with self.win.handle(self.directory, RC | 0x80):
                     self.win.private(self.directory)
                     if created:
                         self.save({"version": 1, "leases": {}, "objects": {}})

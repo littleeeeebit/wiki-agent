@@ -32,6 +32,7 @@
       "model_prompts": 0
     },
     "orca_parent_invocation_check": {
+      "build_pinning": "Model and quota discovery now hold a Windows data-read handle with read-only sharing across hashing, suspended image and command-line verification, and exit. The restricted ACP parent uses the same pinned SHA-256 check before creation. A native fixture showed that an attributes-only handle permitted a write. With data-read access, both a write and a rename were refused until close and changed bytes failed the digest check. Discovery on the installed subscription returned 20 model IDs and four quota windows with zero prompts.",
       "role": "Common launch preflight",
       "cli_version": "1.5.24",
       "image_sha256": "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826",

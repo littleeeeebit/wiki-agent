@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import pytest
 
 import apply
-from agent import ChatSession, antigravity
+from agent import ChatSession, antigravity, antigravity_cli
 
 
 @pytest.fixture
@@ -117,7 +117,24 @@ int main(void) {
     return manager, runtime, sid, executable
 
 
-def test_file_lease_token_is_verified_before_the_child_starts(tmp_path):
+@pytest.mark.skipif(os.name != "nt", reason="Windows image sharing")
+def test_selected_build_is_pinned_until_the_verified_handle_closes(tmp_path):
+    from agent.antigravity_windows import Windows
+    win = Windows()
+    image = tmp_path / "fixture.bin"
+    image.write_bytes(b"approved")
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    with win.verified_image(image, digest):
+        with pytest.raises(PermissionError):
+            image.write_bytes(b"changed")
+        with pytest.raises(PermissionError):
+            image.rename(tmp_path / "previous.bin")
+    image.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="빌드"), win.verified_image(image, digest):
+        pytest.fail("An updated file matched the previous build")
+
+
+def test_file_lease_token_is_verified_before_the_child_starts(tmp_path, monkeypatch):
     if os.name != "nt":
         pytest.skip("Windows token and job fixture")
     from agent.antigravity_windows import RecoveryError, Windows
@@ -140,6 +157,10 @@ def test_file_lease_token_is_verified_before_the_child_starts(tmp_path):
         with pytest.raises(RecoveryError):
             win.check_launch_token(token, sid, low_candidate=True)
         arguments = [executable, "fixture path with spaces", 'embedded"quote', ""]
+        with pytest.raises(ValueError, match="빌드"), win.suspended(token, sid, job, arguments, runtime, dict(os.environ)):
+            pytest.fail("A different executable passed the installed build check")
+        assert win.job_empty(name)
+        monkeypatch.setattr(antigravity_cli, "BUILD_SHA256", hashlib.sha256(Path(executable).read_bytes()).hexdigest())
         with win.suspended(token, sid, job, arguments, runtime, dict(os.environ)) as (child, streams):
             assert child.pid and len(streams) == 3
             with pytest.raises(RecoveryError, match="differs from the selected invocation"):
@@ -150,8 +171,9 @@ def test_file_lease_token_is_verified_before_the_child_starts(tmp_path):
         assert win.job_empty(name)
 
 
-def test_low_launch_token_refuses_process_and_thread_rights_before_use(process_probe):
+def test_low_launch_token_refuses_process_and_thread_rights_before_use(process_probe, monkeypatch):
     manager, runtime, sid, executable = process_probe
+    monkeypatch.setattr(antigravity_cli, "BUILD_SHA256", hashlib.sha256(executable.read_bytes()).hexdigest())
     win = manager.win
     messages = queue.Queue()
     with win.launch_token(sid, low_candidate=True) as token, win.lifetime() as (name, job):

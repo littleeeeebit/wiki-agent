@@ -43,12 +43,37 @@ def configured_path() -> str | None:
 
 
 def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedProcess:
+    from .antigravity_windows import RecoveryError, Windows
+    if args not in (("models",), ("usage", "--json")):
+        raise ValueError("지원하지 않는 Gemini CLI 조회입니다")
     binary = executable(selected_path)
     keep = {"SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PATH",
             "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA"}
-    return subprocess.run([str(binary), *args], capture_output=True, stdin=subprocess.DEVNULL,
-                          env={k: v for k, v in os.environ.items() if k.upper() in keep}, cwd=binary.parent,
-                          timeout=15, **process.background_options())
+    env = {k: v for k, v in os.environ.items() if k.upper() in keep}
+    argv = [str(binary), *args]
+    win = Windows()
+    try:
+        with win.verified_image(binary, BUILD_SHA256) as image, subprocess.Popen(
+            argv, executable=str(binary), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, cwd=binary.parent, creationflags=subprocess.CREATE_NO_WINDOW | process.SUSPENDED,
+        ) as child:
+            job = None
+            try:
+                job = process.contained(child)
+                if not job:
+                    raise OSError("Gemini CLI 조회 프로세스를 격리하지 못했습니다")
+                win.check_process_image(int(child._handle), image)
+                win.check_command_line(int(child._handle), argv)
+                process.resumed(child)
+                stdout, stderr = child.communicate(timeout=15)
+                return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+            finally:
+                process.terminated(job)
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+    except RecoveryError as exc:
+        raise ValueError("Gemini CLI 조회 프로세스 검증 실패") from exc
 
 
 def models() -> list[dict]:
