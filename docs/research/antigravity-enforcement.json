@@ -580,7 +580,31 @@
       "affected_objects": ["C:/Users/dasdk", "C:/Users/dasdk/AppData", "C:/Users/dasdk/AppData/Local", "C:/Users/dasdk/AppData/Local/Temp"],
       "safe_recovery": "Removed exactly one known retired launch-SID deny ACE from each identified object after confirming the job was empty. Readback retained all other ACEs, object identities, inheritance, owner and group. Ordinary app effective access remained FILE_ALL_ACCESS on all four objects.",
       "unresolved": "The deleted journal held the original provenance of shared OWNER RIGHTS READ_CONTROL and original-owner READ_CONTROL|WRITE_DAC entries. Those entries remain rather than being guessed away. Exact pre-test descriptors cannot be certified from surviving evidence.",
-      "launch_behavior": "The private incident record names all affected objects and blocks new and resumed agy dispatch. It stores ACL recovery metadata, not profile contents or credentials."
+      "launch_behavior": "The private incident record names all affected objects and blocks new and resumed agy dispatch. It stores ACL recovery metadata, not profile contents or credentials.",
+      "owner_requested_provenance_search": {
+        "instruction": "Locate trusted evidence without requiring the owner to know its path",
+        "result": "No qualifying pre-acquisition descriptors found in the accessible sources checked; this is not proof that no backup exists",
+        "receipts": [
+          {"path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/provenance-search-ae4052997e7348089fc9e9431508bd94.json", "sha256": "74925d20e004537abf15c157d900f17e7eafa93e22d797bc6bb57baab463b762"},
+          {"path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/historical-record-search-07786184a7cf4df38003cbf3ff36f5a8.json", "sha256": "1ad8cb14c3fff5f930cabe8b6fdcb133d74b0b8bba4af072d524cb22f725c074"}
+        ],
+        "findings": [
+          "The original fixture journal remains absent. Five retained lease journals are empty and hold zero original descriptors",
+          "Filename searches in accessible current-user locations and identified local backup/archive folders found no qualifying journal or ACL backup",
+          "Standard File History configuration and standard Windows image-backup locations were absent. The local D: search index returned zero candidates; index coverage is unknown. A broader D: filename search stopped at its 45-second bound with no partial candidates",
+          "Two retained native task outputs identify affected file objects, but omit ordered DACL ACE lists. They cannot supply the missing pre-acquisition descriptors",
+          "Security audit-log access was denied. Shadow-copy CIM inventory failed; vssadmin refused the unelevated query. Restore-point CIM access was unavailable. No elevation or access bypass was attempted"
+        ],
+        "preservation_check": "Under the per-user lease lock, all four objects retained the incident-record volume/file IDs, owner, group, inheritance and ordered ACEs. Ordinary app access remained full. The retired job was empty and the incident journal listed zero active leases. These are preservation checks, not historical provenance.",
+        "incident_sha256_unchanged": "59e07179d064a670b5236ddfba35804ebae0afbde8754aaa440ade08aeb7f48a",
+        "acl_mutations": 0,
+        "inference_dispatches": 0,
+        "checks": [
+          {"command": "python -m pytest -q tool/test_antigravity.py -k recovery_incident", "result": "3 passed, 43 deselected in 0.32s"},
+          {"command": "python -m ruff check tool laya", "result": "All checks passed!"}
+        ],
+        "remaining_decision": "The owner cannot identify a backup path and the accessible search did not recover the required evidence. A supported recovery route or further owner decision is needed; uncertain shared ACEs remain untouched and both dispatch gates remain closed."
+      }
     },
     "proof_limits": [
       "No agy process, session/prompt, message, delegation or paid workflow was dispatched by these Windows fixtures",
