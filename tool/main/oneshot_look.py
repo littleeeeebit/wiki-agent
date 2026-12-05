@@ -260,7 +260,10 @@ def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = 
                     pass
             if proc.poll() is not None or time.monotonic() > deadline:
                 log.seek(0)
-                raise ValueError(f"`live_cmd` 가 {url}/ 에 앱을 띄우지 못했다 ({proc.poll()}) — {log.read()[-600:]}")
+                code = proc.poll()   # None: still running at the deadline, a first build for instance
+                why = f"{READY_SECONDS}초 안에 응답하지 않았다 — 명령은 아직 실행 중이었다 (첫 빌드가 길 수 있다)" \
+                    if code is None else f"명령이 먼저 끝났다 (종료 코드 {code})"
+                raise ValueError(f"`live_cmd` 가 {url}/ 에 앱을 띄우지 못했다 — {why}\n\n{log.read()[-600:]}")
             time.sleep(0.5)
         yield url
     finally:

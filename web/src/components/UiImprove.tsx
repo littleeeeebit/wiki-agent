@@ -107,8 +107,7 @@ function Report({ run, widths, korean, working, onAct }: {
         {run.state === 'stopped' && run.phase in PHASE && run.phase !== 'confirm' && run.phase !== 'done' &&
           <Btn disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/resume`)}>재개</Btn>}
       </div>
-      {run.state === 'stopped' && run.stopped && <p className="mt-2 whitespace-pre-wrap break-words text-destructive">
-        {run.stopped.detail || run.stopped.reason}</p>}
+      {run.state === 'stopped' && run.stopped && <Stopped text={run.stopped.detail || run.stopped.reason} />}
       {run.base && <p className="mt-2 text-faint">기준 커밋 <span className="font-mono">{run.base.slice(0, 12)}</span>
         {run.branch && ` · ${run.branch}`}</p>}
     </div>
@@ -122,6 +121,19 @@ function Report({ run, widths, korean, working, onAct }: {
       task={run.task} />}
     {(run.screens ?? []).map((s) => <ScreenReport key={s.path} screen={s} widths={widths} t={t} />)}
   </section>
+}
+
+/** Why the run stopped: its first line, the command's own output folded under it. */
+function Stopped({ text }: { text: string }) {
+  const [head, ...rest] = text.split('\n')
+  const log = rest.join('\n').trim()
+  return <div className="mt-2 break-words text-destructive">
+    <p>{head}</p>
+    {log && <details className="mt-1 text-muted-foreground">
+      <summary className="cursor-pointer">자세히</summary>
+      <pre className="mt-1 whitespace-pre-wrap font-mono text-[11.5px]">{log}</pre>
+    </details>}
+  </div>
 }
 
 /** The model's proposal, as the person leaves it: one command, one screen a line as `name | path`. */

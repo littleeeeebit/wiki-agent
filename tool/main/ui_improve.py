@@ -36,6 +36,7 @@ from . import oneshot_look, refactor, refactor_survey, runtime, specs
 from .query import ROOT, _lock, current_repo
 
 RUNS = RAW / "ui" / "runs"
+CARGO = RAW / "ui" / "cargo"   # one Cargo build folder per project and workspace, shared by its worktrees
 REQUEST = refactor.REQUEST
 WIDTHS = (320, 375, 414, 768, 1024, 1280, 1440, 1920)   # Hallmark's `sloplint-render.mjs`
 HEIGHT = 800
@@ -276,6 +277,41 @@ def installed(repo: Path, path: Path) -> None:
         src, dst = repo / parent / "node_modules", path / parent / "node_modules"
         if src.is_dir() and not dst.exists():
             shutil.copytree(src, dst, symlinks=False)
+    for link in targets(path):
+        if not link.exists():   # a real folder from before the cache is left as it is
+            shared = CARGO / repo.name / ("--".join(link.parent.relative_to(path).parts) or "root")
+            shared.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(shared), str(link))
+            else:
+                link.symlink_to(shared, target_is_directory=True)
+
+
+def targets(path: Path) -> list[Path]:
+    """The Cargo build folder `target` beside each tracked `Cargo.lock` of the worktree `path`. Each is a link to
+    the project's shared folder under `CARGO` (`installed`), so only the first worktree compiles the dependencies: on
+    2026-12-06 a candidate of video-translate-overlay-2 compiled its whole crate from an empty `target` past
+    `oneshot_look.READY_SECONDS`. Not `CARGO_TARGET_DIR`: its `scripts/live.mjs` runs `target/debug/vto-web.exe`."""
+
+    listed = specs.sh(["git", "ls-files", "--", "Cargo.lock", "*/Cargo.lock"], path, 60)
+    if listed.returncode:
+        raise refactor.Stop("worktree", f"`{path}` 의 파일 목록을 읽지 못했다 — {listed.stderr[-300:]}")
+    return [path / Path(p).parent / "target" for p in listed.stdout.splitlines()]
+
+
+def dropped(repo: Path, path: Path) -> None:
+    """The worktree `path` removed, each shared build folder's link first: a forced worktree removal follows a
+    junction and would empty the shared folder."""
+
+    from common import build_cache
+
+    if not path.exists():
+        return
+    for link in targets(path):
+        if build_cache.linked(link):
+            build_cache.unlinked(link)
+    specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
 
 
 def removed(repo: Path, rid: str) -> None:
@@ -285,8 +321,7 @@ def removed(repo: Path, rid: str) -> None:
 
     ui_live.stop(rid)
     for path in [place(repo, rid), *worktree_home(repo).glob(f"ui-cand-{rid}-*")]:
-        if path.exists():
-            specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
+        dropped(repo, path)
 
 
 def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = (), where: Path | None = None,
@@ -341,6 +376,10 @@ def opened(w: Worker, path: Path, command: str):
 
     from playwright.sync_api import sync_playwright
 
+    from . import ui_live
+
+    if targets(path):   # its build would overwrite the binary a live app of another worktree runs from the shared folder
+        ui_live.elsewhere(w.repo, path)
     try:
         with tempfile.TemporaryDirectory() as data, sync_playwright() as p:
             browser = p.chromium.launch(headless=False)

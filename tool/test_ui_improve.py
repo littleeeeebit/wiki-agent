@@ -169,3 +169,22 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         done = web.put("/api/ui/runs/run-0001/profile", json=profile).json()
         assert done["phase"] == "shoot" and done["profile"]["routes"] == profile["routes"] and launch.call_count == 2
         assert web.put("/api/ui/runs/run-0001/profile", json=profile).status_code == 409
+
+
+def test_worktrees_share_one_cargo_build_folder_that_outlives_each_worktree(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    (repo / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "lock"],
+                   check=True)
+    monkeypatch.setattr(ui_improve, "CARGO", tmp_path / "cargo")
+    trees = [tmp_path / "wt-1", tmp_path / "wt-2"]
+    for tree in trees:
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(tree)], check=True)
+        ui_improve.installed(repo, tree)
+    (trees[0] / "target" / "built.rlib").write_text("x", encoding="utf-8")
+    assert (trees[1] / "target" / "built.rlib").read_text(encoding="utf-8") == "x"   # one folder, seen from both
+    for tree in trees:
+        ui_improve.dropped(repo, tree)
+        assert not tree.exists()
+    assert (tmp_path / "cargo" / repo.name / "root" / "built.rlib").exists()   # removing a worktree never empties it
