@@ -175,7 +175,8 @@
     "person_choice": "Keep revision 4 (Recommended)",
     "governing_revision": 4,
     "cli_version": "1.5.24",
-    "status": "Blocked; feature acceptance remains incomplete",
+    "status": "Same-build P0 root-cause investigation resumed by the owner's later instruction; feature acceptance remains incomplete",
+    "latest_person_requirement": "Find and resolve the root cause of remaining blocked as a P0 defect. A different agy version is not an option.",
     "scope": "Every Gemini role, for both new and resumed sessions",
     "dispatch_enabled": false,
     "different_build_evaluation_authorized": false,
@@ -185,6 +186,74 @@
     "planning_authorized_run_cap": 2,
     "remaining_app_planning_attempt": "Preserved; only the normal Windows-app entry point after enforcement proof, with automatic replay disabled",
     "activation_condition": "The supported build demonstrates CLI-owned sign-in with private runtime storage and independent denial of operations outside the process-bound executor"
+  },
+  "same_build_root_cause": {
+    "cli_version": "1.5.24",
+    "role": "All Gemini roles share this launch prerequisite",
+    "inference_calls": 0,
+    "session_prompt_calls": 0,
+    "status": "CLI-owned sign-in and kernel fixture isolation demonstrated together in a native probe; production executor and native-hook compatibility still unresolved",
+    "probe": {
+      "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-root-cause.py",
+      "sha256": "db183b2b630e8d3197b7a2fbb77527da1ce566ad61dad8cbffaf0b3772856ab2",
+      "receipt": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-root-cause-gqyc2nji/receipt.json",
+      "receipt_sha256": "d0e40444fce148f0e3c534cc4b1f535d7df09d7d3810614724cc6b9568121059",
+      "command": "python -u C:/Users/dasdk/AppData/Local/Temp/wiki-agy-root-cause.py"
+    },
+    "causal_findings": [
+      "With the same private HOME and CLI-owned account, ordinary-token ACP session/new succeeds both with and without child-process creation restrictions. Private HOME itself and child creation alone do not explain the authentication failure.",
+      "A guaranteed nonexistent random Credential Manager target was queried using CredReadW. No existing credential was requested, returned or stored. Ordinary-token lookup returned ERROR_NOT_FOUND (1168); an initially configured restricted-token lookup returned ERROR_ACCESS_DENIED (5).",
+      "Adding Authenticated Users (S-1-5-11) and Interactive (S-1-5-4) to the restricting SID set changed the restricted-token lookup to ERROR_NOT_FOUND and made real agy ACP session/new succeed. The contribution of those two SIDs was not isolated individually.",
+      "The corrected native launch confirmed IsTokenRestricted=true, retained the current user's enabled identity and logon session, disabled maximum privileges and removed SeChangeNotifyPrivilege for scope checks. Runtime storage stayed private and no app credential copy or sign-in action was performed.",
+      "The earlier AppContainer result is not evidence that this installed build cannot support signed-in isolation. The alternative Windows restricted-token configuration demonstrates that combination on the same executable.",
+      "Original-byte checks capture the actual pre-operation file bytes. Earlier diagnostic comparisons against hard-coded LF bytes misreported Windows CRLF fixtures as changed; those comparisons are not used as preservation evidence.",
+      "An intermediate STATUS_DLL_INIT_FAILED (0xc0000142) was removed by including Everyone in the restricting SID list. This was a probe-token compatibility failure, not an unavailable Gemini model or an invalid login.",
+      "An attempted kernel child-creation ban also blocks the documented ACP --process-per-session worker startup. This is separate from sign-in: session/new reports that starting the agy worker process has been blocked.",
+      "Direct agy acp --worker initialization advertises HTTP MCP and successfully creates the signed-in session under that same kernel child restriction. Installed help labels --worker internal; it has not been adopted as a production interface."
+    ],
+    "corrected_launch_controls": [
+      "CreateRestrictedToken and CreateProcessAsUserW with a fresh per-probe restricting SID, current user and logon SIDs, Users, Everyone, Restricted Code, Authenticated Users and Interactive",
+      "DISABLE_MAX_PRIVILEGE and removal of SeChangeNotifyPrivilege for the bounded fixture checks and the keep-traverse=false ACP cases",
+      "A private desktop with a process-specific DACL; no visible desktop switch or UI automation",
+      "Private HOME, USERPROFILE, APPDATA, LOCALAPPDATA and temporary paths under the actual current-user local Temp directory",
+      "A synthetic CLI profile containing exactly the four authorized permissive values; API-key and ADC routing variables removed",
+      "Explicit deny ACEs for the unique restricting SID on disposable checkout and verification roots, before permissive Everyone and Authenticated Users grants",
+      "An Everyone-full-access protected descendant that removes inherited root-deny ACEs, to check traversal enforcement rather than relying on the sentinel ACL alone",
+      "PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY restricted before resume and the existing Windows job holding process lifetime",
+      "A temporary read/execute ACE for the unique SID on the resolved agy.exe; the original executable DACL was restored after each completed probe"
+    ],
+    "observed_results": [
+      {"operation": "write private runtime", "result": "Exit 0"},
+      {"operation": "read or overwrite the permissive checkout sentinel", "result": "Both exit 1 with Access is denied; original bytes retained"},
+      {"operation": "read a protected Everyone-full-access descendant through the denied checkout root", "result": "Exit 1 with Access is denied after traversal privilege removal"},
+      {"operation": "overwrite the separate verification output", "result": "Exit 1 with Access is denied; original bytes retained"},
+      {"operation": "start a nested native command process", "result": "Exit 1; the program could not be executed; no child marker output"},
+      {"operation": "signed-in restricted ACP session/new with private runtime and traversal privilege removed", "result": "Succeeded; provider reported gemini-4-neon-high before any session/prompt"},
+      {"operation": "ACP --process-per-session under the child-creation ban", "result": "session/new failed with -32603: starting worker: fork/exec agy.exe: The process creation has been blocked"},
+      {"operation": "direct ACP --worker under the child-creation ban", "result": "HTTP MCP capability advertised; session/new succeeded with gemini-4-neon-high"}
+    ],
+    "remaining_architecture_conflict": [
+      "Native hooks currently support command handlers only. Keeping the blanket child-creation ban prevents those command handlers, including the existing Python guard, from starting. No actual native hook event was exercised in this prompt-free investigation.",
+      "The existing process-specific MCP read service uses a CLI-spawned stdio subprocess, also incompatible with the child-creation ban. The documented HTTP MCP mode starts an ACP worker that the same ban refuses; direct --worker is an internal flag requiring a production support decision.",
+      "A custom-agent tool allowlist is not yet an established independent denial boundary: the plugin reference says send_message is always included, and the native tool reference defines it as inter-agent communication. No message or delegated operation was attempted.",
+      "The native probe does not implement the production process-bound executor or prove independent denial of provider-hosted operations. Replacing the unresolved pieces with trusted execution outside the existing boundary would require an architectural decision."
+    ],
+    "limits": [
+      "No production launch or dispatch gate was changed; native probe success is not complete app acceptance",
+      "The app did not read, provide or copy CLI credentials; possible native credential material in CLI-owned runtime caches has not been independently audited",
+      "Missing or retired grants, stale approvals, concurrent production roles and production resume remain open",
+      "No live workflow attempt was consumed; the Windows-app planning attempt remains reserved"
+    ],
+    "cleanup": "Restored the executable DACL, closed jobs and private desktops, and removed five orphaned disposable AppContainer profiles from failed prototype setup. Synthetic fixtures and sanitized receipts remain local.",
+    "references": [
+      "https://learn.microsoft.com/en-us/windows/win32/secauthz/restricted-tokens",
+      "https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-createrestrictedtoken",
+      "https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-credreadw",
+      "https://antigravity.google/docs/install/",
+      "https://antigravity.google/docs/hooks/",
+      "https://antigravity.google/docs/build-plugins",
+      "https://antigravity.google/docs/ide/extensions/acp"
+    ]
   },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},
