@@ -1,0 +1,1 @@
+oneshot_build.judged_turn gives terminal.checked the build turn's terminal-report before normal completion checks. oneshot_build.built also accepts a pre-gate-diagnostic request through diagnostic.build_report; a previously rejected build ID no longer prevents another diagnostic or completion attempt.

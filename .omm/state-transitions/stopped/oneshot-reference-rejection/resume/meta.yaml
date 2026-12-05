@@ -1,0 +1,10 @@
+created: 2026-12-05T13:41:01.748Z
+updated: 2026-12-05T13:41:01.749Z
+update_count: 1
+last_field: description
+kind: nested-class
+title: resume
+children: []
+parentPath:
+  - stopped
+  - oneshot-reference-rejection

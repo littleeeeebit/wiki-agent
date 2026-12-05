@@ -783,7 +783,7 @@ def resume(repo: str) -> dict:
         if not o.get("stopped") or o.get("working"):
             raise HTTPException(409, "멈춘 단계가 아니다")
         from . import oneshot_reference_result as terminal
-        if o["stopped"].get("reason") in (terminal.OUTCOME, "result_kept", "design_input"):
+        if o["stopped"].get("reason") in ("result_kept", "design_input"):
             return view(spec)
         if o["stopped"].get("reason") == "maintenance":
             from . import update

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -75,7 +76,7 @@ def test_terminal_rejection_survives_restart_duplicate_and_false_success(field, 
     assert result["checks"] == {"R112": "terminal_rejected", "T156": "failed", "ordinary_gate": "not_run", "T129": "not_run"}
     assert result["reference_consumed"] == 1 and result["wesep_consumed"] == 0
     oneshot_spec.recover()
-    assert oneshot_spec.resume(repo)["oneshot"]["terminal_result"] == result
+    assert spec()["oneshot"]["terminal_result"] == result
     success = '```done-report\n{"items":[{"item":"R112","pass":true}]}\n```'
     for text in (final, final + "\n" + success, success):
         assert oneshot_build.judged_turn(tree, run, spec(), text, "build", None, "") is None
@@ -109,6 +110,16 @@ def test_packaged_terminal_report_checks_the_retained_approval_digest(field, mon
         terminal.report(tree, spec)
 
 
+def test_recorded_execution_history_is_valid_without_spending_a_right(field):
+    tree, reference, _ = field
+    ledger = diagnostic.load(reference)
+    save(reference, {**ledger, "state": "recorded"})
+    record = Path(ledger["record_path"])
+    save(record, {**diagnostic.load(record), "ledger_sha256": diagnostic.digest(reference)})
+    result = terminal.report(tree, oneshot_spec.spec_of("budget"))
+    assert result["outcome"] == terminal.OUTCOME and result["reference_ledger_sha256"] == diagnostic.digest(reference)
+
+
 def test_saved_rejection_opens_design_review_once_and_carries_project_evidence(field, monkeypatch):
     tree, reference, calls = field
     before = reference.read_bytes(), calls.read_bytes()
@@ -129,7 +140,7 @@ def test_saved_rejection_opens_design_review_once_and_carries_project_evidence(f
     assert before == (reference.read_bytes(), calls.read_bytes())
 
 
-def test_new_rejection_retains_the_previous_receipt_and_blocks_old_build_replay(field, monkeypatch):
+def test_new_rejection_retains_history_and_allows_another_attempt_of_the_same_build(field, monkeypatch):
     tree, _, _ = field
     first = terminal.report(tree, oneshot_spec.spec_of("budget"))
     terminal.close("budget", first)
@@ -140,6 +151,65 @@ def test_new_rejection_retains_the_previous_receipt_and_blocks_old_build_replay(
     o = terminal.close("budget", second)["oneshot"]
     assert o["terminal_history"] == [first] and o["terminal_result"] == second
     assert o["tell_pending"][0]["review_key"] == second["evidence_sha256"]
-    assert diagnostic.rejected_build(tree, o)
+    third = {**second, "evidence_sha256": "f" * 64}
+    assert terminal.close("budget", third)["oneshot"]["terminal_history"] == [first, second]
+
+
+def test_explicit_resume_preserves_the_rejection_and_starts_a_new_build_turn(field, monkeypatch):
+    tree, reference, calls = field
+    before = reference.read_bytes(), calls.read_bytes()
+    result = terminal.report(tree, oneshot_spec.spec_of("budget"))
+    terminal.close("budget", result)
+    started = []
+    monkeypatch.setattr(oneshot_build, "resume", lambda repo: started.append(repo))
+    o = oneshot_spec.resume("budget")["oneshot"]
+    assert started == ["budget"] and o["working"] == "build" and o["stopped"] is None
+    assert o["terminal_result"] == result and before == (reference.read_bytes(), calls.read_bytes())
+
+
+@pytest.mark.parametrize("attempt", [False, True])
+def test_latest_selection_rejection_uses_its_receipt_and_preserves_the_acquisition(field, attempt):
+    tree, reference, calls = field
+    before = reference.read_bytes(), calls.read_bytes()
+    spec = oneshot_spec.spec_of("budget")
+    original = terminal.report(tree, spec)
+    terminal.close("budget", original)
+    candidate, pins = "c" * 40, spec["oneshot"]["tests_head"]
+    folder = diagnostic.oneshot_measure_app.folder(spec) / "agent/results/background-repair/gate" / candidate / pins
+    if attempt:
+        folder /= "attempts/" + "d" * 32
+    reason = "ReferenceAcquisitionRejected: a word is uncertain"
+    source = diagnostic.load(diagnostic.RANGES)["source_sha256"]
+    plan = dict(selection_build_id=original["build_id"], selection_pins=pins, source_sha256=source,
+                selected={"revision": 2}, candidate_span={"start_sample": 1, "end_sample": 10})
+    evidence = folder / "producer/smoke/work/recovery-enrollments/retained-selection/rejected.json"
+    save(evidence, {**plan, "plan": plan, "source_kind": "retained_reference_selection", "decision": "rejected",
+                    "complete": False, "reasons": [reason], "failed_checks": [reason],
+                    "acquisition_record_path": original["evidence"], "acquisition_record_sha256": original["evidence_sha256"],
+                    "acquisition_ledger_sha256": original["reference_ledger_sha256"]})
+    previous = diagnostic.oneshot_measure_app.folder(spec) / "agent/results/background-repair/gate" / original["candidate"] / pins
+    proof = folder / "producer/diagnostic.json"
+    observed = diagnostic.load(previous / "producer/diagnostic.json")
+    save(proof, {**observed, "candidate": {"candidate_id": candidate, "build_id": original["build_id"]}})
+    receipt = diagnostic.load(previous / "completed.json")
+    save(folder / "completed.json", {**receipt, "head": candidate, "diagnostic_sha256": diagnostic.digest(proof),
+                                   "verdict": {**receipt["verdict"], "head": candidate,
+                                               "tail": reason + "\nthe gate was not started"}})
+    handoff = diagnostic.load(tree / terminal.HANDOFF)
+    latest = dict(candidate=candidate, outcome=terminal.OUTCOME, build_id=original["build_id"], pins=pins, reason=reason,
+                  source_sha256=source, evidence={"path": str(evidence), "sha256": diagnostic.digest(evidence)},
+                  diagnostic={"path": str(proof), "sha256": diagnostic.digest(proof)})
+    save(tree / terminal.HANDOFF, {**handoff, "field_result": latest})
+    request = dict(target="R112", candidate=candidate, outcome=terminal.OUTCOME)
+    result = terminal.report(tree, spec, request)
+    assert result["candidate"] == candidate and result["reason"] == reason
+    assert result["evidence"] == str(evidence.resolve())
+    assert terminal.close("budget", result)["oneshot"]["terminal_history"] == [original]
+    assert before == (reference.read_bytes(), calls.read_bytes())
     with pytest.raises(ValueError):
-        terminal.close("budget", first)
+        terminal.report(tree, spec, {**request, "candidate": original["candidate"]})
+    save(evidence, {**diagnostic.load(evidence), "selection_pins": "e" * 40})
+    latest["evidence"]["sha256"] = diagnostic.digest(evidence)
+    save(tree / terminal.HANDOFF, {**handoff, "field_result": latest})
+    with pytest.raises(ValueError):
+        terminal.report(tree, spec, request)

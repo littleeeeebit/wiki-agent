@@ -86,5 +86,12 @@
   "state-transitions/ready",
   "state-transitions/review",
   "state-transitions/stopped",
+  "state-transitions/stopped/oneshot-reference-rejection",
+  "state-transitions/stopped/oneshot-reference-rejection/build",
+  "state-transitions/stopped/oneshot-reference-rejection/diagnostic",
+  "state-transitions/stopped/oneshot-reference-rejection/result",
+  "state-transitions/stopped/oneshot-reference-rejection/resume",
+  "state-transitions/stopped/oneshot-reference-rejection/review",
+  "state-transitions/stopped/oneshot-reference-rejection/screen",
   "state-transitions/work"
 ]

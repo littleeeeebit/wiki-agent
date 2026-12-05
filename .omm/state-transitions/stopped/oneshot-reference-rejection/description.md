@@ -1,0 +1,1 @@
+For the pinned vtuber-ko-dub one-shot, a rejected R112 reference leaves the build stopped with a retained terminal result. The owner can request design reconsideration or explicitly resume the build; a retry preserves earlier results, diagnostic receipts, and call history.

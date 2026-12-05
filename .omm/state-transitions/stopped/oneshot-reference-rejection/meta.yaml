@@ -1,0 +1,15 @@
+created: 2026-12-05T13:41:00.414Z
+updated: 2026-12-05T13:41:00.592Z
+update_count: 2
+last_field: diagram
+kind: nested-class
+title: oneshot-reference-rejection
+children:
+  - build
+  - diagnostic
+  - result
+  - resume
+  - review
+  - screen
+parentPath:
+  - stopped

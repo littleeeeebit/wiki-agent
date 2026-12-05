@@ -161,7 +161,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       <Btn disabled={busy || !!o.tell_pending?.length}
         onClick={() => void act(() => api.designReview(repo, view.design_review!, true))}>현재 결과로 종료</Btn>
     </>}
-    {!view.design_review && !view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'terminal_rejected', 'result_kept', 'design_input'].includes(view.stopped?.reason ?? '') && (
+    {!view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'result_kept', 'design_input'].includes(view.stopped?.reason ?? '') && (
       <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}
     {switching}
   </>

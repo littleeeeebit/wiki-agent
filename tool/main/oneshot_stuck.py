@@ -155,7 +155,7 @@ def queue_review(spec: dict, key: str) -> None:
     if prior:
         evidence += "\nDesign items changed in previous reviews: " + json.dumps(prior)
     text = ("Reconsider the design using this failed attempt and the prior design reviews. Preserve the original "
-            "verdicts and spent authorizations. Use retained evidence first. Revise only within the approved scope. "
+            "verdicts and execution history. Retries do not consume an authorization allowance. Use retained evidence first. Revise only within the approved scope. "
             "If another input or authorization is necessary, leave the design intact.\n\n" + evidence)
     word = {"text": text, "ts": time.time(), "stage": o["stage"], "review_key": key, "contract": True}
     oneshot_spec.saved(repo, oneshot={"tell_pending": [*(o.get("tell_pending") or []), word]})
