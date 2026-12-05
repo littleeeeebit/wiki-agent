@@ -8,10 +8,6 @@ import sys
 def main() -> None:
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
-    if sys.argv[1:] == ["--reads"]:
-        from agent import antigravity
-        antigravity.serve_reads(os.environ, sys.stdin, sys.stdout)
-        return
     result = {"decision": "deny", "reason": "Antigravity 필수 세션 정책을 확인하지 못했다"}
     try:
         if os.environ.get("WIKI_AGENT_MANAGED") != "1":

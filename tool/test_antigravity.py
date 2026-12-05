@@ -1,10 +1,13 @@
 """Native failure-path acceptance remains open; these checks never start agy."""
 
-import io
+import hashlib
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -112,6 +115,7 @@ def test_healthy_guard_denies_native_messaging_and_delegation_for_every_grant(
                        model="agy:gemini-example")
     try:
         held = chat._bind_antigravity()
+        assert held.data["bypass"] is (write and bypass)
         env = {**os.environ, **held.env, "WIKI_AGENT_MANAGED": "1"}
         for tool in ("send_message", "invoke_subagent", "define_subagent", "manage_subagents"):
             result = subprocess.run([sys.executable, str(antigravity.GUARD)],
@@ -133,19 +137,17 @@ def test_only_the_process_bound_read_server_receives_the_native_read_grant(tmp_p
             "ServerName": held.server, "ToolName": "repo_read"}), held.data)["decision"] == "auto_approve"
 
 
-def test_coding_and_verification_have_distinct_write_roots(tmp_path):
+def test_coding_and_verification_cannot_execute_through_native_tools(tmp_path):
     repo, artifacts = tmp_path / "repo", tmp_path / "verification"
     repo.mkdir()
     artifacts.mkdir()
-    for writing, verification, target, expected in (
-        (True, None, repo / "code.py", "force_ask"),
-        (True, None, tmp_path / "outside.py", "deny"),
-        (False, artifacts, repo / "code.py", "deny"),
-        (False, artifacts, artifacts / "result.json", "force_ask"),
-        (True, None, repo / ".agents/hooks.json", "deny"),
-    ):
-        with antigravity.Policy(repo, "Read,Glob,Grep,Edit,Write", writing, verification) as held:
-            assert antigravity.decision(event(repo, "edit_file", {"Path": str(target)}), held.data)["decision"] == expected
+    for writing, verification in ((True, None), (False, artifacts)):
+        with antigravity.Policy(repo, "Read,Glob,Grep,Edit,Write,WebSearch,WebFetch", writing, verification,
+                                 bypass=True) as held:
+            assert held.data["bypass"] is writing
+            for target in (repo / "code.py", tmp_path / "outside.py", artifacts / "result.json", repo / ".agents/hooks.json"):
+                assert antigravity.decision(event(repo, "edit_file", {"Path": str(target)}), held.data)["decision"] == "deny"
+            assert antigravity.decision(event(repo, "search_web", {"query": "fixture"}), held.data)["decision"] == "deny"
 
 
 def test_missing_policy_returns_native_denial_and_never_leaks_its_exception(tmp_path):
@@ -158,23 +160,170 @@ def test_missing_policy_returns_native_denial_and_never_leaks_its_exception(tmp_
     assert not result.stderr and "absent" not in result.stdout
 
 
-def test_app_served_reads_use_the_tracked_inventory_and_recheck_the_policy(tmp_path):
+HTTP_CLIENT = '''import http.client,json,sys,urllib.parse
+for line in sys.stdin:
+    given=json.loads(line)
+    config=given['config']; url=urllib.parse.urlsplit(config['url'])
+    headers={h['name']:h['value'] for h in config['headers']}
+    headers.update(given.get('headers',{})); headers.setdefault('Content-Type','application/json')
+    client=http.client.HTTPConnection(url.hostname,url.port,timeout=4)
+    try:
+        client.request('POST',url.path,body=json.dumps(given['request']).encode('utf-8'),headers=headers)
+        response=client.getresponse(); body=response.read()
+        print(json.dumps({'status':response.status,'body':json.loads(body) if body else None}),flush=True)
+    finally:
+        client.close()
+'''
+
+
+@pytest.fixture
+def http_client():
+    if os.name != "nt":
+        pytest.skip("The executor checks Windows process handles and TCP ownership")
+    clients = []
+
+    def create():
+        proc = subprocess.Popen([sys.executable, "-u", "-c", HTTP_CLIENT], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace")
+        replies = queue.Queue()
+
+        def read():
+            for line in proc.stdout:
+                replies.put(json.loads(line))
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        clients.append((proc, reader))
+
+        def ask(config, method="tools/list", params=None, headers=None):
+            request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+            proc.stdin.write(json.dumps({"config": config, "request": request, "headers": headers or {}}) + "\n")
+            proc.stdin.flush()
+            return replies.get(timeout=6)
+
+        return proc, ask
+
+    yield create
+    for proc, reader in clients:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        reader.join(timeout=1)
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+def test_http_executor_reads_are_process_bound_and_recheck_the_grant(tmp_path, http_client):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
     (tmp_path / "known.txt").write_text("distinctive source detail", encoding="utf-8")
     (tmp_path / ".env").write_text("PRIVATE_TEST_VALUE", encoding="utf-8")
     subprocess.run(["git", "-C", str(tmp_path), "add", "known.txt", ".env"], check=True, capture_output=True)
+    proc, ask = http_client()
     with antigravity.Policy(tmp_path, "Read,Glob,Grep", False, None) as held:
-        source = "\n".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {
-            "name": "repo_read", "arguments": {"path": name}}}) for i, name in enumerate(("known.txt", ".env")))
-        output = io.StringIO()
-        antigravity.serve_reads(held.env, io.StringIO(source), output)
-        responses = [json.loads(line) for line in output.getvalue().splitlines()]
-        assert "distinctive source detail" in responses[0]["result"]["content"][0]["text"]
-        assert "error" in responses[1] and "PRIVATE_TEST_VALUE" not in output.getvalue()
-        held.path.unlink()
-        output = io.StringIO()
-        antigravity.serve_reads(held.env, io.StringIO(source), output)
-        assert all("error" in json.loads(line) for line in output.getvalue().splitlines())
+        with pytest.raises(ValueError):
+            held.bind(proc.pid, int(proc._handle))
+        config = held.listen()
+        assert ask(config)["status"] == 403
+        with pytest.raises(ValueError):
+            held.bind(proc.pid + 1, int(proc._handle))
+        held.bind(proc.pid, int(proc._handle))
+        assert ask(config, "initialize", {"protocolVersion": "2025-03-26"})["body"]["result"]["protocolVersion"] == "2025-03-26"
+        assert {t["name"] for t in ask(config)["body"]["result"]["tools"]} == set(antigravity.READ_GRANTS)
+        for path in ("known.txt", ".env", "../outside.txt"):
+            result = ask(config, "tools/call", {"name": "repo_read", "arguments": {"path": path}})
+            if path == "known.txt":
+                assert "distinctive source detail" in result["body"]["result"]["content"][0]["text"]
+            else:
+                assert "error" in result["body"] and "PRIVATE_TEST_VALUE" not in json.dumps(result)
+        assert ask(config, headers={"Authorization": "Bearer wrong"})["status"] == 403
+        assert ask(config, headers={"Origin": "http://localhost"})["status"] == 403
+        assert ask(config, headers={"X-Forwarded-For": "127.0.0.1"})["status"] == 403
+        assert ask(config, headers={"Host": "another.invalid"})["status"] == 403
+        for headers in ({"Content-Type": "text/plain"}, {"Content-Length": "0"}, {"Transfer-Encoding": "chunked"}):
+            assert ask(config, headers=headers)["status"] == 400
+        held.path.write_text("{}", encoding="utf-8")
+        assert ask(config)["status"] == 403
+
+
+def test_http_grant_cannot_be_transferred_to_another_process_or_replacement(tmp_path, http_client):
+    one, first = http_client()
+    two, second = http_client()
+    with antigravity.Policy(tmp_path, "Read", False, None) as original:
+        old = original.listen()
+        original.bind(one.pid, int(one._handle))
+        assert first(old)["status"] == 200
+        assert second(old)["status"] == 403
+        original.retire()
+        assert first(old)["status"] == 403
+        assert not original.path.exists()
+        with antigravity.Policy(tmp_path, "Grep", False, None) as replacement:
+            new = replacement.listen()
+            replacement.bind(two.pid, int(two._handle))
+            assert first(new)["status"] == 403
+            old_auth = {h["name"]: h["value"] for h in old["headers"]}
+            assert second(new, headers=old_auth)["status"] == 403
+            assert [t["name"] for t in second(new)["body"]["result"]["tools"]] == ["repo_grep"]
+            assert "error" in second(new, "tools/call", {"name": "repo_read", "arguments": {"path": "known.txt"}})["body"]
+            assert "error" in second(new, "tools/call", {"name": "write_file", "arguments": {"Path": "unchanged.txt", "Content": "changed"}, "approved": True})["body"]
+            bound = replacement._process
+            two.kill()
+            two.wait(timeout=5)
+            assert not bound.alive()
+            assert first(new)["status"] == 403
+        original.close()
+        assert original._thread is None and original._http is None and original._process is None
+        with pytest.raises(OSError):
+            import socket
+            with socket.create_connection(("127.0.0.1", urlsplit(old["url"]).port), timeout=1):
+                pass
+
+
+def test_http_executor_serves_supplied_diff_and_pinned_evidence(tmp_path, http_client):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text("pinned fixture", encoding="utf-8")
+    antigravity.read_tools.save_diff(tmp_path, "diff --git a/a.py b/a.py\n+distinct diff detail\n")
+    proc, ask = http_client()
+    with antigravity.Policy(tmp_path, "Read", False, None,
+                             {"evidence.txt": hashlib.sha256(evidence.read_bytes()).hexdigest()}) as held:
+        config = held.listen()
+        held.bind(proc.pid, int(proc._handle))
+        for tool, args, text in (("pr_diff", {}, "distinct diff detail"),
+                                 ("repo_read", {"path": "evidence.txt"}, "pinned fixture")):
+            result = ask(config, "tools/call", {"name": tool, "arguments": args})
+            assert text in result["body"]["result"]["content"][0]["text"]
+        evidence.write_text("changed fixture", encoding="utf-8")
+        assert "error" in ask(config, "tools/call", {"name": "repo_read", "arguments": {"path": "evidence.txt"}})["body"]
+
+
+def test_http_read_finishing_after_retirement_discards_its_result(tmp_path, http_client, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def delayed(*_):
+        entered.set()
+        assert release.wait(timeout=4)
+        return "late read result"
+
+    monkeypatch.setattr(antigravity.read_tools, "call", delayed)
+    proc, ask = http_client()
+    replies = queue.Queue()
+    with antigravity.Policy(tmp_path, "Read", False, None) as held:
+        config = held.listen()
+        held.bind(proc.pid, int(proc._handle))
+        request = threading.Thread(target=lambda: replies.put(ask(
+            config, "tools/call", {"name": "repo_read", "arguments": {"path": "known.txt"}})))
+        request.start()
+        try:
+            assert entered.wait(timeout=3)
+            held.retire()
+        finally:
+            release.set()
+            request.join(timeout=6)
+        assert replies.get(timeout=1) == {"status": 403, "body": None}
 
 
 @pytest.mark.parametrize("resume", [None, "saved-agy-session"])

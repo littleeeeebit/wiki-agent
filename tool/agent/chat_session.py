@@ -345,7 +345,8 @@ class ChatSession:
         antigravity.checked(self.repo)
         if self._agy_policy is not None:
             raise RuntimeError("Antigravity 프로세스 정책이 이미 있다")
-        self._agy_policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence)
+        self._agy_policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence,
+                                             bypass=self.bypass)
         return self._agy_policy
 
     def _spawn(self) -> None:
@@ -860,6 +861,8 @@ class ChatSession:
             self._kill()
 
     def _kill(self) -> None:
+        if self._agy_policy is not None:
+            self._agy_policy.retire()
         if self._proc is not None:
             # Its whole tree: a background child holding the stdout pipe
             # would otherwise keep the turn waiting after the stop.
@@ -875,6 +878,8 @@ class ChatSession:
             job, self._job = self._job, None
             prompt, self._prompt = self._prompt, None
             policy, self._agy_policy = self._agy_policy, None
+        if policy:
+            policy.retire()
         self._pending.clear()
         self._asks.clear()
         self._changes.clear()

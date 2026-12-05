@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import re
+import secrets
+import socket
+import struct
 import sys
 import tempfile
+import threading
 import uuid
 
 from . import read_tools
@@ -17,6 +23,75 @@ FILE = ".agents/hooks.json"
 POLICY = "WIKI_AGY_POLICY"
 DIGEST = "WIKI_AGY_POLICY_SHA256"
 GUARD = Path(__file__).resolve().parents[1] / "agy_guard.py"
+READ_GRANTS = {"repo_read": "Read", "repo_glob": "Glob", "repo_grep": "Grep", "pr_diff": "Read"}
+
+
+def _peer_pid(peer: tuple[str, int], port: int) -> int:
+    """Resolve the client side of this loopback connection through Windows, not an HTTP field."""
+    if os.name != "nt" or peer[0] != "127.0.0.1":
+        raise ValueError("Windows loopback process identity is unavailable")
+    import ctypes as c
+    from ctypes import wintypes as w
+    table = c.WinDLL("iphlpapi").GetExtendedTcpTable
+    table.argtypes = [c.c_void_p, c.POINTER(w.DWORD), w.BOOL, w.ULONG, c.c_int, w.ULONG]
+    table.restype = w.DWORD
+    size = w.DWORD()
+    if table(None, c.byref(size), False, socket.AF_INET, 5, 0) != 122:
+        raise ValueError("TCP process table is unavailable")
+    for _ in range(4):
+        if not 4 <= size.value <= 16_000_000:
+            break
+        buffer = c.create_string_buffer(size.value)
+        result = table(buffer, c.byref(size), False, socket.AF_INET, 5, 0)
+        if result == 122:
+            continue
+        if result:
+            break
+        count, = struct.unpack_from("=I", buffer)
+        if 4 + count * 24 > len(buffer):
+            break
+        loopback, = struct.unpack("=I", socket.inet_aton("127.0.0.1"))
+        owners = {pid for state, local, local_port, remote, remote_port, pid in
+                  (struct.unpack_from("=6I", buffer, 4 + i * 24) for i in range(count))
+                  if state == 5 and local == remote == loopback
+                  and socket.ntohs(local_port & 0xffff) == peer[1]
+                  and socket.ntohs(remote_port & 0xffff) == port}
+        if len(owners) == 1:
+            return owners.pop()
+        break
+    raise ValueError("TCP connection has no unique live process")
+
+
+class _BoundProcess:
+    """An owned handle prevents a reused PID from becoming the retired worker."""
+
+    def __init__(self, pid: int, handle: int) -> None:
+        if os.name != "nt":
+            raise ValueError("Windows process binding is required")
+        import ctypes as c
+        from ctypes import wintypes as w
+        self.api = c.WinDLL("kernel32", use_last_error=True)
+        self.api.GetCurrentProcess.restype = w.HANDLE
+        self.api.DuplicateHandle.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE, c.POINTER(w.HANDLE),
+                                           w.DWORD, w.BOOL, w.DWORD]
+        self.api.GetProcessId.argtypes = [w.HANDLE]
+        self.api.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+        self.api.CloseHandle.argtypes = [w.HANDLE]
+        current, copy = self.api.GetCurrentProcess(), w.HANDLE()
+        if not self.api.DuplicateHandle(current, handle, current, c.byref(copy), 0x101000, False, 0):
+            raise c.WinError(c.get_last_error())
+        self.handle, self.pid = copy.value, pid
+        if self.api.GetProcessId(self.handle) != pid or not self.alive():
+            self.close()
+            raise ValueError("The bound process is not live")
+
+    def alive(self) -> bool:
+        return self.handle is not None and self.api.WaitForSingleObject(self.handle, 0) == 258
+
+    def close(self) -> None:
+        if self.handle is not None:
+            self.api.CloseHandle(self.handle)
+            self.handle = None
 
 
 def configure(settings: dict, python: str) -> list[str]:
@@ -48,22 +123,146 @@ def checked(repo: Path) -> None:
 
 
 class Policy:
-    """One process owns this file; another role never changes its grant."""
+    """One worker owns this grant, endpoint and duplicated process handle."""
 
     def __init__(self, repo: Path, tools: str, write: bool, verification: Path | None,
-                 evidence: dict[str, str] | None = None) -> None:
+                 evidence: dict[str, str] | None = None, *, bypass: bool = False) -> None:
         self.repo = repo.resolve()
         self.folder = tempfile.TemporaryDirectory(prefix="wiki-agy-policy-", ignore_cleanup_errors=True)
         self.path = Path(self.folder.name) / "policy.json"
         self.server = "wiki_reads_" + uuid.uuid4().hex
         self.data = {"profile": PROFILE, "repo": str(self.repo), "tools": tools.split(",") if tools else [],
-                     "write": write, "verification": str(verification.resolve()) if verification else None,
+                     "write": write, "bypass": bool(write and bypass),
+                     "verification": str(verification.resolve()) if verification else None,
                      "server": self.server, "evidence": evidence or {}}
         content = json.dumps(self.data, ensure_ascii=False).encode("utf-8")
         self.path.write_bytes(content)
         self.env = {POLICY: str(self.path), DIGEST: hashlib.sha256(content).hexdigest()}
+        self._retired = threading.Event()
+        self._lock = threading.RLock()
+        self._process: _BoundProcess | None = None
+        self._http: HTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._token = secrets.token_urlsafe(32)
+
+    def listen(self) -> dict:
+        """Start before launch; requests stay denied until the admitted worker is bound."""
+        with self._lock:
+            if self._retired.is_set() or self._http is not None:
+                raise ValueError("The executor is retired or already listening")
+            loaded(self.env)
+            held = self
+
+            class Handler(BaseHTTPRequestHandler):
+                def log_message(self, *_):
+                    pass
+
+                def setup(self):
+                    self.request.settimeout(2)
+                    super().setup()
+
+                def do_POST(self):
+                    try:
+                        if (self.path != "/mcp" or self.client_address[0] != "127.0.0.1"
+                                or self.headers.get_all("Host") != [f"127.0.0.1:{self.server.server_port}"]
+                                or self.headers.get_all("Authorization") is None
+                                or len(self.headers.get_all("Authorization")) != 1
+                                or not secrets.compare_digest(self.headers["Authorization"], "Bearer " + held._token)
+                                or any(k.lower() == "origin" or k.lower().startswith(("x-forwarded-", "cf-"))
+                                       for k in self.headers)):
+                            self.respond(403)
+                            return
+                        lengths = self.headers.get_all("Content-Length") or []
+                        if (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0])
+                                or not 0 < int(lengths[0]) <= 100_000 or "Transfer-Encoding" in self.headers
+                                or (self.headers.get("Content-Type") or "").split(";")[0].lower() != "application/json"):
+                            self.respond(400)
+                            return
+                        body = self.rfile.read(int(lengths[0]))
+                        if len(body) != int(lengths[0]):
+                            self.respond(400)
+                            return
+                        request = json.loads(body.decode("utf-8"))
+                        response = held.execute(request, self.client_address, self.server.server_port)
+                        self.respond(202 if response is None else 200, response)
+                    except Exception:
+                        self.respond(403)
+
+                def respond(self, status, response=None):
+                    body = json.dumps(response, ensure_ascii=False).encode("utf-8") if response is not None else b""
+                    try:
+                        self.send_response(status)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    except OSError:
+                        pass
+
+                def do_GET(self):
+                    self.respond(405)
+
+            server = HTTPServer(("127.0.0.1", 0), Handler)
+            self._http = server
+            self._thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05},
+                                            name="agy-tool-executor", daemon=True)
+            try:
+                self._thread.start()
+            except Exception:
+                self._http = self._thread = None
+                server.server_close()
+                raise
+            return {"type": "http", "name": self.server, "url": f"http://127.0.0.1:{server.server_port}/mcp",
+                    "headers": [{"name": "Authorization", "value": "Bearer " + self._token}]}
+
+    def bind(self, pid: int, handle: int) -> None:
+        """Only the restricted launcher's admitted worker receives this process-specific grant."""
+        with self._lock:
+            if self._retired.is_set() or self._http is None or self._process is not None:
+                raise ValueError("The executor cannot bind this worker")
+            loaded(self.env)
+            self._process = _BoundProcess(pid, handle)
+
+    def execute(self, request: dict, peer: tuple[str, int], port: int) -> dict | None:
+        with self._lock:
+            if (self._retired.is_set() or self._http is None or not self._thread.is_alive()
+                    or self._process is None or not self._process.alive()
+                    or _peer_pid(peer, port) != self._process.pid):
+                raise ValueError("The executor grant is not live for this connection")
+            data = loaded(self.env)
+            if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
+                    or not isinstance(request.get("method"), str)
+                    or ("id" in request and (type(request["id"]) not in (str, int)
+                                             or len(str(request["id"])) > 128))):
+                raise ValueError("Invalid executor request")
+            if "id" not in request:
+                if request["method"] != "notifications/initialized":
+                    raise ValueError("Unsupported executor notification")
+                return None
+            response = read_response(request, data)
+            if self._retired.is_set() or not self._process.alive():
+                raise ValueError("The executor grant ended during this request")
+            return response
+
+    def retire(self) -> None:
+        self._retired.set()
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass  # The live executor still refuses the retired grant; closing must also reach the owned process.
 
     def close(self) -> None:
+        self.retire()
+        with self._lock:
+            server, self._http = self._http, None
+            thread, self._thread = self._thread, None
+            proc, self._process = self._process, None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+        if proc is not None:
+            proc.close()
         self.folder.cleanup()
 
     def __enter__(self):
@@ -83,32 +282,27 @@ def loaded(env: dict) -> dict:
     return data
 
 
-def serve_reads(env: dict, incoming, outgoing) -> None:
-    for line in incoming:
-        request = json.loads(line)
-        if "id" not in request:
-            continue
-        try:
-            data = loaded(env)
-            if not {"Read", "Glob", "Grep"} <= set(data["tools"]):
-                raise ValueError("이 역할은 저장소 읽기 도구를 받지 않았다")
-            method, params = request["method"], request.get("params") or {}
-            if method == "initialize":
-                result = {"protocolVersion": params.get("protocolVersion", "2024-11-05"),
-                          "capabilities": {"tools": {}}, "serverInfo": {"name": data["server"], "version": "1"}}
-            elif method == "tools/list":
-                result = {"tools": [{k: v for k, v in spec.items() if k != "type"} for spec in read_tools.SPECS]}
-            elif method == "tools/call":
-                text = read_tools.call(Path(data["repo"]), params["name"], params.get("arguments"), data["evidence"])
-                result = {"content": [{"type": "text", "text": text}], "isError": False}
-            else:
-                raise ValueError("지원하지 않는 읽기 요청이다")
-            response = {"jsonrpc": "2.0", "id": request["id"], "result": result}
-        except Exception:
-            response = {"jsonrpc": "2.0", "id": request["id"],
-                        "error": {"code": -32602, "message": "관리 세션 읽기 정책 또는 도구 인수를 확인할 수 없다"}}
-        outgoing.write(json.dumps(response, ensure_ascii=False) + "\n")
-        outgoing.flush()
+def read_response(request: dict, data: dict) -> dict:
+    # shortcut: Only bounded reads are exposed while dispatch is gated; expand after the operation scopes are proven.
+    try:
+        granted = {name for name, tool in READ_GRANTS.items() if tool in data["tools"]}
+        method, params = request["method"], request.get("params") or {}
+        if method == "initialize":
+            version = params.get("protocolVersion")
+            result = {"protocolVersion": version if version in {"2024-11-05", "2025-03-26", "2025-06-18"} else "2025-03-26",
+                      "capabilities": {"tools": {}}, "serverInfo": {"name": data["server"], "version": "1"}}
+        elif method == "tools/list":
+            result = {"tools": [{k: v for k, v in spec.items() if k != "type"}
+                                for spec in read_tools.SPECS if spec["name"] in granted]}
+        elif method == "tools/call" and params.get("name") in granted:
+            text = read_tools.call(Path(data["repo"]), params["name"], params.get("arguments"), data["evidence"])
+            result = {"content": [{"type": "text", "text": text}], "isError": False}
+        else:
+            raise ValueError("Unsupported executor request")
+        return {"jsonrpc": "2.0", "id": request["id"], "result": result}
+    except Exception:
+        return {"jsonrpc": "2.0", "id": request["id"],
+                "error": {"code": -32602, "message": "관리 세션 읽기 정책 또는 도구 인수를 확인할 수 없다"}}
 
 
 def decision(event: dict, data: dict) -> dict:
@@ -124,25 +318,10 @@ def decision(event: dict, data: dict) -> dict:
     if not isinstance(args, dict):
         return denied
     tools = set(data["tools"])
-    reads = {s["name"] for s in read_tools.SPECS} if {"Read", "Glob", "Grep"} <= tools else set()
+    reads = {name for name, tool in READ_GRANTS.items() if tool in tools}
     native = f'mcp_{data["server"]}_'
     if ((name == "call_mcp_tool" and args.get("ServerName") == data["server"] and args.get("ToolName") in reads)
             or (isinstance(name, str) and name.startswith(native) and name[len(native):] in reads)):
         return {"decision": "auto_approve"}
-    if name == "search_web" and "WebSearch" in tools:
-        return {"decision": "force_ask"}
-    # Native reads cannot replace the source-only server's tracked-file and secret checks.
-    if not data["write"] and not data["verification"]:
-        return denied
-    if name in {"read_file", "write_file", "edit_file"}:
-        path = args.get("Path")
-        if not isinstance(path, str) or not path:
-            return denied
-        target = (repo / path).resolve()
-        scope = Path(data["verification"]).resolve() if data["verification"] and name != "read_file" else repo
-        if not target.is_relative_to(scope) or read_tools.private(target.relative_to(scope)):
-            return denied
-        if target == repo / FILE:
-            return denied
-        return {"decision": "allow" if name == "read_file" else "force_ask"}
+    # Every role executes through the app; permissive native settings confer no managed grant.
     return denied

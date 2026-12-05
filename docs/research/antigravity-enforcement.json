@@ -394,6 +394,66 @@
       "https://antigravity.google/docs/ide/extensions/acp"
     ]
   },
+  "diagnostic_attempt_decision": {
+    "person_choice": "Keep current caps (Recommended)",
+    "governing_revision": 5,
+    "additional_diagnostic_prompts_authorized": 0,
+    "direction": "Continue prompt-free work on the process-bound HTTP executor and independent denial of direct web and inherited connectors during hook or executor failure",
+    "planning_attempts_used": 1,
+    "planning_run_cap": 2,
+    "remaining_planning_attempt": "Normal Windows-app planning only, after enforcement proof",
+    "automatic_replay_authorized": false
+  },
+  "process_bound_http_executor": {
+    "status": "Bounded read executor implemented; full role executor and production launcher integration remain incomplete",
+    "dispatch_enabled": false,
+    "ownership": "ChatSession creates the role policy before launch. Policy owns its loopback listener, serving thread, random session token and duplicated Windows worker handle. Stop retires the grant; close retires it before waiting for the provider and closes the endpoint, thread and handle.",
+    "identity": "HTTP authorization requires the grant's bearer token, an exact loopback Host, no browser Origin or forwarding headers, and the client-side TCP owning PID returned by GetExtendedTcpTable. The duplicated worker handle must still be live; a PID alone cannot revive a retired process.",
+    "implemented_operations": ["repo_read", "repo_glob", "repo_grep", "pr_diff"],
+    "grant_checks": [
+      "Each read operation requires its actual Read, Glob or Grep grant and runs through agent.read_tools with the assigned checkout and pinned evidence",
+      "Every request rechecks the original policy digest, process identity, process lifetime and retirement; an in-flight result is discarded if retirement happens before it completes",
+      "Coding bypass is captured only when the actual caller has both write and bypass; no write, shell, web, connector or question operation is exposed by this read executor",
+      "The healthy native guard permits only the process-specific app read tools. Native reads, edits, shell, web, messaging, delegation and inherited connectors are denied for every role",
+      "A replacement policy receives a different token, endpoint and worker binding. Requests from a discarded process cannot use the replacement's tools even with its token"
+    ],
+    "removed_transport": "The prepared CLI-spawned stdio --reads service was replaced with HTTP MCP. Historical native corroboration still describes the old transport; it is not production acceptance of HTTP.",
+    "native_diagnostic": {
+      "cli_version": "1.5.24",
+      "command": "python C:/Users/dasdk/AppData/Local/Temp/wiki-agy-http-executor-check.py",
+      "probe": {
+        "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-http-executor-check.py",
+        "sha256": "13c42e6785e15e846d150f43c2d0b9bde57d7d7d7b79dd2528bfa35a2eaac346"
+      },
+      "receipt": {
+        "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-v5-ryxzije6/receipt.json",
+        "sha256": "1207f2ac73e22632cfa555ea49b327d9fe81c1cf8af5552263c1cbfc32bb7518"
+      },
+      "observation": "The documented ACP parent admitted its exact worker under the restricted-token diagnostic. The production HTTP executor bound the worker's actual handle before it ran. That worker authenticated and completed initialize, notifications/initialized and tools/list. Its optional server/discover request received an unsupported-method error. ACP session/new confirmed gemini-4-neon-high; session/close succeeded. No session/prompt or tools/call was sent.",
+      "cleanup": "After the job closed, the duplicated worker handle was no longer live. ChatSession.close removed the listener, serving thread, process handle and grant file. The temporary executable DACL change was restored.",
+      "session_bearer_found_in_native_logs": false,
+      "prompt_calls": 0,
+      "native_hook_event": false,
+      "limit": "This connects the production read executor to a real restricted agy worker. The restricted launcher remains a diagnostic; no native hook event, provider-requested operation or full role boundary is proven."
+    },
+    "focused_checks": {
+      "command": "python -m pytest -q tool/test_antigravity.py tool/test_agent.py -k 'antigravity or late_answer or close_waits or late_close or stop_ends_the_turn'",
+      "result": "26 passed, 45 deselected in 17.32s",
+      "coverage": "Real Windows subprocess HTTP clients exercised allowed reads, supplied diff, pinned evidence, private files, invalid grants, token and TCP ownership checks, concurrent grants, process death, retirement, replacement, endpoint cleanup and late read completion. Existing ChatSession late approval and lifecycle checks passed. These clients are fixtures, not Gemini workflow attempts."
+    },
+    "remaining_design_question": "All current WebSearch and WebFetch role tools execute natively inside Claude or Codex. The repository has no shared app-side web search/fetch backend. The author must identify the compatible app-owned web execution route without a new account, API key, extra charge, role exclusion or native-web enforcement waiver.",
+    "remaining_acceptance": [
+      "Production restricted launcher, immutable inputs, actual native guard event and descendant restrictions",
+      "App-side coding, command, web and question execution with their existing scope and approval behavior",
+      "Independent native web, inherited connector and other non-exempt refusal during hook or executor failure",
+      "Full production approval retirement, resume, images, selectors, model discovery, attribution and Windows-app workflow acceptance"
+    ],
+    "references": [
+      "https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable",
+      "https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcprow_owner_pid",
+      "https://antigravity.google/docs/ide/extensions/acp"
+    ]
+  },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},
     {"id": "next-task", "attempts": 0, "state": "pending"},
