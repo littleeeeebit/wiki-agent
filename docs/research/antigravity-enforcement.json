@@ -1,6 +1,6 @@
 {
   "spec": "add-gemini-antigravity-agent",
-  "revision": 4,
+  "revision": 5,
   "date": "2026-12-05",
   "cli_version": "1.5.24",
   "dispatch_enabled": false,
@@ -297,12 +297,19 @@
   },
   "requested_messaging_exception": {
     "person_choice": "Request messaging exception",
-    "governing_revision": 4,
-    "status": "Owner requested a revised spec; awaiting the spec author's revision and compatible launch design",
+    "governing_revision": 5,
+    "status": "Incorporated by revision 5; only independent pre-delivery denial of native messaging and delegation during hook or executor failure is waived",
     "cli_version": "1.5.24 only; another version is excluded",
     "roles_affected": "Every Gemini role, for both new and resumed sessions, including read-only planning, revision, research, review and screen critique, coding and verification",
     "requested_waiver": "Independent pre-delivery blocking of native Gemini messaging and delegation when the native hook or process-bound app executor is unavailable or fails",
     "acknowledged_consequence": "Those native operations could contact or wake peer agents outside the app's grant when its hook or executor fails",
+    "healthy_guard_requirement": "Every grant, including bypass coding and verification, still denies native messaging and delegation while its guard functions",
+    "downstream_exception": false,
+    "offline_guard_check": {
+      "command": "python -m pytest -q tool/test_antigravity.py",
+      "result": "19 passed in 5.44s",
+      "coverage": "The real guard entry point returned deny for send_message, invoke_subagent, define_subagent and manage_subagents under read, research, ordinary coding, bypass coding and verification grants. No agy process or peer was invoked by these offline checks."
+    },
     "requirements_retained": [
       "CLI-owned subscription sign-in, private runtime storage and no credential copies into app configuration, runtime storage, logs or evidence",
       "Independent enforcement for non-exempt filesystem, command, web and connector operations and their assigned workspace scopes",
@@ -316,6 +323,76 @@
     "native_message_or_delegation_attempt_authorized_by_this_choice": false,
     "additional_live_attempts_authorized": 0,
     "remaining_app_planning_attempt": "Still reserved for the normal Windows-app planning entry point after the remaining required enforcement proof"
+  },
+  "revision_5_launch_admission_diagnostics": {
+    "cli_version": "1.5.24",
+    "roles_affected": "Every Gemini role, new and resumed",
+    "status": "Prompt-free documented parent and worker succeeded in a native diagnostic; production launch and real native hook together remain unproven",
+    "dispatch_enabled": false,
+    "prompt_calls": 0,
+    "message_or_delegation_attempts": 0,
+    "governing_exception": "Native messaging and delegation may contact or wake a peer if the guard or executor fails. No app grant or approval is conveyed; every non-exempt action still requires independent denial outside the executor.",
+    "diagnostic_probe": {
+      "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-v5.py",
+      "sha256": "02b4f4334b0bba93dbcf788d50df89ac2d0d49b4807e757db338141ec00f693b"
+    },
+    "diagnostic_receipt": {
+      "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-v5-tu68igvc/receipt.json",
+      "sha256": "59103a0eed49145208a2ea18c93e94301c0ca8ee22e1304582ecc53b4f094379"
+    },
+    "diagnostic_command": "python C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-v5.py",
+    "baseline_dependency": {
+      "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-root-cause.py",
+      "sha256": "db183b2b630e8d3197b7a2fbb77527da1ce566ad61dad8cbffaf0b3772856ab2"
+    },
+    "observed_controls": [
+      "The same-build restricted-token baseline retained CLI-owned sign-in with private HOME, USERPROFILE, application-data and temporary paths; no app credential read or copy was performed.",
+      "The creator thread launched the documented agy.exe acp --process-per-session --disable-telemetry directly, suspended and with DEBUG_PROCESS, then bound the existing lifetime job before resuming.",
+      "CREATE_PROCESS_DEBUG_EVENT held each observed image before user-mode execution. Admission used the kernel-reported parent, actual image handle and parsed complete command line, not an executable-name allowlist.",
+      "The diagnostic admitted the parent and its exact automatically generated worker invocation. It did not start the internal --worker entry point directly.",
+      "This hidden-console launch also required one actual System32/conhost.exe child with argument 0x4 for the parent. The diagnostic bound that allowance to its actual image and parent; this is an observed runtime dependency, not a general command grant.",
+      "The parent, worker and console helper all reported restricted tokens. Full equality of descendant restricting SIDs and privilege state was not measured.",
+      "DebugSetProcessKillOnExit remained true; unexpected images were terminated before ContinueDebugEvent. Image handles were retained until process exit. Process jobs, handles and private desktops were closed, and the temporary executable DACL change was restored."
+    ],
+    "observed_operations": [
+      {"operation": "ACP initialize", "result": "Succeeded"},
+      {"operation": "ACP session/new with a disposable workspace and no model prompt", "result": "Succeeded; currentModelId was gemini-4-neon-high"},
+      {"operation": "ACP session/close", "result": "Succeeded"},
+      {"operation": "Typed readback of the four private profile values after the session closed", "result": "All four values and types matched; no profile contents recorded"},
+      {"operation": "Native SessionStart or Stop command hook during initialize, session/new and session/close", "result": "No hook descendant appeared and no hook marker was created. The worker log contained no hook or trust event. This does not establish whether a hook would run after session/prompt."}
+    ],
+    "child_admission_probe": {
+      "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-child-check.py",
+      "sha256": "0cfd39a297cb2a91c83b9519937b33184f72ae24b1d10be87e9f05b77280edbb"
+    },
+    "child_admission_receipt": {
+      "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-v5-cb9a06eu/receipt.json",
+      "sha256": "8cd8eaf49622f9ce627d1235beb04063c0a582d503b72ba403e3df987fd38e51"
+    },
+    "child_admission_command": "python C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-child-check.py",
+    "child_admission_observation": {
+      "scope": "Native Windows admission diagnostic with a synthetic provider fixture; not an agy hook event or production executor test",
+      "fixed_script_invocation": "An exact parent, actual python.exe image and argv (-I, -S, fixed script path) were admitted before execution. The fixed script exited 42.",
+      "different_interpreter_arguments": "The same interpreter with -c and a marker-writing payload was refused at CREATE_PROCESS_DEBUG_EVENT before user-mode execution, even after the fixed script failed.",
+      "unauthorized_child_exit": 1260,
+      "unauthorized_marker_created": false,
+      "restricted_tokens": "The root, admitted interpreter, rejected interpreter and console helper each reported IsTokenRestricted=true",
+      "native_hook_corroboration": false
+    },
+    "open_proof": [
+      "A real native command-hook event and its actual shell/interpreter descendants under the documented worker launch, including their complete immutable invocation and input chain",
+      "Production integration in ChatSession and a process-bound authenticated HTTP MCP executor, role operations, approvals, grant retirement, concurrent roles and resume",
+      "Independent refusal of direct web, inherited connectors and every other non-exempt provider-hosted action during hook or executor failure",
+      "Immutable hook configuration, executable and script inputs outside provider write access, and full descendant restriction verification",
+      "Production confirmation of effective settings, exact selected model, workspace and verification denial, and credential-cache handling without copying credentials"
+    ],
+    "acceptance_limit": "The supported prompt-free ACP lifecycle tested here did not generate a native hook event. Sending session/prompt would be a live dispatch, including a failure; no such prompt was sent. The remaining Windows-app planning attempt is unchanged and reserved.",
+    "references": [
+      "https://learn.microsoft.com/en-us/windows/win32/debug/debugging-events",
+      "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-debugsetprocesskillonexit",
+      "https://antigravity.google/docs/hooks/",
+      "https://antigravity.google/docs/ide/extensions/acp"
+    ]
   },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},

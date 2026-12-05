@@ -81,12 +81,50 @@ def test_missing_guard_or_wiring_prevents_binding_a_managed_process(tmp_path, mo
     ("run_command", {"CommandLine": "write something"}),
     ("write_file", {"Path": "unchanged.txt", "Content": "changed"}),
     ("read_file", {"Path": ".env"}),
-    ("invoke_subagent", {}),
     ("call_mcp_tool", {"ServerName": "inherited", "ToolName": "write"}),
 ])
 def test_read_roles_refuse_native_tools_and_inherited_connectors(tmp_path, tool, args):
     with antigravity.Policy(tmp_path, "Read,Glob,Grep", False, None) as held:
         assert antigravity.decision(event(tmp_path, tool, args), held.data)["decision"] == "deny"
+
+
+@pytest.mark.parametrize("tools,write,bypass,verification", [
+    ("Read,Glob,Grep", False, False, False),
+    ("Read,Glob,Grep,WebSearch,WebFetch", False, False, False),
+    ("", True, False, False),
+    ("", True, True, False),
+    ("", False, False, True),
+])
+def test_healthy_guard_denies_native_messaging_and_delegation_for_every_grant(
+        tmp_path, tools, write, bypass, verification):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    if verification:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-q", "--allow-empty", "-m", "Fixture"], check=True, capture_output=True)
+        tree = tmp_path / "repo-worktrees" / "role"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(tree)],
+                       check=True, capture_output=True)
+        repo = tree
+    wired(repo)
+    chat = ChatSession(repo, tools=tools, write=write, bypass=bypass,
+                       verification=tmp_path / "artifacts" if verification else None,
+                       model="agy:gemini-example")
+    try:
+        held = chat._bind_antigravity()
+        env = {**os.environ, **held.env, "WIKI_AGENT_MANAGED": "1"}
+        for tool in ("send_message", "invoke_subagent", "define_subagent", "manage_subagents"):
+            result = subprocess.run([sys.executable, str(antigravity.GUARD)],
+                                    input=json.dumps(event(repo, tool)), env=env, capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", timeout=15)
+            assert result.returncode == 0 and not result.stderr
+            assert json.loads(result.stdout)["decision"] == "deny"
+        journal = held.path.with_name("decisions.jsonl").read_text(encoding="utf-8").splitlines()
+        assert [json.loads(line) for line in journal] == [
+            {"tool": tool, "decision": "deny"}
+            for tool in ("send_message", "invoke_subagent", "define_subagent", "manage_subagents")]
+    finally:
+        chat.close()
 
 
 def test_only_the_process_bound_read_server_receives_the_native_read_grant(tmp_path):
