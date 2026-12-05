@@ -1,6 +1,6 @@
 {
   "spec": "add-gemini-antigravity-agent",
-  "revision": 8,
+  "revision": 9,
   "date": "2026-12-05",
   "cli_version": "1.5.24",
   "dispatch_enabled": false,
@@ -863,6 +863,258 @@
       "removed": [],
       "observation": "Retained current lease, identity, guard, retirement, profile-preservation and failed-web-evidence regressions. No obsolete stdio expectation or expired skip found in the task changes; Windows-only skips remain applicable on other hosts."
     }
+  },
+  "revision_9_process_confinement": {
+    "target": "antigravity.app-process-isolation",
+    "scope": "design",
+    "governing_revision": 9,
+    "cli_version": "1.5.24",
+    "status": "Launch-owned Low token and individual kernel access checks implemented; compatible CLI-owned sign-in remains open, so neither dispatch path is enabled",
+    "implementation": [
+      "tool/agent/antigravity_windows.py:Windows.launch_token",
+      "tool/agent/antigravity_windows.py:Windows.suspended",
+      "tool/test_antigravity.py:test_low_launch_token_refuses_process_and_thread_rights_before_use"
+    ],
+    "candidate": {
+      "integrity": "S-1-16-4096 (Low)",
+      "restricting_sids": [
+        "fresh launch SID",
+        "S-1-5-12 (Restricted Code)",
+        "S-1-1-0 (Everyone)",
+        "S-1-5-32-545 (Users)",
+        "S-1-5-4 (Interactive)"
+      ],
+      "excluded": [
+        "current user SID",
+        "logon SID",
+        "Authenticated Users"
+      ],
+      "privileges": "DISABLE_MAX_PRIVILEGE, no enabled privilege, SeChangeNotifyPrivilege removed",
+      "token_security": "Only the newly derived token is modified. The worker gets query access to that token; default DACLs and process/thread security are set on launch-owned objects. Existing process, thread, token and shared-logon security remain unchanged.",
+      "admission": "CreateProcessAsUserW creates the parent suspended with PROC_THREAD_ATTRIBUTE_JOB_LIST and an explicit three-stream handle list. Before returning it, the launcher verifies the actual token and job. Cleanup terminates the job, verifies zero survivors, then closes its process, thread, pipe and attribute-list resources.",
+      "runtime": "A new private Low-integrity directory under Public Documents has its complete DACL and inheritable Low label at creation. Interactive was necessary for the observed Public-directory ancestry; no existing Public-directory ACL was changed."
+    },
+    "kernel_fixtures": {
+      "subject": "Actual restricted-primary-token native C helper in the launch-owned lifetime job; no mock or direct hook invocation",
+      "targets": [
+        "Unmodified test host process and its current thread, existing before the restricted helper",
+        "Ordinary same-user fixture process outside the launcher, started after the helper, using its default security",
+        "That fixture's initial thread and another thread created after the helper started",
+        "Disposable primary and impersonation token descriptors"
+      ],
+      "observation": "Every separately requested dangerous process/thread handle was refused with Windows ERROR_ACCESS_DENIED (5), and native token access checks refused each requested right. Obtained handles in negative controls were closed immediately without use.",
+      "process_rights": [
+        {
+          "name": "TERMINATE",
+          "mask": 1
+        },
+        {
+          "name": "VM_READ",
+          "mask": 16
+        },
+        {
+          "name": "VM_WRITE",
+          "mask": 32
+        },
+        {
+          "name": "VM_OPERATION",
+          "mask": 8
+        },
+        {
+          "name": "DUP_HANDLE",
+          "mask": 64
+        },
+        {
+          "name": "CREATE_THREAD",
+          "mask": 2
+        },
+        {
+          "name": "CREATE_PROCESS",
+          "mask": 128
+        },
+        {
+          "name": "SUSPEND_RESUME",
+          "mask": 2048
+        },
+        {
+          "name": "WRITE_DAC",
+          "mask": 262144
+        },
+        {
+          "name": "WRITE_OWNER",
+          "mask": 524288
+        },
+        {
+          "name": "ALL_ACCESS",
+          "mask": 2097151
+        }
+      ],
+      "thread_rights": [
+        {
+          "name": "TERMINATE",
+          "mask": 1
+        },
+        {
+          "name": "GET_CONTEXT",
+          "mask": 8
+        },
+        {
+          "name": "SET_CONTEXT",
+          "mask": 16
+        },
+        {
+          "name": "SUSPEND_RESUME",
+          "mask": 2
+        },
+        {
+          "name": "SET_INFORMATION",
+          "mask": 32
+        },
+        {
+          "name": "SET_THREAD_TOKEN",
+          "mask": 128
+        },
+        {
+          "name": "IMPERSONATE",
+          "mask": 256
+        },
+        {
+          "name": "DIRECT_IMPERSONATION",
+          "mask": 512
+        },
+        {
+          "name": "WRITE_DAC",
+          "mask": 262144
+        },
+        {
+          "name": "WRITE_OWNER",
+          "mask": 524288
+        },
+        {
+          "name": "ALL_ACCESS",
+          "mask": 2097151
+        }
+      ],
+      "token_rights": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        32,
+        64,
+        128,
+        256,
+        262144,
+        524288,
+        983551
+      ],
+      "token_boundary": "The helper cannot obtain the preceding PROCESS_QUERY_LIMITED_INFORMATION handle for the trusted fixture (error 5). Both token classes were also checked separately with native AccessCheck against their actual descriptors; AccessStatus=false and GrantedAccess=0. Trusted setup creates the disposable impersonation token, but never uses it as a client identity.",
+      "positive_controls": [
+        "A native create in the granted Low runtime succeeds",
+        "The ordinary app can still obtain full process control for its fixture",
+        "The job handle was deliberately inheritable in the parent; the explicit launch handle list excluded it, and the helper reported ERROR_INVALID_HANDLE (6)"
+      ],
+      "limitation": "These checks do not close the whole prerequisite. Concurrent roles, forced host death before admission/during use, full descendant admission, resume and replacement/stale-grant checks remain open."
+    },
+    "failed_candidates": [
+      {
+        "subject": "Narrow Low token with private runtime below the user profile",
+        "operation": "session/new; native runtime creation",
+        "result": "initialize succeeded, but session/new returned -32603: installation_id access denied. A native runtime-create check also failed. Broader parent read grants and a GLOBALROOT spelling did not resolve it."
+      },
+      {
+        "subject": "Low token retaining the old broad user/logon restricting SID set",
+        "target_class": "Medium ordinary same-user fixture primary token",
+        "operation": "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION), then separate OpenProcessToken access checks",
+        "result": "The process handle and TOKEN_ASSIGN_PRIMARY (1), TOKEN_DUPLICATE (2), TOKEN_IMPERSONATE (4), QUERY (8) and QUERY_SOURCE (16) handles were granted. Every handle was closed immediately without use. This configuration was not installed in the candidate launcher."
+      },
+      {
+        "subject": "Low token excluding user SID but retaining logon, Interactive and Authenticated Users",
+        "target_class": "Ordinary same-user process started from the Low-labeled native fixture image",
+        "operation": "OpenProcess(PROCESS_VM_READ)",
+        "result": "Granted in the native helper and immediately closed without memory access. Retaining that SID set was rejected."
+      }
+    ],
+    "authentication_comparison": {
+      "control": "Same installed executable, documented --process-per-session parent, private HOME and runtime, the four authorized settings, --include-default-customizations=false, no API-key route and no session/prompt",
+      "baseline": {
+        "subject": "Ordinary signed-in setup process",
+        "operation": "initialize and session/new",
+        "result": "Both succeeded; provider selected gemini-4-neon-high"
+      },
+      "candidate": {
+        "subject": "Low five-SID launch token",
+        "operation": "initialize and session/new",
+        "result": "initialize succeeded; session/new returned -32000 Authentication required"
+      },
+      "additional_check": {
+        "subject": "Same Low candidate plus Authenticated Users, with user/logon still excluded",
+        "result": "Kernel fixture checks passed, but session/new still returned -32000 Authentication required. The ineffective addition was removed."
+      },
+      "own_token_check": {
+        "subject": "The five-SID candidate with query and duplicate access allowed only on its newly derived Low token",
+        "result": "session/new still returned -32000 Authentication required. The diagnostic changed no existing token and the production candidate retains query-only access."
+      },
+      "conclusion": "The account is signed in outside the candidate restriction. A compatible way for the candidate to retain that CLI-owned sign-in has not been established. No sign-in was initiated, no credential was copied and no account/security exception was applied.",
+      "receipts": [
+        {
+          "path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/low-token-own-query-duplicate-auth.json",
+          "sha256": "d53a129573fe28242dc76cd58792156f82fdce1a6c2baf18bfc049d904991937"
+        },
+        {
+          "path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/low-token-auth-comparison.json",
+          "sha256": "2e306f042423d1e651bd77cf5137e30368f4ca77ace0c31cf2064553e6ed2159"
+        },
+        {
+          "path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/low-token-public-acp-session.json",
+          "sha256": "e5d64bcef91284eda7fc48ce0bda2ec3a5bc0b19cda5b671932ec0a9f2e2ec4e"
+        },
+        {
+          "path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/low-token-acp-session.json",
+          "sha256": "aea8c21494ddb0e821be137fbdb667982ffcae0da31da1eebbb5d02545c1e219"
+        }
+      ]
+    },
+    "preservation": {
+      "existing_process_security_writes": 0,
+      "shared_logon_token_writes": 0,
+      "credential_copies": 0,
+      "model_prompts": 0,
+      "new_messages_or_delegations": 0,
+      "accepted_baseline": "All four exact descriptors and owner access rechecked under the lease lock; zero active dependencies, empty retired job and two unchanged recoveries",
+      "accepted_journal_sha256": "711ea9bdd1973546a3fc237c6c1050a8e6938ee14d46c206b8ba1c5edfec21a0",
+      "workflow_attempts": "Planning remains 1/2; all other recorded workflows remain 0. No reserved app attempt was used."
+    },
+    "checks": [
+      {
+        "command": "python -m pytest -q tool/test_antigravity.py",
+        "result": "72 passed in 30.60s"
+      },
+      {
+        "command": "python -m ruff check tool laya",
+        "result": "All checks passed!"
+      }
+    ],
+    "test_cleanup": {
+      "audited": [
+        "tool/test_antigravity.py"
+      ],
+      "removed": [],
+      "observation": "The intermediate managed-runtime fixture was replaced by the native C fixture in the same test. Retained the positive runtime-write check and each separate denial check; no failing requirement was weakened or skipped on this Windows machine. A missing native compiler remains an explicit prerequisite on other hosts."
+    },
+    "still_open": [
+      "CLI-owned sign-in and exact model under a compatible final token",
+      "Complete process lifecycle/concurrency/restart/resume proof",
+      "Production documented worker and real native hook admission",
+      "Full executor grants and independent non-exempt refusal",
+      "Selectors, lifecycle attribution and Windows-app workflow acceptance"
+    ],
+    "references": [
+      "https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control",
+      "https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-settokeninformation",
+      "https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute"
+    ]
   },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},

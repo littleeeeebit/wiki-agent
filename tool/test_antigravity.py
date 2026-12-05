@@ -46,6 +46,183 @@ def launch_sid():
     return "S-1-5-21-" + "-".join(str(int.from_bytes(uuid.uuid4().bytes[:4], "little")) for _ in range(4))
 
 
+@pytest.fixture
+def process_probe(acl_fixture, request):
+    """A native fixture avoids borrowing permissions from a managed runtime."""
+    manager, base = acl_fixture
+    tools = sorted({path for name in ("ProgramFiles", "ProgramFiles(x86)")
+                    for path in (Path(os.environ[name]) / "Microsoft Visual Studio").glob(
+                        "*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe")})
+    if not tools:
+        pytest.skip("Native Windows acceptance requires an installed x64 C++ compiler")
+    compiler = tools[-1]
+    vc = compiler.parents[3]
+    kits = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10"
+    sdk = sorted((kits / "Include").glob("10.*"))[-1]
+    sid = launch_sid()
+    runtime = Path(os.environ["PUBLIC"]) / "Documents" / ("wiki-agy-process-" + uuid.uuid4().hex)
+    manager.win.runtime_directory(runtime, sid)
+
+    def cleanup():
+        assert not manager.file.exists() or not manager.read()["leases"]
+        assert runtime.parent == Path(os.environ["PUBLIC"]) / "Documents"
+        assert runtime.name.startswith("wiki-agy-process-")
+        shutil.rmtree(runtime)
+    request.addfinalizer(cleanup)
+    source, executable = runtime / "probe.c", runtime / "probe.exe"
+    source.write_text(r'''
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+DWORD WINAPI later_thread(void *arg) {
+    printf("thread %lu\n",GetCurrentThreadId()); fflush(stdout); Sleep(INFINITE); return 0;
+}
+int main(void) {
+    char line[160],kind[20]; unsigned long id,mask;
+    printf("%lu %lu\n",GetCurrentProcessId(),GetCurrentThreadId()); fflush(stdout);
+    while (fgets(line,sizeof(line),stdin)) {
+        if (!strcmp(line,"thread\n")) {
+            HANDLE thread=CreateThread(NULL,0,later_thread,NULL,0,NULL);
+            if (thread) CloseHandle(thread);
+        } else if (sscanf(line,"%19s %lu %lu",kind,&id,&mask)==3) {
+            HANDLE handle=NULL;
+            if (!strcmp(kind,"file")) {
+                handle=CreateFileA("runtime-empty-fixture",GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+                if (handle==INVALID_HANDLE_VALUE) handle=NULL;
+            } else if (!strcmp(kind,"token")) {
+                HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,id);
+                if (!process) { printf("unreachable %lu\n",GetLastError()); fflush(stdout); continue; }
+                OpenProcessToken(process,mask,&handle); CloseHandle(process);
+            } else if (!strcmp(kind,"handle")) {
+                DWORD flags;
+                BOOL present=GetHandleInformation((HANDLE)(ULONG_PTR)id,&flags);
+                printf("%s %lu\n",present ? "opened" : "denied",present ? 0 : GetLastError()); fflush(stdout); continue;
+            } else handle=!strcmp(kind,"process") ? OpenProcess(mask,FALSE,id) : OpenThread(mask,FALSE,id);
+            DWORD error=handle ? 0 : GetLastError();
+            if (handle) CloseHandle(handle);
+            printf("%s %lu\n",handle ? "opened" : "denied",error); fflush(stdout);
+        }
+    }
+    return 0;
+}
+''', encoding="utf-8")
+    includes = [vc / "include", *(sdk / folder for folder in ("ucrt", "shared", "um"))]
+    libraries = [vc / "lib/x64", *(kits / "Lib" / sdk.name / folder / "x64" for folder in ("ucrt", "um"))]
+    built = subprocess.run([str(compiler), "/nologo", "/MT", f"/Fe:{executable}", f"/Fo:{runtime / 'probe.obj'}",
+                            *(f"/I{path}" for path in includes), str(source), "/link",
+                            *(f"/LIBPATH:{path}" for path in libraries), "advapi32.lib"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                           creationflags=0x08000000)
+    assert built.returncode == 0, built.stdout + built.stderr
+    return manager, runtime, sid, executable
+
+
+def test_low_launch_token_refuses_process_and_thread_rights_before_use(process_probe):
+    manager, runtime, sid, executable = process_probe
+    win = manager.win
+    messages = queue.Queue()
+    with win.launch_token(sid) as token, win.lifetime() as (name, job):
+        lease = manager.acquire(sid, name, manager.traversal_inputs([executable], token), token=token)
+        try:
+            check_process_rights(manager, token, sid, job, runtime, executable, messages)
+        finally:
+            manager.release(lease, retired=True)
+    assert manager.win.job_empty(name)
+
+
+def check_process_rights(manager, token, sid, job, runtime, executable, messages):
+    win = manager.win
+    win.check(win.k.SetHandleInformation(job, 1, 1))
+    with win.suspended(token, sid, job, [str(executable)], runtime, dict(os.environ)) as (child, streams):
+        win.check(win.k.SetHandleInformation(job, 1, 0))
+        assert win.k.ResumeThread(child.thread) == 1
+        reader = threading.Thread(target=lambda: [messages.put(line) for line in streams[1]], daemon=True)
+        reader.start()
+        try:
+            assert len(messages.get(timeout=10).split()) == 2
+            streams[0].write(b"file 0 0\n")
+            assert messages.get(timeout=5).strip() == b"opened 0"
+            streams[0].write(f"handle {job} 0\n".encode("utf-8"))
+            assert messages.get(timeout=5).strip() == b"denied 6"
+            normal = subprocess.Popen([str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, creationflags=0x08000000)
+            try:
+                identity = normal.stdout.readline().decode("utf-8").split()
+                assert int(identity[0]) == normal.pid
+                control = win.k.OpenProcess(0x1fffff, False, normal.pid)
+                assert control
+                win.k.CloseHandle(control)
+                normal.stdin.write(b"thread\n")
+                normal.stdin.flush()
+                later = normal.stdout.readline().decode("utf-8").split()
+                assert later[0] == "thread" and later[1] != identity[1]
+                for kind, identifier, rights in (
+                    ("process", os.getpid(), [1, 0x10, 0x20, 0x8, 0x40, 0x2, 0x80, 0x800, 0x40000, 0x80000, 0x1fffff]),
+                    ("thread", win.k.GetCurrentThreadId(), [1, 0x8, 0x10, 0x2, 0x20, 0x80, 0x100, 0x200, 0x40000, 0x80000, 0x1fffff]),
+                    ("process", normal.pid, [1, 0x10, 0x20, 0x8, 0x40, 0x2, 0x80, 0x800, 0x40000, 0x80000, 0x1fffff]),
+                    ("thread", int(identity[1]), [1, 0x8, 0x10, 0x2, 0x20, 0x80, 0x100, 0x200, 0x40000, 0x80000, 0x1fffff]),
+                    ("thread", int(later[1]), [1, 0x8, 0x10, 0x2, 0x20, 0x80, 0x100, 0x200, 0x40000, 0x80000, 0x1fffff]),
+                ):
+                    for mask in rights:
+                        streams[0].write(f"{kind} {identifier} {mask}\n".encode("utf-8"))
+                        assert messages.get(timeout=5).strip() == b"denied 5", (kind, mask)
+                for mask in (1, 2, 4, 8, 16, 32, 64, 128, 256, 0x40000, 0x80000, 0xf01ff):
+                    streams[0].write(f"token {normal.pid} {mask}\n".encode("utf-8"))
+                    assert messages.get(timeout=5).strip() == b"unreachable 5", mask
+                check_fixture_token_rights(win, token, normal)
+            finally:
+                normal.terminate()
+                normal.wait(timeout=5)
+                normal.stdin.close()
+                normal.stdout.close()
+        finally:
+            streams[0].close()
+            win.k.WaitForSingleObject(child.process, 5000)
+            reader.join(timeout=5)
+
+
+def check_fixture_token_rights(win, token, normal):
+    """Check both token DACLs separately; the restricted process cannot reach their handles."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    api = win.a
+    api.ImpersonateLoggedOnUser.argtypes = [w.HANDLE]
+    api.RevertToSelf.argtypes = []
+    api.DuplicateTokenEx.argtypes = [w.HANDLE, w.DWORD, c.c_void_p, c.c_int, c.c_int, c.c_void_p]
+    primary, impersonation, subject = w.HANDLE(), w.HANDLE(), w.HANDLE()
+    win.check(api.OpenProcessToken(int(normal._handle), 0x2000a, c.byref(primary)))
+    try:
+        win.check(api.DuplicateTokenEx(primary, 0x20008, None, 2, 2, c.byref(impersonation)))
+        win.check(api.DuplicateToken(token, 2, c.byref(subject)))
+        for target in (primary, impersonation):
+            descriptor = c.c_void_p()
+            error = api.GetSecurityInfo(target, 6, 7, None, None, None, None, c.byref(descriptor))
+            assert error == 0
+            try:
+                mapping = (w.DWORD * 4)(0x20008, 0x200e0, 0x20000, 0xf01ff)
+                for mask in (1, 2, 4, 8, 16, 32, 64, 128, 256, 0x40000, 0x80000, 0xf01ff):
+                    privileges = c.create_string_buffer(1024)
+                    length, granted, status = w.DWORD(len(privileges)), w.DWORD(), w.BOOL()
+                    win.check(api.AccessCheck(descriptor, subject, mask, mapping, privileges,
+                                              c.byref(length), c.byref(granted), c.byref(status)))
+                    assert not status and not granted.value, (target, mask)
+            finally:
+                win.k.LocalFree(descriptor)
+        # OpenProcess is the preceding boundary in the real helper, not a supplied token handle.
+        win.check(api.ImpersonateLoggedOnUser(token))
+        try:
+            handle = win.k.OpenProcess(0x1000, False, normal.pid)
+            if handle:
+                win.k.CloseHandle(handle)
+            assert not handle and c.get_last_error() == 5
+        finally:
+            win.check(api.RevertToSelf())
+    finally:
+        for handle in (subject, impersonation, primary):
+            if handle:
+                win.k.CloseHandle(handle)
+
+
 def acl_snapshot(manager, path):
     with manager.win.handle(path) as handle:
         return manager.win.snapshot(handle)

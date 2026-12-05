@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -41,7 +42,7 @@ class RecoveryError(RuntimeError):
 
 
 class Windows:
-    """Only handle-based file security operations; no elevation or ownership changes."""
+    """Launch-owned tokens and kernel objects, plus handle-bound file ACL leases."""
 
     def __init__(self):
         if os.name != "nt":
@@ -72,6 +73,10 @@ class Windows:
             "CreateJobObjectW": (w.HANDLE, [c.c_void_p, w.LPCWSTR]),
             "SetInformationJobObject": (w.BOOL, [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]),
             "AssignProcessToJobObject": (w.BOOL, [w.HANDLE, w.HANDLE]),
+            "TerminateJobObject": (w.BOOL, [w.HANDLE, w.UINT]),
+            "ResumeThread": (w.DWORD, [w.HANDLE]),
+            "GetExitCodeProcess": (w.BOOL, [w.HANDLE, c.c_void_p]),
+            "IsProcessInJob": (w.BOOL, [w.HANDLE, w.HANDLE, c.c_void_p]),
         }
         for name, (result, arguments) in signatures.items():
             function = getattr(self.k, name)
@@ -79,6 +84,8 @@ class Windows:
         for name, result, arguments in (
             ("GetSecurityInfo", w.DWORD, [w.HANDLE, c.c_int, w.DWORD, *([c.c_void_p] * 5)]),
             ("GetSecurityDescriptorControl", w.BOOL, [c.c_void_p, c.c_void_p, c.c_void_p]),
+            ("GetSecurityDescriptorDacl", w.BOOL, [c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p]),
+            ("SetSecurityInfo", w.DWORD, [w.HANDLE, c.c_int, w.DWORD, *([c.c_void_p] * 4)]),
             ("GetAce", w.BOOL, [c.c_void_p, w.DWORD, c.c_void_p]),
             ("InitializeAcl", w.BOOL, [c.c_void_p, w.DWORD, w.DWORD]),
             ("AddAce", w.BOOL, [c.c_void_p, w.DWORD, w.DWORD, c.c_void_p, w.DWORD]),
@@ -89,6 +96,7 @@ class Windows:
              [w.LPCWSTR, w.DWORD, c.c_void_p, c.c_void_p]),
             ("OpenProcessToken", w.BOOL, [w.HANDLE, w.DWORD, c.c_void_p]),
             ("GetTokenInformation", w.BOOL, [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p]),
+            ("SetTokenInformation", w.BOOL, [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]),
             ("DuplicateToken", w.BOOL, [w.HANDLE, c.c_int, c.c_void_p]),
             ("AccessCheck", w.BOOL, [c.c_void_p, w.HANDLE, w.DWORD, *([c.c_void_p] * 5)]),
             ("InitializeSecurityDescriptor", w.BOOL, [c.c_void_p, w.DWORD]),
@@ -288,7 +296,7 @@ class Windows:
             self.k.LocalFree(sd)
 
     @contextmanager
-    def restricted_token(self, sid):
+    def restricted_token(self, sid, *, _launch=False):
         class SidAttributes(c.Structure):
             _fields_ = [("sid", c.c_void_p), ("attributes", w.DWORD)]
         base, restricted = w.HANDLE(), w.HANDLE()
@@ -304,7 +312,9 @@ class Windows:
             logon = [self.sid_text(value.sid) for value in values if value.attributes & 0xc0000000 == 0xc0000000]
             if len(logon) != 1:
                 raise RecoveryError("The Windows logon identity is unavailable")
-            names = [sid, self.user, RESTRICTED, "S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-4", *logon]
+            # Interactive permits the observed Public runtime ancestry; user/logon would expose trusted objects.
+            names = [sid, RESTRICTED, "S-1-1-0", "S-1-5-32-545", "S-1-5-4"] if _launch else [
+                sid, self.user, RESTRICTED, "S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-4", *logon]
             for name in names:
                 pointer = c.c_void_p()
                 self.check(self.a.ConvertStringSidToSidW(name, c.byref(pointer)))
@@ -318,6 +328,25 @@ class Windows:
             self.check(self.a.AdjustTokenPrivileges(restricted, False, privilege, 0, None, None))
             if c.get_last_error():
                 raise c.WinError(c.get_last_error())
+            if _launch:
+                label = c.c_void_p()
+                self.check(self.a.ConvertStringSidToSidW("S-1-16-4096", c.byref(label)))
+                pointers.append(label)
+                mandatory = SidAttributes(label, 0x20)
+                self.check(self.a.SetTokenInformation(restricted, 25, c.byref(mandatory),
+                                                      c.sizeof(mandatory) + self.a.GetLengthSid(label)))
+                with self.security(launch_sid=sid, access=0x10000000, kernel=True) as security:
+                    present, defaulted, acl = w.BOOL(), w.BOOL(), c.c_void_p()
+                    self.check(self.a.GetSecurityDescriptorDacl(security.sd, c.byref(present),
+                                                               c.byref(acl), c.byref(defaulted)))
+                    self.check(self.a.SetTokenInformation(restricted, 6, c.byref(acl), c.sizeof(acl)))
+                # The worker can query its own token, never duplicate or adjust it.
+                with self.security(launch_sid=sid, access=8, kernel=True) as security:
+                    self.check(self.a.GetSecurityDescriptorDacl(security.sd, c.byref(present),
+                                                               c.byref(acl), c.byref(defaulted)))
+                    error = self.a.SetSecurityInfo(restricted, 6, 4, None, None, acl, None)
+                    if error:
+                        raise c.WinError(error)
             yield restricted.value
         finally:
             for pointer in pointers:
@@ -325,6 +354,148 @@ class Windows:
             for handle in (restricted, base):
                 if handle:
                     self.k.CloseHandle(handle)
+
+    @contextmanager
+    def launch_token(self, sid):
+        """Candidate provider token; the dispatch gate remains independent of these checks."""
+        if not self.unelevated():
+            raise RecoveryError("Antigravity launch requires the unelevated signed-in logon")
+        with self.restricted_token(sid, _launch=True) as token:
+            self.check_launch_token(token, sid)
+            yield token
+
+    def check_launch_token(self, token, sid):
+        self.check_restriction(token, sid)
+        for kind, expected in ((8, 1), (20, 0)):
+            value, length = w.DWORD(), w.DWORD()
+            self.check(self.a.GetTokenInformation(token, kind, c.byref(value), c.sizeof(value), c.byref(length)))
+            if value.value != expected:
+                raise RecoveryError("The provider token must be primary and unelevated")
+        length = w.DWORD()
+        self.a.GetTokenInformation(token, 25, None, 0, c.byref(length))
+        label = c.create_string_buffer(length.value)
+        self.check(self.a.GetTokenInformation(token, 25, label, length, c.byref(length)))
+        if self.sid_text(c.c_void_p.from_buffer(label)) != "S-1-16-4096":
+            raise RecoveryError("The provider token is not Low integrity")
+        self.a.GetTokenInformation(token, 11, None, 0, c.byref(length))
+        groups = c.create_string_buffer(length.value)
+        self.check(self.a.GetTokenInformation(token, 11, groups, length, c.byref(length)))
+        count = struct.unpack_from("<I", groups)[0]
+        alignment = c.alignment(c.c_void_p)
+        stride = (c.sizeof(c.c_void_p) + 4 + alignment - 1) // alignment * alignment
+        names = {self.sid_text(c.c_void_p.from_buffer(groups, alignment + index * stride)) for index in range(count)}
+        if names != {sid, RESTRICTED, "S-1-1-0", "S-1-5-32-545", "S-1-5-4"}:
+            raise RecoveryError("The provider token contains an unexpected restricting identity")
+        self.a.GetTokenInformation(token, 3, None, 0, c.byref(length))
+        privileges = c.create_string_buffer(length.value)
+        self.check(self.a.GetTokenInformation(token, 3, privileges, length, c.byref(length)))
+        if any(struct.unpack_from("<I", privileges, 12 + index * 12)[0] & 2
+               for index in range(struct.unpack_from("<I", privileges)[0])):
+            raise RecoveryError("The provider token has an enabled privilege")
+
+    @contextmanager
+    def suspended(self, token, sid, job, argv, cwd, env):
+        """Own the three ACP streams and a child atomically created in its lifetime job."""
+        import msvcrt
+
+        class Startup(c.Structure):
+            _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
+                        ("position", w.DWORD * 4), ("characters", w.DWORD * 2), ("fill", w.DWORD),
+                        ("flags", w.DWORD), ("show", w.WORD), ("reserved_size", w.WORD),
+                        ("reserved_data", c.c_void_p), ("stdin", w.HANDLE), ("stdout", w.HANDLE), ("stderr", w.HANDLE)]
+
+        class Extended(c.Structure):
+            _fields_ = [("startup", Startup), ("attributes", c.c_void_p)]
+
+        class Information(c.Structure):
+            _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("pid", w.DWORD), ("tid", w.DWORD)]
+
+        self.check_launch_token(token, sid)
+        if not argv or Path(argv[0]).resolve(strict=True) != Path(argv[0]):
+            raise ValueError("An absolute resolved executable is required")
+        self.k.CreatePipe.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p, w.DWORD]
+        self.k.SetHandleInformation.argtypes = [w.HANDLE, w.DWORD, w.DWORD]
+        self.k.InitializeProcThreadAttributeList.argtypes = [c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
+        self.k.UpdateProcThreadAttribute.argtypes = [c.c_void_p, w.DWORD, c.c_size_t, c.c_void_p,
+                                                    c.c_size_t, c.c_void_p, c.c_void_p]
+        self.k.DeleteProcThreadAttributeList.argtypes = [c.c_void_p]
+        self.a.CreateProcessAsUserW.argtypes = [w.HANDLE, w.LPCWSTR, w.LPWSTR, c.c_void_p, c.c_void_p,
+                                               w.BOOL, w.DWORD, c.c_void_p, w.LPCWSTR, c.c_void_p, c.c_void_p]
+        handles, streams, pipes, initialized = set(), [], [], False
+        info, attributes = Information(), None
+        try:
+            for _ in range(3):
+                reader, writer = w.HANDLE(), w.HANDLE()
+                with self.security(launch_sid=sid, low=True) as security:
+                    security.inherit = True
+                    self.check(self.k.CreatePipe(c.byref(reader), c.byref(writer), c.byref(security), 0))
+                handles.update((reader.value, writer.value))
+                pipes.append((reader.value, writer.value))
+            child = (w.HANDLE * 3)(pipes[0][0], pipes[1][1], pipes[2][1])
+            parents = [pipes[0][1], pipes[1][0], pipes[2][0]]
+            for handle in parents:
+                self.check(self.k.SetHandleInformation(handle, 1, 0))
+            size = c.c_size_t()
+            self.k.InitializeProcThreadAttributeList(None, 2, 0, c.byref(size))
+            attributes = c.create_string_buffer(size.value)
+            self.check(self.k.InitializeProcThreadAttributeList(attributes, 2, 0, c.byref(size)))
+            initialized = True
+            jobs = (w.HANDLE * 1)(job)
+            for key, value in ((0x20002, child), (0x2000d, jobs)):
+                self.check(self.k.UpdateProcThreadAttribute(attributes, 0, key, c.byref(value),
+                                                           c.sizeof(value), None, None))
+            startup = Extended()
+            startup.startup.cb, startup.startup.flags = c.sizeof(Extended), 0x101
+            startup.startup.stdin, startup.startup.stdout, startup.startup.stderr = child
+            startup.attributes = c.cast(attributes, c.c_void_p)
+            environment = c.create_unicode_buffer("\0".join(f"{key}={value}" for key, value in sorted(
+                env.items(), key=lambda item: item[0].upper())) + "\0\0")
+            command = c.create_unicode_buffer(subprocess.list2cmdline(argv))
+            with self.security(launch_sid=sid, access=0x1fffff, low=True, kernel=True) as security:
+                self.check(self.a.CreateProcessAsUserW(token, argv[0], command, c.byref(security),
+                    c.byref(security), True, 0x08080404, environment, str(cwd),
+                    c.byref(startup), c.byref(info)))
+            admitted = w.BOOL()
+            self.check(self.k.IsProcessInJob(info.process, job, c.byref(admitted)))
+            if not admitted:
+                raise RecoveryError("The suspended provider is not in its lifetime job")
+            actual = w.HANDLE()
+            self.check(self.a.OpenProcessToken(info.process, 8, c.byref(actual)))
+            try:
+                self.check_launch_token(actual, sid)
+            finally:
+                self.k.CloseHandle(actual)
+            for handle in child:
+                self.k.CloseHandle(handle)
+                handles.remove(handle)
+            for handle, mode in zip(parents, ("wb", "rb", "rb")):
+                descriptor = msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_WRONLY if mode == "wb" else os.O_RDONLY))
+                handles.remove(handle)
+                streams.append(os.fdopen(descriptor, mode, buffering=0))
+            yield info, streams
+        finally:
+            try:
+                if info.process:
+                    self.check(self.k.TerminateJobObject(job, 130))
+                    deadline = time.monotonic() + 5
+                    while True:
+                        accounting = c.create_string_buffer(48)
+                        self.check(self.k.QueryInformationJobObject(job, 1, accounting, len(accounting), None))
+                        if not struct.unpack_from("<I", accounting, 40)[0]:
+                            break
+                        if time.monotonic() >= deadline:
+                            raise RecoveryError("The restricted lifetime job still has survivors")
+                        time.sleep(0.02)
+            finally:
+                if info.process:
+                    self.k.CloseHandle(info.thread)
+                    self.k.CloseHandle(info.process)
+                for stream in streams:
+                    stream.close()
+                for handle in handles:
+                    self.k.CloseHandle(handle)
+                if initialized:
+                    self.k.DeleteProcThreadAttributeList(attributes)
 
     def check_restriction(self, token, sid):
         length = w.DWORD()
@@ -347,9 +518,16 @@ class Windows:
             raise RecoveryError("The restricted token still has traversal bypass")
 
     @contextmanager
-    def security(self):
+    def security(self, *, launch_sid=None, access=ALL, low=False, descendants=False, kernel=False):
         sd = c.c_void_p()
-        sddl = f"D:P(D;;FA;;;{RESTRICTED})(A;;RC;;;OW)(A;;FA;;;{self.user})(A;;FA;;;SY)"
+        if launch_sid is not None and not re.fullmatch(r"S-1-(?:[0-9]+-){1,14}[0-9]+", launch_sid):
+            raise ValueError("Invalid launch identity")
+        flags = "OICI" if descendants else ""
+        grant = f"(A;{flags};0x{access:x};;;{launch_sid})" if launch_sid else f"(D;;FA;;;{RESTRICTED})"
+        owner_access = "GA" if kernel else "FA"
+        sddl = f"D:P{grant}(A;{flags};RC;;;OW)(A;{flags};{owner_access};;;{self.user})(A;{flags};{owner_access};;;SY)"
+        if low:
+            sddl += "S:(ML;OICI;NW;;;LW)"
         self.check(self.a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(sd), None))
         class Attributes(c.Structure):
             _fields_ = [("size", w.DWORD), ("sd", c.c_void_p), ("inherit", w.BOOL)]
@@ -370,6 +548,10 @@ class Windows:
         with self.security() as attributes:
             if not self.k.CreateDirectoryW(str(path), c.byref(attributes)):
                 raise c.WinError(c.get_last_error())
+
+    def runtime_directory(self, path, sid):
+        with self.security(launch_sid=sid, low=True, descendants=True) as attributes:
+            self.check(self.k.CreateDirectoryW(str(path), c.byref(attributes)))
 
     def process_stamp(self, pid):
         handle = self.k.OpenProcess(0x1000, False, pid)
@@ -634,6 +816,17 @@ class Leases:
             stream.flush()
             os.fsync(stream.fileno())
         self.win.check(self.win.k.MoveFileExW(str(temporary), str(self.file), 9))
+
+    def traversal_inputs(self, paths, token):
+        """Removed traversal privilege requires an explicit lease for private input ancestors."""
+        parents = {parent for path in paths for parent in Path(path).resolve(strict=True).parents}
+        needed = []
+        for path in sorted(parents, key=lambda p: (len(p.parts), str(p))):
+            with self.win.handle(path, RC | 0x80) as handle:
+                actual = self.win.snapshot(handle)
+                if not self.win.access(actual, actual["aces"], token) & 0x20:
+                    needed.append((path, 0x20, False))
+        return needed
 
     def acquire(self, sid: str, job: str, objects: list[tuple[Path, int, bool]], *, token: int):
         """Objects carry exact deny or allow masks; shared inputs must be listed too."""
