@@ -390,6 +390,209 @@ def test_acl_recovery_incident_keeps_its_record_and_blocks_new_and_resumed_dispa
 
 
 @pytest.fixture
+def baseline_incident(acl_fixture, monkeypatch):
+    from agent import antigravity_windows as native
+    manager, base = acl_fixture
+    entries = []
+    for index in range(4):
+        path = base / f"approved-{index}"
+        path.mkdir()
+        entries.append({"path": str(path), "readback": acl_snapshot(manager, path)})
+    with manager.locked():
+        empty = manager.read()
+        manager.save({**empty, "blocked": {"reason": "fixture historical incident", "objects": entries,
+            "retired_job": "Local\\wiki-agent-session-" + uuid.uuid4().hex}})
+    raw = manager.file.read_bytes()
+    monkeypatch.setattr(native, "BASELINE_INCIDENT", hashlib.sha256(raw).hexdigest())
+    monkeypatch.setattr(native, "BASELINE_OBJECTS", {e["path"]: e["readback"]["id"] for e in entries})
+    monkeypatch.setattr(native, "journal_directory", lambda: manager.directory)
+    try:
+        yield manager, entries, raw
+    finally:
+        with manager.locked():
+            manager.save(empty)
+
+
+def test_baseline_acceptance_retains_evidence_verifies_fresh_process_and_keeps_dispatch_blocked(baseline_incident, monkeypatch):
+    from agent import antigravity_windows as native
+    manager, entries, raw = baseline_incident
+    with monkeypatch.context() as readonly:
+        readonly.setattr(manager.win, "set_aces", lambda *_: pytest.fail("Acceptance must not write an ACL"))
+        accepted = manager.accept_recorded_baseline(native.BASELINE_DECISION)
+    assert accepted["kind"] == "accepted-current-baseline"
+    assert accepted["exact_historical_restoration_verified"] is False
+    assert accepted["original_journal"].encode("utf-8") == raw
+    assert accepted["fresh_process"]["pid"] != os.getpid()
+    assert accepted["fresh_process"]["parent_pid"] == os.getpid()
+    assert accepted["fresh_process"]["unelevated"] is True
+    recorded = manager.file.read_bytes()
+    manager.recover()
+    manager.recover()
+    assert manager.accept_recorded_baseline(native.BASELINE_DECISION) == accepted
+    assert manager.file.read_bytes() == recorded
+    for entry in entries:
+        assert acl_snapshot(manager, entry["path"]) == entry["readback"]
+    for resume in (None, "previous-thread"):
+        chat = ChatSession(Path(entries[0]["path"]), model="agy:gemini-example", resume=resume)
+        try:
+            with pytest.raises(RuntimeError, match="ACP"):
+                chat._spawn()
+        finally:
+            chat.close()
+    sid = launch_sid()
+    with manager.win.restricted_token(sid) as token, manager.win.lifetime() as (name, _):
+        lease = manager.acquire(sid, name, [(Path(entries[0]["path"]), native.ALL, True)], token=token)
+        manager.release(lease, retired=True)
+    for entry in entries:
+        assert acl_snapshot(manager, entry["path"]) == entry["readback"]
+    assert manager.read()["baseline_acceptance"] == accepted
+
+
+@pytest.mark.parametrize("field", ["id", "owner", "group", "control", "flags", "mask", "order", "duplicates"])
+def test_baseline_acceptance_refuses_descriptor_mismatch_without_changing_evidence(baseline_incident, monkeypatch, field):
+    from copy import deepcopy
+    from agent import antigravity_windows as native
+    manager, entries, raw = baseline_incident
+    real = manager.win.snapshot
+    def changed(handle):
+        snapshot = real(handle)
+        if Path(manager.win.paths[handle]) == Path(entries[0]["path"]):
+            snapshot = deepcopy(snapshot)
+            if field in {"id", "owner", "group"}:
+                snapshot[field] += "-different"
+            elif field == "control":
+                snapshot[field] ^= 0x1000
+            elif field == "order":
+                snapshot["aces"].reverse()
+            elif field == "duplicates":
+                snapshot["aces"].append(snapshot["aces"][0])
+            else:
+                ace = bytearray.fromhex(snapshot["aces"][0])
+                ace[1 if field == "flags" else 4] ^= 1
+                snapshot["aces"][0] = ace.hex()
+        return snapshot
+    monkeypatch.setattr(manager.win, "snapshot", changed)
+    with pytest.raises(native.RecoveryError, match="descriptor changed"):
+        manager.accept_recorded_baseline(native.BASELINE_DECISION)
+    assert manager.file.read_bytes() == raw
+
+
+@pytest.mark.parametrize("fault", ["authorization", "fingerprint", "scope", "job", "live", "owner-access", "elevated", "fresh"])
+def test_baseline_acceptance_refuses_missing_authority_or_verification(baseline_incident, monkeypatch, fault):
+    from agent import antigravity_windows as native
+    manager, entries, raw = baseline_incident
+    decision = native.BASELINE_DECISION
+    if fault == "authorization":
+        decision = None
+    elif fault == "fingerprint":
+        monkeypatch.setattr(native, "BASELINE_INCIDENT", "0" * 64)
+    elif fault == "scope":
+        monkeypatch.setattr(native, "BASELINE_OBJECTS", {**native.BASELINE_OBJECTS, entries[0]["path"]: "different"})
+    elif fault == "job":
+        monkeypatch.setattr(manager.win, "job_empty", lambda *_: False)
+    elif fault == "live":
+        data = json.loads(raw)
+        data["leases"]["live"] = {"pid": os.getpid()}
+        manager.save(data)
+        raw = manager.file.read_bytes()
+        monkeypatch.setattr(native, "BASELINE_INCIDENT", hashlib.sha256(raw).hexdigest())
+    elif fault == "owner-access":
+        monkeypatch.setattr(manager.win, "baseline_owner_access", lambda *_: 0)
+    elif fault == "elevated":
+        monkeypatch.setattr(manager.win, "unelevated", lambda: False)
+    elif fault == "fresh":
+        monkeypatch.setattr(manager, "_fresh_baseline", lambda *_: {"objects": []})
+    with pytest.raises(native.RecoveryError):
+        manager.accept_recorded_baseline(decision)
+    assert manager.file.read_bytes() == raw
+
+
+@pytest.mark.parametrize("field", ["owner_decision", "original_journal", "baseline_objects", "verification", "exact_historical_restoration_verified"])
+def test_baseline_acceptance_marker_cannot_authorize_altered_evidence(baseline_incident, field):
+    from agent import antigravity_windows as native
+    manager, entries, raw = baseline_incident
+    manager.accept_recorded_baseline(native.BASELINE_DECISION)
+    data = manager.read()
+    accepted = data["baseline_acceptance"]
+    if field == "owner_decision":
+        accepted[field] = "unapproved"
+    elif field == "original_journal":
+        accepted[field] += " "
+    elif field == "baseline_objects":
+        accepted[field][0]["descriptor"]["id"] = "another-object"
+    elif field == "verification":
+        accepted[field][0]["id"] = "another-object"
+        accepted["fresh_process"]["objects"][0]["id"] = "another-object"
+    else:
+        accepted[field] = True
+    manager.save(data)
+    recorded = manager.file.read_bytes()
+    with pytest.raises(native.RecoveryError):
+        manager.recover()
+    assert manager.file.read_bytes() == recorded
+
+
+def test_baseline_acceptance_does_not_ignore_a_new_incident_or_replace_an_object(baseline_incident):
+    from agent import antigravity_windows as native
+    manager, entries, raw = baseline_incident
+    path = Path(entries[0]["path"])
+    path.rename(path.with_name("original-object"))
+    path.mkdir()
+    replacement = acl_snapshot(manager, path)
+    with pytest.raises(native.RecoveryError, match="descriptor changed"):
+        manager.accept_recorded_baseline(native.BASELINE_DECISION)
+    assert manager.file.read_bytes() == raw
+    assert acl_snapshot(manager, path) == replacement
+    path.rmdir()
+    path.with_name("original-object").rename(path)
+    manager.accept_recorded_baseline(native.BASELINE_DECISION)
+    data = manager.read()
+    data["blocked"] = {"reason": "a different incident", "objects": [{"path": str(path)}]}
+    manager.save(data)
+    recorded = manager.file.read_bytes()
+    with pytest.raises(native.RecoveryError, match="different incident"):
+        manager.recover()
+    assert manager.file.read_bytes() == recorded
+    for resume in (None, "previous-thread"):
+        chat = ChatSession(path, model="agy:gemini-example", resume=resume)
+        try:
+            with pytest.raises(native.RecoveryError, match="different incident"):
+                chat._spawn()
+        finally:
+            chat.close()
+
+
+def test_baseline_acceptance_rolls_back_metadata_if_second_recovery_fails(baseline_incident, monkeypatch):
+    from agent import antigravity_windows as native
+    manager, entries, raw = baseline_incident
+    def failed():
+        raise native.RecoveryError("fixture recovery failed")
+    monkeypatch.setattr(manager, "recover", failed)
+    with pytest.raises(native.RecoveryError, match="fixture recovery failed"):
+        manager.accept_recorded_baseline(native.BASELINE_DECISION)
+    assert manager.file.read_bytes() == raw
+
+
+def test_baseline_acceptance_preserves_external_metadata_edits_when_recovery_fails(baseline_incident, monkeypatch):
+    from agent import antigravity_windows as native
+    manager, entries, raw = baseline_incident
+    def failed():
+        data = json.loads(manager.file.read_bytes())
+        data["external_note"] = "preserve this edit"
+        manager.save(data)
+        raise native.RecoveryError("fixture concurrent change")
+    monkeypatch.setattr(manager, "recover", failed)
+    with pytest.raises(native.RecoveryError, match="fixture concurrent change"):
+        manager.accept_recorded_baseline(native.BASELINE_DECISION)
+    data = json.loads(manager.file.read_bytes())
+    assert data["external_note"] == "preserve this edit"
+    assert data["baseline_acceptance"]["original_journal"].encode("utf-8") == raw
+    assert "baseline_acceptance_failure" in data
+    with pytest.raises(native.RecoveryError):
+        manager.read()
+
+
+@pytest.fixture
 def web_transport(monkeypatch):
     from search import providers
     state = SimpleNamespace(seen=[], connections=[], status=200, body=None, on_response=None)

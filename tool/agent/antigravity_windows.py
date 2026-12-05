@@ -10,10 +10,14 @@ from collections import Counter
 from contextlib import contextmanager
 import ctypes as c
 from ctypes import wintypes as w
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import time
 import uuid
 
@@ -22,6 +26,14 @@ RC, WD, WO, DELETE, DELETE_CHILD = 0x20000, 0x40000, 0x80000, 0x10000, 0x40
 ALL = 0x1f01ff
 OWNER_RIGHTS = "S-1-3-4"
 RESTRICTED = "S-1-5-12"
+BASELINE_DECISION = "Accept recorded baseline (Recommended)"
+BASELINE_INCIDENT = "59e07179d064a670b5236ddfba35804ebae0afbde8754aaa440ade08aeb7f48a"
+BASELINE_OBJECTS = {
+    "C:/Users/dasdk": "ffddda3c18db3caa11981d00000024000000000000000000",
+    "C:/Users/dasdk/AppData": "ffddda3c18db3caa6ae61d00000057000000000000000000",
+    "C:/Users/dasdk/AppData/Local": "ffddda3c18db3caa71e81d00000019000000000000000000",
+    "C:/Users/dasdk/AppData/Local/Temp": "ffddda3c18db3caa72e81d00000019000000000000000000",
+}
 
 
 class RecoveryError(RuntimeError):
@@ -224,6 +236,57 @@ class Windows:
                 if handle:
                     self.k.CloseHandle(handle)
 
+    def unelevated(self):
+        token, elevated, length = w.HANDLE(), w.DWORD(), w.DWORD()
+        self.check(self.a.OpenProcessToken(self.k.GetCurrentProcess(), 8, c.byref(token)))
+        try:
+            self.check(self.a.GetTokenInformation(token, 20, c.byref(elevated), c.sizeof(elevated), c.byref(length)))
+            return not elevated.value
+        finally:
+            self.k.CloseHandle(token)
+
+    def baseline_owner_access(self, handle):
+        """A SID-only full-access lower bound is conclusive for these allow-only DACLs."""
+        snapshot = self.snapshot(handle)
+        if any(bytes.fromhex(ace)[0] != 0 for ace in snapshot["aces"]):
+            raise RecoveryError(f"Baseline owner access needs an allow-only DACL: {self.paths[handle]}")
+        class Luid(c.Structure):
+            _fields_ = [("low", w.DWORD), ("high", w.LONG)]
+        class Request(c.Structure):
+            _fields_ = [("desired", w.DWORD), ("self_sid", c.c_void_p), ("types", c.c_void_p),
+                        ("count", w.DWORD), ("arguments", c.c_void_p)]
+        class Reply(c.Structure):
+            _fields_ = [("count", w.DWORD), ("granted", c.POINTER(w.DWORD)),
+                        ("sacl", c.POINTER(w.DWORD)), ("error", c.POINTER(w.DWORD))]
+        authz = c.WinDLL("authz", use_last_error=True)
+        authz.AuthzInitializeResourceManager.argtypes = [w.DWORD, c.c_void_p, c.c_void_p, c.c_void_p, w.LPCWSTR, c.c_void_p]
+        authz.AuthzInitializeContextFromSid.argtypes = [w.DWORD, c.c_void_p, w.HANDLE, c.c_void_p, Luid, c.c_void_p, c.c_void_p]
+        authz.AuthzAccessCheck.argtypes = [w.DWORD, w.HANDLE, c.c_void_p, w.HANDLE, c.c_void_p,
+                                         c.c_void_p, w.DWORD, c.c_void_p, c.c_void_p]
+        authz.AuthzFreeContext.argtypes = [w.HANDLE]
+        authz.AuthzFreeResourceManager.argtypes = [w.HANDLE]
+        owner, sd, manager, context = c.c_void_p(), c.c_void_p(), w.HANDLE(), w.HANDLE()
+        error = self.a.GetSecurityInfo(handle, 1, 7, c.byref(owner), None, None, None, c.byref(sd))
+        if error:
+            raise c.WinError(error)
+        try:
+            self.check(authz.AuthzInitializeResourceManager(1, None, None, None, None, c.byref(manager)))
+            # Skip group resolution: no S4U logon, privileges or network lookup is needed for this lower bound.
+            self.check(authz.AuthzInitializeContextFromSid(2, owner, manager, None, Luid(), None, c.byref(context)))
+            granted, sacl, result = w.DWORD(), w.DWORD(), w.DWORD()
+            request = Request(0x02000000, None, None, 0, None)
+            reply = Reply(1, c.pointer(granted), c.pointer(sacl), c.pointer(result))
+            self.check(authz.AuthzAccessCheck(0, context, c.byref(request), None, sd, None, 0, c.byref(reply), None))
+            if result.value:
+                raise c.WinError(result.value)
+            return granted.value
+        finally:
+            if context:
+                authz.AuthzFreeContext(context)
+            if manager:
+                authz.AuthzFreeResourceManager(manager)
+            self.k.LocalFree(sd)
+
     @contextmanager
     def restricted_token(self, sid):
         class SidAttributes(c.Structure):
@@ -367,6 +430,43 @@ def _without(current, contributions, path):
     return result
 
 
+def _baseline_scope(original):
+    if original["version"] != 1 or original["leases"] or original["objects"]:
+        raise RecoveryError("Baseline acceptance requires zero active lease dependencies")
+    entries = original["blocked"]["objects"]
+    expected = [{"path": entry["path"], "descriptor": entry["readback"]} for entry in entries]
+    scope = {(Path(path), identity) for path, identity in BASELINE_OBJECTS.items()}
+    if len(expected) != 4 or {(Path(e["path"]), e["descriptor"]["id"]) for e in expected} != scope:
+        raise RecoveryError("Historical baseline acceptance has a different object identity")
+    return expected
+
+
+def _baseline_report(entry, owner_access=ALL, app_access=ALL):
+    descriptor = entry["descriptor"]
+    return {"path": entry["path"], "id": descriptor["id"], "effective_owner_access": owner_access,
+            "app_access": app_access, "descriptor_sha256": hashlib.sha256(json.dumps(
+                descriptor, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()}
+
+
+def baseline_readback(expected, win=None):
+    """Read-only verification, also run in a fresh unelevated process before acceptance."""
+    win = win or Windows()
+    if not win.unelevated():
+        raise RecoveryError("Historical baseline verification must be unelevated")
+    rows = []
+    for entry in expected:
+        with win.handle(entry["path"], RC | 0x80) as handle:
+            actual = win.snapshot(handle)
+            if actual != entry["descriptor"]:
+                raise RecoveryError(f"Historical baseline descriptor changed: {entry['path']}")
+            owner_access = win.baseline_owner_access(handle)
+            app_access = win.access(actual, actual["aces"])
+            if owner_access != ALL or app_access != ALL:
+                raise RecoveryError(f"Historical baseline owner access changed: {entry['path']}")
+            rows.append(_baseline_report(entry, owner_access, app_access))
+    return rows
+
+
 class Leases:
     """Shared per-user write-ahead journal; each entry belongs to one lifetime job."""
 
@@ -399,25 +499,128 @@ class Leases:
         finally:
             self.win.k.CloseHandle(handle)
 
+    def _raw(self):
+        with self.win.handle(self.file, RC | 0x81):
+            self.win.private(self.file)
+            if self.file.stat().st_size > 8_000_000:
+                raise RecoveryError(f"ACL recovery journal is too large: {self.file}")
+            return self.file.read_bytes()
+
     def read(self):
         try:
-            with self.win.handle(self.file, RC | 0x81):
-                self.win.private(self.file)
-                if self.file.stat().st_size > 8_000_000:
-                    raise RecoveryError(f"ACL recovery journal is too large: {self.file}")
-                data = json.loads(self.file.read_text(encoding="utf-8"))
+            data = json.loads(self._raw().decode("utf-8"))
         except (ValueError, OSError) as exc:
             raise RecoveryError(f"Cannot read ACL recovery journal: {self.file}") from exc
         if not isinstance(data, dict):
             raise RecoveryError(f"Invalid ACL recovery journal: {self.file}")
-        if data.get("blocked"):
+        accepted = self._accepted_baseline(data) if data.get("blocked") else False
+        if data.get("blocked") and not accepted:
             incident = data["blocked"]
             affected = ", ".join(entry["path"] for entry in incident.get("objects", []))
             raise RecoveryError(f"Unresolved ACL recovery incident: {self.file}: {incident['reason']}; {affected}")
-        if data.get("version") != 1 or set(data) != {"version", "leases", "objects"} \
+        keys = {"version", "leases", "objects"} | ({"blocked", "baseline_acceptance"} if accepted else set())
+        if data.get("version") != 1 or set(data) != keys \
                 or not isinstance(data["leases"], dict) or not isinstance(data["objects"], dict):
             raise RecoveryError(f"Invalid ACL recovery journal: {self.file}")
         return data
+
+    @staticmethod
+    def _accepted_baseline(data):
+        accepted = data.get("baseline_acceptance")
+        if not isinstance(accepted, dict):
+            return False
+        try:
+            source = accepted["original_journal"]
+            original = json.loads(source)
+            expected = _baseline_scope(original)
+            return (accepted["kind"] == "accepted-current-baseline"
+                    and accepted["owner_decision"] == BASELINE_DECISION
+                    and accepted["exact_historical_restoration_verified"] is False
+                    and hashlib.sha256(source.encode("utf-8")).hexdigest() == BASELINE_INCIDENT
+                    and accepted["original_sha256"] == BASELINE_INCIDENT
+                    and original["blocked"] == data["blocked"]
+                    and accepted["baseline_objects"] == expected
+                    and accepted["fresh_process"]["unelevated"] is True
+                    and accepted["fresh_process"]["objects"] == accepted["verification"]
+                    and accepted["fresh_process"]["pid"] > 0
+                    and accepted["fresh_process"]["parent_pid"] > 0
+                    and accepted["fresh_process"]["pid"] != accepted["fresh_process"]["parent_pid"]
+                    and accepted["verification"] == [_baseline_report(entry) for entry in expected])
+        except (ValueError, KeyError, TypeError, RecoveryError):
+            return False
+
+    def _fresh_baseline(self, expected):
+        from common.process import background_options
+        script = ("import json,os,sys; sys.path.insert(0,sys.argv[1]); "
+                  "from agent.antigravity_windows import baseline_readback; "
+                  "rows=baseline_readback(json.load(sys.stdin)); "
+                  "print(json.dumps({'pid':os.getpid(),'parent_pid':os.getppid(),'unelevated':True,'objects':rows}))")
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", script,
+                                 str(Path(__file__).resolve().parents[1])], input=json.dumps(expected),
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                                **background_options())
+        if result.returncode:
+            raise RecoveryError("Fresh unelevated process could not verify the historical baseline")
+        verified = json.loads(result.stdout)
+        if verified["pid"] == os.getpid() or verified["parent_pid"] != os.getpid() or verified["unelevated"] is not True:
+            raise RecoveryError("Historical baseline verifier has an unexpected process identity")
+        return verified
+
+    def accept_recorded_baseline(self, owner_decision):
+        """Only the spec's pinned incident can be accepted; no ACL is written by this operation."""
+        if owner_decision != BASELINE_DECISION:
+            raise RecoveryError("Explicit owner authorization is required for historical baseline acceptance")
+        with self.locked():
+            before = self._raw()
+            try:
+                original = json.loads(before)
+            except (ValueError, UnicodeError) as exc:
+                raise RecoveryError("Historical incident is unreadable") from exc
+            if not isinstance(original, dict):
+                raise RecoveryError("Historical incident has an invalid format")
+            if self._accepted_baseline(original):
+                self.read()
+                if original["leases"] or original["objects"] or not self.win.job_empty(original["blocked"]["retired_job"]):
+                    raise RecoveryError("Historical baseline acceptance has active lease dependencies")
+                expected = original["baseline_acceptance"]["baseline_objects"]
+                baseline_readback(expected, self.win)
+                self.recover()
+                if self._raw() != before:
+                    raise RecoveryError("Repeated historical baseline acceptance changed recovery state")
+                return original["baseline_acceptance"]
+            if hashlib.sha256(before).hexdigest() != BASELINE_INCIDENT:
+                raise RecoveryError("Historical incident fingerprint does not match the approved incident")
+            expected = _baseline_scope(original)
+            if not self.win.job_empty(original["blocked"]["retired_job"]):
+                raise RecoveryError("The historical incident's retired job still has processes")
+            verified = baseline_readback(expected, self.win)
+            fresh = self._fresh_baseline(expected)
+            if fresh["objects"] != verified or baseline_readback(expected, self.win) != verified or self._raw() != before:
+                raise RecoveryError("Historical baseline changed during verification")
+            accepted = {"kind": "accepted-current-baseline", "owner_decision": owner_decision,
+                        "accepted_at_utc": datetime.now(timezone.utc).isoformat(),
+                        "original_journal": before.decode("utf-8"), "original_sha256": BASELINE_INCIDENT,
+                        "baseline_objects": expected, "exact_historical_restoration_verified": False,
+                        "verification": verified, "fresh_process": fresh}
+            self.save({**original, "baseline_acceptance": accepted})
+            committed = self._raw()
+            try:
+                self.recover()
+                self.recover()
+                if self._raw() != committed or baseline_readback(expected, self.win) != verified:
+                    raise RecoveryError("Historical baseline recovery was not unchanged")
+            except BaseException:
+                current = self._raw()
+                if current == committed:
+                    self.save(original)
+                else:
+                    # Preserve external edits, adding a failure marker that normal schema validation refuses.
+                    changed = json.loads(current)
+                    changed["baseline_acceptance_failure"] = {"original_journal": before.decode("utf-8"),
+                        "owner_decision": owner_decision, "reason": "Recovery changed during baseline acceptance"}
+                    self.save(changed)
+                raise
+            return accepted
 
     def save(self, data):
         temporary = self.directory / (uuid.uuid4().hex + ".tmp")

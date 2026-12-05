@@ -1,6 +1,6 @@
 {
   "spec": "add-gemini-antigravity-agent",
-  "revision": 7,
+  "revision": 8,
   "date": "2026-12-05",
   "cli_version": "1.5.24",
   "dispatch_enabled": false,
@@ -549,9 +549,9 @@
   "restricted_launch_acl_lifecycle": {
     "target": "antigravity.restricted-launch-acl-lifecycle",
     "scope": "design",
-    "governing_revision": 7,
+    "governing_revision": 8,
     "cli_version": "1.5.24",
-    "status": "Lease primitives and recovery implemented and checked without prompts; exact restoration incident and production launch integration remain open",
+    "status": "Historical incident accepted under the owner's revision 8 four-identity baseline decision; production launch integration and enforcement proof remain open",
     "implementation": ["tool/agent/antigravity_windows.py", "tool/agent/chat_session.py", "tool/main/app.py", "tool/test_antigravity.py"],
     "controls": [
       "Per-user interprocess mutex, process creation stamps, private named lifetime jobs and journal objects created with their intended DACLs",
@@ -580,7 +580,29 @@
       "affected_objects": ["C:/Users/dasdk", "C:/Users/dasdk/AppData", "C:/Users/dasdk/AppData/Local", "C:/Users/dasdk/AppData/Local/Temp"],
       "safe_recovery": "Removed exactly one known retired launch-SID deny ACE from each identified object after confirming the job was empty. Readback retained all other ACEs, object identities, inheritance, owner and group. Ordinary app effective access remained FILE_ALL_ACCESS on all four objects.",
       "unresolved": "The deleted journal held the original provenance of shared OWNER RIGHTS READ_CONTROL and original-owner READ_CONTROL|WRITE_DAC entries. Those entries remain rather than being guessed away. Exact pre-test descriptors cannot be certified from surviving evidence.",
-      "launch_behavior": "The private incident record names all affected objects and blocks new and resumed agy dispatch. It stores ACL recovery metadata, not profile contents or credentials.",
+      "launch_behavior": "Before the owner's revision 8 scoped acceptance, this historical incident blocked recovery. Its original evidence remains retained after acceptance; the separate new and resumed Gemini dispatch guards still block execution pending enforcement proof.",
+      "resolution": {
+        "state": "accepted-current-baseline",
+        "governing_revision": 8,
+        "owner_decision": "Accept recorded baseline (Recommended)",
+        "scope": "Only the four combined volume/file-ID values specified in revision 8, matched against the incident's recorded readback descriptors",
+        "original_incident_sha256": "59e07179d064a670b5236ddfba35804ebae0afbde8754aaa440ade08aeb7f48a",
+        "current_private_journal_sha256": "711ea9bdd1973546a3fc237c6c1050a8e6938ee14d46c206b8ba1c5edfec21a0",
+        "exact_historical_restoration_verified": false,
+        "original_incident_retained": true,
+        "owner_decision_retained": true,
+        "read_only_checks": "Under the per-user lease lock, all four volume/file IDs, owner, group, inheritance and ordered ACE bytes matched the recorded descriptors. Windows authorization checks established full effective owner and ordinary app access. The retired job was empty and both active lease tables were empty.",
+        "fresh_process": "A separate unelevated Python process reopened and verified all four descriptors and owner access. Its report matched the app-side checks before acceptance.",
+        "second_recovery_unchanged": true,
+        "acl_writes": 0,
+        "dispatch_controls": "Real new-session and resumed-session ChatSession._spawn calls both reached the remaining ACP enforcement guard and refused execution; neither created a provider process",
+        "inference_dispatches": 0,
+        "checks": [
+          {"command": "python -m pytest -q tool/test_antigravity.py", "result": "71 passed in 25.28s"},
+          {"command": "python -m ruff check tool laya", "result": "All checks passed!"}
+        ],
+        "remaining_proof": "This resolves only the historical ACL incident. Production worker and native hook admission, executor operations, independent non-exempt operation refusal and Windows-app workflows remain open."
+      },
       "owner_requested_provenance_search": {
         "instruction": "Locate trusted evidence without requiring the owner to know its path",
         "result": "No qualifying pre-acquisition descriptors found in the accessible sources checked; this is not proof that no backup exists",
