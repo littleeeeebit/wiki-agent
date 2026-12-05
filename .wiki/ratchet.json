@@ -148,8 +148,8 @@
     },
     "tool/main/oneshot_review.py": {
       "dup": 0,
-      "lines": 854,
-      "reason": "Integration of main 3d305fe0 retains the three additional lines that include the optional model hearing observation in the review measurement text, alongside this branch's tightened baseline. Before that: Plan 11c: a review finding marked `fake` must be a blocking P1 that names its design test, says what it stands in for and names its test file exactly in `file`, a file of the checkout the review read (`faked_file`), never deferred to a device or a later build; it is pinned when that file and a pin are the same file on disk (`pinned`), and a pinned fake stops the run for the owner instead of sending the build a test it may not change (PR #436 rounds 1-6; the stop sits beside the cap's, under the same lock)."
+      "lines": 856,
+      "reason": "PR #520: the one-shot reviewer resolves the provider once for its default effort and again when choosing the granted diff tool for a frozen review. Before that: Integration of main 3d305fe0 retains the three additional lines that include the optional model hearing observation in the review measurement text, alongside this branch's tightened baseline. Before that: Plan 11c: a review finding marked `fake` must be a blocking P1 that names its design test, says what it stands in for and names its test file exactly in `file`, a file of the checkout the review read (`faked_file`), never deferred to a device or a later build; it is pinned when that file and a pin are the same file on disk (`pinned`), and a pinned fake stops the run for the owner instead of sending the build a test it may not change (PR #436 rounds 1-6; the stop sits beside the cap's, under the same lock)."
     },
     "tool/main/oneshot_spec.py": {
       "dup": 0,
