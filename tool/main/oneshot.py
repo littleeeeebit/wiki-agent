@@ -29,7 +29,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from agent import ChatSession, deepseek
+from agent import deepseek
+from .agent_session import ChatSession
 from common import masked, swap, worktree_home
 from common.paths import DATA, RAW, RESOURCES
 from workspace import TASK, create

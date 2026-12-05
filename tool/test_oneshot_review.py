@@ -34,7 +34,8 @@ def reviewed(world):  # noqa: F811 — the imported fixture, requested by name
     oneshot_spec.saved("budget", start_head=base, requirements=REQS, oneshot={
         "glossary": GLOSSARY, "stage": "review", "design": sheet.parsed(DESIGN), "tests_head": base,
         "contract": ["test_budget.py"], "gate": "uv run pytest", "built_head": head, "working": "review",
-        "profile": PROFILE, "measures": [approved(head)]})
+        "profile": PROFILE, "measures": [approved(head)],
+        "models": {"review": {"model": "agy:fixture", "effort": ""}}})
     sent = []
     with patch.object(oneshot_build, "send", lambda *a: sent.append(a)):
         yield world, head, sent
@@ -82,6 +83,7 @@ def test_an_approval_of_the_head_read_moves_to_split_with_the_input_frozen(revie
     role, text, where = heard[0]
     assert role == "review" and where != tree and not where.exists()   # its own checkout, removed after
     assert head in text and "test_spending_adds_to_the_total" in text
+    assert "pr_diff" in text
     assert "지출을 적으면" in text   # the requirements travel in the prompt; the reviewer reads no record
     assert "budget_app.py" in next(oneshot_spec.store("budget").folder.glob("review-*.diff")).read_text(encoding="utf-8")
     assert (oneshot_spec.store("budget").folder / f"review-{head[:12]}.diff").exists()

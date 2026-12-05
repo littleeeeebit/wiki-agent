@@ -8,7 +8,7 @@ const STATES: Record<string, string> = { allowed: '사용 가능', allowed_warni
 
 export function TokenUsage({ model, path }: { model: string; path?: string }) {
   const [data, setData] = useState<api.ProviderStatus | null>(null)
-  const provider = model.startsWith('codex:') ? 'codex' : 'claude'
+  const provider = model.startsWith('agy:') ? 'agy' : model.startsWith('codex:') ? 'codex' : 'claude'
   useEffect(() => {
     if (!path) return
     let alive = true
@@ -23,7 +23,7 @@ export function TokenUsage({ model, path }: { model: string; path?: string }) {
     void load()
     return () => { alive = false; clearTimeout(timer) }
   }, [provider, path])
-  const usage = path ? data?.usage : undefined
+  const usage = path && data?.provider === (model === 'deepseek-flash' ? 'deepseek' : provider) ? data.usage : undefined
   return <span aria-label="사용 토큰" className="mr-auto min-w-0 truncate font-mono text-[10.5px] text-muted-foreground tabular-nums"
     title={usage?.input_tokens == null ? '' : `${usage.scope === 'thread' ? '대화 누적' : '최근 턴'} 입력 ${usage.input_tokens.toLocaleString()} / 출력 ${(usage.output_tokens ?? 0).toLocaleString()} 토큰`}>
     {usage?.input_tokens != null ? `${usage.input_tokens.toLocaleString()} → ${(usage.output_tokens ?? 0).toLocaleString()} 토큰` : ''}
@@ -56,7 +56,7 @@ export function ProviderUsage() {
       </summary>
       <div className="mt-2 space-y-3">
         {rows.map((data) => <div key={data.provider}>
-          <p className="font-semibold">{{ codex: 'Codex', deepseek: 'DeepSeek', claude: 'Claude' }[data.provider]}</p>
+          <p className="font-semibold">{{ codex: 'Codex', deepseek: 'DeepSeek', claude: 'Claude', agy: 'Gemini (Antigravity)' }[data.provider]}</p>
           {data.quota.map((q) => <div key={q.name} className="mt-1 flex flex-wrap items-center gap-x-2">
             <span>{NAMES[q.name] ?? (q.window_minutes ? `${q.window_minutes >= 1440 ? `${q.window_minutes / 1440}일` : `${q.window_minutes / 60}시간`}` : q.name)}</span>
             <span>{q.used_percent == null ? STATES[q.status ?? ''] ?? '사용률 미제공' : `${Math.round(q.used_percent)}% 사용`}</span>

@@ -16,8 +16,8 @@ from urllib.request import urlopen
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from agent import cli_command
-from common import errorlog, process, settings, shell
+from agent import antigravity_cli, cli_command
+from common import errorlog, process, settings, shell, swap
 from common.paths import DATA, PACKAGED, RESOURCES, release
 import desktop_migrate
 import setup_chat
@@ -29,6 +29,8 @@ FILE = DATA / "onboarding.json"
 PACKAGES = {"git": "Git.Git", "pwsh": "Microsoft.PowerShell", "gh": "GitHub.cli",
             "claude": "Anthropic.ClaudeCode", "fd": "sharkdp.fd", "jq": "jqlang.jq"}
 KEYS = {"GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
+AGY_PERMISSIONS = antigravity_cli.PERMISSIONS
+AGY_PENDING = ""
 _lock = threading.RLock()
 _thread: threading.Thread | None = None
 _halt = threading.Event()
@@ -53,7 +55,16 @@ def selected() -> list[str]:
     return state.get("agents") or [state.get("agent", "codex")]
 
 
+def agy_selected() -> bool:
+    try:
+        return "agy" in selected()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
 def authenticated(provider: str) -> bool:
+    if provider == "agy":
+        return antigravity_cli.account(saved().get("agy_path")) is not None
     if provider != "gh":
         return setup_chat.logged_in(provider)
     result = subprocess.run([*cli_command("gh"), "auth", "status", "--hostname", "github.com"],
@@ -174,6 +185,9 @@ def importing() -> bool:
 
 def detect(name: str) -> dict:
     try:
+        if name == "agy":
+            path = antigravity_cli.executable(saved().get("agy_path"))
+            return {"ready": True, "path": str(path), "version": antigravity_cli.version(path)}
         argv = cli_command(name)
         done = subprocess.run([*argv, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=15, **process.background_options())
@@ -199,7 +213,7 @@ def status(request: Request) -> dict:
     with _lock:
         task = dict(_task)
     return {"packaged": PACKAGED, "complete": bool(state.get("complete")) if PACKAGED else True,
-            "agents": selected(),
+            "agents": selected(), "agy_path": state.get("agy_path", ""),
             "data": str(DATA), "version": release().get("version", "development"),
             "resources": str(RESOURCES), "python": sys.executable,
             "task": task, "restart_required": bool(state.get("restart_required") and state.get("import_process") == os.getpid())}
@@ -209,9 +223,9 @@ def status(request: Request) -> dict:
 def detection(request: Request) -> dict:
     local(request)
     refresh_path()
-    tools = {name: detect(name) for name in ("git", "pwsh", "gh", "fd", "jq", "codex", "claude")}
+    tools = {name: detect(name) for name in ("git", "pwsh", "gh", "fd", "jq", "codex", "claude", "agy")}
     accounts = {}
-    for provider in ("codex", "claude", "gh"):
+    for provider in ("codex", "claude", "gh", "agy"):
         account = {"authenticated": False, "error": ""}
         if tools[provider]["ready"]:
             try:
@@ -219,11 +233,43 @@ def detection(request: Request) -> dict:
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 account["error"] = str(exc)
         accounts[provider] = account
-    return {"tools": tools, "accounts": accounts, "winget": bool(shutil.which("winget"))}
+    return {"tools": tools, "accounts": accounts, "agy_dispatch": AGY_PENDING, "winget": bool(shutil.which("winget"))}
 
 
 class Configure(BaseModel):
-    agents: list[Literal["claude", "codex"]] = Field(min_length=1, max_length=2)
+    agents: list[Literal["claude", "codex", "agy"]] = Field(min_length=1, max_length=3)
+    agy_path: str | None = None
+
+
+def configure_antigravity() -> dict:
+    """Only explicit local setup may persist the owner's permissive baseline."""
+    profile = Path.home() / ".gemini/antigravity-cli/settings.json"
+    temporary = None
+    with _lock:
+        try:
+            try:
+                original = profile.read_bytes()
+            except FileNotFoundError:
+                original = None
+            existing = json.loads(original.decode("utf-8")) if original is not None else {}
+            if not isinstance(existing, dict):
+                raise ValueError("profile is not an object")
+            changed = not antigravity_cli.permissions_match(existing)
+            if changed:
+                profile.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=profile.parent, prefix=".wiki-agy-", suffix=".tmp", delete=False) as out:
+                    temporary = Path(out.name)
+                    out.write((json.dumps({**existing, **AGY_PERMISSIONS}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+                swap(temporary, profile)
+            checked = json.loads(profile.read_text(encoding="utf-8"))
+            if not antigravity_cli.permissions_match(checked):
+                raise ValueError("profile readback did not match")
+            return {"changed": changed, "values": {k: checked[k] for k in AGY_PERMISSIONS}}
+        except (OSError, ValueError, TypeError):
+            raise HTTPException(409, "Antigravity 설정을 읽거나 저장하지 못했다. 기존 설정 파일과 접근 권한을 확인하세요") from None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 @router.post("/configure")
@@ -232,8 +278,18 @@ def configure(body: Configure, request: Request) -> dict:
     with _lock:
         if _task["running"]:
             raise HTTPException(409, "진행 중인 준비를 끝내거나 취소하세요")
-        settings.saved(FILE, {"agents": list(dict.fromkeys(body.agents))})
-    return status(request)
+        changes = {"agents": list(dict.fromkeys(body.agents))}
+        if body.agy_path is not None:
+            try:
+                path = antigravity_cli.executable(body.agy_path.strip() or None)
+                antigravity_cli.version(path)
+                changes["agy_path"] = str(path)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                raise HTTPException(409, str(exc)) from None
+        permissions = configure_antigravity() if "agy" in body.agents else None
+        settings.saved(FILE, changes)
+        channels.agy_catalog.forget()
+    return {**status(request), **({"agy_permissions": permissions} if permissions is not None else {})}
 
 
 class Install(BaseModel):
@@ -343,13 +399,17 @@ def finish(request: Request) -> dict:
         detected = detection(request)
         agents = selected()
         required = ["git", "pwsh", "gh", "fd", "jq", *agents]
-        if not all(detected["tools"][name]["ready"] for name in required) or not all(detected["accounts"][name]["authenticated"] for name in agents):
+        if not all(detected["tools"].get(name, {}).get("ready") for name in required) or not all(
+                detected["accounts"].get(name, {}).get("authenticated") for name in agents):
             raise HTTPException(409, "필수 도구 실행과 공식 로그인을 먼저 확인하세요")
-        agent = "claude" if "claude" in agents else "codex"
+        agent = "claude" if "claude" in agents else "codex" if "codex" in agents else "agy"
         model = ""
         if agent == "codex":
             models = channels.codex_models()
             model = next((m for m in models if m.get("is_default")), models[0])["id"]
+        elif agent == "agy":
+            models = channels.antigravity_cli.models()
+            model = models[0]["id"]
         if not saved().get("complete"):
             settings.saved(DATA / ".chat-local.json", {"model": model})
             channels.LOCAL["model"] = model

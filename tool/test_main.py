@@ -348,6 +348,13 @@ def test_provider_switch_and_config_validation(tmp_path):
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "codex"}).status_code == 200
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "codex"}).status_code == 400
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "codex:missing"}).status_code == 400
+        from main import onboarding
+        with patch.object(onboarding, "selected", return_value=["agy"]), \
+             patch.object(chat_channels.antigravity_cli, "models", return_value=[{"id": "agy:gemini-fixture"}]):
+            pick = {"repo": "sample", "model": "agy:gemini-fixture"}
+            assert web.post("/api/config/wiki", json=pick).json()["model"] == pick["model"]
+            assert web.post("/api/config/wiki", json={**pick, "effort": "high"}).status_code == 400
+            assert web.post("/api/config/wiki", json={**pick, "model": "agy:missing"}).status_code == 400
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "codex:another-model", "effort": "max"}).status_code == 400
         response = web.post("/api/config/wiki", json={"repo": "sample", "model": "codex:test-model", "effort": "max"})
         assert response.status_code == 200 and not response.json()["kept"] and not response.json()["switched"]
@@ -658,6 +665,22 @@ def test_an_effort_the_review_or_survey_model_does_not_take_is_refused(tmp_path)
         survey = {"survey": False, "survey_tokens": 100000, "survey_minutes": 10, "survey_model": "opus"}
         assert web.post("/api/connect/settings", json={**survey, "survey_effort": "banana"}).status_code == 400
         assert web.post("/api/connect/settings", json={**survey, "survey_effort": "max"}).json()["survey_effort"] == "max"
+
+
+def test_gemini_only_review_settings_save_with_inherited_effort(tmp_path):
+    from main import loop, onboarding
+
+    model = "agy:fixture"
+    web = client()
+    with patch.object(onboarding, "selected", return_value=["agy"]), \
+         patch.object(chat_channels, "agy_models", return_value=[{"id": model}]), \
+         patch.object(loop, "_file", return_value=tmp_path / "loop.json"):
+        old = web.get("/api/loop/settings").json()
+        assert old["review_model"] == "" and old["review_effort"] == "high"
+        new = web.post("/api/loop/settings", json={**old, "rounds": 5})
+        assert new.status_code == 200 and new.json()["review_effort"] == ""
+        assert web.get("/api/loop/settings").json()["rounds"] == 5
+        assert web.post("/api/loop/settings", json={**old, "review_model": model}).status_code == 400
 
 
 def test_a_memory_the_model_got_wrong_keeps_the_transcript(tmp_path):

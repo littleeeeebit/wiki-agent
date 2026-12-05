@@ -10,7 +10,9 @@ from .chat_local import (ROOT, SETTINGS, CodexServer, claude_usage, cli_command,
                          server_epoch, servers_retired, settings)
 from .chat_events import OUTPUT_LIMIT, output_of
 from .chat_session import ChatSession, Event, end_all, explain, oneshot, reopen
-from . import deepseek, read_tools
+from . import antigravity, antigravity_cli, deepseek, read_tools
+from .antigravity_worker import build_guard as build_antigravity_guard
+from .antigravity_windows import recover as recover_antigravity_acls
 
 __all__ = (
     # a session and its events
@@ -18,6 +20,10 @@ __all__ = (
     # a command's streamed output, as the record folds it
     "OUTPUT_LIMIT", "output_of",
     "read_tools",
+    "antigravity",
+    "antigravity_cli",
+    "build_antigravity_guard",
+    "recover_antigravity_acls",
     # DeepSeek Flash on the Claude CLI: the model offered, its efforts, its endpoint
     "deepseek",
     # every provider, at server shutdown and start

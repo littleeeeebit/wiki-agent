@@ -444,6 +444,11 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
     `project=None` is the user-level install: no project in any command, every
     hook going through `hook.py`.
     """
+    if agent == "agy":
+        if project is None:
+            raise ValueError("Antigravity 훅은 프로젝트 안에서만 설정한다")
+        from agent import antigravity
+        return antigravity.configure(settings, python)
     where = project.resolve().as_posix() if project else ""
     # The dispatcher supplies the host for global hooks; a per-project
     # command supplies it directly for the host-specific output ceiling.
@@ -514,7 +519,7 @@ def installed_agents(project: Path) -> list[str] | None:
     if not path.exists():
         return None
     agents = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(agents, list) or not agents or any(a not in ("claude", "codex") for a in agents):
+    if not isinstance(agents, list) or not agents or any(a not in ("claude", "codex", "agy") for a in agents):
         raise ValueError(f"설치 호스트 목록이 잘못됐다: {path}")
     return agents
 
@@ -530,6 +535,8 @@ def user_files(agent: str) -> list[Path]:
     explicitly selected `CODEX_HOME`; no other application's accounts are scanned.
     """
 
+    if agent == "agy":
+        raise ValueError("Antigravity 훅은 프로젝트 안에서만 설정한다")
     home = Path(_HOME or Path.home())
     if agent == "claude":
         return [home / ".claude/settings.json"]
@@ -554,6 +561,8 @@ def drift(settings: dict, project: Path | None, agent: str) -> list[str]:
     """What installing would change in these settings, plus what it cannot fix."""
 
     settings = json.loads(json.dumps(settings))
+    if agent == "agy":
+        return configure(settings, project, None, sys.executable, agent)
     # Only our own hooks. If somebody else's command becomes `commands[0]`,
     # the first quoted token in it is read as "the installed interpreter", and
     # perfectly sound wiring reports drift — which is what then fails the gate.
@@ -696,7 +705,8 @@ def wiring_drift(project: Path, agents: tuple[str, ...] | None = None) -> list[t
     checkout keeps its old absolute paths.
     """
     project = project.resolve()
-    paths = {"claude": project / ".claude/settings.json", "codex": project / ".codex/hooks.json"}
+    paths = {"claude": project / ".claude/settings.json", "codex": project / ".codex/hooks.json",
+             "agy": project / ".agents/hooks.json"}
     if agents is None:
         try:
             source = adapter_path(project.name, project, wiki=WIKI)
@@ -713,7 +723,7 @@ def wiring_drift(project: Path, agents: tuple[str, ...] | None = None) -> list[t
     for agent in agents:
         try:
             settings = read_json(paths[agent])
-            if user_wired(agent):
+            if agent != "agy" and user_wired(agent):
                 copy = json.loads(json.dumps(settings))
                 changes = [f"{c} — 전역 설치가 있다. `setup_agents.py --global --project` 로 고쳐라"
                            for c in unwire(copy) + (keep_denies(copy) if agent == "claude" else [])]
@@ -770,7 +780,7 @@ def main() -> int:
     parser.add_argument("--python", default=sys.executable, help="훅을 돌릴 인터프리터")
     parser.add_argument("--write", action="store_true", help="실제로 쓴다")
     parser.add_argument("--check", action="store_true", help="미적용 변경이 있으면 종료 코드 1")
-    parser.add_argument("--agent", choices=("claude", "codex"), default="claude")
+    parser.add_argument("--agent", choices=("claude", "codex", "agy"), default="claude")
     args = parser.parse_args()
     if args.check and args.write:
         parser.error("--check와 --write는 함께 쓸 수 없다")
@@ -818,9 +828,8 @@ def main() -> int:
         print(f"선언된 훅 스크립트가 없다: {', '.join(missing_scripts)}")
         return 2
 
-    settings_path = project / (".codex" if args.agent == "codex" else ".claude") / (
-        "hooks.json" if args.agent == "codex" else "settings.json"
-    )
+    settings_path = project / {"codex": ".codex/hooks.json", "claude": ".claude/settings.json",
+                               "agy": ".agents/hooks.json"}[args.agent]
     before = (
         json.loads(settings_path.read_text(encoding="utf-8"))
         if settings_path.exists()

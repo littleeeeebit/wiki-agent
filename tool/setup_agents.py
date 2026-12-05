@@ -22,7 +22,7 @@ from common import shell
 from common.paths import PACKAGED, release
 
 WIKI = Path(__file__).resolve().parents[1]
-SETTINGS = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json"}
+SETTINGS = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json", "agy": ".agents/hooks.json"}
 
 
 
@@ -109,12 +109,12 @@ def install(project, choice, check, allow_dirty=False):
     canonical = tomllib.loads(source.read_text(encoding="utf-8"))
     declared = canonical.get("agents", list(SETTINGS))
     if not isinstance(declared, list) or not declared or any(a not in SETTINGS for a in declared):
-        raise ValueError(f"{source}의 agents는 claude/codex 목록이어야 합니다.")
+        raise ValueError(f"{source}의 agents에는 claude, codex, agy를 지정할 수 있습니다.")
     missing = unfilled(None, project)
     if missing:
         raise ValueError(f"{source}의 안 채워진 슬롯: {', '.join(sorted(missing))}")
 
-    agents = tuple(SETTINGS) if choice == "both" else (choice,)
+    agents = ("claude", "codex") if choice == "both" else (choice,)
     if any(agent not in declared for agent in agents):
         raise ValueError(f"선택한 호스트가 {source}의 agents에 없습니다: {choice}")
     configs = {}
@@ -126,8 +126,8 @@ def install(project, choice, check, allow_dirty=False):
         if not binary:
             raise ValueError(f"{agent} CLI를 PATH에서 찾지 못했습니다. 해당 호스트의 공식 설치 안내 후 재실행하세요.")
         print(run([binary, "--version"], project).strip())
-        shell = hook_shell(agent)
-        run([*shell, "exit 0"], project)
+        if agent != "agy":
+            run([*hook_shell(agent), "exit 0"], project)
         if configs[agent].get("disableAllHooks"):
             raise ValueError(f"{SETTINGS[agent]}에서 disableAllHooks가 켜져 있습니다. 직접 검토 후 해제하세요.")
         if agent == "codex":
@@ -270,7 +270,7 @@ def plan_global(choice, projects, python=None):
         top = checkout(project)[0]
         if not top or os.path.normcase(top) != os.path.normcase(project) or not (project / ".wiki/adapter.toml").is_file():
             raise ValueError(f"위키가 붙은 git checkout 의 루트가 아닙니다 (.wiki/adapter.toml 필요): {project}")
-    agents = tuple(SETTINGS) if choice == "both" else (choice,)
+    agents = ("claude", "codex") if choice == "both" else (choice,)
     for agent in agents:
         binary = shutil.which(agent)
         if not binary:
@@ -525,7 +525,7 @@ def install_global(choice, check, projects, trust):
     from apply import installed, read_json, user_files
 
     plan = plan_global(choice, projects)
-    agents = tuple(SETTINGS) if choice == "both" else (choice,)
+    agents = ("claude", "codex") if choice == "both" else (choice,)
     broken = []
     if check:
         broken += [f"{path}: {change}" for path, _settings, changes in plan for change in changes]
@@ -630,7 +630,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, action="append",
                         help="대상 checkout (기본: 현재 폴더). --global 에서는 옛 프로젝트 훅을 걷을 곳, 여러 번 줄 수 있다")
-    parser.add_argument("--agent", choices=("claude", "codex", "both"), default="both")
+    parser.add_argument("--agent", choices=("claude", "codex", "agy", "both"), default="both")
     parser.add_argument("--check", action="store_true", help="설정 쓰기 없이 선택한 호스트의 배선만 검사")
     parser.add_argument("--global", dest="everywhere", action="store_true",
                         help="사용자 단위 설정에 한 번 건다. 모든 checkout과 작업트리가 읽는다")
@@ -645,6 +645,8 @@ def main():
         if args.compact_window is not None:
             return 1 if compact_window(args.compact_window, args.check) else 0
         if args.everywhere:
+            if args.agent == "agy":
+                raise ValueError("Antigravity 훅은 프로젝트 안에서만 설정합니다")
             install_global(args.agent, args.check, projects, args.trust_codex)
             return 0
         install((projects or [Path.cwd().resolve()])[0], args.agent, args.check, args.allow_dirty_wiki)

@@ -20,7 +20,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from agent import ChatSession, deepseek, read_tools
+from agent import deepseek, read_tools
+from .agent_session import ChatSession
 from common import errorlog, worktree_home
 from common import settings as settings_file
 from common.process import Halt
@@ -335,7 +336,7 @@ def known_findings(spec: dict) -> list[str]:
 
 
 def instruction(spec: dict, path: Path, n: int, head: str, base: str, codex: bool,
-                profile: str | None = None, base_oid: str = "", contract: dict | None = None) -> str:
+                profile: str | None = None, base_oid: str = "", contract: dict | None = None, *, agy=False) -> str:
     """What `codex-review-loop` says an instruction must carry, with the
     result going to the final answer instead of a file. `profile` is the one
     `effective` gave this round; by default the spec's own."""
@@ -441,8 +442,7 @@ def instruction(spec: dict, path: Path, n: int, head: str, base: str, codex: boo
         out.append(f"(failed: {specs.said(diff)})")
     else:
         spans = read_tools.save_diff(path, diff.stdout)
-        # Only the read-only Codex cell has `pr_diff`; Claude and Cloud verification read the file.
-        how = ("read them with `pr_diff`" if codex and not verification.cloud(spec) else
+        how = ("read them with `pr_diff`" if agy or (codex and not verification.cloud(spec)) else
                f"read them from `{read_tools.diff_file(path).resolve()}`; a line starting with ~ "
                "continues the line before it")
         room = DIFF_ROOM - len("\n".join(out + report)) - 2
@@ -491,6 +491,10 @@ def review_model(chosen: str | None = None) -> str:
     chosen = settings()["review_model"] if chosen is None else chosen
     if chosen:
         return chosen
+    from . import onboarding
+    if onboarding.selected() == ["agy"]:
+        available = channels.agy_models()
+        return next((m["id"] for m in available if m["id"] == channels.LOCAL.get("model")), available[0]["id"])
     models = channels.codex_models()
     return next((m["id"] for m in models if m.get("is_default")), models[0]["id"])
 
@@ -518,7 +522,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
         model, effort = review_model(named["model"]), named.get("effort") or ""
     else:
         model = review_model(own["model"]) if own else review_model()
-        effort = named.get("effort") or (own["effort"] if own else settings()["review_effort"])
+        effort = named.get("effort") or (own["effort"] if own else "" if model.startswith("agy:") else settings()["review_effort"])
         try:   # a plan's effort-only reviewer too: checked against the repository's model it runs on
             offered = channels.efforts_of(model) if own else None
         except Exception:   # an unanswered list never stops a round: the pair checked when saved runs, a plan's effort not
@@ -535,7 +539,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
            "WIKI_VERIFICATION_BROWSER": local.get("browser_tool", "")} if verify_dir is not None else {}
     with _lock:
         chat = _cells.get(key)
-    if (chat is not None and chat.is_codex == model.startswith("codex:")
+    if (chat is not None and deepseek.of(chat) == deepseek.provider(model)
             and getattr(chat, "verification", None) == verify_dir
             and all(chat._env.get(k) == v for k, v in env.items())):
         chat.reconfigure(model, effort)
@@ -561,7 +565,8 @@ def cell(spec: dict, path: Path) -> ChatSession:
     try:
         saved = json.loads((folder(*key) / "session.json").read_text(encoding="utf-8"))
         if (saved.get("provider") == deepseek.provider(model)
-                and (saved.get("tools_profile") == tools_profile if verify_dir is not None or chat.is_codex else True)):
+                and (saved.get("tools_profile") == tools_profile if verify_dir is not None or
+                     chat.is_codex or deepseek.provider(model) == "agy" else True)):
             chat.session_id = saved.get("session_id")
     except (OSError, ValueError, AttributeError):
         pass
@@ -1758,7 +1763,8 @@ def stepped(loop: Loop) -> bool:
     # The changed paths decide the criteria before the review, never after.
     if loop.halt.is_set():
         return False
-    review_instruction = instruction(spec, path, n, head, base, chat.is_codex, profile, base_oid, contract)
+    review_instruction = instruction(spec, path, n, head, base, chat.is_codex, profile, base_oid, contract,
+                                     agy=deepseek.of(chat) == "agy")
     order.write_text(review_instruction, encoding="utf-8")
 
     settings = verification.redaction(verification.local(repo), path) if verification.cloud(spec) else {}
@@ -3328,20 +3334,24 @@ def set_settings(body: Settings) -> dict:
     if not 1 <= body.rounds <= 50 or not 1 <= body.concurrent <= 10:
         raise HTTPException(400, "라운드 상한은 1–50, 동시 실행은 1–10")
     model = body.review_model.strip()
-    if model and not model.startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(model):
+    if model and not channels.checked_agy(model, body.review_effort) and not model.startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(model):
         raise HTTPException(400, "그런 모델 이름은 받지 않는다")
     # Checked against the model it will run on: an effort that model does not
     # take was saved, and every review round then failed on it.
     try:
-        allowed = channels.efforts_of(review_model(model))
+        effective_model = review_model(model)
+        allowed = channels.efforts_of(effective_model)
     except Exception as exc:
-        raise HTTPException(503, f"Codex 모델 목록 확인 실패: {exc}") from exc
-    if body.review_effort not in allowed:
+        raise HTTPException(503, f"리뷰 모델 목록 조회 실패: {exc}") from exc
+    effort = body.review_effort
+    if not model and effective_model.startswith("agy:") and effort == settings()["review_effort"]:
+        effort = ""
+    if effort not in allowed:
         raise HTTPException(400, "이 모델이 지원하지 않는 추론 강도")
     if repo := body.repo.strip():   # that entry alone, merged under the file's lock: the tab's copy of the rest is stale
-        settings_file.saved(_file(), {}, deep={"review_models": {repo: {"model": model, "effort": body.review_effort}}})
+        settings_file.saved(_file(), {}, deep={"review_models": {repo: {"model": model, "effort": effort}}})
     else:
-        store(rounds=body.rounds, concurrent=body.concurrent, review_model=model, review_effort=body.review_effort,
+        store(rounds=body.rounds, concurrent=body.concurrent, review_model=model, review_effort=effort,
               auto_merge=False)
     with _seats:
         _seats.notify_all()   # more seats may be free now

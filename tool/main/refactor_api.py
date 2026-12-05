@@ -102,6 +102,8 @@ def named(roles: Roles | None) -> Roles:
         role.model, role.effort = model, effort = role.model.strip(), role.effort.strip()
         if not model:
             raise HTTPException(400, f"{label} 모델을 골라라 — 기본 모델로는 시작하지 않는다")
+        if channels.checked_agy(model, effort):
+            continue
         if not (CODEX_MODEL.fullmatch(model[6:]) if model.startswith("codex:") else channels.CLAUDE_MODEL.fullmatch(model)):
             raise HTTPException(400, f"{label} 모델 이름을 받지 않는다")
         if effort and not planning.EFFORT.fullmatch(effort) or model == deepseek.MODEL and effort not in channels.efforts_of(model):
