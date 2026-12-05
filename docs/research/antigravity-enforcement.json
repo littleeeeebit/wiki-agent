@@ -255,6 +255,46 @@
       "https://antigravity.google/docs/ide/extensions/acp"
     ]
   },
+  "hosted_operation_diagnostics": {
+    "cli_version": "1.5.24",
+    "status": "No supported independent pre-delivery control established by prompt-free inspection",
+    "scope": "Every Gemini role, new and resumed; native messaging and delegation when the hook or app executor is unavailable",
+    "probe": {
+      "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-hosted-control-check.py",
+      "sha256": "bff274b340a5c4266bb31a69655b70a2128502192f41f51f7cb0c3b2307207df",
+      "receipt": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-hosted-control-itajws5r/receipt.json",
+      "receipt_sha256": "a5ea74bbd1084dcd08dd94711e38546539ea4ed2180856d0049f03655888009b",
+      "command": "python C:/Users/dasdk/AppData/Local/Temp/wiki-agy-hosted-control-check.py"
+    },
+    "supported_interface_findings": [
+      "Installed --version returned 1.5.24. Root help, ACP help, agent-list help and plugin-validator help expose no messaging or delegation denial flag or prompt-free tool-delivery evaluator. agy help permissions returned unknown subcommand: permissions.",
+      "The published settings schema permits command, read_file, write_file, read_url, execute_url, mcp and unsandboxed rule actions. send_message(*), invoke_subagent(*), define_subagent(*), manage_subagents(*), tool(send_message) and *(*) do not match its permission-rule schema.",
+      "The documented global wildcard matches targets inside a supported action namespace; it is not a wildcard over all built-in tool names. The MCP namespace covers MCP server tools, not an explicitly documented native messaging action.",
+      "The custom-agent tool reference states that send_message is always included. The collaboration reference permits messages to known peer conversation IDs and says delivery can wake an idle agent. Disabling discovery or having no recipients does not prove delivery is independently blocked.",
+      "A running deny hook, an ACP permission callback, accepted settings, static validation and a local filesystem refusal do not demonstrate the required delivery boundary when the hook or executor is unavailable."
+    ],
+    "schema": {
+      "url": "https://antigravity.google/schemas/v1/settings.json",
+      "sha256": "d7dc7367def9d94f26c47bc9b92ad08bb190a0f8aaa944c12432cc79e42f40f8",
+      "version_limit": "The current published schema is not pinned to the installed build. Rule eligibility is an interface-discovery result, not evidence of runtime denial on 1.5.24."
+    },
+    "prompt_calls": 0,
+    "delivery_attempts": 0,
+    "user_profile_writes": false,
+    "independent_pre_delivery_control_established": false,
+    "documented_worker_and_real_hook_combined_test": "Not run: the author's prerequisite hosted-operation control has not been established",
+    "exception_applied": false,
+    "dispatch_enabled": false,
+    "planning_attempts_consumed": 1,
+    "additional_app_planning_attempt_used": false,
+    "references": [
+      "https://antigravity.google/docs/permissions/#supported-cli-actions-and-matching-rules",
+      "https://antigravity.google/docs/permissions/#cli-global-wildcard-syntax",
+      "https://antigravity.google/docs/build-plugins#subagents",
+      "https://antigravity.google/docs/subagents#inter-agent-communication-and-nesting-limits",
+      "https://antigravity.google/docs/cli/reference/"
+    ]
+  },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},
     {"id": "next-task", "attempts": 0, "state": "pending"},
