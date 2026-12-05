@@ -42,9 +42,9 @@ def provider_ready(model: str) -> str:
     if who == "agy":
         from . import onboarding
         try:
-            return "" if onboarding.authenticated("agy") else "공식 Gemini CLI에서 로그인하세요"
+            return "" if onboarding.authenticated("agy") else "공식 Antigravity CLI에서 로그인하세요"
         except (OSError, ValueError, subprocess.SubprocessError):
-            return "Gemini CLI 계정 조회 실패 · PC 준비에서 실행 파일과 계정을 확인하세요"
+            return "Antigravity CLI 계정 조회 실패 · PC 준비에서 실행 파일과 계정을 확인하세요"
     try:
         if setup_chat.logged_in(who):
             return ""
@@ -122,7 +122,11 @@ def logged_in(who: str) -> bool:
         at, ok = _logins.get(who, (float("-inf"), False))
         if time.monotonic() - at > LOGIN_TTL:
             try:
-                ok = bool(setup_chat.logged_in(who))
+                if who == "agy":
+                    from . import onboarding
+                    ok = bool(onboarding.authenticated("agy"))
+                else:
+                    ok = bool(setup_chat.logged_in(who))
             except Exception:  # noqa: BLE001 -- a CLI missing or broken offers nothing
                 ok = False
             _logins[who] = (time.monotonic(), ok)
@@ -130,10 +134,12 @@ def logged_in(who: str) -> bool:
 
 
 def default_of(who: str) -> str:
-    """The model a role moved to `who` is offered: Claude's strongest, or Codex's own default."""
+    """The model a role moved to `who` is offered: Claude's strongest, Codex's default, or Antigravity's first."""
 
     if who == "claude":
         return "opus"
+    if who == "agy":
+        return channels.antigravity_cli.models()[0]["id"]
     from . import loop   # it imports `specs`, which imports this module's neighbours
     return loop.review_model("")
 
@@ -154,8 +160,10 @@ def lost(o: dict, spec: dict | None = None) -> dict | None:
         except Exception:  # noqa: BLE001 -- the deep search's default is listed by Codex, which may be the one gone
             return role == "research" and gone == "codex"
 
+    from . import onboarding
+    candidates = ("claude", "codex", *(["agy"] if onboarding.agy_selected() else []))
     roles = [group for group, role in ROLE_OF.items() if on_it(role)]
-    other = next((who for who in ("claude", "codex") if who != gone and logged_in(who)), None)
+    other = next((who for who in candidates if who != gone and logged_in(who)), None)
     try:
         model = default_of(other) if other else ""
     except Exception:  # noqa: BLE001 -- no list, no offer: the owner still picks by hand

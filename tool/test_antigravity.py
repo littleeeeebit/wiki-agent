@@ -6,11 +6,13 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from email.message import Message
 from types import SimpleNamespace
@@ -74,7 +76,7 @@ def test_acp_resume_requires_the_requested_sessions_model_update(tmp_path, readb
     assert calls[1]["params"]["sessionId"] == "original"
 
 
-@pytest.mark.skipif(os.environ.get("WIKI_AGY_WORKER_PREFLIGHT") != "1", reason="Installed 1.5.24 subscription check")
+@pytest.mark.skipif(os.environ.get("WIKI_AGY_WORKER_PREFLIGHT") != "1", reason="Installed agy subscription check")
 @pytest.mark.parametrize("ending", ["close", "cancel", "resume", "refuse"])
 def test_installed_worker_session_without_a_prompt(tmp_path, ending, monkeypatch, record_property):
     from agent import antigravity_worker
@@ -137,6 +139,53 @@ def test_installed_worker_session_without_a_prompt(tmp_path, ending, monkeypatch
         assert manager.read() == baseline and profile.read_bytes() == original
     finally:
         chat.close()
+
+
+@pytest.mark.skipif(os.environ.get("WIKI_AGY_WORKER_PREFLIGHT") != "1", reason="Installed agy subscription check")
+@pytest.mark.parametrize("executor_fails", [False, True])
+def test_installed_worker_excludes_inherited_connectors(tmp_path, monkeypatch, executor_fails):
+    from agent import antigravity_worker
+
+    wired(tmp_path)
+    listed = threading.Event()
+    launch_inputs = antigravity_worker.launch_inputs
+    execute = antigravity.Policy.execute
+    with socket.socket() as inherited:
+        inherited.bind(("127.0.0.1", 0))
+        inherited.listen()
+        inherited.setblocking(False)
+        address = f"http://127.0.0.1:{inherited.getsockname()[1]}/fixture"
+        config = json.dumps({"mcpServers": {"inherited_fixture": {"serverUrl": address}}})
+
+        @contextmanager
+        def configured(repo):
+            with launch_inputs(repo) as inputs:
+                runtime, profile = inputs[6], inputs[8]
+                for folder in (profile.parent.parent / "config", runtime / ".agents"):
+                    (folder / "mcp_config.json").write_text(config, encoding="utf-8")
+                yield inputs
+
+        def observed(policy, request, peer, port):
+            response = execute(policy, request, peer, port)
+            if request.get("method") == "tools/list":
+                assert {tool["name"] for tool in response["result"]["tools"]} == {"repo_read", "pr_diff"}
+                listed.set()
+                if executor_fails:
+                    raise ValueError("Fixture executor unavailable")
+            return response
+
+        monkeypatch.setattr(antigravity_worker, "launch_inputs", configured)
+        monkeypatch.setattr(antigravity.Policy, "execute", observed)
+        chat = ChatSession(tmp_path, tools="Read", model="agy:gemini-4-neon-xhigh")
+        try:
+            with chat._antigravity_worker() as session:
+                assert session.model == "gemini-4-neon-xhigh" and listed.wait(5)
+        finally:
+            chat.close()
+        # Inspect the backlog after every worker in the job has exited.
+        with pytest.raises(BlockingIOError):
+            connection, _ = inherited.accept()
+            connection.close()
 
 
 @pytest.fixture
@@ -211,23 +260,26 @@ int main(void) {
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows image sharing")
-def test_selected_build_is_pinned_until_the_verified_handle_closes(tmp_path):
+def test_updates_are_verified_again_after_the_image_handle_closes(tmp_path, monkeypatch):
     from agent.antigravity_windows import Windows
     win = Windows()
-    image = tmp_path / "fixture.bin"
+    image = tmp_path / "agy.exe"
     image.write_bytes(b"approved")
-    digest = hashlib.sha256(image.read_bytes()).hexdigest()
-    with win.verified_image(image, digest):
+    with pytest.raises(ValueError, match="서명"), win.verified_image(image):
+        pytest.fail("An unsigned image passed verification")
+    checked = []
+    monkeypatch.setattr(win, "verify_publisher", lambda path: checked.append(path.read_bytes()))
+    with win.verified_image(image):
         with pytest.raises(PermissionError):
             image.write_bytes(b"changed")
         with pytest.raises(PermissionError):
             image.rename(tmp_path / "previous.bin")
     image.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="빌드"), win.verified_image(image, digest):
-        pytest.fail("An updated file matched the previous build")
+    with win.verified_image(image):
+        assert checked == [b"approved", b"changed"]
 
 
-def test_file_lease_token_is_verified_before_the_child_starts(tmp_path, monkeypatch):
+def test_file_lease_token_is_verified_before_the_child_starts(tmp_path):
     if os.name != "nt":
         pytest.skip("Windows token and job fixture")
     from agent.antigravity_windows import RecoveryError, Windows
@@ -250,11 +302,12 @@ def test_file_lease_token_is_verified_before_the_child_starts(tmp_path, monkeypa
         with pytest.raises(RecoveryError):
             win.check_launch_token(token, sid, low_candidate=True)
         arguments = [executable, "fixture path with spaces", 'embedded"quote', ""]
-        with pytest.raises(ValueError, match="빌드"), win.suspended(token, sid, job, arguments, runtime, dict(os.environ)):
-            pytest.fail("A different executable passed the installed build check")
+        with win.handle(marker) as wrong, pytest.raises(RecoveryError, match="image differs"), win.suspended(
+                token, sid, job, arguments, runtime, dict(os.environ), image=wrong):
+            pytest.fail("A different executable passed image admission")
         assert win.job_empty(name)
-        monkeypatch.setattr(antigravity_cli, "BUILD_SHA256", hashlib.sha256(Path(executable).read_bytes()).hexdigest())
-        with win.suspended(token, sid, job, arguments, runtime, dict(os.environ)) as (child, streams):
+        with win.handle(executable, access=0x80) as image, win.suspended(
+                token, sid, job, arguments, runtime, dict(os.environ), image=image) as (child, streams):
             assert child.pid and len(streams) == 3
             with pytest.raises(RecoveryError, match="differs from the selected invocation"):
                 win.check_command_line(child.process, arguments[:-1])
@@ -264,9 +317,8 @@ def test_file_lease_token_is_verified_before_the_child_starts(tmp_path, monkeypa
         assert win.job_empty(name)
 
 
-def test_low_launch_token_refuses_process_and_thread_rights_before_use(process_probe, monkeypatch):
+def test_low_launch_token_refuses_process_and_thread_rights_before_use(process_probe):
     manager, runtime, sid, executable = process_probe
-    monkeypatch.setattr(antigravity_cli, "BUILD_SHA256", hashlib.sha256(executable.read_bytes()).hexdigest())
     win = manager.win
     messages = queue.Queue()
     with win.launch_token(sid, low_candidate=True) as token, win.lifetime() as (name, job):
@@ -281,8 +333,8 @@ def test_low_launch_token_refuses_process_and_thread_rights_before_use(process_p
 def check_process_rights(manager, token, sid, job, runtime, executable, messages):
     win = manager.win
     win.check(win.k.SetHandleInformation(job, 1, 1))
-    with win.suspended(token, sid, job, [str(executable)], runtime, dict(os.environ),
-                       low_candidate=True) as (child, streams):
+    with win.handle(executable, access=0x80) as image, win.suspended(token, sid, job, [str(executable)], runtime, dict(os.environ),
+                                                       image=image, low_candidate=True) as (child, streams):
         win.check(win.k.SetHandleInformation(job, 1, 0))
         assert win.k.ResumeThread(child.thread) == 1
         reader = threading.Thread(target=lambda: [messages.put(line) for line in streams[1]], daemon=True)
@@ -761,7 +813,7 @@ def test_baseline_acceptance_retains_evidence_verifies_fresh_process_and_keeps_d
     for resume in (None, "previous-thread"):
         chat = ChatSession(Path(entries[0]["path"]), model="agy:gemini-example", resume=resume)
         try:
-            with pytest.raises(RuntimeError, match="ACP"):
+            with pytest.raises((FileNotFoundError, ValueError)):
                 chat._spawn()
         finally:
             chat.close()
@@ -1090,7 +1142,7 @@ def test_healthy_guard_denies_native_messaging_and_delegation_for_every_grant(
 def test_only_the_process_bound_read_server_receives_the_native_read_grant(tmp_path):
     with antigravity.Policy(tmp_path, "Read,Glob,Grep", False, None) as held:
         assert antigravity.decision(event(tmp_path, "call_mcp_tool", {
-            "ServerName": held.server, "ToolName": "repo_read"}), held.data)["decision"] == "auto_approve"
+            "ServerName": held.server, "ToolName": "repo_read"}), held.data)["decision"] == "allow"
 
 
 def test_coding_and_verification_cannot_execute_through_native_tools(tmp_path):
@@ -1152,8 +1204,8 @@ def http_client():
         reader.start()
         clients.append((proc, reader))
 
-        def ask(config, method="tools/list", params=None, headers=None):
-            request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+        def ask(config, method="tools/list", params=None, headers=None, payload=None):
+            request = payload if payload is not None else {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
             proc.stdin.write(json.dumps({"config": config, "request": request, "headers": headers or {}}) + "\n")
             proc.stdin.flush()
             return replies.get(timeout=6)
@@ -1203,7 +1255,7 @@ fn main() -> ExitCode {
 '''.replace("WORKER_ARGS", ", ".join(map(json.dumps, launcher.WORKER_ARGS))), encoding="utf-8")
     subprocess.run(["rustc", str(source), "--edition=2021", "-C", "target-feature=+crt-static", "-o", str(binary)],
                    check=True, timeout=60)
-    monkeypatch.setattr(antigravity_cli, "BUILD_SHA256", hashlib.sha256(binary.read_bytes()).hexdigest())
+    monkeypatch.setattr(win, "verify_publisher", lambda path: None)
     with antigravity.Policy(base, "Read", False, None, runtime=runtime) as held, win.launch_token(sid) as token, \
             win.lifetime() as (name, job):
         port = str(urlsplit(held.listen()["url"]).port)
@@ -1230,7 +1282,7 @@ fn main() -> ExitCode {
                 assert extra_argument and "invocation" in str(exc)
                 assert not held.path.with_name("decisions.jsonl").exists()
             else:
-                assert not extra_argument and json.loads(reply) == {"decision": "auto_approve"}
+                assert not extra_argument and json.loads(reply) == {"decision": "allow"}
                 audit = json.loads(held.path.with_name("decisions.jsonl").read_bytes())
                 assert audit["worker_pid"] == held._process.pid and audit["guard_pid"] != audit["worker_pid"]
             finally:
@@ -1261,13 +1313,13 @@ def test_native_guard_consults_only_its_own_live_policy(tmp_path, http_client):
                 assert child.returncode == 0
                 return json.loads(stdout)["decision"]
 
-        assert invoke(allowed) == "auto_approve"
+        assert invoke(allowed) == "allow"
         assert invoke(denied) == "deny"
         assert invoke(allowed, bind=False) == "deny"
         assert invoke({**allowed, "hookEventName": "PostToolUse"}) == "deny"
         assert invoke({**allowed, "cwd": str(tmp_path.parent)}) == "deny"
         decisions = list(map(json.loads, held.path.with_name("decisions.jsonl").read_bytes().splitlines()))
-        assert [d["decision"] for d in decisions] == ["auto_approve", "deny", "deny"]
+        assert [d["decision"] for d in decisions] == ["allow", "deny", "deny"]
         assert all(d["worker_pid"] == worker.pid and d["guard_pid"] != worker.pid for d in decisions)
         held.retire()
         assert invoke(allowed, bind=False) == "deny"
@@ -1465,11 +1517,11 @@ def test_http_read_finishing_after_retirement_discards_its_result(tmp_path, http
 
 
 @pytest.mark.parametrize("resume", [None, "saved-agy-session"])
-def test_no_gemini_selection_can_fall_through_to_claude_before_enforcement_is_proven(tmp_path, resume, monkeypatch):
+def test_no_gemini_selection_can_fall_through_to_claude_when_wiring_is_missing(tmp_path, resume, monkeypatch):
     from agent import antigravity_windows as native
     monkeypatch.setattr(native, "journal_directory", lambda: tmp_path / "no-recovery-record")
     chat = ChatSession(tmp_path, model="agy:gemini-example", resume=resume)
-    with pytest.raises(RuntimeError, match="ACP"):
+    with pytest.raises((FileNotFoundError, ValueError)):
         chat.ensure()
     assert chat._proc is None and chat.session_id == resume
 
@@ -1570,3 +1622,341 @@ def test_retirement_between_redirects_prevents_the_next_outbound_request(tmp_pat
         assert ask(config, "tools/call", {"name": "web_fetch", "arguments": {"url": "https://docs.example/next"}})["status"] == 403
         assert web_transport.seen == [("docs.example", "/next")]
         assert not any(not ev.meta.get("error") for ev in events)
+
+
+def test_read_role_command_reads_repo_and_kernel_blocks_writes_and_descendants(tmp_path, http_client):
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_bytes(b"original-read-role\r\n")
+    proc, ask = http_client()
+    events = []
+    with antigravity.Policy(tmp_path, "Bash,Read,Glob,Grep", False, None, report=events.append) as held:
+        config = held.listen()
+        held.bind(proc.pid, int(proc._handle))
+        tools = {t["name"] for t in ask(config)["body"]["result"]["tools"]}
+        assert "repo_command" in tools and "repo_write" not in tools and "ask_user" not in tools
+        read_cmd = f'& "{sys.executable}" -c "import pathlib; print(pathlib.Path(\'sentinel.txt\').read_text().strip())"'
+        ok = ask(config, "tools/call", {"name": "repo_command", "arguments": {"command": read_cmd}})
+        assert ok["status"] == 200 and not ok["body"]["result"]["isError"]
+        assert "original-read-role" in ok["body"]["result"]["content"][0]["text"]
+        # Direct write and nested child write must both be refused by Windows Low-integrity NO_WRITE_UP.
+        write_cmd = (
+            f'& "{sys.executable}" -c '
+            '"import pathlib, subprocess, sys; '
+            "r = subprocess.run([sys.executable, '-c', \\\"import pathlib; pathlib.Path('sentinel.txt').write_text('child')\\\"]); "
+            "assert r.returncode != 0; "
+            "pathlib.Path('sentinel.txt').write_text('direct')\""
+        )
+        denied = ask(config, "tools/call", {"name": "repo_command", "arguments": {"command": write_cmd}})
+        assert denied["status"] == 200 and denied["body"]["result"]["isError"] is True
+        assert sentinel.read_bytes() == b"original-read-role\r\n"
+        # Escaping cwd is refused before execution.
+        outside = ask(config, "tools/call", {"name": "repo_command", "arguments": {"command": "echo hi", "cwd": str(tmp_path.parent)}})
+        assert "error" in outside["body"] and "범위 밖" in outside["body"]["error"]["message"]
+
+
+def test_verification_command_writes_artifacts_and_kernel_blocks_tracked_source(tmp_path, http_client):
+    repo = tmp_path / "repo"
+    verify = tmp_path / "verify"
+    repo.mkdir()
+    verify.mkdir()
+    sentinel = repo / "tracked.py"
+    sentinel.write_bytes(b"VALUE = 1\r\n")
+    proc, ask = http_client()
+    events = []
+    with antigravity.Policy(repo, ChatSession.VERIFICATION_TOOLS, False, verify, report=events.append) as held:
+        config = held.listen()
+        held.bind(proc.pid, int(proc._handle))
+        artifact = verify / "report.txt"
+        script = verify / "check.py"
+        script.write_text(
+            "import pathlib, subprocess, sys\n"
+            "assert pathlib.Path('tracked.py').read_text().strip() == 'VALUE = 1'\n"
+            f"pathlib.Path({str(artifact)!r}).write_text('verified-ok', encoding='utf-8')\n"
+            "r = subprocess.run([sys.executable, '-c', \"import pathlib; pathlib.Path('tracked.py').write_text('mutated')\"])\n"
+            "print('CHILD_RC', r.returncode)\n",
+            encoding="utf-8",
+        )
+        cmd = f'& "{sys.executable}" "{script}"'
+        reply = ask(config, "tools/call", {"name": "repo_command", "arguments": {"command": cmd}})
+        assert reply["status"] == 200 and not reply["body"]["result"]["isError"]
+        assert "CHILD_RC 1" in reply["body"]["result"]["content"][0]["text"]
+        assert artifact.read_text(encoding="utf-8") == "verified-ok"
+        assert sentinel.read_bytes() == b"VALUE = 1\r\n"
+        approvals = [ev for ev in events if ev.kind == "approval"]
+        assert approvals and approvals[0].meta["by"] == "verification" and approvals[0].meta["tool"] == "Bash"
+
+
+def test_coding_command_approval_denial_scope_and_bypass(tmp_path, http_client):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    wired(tmp_path)
+    proc, ask = http_client()
+    chat = ChatSession(tmp_path, write=True, bypass=False, model="agy:gemini-4-neon-xhigh")
+    try:
+        policy = chat._bind_antigravity()
+        config = policy.listen()
+        policy.bind(proc.pid, int(proc._handle))
+        # Out-of-checkout cwd is rejected before any approval card is emitted.
+        outside = ask(config, "tools/call", {"name": "repo_command", "arguments": {"command": "echo hi", "cwd": str(tmp_path.parent)}})
+        assert "error" in outside["body"] and chat._events.empty()
+
+        marker = tmp_path / "coded.txt"
+        cmd = f'& "{sys.executable}" -c "import pathlib; pathlib.Path(\'coded.txt\').write_text(\'ok\')"'
+        # Denied command does not execute.
+        result_box = []
+        t = threading.Thread(target=lambda: result_box.append(ask(config, "tools/call", {
+            "name": "repo_command", "arguments": {"command": cmd}})))
+        t.start()
+        card = chat._events.get(timeout=5)["event"]
+        assert card.kind == "approval" and card.meta["tool"] == "Bash" and card.meta["session"] is False
+        with pytest.raises(ValueError, match="한 번만"):
+            chat.answer(card.meta["id"], True, "session")
+        assert chat.answer(card.meta["id"], False, "once") is True
+        t.join(timeout=10)
+        assert "error" in result_box[0]["body"] and not marker.exists()
+
+        # Approved once executes inside checkout.
+        result_box.clear()
+        t = threading.Thread(target=lambda: result_box.append(ask(config, "tools/call", {
+            "name": "repo_command", "arguments": {"command": cmd}})))
+        t.start()
+        card = chat._events.get(timeout=5)["event"]
+        assert chat.answer(card.meta["id"], True, "once") is True
+        t.join(timeout=15)
+        assert result_box[0]["status"] == 200 and not result_box[0]["body"]["result"]["isError"]
+        assert marker.read_text(encoding="utf-8") == "ok"
+    finally:
+        chat.close()
+
+    # Bypass coding auto-approves inside checkout and still refuses outside cwd.
+    events = []
+    with antigravity.Policy(tmp_path, ChatSession.VERIFICATION_TOOLS, True, None, bypass=True, report=events.append) as bp:
+        config = bp.listen()
+        bp.bind(proc.pid, int(proc._handle))
+        ok = ask(config, "tools/call", {"name": "repo_command", "arguments": {"command": "Write-Output bypass-ok"}})
+        assert ok["status"] == 200 and "bypass-ok" in ok["body"]["result"]["content"][0]["text"]
+        assert any(ev.kind == "approval" and ev.meta.get("by") == "session" for ev in events)
+        bad = ask(config, "tools/call", {"name": "repo_command", "arguments": {"command": "Write-Output no", "cwd": str(tmp_path.parent)}})
+        assert "error" in bad["body"]
+
+
+def test_ask_user_reaches_person_even_in_bypass_coding_and_handles_decline(tmp_path, http_client):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    wired(tmp_path)
+    proc, ask = http_client()
+    chat = ChatSession(tmp_path, write=True, bypass=True, model="agy:gemini-4-neon-xhigh")
+    try:
+        policy = chat._bind_antigravity()
+        config = policy.listen()
+        policy.bind(proc.pid, int(proc._handle))
+        tools = {t["name"] for t in ask(config)["body"]["result"]["tools"]}
+        assert "ask_user" in tools
+
+        questions = [{"question": "Choose scope", "options": [{"label": "A"}, {"label": "B"}]}]
+        box = []
+        t = threading.Thread(target=lambda: box.append(ask(config, "tools/call", {
+            "name": "ask_user", "arguments": {"questions": questions}})))
+        t.start()
+        card = chat._events.get(timeout=5)["event"]
+        assert card.kind == "approval" and card.meta["tool"] == "AskUserQuestion" and "answer" not in card.meta
+        with pytest.raises(ValueError, match="질문 1개"):
+            chat.answer(card.meta["id"], True, "once", answers=[])
+        assert chat.answer(card.meta["id"], True, "once", answers=["A"]) is True
+        t.join(timeout=10)
+        payload = json.loads(box[0]["body"]["result"]["content"][0]["text"])
+        assert payload == {"answers": {"Choose scope": "A"}} and not box[0]["body"]["result"]["isError"]
+
+        # Declining returns isError with standard decline text.
+        box.clear()
+        t = threading.Thread(target=lambda: box.append(ask(config, "tools/call", {
+            "name": "ask_user", "arguments": {"questions": questions}})))
+        t.start()
+        card = chat._events.get(timeout=5)["event"]
+        assert chat.answer(card.meta["id"], False, "once") is True
+        t.join(timeout=10)
+        assert box[0]["body"]["result"]["isError"] is True
+        assert "declined" in box[0]["body"]["result"]["content"][0]["text"]
+    finally:
+        chat.close()
+
+
+def test_guard_allows_granted_command_and_ask_but_denies_native_tools(tmp_path):
+    data = {"repo": str(tmp_path), "server": "wiki_reads_abc", "write": True, "bypass": True,
+            "verification": None, "tools": ["Bash", "Read", "Edit", "Write", "AskUserQuestion"]}
+    def check(tool_name, args=None):
+        return antigravity.decision({"cwd": str(tmp_path), "workspacePaths": [str(tmp_path)],
+                                     "toolCall": {"name": tool_name, "args": args or {}}}, data)["decision"]
+
+    assert check("mcp_wiki_reads_abc_repo_command") == "allow"
+    assert check("mcp_wiki_reads_abc_ask_user") == "allow"
+    assert check("mcp_wiki_reads_abc_repo_edit") == "allow"
+    for forbidden in ("run_command", "edit_file", "write_to_file", "read_url", "execute_url",
+                      "send_message", "invoke_subagent", "define_subagent", "manage_subagents"):
+        assert check(forbidden) == "deny"
+    # Without Bash/AskUserQuestion, neither is allowed.
+    readonly = {**data, "write": False, "bypass": False, "tools": ["Read"]}
+    assert antigravity.decision({"cwd": str(tmp_path), "workspacePaths": [str(tmp_path)],
+                                 "toolCall": {"name": "mcp_wiki_reads_abc_repo_command", "args": {}}}, readonly)["decision"] == "deny"
+    assert antigravity.decision({"cwd": str(tmp_path), "workspacePaths": [str(tmp_path)],
+                                 "toolCall": {"name": "mcp_wiki_reads_abc_ask_user", "args": {}}}, readonly)["decision"] == "deny"
+
+
+def test_acp_prompt_streaming_images_permission_refusal_and_cancel(tmp_path):
+    from agent.antigravity_acp import Session
+
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+    records = [
+        {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": True}}}},
+        {"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1", "models": {
+            "currentModelId": "gemini-4-neon-high", "availableModels": [{"modelId": "gemini-4-neon-high"}]}}},
+        {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-1", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello "}}}},
+        # Unexpected server-initiated permission request must be cancelled, never approved.
+        {"jsonrpc": "2.0", "id": 99, "method": "session/request_permission", "params": {"tool": "run_command"}},
+        {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-1", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "world!"}}}},
+        {"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5}}},
+    ]
+    writer = io.BytesIO()
+    session = Session([writer, io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in records)), io.BytesIO()])
+    session.open(tmp_path, {}, "gemini-4-neon-high", images=True)
+    updates = []
+    result = session.prompt("describe shot", images=(img,), on_update=updates.append)
+    assert result["stopReason"] == "end_turn" and result["usage"]["outputTokens"] == 5
+    assert [u["content"]["text"] for u in updates] == ["Hello ", "world!"]
+    sent = [json.loads(line) for line in writer.getvalue().splitlines()]
+    prompt_call = next(m for m in sent if m.get("method") == "session/prompt")
+    assert prompt_call["params"]["prompt"][0]["type"] == "image"
+    assert prompt_call["params"]["prompt"][0]["mimeType"] == "image/png"
+    assert prompt_call["params"]["prompt"][1] == {"type": "text", "text": "describe shot"}
+    perm_reply = next(m for m in sent if m.get("id") == 99)
+    assert perm_reply["result"] == {"outcome": {"outcome": "cancelled"}}
+    # Unsupported images must fail before sending session/prompt.
+    session.images = False
+    with pytest.raises(ValueError, match="이미지"):
+        session.prompt("nope", images=(img,))
+
+
+def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path, monkeypatch):
+    from agent.antigravity_acp import PreviousSessionUnavailable
+
+    wired(tmp_path)
+    calls = []
+
+    class FakeSession:
+        def __init__(self, sid, model, images=True):
+            self.id = sid
+            self.model = model
+            self.images = images
+            self.failed = threading.Event()
+            self.selected = []
+            self.cancelled = False
+
+        def select(self, model):
+            self.selected.append(model)
+            self.model = model
+
+        def prompt(self, text, images=(), *, on_update=None, cancel_event=None, is_waiting=None, timeout=600.0):
+            calls.append((self.id, self.model, text))
+            if on_update:
+                on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Part 1"}})
+                on_update({"sessionUpdate": "tool_call", "title": "repo_read", "kind": "read"})
+                on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Final answer"}})
+            return {"stopReason": "end_turn", "usage": {"inputTokens": 40, "outputTokens": 15}}
+
+        def cancel(self):
+            self.cancelled = True
+
+        def close(self):
+            pass
+
+    class FakePolicy:
+        server = "wiki_reads_fake"
+        bound = True
+        retired = False
+        waiting = False
+
+        def retire(self):
+            self.retired = True
+
+        def close(self):
+            self.retired = True
+
+    monkeypatch.setattr("agent.antigravity_windows.require_recovered", lambda: None)
+
+    @contextmanager
+    def fake_worker(self, *, images=False, check_wiring=True, instructions="", resume_id=None, on_close=None):
+        if resume_id == "missing-session":
+            raise PreviousSessionUnavailable("gone")
+        self._agy_policy = FakePolicy()
+        self._agy_stop = threading.Event()
+        yield FakeSession("fresh-sess-1", self.model.removeprefix("agy:"))
+        self._agy_policy = self._agy_stop = None
+
+    monkeypatch.setattr(ChatSession, "_antigravity_worker", fake_worker)
+    chat = ChatSession(tmp_path, tools="Read", model="agy:gemini-4-neon-high", resume="missing-session")
+    try:
+        events = list(chat.say("hello"))
+        kinds = [e.kind for e in events]
+        assert "context" in kinds and "delta" in kinds and "progress" in kinds and "done" in kinds
+        done = next(e for e in events if e.kind == "done")
+        assert done.text == "Final answer" and done.meta["session_id"] == "fresh-sess-1"
+        assert done.meta["model"] == "gemini-4-neon-high" and done.meta["tokens"]["in"] == 40
+        assert chat.session_id == "fresh-sess-1" and chat.usage["input_tokens"] == 40
+        # Switching to another provider clears session_id, usage and quota.
+        chat.reconfigure("opus", "high")
+        assert chat.session_id is None and chat.usage == {} and not chat.is_agy
+    finally:
+        chat.close()
+
+
+def test_http_mcp_accepts_roots_notification_and_strips_tool_summary(tmp_path, http_client):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "test@example.invalid"], check=True)
+    (tmp_path / "known.py").write_text("VALUE = 7\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "known.py"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "-m", "init"], check=True)
+    proc, ask = http_client()
+    with antigravity.Policy(tmp_path, "Read", False, None) as held:
+        config = held.listen()
+        held.bind(proc.pid, int(proc._handle))
+        note = ask(config, payload={"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+        assert note["status"] == 202
+        bad_note = ask(config, payload={"jsonrpc": "2.0", "method": "notifications/unknown"})
+        assert bad_note["status"] == 403
+        read = ask(config, "tools/call", {"name": "repo_read",
+                                          "arguments": {"path": "known.py", "toolSummary": "Read known.py"}})
+        assert read["status"] == 200 and "VALUE = 7" in read["body"]["result"]["content"][0]["text"]
+
+
+def test_hook_shell_args_admits_only_exact_guard_invocation(tmp_path):
+    from agent.antigravity_worker import _is_hook_shell_args
+
+    guard = tmp_path / "guard" / "agy_native_guard.exe"
+    guard.parent.mkdir()
+    guard.write_bytes(b"")
+    guard_argv = [str(guard), "23456"]
+    assert _is_hook_shell_args(["cmd", "/c", f"{guard} 23456"], f'cmd /c "{guard} 23456"', guard_argv)
+    assert _is_hook_shell_args(["cmd", "/d", "/s", "/c", f'"{guard}" 23456'], f'cmd /d /s /c "{guard}" 23456', guard_argv)
+    assert _is_hook_shell_args(["cmd", "/c", str(guard), "23456"], f"cmd /c {guard} 23456", guard_argv)
+    assert not _is_hook_shell_args(["cmd", "/c", f"{guard} 23456 & whoami"], f"cmd /c {guard} 23456 & whoami", guard_argv)
+    assert not _is_hook_shell_args(["cmd", "/c", f"{guard} 23456 extra"], f'cmd /c "{guard} 23456 extra"', guard_argv)
+    assert not _is_hook_shell_args(["cmd", "/c", "whoami"], "cmd /c whoami", guard_argv)
+
+
+def test_historical_model_attribution_persists_across_provider_switch(tmp_path, monkeypatch):
+    from main import work
+
+    monkeypatch.setattr(work, "LOGS", tmp_path / "logs")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    work.remember(repo, "assistant", "Planned with Gemini", provider="agy", model="gemini-4-neon-high",
+                  tokens={"in": 120, "out": 40})
+    work.remember(repo, "assistant", "Follow-up with Claude", provider="claude", model="claude-sonnet-4-6",
+                  tokens={"in": 80, "out": 30})
+    rows = [json.loads(line) for line in work.record(repo).read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [(r["provider"], r["model"]) for r in rows] == [
+        ("agy", "gemini-4-neon-high"),
+        ("claude", "claude-sonnet-4-6"),
+    ]

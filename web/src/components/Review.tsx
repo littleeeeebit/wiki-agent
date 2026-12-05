@@ -37,7 +37,8 @@ export function Review(props: Props) {
   const own = repo ? settings?.review_models?.[repo] : undefined
   const model = named?.model ?? own?.model ?? settings?.review_model ?? ''
   const effort = named?.effort ?? own?.effort ?? settings?.review_effort ?? ''
-  const missing = model.startsWith('codex:') && options && !options.codex_error && !options.codex_pending &&
+  const missing = ((model.startsWith('codex:') && options && !options.codex_error && !options.codex_pending)
+    || (model.startsWith('agy:') && options && !options.agy_error && !options.agy_pending)) &&
     !options.models.some((m) => m.id === model)
   // The round refuses a saved effort its model no longer takes (`cell`); said here before it does.
   const offered = reviewOptions?.models.find((m) => m.id === model)?.efforts
@@ -274,7 +275,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
                 {r.profile ? PROFILE_LABEL[r.profile] : '—'}
                 {r.reviewer?.model && (
                   <span className="ml-1 font-mono text-[10.5px] text-faint">
-                    {r.reviewer.model.replace(/^codex:/, '')}{r.reviewer.effort ? ` · ${r.reviewer.effort}` : ''}
+                    {r.reviewer.model.replace(/^(?:codex|agy):/, '')}{r.reviewer.effort ? ` · ${r.reviewer.effort}` : ''}
                   </span>
                 )}
               </td>

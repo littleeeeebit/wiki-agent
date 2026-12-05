@@ -2,7 +2,6 @@
 
 import argparse
 import base64
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -370,8 +369,15 @@ def test_explicit_agy_setup_merges_only_permissions_and_repeated_setup_does_not_
     before = profile.stat().st_mtime_ns
     second = client.post("/api/onboarding/configure", json={"agents": ["agy"]})
     assert second.json()["agy_permissions"]["changed"] is False and profile.stat().st_mtime_ns == before
-    # Setup does not pretend that the blocked provider passed its remaining readiness checks.
+    # Finish requires installed executable and official login when Gemini is the sole agent.
+    monkeypatch.setattr(onboarding, "detect", lambda name: {"ready": name != "agy", "version": "1.0", "path": name})
     assert client.post("/api/onboarding/finish", json={}).status_code == 409
+    monkeypatch.setattr(onboarding, "detect", lambda name: {"ready": True, "version": "1.5.25", "path": name})
+    monkeypatch.setattr(onboarding, "authenticated", lambda provider: True)
+    monkeypatch.setattr(onboarding.channels.antigravity_cli, "models", lambda: [{"id": "agy:gemini-4-neon-high", "label": "Gemini 4 Neon (High)"}])
+    finished = client.post("/api/onboarding/finish", json={})
+    assert finished.status_code == 200 and finished.json()["complete"] is True
+    assert json.loads((onboarding.DATA / ".chat-local.json").read_text(encoding="utf-8"))["model"] == "agy:gemini-4-neon-high"
     client.get("/api/onboarding")
     client.get("/api/onboarding/detect")
     client.post("/api/onboarding/configure", json={"agents": ["claude"]})
@@ -386,24 +392,29 @@ def test_agy_setup_creates_a_missing_profile_without_other_preferences(setup, tm
     assert json.loads(profile.read_text(encoding="utf-8")) == onboarding.AGY_PERMISSIONS
 
 
-def test_agy_setup_retains_selected_build_across_path_updates(setup, tmp_path, monkeypatch):
+def test_agy_setup_follows_updates_and_recovers_a_saved_backup_path(setup, tmp_path, monkeypatch):
     client, data, _ = setup
     installed = tmp_path / "agy.exe"
-    installed.write_bytes(b"new release")
+    installed.write_bytes(b"7.8.9\n")
     previous = tmp_path / "agy.exe.123.old"
     previous.write_bytes(b"approved release")
-    monkeypatch.setattr(onboarding.antigravity_cli, "BUILD_SHA256", hashlib.sha256(previous.read_bytes()).hexdigest())
+    def discovery(path, *args):
+        assert args == ("--version",)
+        return subprocess.CompletedProcess(args, 0, Path(path).read_bytes(), b"")
+
+    monkeypatch.setattr(onboarding.antigravity_cli, "_discovery", discovery)
     monkeypatch.setattr(shutil, "which", lambda name: str(installed))
-    assert onboarding.antigravity_cli.executable(None) == previous
+    assert onboarding.antigravity_cli.executable(None) == installed
     configured = client.post("/api/onboarding/configure", json={"agents": ["codex"], "agy_path": str(previous)})
-    assert configured.status_code == 200 and configured.json()["agy_path"] == str(previous)
-    assert client.get("/api/onboarding").json()["agy_path"] == str(previous)
-    for invalid in [str(installed), str(tmp_path / "missing.exe"), "relative.exe"]:
+    assert configured.status_code == 200 and configured.json()["agy_path"] == str(installed)
+    assert client.get("/api/onboarding").json()["agy_path"] == str(installed)
+    for invalid in [str(tmp_path / "missing.exe"), "relative.exe"]:
         assert client.post("/api/onboarding/configure", json={"agents": ["agy"], "agy_path": invalid}).status_code == 409
     assert json.loads((data / "onboarding.json").read_bytes())["agents"] == ["codex"]
-    previous.write_bytes(b"another release")
-    with pytest.raises(ValueError, match="1.5.24"):
-        onboarding.antigravity_cli.executable(str(previous))
+    previous.unlink()
+    installed.write_bytes(b"8.0.0-beta.1\n")
+    assert onboarding.antigravity_cli.executable(str(previous)) == installed
+    assert onboarding.antigravity_cli.version(onboarding.antigravity_cli.executable(None)) == "8.0.0-beta.1"
 
 
 @pytest.mark.parametrize("content", [b"{", b"[]", b"null", b"\xff", b'{"fixture_private":"fixture-secret",'])

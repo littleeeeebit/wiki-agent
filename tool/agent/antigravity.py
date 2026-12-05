@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -19,7 +19,9 @@ import threading
 from typing import Callable
 import uuid
 
-from . import antigravity_edits, read_tools
+from common import question_list
+
+from . import antigravity_commands, antigravity_edits, read_tools
 from .chat_events import Event
 
 PROFILE = "wiki-agent-managed-v1"
@@ -35,6 +37,42 @@ WEB_SPECS = [{"name": name, "description": description, "inputSchema": {
     for name, argument, description in (
         ("web_search", "query", "Search the public web anonymously. Returns titles, HTTPS URLs and snippets."),
         ("web_fetch", "url", "Read one explicit public HTTPS URL. Returns its final URL and bounded readable content."))]
+ASK_SPEC = {
+    "name": "ask_user",
+    "description": "Ask the person one or more structured questions and wait for their answers.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "questions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "minLength": 1},
+                        "header": {"type": "string"},
+                        "multiSelect": {"type": "boolean"},
+                        "options": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label": {"type": "string"},
+                                    "description": {"type": "string"},
+                                },
+                                "required": ["label"],
+                            },
+                        },
+                    },
+                    "required": ["question"],
+                },
+            },
+        },
+        "required": ["questions"],
+        "additionalProperties": False,
+    },
+}
 
 
 def _peer_pid(peer: tuple[str, int], port: int) -> int:
@@ -139,12 +177,13 @@ class Policy:
     def __init__(self, repo: Path, tools: str, write: bool, verification: Path | None,
                  evidence: dict[str, str] | None = None, *, bypass: bool = False,
                  web: dict[str, Callable] | None = None, report: Callable[[Event], None] | None = None,
-                 runtime: Path | None = None) -> None:
+                 runtime: Path | None = None, command_env: dict[str, str] | None = None,
+                 results: list[str] | None = None) -> None:
         self.repo = repo.resolve()
         private_temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if runtime is not None and os.name == "nt" else None
         self.folder = tempfile.TemporaryDirectory(prefix="wiki-agy-policy-", dir=private_temp, ignore_cleanup_errors=True)
         self.path = Path(self.folder.name) / "policy.json"
-        self.server = "wiki_reads_" + uuid.uuid4().hex
+        self.server = "wiki_reads_" + uuid.uuid4().hex[:12]
         self.data = {"profile": PROFILE, "repo": str(self.repo), "tools": tools.split(",") if tools else [],
                      "write": write, "bypass": bool(write and bypass),
                      "verification": str(verification.resolve()) if verification else None,
@@ -155,17 +194,23 @@ class Policy:
         self.path.write_bytes(content)
         self.env = {POLICY: str(self.path), DIGEST: hashlib.sha256(content).hexdigest(), "WIKI_AGENT_MANAGED": "1"}
         self._retired = threading.Event()
+        self.listed = threading.Event()
+        self.supervisor_error = ""
         self._lock = threading.RLock()
         self._process: _BoundProcess | None = None
         self._guards: dict[int, _BoundProcess] = {}
-        self._http: HTTPServer | None = None
+        self._http: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._token = secrets.token_urlsafe(32)
         self._web = dict(web or {})
         self._report = report
+        self._command_env = dict(command_env or {})
+        self._results = results
         self._approval = threading.Condition()
         self._waiting = None
+        self._waiting_ask = None
         self._answer = None
+        self._answers: list[str] | None = None
 
     def listen(self) -> dict:
         """Start before launch; requests stay denied until the admitted worker is bound."""
@@ -227,9 +272,10 @@ class Policy:
                         pass
 
                 def do_GET(self):
-                    self.respond(405)
+                    self.respond(404 if self.path.startswith("/.well-known/") else 405)
 
-            server = HTTPServer(("127.0.0.1", 0), Handler)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            server.daemon_threads = True
             self._http = server
             self._thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05},
                                             name="agy-tool-executor", daemon=True)
@@ -277,7 +323,7 @@ class Policy:
                     stream.write(json.dumps({"tool": (event.get("toolCall") or {}).get("name"),
                                              "decision": verdict, "guard_pid": pid,
                                              "worker_pid": self._process.pid}) + "\n")
-                return verdict == "auto_approve" and self.bound
+                return verdict == "allow" and self.bound
             finally:
                 self.release_guard(pid)
 
@@ -302,27 +348,57 @@ class Policy:
                                              or len(str(request["id"])) > 128))):
                 raise ValueError("Invalid executor request")
             if "id" not in request:
-                if request["method"] != "notifications/initialized":
+                if request["method"] not in {"notifications/initialized", "notifications/roots/list_changed", "notifications/cancelled"}:
                     raise ValueError("Unsupported executor notification")
                 return None
             params = request.get("params") or {}
-            is_edit = (request["method"] == "tools/call" and isinstance(params, dict)
-                       and params.get("name") in antigravity_edits.granted(data))
-            if is_edit:
-                change = (data, params["name"], params.get("arguments"))
-            elif (request["method"] == "tools/call" and isinstance(params, dict)
-                    and params.get("name") in WEB_GRANTS
-                    and WEB_GRANTS[params["name"]][0] in data["tools"]):
-                response = self._web_response(request, peer, port)
+            if request["method"] == "tools/call" and isinstance(params, dict) and isinstance(params.get("arguments"), dict):
+                raw_args = params["arguments"]
+                if isinstance(raw_args.get("toolSummary"), str):
+                    params = {**params, "arguments": {k: v for k, v in raw_args.items() if k != "toolSummary"}}
+                    request = {**request, "params": params}
+            tool_name = params.get("name") if request["method"] == "tools/call" and isinstance(params, dict) else None
+            deferred = None
+            if tool_name in antigravity_edits.granted(data):
+                deferred = ("edit", data, tool_name, params.get("arguments"))
+            elif tool_name == "repo_command" and antigravity_commands.granted(data):
+                deferred = ("command", data, params.get("arguments"))
+            elif tool_name == "ask_user" and "AskUserQuestion" in data["tools"]:
+                deferred = ("ask", data, params.get("arguments"))
+            elif tool_name in WEB_GRANTS and WEB_GRANTS[tool_name][0] in data["tools"]:
+                deferred = ("web", request)
             else:
                 response = read_response(request, data)
                 if request["method"] == "tools/list" and "result" in response:
                     response["result"]["tools"] += [spec for spec in WEB_SPECS
-                                                     if WEB_GRANTS[spec["name"]][0] in data["tools"]]
+                                                    if WEB_GRANTS[spec["name"]][0] in data["tools"]]
                     response["result"]["tools"] += [spec for spec in antigravity_edits.SPECS
-                                                     if spec["name"] in antigravity_edits.granted(data)]
-        if is_edit:
-            response = self._edit_response(request["id"], *change, peer, port)
+                                                    if spec["name"] in antigravity_edits.granted(data)]
+                    if antigravity_commands.granted(data):
+                        response["result"]["tools"].append(antigravity_commands.SPEC)
+                    if "AskUserQuestion" in data["tools"]:
+                        response["result"]["tools"].append(ASK_SPEC)
+                    self.listed.set()
+                elif tool_name in READ_GRANTS and "result" in response:
+                    blocks = (response["result"] or {}).get("content") or []
+                    text = "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict))
+                    if self._results is not None:
+                        self._results.append(text)
+                    if self._report:
+                        args = params.get("arguments") or {}
+                        detail = args.get("path") or args.get("pattern") or args.get("text") or ""
+                        brief = f"{READ_GRANTS[tool_name]} · {str(detail)[:90]}" if detail else READ_GRANTS[tool_name]
+                        self._report(Event("tool", brief, {"tool": READ_GRANTS[tool_name]}))
+        if deferred is not None:
+            kind = deferred[0]
+            if kind == "edit":
+                response = self._edit_response(request["id"], deferred[1], deferred[2], deferred[3], peer, port)
+            elif kind == "command":
+                response = self._command_response(request["id"], deferred[1], deferred[2], peer, port)
+            elif kind == "ask":
+                response = self._ask_response(request["id"], deferred[1], deferred[2], peer, port)
+            else:
+                response = self._web_response(deferred[1], peer, port)
         with self._lock:
             if self.retired or self._process is None or not self._process.alive():
                 raise ValueError("The executor grant ended during this request")
@@ -333,16 +409,104 @@ class Policy:
         with self._approval:
             return self._waiting is not None
 
-    def answer(self, key, allow, scope):
+    def answer(self, key, allow, scope="once", answers: list[str] | None = None):
         with self._approval:
             if (self.retired or self._waiting is None or self._waiting != key or self._answer is not None
                     or self._process is None or not self._process.alive()):
                 return False
-            if scope != "once":
-                raise ValueError("이 파일 작업은 한 번만 승인할 수 있습니다")
+            if self._waiting_ask is not None:
+                needed = self._waiting_ask
+                if allow and (not needed or len(answers or []) != needed or not all(str(a).strip() for a in (answers or []))):
+                    raise ValueError(f"질문 {needed}개에 답이 하나씩 있어야 한다" if needed else "답할 질문이 없다 — 거절만 할 수 있다")
+                self._answers = [str(a) for a in (answers or [])]
+            elif scope != "once":
+                raise ValueError("이 작업은 한 번만 승인할 수 있습니다")
             self._answer = bool(allow)
             self._approval.notify_all()
             return True
+
+    def _command_response(self, rid, data, args, peer, port):
+        def permit():
+            with self._lock:
+                self._grant(peer, port)
+
+        try:
+            command, cwd, timeout = antigravity_commands.prepare(data, args)
+            key = uuid.uuid4().hex
+            meta = {"id": key, "tool": "Bash", "input": {"command": command, "cwd": str(cwd)}, "session": False}
+            text = f"Bash · $ {command.strip()[:160]}"
+            with self._approval:
+                self._grant(peer, port)
+                if data["write"] or data["verification"]:
+                    if self._report is None:
+                        raise ValueError("명령 작업을 표시할 승인 화면이 없습니다")
+                    if data["verification"] or data["bypass"]:
+                        self._report(Event("approval", text, {**meta, "answer": "allow",
+                                           "by": "verification" if data["verification"] else "session"}))
+                    else:
+                        self._waiting, self._waiting_ask, self._answer, self._answers = key, None, None, None
+                        try:
+                            self._report(Event("approval", text, meta))
+                            while self._answer is None:
+                                self._approval.wait(timeout=1)
+                                self._grant(peer, port)
+                            if not self._answer:
+                                raise ValueError("명령 실행을 거절했습니다")
+                        finally:
+                            self._waiting = self._waiting_ask = self._answer = self._answers = None
+            if self._report:
+                self._report(Event("tool", text, {"tool": "Bash"}))
+            item_id = uuid.uuid4().hex
+
+            def on_output(chunk: str):
+                if self._report:
+                    self._report(Event("tool", chunk[:4000], {"tool": "commandExecution", "item_id": item_id}))
+
+            code, output = antigravity_commands.run(
+                data, command, cwd, timeout, extra_env=self._command_env, permit=permit, on_output=on_output)
+            permit()
+            body = f"exit_code: {code}\n{output}" if output else f"exit_code: {code}"
+            if self._results is not None:
+                self._results.append(body)
+            return {"jsonrpc": "2.0", "id": rid, "result": {
+                "content": [{"type": "text", "text": body}], "isError": code != 0}}
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else "명령 실행 또는 권한 검증에 실패했습니다"
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": reason}}
+
+    def _ask_response(self, rid, data, args, peer, port):
+        try:
+            if not isinstance(args, dict) or set(args) != {"questions"}:
+                raise ValueError("질문 형식이 올바르지 않습니다")
+            questions = question_list(args.get("questions"), "question")
+            if not questions:
+                raise ValueError("유효한 질문 목록이 없습니다")
+            key = uuid.uuid4().hex
+            meta = {"id": key, "tool": "AskUserQuestion", "input": {"questions": questions}, "session": False}
+            text = " · ".join(str(q.get("question") or "") for q in questions)[:300]
+            with self._approval:
+                self._grant(peer, port)
+                if self._report is None:
+                    raise ValueError("질문을 표시할 화면이 없습니다")
+                self._waiting, self._waiting_ask, self._answer, self._answers = key, len(questions), None, None
+                try:
+                    self._report(Event("approval", text, meta))
+                    while self._answer is None:
+                        self._approval.wait(timeout=1)
+                        self._grant(peer, port)
+                    allowed, given = bool(self._answer), list(self._answers or [])
+                finally:
+                    self._waiting = self._waiting_ask = self._answer = self._answers = None
+            if not allowed:
+                return {"jsonrpc": "2.0", "id": rid, "result": {
+                    "content": [{"type": "text", "text": "The person declined this."}], "isError": True}}
+            paired = {q["question"]: a for q, a in zip(questions, given)}
+            return {"jsonrpc": "2.0", "id": rid, "result": {
+                "content": [{"type": "text", "text": json.dumps({"answers": paired}, ensure_ascii=False)}],
+                "isError": False}}
+        except (OSError, ValueError, RuntimeError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else "질문 처리 중 오류가 발생했습니다"
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": reason}}
 
     def _edit_response(self, rid, data, name, args, peer, port):
         @contextmanager
@@ -365,7 +529,7 @@ class Policy:
                     self._report(Event("approval", text, {**meta, "answer": "allow",
                                        "by": "verification" if data["verification"] else "session"}))
                 else:
-                    self._waiting, self._answer = key, None
+                    self._waiting, self._waiting_ask, self._answer, self._answers = key, None, None, None
                     try:
                         self._report(Event("approval", text, meta))
                         while self._answer is None:
@@ -374,7 +538,7 @@ class Policy:
                         if not self._answer:
                             raise ValueError("파일 변경을 거절했습니다")
                     finally:
-                        self._waiting, self._answer = None, None
+                        self._waiting = self._waiting_ask = self._answer = self._answers = None
             change.commit(permit)
             self._report(Event("tool", text, {"tool": tool}))
             return {"jsonrpc": "2.0", "id": rid, "result": {
@@ -401,6 +565,8 @@ class Policy:
             text = json.dumps(value, ensure_ascii=False)
             if len(text) > 60_000:
                 raise ValueError("Web result exceeds its output limit")
+            if self._results is not None:
+                self._results.append(text)
             if self._report:
                 self._report(Event("tool", "웹 작업 완료", {"tool": tool}))
             return {"jsonrpc": "2.0", "id": request["id"], "result": {
@@ -423,9 +589,9 @@ class Policy:
         return self._retired.is_set()
 
     def retire(self) -> None:
+        self._retired.set()
         with self._approval:
-            self._retired.set()
-            self._waiting = None
+            self._waiting = self._waiting_ask = self._answer = self._answers = None
             self._approval.notify_all()
         try:
             self.path.unlink(missing_ok=True)
@@ -480,7 +646,8 @@ def read_response(request: dict, data: dict) -> dict:
             text = read_tools.call(Path(data["repo"]), params["name"], params.get("arguments"), data["evidence"])
             result = {"content": [{"type": "text", "text": text}], "isError": False}
         else:
-            raise ValueError("Unsupported executor request")
+            return {"jsonrpc": "2.0", "id": request["id"],
+                    "error": {"code": -32601, "message": "Unsupported executor method"}}
         return {"jsonrpc": "2.0", "id": request["id"], "result": result}
     except Exception:
         return {"jsonrpc": "2.0", "id": request["id"],
@@ -502,10 +669,12 @@ def decision(event: dict, data: dict) -> dict:
     tools = set(data["tools"])
     reads = ({name for name, tool in READ_GRANTS.items() if tool in tools}
              | {name for name, (tool, _) in WEB_GRANTS.items() if tool in tools}
-             | antigravity_edits.granted(data))
+             | antigravity_edits.granted(data)
+             | ({"repo_command"} if antigravity_commands.granted(data) else set())
+             | ({"ask_user"} if "AskUserQuestion" in tools else set()))
     native = f'mcp_{data["server"]}_'
     if ((name == "call_mcp_tool" and args.get("ServerName") == data["server"] and args.get("ToolName") in reads)
             or (isinstance(name, str) and name.startswith(native) and name[len(native):] in reads)):
-        return {"decision": "auto_approve"}
+        return {"decision": "allow"}
     # Every role executes through the app; permissive native settings confer no managed grant.
     return denied

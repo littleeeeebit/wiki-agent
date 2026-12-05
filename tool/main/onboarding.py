@@ -30,7 +30,7 @@ PACKAGES = {"git": "Git.Git", "pwsh": "Microsoft.PowerShell", "gh": "GitHub.cli"
             "claude": "Anthropic.ClaudeCode", "fd": "sharkdp.fd", "jq": "jqlang.jq"}
 KEYS = {"GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
 AGY_PERMISSIONS = antigravity_cli.PERMISSIONS
-AGY_PENDING = "Gemini 세션 준비 중 · 작업 프로세스의 도구 실행 전 권한 검사 대기"
+AGY_PENDING = ""
 _lock = threading.RLock()
 _thread: threading.Thread | None = None
 _halt = threading.Event()
@@ -187,7 +187,7 @@ def detect(name: str) -> dict:
     try:
         if name == "agy":
             path = antigravity_cli.executable(saved().get("agy_path"))
-            return {"ready": True, "path": str(path), "version": "1.5.24"}
+            return {"ready": True, "path": str(path), "version": antigravity_cli.version(path)}
         argv = cli_command(name)
         done = subprocess.run([*argv, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=15, **process.background_options())
@@ -281,8 +281,10 @@ def configure(body: Configure, request: Request) -> dict:
         changes = {"agents": list(dict.fromkeys(body.agents))}
         if body.agy_path is not None:
             try:
-                changes["agy_path"] = str(antigravity_cli.executable(body.agy_path.strip() or None))
-            except (ValueError, OSError) as exc:
+                path = antigravity_cli.executable(body.agy_path.strip() or None)
+                antigravity_cli.version(path)
+                changes["agy_path"] = str(path)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 raise HTTPException(409, str(exc)) from None
         permissions = configure_antigravity() if "agy" in body.agents else None
         settings.saved(FILE, changes)
@@ -396,19 +398,18 @@ def finish(request: Request) -> dict:
             raise HTTPException(409, "진행 중인 준비를 끝내거나 취소하세요")
         detected = detection(request)
         agents = selected()
-        if agents == ["agy"]:
-            raise HTTPException(409, detected["tools"].get("agy", {}).get("error") or
-                                ("공식 Gemini CLI에서 로그인하세요" if not detected["accounts"].get("agy", {}).get("authenticated")
-                                 else AGY_PENDING))
         required = ["git", "pwsh", "gh", "fd", "jq", *agents]
         if not all(detected["tools"].get(name, {}).get("ready") for name in required) or not all(
                 detected["accounts"].get(name, {}).get("authenticated") for name in agents):
             raise HTTPException(409, "필수 도구 실행과 공식 로그인을 먼저 확인하세요")
-        agent = "claude" if "claude" in agents else "codex"
+        agent = "claude" if "claude" in agents else "codex" if "codex" in agents else "agy"
         model = ""
         if agent == "codex":
             models = channels.codex_models()
             model = next((m for m in models if m.get("is_default")), models[0])["id"]
+        elif agent == "agy":
+            models = channels.antigravity_cli.models()
+            model = models[0]["id"]
         if not saved().get("complete"):
             settings.saved(DATA / ".chat-local.json", {"model": model})
             channels.LOCAL["model"] = model

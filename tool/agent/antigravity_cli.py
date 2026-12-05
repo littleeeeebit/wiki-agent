@@ -2,7 +2,6 @@
 
 from contextlib import nullcontext
 from datetime import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,8 +13,6 @@ import tempfile
 from common import process
 from common.paths import DATA
 
-# The Google-signed Windows x64 build covered by the launch measurements.
-BUILD_SHA256 = "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826"
 PERMISSIONS = {"toolPermission": "always-proceed", "agentMode": "accept-edits",
                "allowNonWorkspaceAccess": True, "enableTerminalSandbox": False}
 
@@ -26,7 +23,10 @@ def permissions_match(data):
 
 def runtime_environment(runtime: Path) -> dict:
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "SystemDrive", "ProgramData")}
-    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"  # A pinned build must not start its background updater.
+    system32 = Path(env["SystemRoot"]) / "System32"
+    env["PATH"] = str(system32)
+    env["PATHEXT"] = ".EXE;.CMD;.BAT"
+    env["ComSpec"] = str(system32 / "cmd.exe")
     for key, folder in (("HOME", "home"), ("USERPROFILE", "home"), ("APPDATA", "roaming"),
                         ("LOCALAPPDATA", "local"), ("TEMP", "tmp"), ("TMP", "tmp")):
         directory = runtime / folder
@@ -38,20 +38,16 @@ def runtime_environment(runtime: Path) -> dict:
 def executable(selected_path: str | None) -> Path:
     installed = shutil.which("agy.exe")
     if not selected_path and not installed:
-        raise FileNotFoundError("Gemini CLI 1.5.24 실행 파일 경로를 입력하세요")
+        raise FileNotFoundError("설치된 Antigravity CLI (agy.exe) 경로를 입력하세요")
     path = Path(selected_path or installed)
     if not path.is_absolute() or str(path).startswith("\\\\"):
-        raise ValueError("이 PC의 Gemini CLI 절대 경로를 입력하세요")
-    if selected_path and not path.is_file():
-        raise FileNotFoundError("선택한 Gemini CLI 파일이 없습니다. 설치된 실행 파일 경로를 입력하세요")
-    # The official updater keeps the preceding executable next to the replacement.
-    candidates = [path] if selected_path else [path, *sorted(path.parent.glob("agy.exe.*.old"), reverse=True)]
-    for candidate in candidates:
-        if candidate.is_file():
-            with candidate.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() == BUILD_SHA256:
-                    return candidate.resolve(strict=True)
-    raise ValueError("지원하는 Windows x64 Gemini CLI 1.5.24 파일을 선택하세요")
+        raise ValueError("이 PC의 Antigravity CLI 절대 경로를 입력하세요")
+    # Older onboarding records can point at a backup the updater has since deleted.
+    if path.match("agy.exe.*.old"):
+        path = path.with_name("agy.exe")
+    if path.name.lower() != "agy.exe" or not path.is_file():
+        raise ValueError("설치된 Antigravity CLI의 agy.exe를 선택하세요")
+    return path.resolve(strict=True)
 
 
 def configured_path() -> str | None:
@@ -63,8 +59,8 @@ def configured_path() -> str | None:
 
 def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedProcess:
     from .antigravity_windows import RecoveryError, Windows
-    if args not in (("models",), ("usage", "--json")):
-        raise ValueError("지원하지 않는 Gemini CLI 조회입니다")
+    if args not in (("--version",), ("models",), ("usage", "--json")):
+        raise ValueError("지원하지 않는 Antigravity CLI 조회입니다")
     binary = executable(selected_path)
     argv = [str(binary), *args]
     win = Windows()
@@ -72,8 +68,10 @@ def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedPro
     profile = Path.home() / ".gemini/antigravity-cli/settings.json"
     keep_settings = win.handle(profile, access=0x80000000, share=1) if profile.exists() else nullcontext()
     try:
-        with keep_settings, tempfile.TemporaryDirectory(prefix="wiki-agy-discovery-", dir=temporary) as runtime, win.verified_image(
-            binary, BUILD_SHA256,
+        with keep_settings, tempfile.TemporaryDirectory(
+            prefix="wiki-agy-discovery-", dir=temporary, ignore_cleanup_errors=True,
+        ) as runtime, win.verified_image(
+            binary,
         ) as image, subprocess.Popen(
             argv, executable=str(binary), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=runtime_environment(Path(runtime)), cwd=runtime, creationflags=subprocess.CREATE_NO_WINDOW | process.SUSPENDED,
@@ -82,11 +80,11 @@ def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedPro
             try:
                 job = process.contained(child)
                 if not job:
-                    raise OSError("Gemini CLI 조회 프로세스를 격리하지 못했습니다")
+                    raise OSError("Antigravity CLI 조회 프로세스를 격리하지 못했습니다")
                 win.check_process_image(int(child._handle), image)
                 win.check_command_line(int(child._handle), argv)
                 process.resumed(child)
-                stdout, stderr = child.communicate(timeout=15)
+                stdout, stderr = child.communicate(timeout=30)
                 return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
             finally:
                 if job:
@@ -98,7 +96,15 @@ def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedPro
                     child.kill()
                 child.wait()
     except RecoveryError as exc:
-        raise ValueError("Gemini CLI 조회 프로세스 검증 실패") from exc
+        raise ValueError("Antigravity CLI 조회 프로세스 검증 실패") from exc
+
+
+def version(path: Path) -> str:
+    result = _discovery(str(path), "--version")
+    value = (result.stdout or result.stderr).decode("utf-8").strip()
+    if result.returncode or not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.+-]+)?", value):
+        raise ValueError("Antigravity CLI 버전을 읽을 수 없습니다")
+    return value
 
 
 def models() -> list[dict]:
@@ -108,10 +114,10 @@ def models() -> list[dict]:
         for line in result.stdout.decode("utf-8").splitlines():
             model, _, label = line.partition("\t")
             if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", model) and label.strip():
-                choices[model] = {"id": f"agy:{model}", "label": label.strip(), "note": "Gemini CLI · 앱 실행 검증 대기",
+                choices[model] = {"id": f"agy:{model}", "label": label.strip(), "note": "Antigravity CLI",
                                   "efforts": [{"id": "", "label": "모델 기본값", "note": ""}]}
     if not choices:
-        raise ValueError("공식 Gemini CLI 모델 목록 조회 실패 · PC 준비에서 계정을 확인하세요")
+        raise ValueError("공식 Antigravity CLI 모델 목록 조회 실패 · PC 준비에서 계정을 확인하세요")
     return list(choices.values())
 
 
@@ -131,7 +137,7 @@ def account(selected_path: str | None) -> list | None:
 def quota() -> list[dict]:
     groups = account(configured_path())
     if groups is None:
-        raise ValueError("공식 Gemini CLI에서 계정 사용량을 조회하려면 로그인하세요")
+        raise ValueError("공식 Antigravity CLI에서 계정 사용량을 조회하려면 로그인하세요")
     windows = []
     for group in groups:
         for bucket in group["buckets"]:

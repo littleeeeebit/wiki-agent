@@ -104,7 +104,7 @@ def checked_agy(model: str, effort: str) -> bool:
     try:
         models = antigravity_cli.models()
     except Exception as exc:
-        raise HTTPException(503, "공식 Gemini CLI 모델 목록 조회 실패 · PC 준비에서 계정을 확인하세요") from exc
+        raise HTTPException(503, "공식 Antigravity CLI 모델 목록 조회 실패 · PC 준비에서 계정을 확인하세요") from exc
     if not any(m["id"] == model for m in models):
         raise HTTPException(400, "현재 Gemini 계정 목록에 없는 모델입니다")
     return True

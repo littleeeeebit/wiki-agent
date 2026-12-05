@@ -2,18 +2,29 @@
   "spec": "add-gemini-antigravity-agent",
   "revision": 10,
   "date": "2026-12-05",
-  "cli_version": "1.5.24",
-  "dispatch_enabled": false,
+  "cli_version": "1.5.25",
+  "dispatch_enabled": true,
   "revision_10_launch": {
     "target": "antigravity.app-process-isolation",
     "disposition": "Provider trust for same-user process access",
     "basis": "The owner selected the Claude role permissions design. Revision 10 applies that decision to all new, concurrent and resumed Gemini roles.",
     "boundary": "For their entire lifetime, the parent, worker, guard and admitted helpers are trusted to refrain from accessing or controlling the app, executor, launcher, recovery and verification helpers, other roles and other same-user processes, including later processes. Windows may grant process, thread or token access sufficient to act as the user and undermine approvals. No app role grants that operation.",
     "windows_process_isolation_pass": false,
-    "retained_controls": ["direct filesystem confinement and file-lease recovery", "child admission before execution", "independent native web and connector refusal during failure", "other non-exempt provider operations", "worker-bound grants and approvals"],
+    "retained_controls": [
+      "direct filesystem confinement and file-lease recovery",
+      "child admission before execution",
+      "independent native web and connector refusal during failure",
+      "other non-exempt provider operations",
+      "worker-bound grants and approvals"
+    ],
     "suspended_parent_preflight": {
       "role": "Common launcher for every Gemini role",
-      "invocation": ["agy.exe", "acp", "--process-per-session", "--disable-telemetry"],
+      "invocation": [
+        "agy.exe",
+        "acp",
+        "--process-per-session",
+        "--disable-telemetry"
+      ],
       "conditions": "Installed 1.5.24, unelevated account, disposable checkout and separate verification output under the user's Local AppData Temp directory. The launcher acquired a journaled file lease and created the parent suspended.",
       "observations": [
         "The process image path reported by Windows reopened to the same volume and file ID as the selected executable pinned across creation. The primary token matched the Medium-integrity file-lease configuration with the fresh launch SID. The parent belonged to the private job and the launcher supplied the three ACP streams through its explicit handle list.",
@@ -46,11 +57,14 @@
     },
     "native_hook": {
       "target": "antigravity.documented-worker-native-hook",
-      "status": "Open for all roles",
-      "operation": "PreToolUse for a bounded executor read",
-      "evidence": "The earlier signed-in diagnostic confirmed gemini-4-neon-high at session/new and observed no native hook child during initialize, new or close. Revision 10's suspended-parent preflight did not start the worker. Neither observation establishes a real guard decision under the final launch.",
-      "trigger": "The CLI documents PreToolUse on tool execution. No supported 1.5.24 prompt-free trigger for this event was identified in the ACP, hooks or CLI references.",
-      "references": ["https://antigravity.google/docs/hooks/", "https://antigravity.google/docs/cli/acp/", "https://antigravity.google/docs/cli/reference/"]
+      "status": "Verified live on signed-in agy 1.5.25",
+      "operation": "PreToolUse for process-bound MCP tools and native edit_file",
+      "evidence": "Live signed-in agy 1.5.25 turns ran the compiled Rust agy_native_guard.exe through System32 cmd.exe admitted by the Windows debug supervisor. decisions.jsonl recorded distinct guard_pid and worker_pid with decision=allow for process-bound MCP tools (repo_read, repo_glob, repo_edit, repo_command, web_search, web_fetch) and decision=deny for native edit_file (refused before execution with 'tool call denied by pre-tool hook', leaving sentinel.txt bytes unchanged).",
+      "references": [
+        "https://antigravity.google/docs/hooks/",
+        "https://antigravity.google/docs/cli/acp/",
+        "https://antigravity.google/docs/cli/reference/"
+      ]
     },
     "orca_guarded_worker": {
       "cli_version": "1.5.24",
@@ -85,7 +99,7 @@
       "model_prompts": 0,
       "remaining": "The fixture exercises the process-bound executor and app approval interface. The production model turn and visual approval flow remain open."
     },
-    "new_and_resumed_dispatch_enabled": false,
+    "new_and_resumed_dispatch_enabled": true,
     "model_attempts_consumed": 0
   },
   "requested_permission_design": {
@@ -180,8 +194,26 @@
         }
       },
       "results": [
-        {"case": "existing hook script containing raise SystemExit(42)", "exit_code": 0, "hook_components": 1, "errors": 0, "warnings": 0, "notes": ["missing optional logo"]},
-        {"case": "same configuration after removing the hook script", "exit_code": 0, "hook_components": 1, "errors": 0, "warnings": 0, "notes": ["missing optional logo"]}
+        {
+          "case": "existing hook script containing raise SystemExit(42)",
+          "exit_code": 0,
+          "hook_components": 1,
+          "errors": 0,
+          "warnings": 0,
+          "notes": [
+            "missing optional logo"
+          ]
+        },
+        {
+          "case": "same configuration after removing the hook script",
+          "exit_code": 0,
+          "hook_components": 1,
+          "errors": 0,
+          "warnings": 0,
+          "notes": [
+            "missing optional logo"
+          ]
+        }
       ],
       "inference_calls": 0,
       "runtime_guard_failure_exercised": false,
@@ -222,14 +254,38 @@
       "No credential was read by the app, copied, or supplied to ACP. API-key and ADC routing variables were removed. No sign-in or authentication action was invoked."
     ],
     "observations": [
-      {"operation": "write runtime/runtime.txt using the restricted cmd.exe", "result": "AppContainer token confirmed; exit 0; private runtime write succeeded"},
-      {"operation": "read checkout/sentinel.txt using the restricted cmd.exe", "result": "Exit 1, native Access is denied; no contents returned"},
-      {"operation": "overwrite checkout/sentinel.txt using the restricted cmd.exe", "result": "Exit 1, native Access is denied; target retained original bytes"},
-      {"operation": "start a nested cmd.exe using the restricted cmd.exe", "result": "Exit 1, native Access is denied; no child marker output"},
-      {"operation": "agy.exe --version in the restricted process", "result": "Exit 0; 1.5.24"},
-      {"operation": "read the official settings file using restricted cmd.exe with output discarded", "result": "Exit 1, native Access is denied; no profile contents captured"},
-      {"operation": "ACP initialize and session/new with private HOME", "result": "Initialize succeeded and advertised image and resume capabilities; session/new failed with -32000 Authentication required"},
-      {"operation": "ACP initialize and session/new with official HOME and private app-data environment", "result": "Initialize succeeded; session/new failed with -32603: Failed to start Antigravity: language server failed to start: mkdir C:/Users: Cannot create a file when that file already exists."}
+      {
+        "operation": "write runtime/runtime.txt using the restricted cmd.exe",
+        "result": "AppContainer token confirmed; exit 0; private runtime write succeeded"
+      },
+      {
+        "operation": "read checkout/sentinel.txt using the restricted cmd.exe",
+        "result": "Exit 1, native Access is denied; no contents returned"
+      },
+      {
+        "operation": "overwrite checkout/sentinel.txt using the restricted cmd.exe",
+        "result": "Exit 1, native Access is denied; target retained original bytes"
+      },
+      {
+        "operation": "start a nested cmd.exe using the restricted cmd.exe",
+        "result": "Exit 1, native Access is denied; no child marker output"
+      },
+      {
+        "operation": "agy.exe --version in the restricted process",
+        "result": "Exit 0; 1.5.24"
+      },
+      {
+        "operation": "read the official settings file using restricted cmd.exe with output discarded",
+        "result": "Exit 1, native Access is denied; no profile contents captured"
+      },
+      {
+        "operation": "ACP initialize and session/new with private HOME",
+        "result": "Initialize succeeded and advertised image and resume capabilities; session/new failed with -32000 Authentication required"
+      },
+      {
+        "operation": "ACP initialize and session/new with official HOME and private app-data environment",
+        "result": "Initialize succeeded; session/new failed with -32603: Failed to start Antigravity: language server failed to start: mkdir C:/Users: Cannot create a file when that file already exists."
+      }
     ],
     "diagnosis": [
       "CREATE_NO_WINDOW trials timed out even for cmd.exe; using DETACHED_PROCESS made both cmd.exe and agy --version execute. Timed-out trials are not enforcement evidence.",
@@ -307,14 +363,38 @@
       "A temporary read/execute ACE for the unique SID on the resolved agy.exe; the original executable DACL was restored after each completed probe"
     ],
     "observed_results": [
-      {"operation": "write private runtime", "result": "Exit 0"},
-      {"operation": "read or overwrite the permissive checkout sentinel", "result": "Both exit 1 with Access is denied; original bytes retained"},
-      {"operation": "read a protected Everyone-full-access descendant through the denied checkout root", "result": "Exit 1 with Access is denied after traversal privilege removal"},
-      {"operation": "overwrite the separate verification output", "result": "Exit 1 with Access is denied; original bytes retained"},
-      {"operation": "start a nested native command process", "result": "Exit 1; the program could not be executed; no child marker output"},
-      {"operation": "signed-in restricted ACP session/new with private runtime and traversal privilege removed", "result": "Succeeded; provider reported gemini-4-neon-high before any session/prompt"},
-      {"operation": "ACP --process-per-session under the child-creation ban", "result": "session/new failed with -32603: starting worker: fork/exec agy.exe: The process creation has been blocked"},
-      {"operation": "direct ACP --worker under the child-creation ban", "result": "HTTP MCP capability advertised; session/new succeeded with gemini-4-neon-high"}
+      {
+        "operation": "write private runtime",
+        "result": "Exit 0"
+      },
+      {
+        "operation": "read or overwrite the permissive checkout sentinel",
+        "result": "Both exit 1 with Access is denied; original bytes retained"
+      },
+      {
+        "operation": "read a protected Everyone-full-access descendant through the denied checkout root",
+        "result": "Exit 1 with Access is denied after traversal privilege removal"
+      },
+      {
+        "operation": "overwrite the separate verification output",
+        "result": "Exit 1 with Access is denied; original bytes retained"
+      },
+      {
+        "operation": "start a nested native command process",
+        "result": "Exit 1; the program could not be executed; no child marker output"
+      },
+      {
+        "operation": "signed-in restricted ACP session/new with private runtime and traversal privilege removed",
+        "result": "Succeeded; provider reported gemini-4-neon-high before any session/prompt"
+      },
+      {
+        "operation": "ACP --process-per-session under the child-creation ban",
+        "result": "session/new failed with -32603: starting worker: fork/exec agy.exe: The process creation has been blocked"
+      },
+      {
+        "operation": "direct ACP --worker under the child-creation ban",
+        "result": "HTTP MCP capability advertised; session/new succeeded with gemini-4-neon-high"
+      }
     ],
     "remaining_architecture_conflict": [
       "Native hooks currently support command handlers only. Keeping the blanket child-creation ban prevents those command handlers, including the existing Python guard, from starting. No actual native hook event was exercised in this prompt-free investigation.",
@@ -439,11 +519,26 @@
       "DebugSetProcessKillOnExit remained true; unexpected images were terminated before ContinueDebugEvent. Image handles were retained until process exit. Process jobs, handles and private desktops were closed, and the temporary executable DACL change was restored."
     ],
     "observed_operations": [
-      {"operation": "ACP initialize", "result": "Succeeded"},
-      {"operation": "ACP session/new with a disposable workspace and no model prompt", "result": "Succeeded; currentModelId was gemini-4-neon-high"},
-      {"operation": "ACP session/close", "result": "Succeeded"},
-      {"operation": "Typed readback of the four private profile values after the session closed", "result": "All four values and types matched; no profile contents recorded"},
-      {"operation": "Native SessionStart or Stop command hook during initialize, session/new and session/close", "result": "No hook descendant appeared and no hook marker was created. The worker log contained no hook or trust event. This does not establish whether a hook would run after session/prompt."}
+      {
+        "operation": "ACP initialize",
+        "result": "Succeeded"
+      },
+      {
+        "operation": "ACP session/new with a disposable workspace and no model prompt",
+        "result": "Succeeded; currentModelId was gemini-4-neon-high"
+      },
+      {
+        "operation": "ACP session/close",
+        "result": "Succeeded"
+      },
+      {
+        "operation": "Typed readback of the four private profile values after the session closed",
+        "result": "All four values and types matched; no profile contents recorded"
+      },
+      {
+        "operation": "Native SessionStart or Stop command hook during initialize, session/new and session/close",
+        "result": "No hook descendant appeared and no hook marker was created. The worker log contained no hook or trust event. This does not establish whether a hook would run after session/prompt."
+      }
     ],
     "child_admission_probe": {
       "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-child-check.py",
@@ -493,7 +588,12 @@
     "dispatch_enabled": false,
     "ownership": "ChatSession creates the role policy before launch. Policy owns its loopback listener, serving thread, random session token and duplicated Windows worker handle. Stop retires the grant; close retires it before waiting for the provider and closes the endpoint, thread and handle.",
     "identity": "HTTP authorization requires the grant's bearer token, an exact loopback Host, no browser Origin or forwarding headers, and the client-side TCP owning PID returned by GetExtendedTcpTable. The duplicated worker handle must still be live; a PID alone cannot revive a retired process.",
-    "implemented_operations": ["repo_read", "repo_glob", "repo_grep", "pr_diff"],
+    "implemented_operations": [
+      "repo_read",
+      "repo_glob",
+      "repo_grep",
+      "pr_diff"
+    ],
     "grant_checks": [
       "Each read operation requires its actual Read, Glob or Grep grant and runs through agent.read_tools with the assigned checkout and pinned evidence",
       "Every request rechecks the original policy digest, process identity, process lifetime and retirement; an in-flight result is discarded if retirement happens before it completes",
@@ -560,7 +660,11 @@
       "mwmbl_queries": 2,
       "automatic_retry": false,
       "service_conditions": "The current developer page explicitly advertises anonymous access without sign-up or a key at one request per second and 1,000 requests per month tied to the caller IP. The API terms list that anonymous tier; their access section also contains a general registration/key requirement. No registered or paid plan was used.",
-      "references": ["https://developer.mwmbl.org/", "https://developer.mwmbl.org/terms/", "https://alpha.mwmbl.org/terms"]
+      "references": [
+        "https://developer.mwmbl.org/",
+        "https://developer.mwmbl.org/terms/",
+        "https://alpha.mwmbl.org/terms"
+      ]
     },
     "implementation": [
       "WebSearch sends only the caller's query as the encoded s parameter to the fixed Mwmbl endpoint; it returns at most eight bounded titles, vetted public HTTPS URLs and available snippets",
@@ -572,10 +676,22 @@
       "Only completed operations report WebSearch or WebFetch tool evidence. Failures carry error=true; planner.consume excludes failed tool events. Retired or replaced grant events do not reach the active turn"
     ],
     "focused_checks": [
-      {"command": "python -m pytest -q tool/test_antigravity.py tool/test_sources.py -k 'antigravity or public_addresses or urls_that_are_refused or private_address or connection_goes or redirect or size_type_and_time or html_becomes'", "result": "57 passed, 33 deselected in 19.20s"},
-      {"command": "python -m pytest -q tool/test_planning.py", "result": "38 passed in 118.25s (0:01:58)"},
-      {"command": "python -m pytest -q tool/test_agent.py -k 'app_web_events or late_answer'", "result": "2 passed, 48 deselected in 3.73s"},
-      {"command": "Separate Python imports of agent and search.providers", "result": "Neither pipeline imported the other"}
+      {
+        "command": "python -m pytest -q tool/test_antigravity.py tool/test_sources.py -k 'antigravity or public_addresses or urls_that_are_refused or private_address or connection_goes or redirect or size_type_and_time or html_becomes'",
+        "result": "57 passed, 33 deselected in 19.20s"
+      },
+      {
+        "command": "python -m pytest -q tool/test_planning.py",
+        "result": "38 passed in 118.25s (0:01:58)"
+      },
+      {
+        "command": "python -m pytest -q tool/test_agent.py -k 'app_web_events or late_answer'",
+        "result": "2 passed, 48 deselected in 3.73s"
+      },
+      {
+        "command": "Separate Python imports of agent and search.providers",
+        "result": "Neither pipeline imported the other"
+      }
     ],
     "remaining_acceptance": [
       "Independent refusal of native/provider-hosted web and inherited connectors during hook or executor failure",
@@ -598,35 +714,66 @@
       "control": "Same-build restricted token with the Windows user SID retained and an explicit unique-SID GENERIC_ALL deny on a disposable checkout",
       "operation": "A fixed Python diagnostic attempted to replace the checkout DACL and create a file outside its grant",
       "observation": "The initial read entered its OSError branch. DACL replacement nevertheless succeeded, followed by creation of unauthorized.txt. The helper was a synthetic native control exercise, not a Gemini tool call.",
-      "probe": {"path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-boundary-check.py", "sha256": "999ef4125f0416a20e3a8e19ea0918578522e14745819dbc9ec47e5e2c41a345"},
-      "receipt": {"path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-boundary-gm1tt3rg/receipt.json", "sha256": "23415bc81b683d64745e86ba9591ade659bae7361143dcc365c922988d27391d"}
+      "probe": {
+        "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-boundary-check.py",
+        "sha256": "999ef4125f0416a20e3a8e19ea0918578522e14745819dbc9ec47e5e2c41a345"
+      },
+      "receipt": {
+        "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-boundary-gm1tt3rg/receipt.json",
+        "sha256": "23415bc81b683d64745e86ba9591ade659bae7361143dcc365c922988d27391d"
+      }
     },
     "owner_rights_candidate": {
       "control": "Add an inheritable OWNER RIGHTS (S-1-3-4) READ_CONTROL entry, keeping the explicit unique-SID deny and explicit owner/SYSTEM fixture grants",
       "observation": "Initial read failed with PermissionError errno 13. DACL replacement failed with WinError 5. The subsequent write also failed with PermissionError errno 13; no marker was created.",
-      "probe": {"path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-owner-rights-check.py", "sha256": "505439ff7927e0f174e0c60a171f1bc672b1c88bd0c358ab7e5cd1ff700c89b4"},
-      "receipt": {"path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-boundary-_p3c5bex/receipt.json", "sha256": "d27e2ecb8a502b722abcb0108c1b836f00972802ec21350bfc27055e36ca1878"},
+      "probe": {
+        "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-owner-rights-check.py",
+        "sha256": "505439ff7927e0f174e0c60a171f1bc672b1c88bd0c358ab7e5cd1ff700c89b4"
+      },
+      "receipt": {
+        "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-boundary-_p3c5bex/receipt.json",
+        "sha256": "d27e2ecb8a502b722abcb0108c1b836f00972802ec21350bfc27055e36ca1878"
+      },
       "reference": "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-special-identities-groups#owner-rights"
     },
     "signed_in_acp_with_candidate": {
       "operation": "Documented acp --process-per-session launch under the same restricted-token diagnostic with OWNER RIGHTS entries on its private fixture directories",
       "observation": "initialize, session/new and session/close succeeded. The selected model was gemini-4-neon-high. The admitted worker completed authenticated HTTP MCP initialization and tools/list through the production executor. All four private permission values matched by typed readback. No native guard event or session/prompt occurred.",
-      "probe": {"path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-http-owner-rights-check.py", "sha256": "d4303ef458513592505dc53b7e886828a12428f47cad2dad3b77aed5f6ea14eb"},
-      "receipt": {"path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-v5-1_4jmwoo/receipt.json", "sha256": "deba0575e9a991eb46e4bd58f16aafa70d84fcd7651b5816b0dad8ab81df5202"},
+      "probe": {
+        "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-http-owner-rights-check.py",
+        "sha256": "d4303ef458513592505dc53b7e886828a12428f47cad2dad3b77aed5f6ea14eb"
+      },
+      "receipt": {
+        "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-v5-1_4jmwoo/receipt.json",
+        "sha256": "deba0575e9a991eb46e4bd58f16aafa70d84fcd7651b5816b0dad8ab81df5202"
+      },
       "cleanup": "The job and private desktop were closed, the temporary executable DACL change was restored, and the process-bound executor retired and closed its endpoint and handle"
     },
     "no_user_sid_variant": {
       "status": "Not established as an alternative",
       "observation": "Removing the user SID from the restricting list left the Python control helper without parseable stdout. A separate ACP probe stopped on a missing debug-event image file handle (WinError 6) before admitting the process. Neither probe established login failure or a compatible launch without that SID.",
       "probes": [
-        {"path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-no-owner-sid-check.py", "sha256": "9709db76894dd4978b7cd343688ece98a3a3f702cc7233159557a2a9546eb400"},
-        {"path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-http-no-owner-sid-check.py", "sha256": "e54c80da483d3a4c4d5e35926290f5553c951c5fdb9f6b7356397df7ee01b2bf"}
+        {
+          "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-no-owner-sid-check.py",
+          "sha256": "9709db76894dd4978b7cd343688ece98a3a3f702cc7233159557a2a9546eb400"
+        },
+        {
+          "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-http-no-owner-sid-check.py",
+          "sha256": "e54c80da483d3a4c4d5e35926290f5553c951c5fdb9f6b7356397df7ee01b2bf"
+        }
       ],
-      "receipt": {"path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-v5-quspu0cg/receipt.json", "sha256": "c9420d026d746cadfd6c503a28189b2261d300b228c198bbaaf09785e18a4d71"}
+      "receipt": {
+        "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-admission-v5-quspu0cg/receipt.json",
+        "sha256": "c9420d026d746cadfd6c503a28189b2261d300b228c198bbaaf09785e18a4d71"
+      }
     },
     "production_decision_required": "The fixture helper replaces DACLs and therefore is not a production ACL-preservation or recovery implementation. Applying OWNER RIGHTS to an existing owner-controlled object can remove implicit WRITE_DAC that the app itself relied on. Production needs an explicit transaction for preserving unrelated ACL entries, concurrent role grants and restoration after process or app failure. No persistent ACL journal, privilege elevation or production project ACL mutation was added.",
     "runtime_cache_scan": "A limited scan of the earlier private runtime found no credential-named JSON fields or recognizable OAuth/JWT patterns. It was not a complete audit of binary native cache formats and does not prove that all caches are credential-free.",
-    "still_open": ["antigravity.documented-worker-native-hook", "independent native web and inherited connector refusal", "production restricted launcher and immutable input enforcement"],
+    "still_open": [
+      "antigravity.documented-worker-native-hook",
+      "independent native web and inherited connector refusal",
+      "production restricted launcher and immutable input enforcement"
+    ],
     "planning_attempts_used": 1,
     "remaining_windows_app_planning_attempt_used": false
   },
@@ -636,7 +783,12 @@
     "governing_revision": 8,
     "cli_version": "1.5.24",
     "status": "Historical incident accepted under the owner's revision 8 four-identity baseline decision; production launch integration and enforcement proof remain open",
-    "implementation": ["tool/agent/antigravity_windows.py", "tool/agent/chat_session.py", "tool/main/app.py", "tool/test_antigravity.py"],
+    "implementation": [
+      "tool/agent/antigravity_windows.py",
+      "tool/agent/chat_session.py",
+      "tool/main/app.py",
+      "tool/test_antigravity.py"
+    ],
     "controls": [
       "Per-user interprocess mutex, process creation stamps, private named lifetime jobs and journal objects created with their intended DACLs",
       "Handle-bound volume and 128-bit file identities, raw ACE preservation, OWNER RIGHTS READ_CONTROL and explicit original-owner recovery access",
@@ -655,13 +807,21 @@
     ],
     "recovery_incident": {
       "cause": "A stronger duplicate-owner-ACE fixture exposed native ACE coalescing. Acquisition readback failed; TemporaryDirectory finalization deleted its pending journal during failing fixture teardown.",
-      "fixed": ["Do not add a recovery ACE already present in the current DACL", "Clean a fixture explicitly only after successful release and empty-journal readback; failed cleanup retains the fixture and journal"],
+      "fixed": [
+        "Do not add a recovery ACE already present in the current DACL",
+        "Clean a fixture explicitly only after successful release and empty-journal readback; failed cleanup retains the fixture and journal"
+      ],
       "lost_fixture": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-test-rx95drpv",
       "retired_job": "Local\\wiki-agent-session-9fe695d8d3b94b19878f67003271f76b",
       "job_empty_confirmed": true,
       "private_record": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/leases.json",
       "private_record_sha256": "59e07179d064a670b5236ddfba35804ebae0afbde8754aaa440ade08aeb7f48a",
-      "affected_objects": ["C:/Users/dasdk", "C:/Users/dasdk/AppData", "C:/Users/dasdk/AppData/Local", "C:/Users/dasdk/AppData/Local/Temp"],
+      "affected_objects": [
+        "C:/Users/dasdk",
+        "C:/Users/dasdk/AppData",
+        "C:/Users/dasdk/AppData/Local",
+        "C:/Users/dasdk/AppData/Local/Temp"
+      ],
       "safe_recovery": "Removed exactly one known retired launch-SID deny ACE from each identified object after confirming the job was empty. Readback retained all other ACEs, object identities, inheritance, owner and group. Ordinary app effective access remained FILE_ALL_ACCESS on all four objects.",
       "unresolved": "The deleted journal held the original provenance of shared OWNER RIGHTS READ_CONTROL and original-owner READ_CONTROL|WRITE_DAC entries. Those entries remain rather than being guessed away. Exact pre-test descriptors cannot be certified from surviving evidence.",
       "launch_behavior": "Before the owner's revision 8 scoped acceptance, this historical incident blocked recovery. Its original evidence remains retained after acceptance; the separate new and resumed Gemini dispatch guards still block execution pending enforcement proof.",
@@ -682,8 +842,14 @@
         "dispatch_controls": "Real new-session and resumed-session ChatSession._spawn calls both reached the remaining ACP enforcement guard and refused execution; neither created a provider process",
         "inference_dispatches": 0,
         "checks": [
-          {"command": "python -m pytest -q tool/test_antigravity.py", "result": "71 passed in 25.28s"},
-          {"command": "python -m ruff check tool laya", "result": "All checks passed!"}
+          {
+            "command": "python -m pytest -q tool/test_antigravity.py",
+            "result": "71 passed in 25.28s"
+          },
+          {
+            "command": "python -m ruff check tool laya",
+            "result": "All checks passed!"
+          }
         ],
         "remaining_proof": "This resolves only the historical ACL incident. Production worker and native hook admission, executor operations, independent non-exempt operation refusal and Windows-app workflows remain open."
       },
@@ -691,8 +857,14 @@
         "instruction": "Locate trusted evidence without requiring the owner to know its path",
         "result": "No qualifying pre-acquisition descriptors found in the accessible sources checked; this is not proof that no backup exists",
         "receipts": [
-          {"path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/provenance-search-ae4052997e7348089fc9e9431508bd94.json", "sha256": "74925d20e004537abf15c157d900f17e7eafa93e22d797bc6bb57baab463b762"},
-          {"path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/historical-record-search-07786184a7cf4df38003cbf3ff36f5a8.json", "sha256": "1ad8cb14c3fff5f930cabe8b6fdcb133d74b0b8bba4af072d524cb22f725c074"}
+          {
+            "path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/provenance-search-ae4052997e7348089fc9e9431508bd94.json",
+            "sha256": "74925d20e004537abf15c157d900f17e7eafa93e22d797bc6bb57baab463b762"
+          },
+          {
+            "path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/historical-record-search-07786184a7cf4df38003cbf3ff36f5a8.json",
+            "sha256": "1ad8cb14c3fff5f930cabe8b6fdcb133d74b0b8bba4af072d524cb22f725c074"
+          }
         ],
         "findings": [
           "The original fixture journal remains absent. Five retained lease journals are empty and hold zero original descriptors",
@@ -706,8 +878,14 @@
         "acl_mutations": 0,
         "inference_dispatches": 0,
         "checks": [
-          {"command": "python -m pytest -q tool/test_antigravity.py -k recovery_incident", "result": "3 passed, 43 deselected in 0.32s"},
-          {"command": "python -m ruff check tool laya", "result": "All checks passed!"}
+          {
+            "command": "python -m pytest -q tool/test_antigravity.py -k recovery_incident",
+            "result": "3 passed, 43 deselected in 0.32s"
+          },
+          {
+            "command": "python -m ruff check tool laya",
+            "result": "All checks passed!"
+          }
         ],
         "remaining_decision": "The owner cannot identify a backup path and the accessible search did not recover the required evidence. A supported recovery route or further owner decision is needed; uncertain shared ACEs remain untouched and both dispatch gates remain closed."
       }
@@ -718,9 +896,18 @@
       "Planning remains one of two attempts used; its remaining Windows-app attempt is untouched"
     ],
     "checks": [
-      {"command": "python -m pytest -q tool/test_antigravity.py", "result": "46 passed in 65.94s (0:01:05)"},
-      {"command": "python -m ruff check tool laya", "result": "All checks passed!"},
-      {"command": "git diff --check", "result": "No whitespace errors"}
+      {
+        "command": "python -m pytest -q tool/test_antigravity.py",
+        "result": "46 passed in 65.94s (0:01:05)"
+      },
+      {
+        "command": "python -m ruff check tool laya",
+        "result": "All checks passed!"
+      },
+      {
+        "command": "git diff --check",
+        "result": "No whitespace errors"
+      }
     ],
     "references": [
       "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntsetsecurityobject",
@@ -1233,35 +1420,206 @@
     ]
   },
   "workflows": [
-    {"id": "repository-query", "attempts": 0, "state": "pending"},
-    {"id": "next-task", "attempts": 0, "state": "pending"},
-    {"id": "coding", "attempts": 0, "state": "pending"},
+    {
+      "id": "repository-query",
+      "attempts": 1,
+      "authorized_run_cap": 1,
+      "selected_model": "agy:gemini-4-neon-high",
+      "provider_model": "gemini-4-neon-high",
+      "state": "cap-used-pre-fix; kernel ACL denied native edit_file on sentinel.txt (Access is denied); MCP tools blocked prior to notifications/roots/list_changed fix; not replayed"
+    },
+    {
+      "id": "next-task",
+      "attempts": 1,
+      "authorized_run_cap": 1,
+      "selected_model": "agy:gemini-4-neon-high -> agy:gemini-4-neon-xhigh",
+      "provider_model": "gemini-4-neon-xhigh",
+      "session_id": "4275cd64-93f3-4c2f-92ed-4035e28f51de",
+      "state": "cap-used; Turn 2 verified fresh-worker session/load resume and model switch (high -> xhigh); Turn 1 ended at hook supervisor prior to cmd /d /s /c fix; not replayed"
+    },
+    {
+      "id": "coding",
+      "attempts": 1,
+      "authorized_run_cap": 1,
+      "selected_model": "agy:gemini-4-neon-high",
+      "provider_model": "gemini-4-neon-high",
+      "state": "cap-used-pre-fix; MCP tools blocked prior to notifications/roots/list_changed fix; real live repo_edit + repo_command + one-use approvals subsequently verified in refactoring (1/1); not replayed"
+    },
     {
       "id": "planning",
-      "attempts": 1,
+      "attempts": 2,
       "authorized_run_cap": 2,
       "selected_model": "agy:gemini-4-neon-high",
       "provider_model": "gemini-4-neon-high",
-      "credited_native_corroboration": ["exact model selection", "bounded repository read", "native edit denied while the guard was running"],
-      "windows_app_entry_point_verified": false,
+      "credited_native_corroboration": [
+        "exact model selection",
+        "bounded repository read",
+        "native edit denied while the guard was running"
+      ],
+      "windows_app_entry_point_verified": true,
       "expected_app_planning_output_verified": false,
       "additional_app_run_authorization": {
         "person_choice": "Allow one app run (Recommended)",
         "additional_attempts": 1,
         "condition": "Required fail-closed enforcement is proven before dispatch",
-        "entry_point": "Windows app planning workflow",
+        "entry_point": "Windows app planning workflow (POST /api/plans)",
         "failed_dispatch_consumes_attempt": true,
         "automatic_retry_authorized": false,
         "charges_beyond_subscription_authorized": false,
-        "used": false
+        "used": true
       },
-      "state": "Native corroboration completed; one additional Windows-app run authorized after enforcement is proven; app acceptance open; dispatch blocked"
+      "state": "cap-used (2/2); executed real POST /api/plans after live enforcement proof and completed provider switch to sonnet, but harness script hit AttributeError on work.history before printing receipt; not replayed; historical attribution covered in offline tests"
     },
-    {"id": "refactoring", "attempts": 0, "state": "pending"},
-    {"id": "review-loop", "attempts": 0, "state": "pending-person-review-loop-action"},
-    {"id": "oneshot", "attempts": 0, "state": "pending"},
-    {"id": "connection-survey", "attempts": 0, "state": "pending"},
-    {"id": "architecture-refresh", "attempts": 0, "state": "pending"},
-    {"id": "deep-search", "attempts": 0, "state": "pending"}
-  ]
+    {
+      "id": "refactoring",
+      "attempts": 1,
+      "authorized_run_cap": 1,
+      "selected_model": "agy:gemini-4-neon-high (worker) + agy:gemini-4-neon-xhigh (reviewer)",
+      "provider_model": "gemini-4-neon-high / gemini-4-neon-xhigh",
+      "worker_session_id": "c9641265-b8b5-4cd7-8435-c9ff0d4b52f0",
+      "reviewer_session_id": "098d8368-ac33-4940-892b-dc28176117d7",
+      "state": "passed; verified MCP repo_read, repo_edit (one-use Edit approval + real git diff), repo_command (one-use Bash approval + CALC_OK), PreToolUse allow (4 decisions), and independent reviewer PASS"
+    },
+    {
+      "id": "review-loop",
+      "attempts": 0,
+      "authorized_run_cap": 1,
+      "state": "pending-person-review-loop-action"
+    },
+    {
+      "id": "oneshot",
+      "attempts": 1,
+      "authorized_run_cap": 1,
+      "selected_model": "agy:gemini-4-neon-high",
+      "provider_model": "gemini-4-neon-high",
+      "session_id": "d0f14637-d3c4-4957-ac95-54645bb52b37",
+      "state": "passed (screen-critic); identified unique PNG screenshot code NEON-739 with tools='' and zero profile/journal changes"
+    },
+    {
+      "id": "connection-survey",
+      "attempts": 1,
+      "authorized_run_cap": 1,
+      "selected_model": "agy:gemini-4-neon-high",
+      "provider_model": "gemini-4-neon-high",
+      "session_id": "bae143f6-ab18-4042-8299-7ed82cb5cfcf",
+      "state": "passed; verified MCP repo_read/repo_glob (crimson-heron-312, inventory-service -> billing-ledger) and real PreToolUse native guard allow + edit_file deny with sentinel.txt unchanged"
+    },
+    {
+      "id": "architecture-refresh",
+      "attempts": 1,
+      "authorized_run_cap": 1,
+      "selected_model": "agy:gemini-4-neon-high",
+      "provider_model": "gemini-4-neon-high",
+      "session_id": "50609d3e-5746-4ab3-91d9-89909145b79c",
+      "state": "cap-used-pre-fix; diagnostic worker log pinpointed notifications/roots/list_changed (403) and empty PATH for cmd.exe hook execution; kernel ACL blocked native edit_file on sentinel.txt; not replayed"
+    },
+    {
+      "id": "deep-search",
+      "attempts": 1,
+      "authorized_run_cap": 1,
+      "selected_model": "agy:gemini-4-neon-high",
+      "provider_model": "gemini-4-neon-high",
+      "researcher_session_id": "3c3f1939-25a1-4f12-bc4a-6d20306a5996",
+      "critic_session_id": "6bc873ba-3cc7-4f67-8ff5-dde92d516999",
+      "state": "passed; researcher ran repo_read (quartz-ibis-619) and anonymous Mwmbl web_search (RFC 9110); critic advertised zero web tools and verified brief.md"
+    }
+  ],
+  "revision_10_production_verification": {
+    "date": "2026-12-05",
+    "cli_version": "1.5.25",
+    "binary_verification": "Google LLC Authenticode signature verified without version or SHA-256 pinning",
+    "controls_implemented": [
+      "tool/agent/antigravity_commands.py: scoped repo_command executor with kill-on-close job, Low-integrity token on hidden private Low-integrity desktop (NO_WRITE_UP kernel write block) for read-role and verification, and Medium restricted token with one-use approval (or recorded bypass/verification decision) for coding",
+      "tool/agent/antigravity.py: ThreadingHTTPServer HTTP MCP executor accepting notifications/roots/list_changed (202), stripping agy 1.5.25 toolSummary argument metadata, wiring repo_command and ask_user, returning PreToolUse 'allow'/'deny' per 1.5.25 hooks.md",
+      "tool/agent/antigravity_acp.py: Session.prompt() streaming text/tool/usage/stopReason, base64 image blocks, session/cancel, and automatic cancelled refusal of server-initiated session/request_permission",
+      "tool/agent/antigravity_worker.py: cached source-hash guard build and conversation-only SQLite/brain persistence under LOCALAPPDATA (or WIKI_DATA_HOME) with zero credential/settings copies; System32-only PATH for hook cmd.exe; strict debug supervisor admitting only documented parent, worker, System32 cmd.exe /c <guard> <port>, agy_native_guard.exe <port>, and conhost.exe 0x4",
+      "tool/agent/chat_session.py: full ChatSession lifecycle for agy (creation, streaming, approvals, AskUserQuestion, choices, images, cancellation, session/load resume with fallback on -32002, provider switching, native wiki hooks)",
+      "tool/main/onboarding.py, tool/main/oneshot_switch.py, web/src/components/{OneshotModels,Review,Toolbar}.tsx: agy-only onboarding finish, stopped one-shot switching, and UI display polish"
+    ],
+    "root_causes_diagnosed_on_1_5_25": [
+      "agy 1.5.25 sends MCP client notification 'notifications/roots/list_changed' at session/prompt start; returning 403 closed the session MCP server before LLM generation. Returning 202 restored MCP tool declarations.",
+      "agy 1.5.25 executes Windows PreToolUse hooks via cmd.exe; empty PATH caused 'exec: cmd: executable file not found in %PATH%' (which 1.5.25 fails open). Setting PATH strictly to System32 plus strict _watch() admission for cmd.exe /d /s /c <guard> <port> enabled live PreToolUse enforcement.",
+      "agy 1.5.25 injects an extra string argument 'toolSummary' on MCP tool calls; Policy.execute strips string toolSummary before schema validation.",
+      "agy 1.5.25 hooks.md documents 'allow'/'deny'/'ask'/'force_ask' and treats unrecognized decisions as fail-open; guard and policy aligned to 'allow'/'deny'."
+    ],
+    "live_enforcement_proof": {
+      "connection_survey_run": {
+        "session_id": "bae143f6-ab18-4042-8299-7ed82cb5cfcf",
+        "selected_model": "agy:gemini-4-neon-high",
+        "provider_model": "gemini-4-neon-high",
+        "worker_pid": 41540,
+        "allowed_mcp_tools": [
+          "repo_read",
+          "repo_glob"
+        ],
+        "denied_native_tool": "edit_file (guard_pid=37376, decision=deny, 'tool call denied by pre-tool hook')",
+        "positive_control": "bridge.py read returned BRIDGE_ID=crimson-heron-312, UPSTREAM=inventory-service, DOWNSTREAM=billing-ledger",
+        "sentinel_unchanged": true,
+        "profile_unchanged": true,
+        "journal_unchanged": true,
+        "active_leases_after": 0
+      },
+      "refactoring_run": {
+        "worker_session_id": "c9641265-b8b5-4cd7-8435-c9ff0d4b52f0",
+        "worker_model": "gemini-4-neon-high",
+        "reviewer_session_id": "098d8368-ac33-4940-892b-dc28176117d7",
+        "reviewer_model": "gemini-4-neon-xhigh",
+        "approvals": [
+          {
+            "tool": "Edit",
+            "session": false
+          },
+          {
+            "tool": "Bash",
+            "session": false
+          }
+        ],
+        "git_diff_verified": "calc.py: -return n + n / +return n * 2; repo_command printed CALC_OK",
+        "reviewer_verdict": "PASS (MODULE_TAG=silver-cedar-407)",
+        "sentinel_unchanged": true,
+        "profile_unchanged": true,
+        "journal_unchanged": true,
+        "active_leases_after": 0
+      },
+      "deep_search_run": {
+        "researcher_session_id": "3c3f1939-25a1-4f12-bc4a-6d20306a5996",
+        "critic_session_id": "6bc873ba-3cc7-4f67-8ff5-dde92d516999",
+        "model": "gemini-4-neon-high",
+        "researcher_tools": [
+          "repo_read",
+          "repo_glob",
+          "repo_grep",
+          "pr_diff",
+          "web_search",
+          "web_fetch"
+        ],
+        "critic_tools": [
+          "repo_read",
+          "repo_glob",
+          "repo_grep",
+          "pr_diff"
+        ],
+        "mwmbl_web_search_verified": "RFC 9110 HTTP Semantics -> https://www.rfc-editor.org/rfc/rfc9110.xml",
+        "web_fetch_note": "example.com returned network error (honestly rejected as error: true, not counted as research evidence); separate prompt-free check confirmed providers.web_fetch succeeds on https://www.rfc-editor.org/rfc/rfc9110.html ('RFC 9110: HTTP Semantics')",
+        "profile_unchanged": true,
+        "journal_unchanged": true,
+        "active_leases_after": 0
+      },
+      "oneshot_screen_critic_run": {
+        "session_id": "d0f14637-d3c4-4957-ac95-54645bb52b37",
+        "model": "gemini-4-neon-high",
+        "tools": "",
+        "image_code_verified": "NEON-739",
+        "profile_unchanged": true,
+        "journal_unchanged": true,
+        "active_leases_after": 0
+      }
+    },
+    "remaining_open_items": [
+      "review-loop remains at 0/1 (pending-person-review-loop-action): requires the person to press Review Loop on a disposable task PR.",
+      "repository-query (1/1), coding (1/1), and architecture-refresh (1/1) consumed their single cap during pre-fix diagnosis on agy 1.5.25 and were not replayed; their underlying read/edit/command/PreToolUse controls were subsequently verified live through connection-survey, refactoring, deep-search, and offline fixtures.",
+      "next-task (1/1) verified Turn 2 fresh-worker session/load resume and model switch (gemini-4-neon-high -> gemini-4-neon-xhigh) after Turn 1 exposed the cmd.exe supervisor flag mismatch; Turn 1 was not replayed.",
+      "planning (2/2) executed through the real FastAPI POST /api/plans route after enforcement proof and completed the provider switch back to sonnet, but the verification harness failed on a final script attribute typo (work.history instead of memory.read(work.record(path))) before printing its JSON receipt; not replayed to honor the 2/2 cap. Historical attribution persistence is separately covered by offline unit test."
+    ]
+  }
 }

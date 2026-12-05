@@ -33,7 +33,7 @@ fn permitted() -> io::Result<bool> {
 
 fn main() {
     let verdict = if permitted().unwrap_or(false) {
-        "auto_approve"
+        "allow"
     } else {
         "deny"
     };

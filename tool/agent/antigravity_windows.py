@@ -176,17 +176,28 @@ class Windows:
         return identity.raw.hex()
 
     @contextmanager
-    def verified_image(self, path, expected_digest):
-        """Hold the hashed image against writes and replacement until the caller releases it."""
-        import msvcrt
+    def verified_image(self, path):
+        """Keep the signed installed image open through process admission."""
         # An attributes-only open does not enforce Windows data sharing restrictions.
         with self.handle(path, access=0x80000000, share=1) as image:
-            with open(path, "rb") as stream:
-                if self.file_identity(msvcrt.get_osfhandle(stream.fileno())) != self.file_identity(image):
-                    raise ValueError("Gemini CLI 실행 파일 경로가 검증 중 변경됐습니다")
-                if hashlib.file_digest(stream, "sha256").hexdigest() != expected_digest:
-                    raise ValueError("Gemini CLI 실행 파일이 지정한 빌드와 다릅니다")
+            self.verify_publisher(path)
             yield image
+
+    @staticmethod
+    def verify_publisher(path):
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        script = r"""
+        $ErrorActionPreference = 'Stop'
+        $s = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $env:WIKI_AGY_IMAGE
+        if ($s.Status -ne 'Valid' -or $s.SignatureType -ne 'Authenticode' -or
+            $s.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'Google LLC') { exit 1 }
+        """
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                env={**os.environ, "PSModulePath": str(shell.parent / "Modules"),
+                                     "WIKI_AGY_IMAGE": str(path)}, capture_output=True,
+                                timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode:
+            raise ValueError("Antigravity CLI의 Google 게시자 서명이 유효하지 않습니다")
 
     def snapshot(self, handle):
         identity = self.file_identity(handle)
@@ -387,6 +398,45 @@ class Windows:
             self.check_launch_token(token, sid, low_candidate=low_candidate)
             yield token
 
+    @contextmanager
+    def command_token(self, sid, *, readonly: bool):
+        """Derive a scoped command token. Read-only and verification commands use Low integrity
+        so Windows NO_WRITE_UP blocks writes to Medium-integrity source files across all descendants."""
+        if not self.unelevated():
+            raise RecoveryError("Antigravity command execution requires the unelevated signed-in logon")
+        if not readonly:
+            with self.launch_token(sid) as token:
+                yield token
+            return
+        with self.restricted_token(sid, low_candidate=False) as token:
+            label = c.c_void_p()
+            self.check(self.a.ConvertStringSidToSidW("S-1-16-4096", c.byref(label)))
+            try:
+                mandatory = SidAttributes(label, 0x20)
+                self.check(self.a.SetTokenInformation(token, 25, c.byref(mandatory),
+                                                      c.sizeof(mandatory) + self.a.GetLengthSid(label)))
+            finally:
+                self.k.LocalFree(label)
+            self.check_restriction(token, sid)
+            yield token
+
+    def set_low_integrity(self, path):
+        """Mark an app-owned writable artifact or temp directory Low integrity for scoped commands."""
+        sd = c.c_void_p()
+        self.check(self.a.ConvertStringSecurityDescriptorToSecurityDescriptorW("S:(ML;OICI;NW;;;LW)", 1, c.byref(sd), None))
+        try:
+            present, defaulted, sacl = w.BOOL(), w.BOOL(), c.c_void_p()
+            self.a.GetSecurityDescriptorSacl.argtypes = [c.c_void_p, c.POINTER(w.BOOL), c.POINTER(c.c_void_p), c.POINTER(w.BOOL)]
+            self.a.GetSecurityDescriptorSacl.restype = w.BOOL
+            self.check(self.a.GetSecurityDescriptorSacl(sd, c.byref(present), c.byref(sacl), c.byref(defaulted)))
+            self.a.SetNamedSecurityInfoW.argtypes = [w.LPWSTR, c.c_int, w.DWORD, c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p]
+            self.a.SetNamedSecurityInfoW.restype = w.DWORD
+            error = self.a.SetNamedSecurityInfoW(str(Path(path).resolve(strict=True)), 1, 0x10, None, None, None, sacl)
+            if error:
+                raise c.WinError(error)
+        finally:
+            self.k.LocalFree(sd)
+
     def check_launch_token(self, token, sid, *, low_candidate=False):
         self.check_restriction(token, sid)
         for kind, expected in ((8, 1), (20, 0)):
@@ -458,10 +508,9 @@ class Windows:
             self.k.CloseHandle(actual)
 
     @contextmanager
-    def suspended(self, token, sid, job, argv, cwd, env, *, low_candidate=False, debug_children=False):
+    def suspended(self, token, sid, job, argv, cwd, env, *, image, low_candidate=False, debug_children=False):
         """Own the three ACP streams and a child atomically created in its lifetime job."""
         import msvcrt
-        from .antigravity_cli import BUILD_SHA256
 
         class Startup(c.Structure):
             _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
@@ -516,13 +565,12 @@ class Windows:
             environment = c.create_unicode_buffer("\0".join(f"{key}={value}" for key, value in sorted(
                 env.items(), key=lambda item: item[0].upper())) + "\0\0")
             command = c.create_unicode_buffer(subprocess.list2cmdline(argv))
-            with self.verified_image(argv[0], BUILD_SHA256) as image:
-                with self.security(launch_sid=sid, access=0x1fffff, low=low_candidate, kernel=True) as security:
-                    self.check(self.a.CreateProcessAsUserW(token, argv[0], command, c.byref(security),
-                        c.byref(security), True, 0x08080404 | int(debug_children), environment, str(cwd),
-                        c.byref(startup), c.byref(info)))
-                self.check_process_image(info.process, image)
-                self.check_command_line(info.process, argv)
+            with self.security(launch_sid=sid, access=0x1fffff, low=low_candidate, kernel=True) as security:
+                self.check(self.a.CreateProcessAsUserW(token, argv[0], command, c.byref(security),
+                    c.byref(security), True, 0x08080404 | int(debug_children), environment, str(cwd),
+                    c.byref(startup), c.byref(info)))
+            self.check_process_image(info.process, image)
+            self.check_command_line(info.process, argv)
             self.check_job_token(info.process, job, sid, low_candidate=low_candidate)
             for handle in child:
                 self.k.CloseHandle(handle)

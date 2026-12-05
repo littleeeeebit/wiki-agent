@@ -132,10 +132,10 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
               <div><p role="status">{!tool ? '확인 중…' : !tool.ready ? (name === 'agy' ? '실행 파일 확인 필요' : '설치 필요') : auth?.authenticated ? '연결됨' : '로그인 필요'}</p>
                 <p className="text-muted-foreground break-all text-[12px]">{tool?.ready ? tool.version : tool?.error}{auth?.error}</p></div>
               {name === 'agy' ? <div className="space-y-1">
-                <label>Gemini CLI 실행 파일<input className="w-full" value={agyPath ?? (state.agy_path || tool?.path || '')}
+                <label>Antigravity CLI 실행 파일<input className="w-full" value={agyPath ?? (state.agy_path || tool?.path || '')}
                   onChange={(event) => setAgyPath(event.target.value)} /></label>
                 <Btn disabled={locked || agyPath === null} onClick={() => void act('/configure', { agents: state.agents, agy_path: agyPath })}>경로 저장</Btn>
-                {tool?.ready && !auth?.authenticated && <p>공식 Gemini CLI를 열어 로그인하세요.</p>}
+                {tool?.ready && !auth?.authenticated && <p>공식 Antigravity CLI를 열어 로그인하세요.</p>}
                 <p>{detected?.agy_dispatch}</p>
                 <p>Gemini를 선택하면 독립 실행 CLI에도 도구 자동 승인, 편집 허용, 작업공간 밖 접근 허용, 터미널 샌드박스 해제가 적용됩니다.</p>
               </div> : <div className="flex flex-wrap justify-end gap-2"><Btn disabled={locked} onClick={() => void act('/install', { tool: name })}>{tool?.ready ? '업데이트' : '설치'}</Btn>
