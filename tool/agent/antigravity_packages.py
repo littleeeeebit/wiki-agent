@@ -1,6 +1,8 @@
 """Materialize installed Python distributions for the isolated coding toolchain, without running package code."""
 
 import importlib.metadata as metadata
+from contextlib import ExitStack
+import os
 from pathlib import Path
 import re
 import shutil
@@ -34,15 +36,15 @@ def requested(tree, command):
     return names
 
 
-def installed(source, names):
-    site = source / "Lib/site-packages"
+def installed(prefixes, names):
+    sites = [str(prefix / "Lib/site-packages") for prefix in prefixes]
     found = {}
     pending = list(names)
     while pending:
         name = pending.pop()
         if name in found:
             continue
-        dist = next(iter(metadata.Distribution.discover(name=name, path=[str(site)])), None)
+        dist = next(iter(metadata.Distribution.discover(name=name, path=sites)), None)
         found[name] = dist
         for req in dist.requires or [] if dist else []:
             dependency, _, marker = req.partition(";")
@@ -51,16 +53,29 @@ def installed(source, names):
     return [dist for dist in found.values() if dist]
 
 
-def copy(source, runtime, distributions):
-    source = source.resolve()
+def copy(runtime, distributions, win, project_env):
     for dist in distributions:
-        for entry in dist.files or ():
-            file = Path(dist.locate_file(entry)).resolve()
-            if not file.is_relative_to(source) or file.suffix == ".pyc" or not file.is_file():
-                continue
-            rel = file.relative_to(source)
-            if not (rel.is_relative_to("Lib/site-packages") or rel.is_relative_to("Scripts")):
-                continue
-            dest = runtime / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(file, dest)
+        source = Path(dist.locate_file("")).resolve().parent.parent
+        with ExitStack() as pins:
+            parents = set()
+            for entry in dist.files or ():
+                file = Path(dist.locate_file(entry)).resolve()
+                if not file.is_relative_to(source) or file.suffix == ".pyc" or not file.is_file():
+                    continue
+                rel = file.relative_to(source)
+                if not (rel.is_relative_to("Lib/site-packages") or rel.is_relative_to("Scripts")):
+                    continue
+                dest = runtime / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if source != project_env:
+                    shutil.copyfile(file, dest)
+                    continue
+                for parent in reversed(rel.parents):
+                    if parent not in parents:
+                        pins.enter_context(win.handle(source / parent, access=0x80))
+                        parents.add(parent)
+                with win.handle(file, access=0x80000000, share=1), file.open("rb") as stream:
+                    if os.fstat(stream.fileno()).st_nlink != 1:
+                        raise ValueError(f"연결된 가상환경 패키지 파일을 복사할 수 없습니다: {rel}")
+                    with dest.open("wb") as output:
+                        shutil.copyfileobj(stream, output)

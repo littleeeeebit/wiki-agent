@@ -3,6 +3,7 @@
 from contextlib import contextmanager, ExitStack
 import ctypes as c
 from ctypes import wintypes as w
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -32,7 +33,7 @@ _prepared = None
 
 
 @contextmanager
-def identity(win):
+def identity(win, repo):
     userenv = c.WinDLL("userenv", use_last_error=True)
     create = userenv.CreateAppContainerProfile
     create.argtypes = [w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, c.c_void_p, w.DWORD, c.POINTER(c.c_void_p)]
@@ -46,7 +47,8 @@ def identity(win):
         derive = c.WinDLL("kernelbase", use_last_error=True).DeriveCapabilitySidsFromName
         with ExitStack() as memory:
             sids = []
-            for capability in ("lpacInstrumentation", "registryRead", _tools_capability):
+            tools_capability = _tools_capability + hashlib.sha256(os.fsencode(os.path.normcase(repo))).hexdigest()
+            for capability in ("lpacInstrumentation", "registryRead", tools_capability):
                 groups, caps = c.POINTER(c.c_void_p)(), c.POINTER(c.c_void_p)()
                 ng, nc = w.DWORD(), w.DWORD()
                 win.check(derive(capability, c.byref(groups), c.byref(ng), c.byref(caps), c.byref(nc)))
@@ -91,7 +93,7 @@ def python_source():
     return source
 
 
-def python_runtime(tools, source, distributions):
+def python_runtime(tools, source, distributions, win, project_env):
     if source is None:
         return None
     runtime = tools / "python"
@@ -102,7 +104,7 @@ def python_runtime(tools, source, distributions):
     for folder in ("DLLs", "Lib"):
         if (source / folder).is_dir():
             shutil.copytree(source / folder, runtime / folder, ignore=shutil.ignore_patterns("site-packages", "__pycache__"))
-    antigravity_packages.copy(source, runtime, distributions)
+    antigravity_packages.copy(runtime, distributions, win, project_env)
     site = runtime / "Lib/site-packages"
     site.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("antigravity_python_site.py"), site / "_wiki_command_site.py")
@@ -120,13 +122,25 @@ def python_runtime(tools, source, distributions):
     return source / "python.exe"
 
 
-def toolchain(win, reader, tree, command):
+def toolchain(win, reader, tree, repo, command, pins):
     global _prepared
     home = shell_home()
     source = python_source()
-    distributions = antigravity_packages.installed(source, antigravity_packages.requested(tree, command)) if source else []
-    versions = tuple(sorted((d.metadata["Name"], d.version) for d in distributions))
-    key = (home, (home / "pwsh.exe").stat().st_mtime_ns, source, Path(sys.executable).stat().st_mtime_ns, versions)
+    prefixes = []
+    project_env = repo / ".venv"
+    if (project_env / "pyvenv.cfg").is_file():
+        with ExitStack() as checked:
+            for folder in (project_env, project_env / "Lib", project_env / "Lib/site-packages"):
+                if not folder.is_dir():
+                    break
+                checked.enter_context(win.handle(folder, access=0x80))
+            else:
+                prefixes.append(project_env)
+                pins.enter_context(checked.pop_all())
+    prefixes.extend(p for p in (Path(sys.prefix), source) if p and p not in prefixes)
+    distributions = antigravity_packages.installed(prefixes, antigravity_packages.requested(tree, command)) if source else []
+    versions = tuple(sorted((str(d.locate_file("")), d.metadata["Name"], d.version) for d in distributions))
+    key = (reader, home, (home / "pwsh.exe").stat().st_mtime_ns, source, Path(sys.executable).stat().st_mtime_ns, versions)
     with _preparing:
         if _prepared and _prepared[0] == key:
             return _prepared
@@ -137,7 +151,7 @@ def toolchain(win, reader, tree, command):
                 win.check(win.k.CreateDirectoryW(str(tools), c.byref(attributes)))
             shutil.copytree(home, tools, dirs_exist_ok=True, ignore=shutil.ignore_patterns(
                 "Appx*", "Assets", "Microsoft.System.Package.Metadata"))
-            _prepared = key, temp, tools, python_runtime(tools, source, distributions)
+            _prepared = key, temp, tools, python_runtime(tools, source, distributions, win, project_env)
             return _prepared
         except BaseException:
             temp.cleanup()
@@ -206,7 +220,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         if left <= 0:
             raise ValueError("격리된 코딩 명령의 실행 시간이 만료되었습니다")
         return left
-    with identity(win) as (sid, caps, reader), ExitStack() as pins, tempfile.TemporaryDirectory(
+    with identity(win, repo) as (sid, caps, reader), ExitStack() as pins, tempfile.TemporaryDirectory(
             prefix="wiki-agy-coding-", dir=Path(os.environ["LOCALAPPDATA"]) / "Temp") as name:
         for parent in [*reversed(repo.parents), repo]:
             pins.enter_context(win.handle(parent, access=0x80))
@@ -256,7 +270,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             if operation:
                 permit()
                 return antigravity_git.apply(operation, repo, cwd, tree, metadata, before, baseline, permit)
-        _, held_tools, tools, python = toolchain(win, reader, tree, command)
+        _, held_tools, tools, python = toolchain(win, reader, tree, repo, command, pins)
         # Explicit per-role inputs go only to the confined child, after all host-side Git preparation.
         reserved = set(k.upper() for k in env) | {"PSMODULEPATH", "PYTHONHOME", "PYTHONPATH", "WIKI_COMMAND_ROOT",
                                                    "WIKI_PYTHON_SOURCE", "WIKI_PYTHON_EXECUTABLE", "WIKI_COMMAND_DIRECTORY"}
@@ -271,9 +285,6 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             env["WIKI_PYTHON_SOURCE"] = str(python)
             env["WIKI_PYTHON_EXECUTABLE"] = str(tools / "python/python.exe")
             env["PYTHONNOUSERSITE"] = "1"
-            local = tree / ".venv/Lib/site-packages"
-            if local.is_dir():
-                env["PYTHONPATH"] = str(local)
         env["WIKI_COMMAND_ROOT"] = str(tree)
         env["WIKI_COMMAND_DIRECTORY"] = "Work:\\" + str(cwd.relative_to(repo))
         script = ("$ErrorActionPreference = 'Stop'; "
@@ -289,6 +300,6 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         permit()
         if code == 124:
             return code, output + "\n(시간 제한으로 코딩 파일 변경을 반영하지 않았습니다)"
-        after = workspace.inventory(win, tree, permit=heartbeat, output=True)
+        after = workspace.inventory(win, tree, permit=heartbeat, output=True, git_repo=repo, previous=before)
         workspace.publish(win, repo, tree, before, after, permit)
         return code, output

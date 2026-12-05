@@ -23,57 +23,80 @@ def _contents(stream, output=None):
     return digest.digest()
 
 
-def inventory(win, root, *, destination=None, permit, output=False):
-    """Copy ordinary workspace entries under pinned parents. The worker has no handle to the original."""
+def inventory(win, root, *, destination=None, permit, output=False, git_repo=None, previous=()):
+    """Copy ordinary entries under pinned parents, applying the same Git rules in both directions."""
     result = {}
-    included = None
-    if destination and (root / ".git").exists():
-        listing = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root),
-                                  "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                                 check=True, capture_output=True, timeout=30, **background_options()).stdout
-        included = {}
-        for name in listing.decode("utf-8").split("\0"):
-            if not name:
-                continue
-            path = Path(name)
-            if path.anchor or any(p == ".." or os.path.isreserved(p) for p in path.parts):
-                raise ValueError("Git 파일 목록에 잘못된 경로가 있습니다")
-            branch = included
-            for part in path.parts:
-                branch = branch.setdefault(part, {})
+    git_repo = git_repo or root
+    git = []
+    keep = set(previous)
+    gitlinks = set()
+    if (git_repo / ".git").exists():
+        prefix = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false"]
+        gitdir = subprocess.check_output([*prefix, "-C", str(git_repo), "rev-parse", "--absolute-git-dir"],
+                                         timeout=30, **background_options()).decode().strip()
+        git = [*prefix, "-C", str(root), "--git-dir", gitdir, "--work-tree", str(root)]
+        index = subprocess.check_output([*git, "ls-files", "--stage", "-z"], timeout=30, **background_options())
+        for row in index.split(b"\0"):
+            if row:
+                mode, _, name = row.partition(b"\t")
+                path = Path(name.decode())
+                if mode.startswith(b"160000 "):
+                    gitlinks.add(path)
+                else:
+                    keep.add(path)
+        keep.update(parent for rel in tuple(keep) for parent in rel.parents)
 
-    def visit(base, selected):
-        with win.handle(base, access=0x80):
-            for item in (base.iterdir() if selected is None else (base / name for name in selected)):
-                permit()
-                rel = item.relative_to(root)
-                if private(rel) or os.path.isreserved(item.name):
-                    if output:
-                        raise ValueError(f"보호된 경로에 생성한 결과를 반영할 수 없습니다: {rel}")
+    with ExitStack() as pins:
+        directories = [root]
+        while directories:
+            entries = {}
+            for directory in directories:
+                pins.enter_context(win.handle(directory, access=0x80))
+                for item in directory.iterdir():
+                    permit()
+                    rel = item.relative_to(root)
+                    if private(rel) or os.path.isreserved(item.name):
+                        if output:
+                            raise ValueError(f"보호된 경로에 생성한 결과를 반영할 수 없습니다: {rel}")
+                        continue
+                    if rel in gitlinks:
+                        continue
+                    try:
+                        entries[rel] = item.lstat()
+                    except FileNotFoundError:
+                        if output:
+                            raise
+            ignored = set()
+            if git:
+                candidates = [(rel.as_posix() + ("/" if stat.S_ISDIR(info.st_mode) else "")).encode()
+                              for rel, info in entries.items() if rel not in keep]
+                if candidates:
+                    check = subprocess.run([*git, "check-ignore", "--no-index", "--stdin", "-z"],
+                                           input=b"\0".join(candidates) + b"\0", capture_output=True,
+                                           timeout=30, **background_options())
+                    if check.returncode not in (0, 1):
+                        raise ValueError(check.stderr.decode(errors="replace"))
+                    ignored = {Path(name.decode()) for name in check.stdout.split(b"\0") if name}
+            directories = []
+            for rel, info in entries.items():
+                if rel in ignored:
                     continue
-                try:
-                    info = item.lstat()
-                except FileNotFoundError:
-                    if output:
-                        raise
-                    continue
+                item = root / rel
+                out = destination / rel if destination else None
                 if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                     if output:
                         raise ValueError("연결된 경로를 코딩 결과로 반영할 수 없습니다")
-                    continue
-                out = destination / rel if destination else None
-                if stat.S_ISDIR(info.st_mode):
+                elif stat.S_ISDIR(info.st_mode):
                     if out:
                         out.mkdir()
                     result[rel] = None
-                    visit(item, None if selected is None else selected[item.name])
+                    directories.append(item)
                 elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                     with win.handle(item, access=0x80000000, share=3), item.open("rb") as source, ExitStack() as stack:
                         if os.fstat(source.fileno()).st_nlink == 1:
                             result[rel] = _contents(source, stack.enter_context(out.open("xb")) if out else None)
                 elif output:
                     raise ValueError("다른 경로와 공유하는 파일을 코딩 결과로 반영할 수 없습니다")
-    visit(root, included)
     return result
 
 

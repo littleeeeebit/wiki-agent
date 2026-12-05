@@ -1206,7 +1206,7 @@ def http_client():
 
         def ask(config, method="tools/list", params=None, headers=None, payload=None):
             request = payload if payload is not None else {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
-            timeout = 30 if (params or {}).get("name") == "repo_command" else 4
+            timeout = 60 if (params or {}).get("name") == "repo_command" else 4
             proc.stdin.write(json.dumps({"config": config, "request": request, "headers": headers or {}, "timeout": timeout}) + "\n")
             proc.stdin.flush()
             return replies.get(timeout=timeout + 2)
@@ -1722,7 +1722,8 @@ def test_coding_command_approval_denial_scope_and_bypass(tmp_path, http_client):
         t.start()
         card = chat._events.get(timeout=5)["event"]
         assert chat.answer(card.meta["id"], True, "once") is True
-        t.join(timeout=15)
+        t.join(timeout=60)
+        assert result_box, "the approved coding command did not return within 60 seconds"
         assert result_box[0]["status"] == 200 and not result_box[0]["body"]["result"]["isError"]
         assert marker.read_text(encoding="utf-8") == "ok"
     finally:
@@ -1847,16 +1848,27 @@ def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
     git("init", "-q", "-b", "assigned")
     git("config", "user.name", "Fixture")
     git("config", "user.email", "fixture@localhost")
-    (tmp_path / ".gitignore").write_bytes(b"ignored/\n.pytest_cache/\n")
+    (tmp_path / ".gitignore").write_bytes(b"ignored/\n.pytest_cache/\n.ruff_cache/\n.venv/\n")
     (tmp_path / "ignored").mkdir()
     (tmp_path / "ignored/active.log").write_bytes(b"active")
     (tmp_path / "note.txt").write_bytes(b"version one")
     git("add", "--", ".gitignore", "note.txt")
     git("commit", "-qm", "initial")
     (tmp_path / "note.txt").write_bytes(b"version two")
-    (tmp_path / "requirements-dev.txt").write_bytes(b"pytest\nruff\n")
+    (tmp_path / ".ruff_cache").mkdir()
+    (tmp_path / ".ruff_cache/owner").write_bytes(b"keep")
+    (tmp_path / "empty/nested").mkdir(parents=True)
+    site = tmp_path / ".venv/Lib/site-packages"
+    metadata = site / "example_fixture-1.dist-info"
+    metadata.mkdir(parents=True)
+    (tmp_path / ".venv/pyvenv.cfg").write_bytes(b"include-system-site-packages = false\n")
+    (site / "example_fixture.py").write_bytes(b"installed = True\n")
+    (metadata / "METADATA").write_bytes(b"Metadata-Version: 2.1\nName: example-fixture\nVersion: 1\n")
+    (metadata / "RECORD").write_bytes(b"example_fixture.py,,\n")
+    (tmp_path / "requirements-dev.txt").write_bytes(b"pytest\nruff\nexample-fixture\n")
     (tmp_path / "test_example.py").write_text(
-        "import os\nfrom pathlib import Path\ndef test_role(tmp_path):\n"
+        "import os\nfrom pathlib import Path\nimport example_fixture\ndef test_role(tmp_path):\n"
+        "    assert example_fixture.installed and Path('empty/nested').is_dir()\n"
         "    assert os.environ['WIKI_AGENT_ROLE'] == 'build'\n"
         "    assert 'WIKI_FIXTURE_AMBIENT' not in os.environ\n"
         "    assert not Path('ignored').exists()\n"
@@ -1865,6 +1877,11 @@ def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
     with (tmp_path / "note.txt").open("r+b"), (tmp_path / "ignored/active.log").open("r+b"):
         output = run("python -m pytest -q; if ($LASTEXITCODE) { exit $LASTEXITCODE }; python -m ruff --version")
     assert "1 passed" in output and "ruff " in output
+    assert "1 passed" in run("Set-Content empty/nested/source.py 'x = 1'; python -m pytest -q; "
+                             "if ($LASTEXITCODE) { exit $LASTEXITCODE }; python -m ruff check empty")
+    assert (tmp_path / "empty/nested/source.py").read_text(encoding="utf-8").strip() == "x = 1"
+    assert not (tmp_path / ".pytest_cache").exists()
+    assert [p.name for p in (tmp_path / ".ruff_cache").iterdir()] == ["owner"]
     run("git add -- note.txt")
     run('git commit -m "Update note"')
     assert git("branch", "--show-current") == b"assigned"
