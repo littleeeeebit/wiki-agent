@@ -41,6 +41,10 @@ class RecoveryError(RuntimeError):
     """The recorded object cannot be safely reconciled; retain the journal."""
 
 
+class SidAttributes(c.Structure):
+    _fields_ = [("sid", c.c_void_p), ("attributes", w.DWORD)]
+
+
 class Windows:
     """Launch-owned tokens and kernel objects, plus handle-bound file ACL leases."""
 
@@ -120,6 +124,7 @@ class Windows:
             data = c.create_string_buffer(length.value)
             self.check(self.a.GetTokenInformation(token, 1, data, length, c.byref(length)))
             self.user = self.sid_text(c.c_void_p.from_buffer(data))
+            self.logons = [name for name, flags in self.token_groups(token, 2) if flags & 0xc0000000 == 0xc0000000]
         finally:
             self.k.CloseHandle(token)
 
@@ -165,9 +170,13 @@ class Windows:
             self.paths.pop(handle, None)
             self.k.CloseHandle(handle)
 
-    def snapshot(self, handle):
+    def file_identity(self, handle):
         identity = c.create_string_buffer(24)
         self.check(self.k.GetFileInformationByHandleEx(handle, 18, identity, 24))
+        return identity.raw.hex()
+
+    def snapshot(self, handle):
+        identity = self.file_identity(handle)
         owner, group, acl, sd = (c.c_void_p() for _ in range(4))
         error = self.a.GetSecurityInfo(handle, 1, 7, c.byref(owner), c.byref(group), c.byref(acl), None, c.byref(sd))
         if error:
@@ -184,7 +193,7 @@ class Windows:
                 self.check(self.a.GetAce(acl, index, c.byref(pointer)))
                 size = struct.unpack_from("<H", c.string_at(pointer, 4), 2)[0]
                 aces.append(c.string_at(pointer, size).hex())
-            return {"id": identity.raw.hex(), "owner": self.sid_text(owner), "group": self.sid_text(group),
+            return {"id": identity, "owner": self.sid_text(owner), "group": self.sid_text(group),
                     "control": control.value & 0x140c, "aces": aces}
         finally:
             self.k.LocalFree(sd)
@@ -295,27 +304,28 @@ class Windows:
                 authz.AuthzFreeResourceManager(manager)
             self.k.LocalFree(sd)
 
+    def token_groups(self, token, kind):
+        length = w.DWORD()
+        self.a.GetTokenInformation(token, kind, None, 0, c.byref(length))
+        groups = c.create_string_buffer(length.value)
+        self.check(self.a.GetTokenInformation(token, kind, groups, length, c.byref(length)))
+        count = struct.unpack_from("<I", groups)[0]
+        values = (SidAttributes * count).from_buffer(groups, c.alignment(SidAttributes))
+        return [(self.sid_text(value.sid), value.attributes) for value in values]
+
+    def restricting_sids(self, sid, low_candidate):
+        if len(self.logons) != 1:
+            raise RecoveryError("The Windows logon identity is unavailable")
+        names = [sid, RESTRICTED, "S-1-1-0", "S-1-5-32-545", "S-1-5-4"]
+        return names if low_candidate else [*names, self.user, "S-1-5-11", *self.logons]
+
     @contextmanager
-    def restricted_token(self, sid, *, _launch=False):
-        class SidAttributes(c.Structure):
-            _fields_ = [("sid", c.c_void_p), ("attributes", w.DWORD)]
+    def restricted_token(self, sid, *, low_candidate=False):
         base, restricted = w.HANDLE(), w.HANDLE()
         pointers = []
         self.check(self.a.OpenProcessToken(self.k.GetCurrentProcess(), 0xf01ff, c.byref(base)))
         try:
-            length = w.DWORD()
-            self.a.GetTokenInformation(base, 2, None, 0, c.byref(length))
-            groups = c.create_string_buffer(length.value)
-            self.check(self.a.GetTokenInformation(base, 2, groups, length, c.byref(length)))
-            count = struct.unpack_from("<I", groups)[0]
-            values = (SidAttributes * count).from_buffer(groups, c.alignment(SidAttributes))
-            logon = [self.sid_text(value.sid) for value in values if value.attributes & 0xc0000000 == 0xc0000000]
-            if len(logon) != 1:
-                raise RecoveryError("The Windows logon identity is unavailable")
-            # Interactive permits the observed Public runtime ancestry; user/logon would expose trusted objects.
-            names = [sid, RESTRICTED, "S-1-1-0", "S-1-5-32-545", "S-1-5-4"] if _launch else [
-                sid, self.user, RESTRICTED, "S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-4", *logon]
-            for name in names:
+            for name in self.restricting_sids(sid, low_candidate):
                 pointer = c.c_void_p()
                 self.check(self.a.ConvertStringSidToSidW(name, c.byref(pointer)))
                 pointers.append(pointer)
@@ -328,7 +338,7 @@ class Windows:
             self.check(self.a.AdjustTokenPrivileges(restricted, False, privilege, 0, None, None))
             if c.get_last_error():
                 raise c.WinError(c.get_last_error())
-            if _launch:
+            if low_candidate:
                 label = c.c_void_p()
                 self.check(self.a.ConvertStringSidToSidW("S-1-16-4096", c.byref(label)))
                 pointers.append(label)
@@ -356,15 +366,15 @@ class Windows:
                     self.k.CloseHandle(handle)
 
     @contextmanager
-    def launch_token(self, sid):
-        """Candidate provider token; the dispatch gate remains independent of these checks."""
+    def launch_token(self, sid, *, low_candidate=False):
+        """Derive the file-lease token or the historical Low diagnostic candidate."""
         if not self.unelevated():
             raise RecoveryError("Antigravity launch requires the unelevated signed-in logon")
-        with self.restricted_token(sid, _launch=True) as token:
-            self.check_launch_token(token, sid)
+        with self.restricted_token(sid, low_candidate=low_candidate) as token:
+            self.check_launch_token(token, sid, low_candidate=low_candidate)
             yield token
 
-    def check_launch_token(self, token, sid):
+    def check_launch_token(self, token, sid, *, low_candidate=False):
         self.check_restriction(token, sid)
         for kind, expected in ((8, 1), (20, 0)):
             value, length = w.DWORD(), w.DWORD()
@@ -375,16 +385,10 @@ class Windows:
         self.a.GetTokenInformation(token, 25, None, 0, c.byref(length))
         label = c.create_string_buffer(length.value)
         self.check(self.a.GetTokenInformation(token, 25, label, length, c.byref(length)))
-        if self.sid_text(c.c_void_p.from_buffer(label)) != "S-1-16-4096":
-            raise RecoveryError("The provider token is not Low integrity")
-        self.a.GetTokenInformation(token, 11, None, 0, c.byref(length))
-        groups = c.create_string_buffer(length.value)
-        self.check(self.a.GetTokenInformation(token, 11, groups, length, c.byref(length)))
-        count = struct.unpack_from("<I", groups)[0]
-        alignment = c.alignment(c.c_void_p)
-        stride = (c.sizeof(c.c_void_p) + 4 + alignment - 1) // alignment * alignment
-        names = {self.sid_text(c.c_void_p.from_buffer(groups, alignment + index * stride)) for index in range(count)}
-        if names != {sid, RESTRICTED, "S-1-1-0", "S-1-5-32-545", "S-1-5-4"}:
+        if self.sid_text(c.c_void_p.from_buffer(label)) != ("S-1-16-4096" if low_candidate else "S-1-16-8192"):
+            raise RecoveryError("Unexpected integrity level for this launch token")
+        names = {name for name, _ in self.token_groups(token, 11)}
+        if names != set(self.restricting_sids(sid, low_candidate)):
             raise RecoveryError("The provider token contains an unexpected restricting identity")
         self.a.GetTokenInformation(token, 3, None, 0, c.byref(length))
         privileges = c.create_string_buffer(length.value)
@@ -393,8 +397,17 @@ class Windows:
                for index in range(struct.unpack_from("<I", privileges)[0])):
             raise RecoveryError("The provider token has an enabled privilege")
 
+    def check_process_image(self, process, expected):
+        self.k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
+        path = c.create_unicode_buffer(32768)
+        size = w.DWORD(len(path))
+        self.check(self.k.QueryFullProcessImageNameW(process, 0, path, c.byref(size)))
+        with self.handle(path.value, access=0x80) as actual:
+            if self.file_identity(actual) != self.file_identity(expected):
+                raise RecoveryError("The suspended process image differs from the selected executable")
+
     @contextmanager
-    def suspended(self, token, sid, job, argv, cwd, env):
+    def suspended(self, token, sid, job, argv, cwd, env, *, low_candidate=False):
         """Own the three ACP streams and a child atomically created in its lifetime job."""
         import msvcrt
 
@@ -410,7 +423,7 @@ class Windows:
         class Information(c.Structure):
             _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("pid", w.DWORD), ("tid", w.DWORD)]
 
-        self.check_launch_token(token, sid)
+        self.check_launch_token(token, sid, low_candidate=low_candidate)
         if not argv or Path(argv[0]).resolve(strict=True) != Path(argv[0]):
             raise ValueError("An absolute resolved executable is required")
         self.k.CreatePipe.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p, w.DWORD]
@@ -426,7 +439,7 @@ class Windows:
         try:
             for _ in range(3):
                 reader, writer = w.HANDLE(), w.HANDLE()
-                with self.security(launch_sid=sid, low=True) as security:
+                with self.security(launch_sid=sid, low=low_candidate) as security:
                     security.inherit = True
                     self.check(self.k.CreatePipe(c.byref(reader), c.byref(writer), c.byref(security), 0))
                 handles.update((reader.value, writer.value))
@@ -451,10 +464,12 @@ class Windows:
             environment = c.create_unicode_buffer("\0".join(f"{key}={value}" for key, value in sorted(
                 env.items(), key=lambda item: item[0].upper())) + "\0\0")
             command = c.create_unicode_buffer(subprocess.list2cmdline(argv))
-            with self.security(launch_sid=sid, access=0x1fffff, low=True, kernel=True) as security:
-                self.check(self.a.CreateProcessAsUserW(token, argv[0], command, c.byref(security),
-                    c.byref(security), True, 0x08080404, environment, str(cwd),
-                    c.byref(startup), c.byref(info)))
+            with self.handle(argv[0], access=0x80) as image:
+                with self.security(launch_sid=sid, access=0x1fffff, low=low_candidate, kernel=True) as security:
+                    self.check(self.a.CreateProcessAsUserW(token, argv[0], command, c.byref(security),
+                        c.byref(security), True, 0x08080404, environment, str(cwd),
+                        c.byref(startup), c.byref(info)))
+                self.check_process_image(info.process, image)
             admitted = w.BOOL()
             self.check(self.k.IsProcessInJob(info.process, job, c.byref(admitted)))
             if not admitted:
@@ -462,7 +477,7 @@ class Windows:
             actual = w.HANDLE()
             self.check(self.a.OpenProcessToken(info.process, 8, c.byref(actual)))
             try:
-                self.check_launch_token(actual, sid)
+                self.check_launch_token(actual, sid, low_candidate=low_candidate)
             finally:
                 self.k.CloseHandle(actual)
             for handle in child:
@@ -499,13 +514,7 @@ class Windows:
 
     def check_restriction(self, token, sid):
         length = w.DWORD()
-        self.a.GetTokenInformation(token, 11, None, 0, c.byref(length))
-        data = c.create_string_buffer(length.value)
-        self.check(self.a.GetTokenInformation(token, 11, data, length, c.byref(length)))
-        count = struct.unpack_from("<I", data)[0]
-        alignment = c.alignment(c.c_void_p)
-        stride = (c.sizeof(c.c_void_p) + 4 + alignment - 1) // alignment * alignment
-        names = {self.sid_text(c.c_void_p.from_buffer(data, alignment + index * stride)) for index in range(count)}
+        names = {name for name, _ in self.token_groups(token, 11)}
         if not self.a.IsTokenRestricted(token) or not {sid, RESTRICTED} <= names or sid == self.user:
             raise RecoveryError("The restricted token does not contain this launch identity")
         self.a.GetTokenInformation(token, 3, None, 0, c.byref(length))
@@ -524,6 +533,9 @@ class Windows:
             raise ValueError("Invalid launch identity")
         flags = "OICI" if descendants else ""
         grant = f"(A;{flags};0x{access:x};;;{launch_sid})" if launch_sid else f"(D;;FA;;;{RESTRICTED})"
+        if descendants and launch_sid:
+            # The runtime's own SID matches first. Other file-lease tokens also carry the user's SID.
+            grant += f"(D;{flags};FA;;;{RESTRICTED})"
         owner_access = "GA" if kernel else "FA"
         sddl = f"D:P{grant}(A;{flags};RC;;;OW)(A;{flags};{owner_access};;;{self.user})(A;{flags};{owner_access};;;SY)"
         if low:
@@ -549,8 +561,8 @@ class Windows:
             if not self.k.CreateDirectoryW(str(path), c.byref(attributes)):
                 raise c.WinError(c.get_last_error())
 
-    def runtime_directory(self, path, sid):
-        with self.security(launch_sid=sid, low=True, descendants=True) as attributes:
+    def runtime_directory(self, path, sid, *, low_candidate=False):
+        with self.security(launch_sid=sid, low=low_candidate, descendants=True) as attributes:
             self.check(self.k.CreateDirectoryW(str(path), c.byref(attributes)))
 
     def process_stamp(self, pid):

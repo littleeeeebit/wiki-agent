@@ -61,7 +61,7 @@ def process_probe(acl_fixture, request):
     sdk = sorted((kits / "Include").glob("10.*"))[-1]
     sid = launch_sid()
     runtime = Path(os.environ["PUBLIC"]) / "Documents" / ("wiki-agy-process-" + uuid.uuid4().hex)
-    manager.win.runtime_directory(runtime, sid)
+    manager.win.runtime_directory(runtime, sid, low_candidate=True)
 
     def cleanup():
         assert not manager.file.exists() or not manager.read()["leases"]
@@ -117,11 +117,41 @@ int main(void) {
     return manager, runtime, sid, executable
 
 
+def test_file_lease_token_is_verified_before_the_child_starts(tmp_path):
+    if os.name != "nt":
+        pytest.skip("Windows token and job fixture")
+    from agent.antigravity_windows import RecoveryError, Windows
+    win = Windows()
+    sid = launch_sid()
+    runtime = tmp_path / "runtime"
+    win.runtime_directory(runtime, sid)
+    marker = runtime / "fixture.txt"
+    marker.write_bytes(b"private")
+    executable = str((Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe").resolve(strict=True))
+    with win.launch_token(sid) as token, win.lifetime() as (name, job):
+        with win.launch_token(launch_sid()) as peer:
+            for path in (runtime, marker):
+                with win.handle(path) as handle:
+                    state = win.snapshot(handle)
+                assert win.access(state, state["aces"], token) & 3 == 3
+                assert not win.access(state, state["aces"], peer) & 3
+        with pytest.raises(RecoveryError):
+            win.check_launch_token(token, launch_sid())
+        with pytest.raises(RecoveryError):
+            win.check_launch_token(token, sid, low_candidate=True)
+        with win.suspended(token, sid, job, [executable], runtime, dict(os.environ)) as (child, streams):
+            assert child.pid and len(streams) == 3
+            with win.handle(marker, access=0x80) as wrong_image, pytest.raises(RecoveryError, match="image differs"):
+                win.check_process_image(child.process, wrong_image)
+            assert not win.job_empty(name)
+        assert win.job_empty(name)
+
+
 def test_low_launch_token_refuses_process_and_thread_rights_before_use(process_probe):
     manager, runtime, sid, executable = process_probe
     win = manager.win
     messages = queue.Queue()
-    with win.launch_token(sid) as token, win.lifetime() as (name, job):
+    with win.launch_token(sid, low_candidate=True) as token, win.lifetime() as (name, job):
         lease = manager.acquire(sid, name, manager.traversal_inputs([executable], token), token=token)
         try:
             check_process_rights(manager, token, sid, job, runtime, executable, messages)
@@ -133,7 +163,8 @@ def test_low_launch_token_refuses_process_and_thread_rights_before_use(process_p
 def check_process_rights(manager, token, sid, job, runtime, executable, messages):
     win = manager.win
     win.check(win.k.SetHandleInformation(job, 1, 1))
-    with win.suspended(token, sid, job, [str(executable)], runtime, dict(os.environ)) as (child, streams):
+    with win.suspended(token, sid, job, [str(executable)], runtime, dict(os.environ),
+                       low_candidate=True) as (child, streams):
         win.check(win.k.SetHandleInformation(job, 1, 0))
         assert win.k.ResumeThread(child.thread) == 1
         reader = threading.Thread(target=lambda: [messages.put(line) for line in streams[1]], daemon=True)

@@ -1,9 +1,40 @@
 {
   "spec": "add-gemini-antigravity-agent",
-  "revision": 9,
+  "revision": 10,
   "date": "2026-12-05",
   "cli_version": "1.5.24",
   "dispatch_enabled": false,
+  "revision_10_launch": {
+    "target": "antigravity.app-process-isolation",
+    "disposition": "Provider trust for same-user process access",
+    "basis": "The owner selected the Claude role permissions design. Revision 10 applies that decision to all new, concurrent and resumed Gemini roles.",
+    "boundary": "For their entire lifetime, the parent, worker, guard and admitted helpers are trusted to refrain from accessing or controlling the app, executor, launcher, recovery and verification helpers, other roles and other same-user processes, including later processes. Windows may grant process, thread or token access sufficient to act as the user and undermine approvals. No app role grants that operation.",
+    "windows_process_isolation_pass": false,
+    "retained_controls": ["direct filesystem confinement and file-lease recovery", "child admission before execution", "independent native web and connector refusal during failure", "other non-exempt provider operations", "worker-bound grants and approvals"],
+    "suspended_parent_preflight": {
+      "role": "Common launcher for every Gemini role",
+      "invocation": ["agy.exe", "acp", "--process-per-session", "--disable-telemetry"],
+      "conditions": "Installed 1.5.24, unelevated account, disposable checkout and separate verification output under the user's Local AppData Temp directory. The launcher acquired a journaled file lease and created the parent suspended.",
+      "observations": [
+        "The process image path reported by Windows reopened to the same volume and file ID as the selected executable pinned across creation. The primary token matched the Medium-integrity file-lease configuration with the fresh launch SID. The parent belonged to the private job and the launcher supplied the three ACP streams through its explicit handle list.",
+        "Windows access checks denied the provider token access to the checkout and verification roots. Job retirement and lease release left zero leases and the original journal bytes.",
+        "The earlier fixture location under Public Documents was refused during lease acquisition with WinError 5 opening a traversal ancestor for restoration. No provider ran there.",
+        "In the disposable runtime fixture, the first file-lease token and a second role both originally had read/write access through the shared user identity. With the revised creation DACL, only the owning launch passed the read/write checks on the runtime directory and inherited fixture file."
+      ],
+      "provider_instructions_executed": false,
+      "cli_owned_login_and_model_confirmed_in_this_preflight": false
+    },
+    "native_hook": {
+      "target": "antigravity.documented-worker-native-hook",
+      "status": "Open for all roles",
+      "operation": "PreToolUse for a bounded executor read",
+      "evidence": "The earlier signed-in diagnostic confirmed gemini-4-neon-high at session/new and observed no native hook child during initialize, new or close. Revision 10's suspended-parent preflight did not start the worker. Neither observation establishes a real guard decision under the final launch.",
+      "trigger": "The CLI documents PreToolUse on tool execution. No supported 1.5.24 prompt-free trigger for this event was identified in the ACP, hooks or CLI references.",
+      "references": ["https://antigravity.google/docs/hooks/", "https://antigravity.google/docs/cli/acp/", "https://antigravity.google/docs/cli/reference/"]
+    },
+    "new_and_resumed_dispatch_enabled": false,
+    "model_attempts_consumed": 0
+  },
   "requested_permission_design": {
     "status": "four-key baseline authorized by revision 4 and applied through local preparation",
     "governing_revision": 4,
