@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agent import cli_command
-from common import errorlog, process, settings, shell
+from common import errorlog, process, settings, shell, swap
 from common.paths import DATA, PACKAGED, RESOURCES, release
 import desktop_migrate
 import setup_chat
@@ -29,6 +29,8 @@ FILE = DATA / "onboarding.json"
 PACKAGES = {"git": "Git.Git", "pwsh": "Microsoft.PowerShell", "gh": "GitHub.cli",
             "claude": "Anthropic.ClaudeCode", "fd": "sharkdp.fd", "jq": "jqlang.jq"}
 KEYS = {"GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
+AGY_PERMISSIONS = {"toolPermission": "always-proceed", "agentMode": "accept-edits",
+                   "allowNonWorkspaceAccess": True, "enableTerminalSandbox": False}
 _lock = threading.RLock()
 _thread: threading.Thread | None = None
 _halt = threading.Event()
@@ -223,7 +225,40 @@ def detection(request: Request) -> dict:
 
 
 class Configure(BaseModel):
-    agents: list[Literal["claude", "codex"]] = Field(min_length=1, max_length=2)
+    agents: list[Literal["claude", "codex", "agy"]] = Field(min_length=1, max_length=3)
+
+
+def configure_antigravity() -> dict:
+    """Only explicit local setup may persist the owner's permissive baseline."""
+    profile = Path.home() / ".gemini/antigravity-cli/settings.json"
+    temporary = None
+    with _lock:
+        try:
+            try:
+                original = profile.read_bytes()
+            except FileNotFoundError:
+                original = None
+            existing = json.loads(original.decode("utf-8")) if original is not None else {}
+            if not isinstance(existing, dict):
+                raise ValueError("profile is not an object")
+            def matches(data):
+                return all(type(data.get(k)) is type(v) and data[k] == v for k, v in AGY_PERMISSIONS.items())
+            changed = not matches(existing)
+            if changed:
+                profile.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=profile.parent, prefix=".wiki-agy-", suffix=".tmp", delete=False) as out:
+                    temporary = Path(out.name)
+                    out.write((json.dumps({**existing, **AGY_PERMISSIONS}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+                swap(temporary, profile)
+            checked = json.loads(profile.read_text(encoding="utf-8"))
+            if not isinstance(checked, dict) or not matches(checked):
+                raise ValueError("profile readback did not match")
+            return {"changed": changed, "values": {k: checked[k] for k in AGY_PERMISSIONS}}
+        except (OSError, ValueError, TypeError):
+            raise HTTPException(409, "Antigravity 설정을 읽거나 저장하지 못했다. 기존 설정 파일과 접근 권한을 확인하세요") from None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 @router.post("/configure")
@@ -232,8 +267,9 @@ def configure(body: Configure, request: Request) -> dict:
     with _lock:
         if _task["running"]:
             raise HTTPException(409, "진행 중인 준비를 끝내거나 취소하세요")
+        permissions = configure_antigravity() if "agy" in body.agents else None
         settings.saved(FILE, {"agents": list(dict.fromkeys(body.agents))})
-    return status(request)
+    return {**status(request), **({"agy_permissions": permissions} if permissions is not None else {})}
 
 
 class Install(BaseModel):
@@ -343,7 +379,8 @@ def finish(request: Request) -> dict:
         detected = detection(request)
         agents = selected()
         required = ["git", "pwsh", "gh", "fd", "jq", *agents]
-        if not all(detected["tools"][name]["ready"] for name in required) or not all(detected["accounts"][name]["authenticated"] for name in agents):
+        if not all(detected["tools"].get(name, {}).get("ready") for name in required) or not all(
+                detected["accounts"].get(name, {}).get("authenticated") for name in agents):
             raise HTTPException(409, "필수 도구 실행과 공식 로그인을 먼저 확인하세요")
         agent = "claude" if "claude" in agents else "codex"
         model = ""

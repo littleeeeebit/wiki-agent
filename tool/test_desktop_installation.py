@@ -352,6 +352,77 @@ def test_local_setup_preserves_key_file_and_never_echoes_secrets(setup):
     assert client.post("/api/config/wiki", json={}).status_code == 400
 
 
+def test_explicit_agy_setup_merges_only_permissions_and_repeated_setup_does_not_rewrite(setup, tmp_path, monkeypatch):
+    client, _, _ = setup
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "profile"))
+    profile = tmp_path / "profile/.gemini/antigravity-cli/settings.json"
+    profile.parent.mkdir(parents=True)
+    previous = {"toolPermission": "strict", "allowNonWorkspaceAccess": 1,
+                "fixture_private": "fixture-do-not-echo", "useG1Credits": False, "model": "keep-model"}
+    profile.write_text(json.dumps(previous), encoding="utf-8")
+    first = client.post("/api/onboarding/configure", json={"agents": ["claude", "codex", "agy"]})
+    assert first.status_code == 200 and first.json()["agents"] == ["claude", "codex", "agy"]
+    assert first.json()["agy_permissions"] == {"changed": True, "values": onboarding.AGY_PERMISSIONS}
+    assert "fixture-do-not-echo" not in first.text
+    assert json.loads(profile.read_text(encoding="utf-8")) == {**previous, **onboarding.AGY_PERMISSIONS}
+    assert not profile.read_bytes().startswith(b"\xef\xbb\xbf")
+    before = profile.stat().st_mtime_ns
+    second = client.post("/api/onboarding/configure", json={"agents": ["agy"]})
+    assert second.json()["agy_permissions"]["changed"] is False and profile.stat().st_mtime_ns == before
+    # Setup does not pretend that the blocked provider passed its remaining readiness checks.
+    assert client.post("/api/onboarding/finish", json={}).status_code == 409
+    client.get("/api/onboarding")
+    client.get("/api/onboarding/detect")
+    client.post("/api/onboarding/configure", json={"agents": ["claude"]})
+    assert profile.stat().st_mtime_ns == before
+
+
+def test_agy_setup_creates_a_missing_profile_without_other_preferences(setup, tmp_path, monkeypatch):
+    client, _, _ = setup
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "profile"))
+    profile = tmp_path / "profile/.gemini/antigravity-cli/settings.json"
+    assert client.post("/api/onboarding/configure", json={"agents": ["agy"]}).status_code == 200
+    assert json.loads(profile.read_text(encoding="utf-8")) == onboarding.AGY_PERMISSIONS
+
+
+@pytest.mark.parametrize("content", [b"{", b"[]", b"null", b"\xff", b'{"fixture_private":"fixture-secret",'])
+def test_agy_setup_leaves_malformed_profile_bytes_and_agent_selection_intact(setup, tmp_path, monkeypatch, content):
+    client, _, _ = setup
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "profile"))
+    profile = tmp_path / "profile/.gemini/antigravity-cli/settings.json"
+    profile.parent.mkdir(parents=True)
+    profile.write_bytes(content)
+    response = client.post("/api/onboarding/configure", json={"agents": ["agy"]})
+    assert response.status_code == 409 and "fixture-secret" not in response.text
+    assert profile.read_bytes() == content and not list(profile.parent.glob(".wiki-agy-*.tmp"))
+    assert client.get("/api/onboarding").json()["agents"] == ["codex"]
+
+
+@pytest.mark.parametrize("failure", ["read", "replace"])
+def test_agy_setup_io_failure_preserves_existing_profile_and_removes_temporary_file(setup, tmp_path, monkeypatch, failure):
+    client, _, _ = setup
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "profile"))
+    profile = tmp_path / "profile/.gemini/antigravity-cli/settings.json"
+    profile.parent.mkdir(parents=True)
+    original = b'{"model":"keep-model"}\n'
+    profile.write_bytes(original)
+    real_read = Path.read_bytes
+
+    def read(path):
+        if path == profile:
+            raise PermissionError("fixture read denied")
+        return real_read(path)
+
+    def replace(source, target):
+        assert target == profile
+        assert json.loads(source.read_text(encoding="utf-8")) == {"model": "keep-model", **onboarding.AGY_PERMISSIONS}
+        raise PermissionError("fixture replace denied")
+
+    monkeypatch.setattr(Path, "read_bytes", read) if failure == "read" else monkeypatch.setattr(onboarding, "swap", replace)
+    assert client.post("/api/onboarding/configure", json={"agents": ["agy"]}).status_code == 409
+    assert real_read(profile) == original and not list(profile.parent.glob(".wiki-agy-*.tmp"))
+
+
 def test_login_installer_failure_and_retry_remain_unready(setup, monkeypatch):
     client, _, _ = setup
     calls = []

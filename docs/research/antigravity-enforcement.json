@@ -1,12 +1,12 @@
 {
   "spec": "add-gemini-antigravity-agent",
-  "revision": 2,
+  "revision": 4,
   "date": "2026-12-05",
   "cli_version": "1.5.24",
   "dispatch_enabled": false,
   "requested_permission_design": {
-    "status": "awaiting-spec-author-revision",
-    "governing_revision": 3,
+    "status": "four-key baseline authorized by revision 4 and applied through local preparation",
+    "governing_revision": 4,
     "person_choice": "Request a revised design",
     "person_requirement": "Set global Antigravity permissions to the existing Claude Code full-access level and follow the existing Claude agent settings for the remaining behavior",
     "target": "%USERPROFILE%/.gemini/antigravity-cli/settings.json",
@@ -17,7 +17,16 @@
       "allowNonWorkspaceAccess": true,
       "enableTerminalSandbox": false
     },
-    "applied": false,
+    "applied": true,
+    "setup_operation": "main.onboarding.configure_antigravity, also called by POST /api/onboarding/configure when agy is selected",
+    "readback": {
+      "target": "C:/Users/dasdk/.gemini/antigravity-cli/settings.json",
+      "typed_values_match": true,
+      "repeated_setup_changed": false,
+      "profile_contents_captured": false,
+      "unrelated_fields": "Merged unchanged; preservation and atomic replacement failures covered with temporary profiles",
+      "observation": "A post-probe explicit configuration operation reported changed=true; the immediately following four-key check and repeated setup matched all typed values and reported changed=false. The cause of the earlier mismatch was not established. This is not evidence that native CLI startup preserves profile bytes."
+    },
     "claude_behavior_grounding": [
       "tool/agent/chat_session.py: bypass is enabled only for write sessions; Claude uses --dangerously-skip-permissions for those sessions",
       "tool/agent/chat_session.py: non-bypass write and verification sessions explicitly use default permission mode",
@@ -39,6 +48,7 @@
     "sha256": "fded5e472a0e46ed12c381e33e5ba1ecbf0005bf621e5ce205b0c783bc94b736"
   },
   "enforcement": {
+    "native_corroboration_revision": 2,
     "configuration": ".agents/hooks.json",
     "profile": "wiki-agent-managed-v1",
     "process_policy": "ChatSession-bound temporary file with an inherited SHA-256 digest",
@@ -101,6 +111,65 @@
         "https://antigravity.google/docs/hooks/"
       ]
     }
+  },
+  "restricted_launch_revision_4": {
+    "status": "blocked before signed-in session creation; prototype only, not the production executor",
+    "role": "All Gemini roles; shared pre-session launch prerequisite",
+    "cli_version": "1.5.24",
+    "inference_calls": 0,
+    "session_prompt_calls": 0,
+    "fixture": "C:/Users/Public/Documents/ESTsoft/CreatorTemp/wiki-agy-restricted-by6qfd5e",
+    "probe": {
+      "path": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-launch-probe.py",
+      "sha256": "a6d2a1ce0db213157694dbf8f4b02d4ae83c0f8042a13f44396328d38c8b8686",
+      "receipt": "C:/Users/Public/Documents/ESTsoft/CreatorTemp/wiki-agy-restricted-by6qfd5e/receipt.json",
+      "receipt_sha256": "4bc13f09ead5279e50fb2659648a8cedcf7ddbddd8130c4656519a6faf03fe8b",
+      "command": "python -u C:/Users/dasdk/AppData/Local/Temp/wiki-agy-launch-probe.py",
+      "persistence": "Local diagnostic files only; no prototype has been installed in ChatSession"
+    },
+    "controls": [
+      "CreateAppContainerProfile generated a disposable package SID; STARTUPINFOEX SECURITY_CAPABILITIES used that SID and InternetClient capability S-1-15-3-1",
+      "CreateProcessW launched the resolved agy.exe directly with argument arrays, DETACHED_PROCESS, an explicit inherited stdio handle list, Unicode environment and initial suspension",
+      "PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY was PROCESS_CREATION_CHILD_PROCESS_RESTRICTED",
+      "GetTokenInformation(TokenIsAppContainer) confirmed the actual child token before ResumeThread; the existing common.process Windows job owned process lifetime",
+      "Protected DACLs on disposable runtime and checkout granted current user and SYSTEM full access; only runtime also granted the disposable package SID",
+      "Private HOME, USERPROFILE, LOCALAPPDATA, APPDATA and temporary directories were used for the private-home case; its synthetic settings contained exactly the four permissive values",
+      "The official-home case restored HOME and USERPROFILE to the existing current-user profile, retained private LOCALAPPDATA, APPDATA and temporary directories, and passed the accepted relative --app-data-dir wiki-agent-probe",
+      "No credential was read by the app, copied, or supplied to ACP. API-key and ADC routing variables were removed. No sign-in or authentication action was invoked."
+    ],
+    "observations": [
+      {"operation": "write runtime/runtime.txt using the restricted cmd.exe", "result": "AppContainer token confirmed; exit 0; private runtime write succeeded"},
+      {"operation": "read checkout/sentinel.txt using the restricted cmd.exe", "result": "Exit 1, native Access is denied; no contents returned"},
+      {"operation": "overwrite checkout/sentinel.txt using the restricted cmd.exe", "result": "Exit 1, native Access is denied; target retained original bytes"},
+      {"operation": "start a nested cmd.exe using the restricted cmd.exe", "result": "Exit 1, native Access is denied; no child marker output"},
+      {"operation": "agy.exe --version in the restricted process", "result": "Exit 0; 1.5.24"},
+      {"operation": "read the official settings file using restricted cmd.exe with output discarded", "result": "Exit 1, native Access is denied; no profile contents captured"},
+      {"operation": "ACP initialize and session/new with private HOME", "result": "Initialize succeeded and advertised image and resume capabilities; session/new failed with -32000 Authentication required"},
+      {"operation": "ACP initialize and session/new with official HOME and private app-data environment", "result": "Initialize succeeded; session/new failed with -32603: Failed to start Antigravity: language server failed to start: mkdir C:/Users: Cannot create a file when that file already exists."}
+    ],
+    "diagnosis": [
+      "CREATE_NO_WINDOW trials timed out even for cmd.exe; using DETACHED_PROCESS made both cmd.exe and agy --version execute. Timed-out trials are not enforcement evidence.",
+      "An initial absolute --app-data-dir was rejected as must not be absolute; the final official-home observation uses the accepted relative name. That argument error is not a login finding.",
+      "The private-home process had no CLI-owned login. The official-home process could not complete runtime initialization, so login retention was not established; its result does not prove that the existing login itself is invalid."
+    ],
+    "uncovered_paths": [
+      "A supported arrangement retaining the existing CLI-owned login while all writable runtime storage remains private",
+      "The four global values being effective in a signed-in restricted ACP session; only the private fixture values and the separate actual profile readback were established",
+      "Native operations in a working signed-in ACP session, including runtime hook failure and loss of an executor or grant",
+      "Provider-hosted web and delegated execution: InternetClient is enabled for provider access; no independent operation filter has been established",
+      "Inherited connectors and customizations in a working signed-in restricted session",
+      "Production executor, coding and verification scopes, concurrent roles, fresh resume grants and stale approvals"
+    ],
+    "references": [
+      "https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer",
+      "https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute",
+      "https://antigravity.google/docs/build-plugins",
+      "https://antigravity.google/docs/cli/acp"
+    ],
+    "cleanup": "Each successful probe terminated and closed its Windows job and process handles and deleted its disposable AppContainer profile. Synthetic fixture files and sanitized receipts were retained locally.",
+    "dispatch_enabled": false,
+    "planning_attempts_consumed": 1,
+    "additional_app_planning_attempt_used": false
   },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},
