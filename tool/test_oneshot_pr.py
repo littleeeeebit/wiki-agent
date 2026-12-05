@@ -93,6 +93,25 @@ def readme(tree, *more):
 # -- The README turn and the final gate -------------------------------------------------------
 
 
+def test_final_desktop_gate_reaches_the_t156_producer_with_resolved_node(finished, monkeypatch):
+    from main import oneshot_repair_diagnostic as diagnostic
+
+    tree, _ = finished
+    readme(tree)
+    current = spec()
+    current.update(repo="vtuber-ko-dub", id="oneshot-initial")
+    gate = diagnostic.RUNNER.replace("{report}", oneshot_build.REPORT)
+    current["oneshot"].update(intent={"kind": "desktop"}, cases=[diagnostic.PIN], gate=gate,
+                              stack=[{"part": "build", "tools": [{"name": "node"}]}],
+                              toolpaths={"paths": {"node": "C:/fixture/node.exe"}})
+    monkeypatch.setattr(oneshot_pr, "kept_adapter", lambda *args, **kw: {"slots": {"gate_cmd": gate}})
+    monkeypatch.setattr(oneshot_build, "built_env", lambda spec: {})
+    with patch.object(diagnostic, "prepare", return_value={"ok": False, "reason": "fixture", "tail": ""}) as producer:
+        run = Run()
+        assert "fixture" in oneshot_pr.readied(tree, run, current, report())
+        producer.assert_called_once_with(tree, run, current, git(tree, "rev-parse", "HEAD"))
+
+
 @pytest.mark.parametrize("repaired", [False, True])
 @pytest.mark.parametrize("device_check", ["none", "passed", "unproven", "new"])
 def test_evidence_refresh_returns_to_final_acceptance_without_requiring_another_readme(finished, repaired, device_check):

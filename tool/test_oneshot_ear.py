@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 import translate
-from main import oneshot_ear, oneshot_spec
+from main import oneshot_ear, oneshot_live_source, oneshot_spec
 from main import oneshot_measure as measure
 from main.oneshot_kept import listen_of
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
@@ -48,6 +48,80 @@ def answered(*findings):
         return {"candidates": [{"content": {"parts": [{"text": text}]}}],
                 "usageMetadata": {"promptTokenCount": 2000, "candidatesTokenCount": 100, "thoughtsTokenCount": 300}}
     return ask, asked
+
+
+@pytest.mark.parametrize("fault", ["", "origin", "output"])
+def test_episode_listening_uses_each_output_and_its_own_original(listening, fault):  # noqa: F811
+    tree, _, fetches = listening
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    plan["listen"] = {"version": 2, "what": "더빙", "output": "listen/dub.mp3"}
+    episodes = ["video", "dub13", "live"]
+    template = plan["episodes"][0]
+    metric = plan["metrics"][0]
+    plan["metrics"], plan["episodes"] = [], []
+    for i, eid in enumerate(episodes):
+        inp = f"M{i + 3}"
+        plan["inputs"].append({**plan["inputs"][0], "id": inp, "env": f"BUDGET_ORIGINAL_{i}"})
+        plan["metrics"].append({**metric, "id": eid})
+        start = {"artifact": "listen-source.json", "field": "start_s"} if eid == "live" else i + 1
+        plan["episodes"].append({**template, "id": eid, "metrics": [eid],
+                                 "listen": {"source": {"input": inp, "start_s": start}}})
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, "measure.py", """
+import hashlib, json, os, pathlib, subprocess, sys
+out = pathlib.Path(sys.argv[1])
+eid = os.environ["ONESHOT_EPISODE"]
+(out / "report.json").write_text(json.dumps({"metrics": {eid: True}}))
+(out / "listen").mkdir()
+(out / "clips").mkdir()
+(out / "clips" / "sample.wav").write_bytes(b"RIFF")
+if not (eid == "live" and FAULT == "output"):
+    (out / "listen" / "dub.mp3").write_bytes(eid.encode())
+if eid == "live":
+    (out / "listen-source.json").write_text(json.dumps({"state":"ready","start_s":999}))
+    if FAULT != "origin":
+        ctx = json.loads(os.environ["ONESHOT_LISTEN_CONTEXT"])
+        (out / "listen-output.json").write_text(json.dumps({**ctx, "state":"ready","files":[{"seq":43}],
+            "output":{"path":"listen/dub.mp3","sha256":hashlib.sha256(eid.encode()).hexdigest()}}))
+""".replace("FAULT", repr(fault)))
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "three listening episodes")
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
+    check(tree, "만들었다.\n" + report())
+    oneshot_spec.saved("budget", oneshot={"working": None})
+    given()
+    for i, eid in enumerate(episodes):
+        measure.give("budget", f"M{i+3}", measure.Value(value=f"https://example.test/{eid}",
+                     head=o()["built_head"], env=f"BUDGET_ORIGINAL_{i}", kind="text"))
+    cuts = []
+    def cut(source, prefix, start, halt, length=None):
+        cuts.append((source.read_bytes(), start))
+        return windows(1, 1)(source, prefix, start, halt, length)
+    class Capture:
+        def __init__(self, url, folder, halt):
+            self.broadcast = "live-broadcast"
+            self.path = folder / "independent.ts"
+            self.path.write_bytes(url.encode())
+
+        def close(self):
+            pass
+
+    def duration(path, halt):
+        return 35 if path.name == "dub.mp3" else 100
+
+    with patch.object(oneshot_ear, "ask", answered()[0]), patch.object(oneshot_ear, "cut", cut), \
+            patch.object(oneshot_ear, "seconds", duration), patch.object(oneshot_live_source, "Recording", Capture), \
+            patch.object(oneshot_live_source, "align", return_value=(37, {"coverage_s": [0, 35]})):
+        measure.measure("budget")
+    last = o()["measures"][-1]
+    assert last["status"] == ("failed" if fault else "passed"), last.get("error")
+    used = episodes[:-1] if fault else episodes
+    assert [u for u, _ in fetches] == [f"https://example.test/{eid}" for eid in episodes[:2]]
+    if not fault:
+        assert cuts[-1][0] == b"https://example.test/live"
+    assert cuts[::2] == [(eid.encode(), 0) for eid in used]
+    assert [start for _, start in cuts[1::2]] == [1, 2, 37][:len(used)]
+    assert len({e["folder"] for e in last["episodes"] if e.get("ear")}) == len(used)
 
 
 def windows(n_output, n_original):

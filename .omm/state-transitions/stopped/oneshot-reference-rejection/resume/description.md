@@ -1,0 +1,1 @@
+POST /api/oneshot/spec/{repo}/resume no longer treats terminal_rejected as a reason to remain stopped. After its normal admission checks, oneshot_spec.resume clears the stop, marks the build working, and calls oneshot_build.resume while retaining terminal_result and terminal_history.

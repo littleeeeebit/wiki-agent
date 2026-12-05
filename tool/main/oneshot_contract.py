@@ -7,6 +7,15 @@ class Remeasure(str):
     """The accepted candidate has changed since the owner approved its measurement."""
 
 
+def reported(spec: dict, final: str) -> str:
+    """Empty when the answer's `done-report` meets every item of the spec's `done`, or why not."""
+    from . import specs
+    report = next((b for b in specs.blocks(final)[1] if b["name"] == "done-report"), None)
+    if report is None or "error" in report or not specs.valid(report.get("value")):
+        return "완료 보고(`done-report`)가 없거나 형식이 틀렸다 — 항목마다 item 과 pass 를 적는다"
+    return specs.shortfall(report["value"], spec) or ""
+
+
 def candidate_changed(path, measured: str, candidate: str) -> bool:
     from . import specs
     # Only server-written design and adapter metadata may differ without another product measurement.
@@ -43,6 +52,27 @@ def checked_binding(binding, where: str) -> dict:
 def binding_label(test: dict) -> str:
     b = test.get("after_measure")
     return f" · 실측 후 검사: {b['episode']} / {b['classname']} / {b['file']}" if b else ""
+
+
+def proposed_binding(spec: dict, timing: dict) -> tuple[str, dict]:
+    """Resolve a timing-only edit against the saved contract and the committed episode declaration."""
+    import json
+    from pathlib import Path
+    from .oneshot_files import git
+
+    if not isinstance(timing, dict) or set(timing) != {"test", "episode"}:
+        raise ValueError("실측 시점 변경에 test와 episode를 적어 주세요")
+    o = spec["oneshot"]
+    test = next((t for t in o["design"]["tests"] if t["id"] == timing["test"]), None)
+    pins = [p for p in o.get("cases") or [] if test and p[1] == test["test_name"]]
+    if len(pins) != 1:
+        raise ValueError(f"{timing['test']}와 일치하는 고정 검사 {len(pins)}개 — 검사 이름과 파일을 확인하세요")
+    plan = git(Path(spec["worktree"]), "show", "HEAD:.wiki/measure.json")
+    if plan.returncode or not any(isinstance(e, dict) and e.get("id") == timing["episode"]
+                                  for e in json.loads(plan.stdout).get("episodes", [])):
+        raise ValueError("현재 커밋의 실측 계획에 해당 에피소드가 없습니다")
+    classname, _, file = pins[0]
+    return test["id"], checked_binding({"episode": timing["episode"], "classname": classname, "file": file}, test["id"])
 
 
 def owing(found: dict) -> list[dict]:

@@ -3,6 +3,9 @@ how S8 matches a workflow's steps against them (`oneshot_pr.ci_file`)."""
 
 from __future__ import annotations
 
+import os
+
+from common import shell
 from . import oneshot_build
 from .oneshot_profile import kinds_of
 
@@ -64,3 +67,9 @@ def matches(step: dict, want: dict) -> bool:
     return step.get("uses") == want["uses"] and {   # inputs read as text
         k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in (step.get("with") or {}).items()
     } == dict(want.get("with") or {})
+
+
+def ci_gate(gate: str) -> str:
+    """The gate as the server's shell ran it: PowerShell's call operator before a quoted program (`shell.invoked`)."""
+
+    return shell.invoked(gate) if os.name == "nt" else gate

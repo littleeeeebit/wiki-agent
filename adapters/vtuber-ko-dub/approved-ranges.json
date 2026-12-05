@@ -1,0 +1,23 @@
+{
+  "authorization_id": "vtuber-ko-dub/oneshot-initial/1796362099.05488",
+  "source_sha256": "44ff17852f8a64c6d2b35d227be35d7f6bb7c56b0a4ede6b21ad2f4ede25604e",
+  "sample_rate": 44100,
+  "inspection_sha256": "e3a04d1d570db1ccaacec4a49b242eda62e2b3babb46c4209bb926341849f611",
+  "max_extraction_calls": 42,
+  "fixed_ranges": [
+    {"id": "unrecognized-0-0", "core": {"start_sample": 315050, "end_sample": 357474}},
+    {"id": "unrecognized-0-1", "core": {"start_sample": 973639, "end_sample": 1027971}},
+    {"id": "unrecognized-0-2", "core": {"start_sample": 1060737, "end_sample": 1225935}},
+    {"id": "uncertain-480000-0", "core": {"start_sample": 1323000, "end_sample": 1353870}},
+    {"id": "unrecognized-960000-0", "core": {"start_sample": 2738521, "end_sample": 2760130}},
+    {"id": "unrecognized-960000-1", "core": {"start_sample": 2881405, "end_sample": 2903014}},
+    {"id": "unrecognized-960000-2", "core": {"start_sample": 3062259, "end_sample": 3082325}},
+    {"id": "unrecognized-960000-3", "core": {"start_sample": 3144109, "end_sample": 3164219}},
+    {"id": "unrecognized-960000-4", "core": {"start_sample": 3261680, "end_sample": 3283289}},
+    {"id": "unrecognized-960000-5", "core": {"start_sample": 3295945, "end_sample": 3308558}},
+    {"id": "unrecognized-960000-6", "core": {"start_sample": 3502069, "end_sample": 3539289}},
+    {"id": "unrecognized-960000-7", "core": {"start_sample": 3576465, "end_sample": 3602529}},
+    {"id": "unrecognized-960000-8", "core": {"start_sample": 3899454, "end_sample": 3967191}},
+    {"id": "uncertain-1440000-0", "core": {"start_sample": 3969000, "end_sample": 4048380}}
+  ]
+}

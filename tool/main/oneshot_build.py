@@ -30,7 +30,7 @@ from fastapi import HTTPException
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
                oneshot_needs, oneshot_owner_data, oneshot_pins, oneshot_spec, oneshot_switch, runtime, specs, work)
 from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green, missing_evidence,
-                               named as named, planned, red)
+                               named as named, planned, red, reported)
 from .oneshot_pins import pinned as pinned
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
@@ -45,7 +45,7 @@ RUNNER = "oneshot-runner"   # the tests turn's block: the project's own test com
 REPORT = "artifacts/junit.xml"   # where the adapter's gate writes the report; the server's runs write elsewhere
 # The block a stage's turn closes with besides a `done-report`: the tests turn's runner, the PR body's
 # summary. Only that turn reads it as closing, so a background wait it left does not hold it for good.
-CLOSES = {"tests": RUNNER, "pr": "pr-summary"}
+CLOSES = {"tests": RUNNER, "pr": "pr-summary", "build": "terminal-report|pre-gate-diagnostic"}
 
 
 class Turn(work.Run):
@@ -482,13 +482,15 @@ MEASURE_CONTRACT = (ROOT / "tool/prompts/oneshot-measure-contract.md").read_text
 
 
 def build_text(spec: dict) -> str:
+    from . import oneshot_repair_diagnostic as diagnostic
     o = spec["oneshot"]
     kind = shape(o)
     text = oneshot.prompt("build", kind).replace("{tests_head}", o["tests_head"]).replace("{gate}", o["gate"]) \
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
     return owner().told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android" else text) \
-        + "\n" + MEASURE_CONTRACT + evidence_contract(o) + oneshot_owner_data.resources_text(spec)
+        + "\n" + MEASURE_CONTRACT + evidence_contract(o) + oneshot_owner_data.resources_text(spec) \
+        + (diagnostic.REQUEST if diagnostic.required(spec) else "")
 
 
 def begin(repo: str) -> None:
@@ -558,7 +560,8 @@ def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[
             "root": "" if folder == "." else folder, "after": after}
 
 
-def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None) -> list[tuple[str, str, str, str]]:
+def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None,
+          *, gate_evidence: dict | None = None) -> list[tuple[str, str, str, str]]:
     """One run of `command`: every testcase of its JUnit report as `(classname, name, file, outcome)`, where
     `file` is empty when the report carries none and the outcome is `passed`, `failure`, `error` or `skipped`.
     The report goes to the run's folder, outside the tree."""
@@ -566,9 +569,10 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     folder = oneshot_spec.store(spec["repo"]).folder / "junit"
     folder.mkdir(parents=True, exist_ok=True)
     report, env = folder / f"run-{time.time_ns()}.xml", toolchain(spec)
+    from .oneshot_measure_plan import gate_adapter_env
     env = {k: v for k, v in (os.environ if env is None else env).items()
            if k.upper() not in ("ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD")}
-    env.update(evidence or {})
+    env.update(gate_adapter_env(path), **(gate_evidence or {}), **(evidence or {}))
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
         code, text, cut = specs.gate(run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
@@ -750,7 +754,10 @@ def checked(path: Path, run, spec: dict, final: str):
 
 
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
+    from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
+    if stage == "build" and terminal.checked(path, run, spec, final, hide, why):
+        return None
     if not why and oneshot_pins.hold(path, run, spec):
         return None
     if not why and (hand := HANDOVERS.get(stage)) and hand[0](spec):
@@ -764,6 +771,10 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     check, stop, _, after = STAGES[stage]
     try:
         why = why or check(path, run, spec, final)
+    except diagnostic.MissingHistory as exc:
+        detail = oneshot_owner_data.joined(repo, run, str(exc))
+        oneshot_spec.store(repo).stop("block", masked(detail, hide))
+        return None
     except (ValueError, OSError) as exc:
         why = str(exc)
     except Exception as exc:   # an unforeseen failure still stops with a reason, never leaves the stage running
@@ -838,8 +849,18 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     again = bool(o.get("tests_head"))   # the design changed mid-build: the code exists, so a planned test may pass
     if specs.sh(["git", "merge-base", "--is-ancestor", o["design_head"], "HEAD"], path).returncode:
         return f"HEAD 가 승인된 설계 커밋 {o['design_head'][:12]} 위에 있지 않다"
-    runner = declared(path, final, shape(o), tools(o))   # several kinds: the core's tests alone, each kind's build is 9c's
-    names = moved = changed(path, o["design_head"])
+    from . import oneshot_stuck
+    fixture_from = o.get("fixture_from") or oneshot_stuck.approved_fixture_transition(spec, replay=True)
+    base = fixture_from or o["design_head"]
+    names = moved = changed(path, base)
+    if fixture_from:
+        if specs.sh(["git", "merge-base", "--is-ancestor", base, "HEAD"], path).returncode:
+            return "픽스처 교정을 시작한 커밋과 현재 후보가 이어지지 않습니다"
+        if not moved or (extras := sorted(set(moved) - set(o["contract"]))):
+            return "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) if moved else "변경 없음")
+        runner = {"command": o["runner"], "root": o.get("runner_root", ""), "contract": o["contract"], "config": []}
+    else:
+        runner = declared(path, final, shape(o), tools(o))
     if again:   # only the contract is committed here: the build's own changes stay for the build turn after
         names = [n for n in names if n in runner["contract"] + runner["config"]]
     # Pinned by class and name, by file only when named: a planned test outside them could be weakened unseen.
@@ -857,9 +878,11 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
                           if c[2] and any(named(t, c[1]) for t in tests)}
                          - set(runner["contract"])):
         return "계획 테스트 사례가 `contract` 에 없는 파일에서 나왔다 — " + ", ".join(outside[:10])
-    if (snapshot(path, moved), head(path), changed(path, o["design_head"])) != before:
+    if fixture_from and {tuple(c) for c in cases(spec, found)} != {tuple(c) for c in o["cases"]}:
+        return "픽스처 교정 뒤 고정 검사 목록이 달라졌습니다"
+    if (snapshot(path, moved), head(path), changed(path, base)) != before:
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
-    gate =" && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
+    gate = o["gate"] if fixture_from else " && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
     adapter = path / ".wiki" / "adapter.toml"
     try:   # every table but `[slots]` is kept as written; one that is there but unreadable is never replaced
         old = adapter.read_bytes().decode("utf-8") if adapter.exists() else ""   # its line endings as they are
@@ -886,7 +909,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     oneshot_spec.saved(spec["repo"], done=spec.get("done") if o.get("retell_to") == "build-front" else [gate, *scenarios],   # R2's screens stay
                        # the record is version 2's now, whatever version the run started at
                        oneshot={"version": max(o.get("version", 1), 2), "stage": o.get("retell_to") or "build",
-                                "retell_to": None, "tests_head": tests_head, "contract": runner["contract"] + runner["config"],
+                                "retell_to": None, "fixture_from": None, "tests_head": tests_head, "contract": runner["contract"] + runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins, "attempts": 0, "working": None})
     specs.note(run, f"계약 테스트 커밋 {tests_head[:12]} · 파일 {len(runner['contract'])}개 · 테스트 {len(pins)}개 고정")
     return ""
@@ -901,7 +924,9 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     every node id pinned at the tests commit passing: then the run moves to the backend review."""
 
     o = spec["oneshot"]
-    from . import oneshot_answers as sent, oneshot_measure, oneshot_smoke   # they import this module
+    from . import oneshot_answers as sent, oneshot_measure, oneshot_repair_diagnostic as diagnostic, oneshot_smoke
+    if (response := diagnostic.build_report(path, run, spec, final)) is not None:
+        return response
     if why := sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final) or pinned(path, o):
         return why
     try:
@@ -929,12 +954,24 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
     """`specs.judge` of `commands` in `env` as the server runs a gate: the output shows no secret `env` carries, and
     each command's JUnit report, which may quote one, is written outside the tree, counted and deleted after."""
 
+    from .oneshot_measure_plan import gate_adapter_env
+    from . import oneshot_repair_diagnostic as diagnostic
+    env = {**(os.environ if env is None else env), **gate_adapter_env(path)}
+    producer = None
+    if diagnostic.required(spec):
+        candidate = kw.get("expect") or head(path)
+        producer, commands = diagnostic.gate_commands(path, run, spec, commands, candidate)
+        if not commands:
+            return producer
+        kw["expect"] = candidate
     reports = [oneshot_spec.store(spec["repo"]).folder / "junit" / f"gate-{time.time_ns()}-{i}.xml" for i in range(len(commands))]
     reports[0].parent.mkdir(parents=True, exist_ok=True)
     try:
         verdict = specs.judge(path, [c.replace(REPORT, literal(r.as_posix())) for c, r in zip(commands, reports)], run.halt,
                               lambda text: specs.note(run, text), env=env, hide=oneshot_needs.hidden(spec, env), **kw)
         oneshot_calls.ran(spec, reports)
+        if producer:
+            verdict.update({k: producer[k] for k in ("gate_cases", "diagnostic", "diagnostic_sha256")})
         return verdict
     finally:
         for r in reports: r.unlink(missing_ok=True)  # noqa: E701
@@ -952,20 +989,17 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> s
             return why
         if candidate_changed(path, approved["head"], verdict["head"]):
             return Remeasure("실측 뒤 구현이나 입력이 바뀌었다 — 현재 후보를 다시 빌드하고 실측한 뒤 승인한다")
-    if why := green(o["cases"], found := junit(path, run, spec, o["runner"]), deferred(o)) or also(found):
+    found = verdict["gate_cases"] if "gate_cases" in verdict else junit(path, run, spec, o["runner"])
+    if why := green(o["cases"], found, deferred(o)) or also(found):
         return why
+    if "diagnostic" in verdict:
+        from . import oneshot_repair_diagnostic as diagnostic
+        evidence = Path(verdict["diagnostic"])
+        if not evidence.is_file() or diagnostic.digest(evidence) != verdict["diagnostic_sha256"]:
+            return "T156 일반 검사에 전달한 진단 파일이 변경됐습니다"
     if head(path) != verdict["head"] or specs.dirty(path):
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
     return ""
-
-
-def reported(spec: dict, final: str) -> str:
-    """Empty when the answer's `done-report` meets every item of the spec's `done`, or why not."""
-
-    report = next((b for b in specs.blocks(final)[1] if b["name"] == "done-report"), None)
-    if report is None or "error" in report or not specs.valid(report.get("value")):
-        return "완료 보고(`done-report`)가 없거나 형식이 틀렸다 — 항목마다 item 과 pass 를 적는다"
-    return specs.shortfall(report["value"], spec) or ""
 
 
 def review_module():

@@ -1,0 +1,14 @@
+graph TD
+build["Build turn\ntool/main/oneshot_build.py"]
+diagnostic["T156 diagnostic\ntool/main/oneshot_repair_diagnostic.py"]
+result["R112 rejection result\ntool/main/oneshot_reference_result.py"]
+screen["Stopped one-shot screen\nweb/src/components/OneshotSpec.tsx"]
+review["Design reconsideration\ntool/main/oneshot_stuck.py"]
+resume["Build resume route\ntool/main/oneshot_spec.py"]
+build -->|"Builder requests diagnostic"| diagnostic
+diagnostic -->|"Failed receipt supports report"| result
+result -->|"Stopped result reaches screen"| screen
+result -->|"Prior review queues reconsideration"| review
+screen -->|"Owner requests design review"| review
+screen -->|"Owner requests build retry"| resume
+resume -->|"Starts another build turn"| build

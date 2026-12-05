@@ -25,11 +25,12 @@ from pathlib import Path
 import yaml
 
 import android_owned
-from common import errorlog, masked, shell
+from common import errorlog, masked
 from wiki import slots_for
 
 from . import github_release, oneshot_build, oneshot_calls, oneshot_ci, oneshot_device, oneshot_needs, oneshot_spec
 from . import oneshot_owner_data, oneshot_publish, pr_text, release, release_desktop, specs
+from .oneshot_ci import ci_gate as ci_gate
 from .oneshot_profile import kinds_of
 from .query import ROOT
 
@@ -181,12 +182,6 @@ def workflows(path: Path) -> dict[str, str]:
 RUNNER = {"win32": "windows-latest", "darwin": "macos-latest"}.get(sys.platform, "ubuntu-latest")
 
 
-def ci_gate(gate: str) -> str:
-    """The gate as the server's shell ran it: PowerShell's call operator before a quoted program (`shell.invoked`)."""
-
-    return shell.invoked(gate) if os.name == "nt" else gate
-
-
 def ci_file(path: Path, mode: str | None, gate: str, before: list[dict] = ()) -> bool:
     """`ci.yml` committed as a plain file (a link points anywhere) whose workflow has a trigger and a
     job step that runs the gate, followed in that job by `SKIPS`: a comment or an empty job is no CI. With `before`,
@@ -275,7 +270,11 @@ def readied(path: Path, run, spec: dict, final: str) -> str:
     if android and (why := oneshot_device.cleared(path, o["device"])):   # the gate makes the APK frozen below
         return why
     env = oneshot_build.built_env(spec)   # read once: the freeze scan below looks for exactly these values
-    verdict = oneshot_build.judged(path, run, spec, ran, env, expect=checked)
+    try:
+        commands = [oneshot_build.run_as(command, o, path) for command in ran]
+    except ValueError as exc:
+        return str(exc)
+    verdict = oneshot_build.judged(path, run, spec, commands, env, expect=checked)
     if not verdict["ok"]:
         return f"최종 게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     # Each file S8 attaches, frozen before a later command can rebuild it: the APK the gate built, and the

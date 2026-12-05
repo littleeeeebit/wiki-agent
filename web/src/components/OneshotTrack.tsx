@@ -16,6 +16,7 @@ export function Track({ view, halt, post, apply }: {
   apply?: () => Promise<boolean>
 }) {
   const o = view.oneshot
+  const canTell = TELLS.includes(view.stage) && view.stopped?.reason !== 'result_kept'
   const kinds = o.intent?.kinds ?? (o.intent?.kind ? [o.intent.kind] : [])   // a record from before kinds has one
   return (
     <Split label={`${stageLabel(view.stage, kinds)} 진행`} sideLabel="기록" side={<Record view={view} />}>
@@ -25,9 +26,9 @@ export function Track({ view, halt, post, apply }: {
         {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
         <Log path={view.worktree ?? ''} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
-          onSend={TELLS.includes(view.stage) ? (text, asked, turn) => void (post ?? ((t: string, a?: Answered[], n?: string) =>
+          onSend={canTell ? (text, asked, turn) => void (post ?? ((t: string, a?: Answered[], n?: string) =>
             api.tell(view.repo, t, a, n)))(text, asked, turn) : undefined} />
-        {TELLS.includes(view.stage) && <Tell view={view} post={post} apply={apply} />}
+        {canTell && <Tell view={view} post={post} apply={apply} />}
       </div>
     </Split>
   )
@@ -53,7 +54,9 @@ export function Tell({ view, post, apply }: {
   const o = view.oneshot
   const [text, setText] = useState('')
   // What the owner sees while it runs is mostly a fault, not a design; a deep search is asked when loops keep failing.
-  const [kind, setKind] = useState<'defect' | 'design' | 'research'>('defect')
+  const [selected, setKind] = useState<'defect' | 'design' | 'research'>('defect')
+  const needsInput = view.stopped?.reason === 'design_input'
+  const kind = needsInput ? 'design' : selected
   const defect = kind === 'defect'
   const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState('')
@@ -77,16 +80,16 @@ export function Tell({ view, post, apply }: {
   return (
     <section aria-label="구현 에이전트에게 말하기" className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3">
       <Title><span>구현 에이전트에게 말하기</span></Title>
-      <div role="radiogroup" aria-label="말의 종류" className="flex flex-wrap gap-4">
+      {!needsInput && <div role="radiogroup" aria-label="말의 종류" className="flex flex-wrap gap-4">
         <label className="flex items-center gap-1.5"><input type="radio" checked={defect} disabled={busy}
           onChange={() => setKind('defect')} />결함 보고</label>
         <label className="flex items-center gap-1.5"><input type="radio" checked={kind === 'design'} disabled={busy}
           onChange={() => setKind('design')} />설계 변경</label>
         <label className="flex items-center gap-1.5"><input type="radio" checked={kind === 'research'} disabled={busy}
           onChange={() => setKind('research')} />딥서칭 요청</label>
-      </div>
+      </div>}
       <p className="text-muted-foreground">
-        {kind === 'research'
+        {needsInput ? '위에서 요청한 입력이나 변경 조건을 보내면 설계 검토를 이어갑니다.' : kind === 'research'
           ? '루프를 여러 번 돌아도 안 풀리는 문제를 바깥에서 찾게 한다. 서버가 지금까지의 말·시도·피드백을 문제별로 정리하고, 조사 모델이 다른 사람들의 실제 저장소를 찾고, 비판 모델이 이미 해 본 것이나 공식 문서 수준의 답을 되돌린다. 되돌릴 것이 없거나 4회가 되면 멈추고, 답은 [설계에 넣기]를 눌러야 설계에 들어간다.'
           : defect
           ? '프로그램을 써 보고 본 문제다. 설계 모델을 거치지 않는다. 빌드 에이전트가 도는 빌드 턴에 바로 들어가고, 실측에서 쉬고 있으면 고치는 빌드 턴이 바로 시작된다. 그 밖에는 다음 빌드 턴에 전달된다.'
@@ -100,7 +103,7 @@ export function Tell({ view, post, apply }: {
         <Btn disabled={busy || !text.trim()} onClick={send}>보내기</Btn>
         {waiting > 0 && <span className="text-[12.5px] text-muted-foreground">설계에 반영을 기다리는 말 {waiting}개</span>}
         {/* Words sent before the kinds were told apart; an answer to a question stays for the design. */}
-        {view.working !== 'retell' && (o.tell_pending ?? []).some((w) => w.answers === undefined) && (
+        {view.working !== 'retell' && (o.tell_pending ?? []).some((w) => w.answers === undefined && !w.review_key) && (
           <Btn disabled={busy} onClick={() => run(() => api.defectsTell(view.repo).then(() => true))}>결함 보고로 돌리기</Btn>
         )}
         {faults > 0 && <span className="text-[12.5px] text-muted-foreground">다음 빌드 턴을 기다리는 결함 보고 {faults}개</span>}
@@ -114,7 +117,8 @@ export function Tell({ view, post, apply }: {
         <ul className="flex flex-col gap-1 text-[12.5px] text-muted-foreground">
           {o.retold!.map((r) => (
             <li key={r.ts}>
-              반영됨 — {r.changed.length ? `바뀐 항목 ${r.changed.join(', ')}` : '설계는 그대로, 빌드에 전달'}: {r.words.join(' / ')}
+              {r.review_key ? (r.plan || (r.changed.length ? `설계 재검토 · 변경 항목 ${r.changed.join(', ')}` : '설계 재검토 · 추가 입력 요청'))
+                : `반영됨 — ${r.changed.length ? `바뀐 항목 ${r.changed.join(', ')}` : '설계는 그대로, 빌드에 전달'}: ${r.words.join(' / ')}`}
             </li>
           ))}
         </ul>
@@ -148,10 +152,17 @@ function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<Spec
   const [draft, setDraft] = useState<string | null>(null)
   const text = draft ?? proposal.text
   const length = Array.from(text.trim()).length
-  const limit = proposal.limit ?? 12000
+  const limit = proposal.limit ?? 12000 // Older servers enforced this limit without advertising it.
   const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState('')
   const editing = proposal.editing
+  const destination = text.trim() === proposal.text ? (proposal.scope ?? (proposal.fixtures_only ? 'fixtures' : 'design')) : 'design'
+  const route = ({
+    maintenance: ['wiki-agent 서버 기능이 필요합니다', '적용하면 서버 업데이트를 기다립니다.'],
+    plan: ['프로젝트 실측 계획 수정', '적용하면 빌드 단계에서 실측 계획과 출력을 고칩니다.'],
+    timing: ['계약 검사 실행 시점 변경', '표시된 검사를 해당 에피소드의 실측 뒤에 실행합니다.'],
+    fixtures: ['상위 모델이 계약 테스트 수정을 제안했다', '승인된 설계를 기준으로 테스트 데이터를 고칩니다.'],
+  } as Record<string, string[]>)[destination] ?? ['상위 모델이 설계를 바꾸자고 제안했다', '적용하면 설계를 갱신하고 계약 테스트부터 고칩니다.']
   const { ts } = proposal
   const shorten = useCallback((retry = false) => {
     setFault('')
@@ -164,10 +175,10 @@ function Proposal({ repo, proposal }: { repo: string; proposal: NonNullable<Spec
   return (
     <section aria-label={proposal.pin_conflict ? "고정 계약 테스트 검토" : "상위 모델의 제안"} className="flex flex-col gap-2 rounded-lg border border-wait/40 bg-card px-4 py-3">
       <p className="font-heading text-[15px] font-semibold">
-        {proposal.pin_conflict ? '서버가 고정된 계약 파일의 변경을 발견했습니다' : proposal.fixtures_only ? '상위 모델이 계약 테스트 수정을 제안했다' : '상위 모델이 설계를 바꾸자고 제안했다'}</p>
+        {proposal.pin_conflict ? '서버가 고정된 계약 파일의 변경을 발견했습니다' : route[0]}</p>
       <p className="text-muted-foreground">
         {proposal.pin_conflict ? '적용하면 계약 테스트 단계에서 아래 파일의 차이를 검토하고 승인된 설계에 맞게 검증합니다.' :
-          <>구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. 변경 내용을 확인하고 필요한 부분을 고치세요. {proposal.fixtures_only ? '적용하면 승인된 설계를 기준으로 테스트 데이터를 고칩니다.' : '적용하면 설계를 갱신하고 계약 테스트부터 고칩니다.'}</>}
+          <>구현 에이전트가 막힌 이유: {proposal.condition || '보고에 적혀 있지 않다'}. {route[1]}</>}
       </p>
       {proposal.pin_details && <details><summary>검토할 전체 파일과 내용 해시</summary>
         <pre className="max-h-80 overflow-auto whitespace-pre-wrap">{proposal.pin_details}</pre></details>}

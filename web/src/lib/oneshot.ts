@@ -183,12 +183,13 @@ export type Inflight = {
 }
 
 export type SpecView = SpecSummary & {
+  design_review?: string | null
   /** Where the run's work turns go: the screen follows them as maintenance does. */
   worktree?: string
   /** The server's caps on a stage's tries. */
   limits?: { attempts: number; refusals: number; critiques: number }
   /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
-  proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; pin_conflict?: boolean; condition: string
+  proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; pin_conflict?: boolean; condition: string; scope?: string
     editing?: 'needed' | 'running' | 'ready' | 'failed'; original?: string; edit_error?: string; pin_details?: string } | null
   /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
   switchable?: boolean
@@ -210,7 +211,8 @@ export type SpecView = SpecSummary & {
     critique_bases?: Record<string, number>
     inflight?: Inflight | null; reviews?: Review[]; refused?: number; cases?: string[][]
     /** The owner's words mid-build: waiting for the design, and each set the design was rewritten from. */
-    tell_pending?: { text: string; stage: string; answers?: boolean }[]; retold?: { words: string[]; changed: string[]; ts: number }[]
+    tell_pending?: { text: string; stage: string; answers?: boolean; review_key?: string }[]
+    retold?: { words: string[]; changed: string[]; ts: number; review_key?: string; plan?: string }[]
     /** Defects the owner reported (`oneshot_tell.reported`): never through the design; waiting for a build turn. */
     defects_pending?: { text: string; ts: number }[]
     /** The owner's deep search (`oneshot_research`): researched and rebutted until it converges or four rounds. */
@@ -293,6 +295,8 @@ export const api = {
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),
   resume: (repo: string) => post(`${base(repo)}/resume`, {}).then(answer),
+  designReview: (repo: string, key: string, keep = false) =>
+    post(`${base(repo)}/design-review`, { key, keep }).then(answer),
   // A stopped run's models (plan 21a): the next turn of each changed role starts from the server's handoff.
   switchModels: (repo: string, models: Models) => post(`${base(repo)}/models`, models).then(answer),
   board: (repo: string, frequency: Record<string, Freq>, first_screen: string | Record<string, string>) =>
@@ -361,6 +365,9 @@ export const STOP: Record<string, string> = {
   gate: '빌드가 검사를 통과하지 못했다', review: '백엔드 리뷰가 라운드 상한까지 거절했다', critique: '화면 비평이 멈췄다',
   kind: '이 종류는 여기까지', rekind: '고른 종류로는 만들 수 없는 요구', toolchain: '쓰기로 한 도구가 이 PC 에 없다',
   measure: '실측이 멈췄다', 'measure-input': '실측에 넣은 값이 틀렸다', fake: '고정한 계약 테스트에 가짜가 있다',
+  terminal_rejected: '등록 거부 결과를 보존하고 구현 턴을 종료했습니다',
+  design_input: '설계를 이어갈 새 입력이 필요합니다',
+  result_kept: '현재 결과로 종료했습니다',
   asked: '구현 에이전트가 묻는다', provider: '모델 제공자 로그인이 끊겼다',
 }
 /** The kinds the owner picks on the start screen (`tool/main/oneshot.py` `Start.kinds`); `soon` ones are shown off,

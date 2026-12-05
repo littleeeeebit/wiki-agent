@@ -8,16 +8,21 @@ are taken in at once rather than after it.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import time
+from pathlib import Path
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from . import oneshot, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
+from . import oneshot, oneshot_build, oneshot_contract, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
 
 router = APIRouter()
 
 # The proposal is the server's own composition, not the owner's typing: a longer bound than `MAX_TELL`, still one
 # the design turn reads whole.
-MAX_PROPOSAL = 3 * oneshot_tell.MAX_TELL
+MAX_PROPOSAL = 30_000
 
 
 def word(spec: dict, value: dict) -> str:
@@ -55,8 +60,14 @@ def proposal(spec: dict) -> dict | None:
         return None
     if any(w.get("ts", 0) >= last["ts"] for w in o.get("told") or []):   # the owner answered it with a word
         return None
+    binding = None
     try:
         text = word(spec, answer["value"]).strip()
+        if answer["value"].get("scope") == "timing":
+            test, resolved = oneshot_contract.proposed_binding(spec, answer["value"].get("timing"))
+            binding = {"test": test, **resolved}
+            name = next(t["test_name"] for t in o["design"]["tests"] if t["id"] == test)
+            text += f"\n\n{test} · {resolved['classname']}::{name} · {resolved['file']} → {resolved['episode']}"
     except ValueError as exc:
         text = ""
         condition = str(exc)
@@ -84,12 +95,128 @@ def proposal(spec: dict) -> dict | None:
         else:
             edit = {"editing": "needed"}
     return {"ts": last["ts"], "text": text, "limit": MAX_PROPOSAL, "condition": condition, **edit,
+            "scope": answer["value"].get("scope", "design"),
+            **({"binding": binding} if binding else {}),
             "pin_conflict": last.get("source") == "pin-check",
             "fixtures_only": answer["value"].get("scope") == "fixtures" and bool(answer["value"].get("changes")),
             "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or new_builder)}
 
 
 oneshot_spec.VIEWS.append(lambda spec: {"proposal": proposal(spec)})
+
+
+def review_key(spec: dict) -> str | None:
+    o = spec["oneshot"]
+    stop = o.get("stopped") or {}
+    if o.get("working") or o.get("stage") not in oneshot_tell.OPEN:
+        return None
+    if stop.get("reason") == "terminal_rejected":
+        return (o.get("terminal_result") or {}).get("evidence_sha256")
+    return stop.get("review_key")
+
+
+oneshot_spec.VIEWS.append(lambda spec: {"design_review": review_key(spec)})
+
+
+class ReviewDecision(BaseModel):
+    key: str
+    keep: bool = False
+
+
+@router.post("/api/oneshot/spec/{repo}/design-review")
+def design_review(repo: str, body: ReviewDecision) -> dict:
+    oneshot_build.unstuck(repo)
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        if not body.key or review_key(spec) != body.key or o.get("tell_pending"):
+            raise HTTPException(409, "검토할 실행 결과가 달라졌습니다.")
+        if body.keep:
+            return oneshot_spec.view(oneshot_spec.saved(repo, oneshot={"stopped": {
+                **o["stopped"], "reason": "result_kept", "review_key": None}}))
+        if o["stopped"].get("reason") == "design_input":
+            raise HTTPException(409, "새 입력이나 변경 조건을 먼저 알려 주세요.")
+        queue_review(spec, body.key)
+        return oneshot_spec.view(oneshot_spec.spec_of(repo))
+
+
+def queue_review(spec: dict, key: str) -> None:
+    """Called under the run lock. Preserve the failed attempt and hand its evidence to the design author."""
+    repo, o = spec["repo"], spec["oneshot"]
+    if any(w.get("review_key") == key for w in o.get("tell_pending") or []):
+        return
+    stop = o["stopped"]
+    evidence = stop["detail"]
+    if result := o.get("terminal_result"):
+        evidence += "\n" + json.dumps(result, ensure_ascii=False)
+        from . import oneshot_reference_result
+        evidence += oneshot_reference_result.review_context(Path(spec["worktree"]), result)
+    prior = [r["changed"] for r in o.get("retold") or [] if r.get("review_key")]
+    if prior:
+        evidence += "\nDesign items changed in previous reviews: " + json.dumps(prior)
+    text = ("Reconsider the design using this failed attempt and the prior design reviews. Preserve the original "
+            "verdicts and execution history. Retries do not consume an authorization allowance. Use retained evidence first. Revise only within the approved scope. "
+            "If another input or authorization is necessary, leave the design intact.\n\n" + evidence)
+    word = {"text": text, "ts": time.time(), "stage": o["stage"], "review_key": key, "contract": True}
+    oneshot_spec.saved(repo, oneshot={"tell_pending": [*(o.get("tell_pending") or []), word]})
+    if oneshot_tell.parked(spec):
+        oneshot_tell._waiting[str(spec["worktree"])] = repo
+    else:
+        oneshot_tell.start(oneshot_spec.store(repo))
+
+
+def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
+    """A researched failure can recur on a different design. Never auto-review the same pair twice."""
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        last_input = (o.get("told") or [{}])[-1].get("text")
+        state = [o["stage"], o.get("design"), spec.get("requirements"), last_input, reason]
+        key = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        reviewed = {r["review_key"] for r in o.get("retold") or [] if r.get("review_key")}
+        if key in reviewed:
+            store.stop("design_input", detail + "\n검토한 설계에서 같은 결과가 나왔습니다. 새 입력이나 변경 조건을 알려 주세요.", review_key=key)
+        else:
+            store.stop(stop, detail, review_key=key)
+            if reviewed:
+                queue_review(oneshot_spec.spec_of(repo), key)
+
+
+def approved_fixture_transition(spec: dict, *, replay=False) -> str:
+    """Recover the approved fixture subset when a maintenance decision requests the tests stage."""
+    o = spec["oneshot"]
+    entries = spec.get("escalations") or []
+    if not entries or (not replay and (o.get("stage") != "build" or (o.get("stopped") or {}).get("reason") != "maintenance")):
+        return ""
+    last = entries[-1]
+    target = (last.get("escalation") or {}).get("target")
+    value = (last.get("answer") or {}).get("value") or {}
+    if not target or value.get("scope") != "maintenance" or not any(
+            c.get("id") == target + ".stage-transition" for c in value.get("changes", [])):
+        return ""
+    accepted = {w.get("text") for w in o.get("told") or []}
+    maintenance = word(spec, value)
+    if maintenance not in accepted or (not replay and maintenance != o["stopped"].get("detail")):
+        return ""
+    for entry in reversed(entries[:-1]):
+        key = entry.get("conflict_key") or []
+        if (len(key) < 4 or key[0] != target or key[3] != o.get("tests_head")
+                or (entry.get("escalation") or {}).get("target") != target):
+            continue
+        prior = (entry.get("answer") or {}).get("value") or {}
+        changes = [c for c in prior.get("changes", []) if c.get("scope") == "fixtures"]
+        if changes and word(spec, prior) in accepted:
+            instruction = word(spec, {"reason": "승인된 고정 테스트 자료만 교정하고 기존 승인 기준으로 다시 고정합니다.", "changes": changes})
+            if replay:
+                # A tests turn started before fixture_from was persisted can recover the approved starting commit.
+                latest = last.get("conflict_key") or []
+                retold = (o.get("retold") or [{}])[-1]
+                if (o.get("stage") == "tests" and retold.get("words") == [instruction] and len(latest) >= 4
+                        and latest[0] == target and latest[3] == o.get("tests_head")):
+                    return latest[2]
+                return ""
+            return instruction
+    return ""
 
 
 class Shown(BaseModel):
@@ -100,6 +227,36 @@ class Shown(BaseModel):
 class EditRequest(BaseModel):
     ts: float
     retry: bool = False
+
+
+class Timing(BaseModel):
+    test: str
+    episode: str
+    confirmed: dict | None = None
+
+
+@router.post("/api/oneshot/spec/{repo}/timing")
+def timing(repo: str, body: Timing) -> dict:
+    """Preview the pinned identity for an existing run. Applying requires echoing this revision's preview."""
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        try:
+            test, bound = oneshot_contract.proposed_binding(spec, {"test": body.test, "episode": body.episode})
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        case = next(t for t in o["design"]["tests"] if t["id"] == test)
+        binding = {"test": test, **bound}
+        preview = {**binding, "name": case["test_name"], "design_head": o.get("design_head"),
+                   "tests_head": o.get("tests_head")}
+        if body.confirmed is None:
+            return {"binding": preview}
+        if preview != body.confirmed:
+            raise HTTPException(409, "확인한 검사 또는 설계가 달라졌습니다. 다시 읽어 주세요")
+        if case.get("after_measure") == bound:
+            return {"binding": preview, "applied": True}
+        text = f"{test} · {bound['classname']}::{case['test_name']} · {bound['file']} 검사를 {bound['episode']} 실측 후에 실행합니다."
+        return oneshot_tell.take(repo, text, contract=True, binding=binding)
 
 
 @router.post("/api/oneshot/spec/{repo}/proposal/shorten")
@@ -114,6 +271,8 @@ def apply(repo: str, body: Shown) -> dict:
         shown = proposal(oneshot_spec.spec_of(repo))
         if shown is None or shown["ts"] != body.ts:
             raise HTTPException(409, "화면의 제안이 지금 것이 아니다 — 새로 읽어라")
+        if shown.get("scope") == "timing" and body.text is None:
+            raise HTTPException(409, "고정된 검사와 에피소드를 확인하고 표시된 제안을 승인하세요")
         text = (shown["text"] if body.text is None else body.text).strip()
         if not text:
             raise HTTPException(400, "적용할 설계 변경을 적어 주세요")
@@ -129,7 +288,16 @@ def apply(repo: str, body: Shown) -> dict:
             raise HTTPException(409, f"제안이 {MAX_PROPOSAL}자를 넘는다 — 줄여서 설계 변경으로 보내라")
         if shown.get("pin_conflict") and text != shown["text"]:
             raise HTTPException(409, "서버가 확인한 고정 파일 목록이 달라졌습니다. 제안을 다시 확인하세요.")
-        return oneshot_tell.take(repo, shown.get("pin_details", text), contract=True,
+        scope = shown.get("scope") if text == shown["text"] else "design"
+        if scope == "maintenance":
+            from . import update
+            state = oneshot_spec.spec_of(repo)["oneshot"]
+            stop = {"reason": "maintenance", "state": state["stage"], "detail": text, "server": update.STARTED}
+            return oneshot_spec.view(oneshot_spec.saved(repo, oneshot={"stopped": stop, "told": [
+                *(state.get("told") or []), {"text": text, "ts": time.time(), "stage": state["stage"]}]}))
+        return oneshot_tell.take(repo, shown.get("pin_details", text), contract=scope != "plan",
+                                 **({"plan_only": True} if scope == "plan" else {}),
+                                 **({"binding": shown["binding"]} if shown.get("binding") and text == shown["text"] else {}),
                                  fixtures_only=shown["fixtures_only"] and text == shown["text"])
 
 

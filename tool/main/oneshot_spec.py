@@ -23,7 +23,7 @@ from common import is_junction
 
 from . import oneshot, oneshot_brief as brief, oneshot_sheet as sheet, specs, work
 from .oneshot_contract import design_prompt
-from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, off_host, stacked, tooled,
+from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, supported, stacked, tooled,
                               turn_stage, unsettled)
 
 RUNNING = {"spec": "talk", "design": "design", "r1": "redesign"}   # a later stage's module adds its own
@@ -687,19 +687,6 @@ def view(spec: dict) -> dict:
     return out
 
 
-def supported(o: dict) -> None:
-    """Refuses any step forward on a run of an older version already past the stage whose record changed:
-    version 1 pinned pytest node ids at the tests turn, and no command; version 2 left S2 with its stack
-    in the card's old fields, not in `stack`."""
-
-    if o.get("version", 1) < 2 and o.get("tests_head"):
-        raise HTTPException(409, "예전 형식으로 계약 테스트를 고정한 실행이라 이어 갈 수 없다 — 새 실행을 시작하라")
-    if o.get("version", 1) < 3 and o.get("stage") != "spec":
-        raise HTTPException(409, "스택을 환경 카드에서 정한 예전 실행이라 이어 갈 수 없다 — 새 실행을 시작하라")
-    if why := off_host(o):   # a saved PC app run, opened on another host: no turn of it runs here
-        raise HTTPException(409, why)
-
-
 def idle(o: dict, stage: str) -> None:
     supported(o)
     if held(o):   # at or past its kind's stop, with the stop saved or lost: nothing past S2 runs in this version
@@ -795,6 +782,13 @@ def resume(repo: str) -> dict:
         supported(o)
         if not o.get("stopped") or o.get("working"):
             raise HTTPException(409, "멈춘 단계가 아니다")
+        from . import oneshot_reference_result as terminal
+        if o["stopped"].get("reason") in ("result_kept", "design_input"):
+            return view(spec)
+        if o["stopped"].get("reason") == "maintenance":
+            from . import update
+            if update.STARTED and update.STARTED == o["stopped"].get("server"):
+                raise HTTPException(409, "이 서버에서 필요한 기능이 확인되지 않았습니다. 유지보수 변경을 적용한 뒤 재개하세요.")
         from . import oneshot_stuck
         if (oneshot_stuck.proposal(spec) or {}).get("blocks_resume"):
             raise HTTPException(409, "같은 빌드 지시가 반복됩니다. 제안을 적용하거나 수정 지시를 입력하세요.")
@@ -807,6 +801,14 @@ def resume(repo: str) -> dict:
             o = saved(repo, oneshot=settle)["oneshot"]
         if o.get("inflight"):   # its `Turn.finish` has not run: the next turn would lose that turn's charge
             raise HTTPException(409, "앞 턴의 비용을 아직 매기는 중이다 — 잠시 뒤 다시 하라")
+        if terminal.maintenance(spec):
+            try:
+                return view(terminal.close(repo, terminal.report(Path(spec["worktree"]), spec)))
+            except (ValueError, OSError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+        if fixtures := oneshot_stuck.approved_fixture_transition(spec):
+            from . import oneshot_tell
+            return oneshot_tell.take(repo, fixtures, contract=True, fixtures_only=True)
         if (stage := turn_stage(o)) not in (*RUNNING, *TURNS, *SHEETS, "review", "board"):   # a repair resumes
             raise HTTPException(409, f"`{o['stage']}` 단계는 다음 단계에서 이어진다")
         # An edit turn that stopped: the sheet stands, the owner decides again. A board's stop likewise.
@@ -823,6 +825,5 @@ def resume(repo: str) -> dict:
             # The cap stopped it on a refused HEAD: the findings go to the build, the refusals counted afresh.
             o = saved(repo, oneshot={"stage": "build", "refused": 0, "fix": "review"})["oneshot"]
         saved(repo, oneshot={"working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
-    from . import oneshot_build   # it imports this module
     oneshot_build.resume(repo)   # outside the lock, as after the approval
     return view(spec_of(repo))

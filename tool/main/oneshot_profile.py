@@ -11,6 +11,8 @@ import json
 import re
 import sys
 
+from fastapi import HTTPException
+
 from common import settings
 
 ESTIMATE_USD = 2.0   # a USD-metered role's first turn, before any sample; `.env` may override per role
@@ -345,3 +347,16 @@ def in_run(spec: dict | None) -> str:
 
     stage = ((spec or {}).get("oneshot") or {}).get("stage")
     return "원샷이 아직 이 PR 을 쓰는 중이다 — 리뷰는 원샷 화면에서 실측을 승인한 뒤 돈다" if stage not in (None, "done") else ""
+
+
+def supported(o: dict) -> None:
+    """Refuses any step forward on a run of an older version already past the stage whose record changed:
+    version 1 pinned pytest node ids at the tests turn, and no command; version 2 left S2 with its stack
+    in the card's old fields, not in `stack`."""
+
+    if o.get("version", 1) < 2 and o.get("tests_head"):
+        raise HTTPException(409, "예전 형식으로 계약 테스트를 고정한 실행이라 이어 갈 수 없다 — 새 실행을 시작하라")
+    if o.get("version", 1) < 3 and o.get("stage") != "spec":
+        raise HTTPException(409, "스택을 환경 카드에서 정한 예전 실행이라 이어 갈 수 없다 — 새 실행을 시작하라")
+    if why := off_host(o):   # a saved PC app run, opened on another host: no turn of it runs here
+        raise HTTPException(409, why)
