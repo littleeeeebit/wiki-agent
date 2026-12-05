@@ -9,7 +9,7 @@ import pytest
 
 from main import app as main_app
 from main import channels as chat_channels
-from main import refactor, ui_improve
+from main import refactor, ui_candidates, ui_improve
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 
 
@@ -196,6 +196,11 @@ def test_a_cargo_build_folder_passes_from_worktree_to_worktree_one_holder_at_a_t
     second, taken = made("wt-2")
     third, cold = made("wt-3")
     assert (taken / "dep.rlib").read_text(encoding="utf-8") == "x" and not cold.exists()   # one holder at a time
+    (second / "page.css").write_text("body {}\n", encoding="utf-8")   # the project ignores no `target`
+    commit, _ = ui_candidates.committed(second, {"id": 1, "preset": "colour"})
+    changed = subprocess.run(["git", "-C", str(second), "show", "--name-only", "--format=", commit],
+                             check=True, capture_output=True, text=True, encoding="utf-8").stdout.split()
+    assert changed == ["page.css"]   # the build folder it took never enters the candidate's commit
     ui_improve.dropped(repo, third)
     ui_improve.dropped(repo, second)
     assert (tmp_path / "cargo" / repo.name / "한글" / "dep.rlib").exists()

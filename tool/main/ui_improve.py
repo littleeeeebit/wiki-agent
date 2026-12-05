@@ -291,9 +291,15 @@ def targets(repo: Path, path: Path) -> list[tuple[Path, Path]]:
     from an empty `target` past `oneshot_look.READY_SECONDS`. Not `CARGO_TARGET_DIR`: its `scripts/live.mjs` runs
     `target/debug/vto-web.exe`. A list that cannot be read is empty: the folder is then only rebuilt."""
 
+    return [(path / p / "target", CARGO / repo.name / ("--".join(p.parts) or "root")) for p in cargo_roots(path)]
+
+
+def cargo_roots(path: Path) -> list[Path]:
+    """The folders of the worktree `path`, relative to it, that hold a tracked `Cargo.lock`; none when the list cannot
+    be read."""
+
     listed = specs.sh(["git", "ls-files", "-z", "--", "Cargo.lock", "*/Cargo.lock"], path, 60)
-    parents = [Path(p).parent for p in listed.stdout.split("\0") if p] if listed.returncode == 0 else []
-    return [(path / p / "target", CARGO / repo.name / ("--".join(p.parts) or "root")) for p in parents]
+    return [Path(p).parent for p in listed.stdout.split("\0") if p] if listed.returncode == 0 else []
 
 
 def dropped(repo: Path, path: Path) -> None:
