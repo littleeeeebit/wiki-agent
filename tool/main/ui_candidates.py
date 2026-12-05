@@ -69,8 +69,11 @@ def identity_shape(value) -> dict:
         raise ValueError("축은 " + ", ".join(AXES) + " 가운데 서로 다른 셋이어야 한다")
     if not all(isinstance(a.get("brief"), str) and a["brief"].strip() for a in axes):
         raise ValueError("축마다 `brief` 가 있어야 한다")
+    label = ui_improve._text
     return {"identity": value["identity"].strip()[:600],
-            "axes": [{"axis": a["axis"], "brief": a["brief"].strip()[:800]} for a in axes]}
+            "label": label(value.get("label"), "label", ui_improve.LABEL),
+            "axes": [{"axis": a["axis"], "brief": a["brief"].strip()[:800],
+                      "label": label(a.get("label"), f"{a['axis']}.label", ui_improve.LABEL)} for a in axes]}
 
 
 def candidate_shape(value, count: int) -> dict:
@@ -79,7 +82,8 @@ def candidate_shape(value, count: int) -> dict:
     answers = value.get("answers", [])
     if not isinstance(answers, list) or not all(type(n) is int and 1 <= n <= count for n in answers):
         raise ValueError(f"`answers` 는 1..{count} 의 발견 번호여야 한다")
-    return {"summary": value["summary"].strip()[:1200], "answers": sorted(set(answers))}
+    return {"summary": value["summary"].strip()[:1200], "answers": sorted(set(answers)),
+            "label": ui_improve._text(value.get("label"), "label", ui_improve.LABEL)}
 
 
 # -- The texts -----------------------------------------------------------------
@@ -106,12 +110,14 @@ def identity_text(screen: dict, depth: str) -> str:
     return (f"Read {where(screen)}, and its source in this worktree.\n\n"
             "First write the identity: one sentence of what is actually on this screen and how it looks — its "
             "purpose, its type, its colour, its density — that every candidate must still match.\n\n"
-            f"Then pick the three primary axes that would most improve it at depth `{depth}` ({DEPTHS[depth]}), "
-            "three different ones from:\n\n" + "\n".join(f"- `{k}`: {v}" for k, v in AXES.items())
+            f"Then recommend the three primary axes that would most improve it at depth `{depth}` ({DEPTHS[depth]}), "
+            "three different ones from the list below, best first; the person picks one to three of the six, so "
+            "these are a recommendation:\n\n" + "\n".join(f"- `{k}`: {v}" for k, v in AXES.items())
             + "\n\nFor each, a brief of two or three sentences: what to change on this screen along that axis and "
             "why.\n\nThe diagnosis's findings on this screen:\n\n" + numbered(screen)
-            + '\n\nEnd with a fenced block labelled `ui-identity`: {"identity": "...", "axes": [{"axis": "...", '
-            '"brief": "..."}, ...]} with exactly three axes.\n')
+            + '\n\nEnd with a fenced block labelled `ui-identity`: {"identity": "...", "label": "...", "axes": '
+            '[{"axis": "...", "label": "...", "brief": "..."}, ...]} with exactly three axes. '
+            + ui_improve.LABELLED + "\n")
 
 
 def held(kept: dict) -> str:
@@ -121,8 +127,8 @@ def held(kept: dict) -> str:
 
 
 BLOCK = ('End with a fenced block labelled `ui-candidate`: {"answers": [the numbers of the findings this candidate '
-         'addresses], "summary": "what changed and why, two or three sentences, naming any file split, changed props '
-         'or moved state"}.\n')
+         'addresses], "label": "...", "summary": "what changed and why, two or three sentences, naming any file '
+         'split, changed props or moved state"}. ' + ui_improve.LABELLED + '\n')
 
 
 def build_text(run: dict, screen: dict, item: dict, kept: dict) -> str:
@@ -196,9 +202,9 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
     value = ui_improve.asked(w, run, "identity", identity_text(screen, c["depth"]), "ui-identity", identity_shape,
                              seen(screen))
     ui_improve.removed(w.repo, w.rid)
-    items = [{"id": n, "preset": a["axis"], "brief": a["brief"], "state": "queued", "repairs": 0}
-             for n, a in enumerate(value["axes"], 1)]
-    return w.note(candidates={**c, "identity": value["identity"], "items": items}, phase="build")
+    # The person picks the axes (`picked`); the model's three are shown first, as its recommendation.
+    return w.note(candidates={**c, "identity": value["identity"], "label": value["label"], "items": [],
+                              "recommended": value["axes"]}, phase="presets", state="waiting")
 
 
 def checkout(w: ui_improve.Worker, run: dict, item: dict) -> Path:
@@ -355,7 +361,8 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                 "structural": [line.replace("\t", " ") for line in changes if line[:1] in "ADR"]}
         # Each round is a checkpoint: its commit, its shots and what it was asked, kept for the card.
         rounds = [*item.get("rounds", []), {"n": len(item.get("rounds", [])), "commit": item["commit"],
-                                            "summary": item["summary"], "answers": item["answers"],
+                                            "summary": item["summary"], "label": item.get("label", ""),
+                                            "answers": item["answers"],
                                             "request": item.get("request"), **done}]
         run, item = put(w, run, item, state="done", problems=[], rounds=rounds, old=None, **done,
                         kept={k: len(v) for k, v in record[str(ui_improve.KEPT_AT)].items()})
@@ -378,6 +385,10 @@ class Pick(BaseModel):
 
 class More(BaseModel):
     preset: str
+
+
+class Axes(BaseModel):
+    axes: list[str]
 
 
 class Pin(BaseModel):
@@ -442,6 +453,29 @@ def start(rid: str, body: Pick) -> dict:
             raise HTTPException(400, "진단한 화면과 polish·restyle·full 가운데 하나를 골라라")
         run = ui_improve.update(repo.name, rid, state="stopped", phase="identity", stopped=None,
                                 candidates={"screen": body.screen, "depth": body.depth, "identity": "", "items": []})
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
+@ui_improve.router.put("/api/ui/runs/{rid}/candidates/axes")
+def picked(rid: str, body: Axes) -> dict:
+    """The person's one to three axes for the picked screen; a candidate each, built in the order picked. An axis the
+    identity turn recommended keeps its brief, another goes with its axis alone."""
+
+    repo = current_repo()
+    with ui_improve._files:
+        run = ui_improve.mine(repo, rid)
+        c = run.get("candidates") or {}
+        if run["state"] != "waiting" or run["phase"] != "presets":
+            raise HTTPException(409, "축을 고를 단계가 아니다")
+        if not 1 <= len(body.axes) <= 3 or len(set(body.axes)) != len(body.axes) or not set(body.axes) <= set(AXES):
+            raise HTTPException(400, "축은 " + ", ".join(AXES) + " 가운데 서로 다른 한~세 개다")
+        told = {a["axis"]: a for a in c.get("recommended", [])}
+        items = [{"id": n, "preset": axis, "brief": told.get(axis, {}).get("brief", ""),
+                  "aim": told.get(axis, {}).get("label", ""), "state": "queued", "repairs": 0}
+                 for n, axis in enumerate(body.axes, 1)]
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
+                                candidates={**c, "items": items})
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
 

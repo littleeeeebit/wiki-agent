@@ -34,12 +34,13 @@ def test_a_profile_names_one_command_and_distinct_routes_on_the_apps_own_origin(
 
 def test_a_critique_finding_names_a_shot_screen_a_shot_width_and_a_tier():
     names = {"Home"}
-    good = [{"screen": "Home", "width": 1440, "tier": "reflex", "what": "Eyebrow over every heading", "fix": "Drop it"}]
+    good = [{"screen": "Home", "width": 1440, "tier": "reflex", "label": "Headings carry a needless eyebrow",
+             "what": "Eyebrow over every heading", "fix": "Drop it"}]
     assert ui_improve.critique_shape(good, names) == [{"source": "critic", "tier": "reflex", "screen": "Home",
-                                                       "widths": [1440], "what": "Eyebrow over every heading",
-                                                       "fix": "Drop it"}]
+                                                       "widths": [1440], "label": "Headings carry a needless eyebrow",
+                                                       "what": "Eyebrow over every heading", "fix": "Drop it"}]
     for bad in ({**good[0], "screen": "Nope"}, {**good[0], "width": 1000}, {**good[0], "tier": "high"},
-                {**good[0], "fix": ""}):
+                {**good[0], "fix": ""}, {**good[0], "label": ""}, {**good[0], "label": "x" * 200}):
         with pytest.raises(ValueError):
             ui_improve.critique_shape([bad], names)
     assert ui_improve.critique_shape([], names) == []
@@ -120,7 +121,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
     def turn(w, run, text, system, where, images=()):
         sent.append(images)
         assert (where / "index.html").is_file() and system == ui_improve.SYSTEM
-        return '```ui-critique\n[{"screen": "Orders", "width": 1440, "tier": "reflex", "what": "w", "fix": "f"}]\n```'
+        return '```ui-critique\n[{"screen": "Orders", "width": 1440, "tier": "reflex", "label": "l", "what": "w", "fix": "f"}]\n```'
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
@@ -136,9 +137,11 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         (taken / ".vite").mkdir()
         assert not (repo / "web" / "node_modules" / ".vite").exists()
         run = ui_improve.update(repo.name, run["id"], phase="shoot", profile={
-            "command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/"}], "note": ""})
+            "command": f'& "{sys.executable}" serve.py', "note": "",
+            "routes": [{"name": "Orders", "path": "/"}, {"name": "Help", "path": "/no-such-page"}]},
+            candidates={"screen": "Orders", "depth": "polish", "identity": "", "items": []})
         run = ui_improve.shot(w, run)
-        screen = run["screens"][0]
+        [screen] = run["screens"]   # only the screen picked at the profile is shot
         assert sorted(map(int, screen["shots"])) == list(ui_improve.WIDTHS)
         assert all(ui_improve.Path(p).is_file() for p in screen["shots"].values())
         # The link, the field and the button are inline: one rendered line between the heading and the box.
@@ -147,8 +150,11 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         assert kept["Orders"]["375"]["testids"] == [["go", True]] and kept["Orders"]["375"]["links"] == [["/new", True]]
         assert [f["widths"] for f in screen["findings"] if "가로로 넘친다" in f["what"]] == [[320]]
         run = ui_improve.critiqued(w, run)
+        # The axes come next, not a report: the identity turn reads the same worktree, which goes after it.
+        assert run["phase"] == "identity" and (tmp_path / "wt" / "run-0001").exists()
+        ui_improve.removed(repo, "run-0001")
     assert [len(images) for images in sent] == [2]   # 1440 and 375
-    assert run["state"] == "done" and any(f["source"] == "critic" for f in run["screens"][0]["findings"])
+    assert any(f["source"] == "critic" and f["label"] == "l" for f in run["screens"][0]["findings"])
     assert not (tmp_path / "wt" / "run-0001").exists()
     assert (repo / "web" / "node_modules" / "dep" / "index.js").read_text(encoding="utf-8") == "installed\n"
 
@@ -164,10 +170,12 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         ui_improve.update(repo.name, "run-0001", state="waiting", phase="confirm")
         assert web.post("/api/ui/runs", json={"request_id": "run-0001"}).json()["id"] == "run-0001"   # the same request
         assert web.post("/api/ui/runs", json={"request_id": "run-0002"}).status_code == 409
-        profile = {"command": "npm run dev", "routes": [{"name": "Home", "path": "/"}]}
-        assert web.put("/api/ui/runs/run-0001/profile", json={**profile, "routes": []}).status_code == 400
-        done = web.put("/api/ui/runs/run-0001/profile", json=profile).json()
+        profile = {"command": "npm run dev", "routes": [{"name": "Home", "path": "/"}], "screen": "Home"}
+        for bad in ({**profile, "routes": []}, {**profile, "screen": "Nope"}, {**profile, "depth": "loud"}):
+            assert web.put("/api/ui/runs/run-0001/profile", json=bad).status_code == 400
+        done = web.put("/api/ui/runs/run-0001/profile", json={**profile, "depth": "restyle"}).json()
         assert done["phase"] == "shoot" and done["profile"]["routes"] == profile["routes"] and launch.call_count == 2
+        assert done["candidates"] == {"screen": "Home", "depth": "restyle", "identity": "", "items": []}
         assert web.put("/api/ui/runs/run-0001/profile", json=profile).status_code == 409
 
 

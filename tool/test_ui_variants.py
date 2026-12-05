@@ -42,20 +42,24 @@ def test_three_variants_of_a_picked_element_switch_live_and_one_becomes_a_round(
 
     def turn(w, run, text, system, where, images=(), write=False, tools=""):
         if "ui-identity" in text:
-            return '```ui-identity\n' + json.dumps({"identity": "A plain order page", "axes": [
-                {"axis": a, "brief": f"{a} brief"} for a in ("hierarchy", "density", "colour")]}) + "\n```"
+            return '```ui-identity\n' + json.dumps({"identity": "A plain order page", "label": "l", "axes": [
+                {"axis": a, "label": "l", "brief": f"{a} brief"} for a in ("hierarchy", "density", "colour")]}) + "\n```"
         mark = text.split(" ", 3)[2] if text.startswith("Make variant") else where.name[-1]
         asked.append(text)
         body = (where / "index.html").read_text(encoding="utf-8")
         (where / "index.html").write_text(body.replace("<h1", f'<h1 data-v="{mark}"', 1), encoding="utf-8")
-        return '```ui-candidate\n{"answers": [], "summary": "variant ' + mark + '"}\n```'
+        return '```ui-candidate\n{"label": "l", "answers": [], "summary": "variant ' + mark + '"}\n```'
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
     web, url = client(), "/api/ui/runs/run-0001/candidates/1"
 
     def drive(run):
-        while run["phase"] in ui_improve.PHASES and run["phase"] != "done":
+        while run["phase"] in ui_improve.PHASES and run["phase"] != "done" or run["phase"] == "presets":
+            if run["phase"] == "presets":   # the person takes the recommended axes
+                run = web.put("/api/ui/runs/run-0001/candidates/axes",
+                              json={"axes": [a["axis"] for a in run["candidates"]["recommended"]]}).json()
+                continue
             run = ui_improve.PHASES[run["phase"]](w, ui_improve.load(repo.name, "run-0001"))
         return run
 

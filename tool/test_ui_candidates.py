@@ -16,16 +16,20 @@ from test_ui_improve import PAGE, SERVE
 
 
 def test_an_identity_names_three_different_axes_and_a_candidate_answers_known_findings():
-    axes = [{"axis": a, "brief": "b"} for a in ("hierarchy", "density", "colour")]
-    assert ui_candidates.identity_shape({"identity": " A dark gallery ", "axes": axes})["identity"] == "A dark gallery"
-    for bad in ({"identity": "", "axes": axes}, {"identity": "x", "axes": axes[:2]},
-                {"identity": "x", "axes": [*axes[:2], {"axis": "hierarchy", "brief": "b"}]},
-                {"identity": "x", "axes": [*axes[:2], {"axis": "quieter", "brief": "b"}]}):   # a move is not an axis
+    axes = [{"axis": a, "brief": "b", "label": "l"} for a in ("hierarchy", "density", "colour")]
+    good = {"identity": " A dark gallery ", "label": "Dark gallery", "axes": axes}
+    assert ui_candidates.identity_shape(good)["identity"] == "A dark gallery"
+    for bad in ({**good, "identity": ""}, {**good, "axes": axes[:2]}, {**good, "label": ""},
+                {**good, "axes": [*axes[:2], {"axis": "hierarchy", "brief": "b", "label": "l"}]},
+                {**good, "axes": [*axes[:2], {"axis": "quieter", "brief": "b", "label": "l"}]},   # a move is no axis
+                {**good, "axes": [*axes[:2], {"axis": "colour", "brief": "b"}]}):   # each axis says it for a person
         with pytest.raises(ValueError):
             ui_candidates.identity_shape(bad)
-    assert ui_candidates.candidate_shape({"summary": "s", "answers": [2, 1, 2]}, 2) == {"summary": "s", "answers": [1, 2]}
-    with pytest.raises(ValueError):
-        ui_candidates.candidate_shape({"summary": "s", "answers": [3]}, 2)
+    assert ui_candidates.candidate_shape({"summary": "s", "label": "l", "answers": [2, 1, 2]}, 2) == {
+        "summary": "s", "label": "l", "answers": [1, 2]}
+    for bad in ({"summary": "s", "label": "l", "answers": [3]}, {"summary": "s", "answers": []}):
+        with pytest.raises(ValueError):
+            ui_candidates.candidate_shape(bad, 2)
 
 
 def test_an_element_is_lost_when_it_is_gone_or_empty_never_when_its_wording_changes():
@@ -70,8 +74,8 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
     def turn(w, run, text, system, where, images=(), write=False, tools=""):
         calls.append({"write": write, "tools": tools, "images": len(images), "where": where.name})
         if "ui-identity" in text:
-            return '```ui-identity\n' + json.dumps({"identity": "A plain order search page", "axes": [
-                {"axis": a, "brief": f"{a} brief"} for a in ("hierarchy", "density", "typography")]}) + "\n```"
+            return '```ui-identity\n' + json.dumps({"identity": "A plain order search page", "label": "l", "axes": [
+                {"axis": a, "label": "l", "brief": f"{a} brief"} for a in ("hierarchy", "density", "typography")]}) + "\n```"
         page = (where / "index.html").read_text(encoding="utf-8")
         if text.startswith("Revise candidate"):
             page = page.replace('style="margin:0"', 'style="margin:0;background:#f5f5f5"')
@@ -83,7 +87,7 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
         else:
             page = page.replace("<h1>", f'<h1 style="letter-spacing:{where.name[-1]}px">')
         (where / "index.html").write_text(page, encoding="utf-8")
-        return '```ui-candidate\n{"answers": [1], "summary": "changed"}\n```'
+        return '```ui-candidate\n{"label": "l", "answers": [1], "summary": "changed"}\n```'
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
@@ -95,6 +99,13 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         w = ui_improve.Worker(repo, run)
         run = ui_candidates.identified(w, diagnosed(w, repo))
+        assert (run["phase"], run["state"], run["candidates"]["items"]) == ("presets", "waiting", [])
+        assert [a["axis"] for a in run["candidates"]["recommended"]] == ["hierarchy", "density", "typography"]
+        with patch.object(ui_candidates, "current_repo", return_value=repo), patch.object(ui_improve, "launch"):
+            for bad in ([], ["hierarchy", "hierarchy"], ["quieter"], ["hierarchy", "density", "colour", "layout"]):
+                with pytest.raises(ui_candidates.HTTPException):
+                    ui_candidates.picked("run-0001", ui_candidates.Axes(axes=bad))
+            run = ui_candidates.picked("run-0001", ui_candidates.Axes(axes=["hierarchy", "density", "typography"]))
         while run["phase"] == "build":
             run = ui_candidates.built(w, run)
         built = run

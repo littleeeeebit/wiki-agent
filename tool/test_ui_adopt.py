@@ -196,8 +196,8 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
     def turn(w, run, text, system, where, images=(), write=False, tools=""):
         calls.append((where.name, text.split(" ", 2)[:2]))
         if "ui-identity" in text:
-            return '```ui-identity\n' + json.dumps({"identity": "A plain order page", "axes": [
-                {"axis": a, "brief": f"{a} brief"} for a in ("hierarchy", "density", "colour")]}) + "\n```"
+            return '```ui-identity\n' + json.dumps({"identity": "A plain order page", "label": "l", "axes": [
+                {"axis": a, "label": "l", "brief": f"{a} brief"} for a in ("hierarchy", "density", "colour")]}) + "\n```"
         page = (where / "index.html").read_text(encoding="utf-8")
         if text.startswith("Revise candidate"):
             page = page.replace("<p>footer</p>", '<p style="color:#555">footer</p>')
@@ -211,7 +211,7 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
         else:
             page = page.replace("<h1>", '<h1 style="color:#333">')
         (where / "index.html").write_text(page, encoding="utf-8")
-        return '```ui-candidate\n{"answers": [], "summary": "changed"}\n```'
+        return '```ui-candidate\n{"label": "l", "answers": [], "summary": "changed"}\n```'
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
@@ -219,7 +219,10 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
     url = "/api/ui/runs/run-0001/candidates"
 
     def drive(run):
-        while run["phase"] in ui_improve.PHASES and run["phase"] != "done":
+        while run["phase"] in ui_improve.PHASES and run["phase"] != "done" or run["phase"] == "presets":
+            if run["phase"] == "presets":   # the person takes the recommended axes
+                run = web.put(url + "/axes", json={"axes": [a["axis"] for a in run["candidates"]["recommended"]]}).json()
+                continue
             run = ui_improve.PHASES[run["phase"]](w, ui_improve.load(repo.name, "run-0001"))
         return run
 
