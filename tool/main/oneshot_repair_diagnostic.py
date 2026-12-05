@@ -61,6 +61,13 @@ def build_id(path: Path) -> str:
     return result.hexdigest()
 
 
+def rejected_build(path: Path, o: dict) -> str:
+    rejected = [r["build_id"] for r in [*(o.get("terminal_history") or []), o.get("terminal_result")] if r]
+    if rejected and build_id(path) in rejected:
+        return "이 빌드는 등록 거부로 종료되었습니다. 동일한 근거로 재실행하거나 완료 처리할 수 없습니다."
+    return ""
+
+
 def load(path: Path) -> dict:
     if not oneshot_kept.plain(path):
         raise ValueError(f"T156 자료를 확인할 수 없습니다 · {path}")
@@ -162,6 +169,8 @@ def prepare(path: Path, run, spec: dict, head: str) -> dict:
     data, results = app / "data", app / "agent/results/background-repair"
     o = spec["oneshot"]
     pins = o["tests_head"]
+    if why := rejected_build(path, o):
+        raise ValueError(why)
     if not all(re.fullmatch(r"[0-9a-f]{40}", rev or "") for rev in (head, pins)):
         raise ValueError("T156 실행 후보와 계약 커밋 식별자가 필요합니다")
     if pins == "7b605380177f622a10060da5cf8378005db31312":
@@ -283,9 +292,8 @@ def gate_commands(path: Path, run, spec: dict, commands: list[str], candidate: s
 def build_report(path: Path, run, spec: dict, final: str) -> str | None:
     from . import oneshot_answers as sent, oneshot_build
     o = spec["oneshot"]
-    terminal = o.get("terminal_result")
-    if terminal and terminal["build_id"] == build_id(path):
-        return "이 빌드는 등록 거부로 종료되었습니다. 동일한 근거로 재실행하거나 완료 처리할 수 없습니다."
+    if why := rejected_build(path, o):
+        return why
     if requested(spec, final):
         if why := sent.unchanged(path, o, getattr(run, "token", None)) or oneshot_build.pinned(path, o):
             return why

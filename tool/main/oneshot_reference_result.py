@@ -1,5 +1,6 @@
 """Close the R112 implementation turn from its retained, server-owned negative diagnostic."""
 
+import json
 import re
 from pathlib import Path
 
@@ -12,6 +13,18 @@ TARGET = "R112"
 MAINTENANCE = "server-terminal-reference-result"
 HANDOFF = "docs/reference-acquisition-build-handoff.json"
 DETAIL = "화자 4 등록 후보가 거부되어 구현 턴을 종료했습니다. 참조 분리 1/1회 소비 · T156 실패 · 일반 검사 미실행 · T129 미검증"
+
+
+def review_context(path: Path, result: dict) -> str:
+    if result.get("target") != TARGET or not (path / HANDOFF).is_file():
+        return ""
+    try:
+        handoff = diagnostic.load(path / HANDOFF)
+    except (OSError, ValueError) as exc:
+        return f"\nProject design handoff unavailable: {exc}"
+    if handoff.get("authorized_field_operation", {}).get("field_result", {}).get("candidate") != result["candidate"]:
+        return ""
+    return "\nProject design handoff: " + json.dumps(handoff.get("next_design_review") or {}, ensure_ascii=False)
 
 
 def maintenance(spec: dict) -> bool:
@@ -99,12 +112,24 @@ def close(repo: str, result: dict) -> dict:
         if o.get("stage") != "build" or o.get("tests_head") != result["pins"]:
             raise ValueError("종료 보고의 빌드 단계 또는 고정 검사가 달라졌습니다")
         previous = o.get("terminal_result")
-        if previous and previous != result:
+        history = o.get("terminal_history") or []
+        if any(r["build_id"] == result["build_id"] for r in history) or (
+                previous and previous["build_id"] == result["build_id"] and previous != result):
             raise ValueError("이미 보존한 종료 결과와 다릅니다")
-        if previous and (o.get("stopped") or {}).get("reason") == OUTCOME:
+        if previous == result:
+            if o.get("working") == "build" and not o.get("stopped"):
+                return oneshot_spec.saved(repo, oneshot={"working": None, "stopped": {
+                    "state": "build", "reason": "design_input", "review_key": result["evidence_sha256"],
+                    "detail": DETAIL + " 같은 후보입니다. 다른 입력이나 변경 조건을 알려 주세요."}})
             return spec
-        return oneshot_spec.saved(repo, oneshot={"working": None, "terminal_result": result,
+        spec = oneshot_spec.saved(repo, oneshot={"working": None, "terminal_result": result,
+                                  "terminal_history": [*history, previous] if previous else history,
                                   "stopped": {"state": "build", "reason": OUTCOME, "detail": DETAIL}})
+        if any(r.get("review_key") for r in o.get("retold") or []):
+            from . import oneshot_stuck
+            oneshot_stuck.queue_review(spec, result["evidence_sha256"])
+            return oneshot_spec.spec_of(repo)
+        return spec
 
 
 def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool:
