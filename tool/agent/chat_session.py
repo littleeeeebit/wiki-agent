@@ -356,6 +356,8 @@ class ChatSession:
 
     def _spawn(self) -> None:
         if (self.model or "").startswith("agy:"):
+            from .antigravity_windows import require_recovered
+            require_recovered()
             raise RuntimeError("Gemini ACP 도구 경계 검증이 아직 완료되지 않았다")
         cmd = [
             "claude", "-p",

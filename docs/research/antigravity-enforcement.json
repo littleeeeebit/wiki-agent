@@ -1,6 +1,6 @@
 {
   "spec": "add-gemini-antigravity-agent",
-  "revision": 6,
+  "revision": 7,
   "date": "2026-12-05",
   "cli_version": "1.5.24",
   "dispatch_enabled": false,
@@ -545,6 +545,58 @@
     "still_open": ["antigravity.documented-worker-native-hook", "independent native web and inherited connector refusal", "production restricted launcher and immutable input enforcement"],
     "planning_attempts_used": 1,
     "remaining_windows_app_planning_attempt_used": false
+  },
+  "restricted_launch_acl_lifecycle": {
+    "target": "antigravity.restricted-launch-acl-lifecycle",
+    "scope": "design",
+    "governing_revision": 7,
+    "cli_version": "1.5.24",
+    "status": "Lease primitives and recovery implemented and checked without prompts; exact restoration incident and production launch integration remain open",
+    "implementation": ["tool/agent/antigravity_windows.py", "tool/agent/chat_session.py", "tool/main/app.py", "tool/test_antigravity.py"],
+    "controls": [
+      "Per-user interprocess mutex, process creation stamps, private named lifetime jobs and journal objects created with their intended DACLs",
+      "Handle-bound volume and 128-bit file identities, raw ACE preservation, OWNER RIGHTS READ_CONTROL and explicit original-owner recovery access",
+      "Native NtSetSecurityObject with AUTO_INHERIT_REQ when retaining AUTO_INHERITED; fixture readback verifies no descendant propagation or inheritance conversion",
+      "Preflight effective access for the ordinary app and actual restricted token; a fresh normal app process reopens the leased fixture for restoration",
+      "Write-ahead per-object apply and release transitions, reverse-order partial unwind, shared ACE dependencies and individual launch SID contributions",
+      "Fresh-process recovery after forced termination before and after acquisition and release ACL writes, and during active use; repeated recovery preserves another app process live lease",
+      "Host startup recovery and new/resumed ChatSession checks report and block ambiguous or malformed recovery state"
+    ],
+    "observations": [
+      "A real restricted-primary-token Python helper was refused a fixture read, sentinel overwrite, checkout DACL replacement, journal replacement and immutable input overwrite. Access denied preceded each forbidden change; the immutable input remained readable",
+      "The ordinary app retained identical effective access and reopened the fixture from a fresh process, including when its owner initially relied on implicit WRITE_DAC",
+      "Tests cover separate verification output, explicit and inherited ACEs, pre-existing OWNER RIGHTS entries, overlapping roles closing in both orders, unrelated later ACL additions and duplicate pre-existing owner-access entries",
+      "A replaced object is left unchanged, recovery evidence survives and both new and resumed dispatch refuse execution",
+      "Release refuses while the actual named lifetime job still has a running member"
+    ],
+    "recovery_incident": {
+      "cause": "A stronger duplicate-owner-ACE fixture exposed native ACE coalescing. Acquisition readback failed; TemporaryDirectory finalization deleted its pending journal during failing fixture teardown.",
+      "fixed": ["Do not add a recovery ACE already present in the current DACL", "Clean a fixture explicitly only after successful release and empty-journal readback; failed cleanup retains the fixture and journal"],
+      "lost_fixture": "C:/Users/dasdk/AppData/Local/Temp/wiki-agy-acl-test-rx95drpv",
+      "retired_job": "Local\\wiki-agent-session-9fe695d8d3b94b19878f67003271f76b",
+      "job_empty_confirmed": true,
+      "private_record": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/leases.json",
+      "private_record_sha256": "59e07179d064a670b5236ddfba35804ebae0afbde8754aaa440ade08aeb7f48a",
+      "affected_objects": ["C:/Users/dasdk", "C:/Users/dasdk/AppData", "C:/Users/dasdk/AppData/Local", "C:/Users/dasdk/AppData/Local/Temp"],
+      "safe_recovery": "Removed exactly one known retired launch-SID deny ACE from each identified object after confirming the job was empty. Readback retained all other ACEs, object identities, inheritance, owner and group. Ordinary app effective access remained FILE_ALL_ACCESS on all four objects.",
+      "unresolved": "The deleted journal held the original provenance of shared OWNER RIGHTS READ_CONTROL and original-owner READ_CONTROL|WRITE_DAC entries. Those entries remain rather than being guessed away. Exact pre-test descriptors cannot be certified from surviving evidence.",
+      "launch_behavior": "The private incident record names all affected objects and blocks new and resumed agy dispatch. It stores ACL recovery metadata, not profile contents or credentials."
+    },
+    "proof_limits": [
+      "No agy process, session/prompt, message, delegation or paid workflow was dispatched by these Windows fixtures",
+      "These lease primitives are not yet the production documented-worker launcher; real native hook admission, independent web and connector refusal, full executor operations and Windows-app workflows remain open",
+      "Planning remains one of two attempts used; its remaining Windows-app attempt is untouched"
+    ],
+    "checks": [
+      {"command": "python -m pytest -q tool/test_antigravity.py", "result": "46 passed in 65.94s (0:01:05)"},
+      {"command": "python -m ruff check tool laya", "result": "All checks passed!"},
+      {"command": "git diff --check", "result": "No whitespace errors"}
+    ],
+    "references": [
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntsetsecurityobject",
+      "https://learn.microsoft.com/en-us/windows/win32/secauthz/security-descriptor-control",
+      "https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setsecurityinfo"
+    ]
   },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},

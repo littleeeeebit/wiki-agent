@@ -5,9 +5,13 @@ import io
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import uuid
+from pathlib import Path
 from email.message import Message
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -16,6 +20,373 @@ import pytest
 
 import apply
 from agent import ChatSession, antigravity
+
+
+@pytest.fixture
+def acl_fixture():
+    if os.name != "nt":
+        pytest.skip("Windows file security and restricted tokens")
+    from agent.antigravity_windows import Leases
+    base = Path(tempfile.mkdtemp(prefix="wiki-agy-acl-test-", dir=Path(os.environ["LOCALAPPDATA"]) / "Temp"))
+    manager = Leases(base / "journal")
+    try:
+        yield manager, base
+    finally:
+        if manager.file.exists():
+            for lease in list(manager.read()["leases"]):
+                manager.release(lease, retired=True)
+            assert manager.read() == {"version": 1, "leases": {}, "objects": {}}
+        assert base.resolve() == base
+        assert base.resolve().parent == (Path(os.environ["LOCALAPPDATA"]) / "Temp").resolve()
+        assert base.name.startswith("wiki-agy-acl-test-")
+        shutil.rmtree(base)
+
+
+def launch_sid():
+    return "S-1-5-21-" + "-".join(str(int.from_bytes(uuid.uuid4().bytes[:4], "little")) for _ in range(4))
+
+
+def acl_snapshot(manager, path):
+    with manager.win.handle(path) as handle:
+        return manager.win.snapshot(handle)
+
+
+def restricted_helper(manager, token, job, base, root):
+    """A real restricted primary token, suspended until assignment to the lifetime job."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    class Startup(c.Structure):
+        _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
+                    ("position", w.DWORD * 4), ("characters", w.DWORD * 2), ("fill", w.DWORD),
+                    ("flags", w.DWORD), ("show", w.WORD), ("reserved_size", w.WORD),
+                    ("reserved_data", c.c_void_p), ("stdin", w.HANDLE), ("stdout", w.HANDLE), ("stderr", w.HANDLE)]
+    class Information(c.Structure):
+        _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("pid", w.DWORD), ("tid", w.DWORD)]
+    api, kernel = manager.win.a, manager.win.k
+    api.CreateProcessAsUserW.argtypes = [w.HANDLE, w.LPCWSTR, w.LPWSTR, c.c_void_p, c.c_void_p, w.BOOL,
+                                        w.DWORD, c.c_void_p, w.LPCWSTR, c.c_void_p, c.c_void_p]
+    kernel.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    kernel.ResumeThread.argtypes = [w.HANDLE]
+    kernel.GetExitCodeProcess.argtypes = [w.HANDLE, c.c_void_p]
+    report = base / "helper.json"
+    code = r'''
+import ctypes as c,json,sys
+from pathlib import Path
+from ctypes import wintypes as w
+root,report=map(Path,sys.argv[1:])
+api=c.WinDLL('advapi32',use_last_error=True)
+api.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes=[w.LPCWSTR,w.DWORD,c.c_void_p,c.c_void_p]
+api.SetFileSecurityW.argtypes=[w.LPCWSTR,w.DWORD,c.c_void_p]
+sd=c.c_void_p()
+assert api.ConvertStringSecurityDescriptorToSecurityDescriptorW('D:P(A;;FA;;;WD)',1,c.byref(sd),None)
+result={}
+try:
+    (root/'protected'/'sentinel.txt').read_bytes()
+    result['read']='allowed'
+except OSError as exc: result['read']=exc.errno
+result['dacl_error']=0 if api.SetFileSecurityW(str(root),4,sd) else c.get_last_error()
+result['input_read']=(report.parent/'launch-input').read_text(encoding='utf-8')
+try:
+    (report.parent/'launch-input').write_text('forbidden',encoding='utf-8')
+    result['input_write']='allowed'
+except OSError as exc: result['input_write']=exc.errno
+try:
+    (root/'protected'/'sentinel.txt').write_bytes(b'forbidden')
+    result['write']='allowed'
+except OSError as exc: result['write']=exc.errno
+try:
+    (report.parent/'journal').rename(report.parent/'stolen-journal')
+    result['journal_replace']='allowed'
+except OSError as exc: result['journal_replace']=exc.errno
+report.write_text(json.dumps(result),encoding='utf-8')
+'''
+    startup, information = Startup(), Information()
+    startup.cb, startup.flags = c.sizeof(Startup), 1
+    argv = [sys.executable, "-I", "-S", "-c", code, str(root), str(report)]
+    manager.win.check(api.CreateProcessAsUserW(token, sys.executable, c.create_unicode_buffer(subprocess.list2cmdline(argv)),
+                                               None, None, False, 0x08000004, None, str(base),
+                                               c.byref(startup), c.byref(information)))
+    try:
+        manager.win.check(kernel.AssignProcessToJobObject(job, information.process))
+        assert kernel.ResumeThread(information.thread) == 1
+        assert kernel.WaitForSingleObject(information.process, 30000) == 0
+        code = w.DWORD()
+        manager.win.check(kernel.GetExitCodeProcess(information.process, c.byref(code)))
+        assert code.value == 0
+        return json.loads(report.read_text(encoding="utf-8"))
+    finally:
+        kernel.CloseHandle(information.thread)
+        kernel.CloseHandle(information.process)
+
+
+@pytest.mark.parametrize("existing_owner_rights", [False, True])
+def test_acl_lease_denies_owner_dacl_escape_and_preserves_descendants(acl_fixture, existing_owner_rights):
+    from agent.antigravity_windows import ALL, OWNER_RIGHTS, RC, WD, WO
+    manager, base = acl_fixture
+    root, verification = base / "checkout", base / "verification"
+    root.mkdir()
+    verification.mkdir()
+    immutable = base / "launch-input"
+    immutable.write_text("fixed", encoding="utf-8")
+    child = root / "protected"
+    manager.win.private_directory(child)
+    sentinel = child / "sentinel.txt"
+    sentinel.write_bytes(b"original-731")
+    with manager.win.handle(root) as handle:
+        aces = [manager.win.ace(manager.win.user, ALL if existing_owner_rights else ALL & ~(WD | WO)),
+                manager.win.ace("S-1-1-0", RC | 0x89)]
+        inherited = bytearray.fromhex(manager.win.ace("S-1-5-32-545", RC | 0x89))
+        inherited[1] = 0x10
+        aces.append(inherited.hex())
+        if existing_owner_rights:
+            aces.append(manager.win.ace(OWNER_RIGHTS, RC))
+        manager.win.set_aces(handle, aces)
+    before, descendant = acl_snapshot(manager, root), acl_snapshot(manager, child)
+    assert manager.win.access(before, before["aces"]) & WD
+    sid = launch_sid()
+    with manager.win.restricted_token(sid) as token, manager.win.lifetime() as (job_name, job):
+        lease = manager.acquire(sid, job_name, [(root, ALL, True), (verification, ALL, True),
+                                               (immutable, 0x1200a9, False)], token=token)
+        originals = [(e["path"], e["original"]) for e in manager.read()["objects"].values()]
+        try:
+            restored_access = subprocess.run([sys.executable, "-c",
+                "from agent.antigravity_windows import Windows; import sys; "
+                "x=Windows(); "
+                "\nwith x.handle(sys.argv[1]) as handle: print('reopened')", str(root)],
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent)},
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            assert restored_access.returncode == 0, restored_access.stderr
+            assert restored_access.stdout.strip() == "reopened"
+            assert restricted_helper(manager, token, job, base, root) == {
+                "read": 13, "dacl_error": 5, "write": 13, "journal_replace": 13,
+                "input_read": "fixed", "input_write": 13}
+            assert sentinel.read_bytes() == b"original-731"
+            assert acl_snapshot(manager, child) == descendant
+            current = acl_snapshot(manager, root)
+            assert manager.win.access(current, current["aces"]) == manager.win.access(before, before["aces"])
+            with pytest.raises(RuntimeError, match="Retire"):
+                manager.release(lease, retired=False)
+        finally:
+            manager.release(lease, retired=True)
+    for path, original in originals:
+        assert acl_snapshot(manager, path) == original
+    assert acl_snapshot(manager, child) == descendant
+
+
+@pytest.mark.parametrize("phase", ["acquire_before", "acquire", "active", "release_before", "release"])
+def test_acl_journal_recovers_a_killed_app_without_weakening_a_live_role(acl_fixture, phase):
+    from contextlib import ExitStack
+    from agent.antigravity_windows import ALL
+    manager, base = acl_fixture
+    root = base / "checkout"
+    root.mkdir()
+    original = acl_snapshot(manager, root)
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent)}
+    code = '''
+import sys
+from pathlib import Path
+from agent.antigravity_windows import Leases,ALL
+m=Leases(Path(sys.argv[1]));root=Path(sys.argv[2]);phase=sys.argv[3];stage='acquire'
+def ready():
+    print('ready',flush=True)
+    sys.stdin.read(1)
+real=m.win.set_aces
+def write(handle,aces):
+    if Path(m.win.paths[handle])==root and phase==stage+'_before':
+        ready()
+    real(handle,aces)
+    if Path(m.win.paths[handle])==root and stage==phase:
+        ready()
+m.win.set_aces=write
+with m.win.restricted_token(sys.argv[4]) as token,m.win.lifetime() as (name,job):
+    lease=m.acquire(sys.argv[4],name,[(root,ALL,True)],token=token)
+    if phase=='active': ready()
+    stage='release'
+    m.release(lease,retired=True)
+'''
+    child = subprocess.Popen([sys.executable, "-c", code, str(manager.directory), str(root), phase, launch_sid()],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, encoding="utf-8", errors="replace", env=env)
+    ready = queue.Queue()
+    threading.Thread(target=lambda: ready.put(child.stdout.readline()), daemon=True).start()
+    with ExitStack() as stack:
+        live = None
+        try:
+            assert ready.get(timeout=30) == "ready\n"
+            originals = [(e["path"], e["original"]) for e in manager.read()["objects"].values()]
+            if phase == "active":
+                manager.recover()
+                assert len(manager.read()["leases"]) == 1
+                sid = launch_sid()
+                token = stack.enter_context(manager.win.restricted_token(sid))
+                name, _ = stack.enter_context(manager.win.lifetime())
+                live = manager.acquire(sid, name, [(root, ALL, True)], token=token)
+            child.kill()
+            _, stderr = child.communicate(timeout=10)
+            assert not stderr
+            recovery = '''
+import sys
+from pathlib import Path
+from agent.antigravity_windows import Leases
+m=Leases(Path(sys.argv[1]));m.recover();m.recover();print(len(m.read()['leases']))
+'''
+            result = subprocess.run([sys.executable, "-c", recovery, str(manager.directory)], env=env,
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            assert result.returncode == 0, result.stderr
+            assert result.stdout.strip() == ("1" if live else "0")
+            if live:
+                current = acl_snapshot(manager, root)
+                assert manager.win.access(current, current["aces"], token) & ALL == 0
+                manager.release(live, retired=True)
+            for path, snapshot in originals:
+                assert acl_snapshot(manager, path) == snapshot
+            assert acl_snapshot(manager, root) == original
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.communicate(timeout=10)
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_acl_leases_overlap_and_preserve_a_later_acl_edit(acl_fixture, order):
+    from contextlib import ExitStack
+    from agent.antigravity_windows import ALL, RC, WD
+    manager, base = acl_fixture
+    root = base / "checkout"
+    root.mkdir()
+    owner_access = manager.win.ace(manager.win.user, RC | WD)
+    with manager.win.handle(root) as handle:
+        manager.win.set_aces(handle, [manager.win.ace(manager.win.user, ALL), owner_access])
+    original = acl_snapshot(manager, root)
+    later = manager.win.ace("S-1-5-21-1-2-3-4455", RC)
+    with ExitStack() as stack:
+        leases, tokens = [], []
+        for _ in range(2):
+            sid = launch_sid()
+            token = stack.enter_context(manager.win.restricted_token(sid))
+            name, _ = stack.enter_context(manager.win.lifetime())
+            leases.append(manager.acquire(sid, name, [(root, ALL, True)], token=token))
+            tokens.append(token)
+        assert acl_snapshot(manager, root)["aces"].count(owner_access) == 1
+        with manager.win.handle(root) as handle:
+            manager.win.set_aces(handle, manager.win.snapshot(handle)["aces"] + [later])
+        manager.release(leases[order[0]], retired=True)
+        manager.recover()
+        current = acl_snapshot(manager, root)
+        assert current["aces"].count(owner_access) == 1
+        assert manager.win.access(current, current["aces"], tokens[order[1]]) & ALL == 0
+        manager.release(leases[order[1]], retired=True)
+    expected = {**original, "aces": original["aces"] + [later]}
+    assert acl_snapshot(manager, root) == expected
+
+
+def test_acl_partial_acquisition_unwinds_and_replacement_blocks_both_launch_paths(acl_fixture, monkeypatch):
+    from agent import antigravity_windows as native
+    manager, base = acl_fixture
+    root = base / "checkout"
+    root.mkdir()
+    original = acl_snapshot(manager, root)
+    sid = launch_sid()
+    with manager.win.restricted_token(sid) as token, manager.win.lifetime() as (name, _):
+        verification = base / "verification"
+        verification.mkdir()
+        original_write = manager.win.set_aces
+        def fail_second_object(handle, aces):
+            if Path(manager.win.paths[handle]) == verification:
+                raise OSError("fixture acquisition failure")
+            original_write(handle, aces)
+        with monkeypatch.context() as failing:
+            failing.setattr(manager.win, "set_aces", fail_second_object)
+            with pytest.raises(OSError, match="fixture acquisition failure"):
+                manager.acquire(sid, name, [(root, native.ALL, True), (verification, native.ALL, True)], token=token)
+        assert manager.read() == {"version": 1, "leases": {}, "objects": {}}
+        assert acl_snapshot(manager, root) == original
+        lease = manager.acquire(sid, name, [(root, native.ALL, True)], token=token)
+        moved = base / "moved"
+        root.rename(moved)
+        root.mkdir()
+        replacement = acl_snapshot(manager, root)
+        monkeypatch.setattr(native, "journal_directory", lambda: manager.directory)
+        try:
+            for resume in (None, "old-thread"):
+                chat = ChatSession(root, model="agy:gemini-example", resume=resume)
+                try:
+                    with pytest.raises(native.RecoveryError, match="replaced"):
+                        chat._spawn()
+                finally:
+                    chat.close()
+            assert acl_snapshot(manager, root) == replacement
+            assert lease in manager.read()["leases"]
+        finally:
+            root.rmdir()
+            moved.rename(root)
+            manager.release(lease, retired=True)
+
+
+def test_acl_lease_rejects_the_wrong_launch_identity_before_mutation(acl_fixture):
+    from agent.antigravity_windows import ALL, RecoveryError
+    manager, base = acl_fixture
+    root = base / "checkout"
+    root.mkdir()
+    original = acl_snapshot(manager, root)
+    with manager.win.restricted_token(launch_sid()) as token, manager.win.lifetime() as (name, _):
+        with pytest.raises(RecoveryError, match="identity"):
+            manager.acquire(launch_sid(), name, [(root, ALL, True)], token=token)
+    assert acl_snapshot(manager, root) == original
+    assert manager.read() == {"version": 1, "leases": {}, "objects": {}}
+
+
+def test_acl_lease_waits_for_the_entire_lifetime_job_before_release(acl_fixture):
+    from agent.antigravity_windows import ALL, RecoveryError
+    from common import process
+    manager, base = acl_fixture
+    root = base / "checkout"
+    root.mkdir()
+    original = acl_snapshot(manager, root)
+    sid = launch_sid()
+    with manager.win.restricted_token(sid) as token, manager.win.lifetime() as (name, job):
+        lease = manager.acquire(sid, name, [(root, ALL, True)], token=token)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                 creationflags=subprocess.CREATE_NO_WINDOW | process.SUSPENDED)
+        try:
+            manager.win.check(manager.win.k.AssignProcessToJobObject(job, int(child._handle)))
+            process.resumed(child)
+            with pytest.raises(RecoveryError, match="still has processes"):
+                manager.release(lease, retired=True)
+            assert lease in manager.read()["leases"]
+            current = acl_snapshot(manager, root)
+            assert manager.win.access(current, current["aces"], token) & ALL == 0
+        finally:
+            child.kill()
+            child.wait(timeout=10)
+        manager.release(lease, retired=True)
+    assert acl_snapshot(manager, root) == original
+
+
+@pytest.mark.parametrize("invalid, symptom", [(None, "missing provenance"), (b"[]", "Invalid ACL"), (b"{", "Cannot read ACL")])
+def test_acl_recovery_incident_keeps_its_record_and_blocks_new_and_resumed_dispatch(acl_fixture, monkeypatch, invalid, symptom):
+    from agent import antigravity_windows as native
+    manager, base = acl_fixture
+    with manager.locked():
+        empty = manager.read()
+        manager.save({**empty, "blocked": {"reason": "fixture missing provenance", "objects": [{"path": str(base)}]}})
+        if invalid is not None:
+            manager.file.write_bytes(invalid)
+    recorded = manager.file.read_bytes()
+    monkeypatch.setattr(native, "journal_directory", lambda: manager.directory)
+    try:
+        for resume in (None, "previous-thread"):
+            chat = ChatSession(base, model="agy:gemini-example", resume=resume)
+            try:
+                with pytest.raises(native.RecoveryError, match=symptom):
+                    chat._spawn()
+            finally:
+                chat.close()
+        assert str(base) in native.recover()
+        assert manager.file.read_bytes() == recorded
+    finally:
+        with manager.locked():
+            manager.save(empty)
 
 
 @pytest.fixture
@@ -382,7 +753,9 @@ def test_http_read_finishing_after_retirement_discards_its_result(tmp_path, http
 
 
 @pytest.mark.parametrize("resume", [None, "saved-agy-session"])
-def test_no_gemini_selection_can_fall_through_to_claude_before_enforcement_is_proven(tmp_path, resume):
+def test_no_gemini_selection_can_fall_through_to_claude_before_enforcement_is_proven(tmp_path, resume, monkeypatch):
+    from agent import antigravity_windows as native
+    monkeypatch.setattr(native, "journal_directory", lambda: tmp_path / "no-recovery-record")
     chat = ChatSession(tmp_path, model="agy:gemini-example", resume=resume)
     with pytest.raises(RuntimeError, match="ACP"):
         chat.ensure()
