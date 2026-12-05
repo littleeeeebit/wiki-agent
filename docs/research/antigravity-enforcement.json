@@ -171,6 +171,21 @@
     "planning_attempts_consumed": 1,
     "additional_app_planning_attempt_used": false
   },
+  "owner_disposition": {
+    "person_choice": "Keep revision 4 (Recommended)",
+    "governing_revision": 4,
+    "cli_version": "1.5.24",
+    "status": "Blocked; feature acceptance remains incomplete",
+    "scope": "Every Gemini role, for both new and resumed sessions",
+    "dispatch_enabled": false,
+    "different_build_evaluation_authorized": false,
+    "global_permission_baseline": "Keep the four authorized values already applied",
+    "open_acceptance": "Signed-in restricted launch, independent denial of operations outside the executor, and all dependent executor and app acceptance items",
+    "planning_attempts_consumed": 1,
+    "planning_authorized_run_cap": 2,
+    "remaining_app_planning_attempt": "Preserved; only the normal Windows-app entry point after enforcement proof, with automatic replay disabled",
+    "activation_condition": "The supported build demonstrates CLI-owned sign-in with private runtime storage and independent denial of operations outside the process-bound executor"
+  },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},
     {"id": "next-task", "attempts": 0, "state": "pending"},
