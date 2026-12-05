@@ -883,6 +883,25 @@
       "planning_attempt_cap": 2,
       "remaining_attempt": "Reserved exclusively for normal Windows-app planning after enforcement proof"
     },
+    "documented_mechanism_recheck": {
+      "checked_on": "2026-12-05",
+      "method": "Read public official CLI ACP, editor ACP authentication, CLI troubleshooting and command reference documentation; no provider process or model prompt was started",
+      "sources": [
+        "https://antigravity.google/docs/cli/acp/",
+        "https://antigravity.google/docs/ide/extensions/acp/",
+        "https://antigravity.google/docs/cli/troubleshooting/",
+        "https://antigravity.google/docs/cli/reference/"
+      ],
+      "observations": [
+        "ACP documentation describes reusing CLI-cached credentials and interactive personal Google sign-in; the documented --login flag requires an interactive code flow.",
+        "Troubleshooting identifies Windows Credential Manager as the Windows credential facility. This does not establish the cause of the recorded restricted-token authentication failure.",
+        "The reviewed documentation did not identify a 1.5.24 mechanism for retaining the existing CLI-owned subscription login under the final candidate token while preserving the required kernel-object denials. API-key and application-default-credential alternatives do not satisfy this task's account and billing contract."
+      ],
+      "conclusion": "No qualifying documented mechanism was identified in this check. Retain the author's stop and the owner's settled current-account decision; this documentation check does not prove that no such mechanism exists.",
+      "new_session_dispatch_enabled": false,
+      "resumed_session_dispatch_enabled": false,
+      "inference_attempts_consumed": 0
+    },
     "implementation": [
       "tool/agent/antigravity_windows.py:Windows.launch_token",
       "tool/agent/antigravity_windows.py:Windows.suspended",
