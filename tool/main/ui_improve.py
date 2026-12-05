@@ -277,40 +277,35 @@ def installed(repo: Path, path: Path) -> None:
         src, dst = repo / parent / "node_modules", path / parent / "node_modules"
         if src.is_dir() and not dst.exists():
             shutil.copytree(src, dst, symlinks=False)
-    for link in targets(path):
-        if not link.exists():   # a real folder from before the cache is left as it is
-            shared = CARGO / repo.name / ("--".join(link.parent.relative_to(path).parts) or "root")
-            shared.mkdir(parents=True, exist_ok=True)
-            if os.name == "nt":
-                import _winapi
-                _winapi.CreateJunction(str(shared), str(link))
-            else:
-                link.symlink_to(shared, target_is_directory=True)
+    for target, kept in targets(repo, path):
+        if not target.exists():
+            with contextlib.suppress(OSError):   # absent, or another worktree holds it: this one builds from scratch
+                kept.rename(target)
 
 
-def targets(path: Path) -> list[Path]:
-    """The Cargo build folder `target` beside each tracked `Cargo.lock` of the worktree `path`. Each is a link to
-    the project's shared folder under `CARGO` (`installed`), so only the first worktree compiles the dependencies: on
-    2026-12-06 a candidate of video-translate-overlay-2 compiled its whole crate from an empty `target` past
-    `oneshot_look.READY_SECONDS`. Not `CARGO_TARGET_DIR`: its `scripts/live.mjs` runs `target/debug/vto-web.exe`."""
+def targets(repo: Path, path: Path) -> list[tuple[Path, Path]]:
+    """`(target, kept)`: the Cargo build folder beside each tracked `Cargo.lock` of the worktree `path`, and where it
+    waits under `CARGO` between worktrees. A worktree takes it by a rename as it is made (`installed`) and gives it
+    back as it goes (`dropped`), so only the first compiles the dependencies, and one worktree at a time owns it: no
+    two builds or apps share a binary. On 2026-12-06 a candidate of video-translate-overlay-2 compiled its whole crate
+    from an empty `target` past `oneshot_look.READY_SECONDS`. Not `CARGO_TARGET_DIR`: its `scripts/live.mjs` runs
+    `target/debug/vto-web.exe`. A list that cannot be read is empty: the folder is then only rebuilt."""
 
-    listed = specs.sh(["git", "ls-files", "--", "Cargo.lock", "*/Cargo.lock"], path, 60)
-    if listed.returncode:
-        raise refactor.Stop("worktree", f"`{path}` 의 파일 목록을 읽지 못했다 — {listed.stderr[-300:]}")
-    return [path / Path(p).parent / "target" for p in listed.stdout.splitlines()]
+    listed = specs.sh(["git", "ls-files", "-z", "--", "Cargo.lock", "*/Cargo.lock"], path, 60)
+    parents = [Path(p).parent for p in listed.stdout.split("\0") if p] if listed.returncode == 0 else []
+    return [(path / p / "target", CARGO / repo.name / ("--".join(p.parts) or "root")) for p in parents]
 
 
 def dropped(repo: Path, path: Path) -> None:
-    """The worktree `path` removed, each shared build folder's link first: a forced worktree removal follows a
-    junction and would empty the shared folder."""
-
-    from common import build_cache
+    """The worktree `path` removed, each Cargo build folder given back first (`targets`)."""
 
     if not path.exists():
         return
-    for link in targets(path):
-        if build_cache.linked(link):
-            build_cache.unlinked(link)
+    for target, kept in targets(repo, path):
+        if target.is_dir() and not target.is_symlink() and not kept.exists():
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):   # a file still held, or another drive: it goes with the worktree
+                target.rename(kept)
     specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
 
 
@@ -376,10 +371,6 @@ def opened(w: Worker, path: Path, command: str):
 
     from playwright.sync_api import sync_playwright
 
-    from . import ui_live
-
-    if targets(path):   # its build would overwrite the binary a live app of another worktree runs from the shared folder
-        ui_live.elsewhere(w.repo, path)
     try:
         with tempfile.TemporaryDirectory() as data, sync_playwright() as p:
             browser = p.chromium.launch(headless=False)

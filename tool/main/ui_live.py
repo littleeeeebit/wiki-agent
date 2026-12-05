@@ -54,15 +54,6 @@ def stop(rid: str | None = None, cid: int | None = None) -> None:
         stopping(rid, cid)
 
 
-def elsewhere(repo: Path, path: Path) -> None:
-    """The live dev server stopped if it is `repo`'s and runs from a worktree other than `path`."""
-
-    with _lock:
-        entry = _now
-    if entry and entry["repo"] == repo and ui_candidates.place(repo, entry["rid"], {"id": entry["cid"]}) != path:
-        stop(entry["rid"], entry["cid"])
-
-
 def stopping(rid: str | None = None, cid: int | None = None) -> None:
     global _now
     with _lock:
@@ -280,7 +271,7 @@ def start(rid: str, cid: int, request: Request) -> dict:
     run, item = ui_candidates.finished(repo, rid, cid)
     if (run.get("candidates") or {}).get("adopted"):
         raise HTTPException(409, "채택한 진단의 후보는 띄우지 않는다")
-    entry = {"repo": repo, "rid": rid, "cid": cid, "state": "starting", "url": "", "detail": "", "seen": time.monotonic(),
+    entry = {"rid": rid, "cid": cid, "state": "starting", "url": "", "detail": "", "seen": time.monotonic(),
              "stop": threading.Event(), "parent": request.headers.get("origin") or ""}
     entry["thread"] = threading.Thread(target=served, args=(entry, repo, run, item), daemon=True,
                                        name=f"ui-live-{rid}-{cid}")

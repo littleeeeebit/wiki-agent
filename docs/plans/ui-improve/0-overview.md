@@ -88,9 +88,9 @@ Step 1 shoots `as launched` only and takes no seed, so nothing writes into the
 project's data. The app runs from a detached worktree of the base commit with a
 copy of the checkout's installed `node_modules`, so whatever the app writes
 there, a dev server's cache included, stays out of the checkout. Beside each tracked `Cargo.lock`, the worktree's
-`target` is a link to one build folder per project under this app's `raw/ui/cargo/`, shared by every run and
-candidate, so only the first start compiles the dependencies; a link is removed before its worktree is, and a live
-app of another worktree stops before a build that would overwrite its binary. A start that does not answer in time
+`target` is handed on between worktrees: renamed in from this app's `raw/ui/cargo/` as the worktree is made and
+back as it goes, so only the first start compiles the dependencies and one worktree at a time owns the folder; one
+made while another holds it builds from scratch. A start that does not answer in time
 says whether its command was still running or had ended. One command starts one process: a frontend whose
 backend is not started shows its offline state, and its connection errors land
 in the floor tier.
