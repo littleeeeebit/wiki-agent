@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -38,6 +39,12 @@ def provider_ready(model: str) -> str:
     who = deepseek.provider(model)
     if who == "deepseek":
         return ""
+    if who == "agy":
+        from . import onboarding
+        try:
+            return "" if onboarding.authenticated("agy") else "공식 Gemini CLI에서 로그인하세요"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return "Gemini CLI 계정 조회 실패 · PC 준비에서 실행 파일과 계정을 확인하세요"
     try:
         if setup_chat.logged_in(who):
             return ""
@@ -58,6 +65,8 @@ def checked(body: oneshot.Models) -> dict:
             models["review"] = {"model": loop.review_model(),
                                 "effort": models["review"]["effort"] or loop.settings()["review_effort"]}
         for name, role in models.items():
+            if channels.checked_agy(role["model"], role["effort"]):
+                continue
             if role["model"] and not role["model"].startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(role["model"]):
                 raise HTTPException(400, f"{name} 모델 이름을 받지 않는다: {role['model']}")
             if role["effort"] not in channels.efforts_of(role["model"]):   # an unlisted Codex model takes none

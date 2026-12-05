@@ -37,7 +37,7 @@ from common.process import SUSPENDED, contained, killed, resumed, terminated
 
 from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
-from . import antigravity, chat_busy, deepseek, read_tools
+from . import antigravity, antigravity_cli, chat_busy, deepseek, read_tools
 
 # Something opened in a browser that edits files is not a chat, it is a remote
 # shell. So `Edit` and `Write` are not on the list.
@@ -298,8 +298,12 @@ class ChatSession:
                     if self.is_codex:
                         self._quota_at = self._quota_poll_at
                     try:
-                        self.quota = (codex_usage(env=self._env, cwd=self.repo) if self.is_codex else []
-                                      if self.model == deepseek.MODEL else claude_usage(env=self._env))
+                        if self.is_codex:
+                            self.quota = codex_usage(env=self._env, cwd=self.repo)
+                        elif deepseek.provider(self.model) == "agy":
+                            self.quota = antigravity_cli.quota()
+                        else:
+                            self.quota = [] if self.model == deepseek.MODEL else claude_usage(env=self._env)
                         self._quota_at = time.monotonic()
                         self._quota_error = ""
                     except Exception:
@@ -836,6 +840,7 @@ class ChatSession:
         if deepseek.provider(model) != deepseek.provider(self.model):
             # Another provider's transcript and limits: neither carries, and the next status polls at once.
             self.session_id, self.quota, self._quota_at, self._quota_poll_at, self._quota_error = None, [], 0.0, 0.0, ""
+            self.usage, self._resume, self._lost = {}, None, None
         self.model = model or None
         self.effort = effort or None
         self.fast = fast

@@ -493,6 +493,8 @@ def requested(model: str, effort: str) -> dict:
     """A model and effort a request sets, checked: 400 for one that cannot run, 503 when the Codex list
     cannot be read."""
 
+    if channels.checked_agy(model, effort):
+        return {"model": model, "effort": effort}
     models = channels.MODELS
     if model.startswith("codex:"):
         try:
@@ -517,8 +519,11 @@ def options() -> dict:
     """Everything the screen can choose between."""
 
     codex, error, pending = channels.codex_models_seen()   # never a wait on Codex (`CodexServer` waits minutes)
+    from . import onboarding
+    agy, agy_error, agy_pending = channels.agy_catalog.read() if onboarding.agy_selected() else ([], "", False)
     return {"packaged": PACKAGED, "projects": channels.projects(),
-            "models": channels.MODELS + codex, "efforts": channels.EFFORTS,
+            "models": channels.MODELS + codex + (agy or []), "efforts": channels.EFFORTS,
+            "agy_error": agy_error, "agy_pending": agy_pending,
             "codex_error": f"Codex 모델 목록을 불러오지 못했습니다: {error}" if error else "", "codex_pending": pending}
 
 

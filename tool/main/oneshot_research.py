@@ -277,7 +277,9 @@ def get_settings() -> dict:
 
 @router.post("/api/oneshot/research/settings")
 def set_settings(body: Settings) -> dict:
-    for model in (body.deep_model.strip(), body.rebut_model.strip()):
+    for model, effort in ((body.deep_model.strip(), body.deep_effort), (body.rebut_model.strip(), body.rebut_effort)):
+        if channels.checked_agy(model, effort):
+            continue
         if model and not model.startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(model):
             raise HTTPException(400, "그런 모델 이름은 받지 않는다")
     loop.store(deep_model=body.deep_model.strip(), deep_effort=body.deep_effort,

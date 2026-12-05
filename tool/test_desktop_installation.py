@@ -392,9 +392,9 @@ def test_agy_setup_retains_selected_build_across_path_updates(setup, tmp_path, m
     installed.write_bytes(b"new release")
     previous = tmp_path / "agy.exe.123.old"
     previous.write_bytes(b"approved release")
-    monkeypatch.setattr(onboarding, "AGY_SHA256", hashlib.sha256(previous.read_bytes()).hexdigest())
+    monkeypatch.setattr(onboarding.antigravity_cli, "BUILD_SHA256", hashlib.sha256(previous.read_bytes()).hexdigest())
     monkeypatch.setattr(shutil, "which", lambda name: str(installed))
-    assert onboarding.agy_executable(None) == previous
+    assert onboarding.antigravity_cli.executable(None) == previous
     configured = client.post("/api/onboarding/configure", json={"agents": ["codex"], "agy_path": str(previous)})
     assert configured.status_code == 200 and configured.json()["agy_path"] == str(previous)
     assert client.get("/api/onboarding").json()["agy_path"] == str(previous)
@@ -403,7 +403,7 @@ def test_agy_setup_retains_selected_build_across_path_updates(setup, tmp_path, m
     assert json.loads((data / "onboarding.json").read_bytes())["agents"] == ["codex"]
     previous.write_bytes(b"another release")
     with pytest.raises(ValueError, match="1.5.24"):
-        onboarding.agy_executable(str(previous))
+        onboarding.antigravity_cli.executable(str(previous))
 
 
 @pytest.mark.parametrize("content", [b"{", b"[]", b"null", b"\xff", b'{"fixture_private":"fixture-secret",'])

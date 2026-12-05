@@ -847,7 +847,7 @@ def set_settings(body: SurveySettings) -> dict:
     if not 10_000 <= body.survey_tokens <= 50_000_000 or not 1 <= body.survey_minutes <= 24 * 60:
         raise HTTPException(400, "토큰 한도는 1만–5천만, 시간 한도는 1–1440분")
     model = body.survey_model.strip()
-    if model and not model.startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(model):
+    if model and not channels.checked_agy(model, body.survey_effort) and not model.startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(model):
         raise HTTPException(400, "그런 모델 이름은 받지 않는다")
     try:
         allowed = channels.efforts_of(model)

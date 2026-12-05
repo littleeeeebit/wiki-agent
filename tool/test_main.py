@@ -348,6 +348,13 @@ def test_provider_switch_and_config_validation(tmp_path):
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "codex"}).status_code == 200
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "codex"}).status_code == 400
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "codex:missing"}).status_code == 400
+        from main import onboarding
+        with patch.object(onboarding, "selected", return_value=["agy"]), \
+             patch.object(chat_channels.antigravity_cli, "models", return_value=[{"id": "agy:gemini-fixture"}]):
+            pick = {"repo": "sample", "model": "agy:gemini-fixture"}
+            assert web.post("/api/config/wiki", json=pick).json()["model"] == pick["model"]
+            assert web.post("/api/config/wiki", json={**pick, "effort": "high"}).status_code == 400
+            assert web.post("/api/config/wiki", json={**pick, "model": "agy:missing"}).status_code == 400
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "codex:another-model", "effort": "max"}).status_code == 400
         response = web.post("/api/config/wiki", json={"repo": "sample", "model": "codex:test-model", "effort": "max"})
         assert response.status_code == 200 and not response.json()["kept"] and not response.json()["switched"]

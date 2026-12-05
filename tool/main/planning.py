@@ -145,6 +145,8 @@ def checked(body: Plan) -> None:
     for name, role in (("planner", body.roles.planner), ("reviser", body.roles.reviser),
                        ("reviewer", body.roles.reviewer)):
         model = role.model.strip()
+        if channels.checked_agy(model, role.effort.strip()):
+            continue
         if model and not model.startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(model):
             raise HTTPException(400, f"{name} 모델 이름을 받지 않는다")
         if role.effort.strip() and not EFFORT.fullmatch(role.effort.strip()):

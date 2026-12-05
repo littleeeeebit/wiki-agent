@@ -536,7 +536,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
            "WIKI_VERIFICATION_BROWSER": local.get("browser_tool", "")} if verify_dir is not None else {}
     with _lock:
         chat = _cells.get(key)
-    if (chat is not None and chat.is_codex == model.startswith("codex:")
+    if (chat is not None and deepseek.of(chat) == deepseek.provider(model)
             and getattr(chat, "verification", None) == verify_dir
             and all(chat._env.get(k) == v for k, v in env.items())):
         chat.reconfigure(model, effort)
@@ -3329,7 +3329,7 @@ def set_settings(body: Settings) -> dict:
     if not 1 <= body.rounds <= 50 or not 1 <= body.concurrent <= 10:
         raise HTTPException(400, "라운드 상한은 1–50, 동시 실행은 1–10")
     model = body.review_model.strip()
-    if model and not model.startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(model):
+    if model and not channels.checked_agy(model, body.review_effort) and not model.startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(model):
         raise HTTPException(400, "그런 모델 이름은 받지 않는다")
     # Checked against the model it will run on: an effort that model does not
     # take was saved, and every review round then failed on it.

@@ -27,7 +27,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from agent import OUTPUT_LIMIT, claude_usage, codex_usage, deepseek, output_of
+from agent import OUTPUT_LIMIT, antigravity_cli, claude_usage, codex_usage, deepseek, output_of
 from .agent_session import ChatSession
 from common.process import Halt, background_options
 from common.paths import RAW
@@ -106,7 +106,7 @@ def known(path: str) -> Path:
 
 
 @router.get("/api/providers/{provider}/usage")
-def provider_usage(provider: Literal["claude", "codex"], path: str = "") -> dict:
+def provider_usage(provider: Literal["claude", "codex", "agy"], path: str = "") -> dict:
     if path:
         known(path)
         chat = _sessions.get(path)
@@ -116,7 +116,8 @@ def provider_usage(provider: Literal["claude", "codex"], path: str = "") -> dict
         cached = _provider_usage.get(provider)
         if not cached or time.monotonic() - cached["at"] >= (60 if provider == "codex" else 300):
             try:
-                data = {"quota": codex_usage() if provider == "codex" else claude_usage(), "error": ""}
+                read_quota = {"claude": claude_usage, "codex": codex_usage, "agy": antigravity_cli.quota}[provider]
+                data = {"quota": read_quota(), "error": ""}
             except Exception as exc:
                 errorlog.record("provider-usage", exc, provider=provider)
                 data = {"quota": [], "error": "계정 사용량을 받지 못했다"}
@@ -126,14 +127,17 @@ def provider_usage(provider: Literal["claude", "codex"], path: str = "") -> dict
 
 @router.get("/api/providers/usage")
 def all_provider_usage() -> dict:
-    from . import loop, query
+    from . import loop, onboarding, query
 
     with _lock:
         chats = list(_sessions.values()) + list(query._sessions.values())
         chats += list(loop._cells.values())
         chats += [run.chat for run in loop._review_runs.values()]
     providers = []
-    for provider in ("claude", "codex"):
+    names = ["claude", "codex"]
+    if onboarding.agy_selected() or any(deepseek.of(chat) == "agy" for chat in chats):
+        names.append("agy")
+    for provider in names:
         matching = [chat for chat in chats if deepseek.of(chat) == provider]
         if not matching:
             providers.append(provider_usage(provider))
@@ -550,7 +554,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     prompt = specs.system(path) + started_from(recall(path, 0), deepseek.provider(model))
     with _lock:
         chat = _sessions.get(key)
-        if chat is not None and chat.is_codex != model.startswith("codex:"):
+        if chat is not None and deepseek.of(chat) != deepseek.provider(model):
             _sessions.pop(key)
             chat.close()
             remember(path, "context", "CLI 변경")

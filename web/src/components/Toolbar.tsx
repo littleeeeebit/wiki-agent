@@ -97,6 +97,7 @@ export function Toolbar({ value, options, busy, onChange, showFast = false }: Pr
         onPick={(v) => pick({ effort: out(v) })}
       />
       {options?.codex_error && <p role="status" className="w-full text-xs text-destructive">{options.codex_error}</p>}
+      {options?.agy_error && <p role="status" className="w-full text-xs text-destructive">{options.agy_error}</p>}
       {options?.codex_pending && !options.models.some((m) => m.id.startsWith('codex:')) &&
         <p role="status" className="w-full text-xs text-muted-foreground">Codex 모델 목록을 불러오는 중…</p>}
       {showFast && <button type="button" role="switch" aria-label="FAST 모드" aria-checked={!!value.fast}

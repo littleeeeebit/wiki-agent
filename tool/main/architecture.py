@@ -388,11 +388,12 @@ def get_settings() -> dict:
 @router.post("/api/architecture/settings")
 def set_settings(body: Settings) -> dict:
     from . import loop, planning
-    from .channels import CLAUDE_MODEL
+    from .channels import CLAUDE_MODEL, checked_agy
     from .refactor_api import CODEX_MODEL
 
     model, effort = body.omm_model.strip(), body.omm_effort.strip()
-    if model and not (CODEX_MODEL.fullmatch(model[6:]) if model.startswith("codex:") else CLAUDE_MODEL.fullmatch(model)):
+    if model and not checked_agy(model, effort) and not (
+            CODEX_MODEL.fullmatch(model[6:]) if model.startswith("codex:") else CLAUDE_MODEL.fullmatch(model)):
         raise HTTPException(400, "구조 문서 새로 고침 모델 이름을 받지 않는다")
     if effort and not planning.EFFORT.fullmatch(effort):
         raise HTTPException(400, "추론 강도를 받지 않는다")
