@@ -110,8 +110,9 @@ def test_call_history_has_no_exhaustible_allowance_and_keeps_repeated_jobs(appro
     assert ledger.read_bytes() == before
 
 
-@pytest.mark.parametrize("outcome", ["ready", "gate-failure", "unverified", "mismatch", "missing-case", "cancelled"])
-def test_producer_owns_one_gate_and_its_junit(approved, monkeypatch, tmp_path, outcome):
+@pytest.mark.parametrize("outcome", ["ready", "gate-failure", "unverified", "mismatch", "missing-case", "cancelled",
+                                     "retry-success"])
+def test_producer_owns_one_gate_and_reuses_successful_retry_receipt(approved, monkeypatch, tmp_path, outcome):
     spec, app, ledger = approved
     head = "a" * 40
     raw = tmp_path / "cached"
@@ -175,7 +176,7 @@ def test_producer_owns_one_gate_and_its_junit(approved, monkeypatch, tmp_path, o
                 return {"ok": False, "code": None, "reason": "stopped", "tail": "", "head": head}
             save(evidence, {"build_id": candidate["build_id"], "source_sha256": frozen["source_sha256"],
                             "recovery_ledger": {"sha256": diagnostic.digest(ledger)}, "failures": [], "unverified": []})
-            if outcome == "unverified":
+            if outcome == "unverified" or (outcome == "retry-success" and events.count("node") == 1):
                 code, tail = 1, "short diagnostic failed or remains unverified; the gate was not started"
             else:
                 code = 7 if outcome == "gate-failure" else 0
@@ -198,6 +199,21 @@ def test_producer_owns_one_gate_and_its_junit(approved, monkeypatch, tmp_path, o
         assert events == ["cargo", "node", "cargo", "node"] and len(diagnostic.load(ledger)["calls"]) == 1
         return
     verdict = run_gate()
+    if outcome == "retry-success":
+        assert not verdict["ok"]
+        assert run_gate()["ok"]
+        receipts = list(app.rglob("completed.json"))
+        assert len(receipts) == 2
+        original = next(receipt for receipt in receipts if "attempts" not in receipt.parts)
+        before = original.read_bytes()
+        assert run_gate()["ok"]
+        assert original.read_bytes() == before
+        assert events == ["cargo", "node", "cargo", "node"]
+        attempt = next(receipt for receipt in receipts if "attempts" in receipt.parts)
+        save(attempt.parent / "producer/diagnostic.json", {"changed": True})
+        with pytest.raises(ValueError, match="보관한 검사 결과"):
+            run_gate()
+        return
     assert verdict["ok"] == (outcome in ("ready", "missing-case"))
     assert verdict["code"] == (7 if outcome == "gate-failure" else 1 if outcome == "unverified" else 0)
     if verdict["ok"]:

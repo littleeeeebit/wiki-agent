@@ -182,11 +182,14 @@ def prepare(path: Path, run, spec: dict, head: str) -> dict:
     with gpu_queue.launched("T156", run.halt, say=lambda s: specs.note(run, s)):
         check_candidate()
         auth, ledger = authority(data, spec)
-        if receipt.exists():
-            saved = load(receipt)
+        for saved_receipt in (receipt, *sorted((folder / "attempts").glob("*/completed.json"))):
+            if not saved_receipt.exists():
+                continue
+            saved = load(saved_receipt)
+            saved_report = saved_receipt.parent / "producer/diagnostic.json"
             if (saved["head"] != head or saved["pins"] != pins
-                    or saved["diagnostic_sha256"] != (digest(report) if report.exists() else None)):
-                raise ValueError(f"T156 보관한 검사 결과와 현재 후보·근거·원장이 다릅니다 · {folder}")
+                    or saved["diagnostic_sha256"] != (digest(saved_report) if saved_report.exists() else None)):
+                raise ValueError(f"T156 보관한 검사 결과와 현재 후보·근거·원장이 다릅니다 · {saved_receipt.parent}")
             if saved["verdict"].get("ok") and saved["ledger"] == digest(ledger):
                 return saved["verdict"]
         if folder.exists():
