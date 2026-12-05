@@ -155,7 +155,13 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const switching = view.switchable && (
     <SwitchModels current={o.models} lost={view.lost} busy={busy} save={(m) => act(() => api.switchModels(repo, m))} />)
   const resume = <>
-    {!view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'terminal_rejected'].includes(view.stopped?.reason ?? '') && (
+    {view.design_review && <>
+      {view.stopped?.reason !== 'design_input' && <Btn tone="wait" disabled={busy || !!o.tell_pending?.length}
+        onClick={() => void act(() => api.designReview(repo, view.design_review!))}>설계 재검토</Btn>}
+      <Btn disabled={busy || !!o.tell_pending?.length}
+        onClick={() => void act(() => api.designReview(repo, view.design_review!, true))}>현재 결과로 종료</Btn>
+    </>}
+    {!view.design_review && !view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'terminal_rejected', 'result_kept', 'design_input'].includes(view.stopped?.reason ?? '') && (
       <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}
     {switching}
   </>
@@ -217,7 +223,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const tell = !view.working && TELLS.includes(view.stage) ? (
     <div className="px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
   ) : null
-  if (owns(view)) return <>{faulted}{needs}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
+  if (owns(view) && !view.design_review && view.stopped?.reason !== 'result_kept') return <>{faulted}{needs}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
     return (
       <Track view={view} {...told} halt={<>

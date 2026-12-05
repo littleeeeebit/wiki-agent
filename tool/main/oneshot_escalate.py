@@ -8,7 +8,8 @@ with their reason. Two things are counted, not one:
   past `MAX_SEEN` distinct reasons nothing new counts as progress, so two reasons taking turns end too.
 - Stuck. At the cap, the first time a reason holds the run, a deep search of its cause runs (`oneshot_research`,
   marked `auto`), and when it ends the build is sent on with its answer, the count started again. The same reason
-  at the cap after that is the only stop, for the owner, with the reason as evidence.
+  at the cap after that becomes evidence for design review. Once the owner starts that path, a new
+  design/failure pair goes back to the designer automatically.
 """
 
 from __future__ import annotations
@@ -39,13 +40,13 @@ def counted(o: dict, field: str, why: str) -> dict:
 
 
 def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str) -> None:
-    """At the cap. A reason not yet researched: a deep search of its cause, the run waiting on it (`working`
-    `research`); one researched already: the owner's stop, with the reason."""
+    """Research a new recurring failure, then route a researched failure to design review."""
 
     from . import oneshot_research   # it imports this module's neighbours
     o = oneshot_spec.spec_of(repo)["oneshot"]
     if (k := key(why)) in (o.get("escalated") or []):
-        store.stop(stop, f"딥서칭 뒤에도 같은 이유로 막혔다 — 주인이 봐야 한다: {why}")
+        from . import oneshot_stuck
+        oneshot_stuck.reconsider(repo, store, stop, f"딥서칭 뒤에도 같은 이유로 막혔습니다. {why}", k)
         return
     direction = ("Not the owner's words: the server asks. The server's checks refused the build's repair "
                  f"several times for the same reason:\n\n{why}\n\nFind why it keeps failing, outside the approaches "

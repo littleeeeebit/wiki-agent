@@ -8,12 +8,15 @@ are taken in at once rather than after it.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from . import oneshot, oneshot_contract, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
+from . import oneshot, oneshot_build, oneshot_contract, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
 
 router = APIRouter()
 
@@ -100,6 +103,83 @@ def proposal(spec: dict) -> dict | None:
 
 
 oneshot_spec.VIEWS.append(lambda spec: {"proposal": proposal(spec)})
+
+
+def review_key(spec: dict) -> str | None:
+    o = spec["oneshot"]
+    stop = o.get("stopped") or {}
+    if o.get("working") or o.get("stage") not in oneshot_tell.OPEN:
+        return None
+    if stop.get("reason") == "terminal_rejected":
+        return (o.get("terminal_result") or {}).get("evidence_sha256")
+    return stop.get("review_key")
+
+
+oneshot_spec.VIEWS.append(lambda spec: {"design_review": review_key(spec)})
+
+
+class ReviewDecision(BaseModel):
+    key: str
+    keep: bool = False
+
+
+@router.post("/api/oneshot/spec/{repo}/design-review")
+def design_review(repo: str, body: ReviewDecision) -> dict:
+    oneshot_build.unstuck(repo)
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        if not body.key or review_key(spec) != body.key or o.get("tell_pending"):
+            raise HTTPException(409, "검토할 실행 결과가 달라졌습니다.")
+        if body.keep:
+            return oneshot_spec.view(oneshot_spec.saved(repo, oneshot={"stopped": {
+                **o["stopped"], "reason": "result_kept", "review_key": None}}))
+        if o["stopped"].get("reason") == "design_input":
+            raise HTTPException(409, "새 입력이나 변경 조건을 먼저 알려 주세요.")
+        queue_review(spec, body.key)
+        return oneshot_spec.view(oneshot_spec.spec_of(repo))
+
+
+def queue_review(spec: dict, key: str) -> None:
+    """Called under the run lock. Preserve the failed attempt and hand its evidence to the design author."""
+    repo, o = spec["repo"], spec["oneshot"]
+    if any(w.get("review_key") == key for w in o.get("tell_pending") or []):
+        return
+    stop = o["stopped"]
+    evidence = stop["detail"]
+    if result := o.get("terminal_result"):
+        evidence += "\n" + json.dumps(result, ensure_ascii=False)
+        from . import oneshot_reference_result
+        evidence += oneshot_reference_result.review_context(Path(spec["worktree"]), result)
+    prior = [r["changed"] for r in o.get("retold") or [] if r.get("review_key")]
+    if prior:
+        evidence += "\nDesign items changed in previous reviews: " + json.dumps(prior)
+    text = ("Reconsider the design using this failed attempt and the prior design reviews. Preserve the original "
+            "verdicts and spent authorizations. Use retained evidence first. Revise only within the approved scope. "
+            "If another input or authorization is necessary, leave the design intact.\n\n" + evidence)
+    word = {"text": text, "ts": time.time(), "stage": o["stage"], "review_key": key, "contract": True}
+    oneshot_spec.saved(repo, oneshot={"tell_pending": [*(o.get("tell_pending") or []), word]})
+    if oneshot_tell.parked(spec):
+        oneshot_tell._waiting[str(spec["worktree"])] = repo
+    else:
+        oneshot_tell.start(oneshot_spec.store(repo))
+
+
+def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
+    """A researched failure can recur on a different design. Never auto-review the same pair twice."""
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        last_input = (o.get("told") or [{}])[-1].get("text")
+        state = [o["stage"], o.get("design"), spec.get("requirements"), last_input, reason]
+        key = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        reviewed = {r["review_key"] for r in o.get("retold") or [] if r.get("review_key")}
+        if key in reviewed:
+            store.stop("design_input", detail + "\n검토한 설계에서 같은 결과가 나왔습니다. 새 입력이나 변경 조건을 알려 주세요.", review_key=key)
+        else:
+            store.stop(stop, detail, review_key=key)
+            if reviewed:
+                queue_review(oneshot_spec.spec_of(repo), key)
 
 
 def approved_fixture_transition(spec: dict, *, replay=False) -> str:

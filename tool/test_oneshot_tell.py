@@ -103,6 +103,35 @@ def changed_reqs() -> list:
     return reqs
 
 
+@pytest.mark.usefixtures("world")
+def test_design_review_reenters_for_new_evidence_and_requires_input_for_a_repeat(monkeypatch):
+    from main import oneshot_stuck
+    store = oneshot_spec.store("budget")
+    at("build", retold=[{"review_key": "first", "changed": ["R1"], "words": ["first review"]}])
+    starts = []
+    monkeypatch.setattr(oneshot_tell, "start", lambda store: starts.append(store.key))
+    oneshot_stuck.reconsider("budget", store, "build", "second failure", "second")
+    pending = o()["tell_pending"]
+    assert starts == ["spec:budget"] and "second failure" in pending[0]["text"]
+    sent, recorded, _ = retold(sheet.parsed(DESIGN), changed_reqs(), pending=pending)
+    assert recorded and sent == [("budget", "tests", "TESTS")]
+    # The same fault on a changed design gets a new review. With no further change, replay costs no build.
+    at("build", design=sheet.parsed(DESIGN))
+    oneshot_spec.saved("budget", requirements=changed_reqs())
+    oneshot_stuck.reconsider("budget", store, "build", "second failure", "second")
+    second = o()["tell_pending"]
+    assert len(starts) == 2 and second[0]["review_key"] != pending[0]["review_key"]
+    sent, recorded, _ = retold(sheet.parsed(DESIGN), REQS, pending=second)
+    assert not sent and not recorded and o()["stopped"]["reason"] == "design_input"
+    oneshot_spec.saved("budget", requirements=changed_reqs())
+    oneshot_stuck.reconsider("budget", store, "build", "second failure", "second")
+    assert o()["stopped"]["reason"] == "design_input" and len(starts) == 2
+    key = o()["stopped"]["review_key"]
+    kept = oneshot_stuck.design_review("budget", oneshot_stuck.ReviewDecision(key=key, keep=True))
+    assert kept["stopped"]["reason"] == "result_kept" and not kept["design_review"]
+    assert oneshot_spec.resume("budget")["stopped"] == kept["stopped"]
+
+
 def test_a_retold_design_is_committed_then_recorded_and_built_on_from_the_code_there_is(world):  # noqa: F811 — the imported fixture, requested by name
     sent, recorded, asked = retold(sheet.parsed(DESIGN), changed_reqs(), during="그리고 소리도 줄여",
                                    design_author={"model": "author-model", "effort": "high"})
@@ -112,6 +141,39 @@ def test_a_retold_design_is_committed_then_recorded_and_built_on_from_the_code_t
     assert o()["attempts"] == 0 and o()["retold"][0]["changed"] and o()["retold"][0]["words"] == ["번역 모델을 바꿔"]
     assert [w["text"] for w in o()["tell_pending"]] == ["그리고 소리도 줄여"]   # said during the turn: next
     assert specs.load("budget", oneshot.BRANCH)["requirements"][0]["text"].endswith("더 큰 모델로 한다.")
+
+
+@pytest.mark.usefixtures("world")
+def test_review_can_request_a_specific_input_and_deliver_the_answer_to_the_designer(monkeypatch):
+    question = "다른 화자가 겹치지 않는 발화의 파일과 구간을 알려 주세요."
+    word = {"review_key": "audio", "stage": "build", "text": "reconsider the rejected reference"}
+    at("build", working="retell", tell_pending=[word])
+
+    def ask(store, role, system, text, names, check, *args, **kwargs):
+        assert "oneshot-input" in names
+        return check('''```oneshot-input
+"다른 화자가 겹치지 않는 발화의 파일과 구간을 알려 주세요."
+```''', 0)
+
+    monkeypatch.setattr(oneshot, "turned", ask)
+    assert oneshot_tell.rewritten("budget") is None
+    assert o()["stopped"]["detail"] == question and not o()["tell_pending"]
+    monkeypatch.setattr(oneshot_tell, "start", lambda store: None)
+    say("second.wav 20–24초")
+    pending = o()["tell_pending"][0]
+    assert pending["review_key"] == "audio"
+    assert oneshot_tell.spoken(pending)["answering"] == [{"question": question, "answer": "second.wav 20–24초"}]
+    plan = "Verify the supplied interval and evaluate its identity and quality under the approved design."
+
+    def accept_input(store, role, system, text, names, check, *args, **kwargs):
+        assert "second.wav" in text and "oneshot-plan" in names
+        return check(f'```oneshot-plan\n"{plan}"\n```', 0)
+
+    monkeypatch.setattr(oneshot, "turned", accept_input)
+    monkeypatch.setattr(oneshot_tell, "next_build", lambda spec: oneshot_tell.told(spec["oneshot"], "build"))
+    oneshot_spec.store("budget").put(tests_head="t" * 40, working="retell", stopped=None)
+    stage, prompt = oneshot_tell.rewritten("budget")
+    assert stage == "build" and plan in prompt and not o()["tell_pending"]
 
 
 def test_a_word_said_while_the_design_turn_runs_cuts_it_and_goes_into_this_design(world):  # noqa: F811 — the imported fixture, requested by name

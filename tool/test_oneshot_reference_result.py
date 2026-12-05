@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from main import oneshot_build, oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
 from main import oneshot_spec, oneshot_stuck, specs
@@ -106,3 +107,39 @@ def test_packaged_terminal_report_checks_the_retained_approval_digest(field, mon
     retained.write_bytes(retained.read_bytes() + b" ")
     with pytest.raises(ValueError, match="SHA-256"):
         terminal.report(tree, spec)
+
+
+def test_saved_rejection_opens_design_review_once_and_carries_project_evidence(field, monkeypatch):
+    tree, reference, calls = field
+    before = reference.read_bytes(), calls.read_bytes()
+    spec = oneshot_spec.spec_of("budget")
+    result = terminal.report(tree, spec)
+    terminal.close("budget", result)
+    handoff = diagnostic.load(tree / terminal.HANDOFF)
+    save(tree / terminal.HANDOFF, {**handoff, "next_design_review": {"observation": "three trailing silent frames"}})
+    # The worker boundary is stubbed. Exercise the real decision, persistence and duplicate checks.
+    started = []
+    monkeypatch.setattr(oneshot_stuck.oneshot_tell, "start", lambda store: started.append(store.key))
+    choice = oneshot_stuck.ReviewDecision(key=result["evidence_sha256"])
+    view = oneshot_stuck.design_review("budget", choice)
+    assert started == ["spec:budget"] and view["oneshot"]["terminal_result"] == result
+    assert "three trailing silent frames" in view["oneshot"]["tell_pending"][0]["text"]
+    with pytest.raises(HTTPException):
+        oneshot_stuck.design_review("budget", choice)
+    assert before == (reference.read_bytes(), calls.read_bytes())
+
+
+def test_new_rejection_retains_the_previous_receipt_and_blocks_old_build_replay(field, monkeypatch):
+    tree, _, _ = field
+    first = terminal.report(tree, oneshot_spec.spec_of("budget"))
+    terminal.close("budget", first)
+    oneshot_spec.saved("budget", oneshot={"working": "build", "stopped": None,
+                       "retold": [{"words": ["review"], "review_key": first["evidence_sha256"], "changed": ["R1"]}]})
+    second = {**first, "candidate": "c" * 40, "build_id": "d" * 64, "evidence_sha256": "e" * 64}
+    monkeypatch.setattr(oneshot_stuck.oneshot_tell, "start", lambda store: None)
+    o = terminal.close("budget", second)["oneshot"]
+    assert o["terminal_history"] == [first] and o["terminal_result"] == second
+    assert o["tell_pending"][0]["review_key"] == second["evidence_sha256"]
+    assert diagnostic.rejected_build(tree, o)
+    with pytest.raises(ValueError):
+        terminal.close("budget", first)
