@@ -279,7 +279,7 @@ def record(path: Path) -> Path:
     from . import specs
 
     spec = specs.owner(path)
-    if spec and spec.get("workspace_mode") == "branch":
+    if spec and (spec.get("workspace_mode") == "branch" or path.name != spec["id"]):
         return LOGS / spec["repo"] / f"{spec['id']}.jsonl"
     return LOGS / path.parent.name / f"{path.name}.jsonl"
 

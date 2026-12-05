@@ -36,6 +36,27 @@ def _adapter(repo: Path, gate: str | None) -> None:
 KICKED: list = []
 
 
+def test_adopted_worktree_uses_registered_branch_and_history(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    checkout = tmp_path / "workspaces" / repo.name / "penguin"
+    checkout.parent.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", "add-agent", str(checkout)], check=True)
+    monkeypatch.setattr(specs, "SPECS", tmp_path / "specs")
+    monkeypatch.setattr(work, "LOGS", tmp_path / "logs")
+    monkeypatch.setattr(specs, "publish", lambda *_: None)
+    spec = {"repo": repo.name, "id": "add-agent", "history": [{"ts": 1}], "worktree": str(repo),
+            "workspace_mode": "worktree"}
+    specs.save(spec)
+    assert specs.owner(checkout) is None
+    specs.update(repo.name, "add-agent", worktree=str(checkout))
+    assert specs.owner(checkout)["id"] == "add-agent"
+    assert work.record(checkout) == work.LOGS / repo.name / "add-agent.jsonl"
+    work.remember(checkout, "user", "existing turn")
+    assert [row["text"] for row in work.recall(checkout)] == ["existing turn"]
+    subprocess.run(["git", "-C", str(checkout), "switch", "-c", "another-task"], check=True)
+    assert specs.owner(checkout) is None and work.recall(checkout) == []
+
+
 def test_spec_read_waits_for_its_atomic_replacement(tmp_path, monkeypatch):
     monkeypatch.setattr(specs, "SPECS", tmp_path)
     monkeypatch.setattr(specs, "publish", lambda *_: None)

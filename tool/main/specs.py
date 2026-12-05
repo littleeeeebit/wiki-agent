@@ -269,13 +269,23 @@ def owner(path: Path) -> dict | None:
             return spec
     # Cleanup still needs a removed legacy tree's stored owner. Only branch
     # ownership requires a live checkout for its Git lookup.
-    if not path.is_dir() or not (SPECS / path.name).is_dir():
+    if not path.is_dir():
+        return None
+    projects = [path.name]
+    if (path / ".git").is_file():
+        # External worktree managers may name the folder independently of its branch.
+        projects.append(path.parent.name)
+    projects = [name for name in projects if (SPECS / name).is_dir()]
+    if not projects:
         return None
     branch = sh(["git", "branch", "--show-current"], path).stdout.strip()
     sid = folder_for(branch)
-    spec = load(path.name, sid) if sid else None
-    return spec if spec and spec.get("worktree") and Path(spec["worktree"]).resolve() == path \
-        and branch_of(spec) == branch else None
+    if sid:
+        for name in projects:
+            spec = load(name, sid)
+            if spec and spec.get("worktree") and Path(spec["worktree"]).resolve() == path and branch_of(spec) == branch:
+                return spec
+    return None
 
 
 def checkout_idle(repo: Path) -> None:
