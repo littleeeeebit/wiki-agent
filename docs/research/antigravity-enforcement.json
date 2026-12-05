@@ -870,6 +870,19 @@
     "governing_revision": 9,
     "cli_version": "1.5.24",
     "status": "Launch-owned Low token and individual kernel access checks implemented; compatible CLI-owned sign-in remains open, so neither dispatch path is enabled",
+    "owner_decision": {
+      "choice": "Keep current account (Recommended)",
+      "governing_revision": 9,
+      "effect": "Retain the existing CLI-owned account and all required protections. Gemini remains unavailable for every role, new or resumed, unless a documented 1.5.24 mechanism is verified under the final token.",
+      "acceptance": "Open; this decision is not completion or a protection waiver",
+      "separate_identity_design_authorized": false,
+      "account_creation_authorized": false,
+      "additional_security_changes_authorized": false,
+      "additional_live_dispatch_authorized": false,
+      "planning_attempts_used": 1,
+      "planning_attempt_cap": 2,
+      "remaining_attempt": "Reserved exclusively for normal Windows-app planning after enforcement proof"
+    },
     "implementation": [
       "tool/agent/antigravity_windows.py:Windows.launch_token",
       "tool/agent/antigravity_windows.py:Windows.suspended",
