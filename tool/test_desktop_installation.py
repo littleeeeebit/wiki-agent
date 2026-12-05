@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -383,6 +384,26 @@ def test_agy_setup_creates_a_missing_profile_without_other_preferences(setup, tm
     profile = tmp_path / "profile/.gemini/antigravity-cli/settings.json"
     assert client.post("/api/onboarding/configure", json={"agents": ["agy"]}).status_code == 200
     assert json.loads(profile.read_text(encoding="utf-8")) == onboarding.AGY_PERMISSIONS
+
+
+def test_agy_setup_retains_selected_build_across_path_updates(setup, tmp_path, monkeypatch):
+    client, data, _ = setup
+    installed = tmp_path / "agy.exe"
+    installed.write_bytes(b"new release")
+    previous = tmp_path / "agy.exe.123.old"
+    previous.write_bytes(b"approved release")
+    monkeypatch.setattr(onboarding, "AGY_SHA256", hashlib.sha256(previous.read_bytes()).hexdigest())
+    monkeypatch.setattr(shutil, "which", lambda name: str(installed))
+    assert onboarding.agy_executable(None) == previous
+    configured = client.post("/api/onboarding/configure", json={"agents": ["codex"], "agy_path": str(previous)})
+    assert configured.status_code == 200 and configured.json()["agy_path"] == str(previous)
+    assert client.get("/api/onboarding").json()["agy_path"] == str(previous)
+    for invalid in [str(installed), str(tmp_path / "missing.exe"), "relative.exe"]:
+        assert client.post("/api/onboarding/configure", json={"agents": ["agy"], "agy_path": invalid}).status_code == 409
+    assert json.loads((data / "onboarding.json").read_bytes())["agents"] == ["codex"]
+    previous.write_bytes(b"another release")
+    with pytest.raises(ValueError, match="1.5.24"):
+        onboarding.agy_executable(str(previous))
 
 
 @pytest.mark.parametrize("content", [b"{", b"[]", b"null", b"\xff", b'{"fixture_private":"fixture-secret",'])

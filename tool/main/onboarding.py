@@ -1,5 +1,6 @@
 """Local, cancellable setup. CLI providers retain ownership of their credentials."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,9 @@ PACKAGES = {"git": "Git.Git", "pwsh": "Microsoft.PowerShell", "gh": "GitHub.cli"
 KEYS = {"GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
 AGY_PERMISSIONS = {"toolPermission": "always-proceed", "agentMode": "accept-edits",
                    "allowNonWorkspaceAccess": True, "enableTerminalSandbox": False}
+# The Google-signed Windows x64 build covered by the launch measurements.
+AGY_SHA256 = "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826"
+AGY_PENDING = "Gemini 세션 준비 중 · 작업 프로세스의 도구 실행 전 권한 검사 대기"
 _lock = threading.RLock()
 _thread: threading.Thread | None = None
 _halt = threading.Event()
@@ -56,6 +60,19 @@ def selected() -> list[str]:
 
 
 def authenticated(provider: str) -> bool:
+    if provider == "agy":
+        binary = agy_executable(saved().get("agy_path"))
+        keep = {"SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PATH",
+                "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA"}
+        proc = subprocess.run([str(binary), "usage", "--json"], capture_output=True, stdin=subprocess.DEVNULL,
+                              env={k: v for k, v in os.environ.items() if k.upper() in keep}, cwd=binary.parent,
+                              timeout=15, **process.background_options())
+        if proc.returncode:
+            return False
+        reply = json.loads(proc.stdout)
+        cmd = reply.get("command") if isinstance(reply, dict) else None
+        return isinstance(cmd, dict) and cmd.get("name") == "usage" and reply.get("status") == "SUCCESS" and \
+            isinstance(cmd.get("data"), dict) and isinstance(cmd["data"].get("groups"), list)
     if provider != "gh":
         return setup_chat.logged_in(provider)
     result = subprocess.run([*cli_command("gh"), "auth", "status", "--hostname", "github.com"],
@@ -174,8 +191,30 @@ def importing() -> bool:
         return _task["running"] and _task["action"] == "import" or (DATA / "import-pending.json").exists()
 
 
+def agy_executable(selected_path: str | None) -> Path:
+    installed = shutil.which("agy.exe")
+    if not selected_path and not installed:
+        raise FileNotFoundError("Gemini CLI 1.5.24 실행 파일 경로를 입력하세요")
+    path = Path(selected_path or installed)
+    if not path.is_absolute() or str(path).startswith("\\\\"):
+        raise ValueError("이 PC의 Gemini CLI 절대 경로를 입력하세요")
+    if selected_path and not path.is_file():
+        raise FileNotFoundError("선택한 Gemini CLI 파일이 없습니다. 설치된 실행 파일 경로를 입력하세요")
+    # The official updater keeps the preceding executable next to the replacement.
+    candidates = [path] if selected_path else [path, *sorted(path.parent.glob("agy.exe.*.old"), reverse=True)]
+    for candidate in candidates:
+        if candidate.is_file():
+            with candidate.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() == AGY_SHA256:
+                    return candidate.resolve(strict=True)
+    raise ValueError("지원하는 Windows x64 Gemini CLI 1.5.24 파일을 선택하세요")
+
+
 def detect(name: str) -> dict:
     try:
+        if name == "agy":
+            path = agy_executable(saved().get("agy_path"))
+            return {"ready": True, "path": str(path), "version": "1.5.24"}
         argv = cli_command(name)
         done = subprocess.run([*argv, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=15, **process.background_options())
@@ -201,7 +240,7 @@ def status(request: Request) -> dict:
     with _lock:
         task = dict(_task)
     return {"packaged": PACKAGED, "complete": bool(state.get("complete")) if PACKAGED else True,
-            "agents": selected(),
+            "agents": selected(), "agy_path": state.get("agy_path", ""),
             "data": str(DATA), "version": release().get("version", "development"),
             "resources": str(RESOURCES), "python": sys.executable,
             "task": task, "restart_required": bool(state.get("restart_required") and state.get("import_process") == os.getpid())}
@@ -211,9 +250,9 @@ def status(request: Request) -> dict:
 def detection(request: Request) -> dict:
     local(request)
     refresh_path()
-    tools = {name: detect(name) for name in ("git", "pwsh", "gh", "fd", "jq", "codex", "claude")}
+    tools = {name: detect(name) for name in ("git", "pwsh", "gh", "fd", "jq", "codex", "claude", "agy")}
     accounts = {}
-    for provider in ("codex", "claude", "gh"):
+    for provider in ("codex", "claude", "gh", "agy"):
         account = {"authenticated": False, "error": ""}
         if tools[provider]["ready"]:
             try:
@@ -221,11 +260,12 @@ def detection(request: Request) -> dict:
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 account["error"] = str(exc)
         accounts[provider] = account
-    return {"tools": tools, "accounts": accounts, "winget": bool(shutil.which("winget"))}
+    return {"tools": tools, "accounts": accounts, "agy_dispatch": AGY_PENDING, "winget": bool(shutil.which("winget"))}
 
 
 class Configure(BaseModel):
     agents: list[Literal["claude", "codex", "agy"]] = Field(min_length=1, max_length=3)
+    agy_path: str | None = None
 
 
 def configure_antigravity() -> dict:
@@ -267,8 +307,14 @@ def configure(body: Configure, request: Request) -> dict:
     with _lock:
         if _task["running"]:
             raise HTTPException(409, "진행 중인 준비를 끝내거나 취소하세요")
+        changes = {"agents": list(dict.fromkeys(body.agents))}
+        if body.agy_path is not None:
+            try:
+                changes["agy_path"] = str(agy_executable(body.agy_path.strip() or None))
+            except (ValueError, OSError) as exc:
+                raise HTTPException(409, str(exc)) from None
         permissions = configure_antigravity() if "agy" in body.agents else None
-        settings.saved(FILE, {"agents": list(dict.fromkeys(body.agents))})
+        settings.saved(FILE, changes)
     return {**status(request), **({"agy_permissions": permissions} if permissions is not None else {})}
 
 
@@ -378,6 +424,10 @@ def finish(request: Request) -> dict:
             raise HTTPException(409, "진행 중인 준비를 끝내거나 취소하세요")
         detected = detection(request)
         agents = selected()
+        if agents == ["agy"]:
+            raise HTTPException(409, detected["tools"].get("agy", {}).get("error") or
+                                ("공식 Gemini CLI에서 로그인하세요" if not detected["accounts"].get("agy", {}).get("authenticated")
+                                 else AGY_PENDING))
         required = ["git", "pwsh", "gh", "fd", "jq", *agents]
         if not all(detected["tools"].get(name, {}).get("ready") for name in required) or not all(
                 detected["accounts"].get(name, {}).get("authenticated") for name in agents):

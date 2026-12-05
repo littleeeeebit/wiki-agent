@@ -4,10 +4,10 @@ import { invoke } from '@tauri-apps/api/core'
 import { Btn } from '@/components/Modal'
 import { remote } from '@/lib/mobile'
 
-type Agent = 'codex' | 'claude'
-type Setup = { packaged: boolean; complete: boolean; agents: Agent[]; data: string; version: string
+type Agent = 'codex' | 'claude' | 'agy'
+type Setup = { packaged: boolean; complete: boolean; agents: Agent[]; agy_path?: string; data: string; version: string
   task: { running: boolean; action: string; output: string; error: string }; restart_required: boolean }
-type Detection = { tools: Record<string, { ready: boolean; version?: string; error?: string }>
+type Detection = { tools: Record<string, { ready: boolean; version?: string; path?: string; error?: string }>; agy_dispatch: string
   accounts: Record<string, { authenticated: boolean; error: string }> }
 
 async function request<T>(path = '', body?: unknown): Promise<T> {
@@ -39,7 +39,7 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
     {fault && <><p role="alert">{fault}</p><Btn onClick={() => setRetry((n) => n + 1)}>다시 시도</Btn></>}</main>
 }
 
-const names: Record<string, string> = { git: 'Git', pwsh: 'PowerShell 7', gh: 'GitHub', fd: 'fd', jq: 'jq', codex: 'Codex', claude: 'Claude Code' }
+const names: Record<string, string> = { git: 'Git', pwsh: 'PowerShell 7', gh: 'GitHub', fd: 'fd', jq: 'jq', codex: 'Codex', claude: 'Claude Code', agy: 'Gemini (Antigravity)' }
 const keys = ['GEMINI_API_KEY', 'TRANSLATE_CLAUDE_API_KEY', 'TRANSLATE_OPENAI_API_KEY', 'TYPESAFE_API_KEY', 'LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY']
 
 /** Machine-local setup; every refresh and action owns its result generation. */
@@ -50,6 +50,7 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
   const [fault, setFault] = useState('')
   const [busy, setBusy] = useState(false)
   const [source, setSource] = useState('')
+  const [agyPath, setAgyPath] = useState<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
   const generation = useRef(0)
   const sequence = useRef(0)
@@ -85,7 +86,7 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
     setFault(''); setBusy(true)
     if (path === '/configure' && state) setState({ ...state, agents: (body as { agents: Agent[] }).agents })
     try {
-      await request(path, body)
+      if (path !== '/detect') await request(path, body)
       const next = await request<Setup>()
       if (mine !== generation.current || ticket !== sequence.current) return
       setState(next)
@@ -116,11 +117,11 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
     </nav>
     <div className="setup-content">
       {tab === 'accounts' && <section aria-label="계정 연결" className="space-y-3">
-        <div className="flex items-center justify-between gap-3"><p>Claude와 Codex를 함께 사용할 수 있다. 선택한 에이전트의 로그인까지 확인한다.</p>
-          <Btn disabled={locked} onClick={() => void act('/configure', { agents: state.agents })}>상태 확인</Btn></div>
+        <div className="flex items-center justify-between gap-3"><p>이 PC에서 사용할 에이전트를 선택하세요.</p>
+          <Btn disabled={locked} onClick={() => void act('/detect')}>상태 확인</Btn></div>
         <div className="account-table">
           <div className="account-row account-heading"><span>사용할 계정</span><span>설치 · 로그인 상태</span><span>관리</span></div>
-          {(['codex', 'claude', 'gh'] as const).map((name) => {
+          {(['codex', 'claude', 'agy', 'gh'] as const).map((name) => {
             const tool = detected?.tools[name]
             const auth = detected?.accounts[name]
             return <div className="account-row" key={name}>
@@ -128,10 +129,17 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
                 : <label className="flex items-center gap-2 font-semibold"><input type="checkbox" aria-label={`${names[name]} 사용`}
                   checked={state.agents.includes(name)} disabled={locked || state.agents.length === 1 && state.agents.includes(name)}
                   onChange={(event) => void act('/configure', { agents: event.target.checked ? [...state.agents, name] : state.agents.filter((a) => a !== name) })} />{names[name]}</label>}
-              <div><p role="status">{!tool ? '확인 중…' : !tool.ready ? '설치 필요' : auth?.authenticated ? '연결됨' : '로그인 필요'}</p>
+              <div><p role="status">{!tool ? '확인 중…' : !tool.ready ? (name === 'agy' ? '실행 파일 확인 필요' : '설치 필요') : auth?.authenticated ? '연결됨' : '로그인 필요'}</p>
                 <p className="text-muted-foreground break-all text-[12px]">{tool?.ready ? tool.version : tool?.error}{auth?.error}</p></div>
-              <div className="flex flex-wrap justify-end gap-2"><Btn disabled={locked} onClick={() => void act('/install', { tool: name })}>{tool?.ready ? '업데이트' : '설치'}</Btn>
-                <Btn disabled={locked || !tool?.ready} onClick={() => void act('/login', { provider: name })}>{auth?.authenticated ? '로그인 확인' : '로그인'}</Btn></div>
+              {name === 'agy' ? <div className="space-y-1">
+                <label>Gemini CLI 실행 파일<input className="w-full" value={agyPath ?? (state.agy_path || tool?.path || '')}
+                  onChange={(event) => setAgyPath(event.target.value)} /></label>
+                <Btn disabled={locked || agyPath === null} onClick={() => void act('/configure', { agents: state.agents, agy_path: agyPath })}>경로 저장</Btn>
+                {tool?.ready && !auth?.authenticated && <p>공식 Gemini CLI를 열어 로그인하세요.</p>}
+                <p>{detected?.agy_dispatch}</p>
+                <p>Gemini를 선택하면 독립 실행 CLI에도 도구 자동 승인, 편집 허용, 작업공간 밖 접근 허용, 터미널 샌드박스 해제가 적용됩니다.</p>
+              </div> : <div className="flex flex-wrap justify-end gap-2"><Btn disabled={locked} onClick={() => void act('/install', { tool: name })}>{tool?.ready ? '업데이트' : '설치'}</Btn>
+                <Btn disabled={locked || !tool?.ready} onClick={() => void act('/login', { provider: name })}>{auth?.authenticated ? '로그인 확인' : '로그인'}</Btn></div>}
             </div>
           })}
         </div>
