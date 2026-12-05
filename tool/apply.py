@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 
 from claude_pretool import MEMBERS  # noqa: E402
 from common import shell  # noqa: E402
+from common.host import installed_agents  # noqa: E402
 from markdown_emphasis import recovery  # noqa: E402
 from wiki import WIKI, adapter_path, front_matter, slots_for  # noqa: E402
 
@@ -511,17 +512,6 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
 
 def available_agents(agents: list[str] | tuple[str, ...]) -> list[str]:
     return [agent for agent in agents if shutil.which(agent)]
-
-
-def installed_agents(project: Path) -> list[str] | None:
-    """This machine's choice. What was installed survives the settings being wiped."""
-    path = project / ".wiki/installed-agents.json"
-    if not path.exists():
-        return None
-    agents = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(agents, list) or not agents or any(a not in ("claude", "codex", "agy") for a in agents):
-        raise ValueError(f"설치 호스트 목록이 잘못됐다: {path}")
-    return agents
 
 
 # WIKI_USER_HOME isolates user-level hook tests from the machine's real install.

@@ -29,6 +29,17 @@ TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_
 PROXY = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"})
 
 
+def installed_agents(project: Path) -> list[str] | None:
+    """This machine's choice. What was installed survives the settings being wiped."""
+    path = project / ".wiki/installed-agents.json"
+    if not path.exists():
+        return None
+    agents = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(agents, list) or not agents or any(a not in ("claude", "codex", "agy") for a in agents):
+        raise ValueError(f"설치 호스트 목록이 잘못됐다: {path}")
+    return agents
+
+
 def unproxied(env: dict) -> dict:
     return {k: v for k, v in env.items() if k.upper() not in PROXY}
 

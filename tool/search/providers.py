@@ -150,7 +150,16 @@ def opened(conn: http.client.HTTPConnection) -> socket.socket:
     return sock
 
 
-class Plain(http.client.HTTPConnection):
+class _PermittedSend:
+    def send(self, data) -> None:
+        if self.sock is None:
+            self.connect()
+        if permit := getattr(self, "permit", None):
+            permit()
+        super().send(data)
+
+
+class Plain(_PermittedSend, http.client.HTTPConnection):
     """A connection to the vetted address, the host name kept for `Host`."""
 
     def __init__(self, host: str, port: int, address: str, deadline: float):
@@ -160,15 +169,8 @@ class Plain(http.client.HTTPConnection):
     def connect(self) -> None:
         self.sock = opened(self)
 
-    def send(self, data) -> None:
-        if self.sock is None:
-            self.connect()
-        if permit := getattr(self, "permit", None):
-            permit()
-        super().send(data)
 
-
-class Pinned(http.client.HTTPSConnection):
+class Pinned(_PermittedSend, http.client.HTTPSConnection):
     """TLS to the vetted address, with SNI and the certificate checked against the host name."""
 
     def __init__(self, host: str, port: int, address: str, deadline: float):
@@ -179,13 +181,6 @@ class Pinned(http.client.HTTPSConnection):
     def connect(self) -> None:
         # The handshake runs on the socket the watchdog can already shut.
         self.sock = self.raw = self._context.wrap_socket(opened(self), server_hostname=self.host)
-
-    def send(self, data) -> None:
-        if self.sock is None:
-            self.connect()
-        if permit := getattr(self, "permit", None):
-            permit()
-        super().send(data)
 
 
 def fetch(url: str, limit: int = MAX_BYTES, seconds: float = SECONDS,

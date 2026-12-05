@@ -16,7 +16,7 @@ import uuid
 
 from common import shell
 
-from .antigravity_windows import Windows
+from .antigravity_winapi import Extended, Information, Windows
 from . import antigravity_coding
 
 GRANT = ("repo_command", "Bash")
@@ -145,18 +145,6 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
 def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dict[str, str], *,
                     timeout: int, readonly: bool, permit, on_output=None, capabilities=None) -> tuple[int, str]:
     import msvcrt
-
-    class Startup(c.Structure):
-        _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
-                    ("position", w.DWORD * 4), ("characters", w.DWORD * 2), ("fill", w.DWORD),
-                    ("flags", w.DWORD), ("show", w.WORD), ("reserved_size", w.WORD),
-                    ("reserved_data", c.c_void_p), ("stdin", w.HANDLE), ("stdout", w.HANDLE), ("stderr", w.HANDLE)]
-
-    class Extended(c.Structure):
-        _fields_ = [("startup", Startup), ("attributes", c.c_void_p)]
-
-    class Information(c.Structure):
-        _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("pid", w.DWORD), ("tid", w.DWORD)]
 
     win.k.CreatePipe.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p, w.DWORD]
     win.k.SetHandleInformation.argtypes = [w.HANDLE, w.DWORD, w.DWORD]

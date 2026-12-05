@@ -72,7 +72,7 @@ def shell_home():
     if installed is None:
         raise ValueError("격리된 코딩 명령에는 PowerShell 7이 필요합니다")
     result = subprocess.run([*installed.prefix(), "$PSHOME"], capture_output=True, check=True,
-                            text=True, encoding="utf-8", timeout=15, **background_options())
+                            text=True, encoding="utf-8", errors="replace", timeout=15, **background_options())
     home = Path(result.stdout.strip())
     if not home.is_absolute() or not (home / "pwsh.exe").is_file():
         raise ValueError("PowerShell 실행 폴더를 열 수 없습니다")

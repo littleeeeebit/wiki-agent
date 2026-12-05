@@ -443,20 +443,7 @@ class Policy:
                 if data["write"] or data["verification"]:
                     if self._report is None:
                         raise ValueError("명령 작업을 표시할 승인 화면이 없습니다")
-                    if data["verification"] or data["bypass"]:
-                        self._report(Event("approval", text, {**meta, "answer": "allow",
-                                           "by": "verification" if data["verification"] else "session"}))
-                    else:
-                        self._waiting, self._waiting_ask, self._answer, self._answers = key, None, None, None
-                        try:
-                            self._report(Event("approval", text, meta))
-                            while self._answer is None:
-                                self._approval.wait(timeout=1)
-                                self._grant(peer, port)
-                            if not self._answer:
-                                raise ValueError("명령 실행을 거절했습니다")
-                        finally:
-                            self._waiting = self._waiting_ask = self._answer = self._answers = None
+                    self._approve_change(data, text, meta, peer, port, "명령 실행을 거절했습니다")
             if self._report:
                 self._report(Event("tool", text, {"tool": "Bash"}))
             item_id = uuid.uuid4().hex
@@ -511,6 +498,22 @@ class Policy:
             reason = str(exc) if isinstance(exc, ValueError) else "질문 처리 중 오류가 발생했습니다"
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": reason}}
 
+    def _approve_change(self, data, text, meta, peer, port, declined):
+        if data["verification"] or data["bypass"]:
+            self._report(Event("approval", text, {**meta, "answer": "allow",
+                               "by": "verification" if data["verification"] else "session"}))
+        else:
+            self._waiting, self._waiting_ask, self._answer, self._answers = meta["id"], None, None, None
+            try:
+                self._report(Event("approval", text, meta))
+                while self._answer is None:
+                    self._approval.wait(timeout=1)
+                    self._grant(peer, port)
+                if not self._answer:
+                    raise ValueError(declined)
+            finally:
+                self._waiting = self._waiting_ask = self._answer = self._answers = None
+
     def _edit_response(self, rid, data, name, args, peer, port):
         @contextmanager
         def permit():
@@ -528,20 +531,7 @@ class Policy:
                 self._grant(peer, port)
                 if self._report is None:
                     raise ValueError("파일 작업을 표시할 승인 화면이 없습니다")
-                if data["verification"] or data["bypass"]:
-                    self._report(Event("approval", text, {**meta, "answer": "allow",
-                                       "by": "verification" if data["verification"] else "session"}))
-                else:
-                    self._waiting, self._waiting_ask, self._answer, self._answers = key, None, None, None
-                    try:
-                        self._report(Event("approval", text, meta))
-                        while self._answer is None:
-                            self._approval.wait(timeout=1)
-                            self._grant(peer, port)
-                        if not self._answer:
-                            raise ValueError("파일 변경을 거절했습니다")
-                    finally:
-                        self._waiting = self._waiting_ask = self._answer = self._answers = None
+                self._approve_change(data, text, meta, peer, port, "파일 변경을 거절했습니다")
             change.commit(permit)
             self._report(Event("tool", text, {"tool": tool}))
             return {"jsonrpc": "2.0", "id": rid, "result": {
