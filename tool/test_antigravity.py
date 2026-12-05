@@ -139,8 +139,11 @@ def test_file_lease_token_is_verified_before_the_child_starts(tmp_path):
             win.check_launch_token(token, launch_sid())
         with pytest.raises(RecoveryError):
             win.check_launch_token(token, sid, low_candidate=True)
-        with win.suspended(token, sid, job, [executable], runtime, dict(os.environ)) as (child, streams):
+        arguments = [executable, "fixture path with spaces", 'embedded"quote', ""]
+        with win.suspended(token, sid, job, arguments, runtime, dict(os.environ)) as (child, streams):
             assert child.pid and len(streams) == 3
+            with pytest.raises(RecoveryError, match="differs from the selected invocation"):
+                win.check_command_line(child.process, arguments[:-1])
             with win.handle(marker, access=0x80) as wrong_image, pytest.raises(RecoveryError, match="image differs"):
                 win.check_process_image(child.process, wrong_image)
             assert not win.job_empty(name)

@@ -406,6 +406,30 @@ class Windows:
             if self.file_identity(actual) != self.file_identity(expected):
                 raise RecoveryError("The suspended process image differs from the selected executable")
 
+    def check_command_line(self, process, argv):
+        """Inspect the suspended launch through its existing process handle."""
+        class UnicodeString(c.Structure):
+            _fields_ = [("length", w.USHORT), ("capacity", w.USHORT), ("address", c.c_void_p)]
+
+        query = c.WinDLL("ntdll").NtQueryInformationProcess
+        query.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.ULONG, c.POINTER(w.ULONG)]
+        size = w.ULONG()
+        query(process, 60, None, 0, c.byref(size))   # ProcessCommandLineInformation
+        if not c.sizeof(UnicodeString) <= size.value <= 0x20000:
+            raise RecoveryError("The suspended process command line is unavailable")
+        buf = c.create_string_buffer(size.value)
+        returned = w.ULONG()
+        if query(process, 60, buf, c.sizeof(buf), c.byref(returned)) or not c.sizeof(UnicodeString) <= returned.value <= len(buf):
+            raise RecoveryError("The suspended process command line could not be read")
+        value = UnicodeString.from_buffer(buf)
+        start = c.addressof(buf)
+        if not value.address or value.length % 2 or value.length > value.capacity or not (
+                start + c.sizeof(UnicodeString) <= value.address <= start + returned.value - value.length):
+            raise RecoveryError("Invalid command line returned for the suspended process")
+        actual = c.string_at(value.address, value.length).decode("utf-16-le")
+        if actual != subprocess.list2cmdline(argv):
+            raise RecoveryError("The suspended process command line differs from the selected invocation")
+
     @contextmanager
     def suspended(self, token, sid, job, argv, cwd, env, *, low_candidate=False):
         """Own the three ACP streams and a child atomically created in its lifetime job."""
@@ -470,6 +494,7 @@ class Windows:
                         c.byref(security), True, 0x08080404, environment, str(cwd),
                         c.byref(startup), c.byref(info)))
                 self.check_process_image(info.process, image)
+                self.check_command_line(info.process, argv)
             admitted = w.BOOL()
             self.check(self.k.IsProcessInJob(info.process, job, c.byref(admitted)))
             if not admitted:

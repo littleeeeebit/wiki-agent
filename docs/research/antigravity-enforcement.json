@@ -24,6 +24,18 @@
       "provider_instructions_executed": false,
       "cli_owned_login_and_model_confirmed_in_this_preflight": false
     },
+    "orca_parent_invocation_check": {
+      "role": "Common launch preflight",
+      "cli_version": "1.5.24",
+      "image_sha256": "1f9bb9c4f41f20af8dd1f9abedbc9d05c11c52c0cdcd84f8eba17f444a2dc826",
+      "selection": "The PATH executable reported 1.5.25. The previous executable retained by the installed updater reported 1.5.24 and had a valid Google LLC Authenticode signature. The setup resolver selected those bytes.",
+      "account_check": "The 1.5.24 CLI returned SUCCESS to usage --json with zero model turns under the current Windows account.",
+      "fixture": "Disposable private runtime, fresh launch SID, restricted Medium token, private lifetime job, SystemRoot and WINDIR only in the parent environment.",
+      "operation": "Created the documented ACP parent suspended with acp --process-per-session --disable-telemetry. The app read the complete command line through the created process handle before releasing it.",
+      "observation": "PID 39400 passed the image, token, command-line and job checks with three ACP streams. Comparing the same handle against an invocation omitting --disable-telemetry raised RecoveryError. The job was empty after release.",
+      "provider_threads_resumed": 0,
+      "workflow_attempts_used_by_check": 0
+    },
     "native_hook": {
       "target": "antigravity.documented-worker-native-hook",
       "status": "Open for all roles",
