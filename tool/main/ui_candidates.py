@@ -249,7 +249,8 @@ def committed(path: Path, item: dict) -> tuple[str, list[str]]:
     """What the turn left, committed on the candidate's branch: `(commit, test files put back)`; the commit is empty
     when nothing else changed."""
 
-    refactor.git(path, "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**")
+    refactor.git(path, "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**",   # the handed-on build folders too
+                 *(f":(exclude,literal){(p / 'target').as_posix()}" for p in ui_improve.cargo_roots(path)))
     staged = refactor.git(path, "diff", "--cached", "--name-only").splitlines()
     back = [p for p in staged if TESTS.search(p)]
     for name in back:
@@ -361,7 +362,7 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
     from . import ui_live   # it reads this module's records
 
     if not ui_live.held(w.rid, item["id"]):   # a live dev server runs from it; it removes the worktree as it stops
-        specs.sh(["git", "worktree", "remove", "--force", str(path)], w.repo, 120)
+        ui_improve.dropped(w.repo, path)
     return run
 
 

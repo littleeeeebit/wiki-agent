@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
-from . import oneshot_look, refactor, specs, ui_candidates, ui_improve
+from . import oneshot_look, refactor, ui_candidates, ui_improve
 from .query import current_repo
 
 IDLE = 30 * 60
@@ -256,8 +256,8 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
         with ui_improve._files:
             now = ui_improve.load(repo.name, run["id"]) or {}
             mine = next((i for i in (now.get("candidates") or {"items": []})["items"] if i["id"] == item["id"]), {})
-            if mine.get("state") in ("done", "dropped") and path.exists():
-                specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
+            if mine.get("state") in ("done", "dropped"):
+                ui_improve.dropped(repo, path)
 
 
 # -- The routes ----------------------------------------------------------------

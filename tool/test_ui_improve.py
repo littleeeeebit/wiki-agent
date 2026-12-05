@@ -9,7 +9,7 @@ import pytest
 
 from main import app as main_app
 from main import channels as chat_channels
-from main import refactor, ui_improve
+from main import refactor, ui_candidates, ui_improve
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 
 
@@ -169,3 +169,38 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         done = web.put("/api/ui/runs/run-0001/profile", json=profile).json()
         assert done["phase"] == "shoot" and done["profile"]["routes"] == profile["routes"] and launch.call_count == 2
         assert web.put("/api/ui/runs/run-0001/profile", json=profile).status_code == 409
+
+
+def test_a_cargo_build_folder_passes_from_worktree_to_worktree_one_holder_at_a_time(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    (repo / "한글").mkdir()   # git quotes such a name unless asked for `-z`
+    (repo / "한글" / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "lock"],
+                   check=True)
+    monkeypatch.setattr(ui_improve, "CARGO", tmp_path / "cargo")
+
+    def made(name):
+        tree = tmp_path / name
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(tree)], check=True)
+        ui_improve.installed(repo, tree)
+        return tree, tree / "한글" / "target"
+
+    first, built = made("wt-1")
+    assert not built.exists()   # nothing kept yet: the first builds from scratch
+    built.mkdir()
+    (built / "dep.rlib").write_text("x", encoding="utf-8")
+    ui_improve.dropped(repo, first)
+    assert not first.exists() and (tmp_path / "cargo" / repo.name / "한글" / "dep.rlib").exists()
+
+    second, taken = made("wt-2")
+    third, cold = made("wt-3")
+    assert (taken / "dep.rlib").read_text(encoding="utf-8") == "x" and not cold.exists()   # one holder at a time
+    (second / "page.css").write_text("body {}\n", encoding="utf-8")   # the project ignores no `target`
+    commit, _ = ui_candidates.committed(second, {"id": 1, "preset": "colour"})
+    changed = subprocess.run(["git", "-C", str(second), "show", "--name-only", "--format=", commit],
+                             check=True, capture_output=True, text=True, encoding="utf-8").stdout.split()
+    assert changed == ["page.css"]   # the build folder it took never enters the candidate's commit
+    ui_improve.dropped(repo, third)
+    ui_improve.dropped(repo, second)
+    assert (tmp_path / "cargo" / repo.name / "한글" / "dep.rlib").exists()

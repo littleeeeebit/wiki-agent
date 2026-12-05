@@ -36,6 +36,7 @@ from . import oneshot_look, refactor, refactor_survey, runtime, specs
 from .query import ROOT, _lock, current_repo
 
 RUNS = RAW / "ui" / "runs"
+CARGO = RAW / "ui" / "cargo"   # one Cargo build folder per project and workspace, shared by its worktrees
 REQUEST = refactor.REQUEST
 WIDTHS = (320, 375, 414, 768, 1024, 1280, 1440, 1920)   # Hallmark's `sloplint-render.mjs`
 HEIGHT = 800
@@ -276,6 +277,42 @@ def installed(repo: Path, path: Path) -> None:
         src, dst = repo / parent / "node_modules", path / parent / "node_modules"
         if src.is_dir() and not dst.exists():
             shutil.copytree(src, dst, symlinks=False)
+    for target, kept in targets(repo, path):
+        if not target.exists():
+            with contextlib.suppress(OSError):   # absent, or another worktree holds it: this one builds from scratch
+                kept.rename(target)
+
+
+def targets(repo: Path, path: Path) -> list[tuple[Path, Path]]:
+    """`(target, kept)`: the Cargo build folder beside each tracked `Cargo.lock` of the worktree `path`, and where it
+    waits under `CARGO` between worktrees. A worktree takes it by a rename as it is made (`installed`) and gives it
+    back as it goes (`dropped`), so only the first compiles the dependencies, and one worktree at a time owns it: no
+    two builds or apps share a binary. On 2026-12-06 a candidate of video-translate-overlay-2 compiled its whole crate
+    from an empty `target` past `oneshot_look.READY_SECONDS`. Not `CARGO_TARGET_DIR`: its `scripts/live.mjs` runs
+    `target/debug/vto-web.exe`. A list that cannot be read is empty: the folder is then only rebuilt."""
+
+    return [(path / p / "target", CARGO / repo.name / ("--".join(p.parts) or "root")) for p in cargo_roots(path)]
+
+
+def cargo_roots(path: Path) -> list[Path]:
+    """The folders of the worktree `path`, relative to it, that hold a tracked `Cargo.lock`; none when the list cannot
+    be read."""
+
+    listed = specs.sh(["git", "ls-files", "-z", "--", "Cargo.lock", "*/Cargo.lock"], path, 60)
+    return [Path(p).parent for p in listed.stdout.split("\0") if p] if listed.returncode == 0 else []
+
+
+def dropped(repo: Path, path: Path) -> None:
+    """The worktree `path` removed, each Cargo build folder given back first (`targets`)."""
+
+    if not path.exists():
+        return
+    for target, kept in targets(repo, path):
+        if target.is_dir() and not target.is_symlink() and not kept.exists():
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):   # a file still held, or another drive: it goes with the worktree
+                target.rename(kept)
+    specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
 
 
 def removed(repo: Path, rid: str) -> None:
@@ -285,8 +322,7 @@ def removed(repo: Path, rid: str) -> None:
 
     ui_live.stop(rid)
     for path in [place(repo, rid), *worktree_home(repo).glob(f"ui-cand-{rid}-*")]:
-        if path.exists():
-            specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
+        dropped(repo, path)
 
 
 def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = (), where: Path | None = None,
