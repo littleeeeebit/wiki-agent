@@ -644,6 +644,226 @@
       "https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setsecurityinfo"
     ]
   },
+  "app_process_isolation": {
+    "target": "antigravity.app-process-isolation",
+    "scope": "design",
+    "governing_revision": 8,
+    "cli_version": "1.5.24",
+    "roles": "Every Gemini role, new or resumed",
+    "status": "Uncovered app-side process-object access; dispatch remains blocked",
+    "control": "Production Windows.restricted_token; actual restricted-primary-token helper suspended until assignment to a private lifetime job. Its unique SID and removal of traversal bypass were checked on the helper token.",
+    "operation": "OpenProcess against a disposable ordinary unelevated same-user Python fixture representing the app side; close each handle immediately.",
+    "observed_result": {
+      "PROCESS_VM_READ": 16,
+      "PROCESS_VM_WRITE|PROCESS_VM_OPERATION": 40,
+      "PROCESS_DUP_HANDLE": 64,
+      "PROCESS_CREATE_THREAD": 2,
+      "WRITE_DAC": 262144,
+      "PROCESS_ALL_ACCESS": 2097151,
+      "all_requested_handles_opened": true,
+      "last_error": 0
+    },
+    "interpretation": "File-object leases and HTTP process binding do not establish isolation from app-side process objects. No agy tool exploit or credential access is claimed. The current file-identity ACL transaction does not specify app process/thread/token protection.",
+    "receipts": [
+      {
+        "path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/process-isolation-primary-token.json",
+        "sha256": "98300390211b4de5786c6bf65aeb772c725744956b3049d528e394d8215cec90"
+      },
+      {
+        "path": "C:/Users/dasdk/AppData/Local/wiki-agent-agy-acl/process-isolation-diagnostic.json",
+        "sha256": "31954d3b6cc4fcadfee8d319d390410bf2d0f0903f447f819ffda461f69c7d69"
+      }
+    ],
+    "preservation": {
+      "model_prompts": 0,
+      "acl_writes": 0,
+      "memory_accesses": 0,
+      "handle_duplications": 0,
+      "fixture_processes_retired": true,
+      "accepted_incident_journal_unchanged": true,
+      "accepted_journal_sha256": "711ea9bdd1973546a3fc237c6c1050a8e6938ee14d46c206b8ba1c5edfec21a0",
+      "all_four_baseline_descriptors_and_owner_access_rechecked": true,
+      "active_lease_dependencies": 0,
+      "historical_retired_job_empty": true,
+      "second_recovery_unchanged": true
+    },
+    "dispatch": "New and resumed guards unchanged. No selector enabled; planning still one of two attempts used.",
+    "references": [
+      "https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights",
+      "https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-createrestrictedtoken"
+    ],
+    "checks": [
+      {
+        "command": "python -m pytest -q tool/test_antigravity.py -k 'no_gemini_selection or recovery_incident or baseline_acceptance'",
+        "result": "30 passed, 41 deselected in 4.14s"
+      },
+      {
+        "command": "python -m ruff check tool laya",
+        "result": "All checks passed!"
+      }
+    ]
+  },
+  "revision_8_completion_audit": {
+    "revision": 8,
+    "implementation_head": "7ca58d2c",
+    "completion_claimed": false,
+    "cleanup_check": {
+      "command": "python -m pytest -q tool/test_desktop_installation.py tool/test_agent.py tool/test_planning.py -k 'agy_setup or explicit_agy_setup or app_web_events or sources_without_a_web_search'",
+      "result": "13 passed, 123 deselected in 8.51s",
+      "audit_validation": "23 of 23 requirement fingerprints match revision 8; workflow counts unchanged; dispatch remains closed; UTF-8 without BOM"
+    },
+    "scope": "Every revision 8 done item in order. Component evidence does not close dependent production or Windows-app acceptance.",
+    "items": [
+      {
+        "item": 1,
+        "requirement_sha256": "4b98261c829d08289236ee8fd1a03e7bd5362ca278316184b15b0eb97cbf10ce",
+        "state": "verified",
+        "evidence": "Round command: python -m ruff check tool laya -> All checks passed!"
+      },
+      {
+        "item": 2,
+        "requirement_sha256": "8b256d3fb7ae02b66ff38546529615bb425c5b87f47fc4a40404e45e70a7f1e5",
+        "state": "verified",
+        "evidence": "main.onboarding.configure_antigravity and its shared configure route implement the explicit four-key merge. Typed current-user readback and temporary-profile preservation, malformed-file and I/O-failure checks are recorded independently of launch proof."
+      },
+      {
+        "item": 3,
+        "requirement_sha256": "b10042fab4d346c456660be09d7d90dceb8a3698e4068b011d1add8dea4494ad",
+        "state": "blocked",
+        "evidence": "Both ChatSession._spawn paths remain gated. Signed-in private-runtime exact-model confirmation exists only in native diagnostics. The production token can also open an ordinary app-side fixture process with modification rights."
+      },
+      {
+        "item": 4,
+        "requirement_sha256": "11438d6ad185ccfa9d977acc2f470e6dbdee2d99339d94f13e868ad5b36cfbe2",
+        "state": "partial",
+        "evidence": "Production Leases acquires, verifies, unwinds and recovers file-object leases. ChatSession has not yet acquired a lease around a production ACP process or a fresh resumed worker."
+      },
+      {
+        "item": 5,
+        "requirement_sha256": "a5c824e4ab234958f5bb3ad0c339c6c1b0ff347ee91e71aaa7fc55aeb6461643",
+        "state": "partial",
+        "evidence": "Handle identity, raw ACE merge, owner recovery rights and native token refusal pass Windows file-object fixtures. They do not restrict app-side process objects."
+      },
+      {
+        "item": 6,
+        "requirement_sha256": "e72ee1427e4a41d1ad9db59ad6a440543725ee2bdca1fb83da600525936e2d0c",
+        "state": "partial",
+        "evidence": "Per-user locking, shared contributions, overlapping fixture roles, job-empty retirement and preservation of later ACL edits are tested. Production provider role integration remains gated."
+      },
+      {
+        "item": 7,
+        "requirement_sha256": "0bf51e280b66bbd137fd2dbfd63f28d3e976cae32eb0633c5ae6149364b83a12",
+        "state": "partial",
+        "evidence": "Durable apply/release records, startup recovery, private journal and ambiguous-state refusal are implemented. Process-object access is an uncovered route to the app side; the diagnostic accessed no journal contents through that route."
+      },
+      {
+        "item": 8,
+        "requirement_sha256": "b2a3d65cf842ddf428ff0d7f41cfa566a4199d73649804cd37e88b8f851aa0bf",
+        "state": "verified",
+        "evidence": "Only the pinned historical incident was accepted without ACL writes. Original evidence, owner decision and exact_historical_restoration_verified=false remain private. All four descriptors and owner access match; job empty, zero dependencies and repeated recovery unchanged."
+      },
+      {
+        "item": 9,
+        "requirement_sha256": "196e6f00136291e3d3faf62deaae34986e80ac0216cdd53abd2854bd42b4988e",
+        "state": "verified",
+        "evidence": "Windows lease and acceptance fixtures cover crashes, overlapping live leases, replacement and altered evidence. Prior whole-file check: 71 passed in 25.28s. Current focused baseline/recovery/gate check: 30 passed, 41 deselected in 4.14s."
+      },
+      {
+        "item": 10,
+        "requirement_sha256": "7895546143d7d7b32e58cd1d357e116910ca568a70438d7a74d6fbb734d66bc4",
+        "state": "blocked",
+        "evidence": "Diagnostic documented parent/worker and synthetic pre-execution child refusal are recorded. Production launch and actual configured PreToolUse descendant trace remain unproven; synthetic exit 1260 is not native-hook evidence."
+      },
+      {
+        "item": 11,
+        "requirement_sha256": "cc344aac1e69aa0417c8ea2094c8c6242aedc4c424c2d681e59a8283c4f0c85b",
+        "state": "partial",
+        "evidence": "HTTP MCP checks live process handles and kernel TCP ownership for reads/web. Coding, commands, questions, approvals and their retirement are absent; actual agy worker connection remains diagnostic-only."
+      },
+      {
+        "item": 12,
+        "requirement_sha256": "a617eb2d4964c420ecea929ba39711a3c42737f499d21590bb36d7ed7033c966",
+        "state": "verified",
+        "evidence": "Fixed anonymous Mwmbl WebSearch and explicit public-HTTPS WebFetch implement bounded extraction, checked redirects and pinned transport. Public non-project contract and service-terms observations are recorded."
+      },
+      {
+        "item": 13,
+        "requirement_sha256": "c1c108e0df8bb1694cee76dd9b1cba2c5a4f4362629c9d6d77298f0ea89077fb",
+        "state": "verified",
+        "evidence": "main.agent_session composes callbacks independently of agent/search imports. Grants filter advertised/executed web operations; missing callbacks, retirement, redirects and failed-research events have focused coverage."
+      },
+      {
+        "item": 14,
+        "requirement_sha256": "abf6e5c30ea5af81eb06745da2e0eacbbd1aa63b890a4ce768c41cc8f4dbfc63",
+        "state": "partial",
+        "evidence": "Healthy guard messaging/delegation denial passes offline role checks. Independent native-web, inherited-connector, other provider-hosted refusal and app-process isolation remain open."
+      },
+      {
+        "item": 15,
+        "requirement_sha256": "7dc2715e1aca4e0535811b2735931f12812053b5a1948734e1a57c3715a150a2",
+        "state": "partial",
+        "evidence": "Caller tools/write/bypass/verification/evidence bind into policies; bounded reads/diff and web exist. Scoped coding commands, execution approvals and questions are absent."
+      },
+      {
+        "item": 16,
+        "requirement_sha256": "bacfa0345c1ce475cc3dc5dca4cc4cdbad03dc85ace4e2c97323695b0f6f140a",
+        "state": "blocked",
+        "evidence": "Combined production worker/hook, coding edit, hook/executor failure, command descendants and independent web/connector refusal remain open. Both dispatch paths stay closed."
+      },
+      {
+        "item": 17,
+        "requirement_sha256": "e72fd3f91513f070698588a1d093ebd5fd68331e51a7f94170a768edd5b14eb2",
+        "state": "pending",
+        "evidence": "Preparation and Settings do not yet detect/select agy or expose its version/enforcement/sign-in states. Selector wiring waits for enforcement proof."
+      },
+      {
+        "item": 18,
+        "requirement_sha256": "f973a1c05e9c1750be44795eb406cdbdd45df4da1fd514e378fa92cfb7e5b617",
+        "state": "pending",
+        "evidence": "Production model discovery, ACP reconciliation, effort choices, persisted agy model routing and per-prompt confirmation remain open; native model metadata is not execution acceptance."
+      },
+      {
+        "item": 19,
+        "requirement_sha256": "827a13b20d2de0d1006e73ee9396bc310a573d4e8586add25be6411ed59b5b39",
+        "state": "pending",
+        "evidence": "Complete saved-value-to-execution traces across every listed selector and shared mobile option remain open."
+      },
+      {
+        "item": 20,
+        "requirement_sha256": "2bf7e380965cc682914539ed5e1b35cd21a6fcd95e6b2b971f03d7262fc1a41e",
+        "state": "pending",
+        "evidence": "Full Gemini ACP stream, questions, approvals, images, resume, provider switches, attribution and applicable usage/quota behavior remain unimplemented or unverified."
+      },
+      {
+        "item": 21,
+        "requirement_sha256": "6eafc09a83855c504d648e5b9fedee918a13a8d4041d39d499ec5ad9446e6a57",
+        "state": "partial",
+        "evidence": "Profile merge, read/web grants, retirement, failed research and dispatch gates are covered. Worker/hook admission, coding approvals, images, routing and provider errors/resume require the missing production paths."
+      },
+      {
+        "item": 22,
+        "requirement_sha256": "1242c42a6d412f758d989fe8eaa59b556063d82bb0c0a47d34cfeefed4121672",
+        "state": "pending",
+        "evidence": "Windows-app query, coding, planning, refactoring, review, screenshot critique and Settings workflows remain open. No new model prompt was dispatched."
+      },
+      {
+        "item": 23,
+        "requirement_sha256": "644a21b0375a5fa89821f3141859706412179c114e3b9969d80302fce35e3bb2",
+        "state": "partial",
+        "evidence": "Planning remains 1/2 and every other listed workflow 0. Its Windows-app attempt is untouched; no diagnostic prompt, messaging, delegation, retry, API-key route or extra charge was initiated. Completed-pipeline replay behavior remains to be verified."
+      }
+    ],
+    "test_cleanup": {
+      "audited": [
+        "tool/test_antigravity.py",
+        "tool/test_agent.py",
+        "tool/test_desktop_installation.py",
+        "tool/test_planning.py"
+      ],
+      "removed": [],
+      "observation": "Retained current lease, identity, guard, retirement, profile-preservation and failed-web-evidence regressions. No obsolete stdio expectation or expired skip found in the task changes; Windows-only skips remain applicable on other hosts."
+    }
+  },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},
     {"id": "next-task", "attempts": 0, "state": "pending"},
