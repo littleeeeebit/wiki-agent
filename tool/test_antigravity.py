@@ -18,8 +18,8 @@ import pytest
 
 import apply
 from agent import ChatSession, antigravity, antigravity_cli
-from antigravity_test_support import launch_sid, wired
-from antigravity_test_support import owned_acl_fixture as owned_acl_fixture
+from test_antigravity_leases import launch_sid, wired
+from test_antigravity_leases import owned_acl_fixture as owned_acl_fixture
 
 
 @pytest.fixture
