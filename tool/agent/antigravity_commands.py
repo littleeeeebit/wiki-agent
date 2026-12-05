@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes as c
+from contextlib import nullcontext
 from ctypes import wintypes as w
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import uuid
 from common import shell
 
 from .antigravity_windows import Windows
+from . import antigravity_coding
 
 GRANT = ("repo_command", "Bash")
 MAX_OUTPUT = 60_000
@@ -23,7 +25,8 @@ DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 300
 SPEC = {
     "name": "repo_command",
-    "description": "Run one shell command scoped to the assigned repository or verification directory.",
+    "description": ("Run PowerShell in the assigned working directory. Use relative checkout paths in coding commands. "
+                    "The isolated coding shell publishes ordinary file changes together and provides read-only Git history and index."),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -96,6 +99,9 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
         extra_env: dict[str, str] | None, permit, on_output=None) -> tuple[int, str]:
     """Execute one PowerShell command inside a restricted token and kill-on-close job."""
     win = Windows()
+    if data["write"] and not data.get("verification"):
+        return antigravity_coding.run(win, Path(data["repo"]), cwd, command, timeout,
+                                      permit=permit, on_output=on_output, spawn=_spawn_confined)
     prefix, form = _owned_shell()
     if form == "ps5":
         body = shell.ps5_chains(command)
@@ -136,7 +142,7 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
 
 
 def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dict[str, str], *,
-                    timeout: int, readonly: bool, permit, on_output=None) -> tuple[int, str]:
+                    timeout: int, readonly: bool, permit, on_output=None, capabilities=None) -> tuple[int, str]:
     import msvcrt
 
     class Startup(c.Structure):
@@ -166,7 +172,9 @@ def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dic
     u.CloseDesktop.restype = w.BOOL
 
     permit()
-    with win.command_token(sid, readonly=readonly) as token, win.lifetime() as (_, job):
+    if not readonly and capabilities is None:
+        raise ValueError("코딩 명령에 필요한 Windows 격리 권한이 없습니다")
+    with (win.readonly_command_token(sid) if readonly else nullcontext(None)) as token, win.lifetime() as (_, job):
         handles, streams, initialized = set(), [], False
         info, attributes = Information(), None
         desktop_name = "wiki-agy-cmd-" + uuid.uuid4().hex
@@ -193,12 +201,16 @@ def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dic
             for handle in parents:
                 win.check(win.k.SetHandleInformation(handle, 1, 0))
             size = c.c_size_t()
-            win.k.InitializeProcThreadAttributeList(None, 2, 0, c.byref(size))
-            attributes = c.create_string_buffer(size.value)
-            win.check(win.k.InitializeProcThreadAttributeList(attributes, 2, 0, c.byref(size)))
-            initialized = True
             jobs = (w.HANDLE * 1)(job)
-            for key, value in ((0x20002, child), (0x2000d, jobs)):
+            values = [(0x20002, child), (0x2000d, jobs)]
+            if capabilities is not None:
+                # Opt out of the shared ALL APPLICATION PACKAGES grants for this private container.
+                values.extend(((0x20009, capabilities), (0x2000f, w.DWORD(1))))
+            win.k.InitializeProcThreadAttributeList(None, len(values), 0, c.byref(size))
+            attributes = c.create_string_buffer(size.value)
+            win.check(win.k.InitializeProcThreadAttributeList(attributes, len(values), 0, c.byref(size)))
+            initialized = True
+            for key, value in values:
                 win.check(win.k.UpdateProcThreadAttribute(attributes, 0, key, c.byref(value),
                                                           c.sizeof(value), None, None))
             startup = Extended()
@@ -212,9 +224,13 @@ def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dic
             command_line = c.create_unicode_buffer(subprocess.list2cmdline(argv))
             permit()
             with win.security(launch_sid=sid, access=0x1fffff, low=readonly, kernel=True) as security:
-                win.check(win.a.CreateProcessAsUserW(
-                    token, argv[0], command_line, c.byref(security), c.byref(security),
-                    True, 0x08080404, environment, str(cwd), c.byref(startup), c.byref(info)))
+                args = (argv[0], command_line, c.byref(security), c.byref(security),
+                        True, 0x08080404, environment, str(cwd), c.byref(startup), c.byref(info))
+                if capabilities is not None:
+                    win.k.CreateProcessW.argtypes = win.a.CreateProcessAsUserW.argtypes[1:]
+                    win.check(win.k.CreateProcessW(*args))
+                else:
+                    win.check(win.a.CreateProcessAsUserW(token, *args))
             for handle in child:
                 win.k.CloseHandle(handle)
                 handles.remove(handle)

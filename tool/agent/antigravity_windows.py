@@ -399,15 +399,10 @@ class Windows:
             yield token
 
     @contextmanager
-    def command_token(self, sid, *, readonly: bool):
-        """Derive a scoped command token. Read-only and verification commands use Low integrity
-        so Windows NO_WRITE_UP blocks writes to Medium-integrity source files across all descendants."""
+    def readonly_command_token(self, sid):
+        """Read and verification commands use Low integrity across all descendants."""
         if not self.unelevated():
             raise RecoveryError("Antigravity command execution requires the unelevated signed-in logon")
-        if not readonly:
-            with self.launch_token(sid) as token:
-                yield token
-            return
         with self.restricted_token(sid, low_candidate=False) as token:
             label = c.c_void_p()
             self.check(self.a.ConvertStringSidToSidW("S-1-16-4096", c.byref(label)))

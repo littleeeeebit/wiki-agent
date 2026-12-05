@@ -1174,7 +1174,7 @@ for line in sys.stdin:
     config=given['config']; url=urllib.parse.urlsplit(config['url'])
     headers={h['name']:h['value'] for h in config['headers']}
     headers.update(given.get('headers',{})); headers.setdefault('Content-Type','application/json')
-    client=http.client.HTTPConnection(url.hostname,url.port,timeout=4)
+    client=http.client.HTTPConnection(url.hostname,url.port,timeout=given.get('timeout',4))
     try:
         client.request('POST',url.path,body=json.dumps(given['request']).encode('utf-8'),headers=headers)
         response=client.getresponse(); body=response.read()
@@ -1206,9 +1206,10 @@ def http_client():
 
         def ask(config, method="tools/list", params=None, headers=None, payload=None):
             request = payload if payload is not None else {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
-            proc.stdin.write(json.dumps({"config": config, "request": request, "headers": headers or {}}) + "\n")
+            timeout = 30 if (params or {}).get("name") == "repo_command" else 4
+            proc.stdin.write(json.dumps({"config": config, "request": request, "headers": headers or {}, "timeout": timeout}) + "\n")
             proc.stdin.flush()
-            return replies.get(timeout=6)
+            return replies.get(timeout=timeout + 2)
 
         return proc, ask
 
@@ -1737,6 +1738,93 @@ def test_coding_command_approval_denial_scope_and_bypass(tmp_path, http_client):
         assert any(ev.kind == "approval" and ev.meta.get("by") == "session" for ev in events)
         bad = ask(config, "tools/call", {"name": "repo_command", "arguments": {"command": "Write-Output no", "cwd": str(tmp_path.parent)}})
         assert "error" in bad["body"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and NTFS transaction")
+def test_coding_child_gets_workspace_write_access_and_publishes_changes(tmp_path):
+    from agent import antigravity_commands as commands
+
+    repo = tmp_path / "work"
+    repo.mkdir()
+    control = tmp_path / "access-control.txt"
+    control.write_text("control", encoding="utf-8")
+    (repo / "sample.txt").write_text("sample", encoding="utf-8")
+    # Request handles without writing either access-control fixture.
+    program = """
+import ctypes as c
+from ctypes import wintypes as w
+from pathlib import Path
+import sys
+k = c.WinDLL("kernel32", use_last_error=True)
+k.CreateFileW.restype = w.HANDLE
+def may_write(path):
+    h = k.CreateFileW(str(path), 2, 7, None, 3, 0, None)
+    if h == w.HANDLE(-1).value:
+        assert c.get_last_error() == 5
+        return False
+    k.CloseHandle(w.HANDLE(h))
+    return True
+assert may_write(Path.cwd() / "sample.txt")
+assert not may_write(sys.argv[1])
+Path("output").mkdir()
+Path("output/receipt.bin").write_bytes(bytes(range(256)))
+"""
+    (repo / "rights.py").write_text(program, encoding="utf-8")
+    def permit(action=None):
+        if action:
+            action()
+    code, output = commands.run({"write": True, "repo": str(repo)}, f'python rights.py "{control}"',
+                                repo, 30, extra_env=None, permit=permit)
+    assert code == 0, output
+    assert (repo / "output/receipt.bin").read_bytes() == bytes(range(256))
+    assert control.read_text(encoding="utf-8") == "control"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows NTFS transactions")
+def test_coding_conflict_and_retirement_roll_back_the_whole_command(tmp_path):
+    from agent import antigravity_workspace as workspace
+    from agent.antigravity_windows import Windows
+
+    repo, shadow = tmp_path / "repo", tmp_path / "shadow"
+    repo.mkdir()
+    shadow.mkdir()
+    (repo / "project.txt").write_bytes(b"first")
+    win = Windows()
+    before = workspace.inventory(win, repo, destination=shadow, permit=lambda: None)
+    (shadow / "added.txt").write_bytes(b"new")
+    (shadow / "project.txt").write_bytes(b"changed")
+    after = workspace.inventory(win, shadow, output=True, permit=lambda: None)
+    (repo / "project.txt").write_bytes(b"owner")
+    with pytest.raises(ValueError, match="변경"):
+        workspace.publish(win, repo, shadow, before, after, lambda action: action())
+    assert not (repo / "added.txt").exists() and (repo / "project.txt").read_bytes() == b"owner"
+    (repo / "project.txt").write_bytes(b"first")
+    def retired(_):
+        raise ValueError("retired")
+    with pytest.raises(ValueError, match="retired"):
+        workspace.publish(win, repo, shadow, before, after, retired)
+    assert not (repo / "added.txt").exists() and (repo / "project.txt").read_bytes() == b"first"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows coding shell")
+def test_coding_git_view_tracks_worktree_head_and_staged_content(tmp_path):
+    from agent.antigravity_coding import git_view
+    source, linked, shadow, metadata = (tmp_path / n for n in ("source", "linked", "shadow", "metadata"))
+    shadow.mkdir()
+    def git(*args, env=None):
+        return subprocess.run(["git", *map(str, args)], check=True, capture_output=True, env=env).stdout.strip()
+    git("init", "-q", source)
+    git("-C", source, "-c", "user.name=Fixture", "-c", "user.email=test@localhost",
+        "commit", "-qm", "initial", "--allow-empty")
+    git("-C", source, "worktree", "add", "-qb", "feature", linked)
+    (linked / "change.txt").write_bytes(b"staged")
+    git("-C", linked, "add", "change.txt")
+    (shadow / "change.txt").write_bytes(b"working")
+    env = dict(os.environ)
+    git_view(linked, shadow, metadata, env, lambda: 30)
+    assert git("rev-parse", "HEAD", env=env) == git("-C", linked, "rev-parse", "HEAD")
+    assert git("show", ":change.txt", env=env) == b"staged"
+    assert git("status", "--porcelain", env=env) == b"AM change.txt"
 
 
 def test_ask_user_reaches_person_even_in_bypass_coding_and_handles_decline(tmp_path, http_client):

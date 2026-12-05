@@ -427,9 +427,11 @@ class Policy:
             return True
 
     def _command_response(self, rid, data, args, peer, port):
-        def permit():
-            with self._lock:
+        def permit(action=None):
+            with self._approval:
                 self._grant(peer, port)
+                if action is not None:
+                    action()
 
         try:
             command, cwd, timeout = antigravity_commands.prepare(data, args)
@@ -590,8 +592,8 @@ class Policy:
         return self._retired.is_set()
 
     def retire(self) -> None:
-        self._retired.set()
         with self._approval:
+            self._retired.set()
             self._waiting = self._waiting_ask = self._answer = self._answers = None
             self._approval.notify_all()
         try:
