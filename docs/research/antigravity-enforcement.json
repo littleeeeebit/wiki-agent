@@ -1,6 +1,6 @@
 {
   "spec": "add-gemini-antigravity-agent",
-  "revision": 5,
+  "revision": 6,
   "date": "2026-12-05",
   "cli_version": "1.5.24",
   "dispatch_enabled": false,
@@ -441,7 +441,7 @@
       "result": "26 passed, 45 deselected in 17.32s",
       "coverage": "Real Windows subprocess HTTP clients exercised allowed reads, supplied diff, pinned evidence, private files, invalid grants, token and TCP ownership checks, concurrent grants, process death, retirement, replacement, endpoint cleanup and late read completion. Existing ChatSession late approval and lifecycle checks passed. These clients are fixtures, not Gemini workflow attempts."
     },
-    "remaining_design_question": "All current WebSearch and WebFetch role tools execute natively inside Claude or Codex. The repository has no shared app-side web search/fetch backend. The author must identify the compatible app-owned web execution route without a new account, API key, extra charge, role exclusion or native-web enforcement waiver.",
+    "remaining_design_question": "Resolved by revision 6: app-owned Mwmbl search and explicit public HTTPS fetch use search.providers and are composed in main.agent_session. Production independent native-web refusal remains open.",
     "remaining_acceptance": [
       "Production restricted launcher, immutable inputs, actual native guard event and descendant restrictions",
       "App-side coding, command, web and question execution with their existing scope and approval behavior",
@@ -453,6 +453,54 @@
       "https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcprow_owner_pid",
       "https://antigravity.google/docs/ide/extensions/acp"
     ]
+  },
+  "app_owned_web_execution": {
+    "revision": 6,
+    "target": "antigravity.app-owned-web-execution",
+    "status": "Backend implemented and checked with fixture transport and anonymous public API calls; full managed-launch web acceptance remains open",
+    "endpoint": "https://api.mwmbl.org/search/",
+    "query_parameter": "s",
+    "account_or_key_added": false,
+    "paid_tier_or_fallback_added": false,
+    "knowledge_ingestion": false,
+    "dispatch_enabled": false,
+    "public_contract_check": {
+      "query": "Python documentation",
+      "raw_preflight": "Anonymous GET returned application/json, 33,485 bytes and 66 entries. Each entry exposed url, title, extract and source; title and extract were lists of value/is_bold fragments.",
+      "adapter_result": "The implemented adapter returned eight results with title, url and snippet. WebFetch followed the cited https://docs.python.org to https://docs.python.org/3/ and extracted 3,371 readable characters.",
+      "receipt": {
+        "path": "C:/Users/Public/Documents/ESTsoft/CreatorTemp/wiki-agy-web-contract-bs58dy89/receipt.json",
+        "sha256": "86c57c1b81599213fc2953a268653eeac4db54b496f506a407d28282d13f2583"
+      },
+      "model_dispatches": 0,
+      "mwmbl_queries": 2,
+      "automatic_retry": false,
+      "service_conditions": "The current developer page explicitly advertises anonymous access without sign-up or a key at one request per second and 1,000 requests per month tied to the caller IP. The API terms list that anonymous tier; their access section also contains a general registration/key requirement. No registered or paid plan was used.",
+      "references": ["https://developer.mwmbl.org/", "https://developer.mwmbl.org/terms/", "https://alpha.mwmbl.org/terms"]
+    },
+    "implementation": [
+      "WebSearch sends only the caller's query as the encoded s parameter to the fixed Mwmbl endpoint; it returns at most eight bounded titles, vetted public HTTPS URLs and available snippets",
+      "WebFetch accepts one explicit public HTTPS URL and reuses fetch, decoded, html_text and pages; the final URL and readable content are bounded",
+      "The existing transport retains pinned-address TLS, public-address validation on each redirect, byte ceilings and deadlines. Process/grant checks run before DNS, TCP connection, HTTP writes and subsequent redirects",
+      "The search adapter serializes requests and spaces their start times by at least one second. HTTP errors, rate limits and invalid responses fail visibly without retry or recipient fallback",
+      "main.agent_session composes the callbacks for existing main callers while agent and search remain independently importable",
+      "Policy advertises and executes each web operation only for its corresponding actual role tool. Missing callbacks prevent executor start. Callers cannot pass headers, credentials, proxies or a different search endpoint",
+      "Only completed operations report WebSearch or WebFetch tool evidence. Failures carry error=true; planner.consume excludes failed tool events. Retired or replaced grant events do not reach the active turn"
+    ],
+    "focused_checks": [
+      {"command": "python -m pytest -q tool/test_antigravity.py tool/test_sources.py -k 'antigravity or public_addresses or urls_that_are_refused or private_address or connection_goes or redirect or size_type_and_time or html_becomes'", "result": "57 passed, 33 deselected in 19.20s"},
+      {"command": "python -m pytest -q tool/test_planning.py", "result": "38 passed in 118.25s (0:01:58)"},
+      {"command": "python -m pytest -q tool/test_agent.py -k 'app_web_events or late_answer'", "result": "2 passed, 48 deselected in 3.73s"},
+      {"command": "Separate Python imports of agent and search.providers", "result": "Neither pipeline imported the other"}
+    ],
+    "remaining_acceptance": [
+      "Independent refusal of native/provider-hosted web and inherited connectors during hook or executor failure",
+      "Production restricted launcher and real configured PreToolUse guard event",
+      "Windows-app workflow acceptance through the existing entry points after all required enforcement proof"
+    ],
+    "workflow_caps_changed": false,
+    "planning_attempts_used": 1,
+    "remaining_windows_app_planning_attempt_used": false
   },
   "workflows": [
     {"id": "repository-query", "attempts": 0, "state": "pending"},

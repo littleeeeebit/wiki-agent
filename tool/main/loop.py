@@ -20,7 +20,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from agent import ChatSession, deepseek, read_tools
+from agent import deepseek, read_tools
+from .agent_session import ChatSession
 from common import errorlog, worktree_home
 from common import settings as settings_file
 from common.process import Halt

@@ -34,7 +34,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import improvement
-from agent import ChatSession, deepseek
+from agent import deepseek
+from .agent_session import ChatSession
 from common.budget import Budget, Cancelled, Exhausted
 
 from . import channels, loop, prerequisite_review, runtime, specs, work
@@ -568,7 +569,7 @@ def consume(path: Path, run: work.Run, text: str) -> tuple[str, str, dict, int, 
         for ev in run.chat.say(text, run.halt):
             if ev.kind == "tool":
                 tools += 1
-                web += (ev.meta or {}).get("tool") in WEB
+                web += (ev.meta or {}).get("tool") in WEB and not (ev.meta or {}).get("error")
             elif ev.kind == "done":
                 final, meta = ev.text, dict(ev.meta)
                 if meta.pop("error", False):

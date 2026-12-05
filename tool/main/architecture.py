@@ -16,7 +16,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 import yaml
 
-from agent import ChatSession, cli_command, read_tools
+from agent import cli_command, read_tools
+from .agent_session import ChatSession
 from common.process import background_options
 from .channels import WIKI
 from . import query

@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from agent import ChatSession
+from .agent_session import ChatSession
 from common.budget import Budget, Cancelled, Exhausted
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel

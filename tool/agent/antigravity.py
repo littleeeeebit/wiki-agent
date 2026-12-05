@@ -14,9 +14,11 @@ import struct
 import sys
 import tempfile
 import threading
+from typing import Callable
 import uuid
 
 from . import read_tools
+from .chat_events import Event
 
 PROFILE = "wiki-agent-managed-v1"
 FILE = ".agents/hooks.json"
@@ -24,6 +26,13 @@ POLICY = "WIKI_AGY_POLICY"
 DIGEST = "WIKI_AGY_POLICY_SHA256"
 GUARD = Path(__file__).resolve().parents[1] / "agy_guard.py"
 READ_GRANTS = {"repo_read": "Read", "repo_glob": "Glob", "repo_grep": "Grep", "pr_diff": "Read"}
+WEB_GRANTS = {"web_search": ("WebSearch", "query"), "web_fetch": ("WebFetch", "url")}
+WEB_SPECS = [{"name": name, "description": description, "inputSchema": {
+    "type": "object", "properties": {argument: {"type": "string", "minLength": 1, "maxLength": 4096}},
+    "required": [argument], "additionalProperties": False}}
+    for name, argument, description in (
+        ("web_search", "query", "Search the public web anonymously. Returns titles, HTTPS URLs and snippets."),
+        ("web_fetch", "url", "Read one explicit public HTTPS URL. Returns its final URL and bounded readable content."))]
 
 
 def _peer_pid(peer: tuple[str, int], port: int) -> int:
@@ -126,7 +135,8 @@ class Policy:
     """One worker owns this grant, endpoint and duplicated process handle."""
 
     def __init__(self, repo: Path, tools: str, write: bool, verification: Path | None,
-                 evidence: dict[str, str] | None = None, *, bypass: bool = False) -> None:
+                 evidence: dict[str, str] | None = None, *, bypass: bool = False,
+                 web: dict[str, Callable] | None = None, report: Callable[[Event], None] | None = None) -> None:
         self.repo = repo.resolve()
         self.folder = tempfile.TemporaryDirectory(prefix="wiki-agy-policy-", ignore_cleanup_errors=True)
         self.path = Path(self.folder.name) / "policy.json"
@@ -144,6 +154,8 @@ class Policy:
         self._http: HTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._token = secrets.token_urlsafe(32)
+        self._web = dict(web or {})
+        self._report = report
 
     def listen(self) -> dict:
         """Start before launch; requests stay denied until the admitted worker is bound."""
@@ -151,6 +163,7 @@ class Policy:
             if self._retired.is_set() or self._http is not None:
                 raise ValueError("The executor is retired or already listening")
             loaded(self.env)
+            self._callbacks_ready()
             held = self
 
             class Handler(BaseHTTPRequestHandler):
@@ -221,15 +234,24 @@ class Policy:
             if self._retired.is_set() or self._http is None or self._process is not None:
                 raise ValueError("The executor cannot bind this worker")
             loaded(self.env)
+            self._callbacks_ready()
             self._process = _BoundProcess(pid, handle)
+
+    def _callbacks_ready(self) -> None:
+        if any(tool in self.data["tools"] and not callable(self._web.get(tool))
+               for tool in ("WebSearch", "WebFetch")):
+            raise ValueError("The role requires an app-owned web callback")
+
+    def _grant(self, peer: tuple[str, int], port: int) -> dict:
+        if (self._retired.is_set() or self._http is None or not self._thread.is_alive()
+                or self._process is None or not self._process.alive()
+                or _peer_pid(peer, port) != self._process.pid):
+            raise ValueError("The executor grant is not live for this connection")
+        return loaded(self.env)
 
     def execute(self, request: dict, peer: tuple[str, int], port: int) -> dict | None:
         with self._lock:
-            if (self._retired.is_set() or self._http is None or not self._thread.is_alive()
-                    or self._process is None or not self._process.alive()
-                    or _peer_pid(peer, port) != self._process.pid):
-                raise ValueError("The executor grant is not live for this connection")
-            data = loaded(self.env)
+            data = self._grant(peer, port)
             if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
                     or not isinstance(request.get("method"), str)
                     or ("id" in request and (type(request["id"]) not in (str, int)
@@ -239,10 +261,53 @@ class Policy:
                 if request["method"] != "notifications/initialized":
                     raise ValueError("Unsupported executor notification")
                 return None
-            response = read_response(request, data)
+            params = request.get("params") or {}
+            if (request["method"] == "tools/call" and isinstance(params, dict)
+                    and params.get("name") in WEB_GRANTS
+                    and WEB_GRANTS[params["name"]][0] in data["tools"]):
+                response = self._web_response(request, peer, port)
+            else:
+                response = read_response(request, data)
+                if request["method"] == "tools/list" and "result" in response:
+                    response["result"]["tools"] += [spec for spec in WEB_SPECS
+                                                     if WEB_GRANTS[spec["name"]][0] in data["tools"]]
             if self._retired.is_set() or not self._process.alive():
                 raise ValueError("The executor grant ended during this request")
             return response
+
+    def _web_response(self, request: dict, peer: tuple[str, int], port: int) -> dict:
+        tool, argument = WEB_GRANTS[request["params"]["name"]]
+
+        def permit():
+            with self._lock:
+                self._grant(peer, port)
+
+        try:
+            args = request["params"].get("arguments")
+            if (not isinstance(args, dict) or set(args) != {argument} or not isinstance(args[argument], str)
+                    or not args[argument].strip() or len(args[argument]) > 4096):
+                raise ValueError("Invalid web arguments")
+            permit()
+            value = self._web[tool](args[argument], permit=permit)
+            permit()
+            text = json.dumps(value, ensure_ascii=False)
+            if len(text) > 60_000:
+                raise ValueError("Web result exceeds its output limit")
+            if self._report:
+                self._report(Event("tool", "웹 작업 완료", {"tool": tool}))
+            return {"jsonrpc": "2.0", "id": request["id"], "result": {
+                "content": [{"type": "text", "text": text}], "isError": False}}
+        except Exception as exc:
+            reason = getattr(exc, "reason", "failed")
+            reason = reason if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,48}", reason) else "failed"
+            if self._report:
+                self._report(Event("tool", f"웹 작업 실패: {reason}", {"tool": tool, "error": True}))
+            return {"jsonrpc": "2.0", "id": request["id"],
+                    "error": {"code": -32000, "message": f"웹 작업 실패: {reason}"}}
+
+    @property
+    def retired(self) -> bool:
+        return self._retired.is_set()
 
     def retire(self) -> None:
         self._retired.set()
@@ -283,7 +348,7 @@ def loaded(env: dict) -> dict:
 
 
 def read_response(request: dict, data: dict) -> dict:
-    # shortcut: Only bounded reads are exposed while dispatch is gated; expand after the operation scopes are proven.
+    # shortcut: Write and command operations stay absent until their independent scopes are proven.
     try:
         granted = {name for name, tool in READ_GRANTS.items() if tool in data["tools"]}
         method, params = request["method"], request.get("params") or {}
@@ -318,7 +383,8 @@ def decision(event: dict, data: dict) -> dict:
     if not isinstance(args, dict):
         return denied
     tools = set(data["tools"])
-    reads = {name for name, tool in READ_GRANTS.items() if tool in tools}
+    reads = ({name for name, tool in READ_GRANTS.items() if tool in tools}
+             | {name for name, (tool, _) in WEB_GRANTS.items() if tool in tools})
     native = f'mcp_{data["server"]}_'
     if ((name == "call_mcp_tool" and args.get("ServerName") == data["server"] and args.get("ToolName") in reads)
             or (isinstance(name, str) and name.startswith(native) and name[len(native):] in reads)):

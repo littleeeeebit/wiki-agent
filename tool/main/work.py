@@ -27,7 +27,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from agent import OUTPUT_LIMIT, ChatSession, claude_usage, codex_usage, deepseek, output_of
+from agent import OUTPUT_LIMIT, claude_usage, codex_usage, deepseek, output_of
+from .agent_session import ChatSession
 from common.process import Halt, background_options
 from common.paths import RAW
 from common import Veil, build_cache, errorlog, masked

@@ -1,18 +1,73 @@
 """Native failure-path acceptance remains open; these checks never start agy."""
 
 import hashlib
+import io
 import json
 import os
 import queue
 import subprocess
 import sys
 import threading
+from email.message import Message
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
 
 import apply
 from agent import ChatSession, antigravity
+
+
+@pytest.fixture
+def web_transport(monkeypatch):
+    from search import providers
+    state = SimpleNamespace(seen=[], connections=[], status=200, body=None, on_response=None)
+    result = [{"url": "https://docs.example/handles", "title": [{"value": "Handle guide", "is_bold": False}],
+               "extract": [{"value": "A general documentation result, not a paper.", "is_bold": False}]}]
+
+    class Response:
+        def __init__(self, status, headers, body):
+            self.status, self.headers = status, Message()
+            for key, value in headers.items():
+                self.headers[key] = value
+            self.read1 = io.BytesIO(body).read1
+
+        def getheader(self, name):
+            return self.headers.get(name)
+
+    class Connection:
+        def __init__(self, host, port, address, deadline):
+            assert address == "93.184.216.34"
+            self.host = host
+            self.raw = SimpleNamespace(settimeout=lambda _: None)
+            state.connections.append(host)
+
+        def request(self, method, target, headers):
+            self.permit()
+            assert method == "GET" and set(headers) == {"User-Agent", "Accept-Encoding"}
+            self.target = target
+            state.seen.append((self.host, target))
+
+        def getresponse(self):
+            if state.on_response:
+                state.on_response()
+            if self.host == "api.mwmbl.org":
+                body = state.body if state.body is not None else json.dumps(result).encode()
+                return Response(state.status, {"Content-Type": "application/json"}, body)
+            if self.target == "/redirect":
+                return Response(302, {"Location": "https://127.0.0.1/private"}, b"")
+            if self.target == "/next":
+                return Response(302, {"Location": "https://docs.example/final"}, b"")
+            return Response(200, {"Content-Type": "text/html; charset=utf-8"},
+                            b"<title>Handle guide</title><script>hidden</script><p>Unique cited content 731.</p>")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(providers, "Pinned", Connection)
+    monkeypatch.setattr(providers, "lookup", lambda host, port: ["127.0.0.1" if host == "127.0.0.1" else "93.184.216.34"])
+    monkeypatch.setattr(providers, "_web_last", 0)
+    return state
 
 
 def wired(repo):
@@ -332,3 +387,101 @@ def test_no_gemini_selection_can_fall_through_to_claude_before_enforcement_is_pr
     with pytest.raises(RuntimeError, match="ACP"):
         chat.ensure()
     assert chat._proc is None and chat.session_id == resume
+
+
+def test_granted_researcher_discovers_and_fetches_nonpaper_content(tmp_path, http_client, web_transport):
+    from main.agent_session import ChatSession as AppSession
+    wired(tmp_path)
+    before = set(tmp_path.rglob("*"))
+    chat = AppSession(tmp_path, tools="Read,Glob,Grep,WebSearch,WebFetch", model="agy:gemini-example")
+    proc, ask = http_client()
+    try:
+        held = chat._bind_antigravity()
+        config = held.listen()
+        held.bind(proc.pid, int(proc._handle))
+        assert {t["name"] for t in ask(config)["body"]["result"]["tools"]} >= {"web_search", "web_fetch"}
+        found = ask(config, "tools/call", {"name": "web_search", "arguments": {"query": "Windows handles & children"}})
+        row = json.loads(found["body"]["result"]["content"][0]["text"])[0]
+        assert row["title"] == "Handle guide" and "not a paper" in row["snippet"]
+        fetched = ask(config, "tools/call", {"name": "web_fetch", "arguments": {"url": row["url"]}})
+        content = json.loads(fetched["body"]["result"]["content"][0]["text"])
+        assert content["url"] == row["url"] and content["content"] == "Unique cited content 731."
+        assert web_transport.seen == [("api.mwmbl.org", "/search/?s=Windows+handles+%26+children"),
+                                      ("docs.example", "/handles")]
+        events = [chat._events.get_nowait()["event"] for _ in range(2)]
+        assert [ev.meta for ev in events] == [{"tool": "WebSearch"}, {"tool": "WebFetch"}]
+        assert set(tmp_path.rglob("*")) == before
+    finally:
+        chat.close()
+
+
+def test_ungranted_and_retired_web_operations_make_no_outbound_request(tmp_path, http_client, web_transport):
+    from search import providers
+    callbacks = {"WebSearch": providers.web_search, "WebFetch": providers.web_fetch}
+    proc, ask = http_client()
+    with antigravity.Policy(tmp_path, "Read", False, None, web=callbacks) as critic:
+        config = critic.listen()
+        critic.bind(proc.pid, int(proc._handle))
+        assert all(t["name"] not in antigravity.WEB_GRANTS for t in ask(config)["body"]["result"]["tools"])
+        assert "error" in ask(config, "tools/call", {"name": "web_search", "arguments": {"query": "public query"}})["body"]
+    proc, ask = http_client()
+    with antigravity.Policy(tmp_path, "WebSearch", False, None, web=callbacks) as researcher:
+        config = researcher.listen()
+        researcher.bind(proc.pid, int(proc._handle))
+        assert [t["name"] for t in ask(config)["body"]["result"]["tools"]] == ["web_search"]
+        assert "error" in ask(config, "tools/call", {"name": "web_search", "arguments": {
+            "query": "public query", "headers": {}, "proxy": "https://proxy.example", "endpoint": "https://other.example"}})["body"]
+        researcher.retire()
+        assert ask(config, "tools/call", {"name": "web_search", "arguments": {"query": "public query"}})["status"] == 403
+    assert not web_transport.seen and not web_transport.connections
+
+
+@pytest.mark.parametrize("tool", ["WebSearch", "WebFetch"])
+def test_missing_web_callback_prevents_executor_start(tmp_path, tool):
+    with antigravity.Policy(tmp_path, tool, False, None) as held:
+        with pytest.raises(ValueError, match="web callback"):
+            held.listen()
+        assert held._http is None and held._process is None
+
+
+@pytest.mark.parametrize("status,body,reason", [(429, None, "http_429"), (503, None, "http_503"),
+                                               (200, b'{"unexpected":[]}', "invalid_search_response")])
+def test_web_service_failure_reports_no_completed_research(tmp_path, http_client, web_transport, status, body, reason):
+    from search import providers
+    proc, ask = http_client()
+    events = []
+    web_transport.status, web_transport.body = status, body
+    with antigravity.Policy(tmp_path, "WebSearch", False, None, web={"WebSearch": providers.web_search},
+                             report=events.append) as held:
+        config = held.listen()
+        held.bind(proc.pid, int(proc._handle))
+        response = ask(config, "tools/call", {"name": "web_search", "arguments": {"query": "public query"}})
+        assert reason in response["body"]["error"]["message"]
+        assert len(web_transport.seen) == 1
+        assert [event.meta for event in events] == [{"tool": "WebSearch", "error": True}]
+
+
+def test_web_redirect_to_private_address_is_refused_before_connecting(tmp_path, http_client, web_transport):
+    from search import providers
+    proc, ask = http_client()
+    with antigravity.Policy(tmp_path, "WebFetch", False, None, web={"WebFetch": providers.web_fetch}) as held:
+        config = held.listen()
+        held.bind(proc.pid, int(proc._handle))
+        response = ask(config, "tools/call", {"name": "web_fetch", "arguments": {"url": "https://docs.example/redirect"}})
+        assert "address" in response["body"]["error"]["message"]
+        assert web_transport.connections == ["docs.example"]
+        assert web_transport.seen == [("docs.example", "/redirect")]
+
+
+def test_retirement_between_redirects_prevents_the_next_outbound_request(tmp_path, http_client, web_transport):
+    from search import providers
+    proc, ask = http_client()
+    events = []
+    with antigravity.Policy(tmp_path, "WebFetch", False, None, web={"WebFetch": providers.web_fetch},
+                             report=events.append) as held:
+        config = held.listen()
+        held.bind(proc.pid, int(proc._handle))
+        web_transport.on_response = held.retire
+        assert ask(config, "tools/call", {"name": "web_fetch", "arguments": {"url": "https://docs.example/next"}})["status"] == 403
+        assert web_transport.seen == [("docs.example", "/next")]
+        assert not any(not ev.meta.get("error") for ev in events)

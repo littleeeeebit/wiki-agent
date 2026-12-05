@@ -22,7 +22,7 @@ from fastapi import HTTPException
 import debt
 import improvement
 import refactor_profile
-from agent import ChatSession
+from .agent_session import ChatSession
 from common import errorlog
 from common.paths import RAW
 from common.budget import Budget, Cancelled

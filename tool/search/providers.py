@@ -1,9 +1,9 @@
 """providers — the concrete fetches and extractions of stage 3 (`docs/plans/jev/3-sources.md`).
 
-Three functions and their parsers, not a plugin system: `fetch` one explicit
-URL, `arxiv` search or look up papers, and `pages` of a PDF. Nothing here
-writes anything or decides what is kept; `main.knowledge` composes them with
-the records in `sources`.
+Fetch explicit URLs, discover papers or public web pages, and extract readable
+content. Nothing here writes records or decides what is kept. `main.knowledge`
+owns source ingestion; `main.agent_session` supplies the separate web operations
+to the process-bound agent executor without ingesting their results.
 
 The network boundary. HTTPS only. A URL carrying credentials is refused. The
 host is resolved once, every address it resolves to must be public, and the
@@ -26,11 +26,13 @@ import html.parser
 import http.client
 import io
 import ipaddress
+import json
 import re
 import socket
 import ssl
 import threading
 import time
+from typing import Callable
 from urllib.parse import urlencode, urljoin, urlsplit
 from xml.etree import ElementTree
 
@@ -43,6 +45,11 @@ SECONDS = 20.0
 REDIRECTS = 5
 DOCUMENT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "text/markdown", "application/pdf")
 AGENT = "wiki-agent/1 (explicit research ingestion)"
+MWMBL = "https://api.mwmbl.org/search/"
+WEB_RESULTS = 8
+WEB_TEXT = 48_000
+_web_lock = threading.Lock()
+_web_last = 0.0
 
 ARXIV = "https://export.arxiv.org/api/query"
 # The arXiv API user manual asks for no more than one request every three seconds.
@@ -98,6 +105,8 @@ def vetted(host: str, port: int, seconds: float) -> str:
     a pool with a cap if stalled resolvers ever pile up.
     """
 
+    if seconds <= 0:
+        raise FetchError("timeout", "dns")
     answer: list = []
     worker = threading.Thread(target=lambda: answer.append(lookup(host, port)), daemon=True)
     worker.start()
@@ -125,7 +134,12 @@ def opened(conn: http.client.HTTPConnection) -> socket.socket:
     """TCP to the vetted address, handed to the watchdog (`conn.raw`) as soon
     as it exists and left only the time the deadline still allows."""
 
-    sock = socket.create_connection((conn.address, conn.port), max(0.001, conn.deadline - time.monotonic()))
+    if permit := getattr(conn, "permit", None):
+        permit()
+    left = conn.deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    sock = socket.create_connection((conn.address, conn.port), left)
     conn.raw = sock
     left = conn.deadline - time.monotonic()
     if left <= 0:
@@ -146,6 +160,13 @@ class Plain(http.client.HTTPConnection):
     def connect(self) -> None:
         self.sock = opened(self)
 
+    def send(self, data) -> None:
+        if self.sock is None:
+            self.connect()
+        if permit := getattr(self, "permit", None):
+            permit()
+        super().send(data)
+
 
 class Pinned(http.client.HTTPSConnection):
     """TLS to the vetted address, with SNI and the certificate checked against the host name."""
@@ -159,20 +180,30 @@ class Pinned(http.client.HTTPSConnection):
         # The handshake runs on the socket the watchdog can already shut.
         self.sock = self.raw = self._context.wrap_socket(opened(self), server_hostname=self.host)
 
+    def send(self, data) -> None:
+        if self.sock is None:
+            self.connect()
+        if permit := getattr(self, "permit", None):
+            permit()
+        super().send(data)
+
 
 def fetch(url: str, limit: int = MAX_BYTES, seconds: float = SECONDS,
-          types: tuple[str, ...] = DOCUMENT_TYPES) -> dict:
+          types: tuple[str, ...] = DOCUMENT_TYPES, *, permit: Callable[[], None] | None = None) -> dict:
     """`{url, content_type, charset, body}` of one explicit URL, `url` being
     where the redirects ended. `FetchError` for anything else."""
 
     deadline = time.monotonic() + seconds
     for _hop in range(REDIRECTS + 1):
+        if permit:
+            permit()
         scheme, host, port, target = checked(url)
         address = vetted(host, port, deadline - time.monotonic())
         left = deadline - time.monotonic()
         if left <= 0:
             raise FetchError("timeout")
         conn = (Pinned if scheme == "https" else Plain)(host, port, address, deadline)
+        conn.permit = permit
         # At the deadline the socket is shut, whatever read is waiting — a
         # socket timeout restarts on every byte, so a peer trickling its
         # headers would otherwise hold the fetch for as long as it likes.
@@ -316,6 +347,94 @@ def pages(data: bytes) -> list[str]:
                 for page in reader.pages]
     except Exception as error:  # noqa: BLE001 — a damaged or encrypted PDF, however it fails
         raise FetchError("extraction_failed", type(error).__name__) from None
+
+
+def web_search(query: str, *, permit: Callable[[], None]) -> list[dict]:
+    """Anonymous general discovery. Only the query goes to Mwmbl; nothing is ingested."""
+    global _web_last
+    if not isinstance(query, str) or not query.strip() or len(query) > 4096:
+        raise FetchError("query")
+    deadline = time.monotonic() + SECONDS
+    permit()
+    while not _web_lock.acquire(timeout=0.05):
+        permit()
+        if time.monotonic() >= deadline:
+            raise FetchError("timeout")
+    try:
+        # The anonymous plan allows one request per second; failure never selects another recipient.
+        while time.monotonic() < _web_last + 1:
+            permit()
+            if time.monotonic() >= deadline:
+                raise FetchError("timeout")
+            time.sleep(min(0.05, max(0, _web_last + 1 - time.monotonic())))
+        permit()
+        if time.monotonic() >= deadline:
+            raise FetchError("timeout")
+        _web_last = time.monotonic()
+        got = fetch(f"{MWMBL}?{urlencode({'s': query})}", 500_000,
+                    deadline - time.monotonic(), ("application/json",), permit=permit)
+    finally:
+        _web_lock.release()
+    try:
+        rows = json.loads(got["body"])
+        if not isinstance(rows, list):
+            raise ValueError
+
+        def fragments(value):
+            if not isinstance(value, list) or any(not isinstance(v, dict) or not isinstance(v.get("value"), str)
+                                                  for v in value):
+                raise ValueError
+            return "".join(v["value"] for v in value)
+
+        out = []
+        for row in rows:
+            permit()
+            if not isinstance(row, dict) or not isinstance(row.get("url"), str):
+                raise ValueError
+            title, snippet = fragments(row.get("title")), fragments(row.get("extract", []))
+            url = row["url"]
+            if len(url) > 4096 or any(ord(c) < 33 for c in url):
+                continue
+            try:
+                scheme, host, port, _ = checked(url)
+                if scheme != "https":
+                    continue
+                vetted(host, port, max(0, deadline - time.monotonic()))
+            except FetchError as exc:
+                if exc.reason == "timeout":
+                    raise
+                continue
+            out.append({"title": title[:500], "url": url, "snippet": snippet[:1500]})
+            if len(out) == WEB_RESULTS:
+                break
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        raise FetchError("invalid_search_response") from None
+    permit()
+    if time.monotonic() > deadline:
+        raise FetchError("timeout")
+    return out
+
+
+def web_fetch(url: str, *, permit: Callable[[], None]) -> dict:
+    """Readable content from one explicit public HTTPS URL, without storing a source record."""
+    if not isinstance(url, str) or not url or len(url) > 4096 or any(ord(c) < 33 for c in url):
+        raise FetchError("address")
+    if checked(url)[0] != "https":
+        raise FetchError("scheme")
+    deadline = time.monotonic() + SECONDS
+    permit()
+    got = fetch(url, permit=permit)
+    if got["content_type"] == "application/pdf":
+        title, content = "", "\n\n".join(pages(got["body"]))
+    else:
+        content = decoded(got)
+        title, content = html_text(content) if "html" in got["content_type"] else ("", content)
+    permit()
+    if time.monotonic() > deadline:
+        raise FetchError("timeout")
+    if not content.strip():
+        raise FetchError("extraction_failed")
+    return {"url": got["url"], "title": title[:500], "content": content[:WEB_TEXT]}
 
 
 _arxiv_lock = threading.Lock()

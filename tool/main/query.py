@@ -24,7 +24,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from agent import ChatSession, deepseek, explain
+from agent import deepseek, explain
+from .agent_session import ChatSession
 from common import errorlog
 from common.paths import PACKAGED, RAW
 from search import refresh

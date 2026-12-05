@@ -169,7 +169,8 @@ class ChatSession:
                  isolated: bool = False, write: bool = False,
                  parent_id: str | None = None, bypass: bool = False,
                  verification: Path | None = None, env: dict | None = None,
-                 fast: bool = False, results: list[str] | None = None, choices: bool = False) -> None:
+                 fast: bool = False, results: list[str] | None = None, choices: bool = False,
+                 web: dict | None = None) -> None:
         self.repo = Path(repo)
         self.evidence: dict[str, str] = {}   # untracked files `repo_read` may also open, by pinned SHA-256
         # Every tool result as the host received it, whole: a caller grading what the host read passes a list.
@@ -231,6 +232,7 @@ class ChatSession:
         self.job_uuid = ""   # names `_proc`'s job, `JOB_PREFIX` + it, and its GPU mark (`gpu_queue.wrapped`)
         self._prompt: str | None = None   # `_proc`'s system prompt file, removed with it
         self._agy_policy: antigravity.Policy | None = None
+        self._web = dict(web or {})
         # `settled(answer)`: the answer closes the work. Background tasks still
         # running after one are left over, not awaited (`_drain`).
         self.settled = None
@@ -345,8 +347,11 @@ class ChatSession:
         antigravity.checked(self.repo)
         if self._agy_policy is not None:
             raise RuntimeError("Antigravity 프로세스 정책이 이미 있다")
-        self._agy_policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence,
-                                             bypass=self.bypass)
+        policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence,
+                                    bypass=self.bypass, web=self._web,
+                                    report=lambda event: self._events.put({"type": "__agy_tool__",
+                                                                         "grant": policy.server, "event": event}))
+        self._agy_policy = policy
         return self._agy_policy
 
     def _spawn(self) -> None:
@@ -1050,6 +1055,10 @@ class ChatSession:
                     yield Event("error", f"{deadline:.0f}초 안에 답이 없다.")
                     return
             deadline, kind = TURN_TIMEOUT, ev.get("type")
+            if kind == "__agy_tool__":
+                if self._agy_policy and not self._agy_policy.retired and ev.get("grant") == self._agy_policy.server:
+                    yield ev["event"]
+                continue
             # Anything but idle traffic may start the follow-up (`status: requesting` comes first).
             if kind not in ("rate_limit_event", "keep_alive"):
                 held = None

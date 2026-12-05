@@ -274,7 +274,7 @@ def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
     Whatever stops the work turn — its Stop, the review loop's, a worktree removal, the server — sets the
     run's halt, and the author's turn ends with it: the worktree is held until this returns."""
 
-    from agent import ChatSession
+    from .agent_session import ChatSession
     chat = ChatSession(path, tools=TOOLS, system=system, model=author.get("model") or "",
                        effort=author.get("effort", ""), isolated=not str(author.get("model")).startswith("codex:"))
     over = threading.Event()
