@@ -1,0 +1,149 @@
+"""Local staging and commit for the assigned branch. User text is never a host shell command."""
+
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import tempfile
+
+from common.process import background_options
+from .read_tools import private
+
+
+def operation(command):
+    """Only standalone add/commit invocations enter the broker. All other commands stay in LPAC."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split, lexer.commenters, lexer.escape = True, "", ""
+        args = list(lexer)
+    except ValueError:
+        return None
+    if (len(args) < 2 or args[0].lower() not in ("git", "git.exe") or args[1] not in ("add", "commit")
+            or any(arg in ("&", "&&", ";", "||", "|") for arg in args)):
+        return None
+    return args[1:]
+
+
+def invoke(repo, args, *, data=None, env=None, stdin=None, stdout=None, check=True):
+    child = {k: v for k, v in os.environ.items() if k.upper() in {
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "USERPROFILE", "HOME", "TEMP", "TMP",
+        "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}}
+    child.update(GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
+    child.update(env or {})
+    return subprocess.run([shutil.which("git"), "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+                           "-c", "core.hooksPath=NUL", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                           "-C", str(repo), *args], input=data, stdin=stdin, stdout=stdout or subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=child, check=check, timeout=120, **background_options())
+
+
+def head(repo):
+    ref = invoke(repo, ["symbolic-ref", "--quiet", "HEAD"], check=False)
+    if ref.returncode or not ref.stdout.startswith(b"refs/heads/"):
+        raise ValueError("체크아웃된 작업 브랜치에서만 변경을 커밋할 수 있습니다")
+    oid = invoke(repo, ["rev-parse", "--verify", "--quiet", "HEAD"], check=False)
+    return ref.stdout.decode().strip(), oid.stdout.strip()
+
+
+def signature(path):
+    if not path.exists():
+        return None
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+@contextmanager
+def index_lock(index):
+    lock = index.with_name(index.name + ".lock")
+    try:
+        stream = lock.open("xb")
+    except FileExistsError as exc:
+        raise ValueError("다른 Git 작업이 인덱스를 사용 중입니다") from exc
+    try:
+        identity = os.fstat(stream.fileno())
+        stream.close()
+        yield lock
+    finally:
+        if lock.exists() and os.path.samestat(identity, lock.stat()):
+            lock.unlink()
+
+
+def apply(args, repo, cwd, tree, metadata, before, baseline, permit):
+    ref, old, index, original = baseline
+    if head(repo) != (ref, old) or signature(index) != original:
+        raise ValueError("준비하는 동안 Git 브랜치 또는 인덱스가 변경되었습니다")
+    if args[0] == "commit":
+        if len(args) != 3 or args[1] not in ("-m", "--message") or not args[2].strip():
+            raise ValueError("커밋은 파일을 먼저 스테이징한 뒤 git commit -m 메시지로 실행하세요")
+        message = args[2]
+        with index_lock(index), tempfile.TemporaryDirectory(dir=metadata.parent) as scratch:
+            if signature(index) != original or head(repo) != (ref, old):
+                raise ValueError("Git 브랜치 또는 인덱스가 변경되었습니다")
+            if original is None:
+                return 1, "nothing to commit"
+            staged = Path(scratch) / "index"
+            shutil.copyfile(index, staged)
+            oid = invoke(repo, ["write-tree"], env={"GIT_INDEX_FILE": str(staged)}).stdout.strip()
+            if old and oid == invoke(repo, ["rev-parse", "HEAD^{tree}"]).stdout.strip():
+                return 1, "nothing to commit"
+            parents = ["-p", old.decode()] if old else []
+            commit = invoke(repo, ["commit-tree", "--no-gpg-sign", oid.decode(), *parents, "-F", "-"],
+                            data=message.encode("utf-8")).stdout.strip().decode()
+            prior = old.decode() if old else "0" * len(commit)
+            permit(lambda: invoke(repo, ["update-ref", "-m", "commit: " + message.splitlines()[0], ref, commit, prior]))
+            return 0, f"[{ref.removeprefix('refs/heads/')} {commit[:12]}] {message.splitlines()[0]}"
+
+    flags, paths = set(), []
+    literal = False
+    for arg in args[1:]:
+        if not literal and arg == "--":
+            literal = True
+        elif not literal and arg.startswith("-"):
+            if arg not in ("-A", "--all", "-u", "--update"):
+                raise ValueError("git add에는 파일 경로, -A 또는 -u를 지정하세요")
+            flags.add(arg)
+        else:
+            target = (cwd / arg).resolve()
+            if not target.is_relative_to(repo) or private(target.relative_to(repo)):
+                raise ValueError("작업 체크아웃 안의 소스 경로만 스테이징할 수 있습니다")
+            paths.append(target.relative_to(repo))
+    if not paths and not flags:
+        raise ValueError("스테이징할 파일이나 -A를 지정하세요")
+    env = {"GIT_DIR": str(metadata), "GIT_WORK_TREE": str(tree), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    def rows():
+        listed = invoke(tree, ["ls-files", "--stage", "-z"], env=env).stdout
+        return {row.partition(b"\t")[2].decode(): row for row in listed.split(b"\0") if row}
+    previous = rows()
+    tracked = {Path(name) for name in previous}
+    visible = tracked & before.keys() if flags & {"-u", "--update"} else set(before)
+    visible.update(p for p in tracked if not private(p) and not os.path.lexists(repo / p))
+    files = sorted(p.as_posix() for p in visible if before.get(p, b"") is not None and
+                   (not paths or any(p.is_relative_to(target) for target in paths)))
+    if not files:
+        return 1, "no eligible paths to stage"
+    selected = b"\0".join(p.encode() for p in files) + b"\0"
+    invoke(tree, ["add", "--pathspec-from-file=-", "--pathspec-file-nul"], data=selected, env=env)
+    updated = rows()
+    files = [p for p in files if previous.get(p) != updated.get(p)]
+    if not files:
+        return 0, ""
+    objects = sorted({updated[p].split(b" ", 2)[1] for p in files if p in updated})
+    if objects:
+        with tempfile.TemporaryFile(dir=metadata.parent) as pack:
+            invoke(tree, ["pack-objects", "--stdout"], data=b"\n".join(objects) + b"\n", env=env, stdout=pack)
+            pack.seek(0)
+            invoke(repo, ["index-pack", "--stdin", "--strict"], stdin=pack)
+    zero = b"0" * (len(old) if old else len(next(iter(objects), b"0" * 40)))
+    changes = b"".join(updated.get(p, b"0 " + zero + b"\t" + p.encode()) + b"\0" for p in files)
+    with index_lock(index) as lock, tempfile.TemporaryDirectory(dir=metadata.parent) as scratch:
+        if signature(index) != original or head(repo) != (ref, old):
+            raise ValueError("스테이징 중 Git 브랜치 또는 인덱스가 변경되었습니다")
+        next_index = Path(scratch) / "index"
+        if original is not None:
+            shutil.copyfile(index, next_index)
+        invoke(repo, ["update-index", "-z", "--index-info"], env={"GIT_INDEX_FILE": str(next_index)}, data=changes)
+        shutil.copyfile(next_index, lock)
+        permit(lambda: lock.replace(index))
+    return 0, ""

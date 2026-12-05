@@ -26,7 +26,8 @@ MAX_TIMEOUT = 300
 SPEC = {
     "name": "repo_command",
     "description": ("Run PowerShell in the assigned working directory. Use relative checkout paths in coding commands. "
-                    "The isolated coding shell publishes ordinary file changes together and provides read-only Git history and index."),
+                    "Use standalone git add and git commit -m commands to stage and commit on the actual task branch. "
+                    "Other shell commands see read-only Git metadata and publish ordinary working-tree changes together."),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -100,7 +101,7 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
     """Execute one PowerShell command inside a restricted token and kill-on-close job."""
     win = Windows()
     if data["write"] and not data.get("verification"):
-        return antigravity_coding.run(win, Path(data["repo"]), cwd, command, timeout,
+        return antigravity_coding.run(win, Path(data["repo"]), cwd, command, timeout, extra_env=extra_env,
                                       permit=permit, on_output=on_output, spawn=_spawn_confined)
     prefix, form = _owned_shell()
     if form == "ps5":
@@ -184,10 +185,9 @@ def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dic
         truncated = [False]
         output_lock = threading.Lock()
         try:
-            if readonly:
-                with win.security(launch_sid=sid, access=0x10000000, low=True, kernel=True) as dsec:
-                    desktop = u.CreateDesktopW(desktop_name, None, None, 0, 0x000f01ff, c.byref(dsec))
-                    win.check(desktop)
+            with win.security(launch_sid=sid, access=0x10000000, low=True, kernel=True) as dsec:
+                desktop = u.CreateDesktopW(desktop_name, None, None, 0, 0x000f01ff, c.byref(dsec))
+                win.check(desktop)
             pipes = []
             for _ in range(3):
                 reader, writer = w.HANDLE(), w.HANDLE()

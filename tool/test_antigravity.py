@@ -1827,6 +1827,60 @@ def test_coding_git_view_tracks_worktree_head_and_staged_content(tmp_path):
     assert git("status", "--porcelain", env=env) == b"AM change.txt"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and Git")
+def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
+    from agent import antigravity_commands as commands
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True).stdout.strip()
+
+    def permit(action=None):
+        if action:
+            action()
+
+    def run(command):
+        code, output = commands.run({"write": True, "repo": str(tmp_path)}, command, tmp_path, 60,
+                                    extra_env={"WIKI_AGENT_ROLE": "build"}, permit=permit)
+        assert code == 0, output
+        return output
+
+    git("init", "-q", "-b", "assigned")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@localhost")
+    (tmp_path / ".gitignore").write_bytes(b"ignored/\n.pytest_cache/\n")
+    (tmp_path / "ignored").mkdir()
+    (tmp_path / "ignored/active.log").write_bytes(b"active")
+    (tmp_path / "note.txt").write_bytes(b"version one")
+    git("add", "--", ".gitignore", "note.txt")
+    git("commit", "-qm", "initial")
+    (tmp_path / "note.txt").write_bytes(b"version two")
+    (tmp_path / "requirements-dev.txt").write_bytes(b"pytest\nruff\n")
+    (tmp_path / "test_example.py").write_text(
+        "import os\nfrom pathlib import Path\ndef test_role(tmp_path):\n"
+        "    assert os.environ['WIKI_AGENT_ROLE'] == 'build'\n"
+        "    assert 'WIKI_FIXTURE_AMBIENT' not in os.environ\n"
+        "    assert not Path('ignored').exists()\n"
+        "    (tmp_path / 'test').write_bytes(b'ok')\n", encoding="utf-8")
+    monkeypatch.setenv("WIKI_FIXTURE_AMBIENT", "fixture")
+    with (tmp_path / "note.txt").open("r+b"), (tmp_path / "ignored/active.log").open("r+b"):
+        output = run("python -m pytest -q; if ($LASTEXITCODE) { exit $LASTEXITCODE }; python -m ruff --version")
+    assert "1 passed" in output and "ruff " in output
+    run("git add -- note.txt")
+    run('git commit -m "Update note"')
+    assert git("branch", "--show-current") == b"assigned"
+    assert git("log", "-1", "--format=%s") == b"Update note"
+    assert git("show", "HEAD:note.txt") == b"version two"
+    assert git("ls-files", "test_example.py") == b""
+
+
+def test_coding_accepts_embedded_python(tmp_path, monkeypatch):
+    from agent import antigravity_coding as coding
+    (tmp_path / "python.exe").touch()
+    (tmp_path / "python314.zip").touch()
+    monkeypatch.setattr(sys, "base_prefix", str(tmp_path))
+    assert coding.python_source() == tmp_path
+
+
 def test_ask_user_reaches_person_even_in_bypass_coding_and_handles_decline(tmp_path, http_client):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     wired(tmp_path)

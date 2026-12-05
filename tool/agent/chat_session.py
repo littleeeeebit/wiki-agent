@@ -202,6 +202,7 @@ class ChatSession:
         # Claude's config). Held from here, so a restart or a `--resume` goes
         # on as the same account even if the server's environment changed.
         self._env = environment(env)
+        self._coding_env = {k: self._env[k] for k in (env or {}) if k in self._env}
         if self.verification is not None:
             # Keep routine tool caches and transient output out of the reviewed source.
             temporary = self.verification / "tmp"
@@ -369,7 +370,8 @@ class ChatSession:
             raise RuntimeError("Antigravity 프로세스 정책이 이미 있다")
         policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence,
                                     bypass=self.bypass, web=self._web, runtime=runtime,
-                                    command_env=self._env, results=self.results,
+                                    command_env=self._coding_env if self.write and not self.verification else self._env,
+                                    results=self.results,
                                     report=lambda event: self._events.put({"type": "__agy_tool__",
                                                                          "grant": policy.server, "event": event}))
         self._agy_policy = policy

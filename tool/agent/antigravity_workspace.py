@@ -6,6 +6,10 @@ from contextlib import ExitStack, contextmanager
 import hashlib
 import os
 import stat
+import subprocess
+from pathlib import Path
+
+from common.process import background_options
 
 from .read_tools import private
 
@@ -22,17 +26,37 @@ def _contents(stream, output=None):
 def inventory(win, root, *, destination=None, permit, output=False):
     """Copy ordinary workspace entries under pinned parents. The worker has no handle to the original."""
     result = {}
+    included = None
+    if destination and (root / ".git").exists():
+        listing = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root),
+                                  "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                                 check=True, capture_output=True, timeout=30, **background_options()).stdout
+        included = {}
+        for name in listing.decode("utf-8").split("\0"):
+            if not name:
+                continue
+            path = Path(name)
+            if path.anchor or any(p == ".." or os.path.isreserved(p) for p in path.parts):
+                raise ValueError("Git 파일 목록에 잘못된 경로가 있습니다")
+            branch = included
+            for part in path.parts:
+                branch = branch.setdefault(part, {})
 
-    def visit(base):
+    def visit(base, selected):
         with win.handle(base, access=0x80):
-            for item in base.iterdir():
+            for item in (base.iterdir() if selected is None else (base / name for name in selected)):
                 permit()
                 rel = item.relative_to(root)
                 if private(rel) or os.path.isreserved(item.name):
                     if output:
                         raise ValueError(f"보호된 경로에 생성한 결과를 반영할 수 없습니다: {rel}")
                     continue
-                info = item.lstat()
+                try:
+                    info = item.lstat()
+                except FileNotFoundError:
+                    if output:
+                        raise
+                    continue
                 if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                     if output:
                         raise ValueError("연결된 경로를 코딩 결과로 반영할 수 없습니다")
@@ -42,14 +66,14 @@ def inventory(win, root, *, destination=None, permit, output=False):
                     if out:
                         out.mkdir()
                     result[rel] = None
-                    visit(item)
+                    visit(item, None if selected is None else selected[item.name])
                 elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                    with win.handle(item, access=0x80000000, share=1), item.open("rb") as source, ExitStack() as stack:
+                    with win.handle(item, access=0x80000000, share=3), item.open("rb") as source, ExitStack() as stack:
                         if os.fstat(source.fileno()).st_nlink == 1:
                             result[rel] = _contents(source, stack.enter_context(out.open("xb")) if out else None)
                 elif output:
                     raise ValueError("다른 경로와 공유하는 파일을 코딩 결과로 반영할 수 없습니다")
-    visit(root)
+    visit(root, included)
     return result
 
 

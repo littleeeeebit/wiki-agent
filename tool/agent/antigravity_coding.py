@@ -17,6 +17,8 @@ import uuid
 from common import shell
 from common.process import background_options
 from . import antigravity_workspace as workspace
+from . import antigravity_git
+from . import antigravity_packages
 from .antigravity_windows import SidAttributes
 
 
@@ -75,7 +77,7 @@ def shell_home():
     return home
 
 
-def python_runtime(tools):
+def python_source():
     # User-local interpreters are normally inaccessible to LPAC. Expose the interpreter and standard
     # library without granting the container access to the developer's home or global site packages.
     source = Path(sys.base_prefix)
@@ -84,31 +86,47 @@ def python_runtime(tools):
         if not candidate:
             return None
         source = Path(candidate).parent
-    if not (source / "python.exe").is_file() or not (source / "Lib/os.py").is_file():
+    if not (source / "python.exe").is_file() or not ((source / "Lib/os.py").is_file() or any(source.glob("python*.zip"))):
+        return None
+    return source
+
+
+def python_runtime(tools, source, distributions):
+    if source is None:
         return None
     runtime = tools / "python"
     runtime.mkdir()
-    for pattern in ("python.exe", "*.dll"):
+    for pattern in ("python.exe", "*.dll", "*.pyd", "python*.zip"):
         for file in source.glob(pattern):
             shutil.copyfile(file, runtime / file.name)
     for folder in ("DLLs", "Lib"):
         if (source / folder).is_dir():
             shutil.copytree(source / folder, runtime / folder, ignore=shutil.ignore_patterns("site-packages", "__pycache__"))
+    antigravity_packages.copy(source, runtime, distributions)
+    site = runtime / "Lib/site-packages"
+    site.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).with_name("antigravity_python_site.py"), site / "_wiki_command_site.py")
+    (site / "wiki_command.pth").write_text("import _wiki_command_site; _wiki_command_site.install()\n", encoding="utf-8")
     # Conda keeps native dependencies of standard-library extensions under Library/bin.
     available = {p.name.lower(): p for p in (source / "Library/bin").glob("*.dll")}
-    pending = [*runtime.glob("*.dll"), *(runtime / "DLLs").glob("*.pyd"), *(runtime / "DLLs").glob("*.dll")]
+    pending = [*runtime.rglob("*.pyd"), *runtime.glob("*.dll"), *(runtime / "DLLs").glob("*.dll")]
     while available and pending:
-        for name in re.findall(rb"(?<![\w.+-])[\w.+-]{1,200}\.dll\x00", pending.pop().read_bytes(), re.I):
-            dep = available.pop(name[:-1].decode("ascii").lower(), None)
+        binary = pending.pop().read_bytes().lower()
+        for suffix in re.finditer(rb"\.dll\x00", binary):
+            stem = re.search(rb"[\w.+-]+$", binary[max(0, suffix.start()-200):suffix.start()])
+            dep = available.pop(stem[0].decode("ascii") + ".dll", None) if stem else None
             if dep is not None and not (runtime / dep.name).exists():
                 pending.append(Path(shutil.copyfile(dep, runtime / dep.name)))
     return source / "python.exe"
 
 
-def toolchain(win, reader):
+def toolchain(win, reader, tree, command):
     global _prepared
     home = shell_home()
-    key = (home, (home / "pwsh.exe").stat().st_mtime_ns, sys.base_prefix, Path(sys.executable).stat().st_mtime_ns)
+    source = python_source()
+    distributions = antigravity_packages.installed(source, antigravity_packages.requested(tree, command)) if source else []
+    versions = tuple(sorted((d.metadata["Name"], d.version) for d in distributions))
+    key = (home, (home / "pwsh.exe").stat().st_mtime_ns, source, Path(sys.executable).stat().st_mtime_ns, versions)
     with _preparing:
         if _prepared and _prepared[0] == key:
             return _prepared
@@ -119,17 +137,14 @@ def toolchain(win, reader):
                 win.check(win.k.CreateDirectoryW(str(tools), c.byref(attributes)))
             shutil.copytree(home, tools, dirs_exist_ok=True, ignore=shutil.ignore_patterns(
                 "Appx*", "Assets", "Microsoft.System.Package.Metadata"))
-            _prepared = key, temp, tools, python_runtime(tools)
+            _prepared = key, temp, tools, python_runtime(tools, source, distributions)
             return _prepared
         except BaseException:
             temp.cleanup()
             raise
 
 
-def git_view(repo, tree, metadata, env, remaining):
-    """Expose repository history and the real staging state without a writable link to the owner's Git directory."""
-    if not (repo / ".git").exists():
-        return
+def validate_git_marker(repo):
     marker = repo / ".git"
     if marker.is_symlink() or marker.is_junction():
         raise ValueError("연결된 Git 메타데이터 경로는 읽을 수 없습니다")
@@ -140,6 +155,13 @@ def git_view(repo, tree, metadata, env, remaining):
                 Path((linked / "gitdir").read_text(encoding="utf-8").strip()).resolve(strict=True) != marker or
                 (linked / "commondir").read_text(encoding="utf-8").strip().replace("\\", "/") != "../.."):
             raise ValueError("Git 작업트리와 원본 저장소의 연결 정보가 일치하지 않습니다")
+
+
+def git_view(repo, tree, metadata, env, remaining):
+    """Expose repository history and the real staging state without a writable link to the owner's Git directory."""
+    if not (repo / ".git").exists():
+        return
+    validate_git_marker(repo)
     git = shutil.which("git")
     if not git:
         raise ValueError("코딩 체크아웃의 Git 상태를 읽으려면 Git이 필요합니다")
@@ -173,7 +195,7 @@ def git_view(repo, tree, metadata, env, remaining):
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
 
 
-def run(win, repo, cwd, command, timeout, *, permit, on_output, spawn):
+def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn):
     if not win.unelevated():
         raise ValueError("일반 사용자 권한으로 코딩 명령을 실행하세요")
     permit()
@@ -191,7 +213,14 @@ def run(win, repo, cwd, command, timeout, *, permit, on_output, spawn):
         base = Path(name)
         if base.is_relative_to(repo):
             raise ValueError("임시 실행 폴더와 코딩 체크아웃이 겹칩니다")
-        tree, temp = base / "checkout", base / "temp"
+        # Test collectors stat the checkout's parent. Grant attributes on this empty envelope only.
+        envelope = base / "work"
+        with win.security(launch_sid=sid, access=0x80) as attributes:
+            win.check(win.k.CreateDirectoryW(str(envelope), c.byref(attributes)))
+        tree, temp = envelope / "checkout", base / "temp"
+        operation = antigravity_git.operation(command)
+        if operation and not (repo / ".git").exists():
+            raise ValueError("Git 저장소에서 실행하세요")
         for target in (tree, temp):
             with win.security(launch_sid=sid, access=0x1301bf, low=True, descendants=True) as attributes:
                 win.check(win.k.CreateDirectoryW(str(target), c.byref(attributes)))
@@ -202,8 +231,16 @@ def run(win, repo, cwd, command, timeout, *, permit, on_output, spawn):
                 remaining()
                 permit()
                 next_check = time.monotonic() + 0.25
+        validate_git_marker(repo)
         before = workspace.inventory(win, repo, destination=tree, permit=heartbeat)
-        _, held_tools, tools, python = toolchain(win, reader)
+        relative = cwd.relative_to(repo)
+        if workspace.private(relative):
+            raise ValueError("보호된 폴더를 작업 디렉터리로 사용할 수 없습니다")
+        for folder in [*reversed(relative.parents), relative]:
+            if folder.parts and folder not in before:
+                pins.enter_context(win.handle(repo / folder, access=0x80))
+                (tree / folder).mkdir()
+                before[folder] = None
         env = {k: v for k, v in os.environ.items() if k.upper() in
                {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"}}
         env.update({k: str(temp) for k in ("TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA")})
@@ -211,11 +248,26 @@ def run(win, repo, cwd, command, timeout, *, permit, on_output, spawn):
             metadata = base / "git"
             with win.security(launch_sid=sid, access=0x1200a9, descendants=True) as attributes:
                 win.check(win.k.CreateDirectoryW(str(metadata), c.byref(attributes)))
+            if operation:
+                real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+                index = Path(real_index.stdout.decode().strip())
+                baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index))
             git_view(repo, tree, metadata, env, remaining)
+            if operation:
+                permit()
+                return antigravity_git.apply(operation, repo, cwd, tree, metadata, before, baseline, permit)
+        _, held_tools, tools, python = toolchain(win, reader, tree, command)
+        # Explicit per-role inputs go only to the confined child, after all host-side Git preparation.
+        reserved = set(k.upper() for k in env) | {"PSMODULEPATH", "PYTHONHOME", "PYTHONPATH", "WIKI_COMMAND_ROOT",
+                                                   "WIKI_PYTHON_SOURCE", "WIKI_PYTHON_EXECUTABLE", "WIKI_COMMAND_DIRECTORY"}
+        for key, value in (extra_env or {}).items():
+            if key.upper() not in reserved and not key.upper().startswith(("WIKI_AGY_", "GIT_CONFIG")):
+                env[key] = str(value)
         env.update(PSModulePath=str(tools / "Modules"), DOTNET_EnableDiagnostics="0",
                    PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         if python:
-            env["PATH"] = str(tools / "python") + os.pathsep + env.get("PATH", "")
+            env["PATH"] = os.pathsep.join((str(tools / "python/Scripts"), str(tools / "python"), env.get("PATH", "")))
+            env["PYTHONHOME"] = str(tools / "python")
             env["WIKI_PYTHON_SOURCE"] = str(python)
             env["WIKI_PYTHON_EXECUTABLE"] = str(tools / "python/python.exe")
             env["PYTHONNOUSERSITE"] = "1"

@@ -1619,12 +1619,13 @@
       "host": "Windows, Orca, 2026-12-06",
       "live_model_dispatches": 0,
       "shell": "PowerShell 7 in a fresh less-privileged AppContainer, same lifetime job for children, no network capability",
-      "scope": "Private writable checkout copy, read-only Git metadata, transactional publication of ordinary files to the assigned NTFS checkout",
+      "scope": "Git-visible sources in a private writable checkout, read-only Git metadata for shell commands, transactional file publication, separate local staging and commit on the assigned branch",
       "observations": [
         "The approved HTTP coding command started Python and published coded.txt, while the declined command left it absent.",
         "A Python child obtained write access to the private sample and received Windows access denied for a sibling control. It published all 256 byte values in a new subdirectory.",
         "A concurrent source edit and a retired grant each rolled back the whole publication.",
-        "The local application returned HTTP 200 for / and /api/loop/settings with an isolated data home and exited normally."
+        "The local application returned HTTP 200 for / and /api/loop/settings with an isolated data home and exited normally.",
+        "Nine scoped tests passed. The coding command ran pytest with a temporary-directory fixture and Ruff while a tracked file was open for writing. It excluded the ignored folder and an ambient fixture variable, received the explicit build role, then staged and committed the selected source on its assigned branch."
       ]
     },
     "remaining_open_items": [
