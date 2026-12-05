@@ -72,6 +72,9 @@
       "settings": "The pre-fix test for worker 19768 observed a changed user profile across discovery and close. Explicit setup restored the missing enableTerminalSandbox field. The app now holds the existing settings file read-only across each discovery and managed worker lifetime. The repeated suite checked identical user profile bytes after models, quota and worker retirement.",
       "command": "WIKI_AGY_WORKER_PREFLIGHT=1 python -m pytest -q -s tool/test_antigravity.py --tb=short",
       "tests_passed": 83,
+      "private_web_rules": "The session-specific settings file also denies read_url(*) and execute_url(*). ChatSession checks the contents through a read-only pin before launching the CLI. This is a configuration check. Refusal of real provider web actions when the hook or executor fails remains an open acceptance item.",
+      "private_web_rules_reference": "https://antigravity.google/docs/permissions/?tab=cli",
+      "between_launches": "In a subsequent separate close test the prelaunch check refused the account profile because enableTerminalSandbox was absent again. Its modification time was 20:50:00.662 KST. In the standalone cli-20261205_205000.log, lines 3, 69, 70 and 92 show CLI version 1.5.25, the Orca installation as its workspace, settings initialization at 20:50:00.664 and the /usage slash command. The timestamp correlates with this separate invocation. Explicit setup restored the four values and the installed 1.5.24 close test with private web rules passed in 11.92 seconds. Managed read-only handles release when the operation finishes.",
       "model_prompts": 0,
       "workflow_attempts_consumed": 0
     },

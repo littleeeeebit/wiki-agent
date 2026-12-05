@@ -22,6 +22,8 @@ WORKER_ARGS = ["acp", "--worker", "--gemini_dir=.gemini", "--app_data_dir=antigr
                "--cloud_code_endpoint=https://daily-cloudcode-pa.googleapis.com", "--disable_telemetry"]
 
 GUARD_SOURCE = antigravity.GUARD.with_name("agy_native_guard.rs")
+# Managed web calls go through the role's MCP executor, including when a native hook is unavailable.
+PRIVATE_SETTINGS = {**antigravity_cli.PERMISSIONS, "permissions": {"deny": ["read_url(*)", "execute_url(*)"]}}
 
 
 def build_guard(destination):
@@ -76,7 +78,7 @@ def launch_inputs(repo):
             env = antigravity_cli.runtime_environment(runtime)
             profile = Path(env["HOME"]) / relative_profile
             profile.parent.mkdir(parents=True)
-            profile.write_text(json.dumps(antigravity_cli.PERMISSIONS), encoding="utf-8")
+            profile.write_text(json.dumps(PRIVATE_SETTINGS), encoding="utf-8")
             hook_file = runtime / antigravity.FILE
             hook_file.parent.mkdir()
             helper = runtime / "guard" / "agy_native_guard.exe"

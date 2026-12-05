@@ -364,7 +364,7 @@ class ChatSession:
     def _antigravity_worker(self, *, images=False):
         """Prepare this caller's signed-in ACP session under a fresh lease and worker grant."""
         from .antigravity_windows import ALL
-        from .antigravity_worker import guard_wiring, launch_inputs, worker_session
+        from .antigravity_worker import PRIVATE_SETTINGS, guard_wiring, launch_inputs, worker_session
         from .antigravity_acp import Session
         from urllib.parse import urlsplit
 
@@ -401,6 +401,8 @@ class ChatSession:
                 stack.enter_context(leases.win.handle(path, access=0x80000000, share=1))
             if json.loads(hook_file.read_bytes()) != wiring:
                 raise ValueError("Gemini 실행 폴더의 검사기 설정이 변경됐습니다")
+            if json.loads(profile.read_bytes()) != PRIVATE_SETTINGS:
+                raise ValueError("Gemini 실행 폴더의 권한 설정이 변경됐습니다")
             guard_image = stack.enter_context(leases.win.handle(guard, access=0x80000000, share=1))
             streams = stack.enter_context(worker_session(leases.win, token, sid, job, binary, runtime, env, policy,
                                                         stop, guard_argv, guard_image))

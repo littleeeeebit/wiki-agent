@@ -107,6 +107,9 @@ def test_installed_worker_session_without_a_prompt(tmp_path, ending, monkeypatch
         with chat._antigravity_worker(images=True) as session:
             policy = chat._agy_policy
             runtime = Path(policy.data["runtime"])
+            private_settings = json.loads((runtime / "home/.gemini/antigravity-cli/settings.json").read_bytes())
+            assert antigravity_cli.permissions_match(private_settings)
+            assert private_settings["permissions"] == {"deny": ["read_url(*)", "execute_url(*)"]}
             assert policy.bound and session.images and session.available == installed
             assert "agy:" + session.model == chat.model
             record_property("worker", policy._process.pid)
