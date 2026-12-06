@@ -281,6 +281,7 @@ class AntigravitySession:
                     result = session.prompt(
                         prompt_text, images=images, on_update=on_update,
                         cancel_event=turn_cancel, is_waiting=lambda: policy.waiting, timeout=timeout,
+                        last_activity=lambda: policy.last_activity,
                     )
                     events.put({"type": "__agy_done__", "result": result})
                 except Exception as exc:

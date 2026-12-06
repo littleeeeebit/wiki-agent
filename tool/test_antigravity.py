@@ -1098,6 +1098,121 @@ def test_acp_prompt_streaming_images_permission_refusal_and_cancel(tmp_path):
         session.prompt("nope", images=(img,))
 
 
+@pytest.fixture
+def acp_clock(monkeypatch):
+    from agent import antigravity_acp
+
+    clock = SimpleNamespace(now=0.0, records=[])
+    monkeypatch.setattr(antigravity_acp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    class Messages:
+        def get(self, timeout):
+            if clock.records and clock.records[0][0] <= clock.now + timeout:
+                at, message = clock.records.pop(0)
+                clock.now = max(clock.now, at)
+                return message
+            clock.now += timeout
+            raise queue.Empty
+
+    session = antigravity_acp.Session([io.BytesIO(), io.BytesIO(), io.BytesIO()])
+    for reader in session.readers:
+        reader.join()
+    session.messages = Messages()
+    session.id = "sess-1"
+    clock.session = session
+    return clock
+
+
+@pytest.mark.parametrize("owner", ["sess-1", None])
+@pytest.mark.parametrize("callback", [False, True])
+def test_acp_turn_timeout_resets_on_session_activity(acp_clock, owner, callback):
+    updates = []
+    kinds = ["agent_message_chunk", "tool_call", "tool_call_update", "usage_update"]
+    acp_clock.records = [(80 * i, {"method": "session/update", "params": {
+        "sessionId": owner, "update": {"sessionUpdate": kind}}}) for i, kind in enumerate(kinds, 1)]
+    acp_clock.records.append((400, {"id": 1, "result": {"stopReason": "end_turn"}}))
+    result = acp_clock.session.prompt("work", timeout=100, on_update=updates.append if callback else None)
+    assert result == {"stopReason": "end_turn"}
+    assert acp_clock.now == 400
+    assert [u["sessionUpdate"] for u in updates] == (kinds if callback else [])
+
+
+@pytest.mark.parametrize("foreign_update", [False, True])
+def test_acp_turn_still_times_out_without_its_own_activity(acp_clock, foreign_update):
+    if foreign_update:
+        acp_clock.records = [(80, {"method": "session/update", "params": {"sessionId": "other"}})]
+    acp_clock.records.append((160, {"id": 1, "result": {"stopReason": "end_turn"}}))
+    with pytest.raises(TimeoutError):
+        acp_clock.session.prompt("work", timeout=100)
+    assert acp_clock.now == pytest.approx(100)
+
+
+def test_acp_person_wait_leaves_a_full_idle_timeout(acp_clock):
+    acp_clock.records = [(340, {"id": 1, "result": {"stopReason": "end_turn"}})]
+    result = acp_clock.session.prompt("work", timeout=100, is_waiting=lambda: acp_clock.now < 250)
+    assert result == {"stopReason": "end_turn"} and acp_clock.now == 340
+
+
+@pytest.mark.parametrize("finish", [330, 400])
+def test_acp_mcp_output_resets_the_idle_timeout(acp_clock, finish):
+    acp_clock.records = [(finish, {"id": 1, "result": {"stopReason": "end_turn"}})]
+    def prompt():
+        return acp_clock.session.prompt("work", timeout=100,
+                                        last_activity=lambda: min(240, acp_clock.now // 80 * 80))
+    if finish == 330:
+        assert prompt() == {"stopReason": "end_turn"} and acp_clock.now == 330
+    else:
+        with pytest.raises(TimeoutError):
+            prompt()
+        assert acp_clock.now == pytest.approx(340)
+
+
+def test_acp_cancellation_stays_bounded_despite_activity(acp_clock):
+    cancelled = threading.Event()
+    cancelled.set()
+    acp_clock.records = [(i / 2, {"method": "session/update", "params": {"sessionId": "sess-1"}})
+                         for i in range(1, 20)]
+    with pytest.raises(TimeoutError):
+        acp_clock.session.prompt("work", timeout=100, cancel_event=cancelled,
+                                 is_waiting=lambda: True, last_activity=lambda: acp_clock.now)
+    assert acp_clock.now == pytest.approx(3)
+    sent = [json.loads(line) for line in acp_clock.session.writer.getvalue().splitlines()]
+    assert [m["method"] for m in sent] == ["session/prompt", "session/cancel"]
+
+
+def test_acp_checks_mcp_activity_arriving_during_the_last_poll(acp_clock):
+    acp_clock.records = [(150, {"id": 1, "result": {"stopReason": "end_turn"}})]
+    result = acp_clock.session.prompt("work", timeout=100,
+                                      last_activity=lambda: 99.9 if acp_clock.now >= 99.9 else 0)
+    assert result == {"stopReason": "end_turn"} and acp_clock.now == 150
+
+
+@pytest.mark.parametrize("reporting", [False, True])
+def test_mcp_command_activity_tracks_start_output_and_completion(tmp_path, monkeypatch, reporting):
+    clock = SimpleNamespace(now=0.0)
+    events = []
+    monkeypatch.setattr(antigravity, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(antigravity.antigravity_commands, "prepare", lambda data, args: ("echo hi", tmp_path, 60))
+    with antigravity.Policy(tmp_path, "Bash", False, None, report=events.append if reporting else None) as policy:
+        monkeypatch.setattr(policy, "_grant", lambda peer, port: policy.data)
+        policy._process = SimpleNamespace(alive=lambda: True, close=lambda: None)
+
+        def run(*args, on_output, **kwargs):
+            assert policy.last_activity == 10
+            clock.now = 20
+            on_output("hi")
+            assert policy.last_activity == 20
+            clock.now = 30
+            return 0, "hi"
+
+        monkeypatch.setattr(antigravity.antigravity_commands, "run", run)
+        clock.now = 10
+        response = policy.execute({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "repo_command", "arguments": {"command": "echo hi"}}}, ("127.0.0.1", 1), 2)
+        assert not response["result"]["isError"] and policy.last_activity == 30
+        assert any(e.meta.get("tool") == "commandExecution" for e in events) == reporting
+
+
 def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path, monkeypatch):
     from agent.antigravity_acp import PreviousSessionUnavailable
 
@@ -1117,7 +1232,9 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
             self.selected.append(model)
             self.model = model
 
-        def prompt(self, text, images=(), *, on_update=None, cancel_event=None, is_waiting=None, timeout=600.0):
+        def prompt(self, text, images=(), *, on_update=None, cancel_event=None, is_waiting=None,
+                   last_activity=None, timeout=600.0):
+            assert last_activity() == 123.0
             calls.append((self.id, self.model, text))
             if on_update:
                 on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Part 1"}})
@@ -1136,6 +1253,7 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         bound = True
         retired = False
         waiting = False
+        last_activity = 123.0
 
         def retire(self):
             self.retired = True
