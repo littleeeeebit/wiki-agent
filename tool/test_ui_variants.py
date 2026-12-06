@@ -159,7 +159,7 @@ def test_a_variant_whose_turns_change_nothing_stops_the_run_and_keeps_those_made
         return run, {**item, **kw}
 
     with patch.object(ui_improve, "folder_of", return_value=folder), patch.object(ui_improve, "asked", asked), \
-         patch.object(ui_candidates, "screen_of", return_value={"name": "s", "path": "/", "findings": []}), \
+         patch.object(ui_candidates, "screens_of", return_value=[{"name": "s", "path": "/", "findings": []}]), \
          patch.object(ui_candidates, "put", put):
         with pytest.raises(ui_improve.refactor.Stop) as stopped:
             ui_variants.varied(SimpleNamespace(repo=repo, rid="run-0001"), {"candidates": {"identity": "x"}}, item,

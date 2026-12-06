@@ -43,17 +43,23 @@ def test_an_element_is_lost_when_it_is_gone_or_empty_never_when_its_wording_chan
 
 
 BUTTON = '<button data-testid="go">Search</button>'
+# The one finding each builder answers by number; the detector is a stand-in.
+FOUND = {"source": "detect", "tier": "reflex", "rule": "flat", "name": "flat", "what": "flat hierarchy", "where": "",
+         "widths": [375]}
 
 
-def diagnosed(w, repo, rid: str = "run-0001") -> dict:
-    """Run `rid`'s base commit diagnosed on its one `Orders` route, ready for the identity turn."""
+def diagnosed(w, repo, rid: str = "run-0001", both: bool = False) -> dict:
+    """Run `rid`'s base commit diagnosed on its `Orders` route, ready for the identity turn; `both` picks a second
+    screen, `Again` (the same page at another address), to change together with it."""
 
+    routes = [{"name": "Orders", "path": "/"}] + ([{"name": "Again", "path": "/?again"}] if both else [])
     ui_improve.based(w, ui_improve.load(repo.name, rid))
     ui_improve.update(repo.name, rid, phase="shoot", profile={
-        "command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/"}], "note": ""})
+        "command": f'& "{sys.executable}" serve.py', "routes": routes, "note": ""})
     ui_improve.shot(w, ui_improve.load(repo.name, rid))
     return ui_improve.update(repo.name, rid, phase="identity", candidates={
-        "screen": "Orders", "depth": "polish", "identity": "", "items": []})
+        **({"screens": ["Orders", "Again"]} if both else {"screen": "Orders"}),   # one as a run from before has it
+        "depth": "polish", "identity": "", "items": []})
 
 
 def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_they_keep_everything(tmp_path):
@@ -72,7 +78,8 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
     calls = []
 
     def turn(w, run, text, system, where, images=(), write=False, tools=""):
-        calls.append({"write": write, "tools": tools, "images": len(images), "where": where.name})
+        calls.append({"write": write, "tools": tools, "images": len(images), "where": where.name,
+                      "text_repair": text if "지켜야 할 것을 잃었다" in text else ""})
         if "ui-identity" in text:
             return '```ui-identity\n' + json.dumps({"identity": "A plain order search page", "label": "l", "axes": [
                 {"axis": a, "label": "l", "brief": f"{a} brief"} for a in ("hierarchy", "density", "typography")]}) + "\n```"
@@ -91,14 +98,15 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
-    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "detected", return_value=[]), \
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), \
+         patch.object(ui_improve, "detected", return_value=[FOUND]), \
          patch.object(ui_improve, "WIDTHS", (375, 1280, 1440)), \
          patch.object(ui_improve.refactor, "turn", side_effect=turn), \
          patch.object(ui_improve, "place", lambda r, rid: tmp_path / "wt" / rid), \
          patch.object(ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}"):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         w = ui_improve.Worker(repo, run)
-        run = ui_candidates.identified(w, diagnosed(w, repo))
+        run = ui_candidates.identified(w, diagnosed(w, repo, both=True))
         assert (run["phase"], run["state"], run["candidates"]["items"]) == ("presets", "waiting", [])
         assert [a["axis"] for a in run["candidates"]["recommended"]] == ["hierarchy", "density", "typography"]
         with patch.object(ui_candidates, "current_repo", return_value=repo), patch.object(ui_improve, "launch"), \
@@ -138,6 +146,9 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
     first, *rest = run["candidates"]["items"]
     assert [i["preset"] for i in run["candidates"]["items"]] == ["hierarchy", "density", "typography"]
     assert first["repairs"] == 1 and first["reverted"] == ["tests/page.test.js"] and first["problems"] == []
+    # Both screens were held to what they keep: the lost button was named on each.
+    repair = next(c for c in calls if c["write"] and c["text_repair"])
+    assert "`Orders` " in repair["text_repair"] and "`Again` " in repair["text_repair"]
     shown = subprocess.run(["git", "-C", str(repo), "show", f"{first['branch']}:index.html"], capture_output=True,
                            text=True).stdout
     assert "Find" in shown and "Search" not in shown   # reworded, kept
@@ -147,10 +158,14 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
         assert item["state"] == "done" and item["files"] == ["index.html"] and item["structural"] == []
         assert sorted(map(int, item["shots"])) == [375, 1280, 1440]
         assert all(ui_improve.Path(p).is_file() for p in item["shots"].values())
+        # Each picked screen shot apart; the first's at the top, where a card from before reads it.
+        assert list(item["views"]) == ["Orders", "Again"] and item["views"]["Orders"]["shots"] == item["shots"]
+        again = item["views"]["Again"]["shots"]
+        assert all(ui_improve.Path(p).is_file() and "screen-2" in p for p in again.values())
         assert re.fullmatch(r"ui-improve/run-0001/\d-\w+", item["branch"])
     writes = [c for c in calls if c["write"]]   # three builds, one repair, one revision
     assert len(writes) == 5 and all(c["tools"] == ui_candidates.TOOLS for c in writes)
-    assert [c["images"] for c in writes[:4]] == [2, 2, 2, 2]
+    assert [c["images"] for c in writes[:4]] == [4, 4, 4, 4]   # both screens, as they are now
     assert not any((tmp_path / "wt").iterdir())   # every worktree went; the branches stay
     assert subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
                           text=True).stdout.strip() == head
@@ -159,7 +174,7 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
 def test_candidates_start_on_a_finished_diagnosis_once_and_more_takes_an_unused_preset(tmp_path):
     repo = _repo(tmp_path)
     web = client()
-    screens = [{"name": "Home", "path": "/", "shots": {}, "findings": [], "kept": {}}]
+    screens = [{"name": n, "path": p, "shots": {}, "findings": [], "kept": {}} for n, p in (("Home", "/"), ("Band", "/b"))]
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
          patch.object(query, "current_repo", return_value=repo), \
          patch.object(ui_candidates, "current_repo", return_value=repo):
@@ -172,9 +187,13 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_takes_an_unused_
         ui_improve.update(repo.name, "run-0001", state="done", phase="done")
         assert web.post(url, json={"screen": "Nope"}).status_code == 400
         assert web.post(url, json={"screen": "Home", "depth": "loud"}).status_code == 400
+        for bad in ([], ["Home", "Home"], ["Home", "Nope"]):
+            assert web.post(url, json={"screens": bad}).status_code == 400
         assert web.post(url + "/more", json={"preset": "bolder"}).status_code == 409   # no set yet
-        got = web.post(url, json={"screen": "Home", "depth": "restyle"}).json()
+        got = web.post(url, json={"screens": ["Band", "Home"], "depth": "restyle"}).json()
         assert got["phase"] == "identity" and got["candidates"]["depth"] == "restyle" and launch.call_count == 1
+        assert got["candidates"]["screens"] == ["Band", "Home"]   # changed together, in the order picked
+        assert [s["name"] for s in ui_candidates.screens_of(got)] == ["Band", "Home"]
         assert web.post(url, json={"screen": "Home"}).status_code == 409   # still building
         ui_improve.update(repo.name, "run-0001", state="done", phase="done", candidates={
             **got["candidates"], "items": [{"id": 1, "preset": "hierarchy", "state": "done"}]})
@@ -192,7 +211,8 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_takes_an_unused_
         assert web.post(url + "/1/revise", json={"text": "  "}).status_code == 400   # nothing asked
         assert web.post(url + "/1/revise", json={"pins": [{**pin, "width": 999}]}).status_code == 400
         assert web.post(url + "/1/revise", json={"pins": [{**pin, "x": 1.5}]}).status_code == 422
+        assert web.post(url + "/1/revise", json={"pins": [{**pin, "screen": "Nope"}]}).status_code == 400
         got = web.post(url + "/1/revise", json={"pins": [pin]}).json()
         item = got["candidates"]["items"][0]
         assert item["state"] == "revise" and item["from"] == "c1" and launch.call_count == 3
-        assert item["request"] == {"text": "", "pins": [{**pin, "note": "bigger"}]}
+        assert item["request"] == {"text": "", "pins": [{**pin, "note": "bigger", "screen": ""}]}

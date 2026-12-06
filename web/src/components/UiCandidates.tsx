@@ -13,16 +13,19 @@ type Finding = { source: string; tier: Tier; what: string; label?: string; width
 type Screen = { name: string; path: string; shots: Record<string, string>; findings: Finding[]; size?: [number, number] }
 type Request = { text: string; pins: Pin[]; drawn?: string[]; back?: number }
 // A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
+// `views`: each picked screen as the candidate left it; one from before several screens has only the top `shots`.
+type View = { shots: Record<string, string>; findings: Finding[] }
 type Round = { n: number; commit: string; summary: string; label?: string; answers: number[]; request: Request | null
-  shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[] }
+  shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[]; views?: Record<string, View> }
 export type Item = { id: number; preset: string; brief: string
   state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped'
   repairs: number; commit?: string; branch?: string; summary?: string; label?: string; aim?: string
   answers?: number[]; problems?: string[]
   shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
-  request?: Request; rounds?: Round[]; since?: number; variants?: Variants | null }
+  request?: Request; rounds?: Round[]; since?: number; variants?: Variants | null; views?: Record<string, View> }
+// `screens`: the screens picked together, every candidate changing them all; a run from before has one `screen`.
 // `adopted`: the candidate that became an ordinary task, and the task that reverts it once merged.
-export type Candidates = { screen: string; depth: string; identity: string; label?: string; items: Item[]
+export type Candidates = { screens?: string[]; screen?: string; depth: string; identity: string; label?: string; items: Item[]
   recommended?: { axis: string; brief: string; label: string }[]
   adopted?: { id: number; task: string; revert?: string } }
 type Act = (path: string, body?: unknown, method?: string) => Promise<void>
@@ -53,30 +56,42 @@ export function Said({ line, more }: { line: string; more: string[] }) {
   </div>
 }
 
-/** Where the person picks the screen and the depth of a finished diagnosis's candidates. */
+/** The picked screens' names, in the order picked. */
+export const namesOf = (c?: Candidates) => c?.screens ?? (c?.screen ? [c.screen] : [])
+
+/** A candidate's (or a round's) view of one picked screen; one from before several screens holds the first's. */
+const viewOf = (x: Round | Item, name: string, first: string): Partial<View> | undefined =>
+  x.views?.[name] ?? (name === first ? { shots: x.shots, findings: x.findings } : undefined)
+
+/** Where the person picks the screens and the depth of a finished diagnosis's candidates. */
 export function CandidateStart({ screens, working, onAct, runId }: {
   screens: Screen[]; working: boolean; onAct: Act; runId: string
 }) {
-  const [screen, setScreen] = useState(screens[0]?.name ?? '')
+  const [picked, setPicked] = useState<string[]>(screens[0] ? [screens[0].name] : [])
   const [depth, setDepth] = useState('polish')
   return <div className={box}>
     <div className="font-heading text-[13px] font-semibold">후보 만들기</div>
-    <p className="mt-1 text-muted-foreground">화면 하나를 골라, 서로 다른 축 세 개로 고친 후보를 하나씩 만든다. 후보마다
-      자기 브랜치에 커밋되고, 같은 폭으로 찍어 전후를 나란히 보여 준다. 프로젝트의 작업 폴더는 바뀌지 않는다.</p>
+    <p className="mt-1 text-muted-foreground">화면을 하나 이상 골라, 서로 다른 축 세 개로 고친 후보를 하나씩 만든다. 후보
+      하나가 고른 화면을 함께 고친다. 후보마다 자기 브랜치에 커밋되고, 같은 폭으로 찍어 전후를 나란히 보여 준다. 프로젝트의
+      작업 폴더는 바뀌지 않는다.</p>
+    <div role="group" aria-label="고칠 화면" className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
+      {screens.map((s) => <label key={s.name} className="flex items-center gap-1">
+        <input type="checkbox" checked={picked.includes(s.name)} disabled={working}
+          onChange={() => setPicked((p) => p.includes(s.name) ? p.filter((n) => n !== s.name) : [...p, s.name])} />
+        {s.name} <span className="font-mono text-faint">{s.path}</span></label>)}
+    </div>
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <label>화면 <select className={select} value={screen} onChange={(e) => setScreen(e.target.value)} disabled={working}>
-        {screens.map((s) => <option key={s.name} value={s.name}>{s.name} · {s.path}</option>)}</select></label>
       <label>깊이 <select className={select} value={depth} onChange={(e) => setDepth(e.target.value)} disabled={working}>
         {Object.entries(DEPTH).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-      <Btn tone="primary" disabled={working || !screen}
-        onClick={() => void onAct(`/api/ui/runs/${runId}/candidates`, { screen, depth })}>후보 만들기</Btn>
+      <Btn tone="primary" disabled={working || !picked.length}
+        onClick={() => void onAct(`/api/ui/runs/${runId}/candidates`, { screens: picked, depth })}>후보 만들기</Btn>
     </div>
   </div>
 }
 
-/** The screen's identity and its candidates, each before and after at the same width. */
-export function CandidateList({ runId, done, candidates, screen, widths, working, onAct, t, korean, stale, task }: {
-  runId: string; done: boolean; candidates: Candidates; screen: Screen; widths: number[]; working: boolean
+/** The picked screens' identity and their candidates, each before and after at the same width. */
+export function CandidateList({ runId, done, candidates, screens, widths, working, onAct, t, korean, stale, task }: {
+  runId: string; done: boolean; candidates: Candidates; screens: Screen[]; widths: number[]; working: boolean
   onAct: Act; t: (s: string) => string; korean: boolean; stale?: { tip: string; files: string[] }; task?: string
 }) {
   const unused = Object.keys(PRESET).filter((p) => !candidates.items.some((i) => i.preset === p))
@@ -90,7 +105,7 @@ export function CandidateList({ runId, done, candidates, screen, widths, working
   const picture = (path: string | undefined, alt: string) => path ? `![${alt}](<${path.replaceAll('\\', '/')}>)` : ''
   return <section aria-label="후보" className="space-y-3">
     <div className={box}>
-      <div className="font-heading text-[13px] font-semibold">후보 · {candidates.screen}
+      <div className="font-heading text-[13px] font-semibold">후보 · {screens.map((s) => s.name).join(', ')}
         <span className="font-normal text-muted-foreground"> · {DEPTH[candidates.depth] ?? candidates.depth}</span></div>
       {candidates.identity
         ? <div className="mt-1"><Said line={t(candidates.label ?? '')} more={[t(candidates.identity)]} /></div>
@@ -120,11 +135,12 @@ export function CandidateList({ runId, done, candidates, screen, widths, working
       <Questions korean={korean} disabled={working} allowCustom={false} questions={[{
         header: '후보 고르기', question: '어느 후보로 갈까? 고른 후보의 카드에서 그림에 핀을 찍어 고치거나 채택한다.',
         options: kept.map((i) => ({ label: `후보 ${i.id} · ${PRESET[i.preset] ?? i.preset}`,
-          description: i.label || i.summary || '', preview: [picture(screen.shots[String(SHOWN)], `전 · ${SHOWN}px`),
-            picture(i.shots?.[String(SHOWN)], `후 · ${SHOWN}px`)].join(' ') })) }]}
+          description: i.label || i.summary || '', preview: screens.flatMap((s) => [
+            picture(s.shots[String(SHOWN)], `${s.name} 전 · ${SHOWN}px`),
+            picture(viewOf(i, s.name, screens[0].name)?.shots?.[String(SHOWN)], `${s.name} 후 · ${SHOWN}px`)]).join(' ') })) }]}
         onSubmit={(_, picks) => setFocus(kept[picks[0]?.[0] ?? -1]?.id ?? null)} />
     </div>}
-    {candidates.items.map((item) => <CandidateCard key={item.id} item={item} screen={screen} widths={widths} t={t}
+    {candidates.items.map((item) => <CandidateCard key={item.id} item={item} screens={screens} widths={widths} t={t}
       focused={finished && focus === item.id} open={open} working={working}
       live={live.rid === runId && live.cid === item.id && live.state !== 'off' ? live : null}
       onLive={(on) => onLive(on ? `/api/ui/runs/${runId}/candidates/${item.id}/live` : '/api/ui/live/stop')}
@@ -132,26 +148,35 @@ export function CandidateList({ runId, done, candidates, screen, widths, working
   </section>
 }
 
-function CandidateCard({ item, screen, widths, t, focused, open, working, live, onLive, act }: {
-  item: Item; screen: Screen; widths: number[]; t: (s: string) => string; focused: boolean; open: boolean
+function CandidateCard({ item, screens, widths, t, focused, open, working, live, onLive, act }: {
+  item: Item; screens: Screen[]; widths: number[]; t: (s: string) => string; focused: boolean; open: boolean
   working: boolean; live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => void
 }) {
   const [width, setWidth] = useState(widths.includes(SHOWN) ? SHOWN : widths[0])
   const [pins, setPins] = useState<Pin[]>([])
   const rounds = item.rounds ?? []
   const [picked, setPicked] = useState<number | null>(null)   // a round's number; none is the latest
+  const [at, setAt] = useState(0)   // which picked screen the pictures, pins and live frame are on
+  const screen = screens[Math.min(at, screens.length - 1)]
+  const many = screens.length > 1
   const round = picked === null ? null : rounds[picked]
   const shown = round ?? item
+  const view = viewOf(shown, screen.name, screens[0].name)
   const current = round ?? rounds[rounds.length - 1]
   const asked = shown.request
+  const all = screens.flatMap((s) => s.findings)   // the numbers a candidate answers run across every picked screen
   const before = screen.findings.filter((f) => f.source !== 'critic')
   const count = (list: Finding[], tier: Tier) => list.filter((f) => f.tier === tier).length
   const pinning = focused && round === null
-  const pair = [['before', '전', screen.shots[String(width)]], ['after', '후', shown.shots?.[String(width)]]] as const
+  const pair = [['before', '전', screen.shots[String(width)]], ['after', '후', view?.shots?.[String(width)]]] as const
   const pictured = ([side, label, src]: (typeof pair)[number]) => pinning
-    ? <PinBoard src={src} alt={`${label} · ${width}px`} side={side} width={width} pins={pins}
-      onPin={(p) => setPins([...pins, p])} />
+    ? <PinBoard src={src} alt={`${many ? `${screen.name} ` : ''}${label} · ${width}px`} side={side} width={width}
+      screen={many ? screen.name : undefined} pins={pins} onPin={(p) => setPins([...pins, p])} />
     : src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />
+  // The live app opens the tab's screen: the same server, its path.
+  const here = live?.url ? { ...live, url: new URL(screen.path, live.url).href } : live
+  const acted = (tail: string, body?: unknown) =>
+    act(tail, tail === 'variants' ? { ...(body as object), screen: screen.name } : body)
   const framed = live?.state === 'starting' || live?.state === 'ready'   // the frame stands in for the pictures
   const since = item.since ?? 0   // rounds before it stand on an older base and are kept to read only
   const label = (r: Round) => r.n === 0 ? '0 만듦' : r.request?.back !== undefined ? `${r.n} ←${r.request.back}`
@@ -180,12 +205,17 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, live, 
     {asked && <div className="mt-2 text-muted-foreground">
       <div>{round ? `${round.n}회차` : '마지막'} 요청 — {asked.text || '핀만'}</div>
       {!!asked.pins.length && <ol className="list-decimal pl-5">{asked.pins.map((p, n) =>
-        <li key={n}>{p.side === 'before' ? '전' : '후'} · {p.width}px — {p.note || '(메모 없음)'}</li>)}</ol>}
+        <li key={n}>{p.screen && `${p.screen} · `}{p.side === 'before' ? '전' : '후'} · {p.width}px — {p.note || '(메모 없음)'}</li>)}</ol>}
     </div>}
-    {live && <LiveView live={live} widths={widths} width={width} setWidth={setWidth} size={screen.size}
+    {many && <div role="tablist" aria-label="고른 화면" className="mt-2 flex flex-wrap gap-1">
+      {screens.map((s, i) => <button key={s.name} type="button" role="tab" aria-selected={s === screen} onClick={() => setAt(i)}
+        className={cn('rounded-md border px-2 py-1 text-[11.5px]',
+          s === screen ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{t(s.name)}</button>)}
+    </div>}
+    {here && <LiveView key={screen.name} live={here} widths={widths} width={width} setWidth={setWidth} size={screen.size}
       onStop={() => onLive(false)}
       before={pictured(pair[0])} variants={item.variants} making={item.state === 'variants'} working={working}
-      act={act} t={t} />}
+      act={acted} t={t} />}
     {item.state === 'done' && shown.shots && <>
       {!framed && <>
         <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
@@ -198,11 +228,11 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, live, 
         </div>
       </>}
       <p className="mt-2 text-faint">검사 발견 {TIERS.map(([tier, label]) =>
-        `${label} ${count(before, tier)} → ${count(shown.findings ?? [], tier)}`).join(' · ')}</p>
+        `${label} ${count(before, tier)} → ${count(view?.findings ?? [], tier)}`).join(' · ')}</p>
       {!!shown.answers?.length && <div className="mt-2">
         <div className="font-heading text-[12px] font-semibold">답한 발견</div>
-        <ul className="mt-1 list-disc pl-5">{shown.answers.map((n) => screen.findings[n - 1] &&
-          <li key={n}><Said line={t(screen.findings[n - 1].label ?? '')} more={[t(screen.findings[n - 1].what)]} /></li>)}
+        <ul className="mt-1 list-disc pl-5">{shown.answers.map((n) => all[n - 1] &&
+          <li key={n}><Said line={t(all[n - 1].label ?? '')} more={[t(all[n - 1].what)]} /></li>)}
         </ul></div>}
       {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
       {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}

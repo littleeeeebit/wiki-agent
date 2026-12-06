@@ -239,7 +239,8 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
                 contextlib.closing(Relay(origin)) as relay:
             if run["profile"].get("seed"):   # the data the shots were taken with; a `ready` script is the person's
                 oneshot_look.seeded(path, origin, run["profile"]["seed"])
-            url = relay.origin + ui_candidates.screen_of(run)["path"]
+            # The first picked screen; the card opens another one's path on the same origin.
+            url = relay.origin + ui_candidates.screens_of(run)[0]["path"]
             entry.update(url=url, state="ready" if framed(url, entry["parent"]) else "refused")
             missed = 0   # two misses in a row, ten seconds: a dev server reloading still answers in between
             while not entry["stop"].wait(5) and time.monotonic() - entry["seen"] < IDLE:

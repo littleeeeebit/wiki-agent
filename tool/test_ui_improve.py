@@ -149,6 +149,11 @@ def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_p
         browser = p.chromium.launch()
         try:
             kept, errors, _ = ui_improve.shoot(browser, url, route, 375, tmp_path / "filled.png")
+            # An API's "none yet" 404 is the app's answer, not a fault; a picture that cannot load is, by its address.
+            _, broken, _ = ui_improve.shoot(browser, url, {**route, "ready": route["ready"] + (
+                "; await fetch('/summary-not-yet'); const i = new Image(); i.src = '/gone.png'; document.body.append(i);"
+                " await new Promise((r) => { i.onerror = r })")}, 375, tmp_path / "broken.png")
+            assert broken == [f"그림을 불러오지 못했다 (404) {url}/gone.png"]
             with pytest.raises(ui_improve.refactor.Stop) as stop:
                 ui_improve.shoot(browser, url, {**route, "ready": "window.nothing()"}, 375, tmp_path / "x.png")
             assert stop.value.reason == "ready" and "`Explain` 의 준비 단계가 실패했다" in stop.value.detail
@@ -295,12 +300,16 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         ui_improve.update(repo.name, "run-0001", state="waiting", phase="confirm")
         assert web.post("/api/ui/runs", json={"request_id": "run-0001"}).json()["id"] == "run-0001"   # the same request
         assert web.post("/api/ui/runs", json={"request_id": "run-0002"}).status_code == 409
-        profile = {"command": "npm run dev", "routes": [{"name": "Home", "path": "/"}], "screen": "Home"}
-        for bad in ({**profile, "routes": []}, {**profile, "screen": "Nope"}, {**profile, "depth": "loud"}):
+        routes = [{"name": "Home", "path": "/"}, {"name": "Band", "path": "/band.html"}, {"name": "Help", "path": "/h"}]
+        profile = {"command": "npm run dev", "routes": routes, "screens": ["Band", "Home"]}
+        for bad in ({**profile, "routes": []}, {**profile, "screens": ["Nope"]}, {**profile, "screens": []},
+                    {**profile, "screens": ["Home", "Home"]}, {**profile, "depth": "loud"}):
             assert web.put("/api/ui/runs/run-0001/profile", json=bad).status_code == 400
         done = web.put("/api/ui/runs/run-0001/profile", json={**profile, "depth": "restyle"}).json()
-        assert done["phase"] == "shoot" and done["profile"]["routes"] == profile["routes"] and launch.call_count == 2
-        assert done["candidates"] == {"screen": "Home", "depth": "restyle", "identity": "", "items": []}
+        assert done["phase"] == "shoot" and done["profile"]["routes"] == routes and launch.call_count == 2
+        # Several screens, in the order picked: each candidate changes them together.
+        assert done["candidates"] == {"screens": ["Band", "Home"], "depth": "restyle", "identity": "", "items": []}
+        assert ui_improve.picked({"candidates": {"screen": "Home"}}) == ["Home"]   # a run from before
         assert web.put("/api/ui/runs/run-0001/profile", json=profile).status_code == 409
 
 

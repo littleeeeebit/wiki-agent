@@ -46,6 +46,7 @@ MAX_IMAGES = 24
 MAX_ROUTES = 12
 READY = 2000   # a route's `ready` script: a few clicks or one call, never a test of its own
 READY_MS = oneshot_look.PAGE_MS   # and how long it may take
+DRAWN = {"image": "그림", "stylesheet": "스타일", "script": "스크립트", "font": "글꼴"}   # what a page needs to look right
 TIERS = ("floor", "reflex", "finish")
 IMPECCABLE = "impeccable@4.13.1"   # pinned: a new rule set would move every finding between two runs
 DETECT_SECONDS = 180
@@ -256,6 +257,13 @@ def readied(page, route: dict) -> None:
         raise failed(str(outcome))
 
 
+def picked(run: dict) -> list[str]:
+    """The screens picked to improve, in the order picked; a run from before several could be picked has `screen`."""
+
+    c = run.get("candidates") or {}
+    return list(c.get("screens") or ([c["screen"]] if c.get("screen") else []))
+
+
 def viewport(route: dict, width: int) -> tuple[int, int]:
     """The page's size: a window its host sizes (`size`, a subtitle band, say) is that size at every width, as
     the host shows it; any other is `width` by `HEIGHT`."""
@@ -272,7 +280,12 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[di
     width, height = viewport(route, width)
     page = browser.new_page(viewport={"width": width, "height": height})
     try:
-        page.on("console", lambda m: m.type == "error" and errors.append(f"콘솔 오류 {m.text[:200]}"))
+        # The browser echoes every 4xx as a console error with no address, an API's "none yet" 404 included; what
+        # the page could not draw is recorded from the response instead, with its address.
+        page.on("console", lambda m: m.type == "error" and not m.text.startswith("Failed to load resource")
+                and errors.append(f"콘솔 오류 {m.text[:200]}"))
+        page.on("response", lambda r: r.status >= 400 and r.request.resource_type in DRAWN
+                and errors.append(f"{DRAWN[r.request.resource_type]}을 불러오지 못했다 ({r.status}) {r.url[:200]}"))
         page.on("pageerror", lambda e: errors.append(f"페이지 오류 {str(e)[:200]}"))
         page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
         settled(page)
@@ -430,7 +443,9 @@ PROFILE_PROMPT = (
     "Each screen is shot on its own, in any order, on a freshly seeded app: a `ready` script must bring up "
     "everything its screen shows by itself, never rely on another screen's script having run, and must not create "
     "the same thing twice when it runs again. Data the seed lacks (a playlist, a summary, a key) is made by the "
-    "script through the app's own API or form with values from the repository's tests. A window whose host gives it "
+    "script through the app's own API or form with values from the repository's tests; an outside id (a video, an "
+    "image) is one the seed or the tests already use, never made up, since a made-up one draws a broken picture. "
+    "A window whose host gives it "
     "a fixed size (a subtitle band, a popup) takes `size`, `[width, height]` in CSS pixels as the host sets it, read "
     "from the host's code or the test sample; any other screen leaves it out and is shot at several widths.\n\n"
     "Before the person picks, the server starts the app with your command and seed and shoots every screen once with "
@@ -553,10 +568,10 @@ def shot(w: Worker, run: dict) -> dict:
     shutil.rmtree(folder, ignore_errors=True)
     (folder / "shots").mkdir(parents=True)
     screens, kept = [], {}
-    focus = (run.get("candidates") or {}).get("screen")   # the screen picked at the profile: only it is shot
+    focus = picked(run)   # the screens picked at the profile: only they are shot
     with opened(w, path, profile) as take:
         for n, route in enumerate(profile["routes"], 1):
-            if focus and route["name"] != focus:
+            if focus and route["name"] not in focus:
                 continue
             shots, found, kept[route["name"]] = take(route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png")
             at = kept[route["name"]][str(KEPT_AT)]
@@ -626,7 +641,8 @@ class Profile(BaseModel):
     seed: str = ""
     routes: list[dict]
     note: str = ""
-    screen: str   # the one route to improve: only it is shot, judged and given candidates
+    screens: list[str] = []   # the routes to improve: only they are shot and judged; each candidate changes them all
+    screen: str = ""   # one route, as a card from before several could be picked sends it
     depth: str = "polish"
 
 
@@ -684,15 +700,17 @@ def confirm(rid: str, body: Profile) -> dict:
         if run["phase"] != "confirm":
             raise HTTPException(409, "프로필을 확인할 단계가 아니다")
         try:
-            profile = profile_shape(body.model_dump(exclude={"screen", "depth"}))
+            profile = profile_shape(body.model_dump(exclude={"screens", "screen", "depth"}))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         from .ui_candidates import DEPTHS
 
-        if body.screen not in {r["name"] for r in profile["routes"]} or body.depth not in DEPTHS:
-            raise HTTPException(400, "고칠 화면 하나와 polish·restyle·full 가운데 하나를 골라라")
+        names = body.screens or [body.screen]
+        if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]} \
+                or body.depth not in DEPTHS:
+            raise HTTPException(400, "고칠 화면 하나 이상과 polish·restyle·full 가운데 하나를 골라라")
         run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped",
-                     candidates={"screen": body.screen, "depth": body.depth, "identity": "", "items": []})
+                     candidates={"screens": names, "depth": body.depth, "identity": "", "items": []})
     launch(repo, run)
     return load(repo.name, rid)
 

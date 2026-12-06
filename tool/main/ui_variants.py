@@ -25,7 +25,7 @@ COUNT = 3
 def variant_text(run: dict, screen: dict, item: dict, kept: dict, k: int, made: list[dict]) -> str:
     v, c = item["variants"], run["candidates"]
     e = v["element"]
-    return (f"Make variant {k} of {COUNT} of one element of candidate {item['id']} on {ui_candidates.where(screen)}. "
+    return (f"Make variant {k} of {COUNT} of one element of candidate {item['id']} on {ui_candidates.where([screen])}. "
             "This worktree holds the candidate as it stands.\n\n"
             f"Identity, which it keeps: {c['identity']}\n\n"
             f"The person picked this element on the running screen: `<{e['tag']}>` at `{e['selector']}`"
@@ -42,17 +42,20 @@ def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dic
     """Each variant still to make: a turn from the candidate's commit, its commit off the branch. The worktree ends
     on the first, for the frame."""
 
-    screen, v = ui_candidates.screen_of(run), item["variants"]
+    screens, v = ui_candidates.screens_of(run), item["variants"]
+    # The screen the element was picked on; a pick from before several screens is on the first.
+    screen = next((s for s in screens if s["name"] == v.get("screen")), screens[0])
     kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
     kept = kept[screen["name"]][str(ui_improve.KEPT_AT)]
-    images = tuple(Path(item["shots"][str(width)]) for width in ui_improve.SEEN)
+    shots = ui_candidates.views(item, screens)[screen["name"]]["shots"]
+    images = tuple(Path(shots[str(width)]) for width in ui_improve.SEEN)
     made = list(v["items"])
     for k in range(len(made) + 1, COUNT + 1):
         refactor.git(path, "checkout", "-q", "--detach", item["commit"])
         task, problem = variant_text(run, screen, item, kept, k, made), ""
         for _ in range(2):   # a turn that changed nothing goes back once with that said
             value = ui_improve.asked(w, run, f"variant {item['id']}.{k}", task + problem, "ui-candidate",
-                                     lambda value: ui_candidates.candidate_shape(value, len(screen["findings"])),
+                                     lambda value: ui_candidates.candidate_shape(value, ui_candidates.counted(screens)),
                                      images, where=path, system=ui_candidates.BUILDER, write=True,
                                      tools=ui_candidates.TOOLS)
             commit, _ = ui_candidates.committed(path, item)
@@ -81,6 +84,7 @@ class Ask(BaseModel):
     element: Element
     move: str
     text: str = Field(default="", max_length=600)
+    screen: str = ""   # the picked screen the element is on; empty is the first
 
 
 def picked(repo: Path, rid: str, cid: int) -> tuple[dict, dict, Path]:
@@ -108,8 +112,10 @@ def ask(rid: str, cid: int, body: Ask) -> dict:
     ui_candidates.stale(repo, *ui_candidates.finished(repo, rid, cid))
     with ui_improve._files:
         run, item, _ = picked(repo, rid, cid)
+        if body.screen and body.screen not in ui_improve.picked(run):
+            raise HTTPException(400, "고른 화면 위의 요소만 바꾼다")
         variants = {"element": body.element.model_dump(), "move": body.move, "text": body.text.strip(), "items": [],
-                    "shown": None}
+                    "shown": None, "screen": body.screen}
         item = {**item, "state": "variants", "variants": variants, "problems": []}
         c = run["candidates"]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
