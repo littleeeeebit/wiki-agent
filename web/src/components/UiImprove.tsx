@@ -174,24 +174,19 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
   proposed: Profile; note: string; working: boolean; onConfirm: (p: Profile & { screen: string; depth: string }) => void
 }) {
   const [command, setCommand] = useState(proposed.command)
-  const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}`).join('\n'))
-  const lines = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-    const at = l.lastIndexOf('|')
-    return { name: l.slice(0, at).trim(), path: l.slice(at + 1).trim() }
-  })
-  // A script stays with its screen's name; a renamed screen is the new name on the path a vanished name had.
-  const orphans = proposed.routes.filter((r) => r.ready && !lines.some((l) => l.name === r.name))
-  const parsed: Route[] = lines.map((l) => {
-    let own = proposed.routes.find((r) => r.name === l.name)
-    if (!own) {
-      const at = orphans.findIndex((r) => r.path === l.path)
-      if (at >= 0) own = orphans.splice(at, 1)[0]
-    }
-    return { ...l, ...(own?.ready ? { ready: own.ready } : {}) }
+  // A ready script travels by its tag on the line, `준비 N`: a rename keeps it, a deleted line drops it, and the
+  // person may move it; nothing is matched by name or path.
+  const scripts = proposed.routes.flatMap((r) => r.ready ? [r.ready] : [])
+  const tagged = (r: Route) => r.ready ? ` | 준비 ${scripts.indexOf(r.ready) + 1}` : ''
+  const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}${tagged(r)}`).join('\n'))
+  const parsed: (Route & { tag?: string })[] = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    const [name = '', path = '', tag = ''] = l.split('|').map((p) => p.trim())
+    const ready = scripts[Number(/^준비 (\d+)$/.exec(tag)?.[1] ?? 0) - 1]
+    return { name, path, ...(ready ? { ready } : {}), ...(tag && !ready ? { tag } : {}) }
   })
   const [screen, setScreen] = useState(proposed.routes[0]?.name ?? '')
   const [depth, setDepth] = useState('polish')
-  const valid = command.trim() && parsed.length && parsed.every((r) => r.name && r.path.startsWith('/'))
+  const valid = command.trim() && parsed.length && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
     && parsed.some((r) => r.name === screen)
   return <div className={box}>
     <div className="font-heading text-[13px] font-semibold">고칠 화면 고르기</div>
@@ -216,12 +211,16 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
     <label className="mt-3 block">실행 명령 <span className="text-faint">· PowerShell, 포트는 <code>$env:PORT</code></span>
       <input value={command} onChange={(e) => setCommand(e.target.value)} disabled={working}
         className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
-    <label className="mt-3 block">화면 <span className="text-faint">· 한 줄에 하나, <code>이름 | 경로</code></span>
+    <label className="mt-3 block">화면 <span className="text-faint">· 한 줄에 하나, <code>이름 | 경로</code>, 준비 단계가 있으면
+      <code>| 준비 N</code></span>
       <textarea value={routes} onChange={(e) => setRoutes(e.target.value)} disabled={working} rows={Math.max(3, parsed.length + 1)}
         className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
-    {parsed.filter((r) => r.ready).map((r) => <div key={r.name} className="mt-2">
-      <div className="text-faint">{r.name} — 찍기 전에 페이지에서 실행할 준비 단계</div>
-      <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-secondary p-2 font-mono text-[11.5px]">{r.ready}</pre>
+    {parsed.filter((r) => r.tag).map((r) => <p key={r.name} role="alert" className="mt-2 text-destructive">
+      {r.name} — <code>{r.tag}</code> 는 아래 목록에 없는 준비 단계다</p>)}
+    {scripts.map((s, i) => <div key={s} className="mt-2">
+      <div className="text-faint">준비 {i + 1} — 찍기 전에 페이지에서 실행한다
+        {!parsed.some((r) => r.ready === s) && ' (지금은 어느 화면에도 붙어 있지 않다)'}</div>
+      <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-secondary p-2 font-mono text-[11.5px]">{s}</pre>
     </div>)}
     {note && <p className="mt-2 text-wait">{note}</p>}
     </details>

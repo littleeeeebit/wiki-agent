@@ -228,6 +228,30 @@ def settled(page) -> None:
     page.wait_for_timeout(oneshot_look.SETTLE_MS)
 
 
+def readied(page, route: dict) -> None:
+    """The route's `ready` script run in `page`, within `READY_MS` as every other wait of a shot is. It is started,
+    not awaited in the page: a script that never yields would hold `evaluate` itself, and with it the page, the app
+    and the worktree past a stop. The deadline is the driver's, outside the page; the caller closes the page."""
+
+    from playwright.sync_api import TimeoutError as Late
+
+    def failed(why: str) -> refactor.Stop:
+        return refactor.Stop("ready", f"화면 `{route['name']}` 의 준비 단계가 실패했다 — {why[:300]}")
+
+    try:
+        page.evaluate(f"""() => {{ window.__uiReady = null; setTimeout(() => (async () => {{\n{route['ready']}\n}})()
+            .then(() => {{ window.__uiReady = 'ok' }}, (e) => {{ window.__uiReady = String(e && e.message || e) }}),
+            0) }}""")
+        page.wait_for_function("() => window.__uiReady !== null", timeout=READY_MS)
+        outcome = page.evaluate("() => window.__uiReady")
+    except Late as exc:
+        raise failed(f"{READY_MS // 1000}초 안에 끝나지 않았다") from exc
+    except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error, a script that does not parse too
+        raise failed(str(exc).splitlines()[0]) from exc
+    if outcome != "ok":
+        raise failed(str(outcome))
+
+
 def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[dict, list[str], bool]:
     """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
     errors, whether it overflows sideways. A script that throws stops the run: the screen would be shot as
@@ -241,15 +265,7 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[di
         page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
         settled(page)
         if route.get("ready"):
-            try:
-                # Bounded as every other wait of a shot is: a promise that never settles would hold the page, the
-                # app and the worktree past a stop. Playwright's own timeouts do not reach `evaluate`.
-                page.evaluate(f"""() => Promise.race([(async () => {{\n{route['ready']}\n}})(),
-                    new Promise((_, no) => setTimeout(() => no(new Error('{READY_MS // 1000}초 안에 끝나지 않았다')),
-                                                      {READY_MS}))])""")
-            except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error for a script that threw
-                raise refactor.Stop("ready", f"화면 `{route['name']}` 의 준비 단계가 실패했다 — "
-                                             f"{str(exc).splitlines()[0][:300]}") from exc
+            readied(page, route)
             settled(page)
         page.screenshot(path=str(picture), full_page=True)
         kept = page.evaluate(KEPT)

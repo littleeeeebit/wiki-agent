@@ -152,7 +152,11 @@ def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_p
                 ui_improve.shoot(browser, url, {**route, "ready": "await new Promise(() => {})"}, 375,
                                  tmp_path / "y.png")   # a promise that never settles
             assert "준비 단계가 실패했다" in stop.value.detail and "끝나지 않았다" in stop.value.detail
-            assert sum(len(c.pages) for c in browser.contexts) == 0   # the page closed with it
+            with patch.object(ui_improve, "READY_MS", 500), pytest.raises(ui_improve.refactor.Stop) as stop:
+                ui_improve.shoot(browser, url, {**route, "ready": "while (true) {}"}, 375,
+                                 tmp_path / "z.png")   # a script that never yields: the deadline is outside it
+            assert "끝나지 않았다" in stop.value.detail
+            assert sum(len(c.pages) for c in browser.contexts) == 0   # the pages closed with them
         finally:
             browser.close()
         with pytest.raises(ValueError, match="저장소 밖"):   # however the name was let through, never read
