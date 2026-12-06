@@ -201,7 +201,28 @@ def _in_order(line: str, patterns: list[re.Pattern]) -> bool:
     return True
 
 
-def named(text: str, found: list[Path]) -> list[Path]:
+def _without_agent(line: str, agent: str, found: list[Path]) -> str:
+    """Drop literal occurrences of this session's approved `measure-app\\agent` prefix on lines without `..`.
+
+    `agent` itself lives under `AppData\\Local\\wiki-agent-data\\...`, so a command passing both `agent` and a
+    second path on another drive naming the repo (e.g. `D:/wiki-agent-data/<repo>/model-cache`) otherwise matches
+    `AppData\\Local` from the first argument and `<repo>` from the second. Lines containing any `..` traversal
+    segment are never stripped, so `agent/../../../../<repo>` and `cd <agent>; cd ..` remain denied."""
+
+    if not agent or re.search(r"(?<![\w.])\.\.(?![\w.])", line):
+        return line
+    if within(agent, found, Path(agent).parent):
+        return line
+    bare = _bare(agent).rstrip("/")
+    prefixes = [bare]
+    if re.match(r"^[a-z]:/", bare):
+        prefixes.append(f"/{bare[0]}/{bare[3:]}")
+    for prefix in prefixes:
+        line = re.sub(r"(?:^|(?<=[\s,=:(]))" + re.escape(prefix) + r"(?=$|[/\s,;)])", " ", line)
+    return line
+
+
+def named(text: str, found: list[Path], agent: str = "") -> list[Path]:
     """The roots `text` names: by absolute path or through `%APPDATA%`, `$LOCALAPPDATA`, `$env:LOCALAPPDATA`
     or `${env:APPDATA}`, either slash, any case. A variable alone names none.
 
@@ -213,7 +234,7 @@ def named(text: str, found: list[Path]) -> list[Path]:
     text only mentions a root, or a line that spells the base's folders and then the root's name across other
     paths is refused too: a build has no business in AppData."""
 
-    lines = _bare(text).splitlines()
+    lines = [_without_agent(line, agent, found) for line in _bare(text).splitlines()]
     out = []
     for root in found:
         name = re.compile(_word(root.name))
@@ -246,7 +267,7 @@ def verdict(payload: dict) -> dict | None:
     else:
         return None
     tree = Path(str(payload.get("cwd") or os.getcwd()))
-    hit = named(text, roots(tree))
+    hit = named(text, roots(tree), agent=agent_folder(tree))
     return _refusal(hit, tree) if hit else None
 
 
