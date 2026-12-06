@@ -285,7 +285,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(answering={**(store.get().get("answering") or {}), "build": {"model": cfg["model"], "effort": cfg["effort"]}},
                       working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
-                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
+                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token, **oneshot.flying("build", store)},
                       sent_refusal=due and {**due, "turn": turn.token}, owner_note=None,
                       last_build_retry=getattr(text, "retry", None),
                       **({"defects_pending": []} if stage in ("build", "build-front") else {}))   # carried (`told`)
@@ -756,8 +756,9 @@ def checked(path: Path, run, spec: dict, final: str):
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
     from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
-    if stage == "build" and terminal.checked(path, run, spec, final, hide, why):
-        return None
+    if stage == "build" and (why := terminal.checked(path, run, spec, final, hide, why)) is True:
+        return None   # a refused terminal report came back as `why`, told to the builder like any refusal
+    final, why = (diagnostic.ASKED, "") if why == terminal.STALE else (final, why)   # the server runs the new T156
     if not why and oneshot_pins.hold(path, run, spec):
         return None
     if not why and (hand := HANDOVERS.get(stage)) and hand[0](spec):

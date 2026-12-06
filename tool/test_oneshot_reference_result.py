@@ -1,4 +1,6 @@
 import json
+import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -86,6 +88,41 @@ def test_terminal_rejection_survives_restart_duplicate_and_false_success(field, 
         assert o["stage"] == "build" and o["working"] is None and not run.passed
     assert oneshot_build.built(tree, run, spec(), success)
     assert (reference.read_bytes(), calls.read_bytes()) == before
+
+
+def test_report_after_a_source_change_runs_a_fresh_diagnostic(field, monkeypatch):
+    # vtuber-ko-dub 2026-12-06: the builder changed worker/src after the diagnostic, then reported that old run; the
+    # refusal stopped the run and every resume repeated the report. The server now runs the new diagnostic itself.
+    tree, _, _ = field
+    save(tree / "worker/src/main.json", {"changed": True})
+    sent, ran = [], []
+    monkeypatch.setattr(specs, "note", lambda *args: None)
+    monkeypatch.setattr(oneshot_build, "unless_stopped", lambda run, repo, then: sent.append(repo))
+    monkeypatch.setattr(oneshot_build, "pinned", lambda path, o: "")
+    monkeypatch.setattr(diagnostic, "prepare", lambda path, run, spec, head: ran.append(head) or {
+        "ok": False, "reason": "exit 1", "tail": "ReferenceAcquisitionRejected: new\nthe gate was not started"})
+    run = SimpleNamespace(checked=False, passed=False, halt=threading.Event())
+    final = '```terminal-report\n{"target":"R112","outcome":"terminal_rejected","candidate":"' + "a" * 40 + '"}\n```'
+    oneshot_build.judged_turn(tree, run, oneshot_spec.spec_of("budget"), final, "build", None, "")
+    o = oneshot_spec.spec_of("budget")["oneshot"]
+    assert ran == [oneshot_build.head(tree)] and sent == ["budget"]
+    assert not o.get("stopped") and "terminal_result" not in o
+    assert "ReferenceAcquisitionRejected: new" in run.stop_detail
+    # The same stale report again, once this source's diagnostic is retained: refused, never run a second time.
+    spec = oneshot_spec.spec_of("budget")
+    folder = diagnostic.oneshot_measure_app.folder(spec) / "agent/results/background-repair/gate"
+    folder = folder / ran[0] / spec["oneshot"]["tests_head"] / "attempts" / ("d" * 32)
+    started = {"candidate": {"build_id": diagnostic.build_id(tree)}}   # `prepare` writes it before the producer runs
+    save(folder / "options.json", started)
+    save(folder / "producer/diagnostic.json", started)
+    oneshot_build.judged_turn(tree, run, spec, final, "build", None, "")
+    assert len(ran) == 1 and sent == ["budget", "budget"] and "field_result" in run.stop_detail
+    # Review round 2: a later execution of the same source that failed before writing any diagnostic counts too.
+    failed = folder.parent / ("e" * 32) / "options.json"
+    save(failed, started)
+    os.utime(failed, (failed.stat().st_atime, failed.stat().st_mtime + 60))
+    oneshot_build.judged_turn(tree, run, spec, final, "build", None, "")
+    assert len(ran) == 1 and "남기지 못했습니다" in run.stop_detail and "field_result" not in run.stop_detail
 
 
 def test_unbound_or_changed_evidence_never_closes_the_turn(field):

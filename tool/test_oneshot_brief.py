@@ -402,11 +402,11 @@ def test_translationese_sends_the_first_answer_back_and_is_only_noted_on_the_sec
     assert brief.checked(awkward, snap(), {"R3": ["R3"], "A1": ["A1"]}, 1)["warnings"]
 
 
-def test_the_brief_runs_on_the_review_model():
-    assert oneshot.GROUPS["brief"] == "review"
-    store = type("S", (), {"get": lambda self: {"models": {"review": {"model": "codex:gpt-x", "effort": "high"}}}})()
-    assert oneshot.role_config("brief", store)["model"] == "codex:gpt-x"
-    empty = type("S", (), {"get": lambda self: {"models": {"review": {"model": "", "effort": ""}}}})()
-    with patch.dict(oneshot.ROLES, {"review": lambda: {"model": "review-default", "effort": "high"}}):
-        assert oneshot.role_config("brief", empty)["model"] == "review-default"
+def test_the_brief_runs_on_the_spec_model_and_names_it():
+    # ad-video-maker 2026-12-06: the spec was on Gemini and the card read "Claude" (a Codex-or-Claude label).
+    store = type("S", (), {"get": lambda self: {"models": {"spec": {"model": "agy:gemini-4-neon-high", "effort": ""},
+                                                           "review": {"model": "opus", "effort": "high"}}}})()
+    assert oneshot.flying("brief", store) == {"model": "agy:gemini-4-neon-high", "effort": ""}
+    empty = type("S", (), {"get": lambda self: {"models": {"spec": {"model": "", "effort": ""}}}})()
+    assert oneshot.flying("brief", empty) == {"model": "", "effort": ""}   # the CLI's own default, as the spec's
     assert json.loads(json.dumps(brief.lines(snap()))) == {"R3": ["R3"], "A1": ["A1"]}

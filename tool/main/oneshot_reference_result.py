@@ -13,6 +13,11 @@ TARGET = "R112"
 MAINTENANCE = "server-terminal-reference-result"
 HANDOFF = "docs/reference-acquisition-build-handoff.json"
 DETAIL = "화자 4 등록 후보의 거부 결과와 실행 이력을 보존했습니다. 재시도 가능 · T156 실패 · 일반 검사 미실행 · T129 미검증"
+STALE = "stale"   # `checked`: the report names a diagnostic of an older source; the server runs a fresh one itself
+
+
+class Stale(ValueError):
+    """The retained diagnostic ran on another source than the tree now holds."""
 
 
 def review_context(path: Path, result: dict) -> str:
@@ -81,8 +86,16 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
             or verdict.get("ok") is not False or verdict.get("code") != 1 or "gate_cases" in verdict
             or "the gate was not started" not in verdict.get("tail", "") or not observed.get("failures")
             or observed.get("t129") != "not_run" or receipt.get("diagnostic_sha256") != diagnostic.digest(proof)
-            or build.get("candidate_id") != candidate or build.get("build_id") != diagnostic.build_id(path)):
+            or build.get("candidate_id") != candidate):
         raise ValueError("현재 빌드와 일치하는 서버의 T156 거부 기록이 필요합니다")
+    if (ran := build.get("build_id")) != (now := diagnostic.build_id(path)):   # vtuber-ko-dub 2026-12-06
+        if done := diagnosed(app / "agent/results/background-repair/gate", path, pins, now):
+            proof = done / "producer/diagnostic.json"
+            raise ValueError(f"지금 소스의 T156 진단은 이미 실행됐습니다 ({done}) — 같은 소스로 다시 돌리지 않습니다. " + (
+                "그 결과를 field_result 로 적고 terminal-report 를 내세요" if proof.is_file() else
+                "그 실행은 진단 결과를 남기지 못했습니다. 원인을 고쳐 커밋한 뒤 pre-gate-diagnostic 으로 다시 요청하세요"))
+        raise Stale(f"T156 진단 뒤에 소스가 바뀌었습니다 (진단한 빌드 {str(ran)[:12]}, 지금 {now[:12]}) — "
+                    "옛 진단으로는 종료 보고를 할 수 없어 서버가 지금 HEAD 로 새 T156 진단을 실행합니다")
     data = app / "data/background-recovery"
     approved = diagnostic.load(diagnostic.approved_ranges(data / "approved-ranges.json"))
     source, auth = approved["source_sha256"], approved["authorization_id"]
@@ -122,6 +135,17 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
             "reference_consumed": 1, "wesep_consumed": budget["consumed"],
             "wesep_limit": budget.get("limit"), "wesep_ledger_sha256": receipt["ledger"],
             "checks": {"R112": OUTCOME, "T156": "failed", "ordinary_gate": "not_run", "T129": "not_run"}}
+
+
+def diagnosed(gate: Path, path: Path, pins: str, build: str) -> Path | None:
+    """The newest server execution of this very source, if one started: its `options.json`, written before the producer
+    runs, names the build, so a run that failed before leaving any diagnostic counts too. A stale report repeated on it
+    is refused, not run again, so the same refusal reaches the build's repeat check instead of another execution."""
+    from .oneshot_build import head
+    folder = gate / head(path) / pins
+    started = [o.parent for o in (folder / "options.json", *folder.glob("attempts/*/options.json")) if o.is_file()
+               and (diagnostic.load(o).get("candidate") or {}).get("build_id") == build]
+    return max(started, key=lambda f: (f / "options.json").stat().st_mtime) if started else None
 
 
 def selection(field: dict, folder: Path, acquisition: Path, acquired: dict, pins: str, build_id: str, source: str) -> Path:
@@ -172,7 +196,11 @@ def close(repo: str, result: dict) -> dict:
         return spec
 
 
-def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool:
+def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool | str:
+    """True: the terminal turn is handled. `STALE`: the report names a diagnostic of an older source, and the build
+    runs a fresh one as if the builder had asked for it. Otherwise the turn's refusal, `why` or this report's own,
+    for the build's ordinary refusal path to tell the builder and count: a stop here left the builder unaware, and
+    every resume repeated the same report (vtuber-ko-dub 2026-12-06)."""
     repo = spec["repo"]
     blocks = specs.blocks(final)[1]
     stopped = (spec["oneshot"].get("stopped") or {}).get("reason") == OUTCOME
@@ -187,9 +215,12 @@ def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool:
                 raise ValueError(problem)
             close(repo, result)
         except (ValueError, OSError) as exc:
-            specs.note(run, masked(str(exc), hide))
+            if not stopped and isinstance(exc, Stale):
+                specs.note(run, str(exc))
+                return STALE
             if not stopped:
-                oneshot_spec.store(repo).stop("block", masked(str(exc), hide))
+                return str(exc) or type(exc).__name__
+            specs.note(run, masked(str(exc), hide))
         run.checked = True
         return True
-    return False
+    return why

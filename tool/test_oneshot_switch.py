@@ -56,7 +56,7 @@ def test_a_switch_is_refused_while_a_turn_runs_with_nothing_changed_or_on_a_logg
     with pytest.raises(HTTPException) as out:
         oneshot_switch.switch_spec("budget", oneshot.Models(**AFTER))
     assert (running.value.status_code, same.value.status_code, out.value.status_code) == (409, 400, 409)
-    assert "Codex 에 로그인돼 있지 않다" in out.value.detail
+    assert "codex 에 로그인돼 있지 않다" in out.value.detail   # the provider's own name, never a Codex-or-Claude guess
     assert o()["models"] == BEFORE and not o().get("switched")
     logins["codex"] = True   # a Codex critic: its session carries the screenshots (plan 21b)
     oneshot_switch.switch_spec("budget", oneshot.Models(**{**BEFORE, "critic": {"model": "codex:gpt-6.2-sol", "effort": ""}}))

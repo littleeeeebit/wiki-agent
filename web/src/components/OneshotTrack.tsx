@@ -216,7 +216,9 @@ function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kind
         <span aria-hidden className="size-2 shrink-0 rounded-full bg-progress motion-safe:animate-pulse" />
         {roleLabel(inflight.role, kinds)} {work ? '작업 턴' : '모델 호출'}
         <span role="timer" className="font-mono text-[13px] font-normal tabular-nums text-muted-foreground">{clock(s)}째</span>
-        <span className="text-[12px] font-normal text-faint">{inflight.codex ? 'Codex' : 'Claude'}</span>
+        <span className="text-[12px] font-normal text-faint">
+          {inflight.model || '기본 모델'}{inflight.effort ? ` · ${inflight.effort}` : ''}
+        </span>
         {work && (
           // The turn ends where it stands; the stage stops for `[재개]`, which first takes in any word waiting.
           <span className="ml-auto">

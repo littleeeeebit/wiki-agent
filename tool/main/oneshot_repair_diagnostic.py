@@ -20,14 +20,15 @@ RANGES_SHA256 = "091af9925fc1b0aecf53738c706aa1b520beba7b62bfb0267c828fc67bc7e95
 SNAPSHOT_SHA256 = "6fd7dacd92cbd6abdd79c852b264e85750d8edee2dda80780a64cd213a086421"
 EVIDENCE = "VKD_BACKGROUND_REPAIR_EVIDENCE"
 RUNNER = "node scripts/test.mjs {report} --contracts"
+ASKED = '```pre-gate-diagnostic\n{"test":"T156"}\n```\n'
 REQUEST = ('\nFor T156, the server can run the approved short diagnostic before the ordinary gate. '
-           'Commit the candidate, then request the diagnostic without claiming a passing gate:\n'
-           '```pre-gate-diagnostic\n{"test":"T156"}\n```\n'
+           'Commit the candidate, then request the diagnostic without claiming a passing gate:\n' + ASKED +
            'The server supplies the evidence, runs the ordinary gate once and retains its JUnit result. Submit the done-report after success. '
            'R112 retries have no execution-count limit. Preserve all prior results and ledgers without resetting them. '
            'For a rejected R112 reference, record the latest result as top-level field_result in docs/reference-acquisition-build-handoff.json. '
            'Close the build turn with a single terminal-report JSON block containing target "R112", outcome "terminal_rejected" '
-           'and candidate (the full field commit). The server reads the retained evidence and ledgers.')
+           'and candidate (the full field commit). The server reads the retained evidence and ledgers. '
+           'A terminal-report on a diagnostic of an older source makes the server run a fresh diagnostic of HEAD instead.')
 
 
 class MissingHistory(ValueError):

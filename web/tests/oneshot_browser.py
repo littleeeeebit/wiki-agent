@@ -706,7 +706,7 @@ def tracking():
     }
     for name, view in views.items():
         view |= {"worktree": trees[name], "limits": limits}
-    views["a-run"]["oneshot"] |= {"attempts": 1, "inflight": {"role": "build", "codex": False, "sent": time.time(), "turn": "t1"}}
+    views["a-run"]["oneshot"] |= {"attempts": 1, "inflight": {"role": "build", "model": "agy:gemini-4-neon-high", "sent": time.time(), "turn": "t1"}}
     views["b-run"]["oneshot"] |= {"attempts": 3}
     views["g-run"]["oneshot"] |= {"fix": "measure", "built_head": "c" * 40}
     repaired = "재시도 간격을 어떻게 할까?"
