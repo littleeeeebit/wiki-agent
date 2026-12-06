@@ -200,8 +200,7 @@ def role_config(role: str = "", store: Store | None = None) -> dict:
 
 def flying(role: str, store: Store | None = None) -> dict:
     """The model a turn of `role` is sent to, as the run's card names it: the model's own id, whatever its provider."""
-    cfg = role_config(role, store)
-    return {"model": str(cfg.get("model") or ""), "effort": str(cfg.get("effort") or "")}
+    return {k: str(role_config(role, store).get(k) or "") for k in ("model", "effort")}
 
 
 def codex_role(role: str = "", store: Store | None = None) -> bool:
