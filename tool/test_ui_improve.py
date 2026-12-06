@@ -317,3 +317,31 @@ def test_a_cargo_build_folder_passes_from_worktree_to_worktree_one_holder_at_a_t
     ui_improve.dropped(repo, third)
     ui_improve.dropped(repo, second)
     assert (tmp_path / "cargo" / repo.name / "한글" / "dep.rlib").exists()
+
+
+def test_a_codex_builder_changes_files_it_names_inside_its_tree_and_nothing_else(tmp_path):
+    from agent.chat_events import Event
+    from main import refactor_api, work
+
+    repo = _repo(tmp_path)
+    role = refactor_api.runnable("진단", refactor_api.Role(model="codex:test-model", effort="high")).model_dump()
+    run = {"id": "run-codex", "role": role, "spent": {"seconds": 0, "calls": 0, "tokens": 0}}
+    replies = []
+
+    def say(chat, text, halt, images):
+        chat._proc = object()
+        chat._changes.update(inside=[str(repo / "page.tsx")], outside=[str(tmp_path / "x.txt")])
+        with patch.object(chat, "_send", side_effect=lambda p, *a: replies.append(p) or True):
+            for n, item in enumerate(("inside", "unnamed", "outside")):
+                yield chat._codex_asks(n, "item/fileChange/requestApproval", {"itemId": item})
+        yield Event("done", "finished", {"usage": {"in": 1, "out": 1}})
+
+    try:
+        with patch.object(refactor.ChatSession, "say", say), patch.object(refactor.ChatSession, "close"), \
+             patch.object(work, "remember"), patch.object(work, "notice"):
+            refactor.turn(ui_improve.Worker(repo, run), run, "edit", "", repo,
+                          write=True, tools="Read,Glob,Grep,Edit,Write")
+    finally:
+        with work._lock:
+            work._runs.pop(str(repo), None)
+    assert [r["result"]["decision"] for r in replies] == ["accept", "decline", "decline"]
