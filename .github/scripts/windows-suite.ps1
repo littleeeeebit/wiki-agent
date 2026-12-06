@@ -57,11 +57,18 @@ try {
         RedirectStandardOutput = "$stage.stdout"
         RedirectStandardError = "$stage.stderr"
     }
-    $child = Start-Process @start -LoadUserProfile -UseNewEnvironment -WindowStyle Hidden -Wait -PassThru
+    $child = Start-Process @start -LoadUserProfile -UseNewEnvironment -WindowStyle Hidden -PassThru
+    $null = $child.Handle
+    while (-not $child.WaitForExit(30000)) {
+        Get-Content -LiteralPath "$stage.stdout" -Tail 1 -Encoding utf8
+    }
     Get-Content -LiteralPath "$stage.stdout", "$stage.stderr" -Encoding utf8
     if (Test-Path -LiteralPath "$stage\repo\pytest-windows.xml") {
         Copy-Item -LiteralPath "$stage\repo\pytest-windows.xml" -Destination "$env:GITHUB_WORKSPACE\pytest-windows.xml"
+    } elseif ($child.ExitCode -eq 0) {
+        throw 'The test process exited without a JUnit report'
     }
+    if ($null -eq $child.ExitCode) { throw 'Missing Windows suite exit code' }
     exit $child.ExitCode
 } finally {
     Remove-LocalUser -SID $account.SID
