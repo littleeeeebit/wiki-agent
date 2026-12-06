@@ -52,7 +52,8 @@ export const modelName = (role: keyof Models, m: Role = NO_ROLE) =>
 export type SpecSummary = {
   repo: string; stage: string; working: string | null; waits: boolean; kind?: string; kinds?: string[]
   /** `counted`: the critiques a cap stop reached (`oneshot_critique`); `turn`: the work-log turn that asked. */
-  stopped: { reason: string; detail: string; counted?: number; turn?: string } | null
+  stopped: { reason: string; detail: string; counted?: number; turn?: string; review_key?: string | null;
+    choices?: ChoiceQuestion | { questions: ChoiceQuestion[] } | null } | null
 }
 export type Reading = { round: number; seconds: number | null; opened: string[]; edited: string[] }
 export type RunSummary = {
