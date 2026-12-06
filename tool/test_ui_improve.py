@@ -154,6 +154,20 @@ def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_p
                 "; await fetch('/summary-not-yet'); const i = new Image(); i.src = '/gone.png'; document.body.append(i);"
                 " await new Promise((r) => { i.onerror = r })")}, 375, tmp_path / "broken.png")
             assert broken == [f"그림을 불러오지 못했다 (404) {url}/gone.png"]
+            # One with no answer at all, from a port nothing listens on, names its address and why.
+            import socket
+
+            with socket.socket() as closed:
+                closed.bind(("127.0.0.1", 0))
+                away = f"http://127.0.0.1:{closed.getsockname()[1]}/away.png"
+                _, refused, _ = ui_improve.shoot(browser, url, {**route, "ready": route["ready"] + (
+                    f"; const i = new Image(); i.src = '{away}'; document.body.append(i);"
+                    " await new Promise((r) => { i.onerror = r })")}, 375, tmp_path / "refused.png")
+            assert refused == [f"그림을 불러오지 못했다 (net::ERR_CONNECTION_REFUSED) {away}"]
+            # The screen's own address answering 404 is said, though the browser still draws the error page.
+            _, missing, _ = ui_improve.shoot(browser, url, {"name": "Gone", "path": "/no-such.html"}, 375,
+                                             tmp_path / "missing.png")
+            assert missing == [f"화면 주소가 응답하지 않았다 (404) {url}/no-such.html"]
             with pytest.raises(ui_improve.refactor.Stop) as stop:
                 ui_improve.shoot(browser, url, {**route, "ready": "window.nothing()"}, 375, tmp_path / "x.png")
             assert stop.value.reason == "ready" and "`Explain` 의 준비 단계가 실패했다" in stop.value.detail

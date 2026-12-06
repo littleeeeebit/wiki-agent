@@ -286,8 +286,13 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[di
                 and errors.append(f"콘솔 오류 {m.text[:200]}"))
         page.on("response", lambda r: r.status >= 400 and r.request.resource_type in DRAWN
                 and errors.append(f"{DRAWN[r.request.resource_type]}을 불러오지 못했다 ({r.status}) {r.url[:200]}"))
+        # One that got no answer at all (a refused connection, a name that does not resolve) has no response.
+        page.on("requestfailed", lambda r: r.resource_type in DRAWN
+                and errors.append(f"{DRAWN[r.resource_type]}을 불러오지 못했다 ({r.failure}) {r.url[:200]}"))
         page.on("pageerror", lambda e: errors.append(f"페이지 오류 {str(e)[:200]}"))
-        page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
+        opened = page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
+        if opened is not None and opened.status >= 400:   # the screen itself: `goto` does not throw on a 404 or 500
+            errors.append(f"화면 주소가 응답하지 않았다 ({opened.status}) {opened.url[:200]}")
         settled(page)
         if route.get("ready"):
             readied(page, route)
