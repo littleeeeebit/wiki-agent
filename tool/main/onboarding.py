@@ -248,6 +248,8 @@ def configure_antigravity() -> dict:
         try:
             changed = antigravity_cli.applied(profile)
             checked = json.loads(profile.read_text(encoding="utf-8"))
+            if not antigravity_cli.permissions_match(checked):   # the CLI rewrote it between the two reads
+                raise ValueError("profile readback did not match")
             return {"changed": changed, "values": {k: checked[k] for k in AGY_PERMISSIONS}}
         except (OSError, ValueError, TypeError):
             raise HTTPException(409, "Antigravity 설정을 읽거나 저장하지 못했다. 기존 설정 파일과 접근 권한을 확인하세요") from None

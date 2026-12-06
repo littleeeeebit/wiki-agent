@@ -42,7 +42,12 @@ def applied(profile: Path) -> bool:
         with tempfile.NamedTemporaryFile(dir=profile.parent, prefix=".wiki-agy-", suffix=".tmp", delete=False) as out:
             temporary = Path(out.name)
             out.write((json.dumps({**existing, **PERMISSIONS}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-        swap(temporary, profile)
+        try:
+            swap(temporary, profile)
+        except PermissionError:   # another launch repaired it first and holds it open for reading: that is enough
+            if not permissions_match(json.loads(profile.read_text(encoding="utf-8"))):
+                raise
+            return False
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
