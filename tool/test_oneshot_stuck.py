@@ -12,6 +12,43 @@ from test_oneshot_spec import DESIGN, REQS, world  # noqa: F401 — `world` is a
 from test_oneshot_tell import at, o, retold
 
 
+def test_completed_review_is_not_queued_again(world, monkeypatch):  # noqa: F811
+    at("build", stopped={"state": "build", "reason": "terminal_rejected", "detail": "failed T156"},
+       retold=[{"review_key": "same", "changed": ["M4"], "ts": 10}])
+    monkeypatch.setattr(oneshot_tell, "start", lambda store: pytest.fail("duplicate review"))
+    oneshot_stuck.queue_review(oneshot_spec.spec_of("budget"), "same")
+    assert not o().get("tell_pending")
+
+
+@pytest.mark.parametrize("entry", ["reconsider", "terminal"])
+def test_two_reviews_without_measurement_or_owner_input_require_direction(world, monkeypatch, entry):  # noqa: F811
+    from main import oneshot_reference_result as terminal
+    at("build", tests_head="b" * 40, working=None, retold=[
+        {"review_key": str(i), "changed": ["M4"], "ts": i} for i in (10, 20)])
+    monkeypatch.setattr(oneshot_tell, "start", lambda store: pytest.fail("third automatic review"))
+    if entry == "terminal":
+        terminal.close("budget", {"pins": "b" * 40, "evidence_sha256": "new"})
+    else:
+        for text in ("design wording A", "design wording B"):
+            design = o()["design"]
+            oneshot_spec.store("budget").put(design={**design, "assumptions": [{**a, "what": text} for a in design["assumptions"]]})
+            oneshot_stuck.reconsider("budget", oneshot_spec.store("budget"), "build", "T156 blocks R110", "failure")
+    assert o()["stopped"]["reason"] == "design_input" and "T156" in o()["stopped"]["detail"]
+    assert "실측" in o()["stopped"]["detail"] and not o().get("tell_pending")
+    assert oneshot_spec.resume("budget")["oneshot"]["stopped"]["reason"] == "design_input"
+
+
+@pytest.mark.parametrize("reset", ["measures", "told"])
+def test_measurement_or_new_owner_input_resets_automatic_review_budget(world, monkeypatch, reset):  # noqa: F811
+    at("build", retold=[{"review_key": str(i), "changed": ["M4"], "ts": i} for i in (10, 20)],
+       **{reset: [{"ts": 30, "text": "new authorized input"}]})
+    started = []
+    monkeypatch.setattr(oneshot_tell, "start", lambda store: started.append(store.key))
+    oneshot_stuck.reconsider("budget", oneshot_spec.store("budget"), "build", "new failure", "new")
+    assert started == ["spec:budget"]
+    assert "0/2" in o()["tell_pending"][0]["text"] and "after_measure" in o()["tell_pending"][0]["text"]
+
+
 def held(ts: float, proposed="spec-update", done=("R1: 그대로", "C1: T29 는 render_timeline 을 기다린다")) -> None:
     """The run stopped on a higher model's proposal the server held for the owner (`handoff.person`)."""
 

@@ -253,7 +253,9 @@ def question(spec: dict, escalation: dict) -> str:
     from . import specs
     instructions = ""
     if (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
+        from . import oneshot_convergence
         instructions = " This is an unfinished oneshot. Read the approved contract under docs/design."
+        instructions += oneshot_convergence.context(spec)
         if past := spec.get("escalations"):
             last = past[-1]
             prior = {"conflict": (last.get("escalation") or {}).get("conflict"),

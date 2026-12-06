@@ -7,6 +7,7 @@ from pathlib import Path
 from common import masked
 
 from . import oneshot, oneshot_owner_data, specs, oneshot_measure_app, oneshot_repair_diagnostic as diagnostic, oneshot_spec
+from . import oneshot_build, oneshot_reference_closure as closure
 
 OUTCOME = "terminal_rejected"
 TARGET = "R112"
@@ -28,9 +29,13 @@ def review_context(path: Path, result: dict) -> str:
     except (OSError, ValueError) as exc:
         return f"\nProject design handoff unavailable: {exc}"
     field = handoff.get("field_result", handoff.get("authorized_field_operation", {}).get("field_result", {}))
-    if not isinstance(field, dict) or field.get("candidate") != result["candidate"]:
+    if not isinstance(field, dict) or field.get("candidate") != (result.get("producing_candidate") or result.get("candidate")):
         return ""
-    return "\nProject design handoff: " + json.dumps(handoff.get("next_design_review") or {}, ensure_ascii=False)
+    keys = ("remaining_status", "terminal_closure_implementation") if handoff.get("terminal_closure_implementation") else (
+        "remaining_status", "next_design_review")
+    return ("\nProject design handoff (terminal_closure_implementation supersedes historical follow_up and "
+            "next_design_review suggestions): ") + json.dumps(
+        {key: handoff[key] for key in keys if handoff.get(key)}, ensure_ascii=False)
 
 
 def maintenance(spec: dict) -> bool:
@@ -55,11 +60,16 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
     field = handoff.get("field_result") if latest else handoff.get("authorized_field_operation", {}).get("field_result", {})
     if not isinstance(field, dict):
         raise ValueError("종료 보고의 실행 결과 형식이 다릅니다")
-    candidate, pins = field.get("candidate"), spec["oneshot"].get("tests_head")
-    for rev in (candidate, pins):
+    o = spec["oneshot"]
+    current_pins, current_head, now = o.get("tests_head"), oneshot_build.head(path), diagnostic.build_id(path)
+    candidate, pins = field.get("candidate"), field.get("pins") if latest else current_pins
+    for rev in (candidate, pins, current_pins, current_head):
         if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-f]{40}", rev):
             raise ValueError("실행 후보와 고정 검사 커밋이 필요합니다")
-    claimed = {"target": TARGET, "candidate": candidate, "outcome": OUTCOME}
+    closed = closure.approved(o, handoff)
+    closure.clean(path, o)
+    reported = closure.candidate(path, current_head, candidate, request) if closed else candidate
+    claimed = {"target": TARGET, "candidate": reported, "outcome": OUTCOME}
     if ((request is not None and request != claimed)
             or (field.get("outcome") != OUTCOME if latest else field.get("registration_accepted") is not False)
             or not handoff.get("remaining_status")):
@@ -69,6 +79,8 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
     if latest:
         proof = Path((field.get("diagnostic") or {}).get("path", "")).resolve()
         attempt = proof.parent.parent
+        if not attempt.is_relative_to(folder):
+            raise ValueError("종료 보고의 서버 실행 위치가 다릅니다")
         relative = attempt.relative_to(folder)
         if (proof != attempt / "producer/diagnostic.json" or relative.parts and
                 (len(relative.parts) != 2 or relative.parts[0] != "attempts"
@@ -88,14 +100,9 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
             or observed.get("t129") != "not_run" or receipt.get("diagnostic_sha256") != diagnostic.digest(proof)
             or build.get("candidate_id") != candidate):
         raise ValueError("현재 빌드와 일치하는 서버의 T156 거부 기록이 필요합니다")
-    if (ran := build.get("build_id")) != (now := diagnostic.build_id(path)):   # vtuber-ko-dub 2026-12-06
-        if done := diagnosed(app / "agent/results/background-repair/gate", path, pins, now):
-            proof = done / "producer/diagnostic.json"
-            raise ValueError(f"지금 소스의 T156 진단은 이미 실행됐습니다 ({done}) — 같은 소스로 다시 돌리지 않습니다. " + (
-                "그 결과를 field_result 로 적고 terminal-report 를 내세요" if proof.is_file() else
-                "그 실행은 진단 결과를 남기지 못했습니다. 원인을 고쳐 커밋한 뒤 pre-gate-diagnostic 으로 다시 요청하세요"))
-        raise Stale(f"T156 진단 뒤에 소스가 바뀌었습니다 (진단한 빌드 {str(ran)[:12]}, 지금 {now[:12]}) — "
-                    "옛 진단으로는 종료 보고를 할 수 없어 서버가 지금 HEAD 로 새 T156 진단을 실행합니다")
+    ran = build.get("build_id")
+    if not isinstance(ran, str) or not re.fullmatch(r"[0-9a-f]{64}", ran):
+        raise ValueError("진단 생산 빌드 지문이 필요합니다")
     data = app / "data/background-recovery"
     approved = diagnostic.load(diagnostic.approved_ranges(data / "approved-ranges.json"))
     source, auth = approved["source_sha256"], approved["authorization_id"]
@@ -129,7 +136,19 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
         raise ValueError("참조 거부 근거 또는 WeSep 원장이 서버 기록과 일치하지 않습니다")
     if latest:
         record = selection(field, folder, record, acquired, pins, build["build_id"], source)
-    return {**claimed, "build_id": build["build_id"], "pins": pins, "reason": reason, "evidence": str(record),
+        if closed and (diagnostic.load(record).get("checks") or {}).get("complete") is not True:
+            raise ValueError("종결에는 품질 검사를 완료한 거부 근거가 필요합니다")
+    if ran != now and not closed:
+        if done := diagnosed(app / "agent/results/background-repair/gate", path, current_pins, now):
+            proof = done / "producer/diagnostic.json"
+            raise ValueError(f"지금 소스의 T156 진단은 이미 실행됐습니다 ({done}) — 같은 소스로 다시 돌리지 않습니다. " + (
+                "그 결과를 field_result 로 적고 terminal-report 를 내세요" if proof.is_file() else
+                "그 실행은 진단 결과를 남기지 못했습니다. 원인을 고쳐 커밋한 뒤 pre-gate-diagnostic 으로 다시 요청하세요"))
+        raise Stale(f"T156 진단 뒤에 소스가 바뀌었습니다 (진단한 빌드 {ran[:12]}, 지금 {now[:12]}) — "
+                    "옛 진단으로는 종료 보고를 할 수 없어 서버가 지금 HEAD 로 새 T156 진단을 실행합니다")
+    return {**claimed, "build_id": now, "pins": current_pins,
+            "producing_candidate": candidate, "producing_pins": pins, "producing_build_id": ran,
+            **({"closure": OUTCOME} if closed else {}), "reason": reason, "evidence": str(record),
             "evidence_sha256": diagnostic.digest(record), "diagnostic": str(proof), "diagnostic_sha256": receipt["diagnostic_sha256"],
             "reference_ledger": str(reference), "reference_ledger_sha256": acquired["ledger_sha256"],
             "reference_consumed": 1, "wesep_consumed": budget["consumed"],
@@ -181,17 +200,24 @@ def close(repo: str, result: dict) -> dict:
             raise ValueError("종료 보고의 빌드 단계 또는 고정 검사가 달라졌습니다")
         previous = o.get("terminal_result")
         history = o.get("terminal_history") or []
+        detail = ("승인된 참조 경로 종결을 기록했습니다. T156 실패 · 일반 검사 미실행 · T129 미검증. "
+                  "남은 요구사항의 방향을 알려 주거나 설계 재검토를 요청하세요." if result.get("closure") == OUTCOME else DETAIL)
         if previous == result:
             if o.get("working") == "build" and not o.get("stopped"):
                 return oneshot_spec.saved(repo, oneshot={"working": None, "stopped": {
-                    "state": "build", "reason": OUTCOME, "detail": DETAIL}})
+                    "state": "build", "reason": OUTCOME, "detail": detail}})
             return spec
         spec = oneshot_spec.saved(repo, oneshot={"working": None, "terminal_result": result,
                                   "terminal_history": [*history, previous] if previous else history,
-                                  "stopped": {"state": "build", "reason": OUTCOME, "detail": DETAIL}})
-        if any(r.get("review_key") for r in o.get("retold") or []):
-            from . import oneshot_stuck
-            oneshot_stuck.queue_review(spec, result["evidence_sha256"])
+                                  "stopped": {"state": "build", "reason": OUTCOME, "detail": detail}})
+        reviewed = {r["review_key"] for r in o.get("retold") or [] if r.get("review_key")}
+        key = result["evidence_sha256"]
+        if result.get("closure") != OUTCOME and reviewed and key not in reviewed:
+            from . import oneshot_stuck, oneshot_convergence as convergence
+            if convergence.automatic_reviews(o) >= convergence.MAX_AUTO_REVIEWS:
+                return oneshot_spec.saved(repo, oneshot={"stopped": {"state": "build", "reason": "design_input",
+                    "review_key": key, "detail": detail + "\n" + convergence.INPUT}})
+            oneshot_stuck.queue_review(spec, key, automatic=True)
             return oneshot_spec.spec_of(repo)
         return spec
 

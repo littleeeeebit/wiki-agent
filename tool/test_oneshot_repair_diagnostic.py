@@ -53,6 +53,17 @@ def test_only_the_registered_run_and_exact_pin_request_this_diagnostic(approved)
     assert not diagnostic.requested(spec, diagnostic.REQUEST * 2)
 
 
+def test_approved_measurement_binding_removes_only_the_exact_pre_gate_requirement(approved):
+    spec, _, _ = approved
+    classname, name, file = diagnostic.PIN
+    test = {"id": "T156", "test_name": name,
+            "after_measure": {"episode": "dub13", "classname": classname, "file": file}}
+    spec["oneshot"]["design"] = {"tests": [test]}
+    assert not diagnostic.required(spec) and not diagnostic.requested(spec, diagnostic.ASKED)
+    test["after_measure"]["file"] = "other.rs"
+    assert diagnostic.required(spec)
+
+
 def test_existing_authority_and_call_identity_survive_preparation(approved):
     spec, app, ledger = approved
     before = ledger.read_bytes()

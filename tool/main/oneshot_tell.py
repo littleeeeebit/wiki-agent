@@ -24,12 +24,14 @@ from pydantic import BaseModel
 from common import errorlog
 
 from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_spec, runtime, work
+from . import oneshot_convergence
 from .oneshot_profile import STAGE_ORDER
 from .query import _lock as work_lock, hold
 
 router = APIRouter()
 MAX_TELL = 4000
 MAX_ASKED = 40000   # the questions a work-log answer carries, with every option and preview the owner saw
+MAX_HISTORY = 48000   # recent context; the committed design and persisted audit keep older decisions
 # From the first build turn to the owner's last round (R3): before it the design talk and R1 take the owner's
 # words, after it the pull request is published. Words said by then and still waiting turn the run back first.
 OPEN = STAGE_ORDER[STAGE_ORDER.index("tests"):STAGE_ORDER.index("pr")]
@@ -68,10 +70,17 @@ def told(o: dict, text: str) -> str:
     """A work turn's `text` with what the owner said during the build, which the design now follows, and the line
     that they watch and can be asked."""
 
-    words = [w for r in o.get("retold") or [] for w in r.get("said") or r["words"]]   # an answer with its questions
+    words = []
+    recent = [r for r in o.get("retold") or [] if r.get("scope") != "maintenance"][-3:]
+    for r in reversed(recent):
+        previous = r.get("said") or r.get("words") or []
+        if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > MAX_HISTORY:
+            break
+        words = [*previous, *words]
     seen = [w["text"] for w in o.get("told") or [] if w.get("defect")]   # `reported`: no design changed for these
     return text + ("\n\nDuring the build the owner said this, in their own words, and the design was rewritten to "
-                   f"follow it:\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (
+                   f"follow it (recent entries only; docs/design/ is the current contract and older entries remain "
+                   f"in the run's audit history):\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (
         "\n\nDuring the build the owner ran the program and reported these defects, in their own words, oldest "
         "first. They change no design: fix each one that still shows, and say in your report what you changed for "
         f"it:\n\n{json.dumps(seen, ensure_ascii=False, indent=2)}\n" if seen else "") + OWNER
@@ -579,7 +588,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                     f"delete in an `{REMOVED}` block (a JSON list of ids; leave it out when none; when nothing in the "
                     "design changes, that block alone, empty). When a requirement changes or is added, an "
                     "`oneshot-spec` block with `requirements` holding only those requirements, whole, and `glossary` "
-                    "whole only when it changes.\n")
+                    "whole only when it changes.\n" + oneshot_convergence.context(spec))
             review = any(w.get("review_key") for w in pending)
             names = sheet.blocks(kind) + ",oneshot-spec," + REMOVED
             if review:

@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from . import oneshot, oneshot_build, oneshot_contract, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
+from . import oneshot_convergence as convergence
 
 router = APIRouter()
 
@@ -140,23 +141,27 @@ def design_review(repo: str, body: ReviewDecision) -> dict:
         return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
-def queue_review(spec: dict, key: str) -> None:
+def queue_review(spec: dict, key: str, *, automatic: bool = False) -> None:
     """Called under the run lock. Preserve the failed attempt and hand its evidence to the design author."""
     repo, o = spec["repo"], spec["oneshot"]
-    if any(w.get("review_key") == key for w in o.get("tell_pending") or []):
+    if any(w.get("review_key") == key for w in [*(o.get("tell_pending") or []), *(o.get("retold") or [])]):
         return
     stop = o["stopped"]
+    if automatic and convergence.automatic_reviews(o) >= convergence.MAX_AUTO_REVIEWS:
+        oneshot_spec.saved(repo, oneshot={"working": None, "stopped": {
+            **stop, "reason": "design_input", "review_key": key, "detail": stop["detail"] + "\n" + convergence.INPUT}})
+        return
     evidence = stop["detail"]
     if result := o.get("terminal_result"):
         evidence += "\n" + json.dumps(result, ensure_ascii=False)
         from . import oneshot_reference_result
         evidence += oneshot_reference_result.review_context(Path(spec["worktree"]), result)
-    prior = [r["changed"] for r in o.get("retold") or [] if r.get("review_key")]
+    prior = [r["changed"] for r in (o.get("retold") or [])[-3:] if r.get("review_key")]
     if prior:
         evidence += "\nDesign items changed in previous reviews: " + json.dumps(prior)
     text = ("Reconsider the design using this failed attempt and the prior design reviews. Preserve the original "
-            "verdicts and execution history. Retries do not consume an authorization allowance. Use retained evidence first. Revise only within the approved scope. "
-            "If another input or authorization is necessary, leave the design intact.\n\n" + evidence)
+            "verdicts and execution history. Do not infer renewed rights from retries. Use retained evidence first. Revise only within the approved scope. "
+            "If another input or authorization is necessary, leave the design intact.\n" + convergence.context(spec) + "\n" + evidence)
     word = {"text": text, "ts": time.time(), "stage": o["stage"], "review_key": key, "contract": True}
     oneshot_spec.saved(repo, oneshot={"tell_pending": [*(o.get("tell_pending") or []), word]})
     if oneshot_tell.parked(spec):
@@ -174,12 +179,12 @@ def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
         state = [o["stage"], o.get("design"), spec.get("requirements"), last_input, reason]
         key = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
         reviewed = {r["review_key"] for r in o.get("retold") or [] if r.get("review_key")}
-        if key in reviewed:
-            store.stop("design_input", detail + "\n검토한 설계에서 같은 결과가 나왔습니다. 새 입력이나 변경 조건을 알려 주세요.", review_key=key)
+        if key in reviewed or convergence.automatic_reviews(o) >= convergence.MAX_AUTO_REVIEWS:
+            store.stop("design_input", detail + "\n" + convergence.INPUT, review_key=key)
         else:
             store.stop(stop, detail, review_key=key)
             if reviewed:
-                queue_review(oneshot_spec.spec_of(repo), key)
+                queue_review(oneshot_spec.spec_of(repo), key, automatic=True)
 
 
 def approved_fixture_transition(spec: dict, *, replay=False) -> str:

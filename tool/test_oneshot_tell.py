@@ -1,6 +1,7 @@
 """The owner speaks to a run while it is built (`docs/plans/oneshot/14-owner-speaks-mid-build.md`)."""
 
 import copy
+import json
 import os
 import subprocess
 import threading
@@ -132,10 +133,24 @@ def test_design_review_reenters_for_new_evidence_and_requires_input_for_a_repeat
     assert oneshot_spec.resume("budget")["stopped"] == kept["stopped"]
 
 
+def test_work_turn_uses_bounded_recent_design_context_without_changing_audit():
+    history = [{"words": [f"old-{i}: " + "x" * 4000], "changed": ["M4"]} for i in range(40)]
+    history.append({"words": ["maintenance instruction"], "scope": "maintenance"})
+    state = {"retold": history}
+    before = json.dumps(state)
+    prompt = oneshot_tell.told(state, "BUILD")
+    assert len(prompt) < oneshot_tell.MAX_HISTORY
+    assert "old-39" in prompt and "old-36" not in prompt and "maintenance instruction" not in prompt
+    assert "docs/design/" in prompt and json.dumps(state) == before
+    state["retold"][-2]["words"] = ["x" * (oneshot_tell.MAX_HISTORY + 1)]
+    assert len(oneshot_tell.told(state, "BUILD")) < oneshot_tell.MAX_HISTORY
+
+
 def test_a_retold_design_is_committed_then_recorded_and_built_on_from_the_code_there_is(world):  # noqa: F811 — the imported fixture, requested by name
     sent, recorded, asked = retold(sheet.parsed(DESIGN), changed_reqs(), during="그리고 소리도 줄여",
                                    design_author={"model": "author-model", "effort": "high"})
     assert asked[0]["model"] == "author-model"   # the model that wrote the design rewrites it
+    assert "Measurement progress:" in asked[0]["text"] and "after_measure" in asked[0]["text"]
     assert recorded[0][0]["text"].endswith("더 큰 모델로 한다.") and sent == [("budget", "tests", "TESTS")]
     assert o()["stage"] == "tests" and o()["retell_to"] == "build" and o()["design_head"] == "h" * 40
     assert o()["attempts"] == 0 and o()["retold"][0]["changed"] and o()["retold"][0]["words"] == ["번역 모델을 바꿔"]

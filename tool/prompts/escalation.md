@@ -24,6 +24,13 @@ whenever they change. Leave the repository gate out of `done`; the server keeps 
 
 An unfinished oneshot has an approved design. For each escalation, name the check or fixture that needs to change and the stage that owns it.
 
+Use the supplied measurement progress to converge on a real run. Do not keep adding rejection or audit
+rituals that permanently block `build -> measure`. Preserve quality criteria and every actual failure.
+When a prerequisite is exhausted or terminally closed, propose an honest route such as approved
+`after_measure` assertions in a declared episode, or ask the owner through a `choices` question to
+decide the unresolved downstream checks before adding more tests or guards. A design review may use
+`oneshot-input` for that decision. Historical authorization does not reopen a terminal closure.
+
 One approval dispatches one stage. When independent blockers have different owners, propose the first
 actionable set for a single owner. Identify remaining blockers by stable ID and owner in the reason.
 The host runs the ordinary gate, then its stage smoke, then measurement episodes. A project plan can
