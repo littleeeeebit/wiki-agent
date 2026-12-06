@@ -57,7 +57,7 @@ def test_run_job_runs_full_ephemeral_lifecycle_and_always_stops(tmp_path, monkey
         env={"MODE": "colab"},
         info=info,
     )
-    assert res["gpu"] == "A100" and res["returncode"] == 0
+    assert res["gpu"] == "A100" and res["returncode"] == 0 and res["reused"] is False and res["kept"] is False
     assert res["model_cache"] == "/content/drive/MyDrive/wiki-agent-models/ad-video-maker"
     verbs = [_verb(args) for args, _ in calls]
     assert verbs == ["usage", "new", "drivemount", "upload", "install", "exec", "exec", "download", "stop"]
@@ -69,33 +69,54 @@ def test_run_job_runs_full_ephemeral_lifecycle_and_always_stops(tmp_path, monkey
     assert output_file.parent.is_dir()
 
 
-def test_allocate_session_retries_transient_503_with_fresh_session_and_stops_failed_attempt(tmp_path, monkeypatch):
+def test_allocate_session_walks_3tier_gpu_fallback_and_uses_high_mem_on_a100_and_t4(tmp_path, monkeypatch):
     script = tmp_path / "ok.py"
     script.write_text("print('ok')\n", encoding="utf-8")
     info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
-    monkeypatch.setattr(colab_runner, "ALLOC_RETRY_DELAY_S", 0.0)
-    calls = []
-    seen_sessions = []
+    monkeypatch.setattr(colab_runner, "ALLOC_STEP_DELAY_S", 0.0)
+    monkeypatch.setattr(colab_runner, "ALLOC_ROUND_BACKOFF_S", 0.0)
+    new_calls = []
 
     def fake_run(_info, args, **kw):
-        calls.append(args)
-        verb = _verb(args)
-        if verb == "new":
-            s = args[args.index("-s") + 1]
-            seen_sessions.append(s)
-            if len(seen_sessions) == 1:
-                return subprocess.CompletedProcess(args, 1, "", "Response: 503 Service Unavailable\n")
+        if _verb(args) == "new":
+            new_calls.append(args)
+            gpu = args[args.index("--gpu") + 1]
+            if gpu in ("L4", "A100"):
+                return subprocess.CompletedProcess(args, 1, "", f"Response: 503 Service Unavailable ({gpu})\n")
         return subprocess.CompletedProcess(args, 0, "ok\n", "")
 
     monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
     res = colab_runner.run_job(script, gpu="L4", drive_mount=None, info=info)
-    assert res["returncode"] == 0 and len(seen_sessions) == 2 and seen_sessions[0] != seen_sessions[1]
-    assert [_verb(c) for c in calls] == ["usage", "new", "stop", "new", "exec", "stop"]
+    assert res["gpu"] == "T4" and res["returncode"] == 0
+    assert [c[c.index("--gpu") + 1] for c in new_calls] == ["L4", "A100", "T4"]
+    assert "--high-mem" not in new_calls[0]
+    assert "--high-mem" in new_calls[1] and "--high-mem" in new_calls[2]
 
 
-def test_allocate_session_fails_fast_on_412_and_diagnoses_persistent_503(monkeypatch):
+def test_session_reuse_and_keep_skips_new_and_drivemount_and_leaves_vm_alive(tmp_path, monkeypatch):
+    script = tmp_path / "ep2.py"
+    script.write_text("print('ep2')\n", encoding="utf-8")
     info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
-    monkeypatch.setattr(colab_runner, "ALLOC_RETRY_DELAY_S", 0.0)
+    verbs = []
+
+    def fake_run(_info, args, **kw):
+        v = _verb(args)
+        verbs.append(v)
+        if v == "status":
+            return subprocess.CompletedProcess(args, 0, "Hardware: L4 | Shape: Standard", "")
+        return subprocess.CompletedProcess(args, 0, "ok\n", "")
+
+    monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
+    res = colab_runner.run_job(script, session="ad-measure", keep=True, info=info)
+    assert res["session"] == "ad-measure" and res["gpu"] == "L4" and res["reused"] is True and res["kept"] is True
+    assert "new" not in verbs and "drivemount" not in verbs and "stop" not in verbs
+    assert verbs == ["usage", "status", "exec", "exec", "exec"]   # drive check, env prelude, script
+
+
+def test_allocate_session_fails_fast_on_412_and_backs_off_across_rounds_on_503(monkeypatch):
+    info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
+    monkeypatch.setattr(colab_runner, "ALLOC_STEP_DELAY_S", 0.0)
+    monkeypatch.setattr(colab_runner, "ALLOC_ROUND_BACKOFF_S", 1.0)
     calls = []
 
     def fake_412(_info, args, **kw):
@@ -106,21 +127,31 @@ def test_allocate_session_fails_fast_on_412_and_diagnoses_persistent_503(monkeyp
 
     monkeypatch.setattr(colab_runner, "_run_cli", fake_412)
     with pytest.raises(RuntimeError, match="HTTP 412 TooManyAssignments"):
-        colab_runner._allocate_session(info, "L4", False)
-    assert calls == ["new", "stop"]   # non-retryable: fails on attempt 1 and cleans up
+        colab_runner._allocate_session(info, "L4", False, fallback_gpus=("A100", "T4"))
+    assert calls == ["new", "stop"]   # non-retryable: fails immediately on attempt 1
 
     calls.clear()
+    clock = [0.0]
+    sleeps = []
+
+    def fake_sleep(sec):
+        sleeps.append(sec)
+        clock[0] += sec
 
     def fake_503(_info, args, **kw):
         calls.append(_verb(args))
         if _verb(args) == "new":
+            clock[0] += 10.0
             return subprocess.CompletedProcess(args, 1, "", "Response: 503 Service Unavailable\n")
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(colab_runner, "_run_cli", fake_503)
+    monkeypatch.setattr(colab_runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(colab_runner.time, "sleep", fake_sleep)
     with pytest.raises(RuntimeError, match="HTTP 503 Service Unavailable"):
-        colab_runner._allocate_session(info, "A100", True, fallback_gpus=("L4",))
-    assert calls == ["new", "stop", "new", "stop", "new", "stop"]
+        colab_runner._allocate_session(info, "L4", True, fallback_gpus=("A100", "T4"), deadline_s=65.0)
+    assert calls == ["new", "stop"] * 6   # 2 full 3-tier rounds within 65s
+    assert 1.0 in sleeps
 
 
 def test_drivemount_aborts_immediately_when_drive_oauth_is_needed_and_stops_session(tmp_path, monkeypatch):
@@ -143,10 +174,12 @@ def test_drivemount_aborts_immediately_when_drive_oauth_is_needed_and_stops_sess
 
     monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
     with pytest.raises(RuntimeError) as exc_info:
-        colab_runner.run_job(script, gpu="L4", info=info)
-    assert "Google Drive 마운트 최초 권한 승인" in str(exc_info.value)
-    assert "https://accounts.google.com/o/oauth2/auth?scope=drive" in str(exc_info.value)
-    assert verbs == ["usage", "new", "drivemount", "stop"]
+        colab_runner.run_job(script, gpu="L4", keep=True, info=info)
+    msg = str(exc_info.value)
+    assert "Google Drive 마운트 최초 권한 승인" in msg
+    assert "new -s drive-auth" in msg and '"$S"' not in msg
+    assert "https://accounts.google.com/o/oauth2/auth?scope=drive" in msg
+    assert verbs == ["usage", "new", "drivemount", "stop"]   # even with keep=True, broken setup stops VM
 
 
 def test_run_job_omits_high_mem_for_l4_and_stops_session_on_exec_failure(tmp_path, monkeypatch):
@@ -169,7 +202,7 @@ def test_run_job_omits_high_mem_for_l4_and_stops_session_on_exec_failure(tmp_pat
     assert _verb(calls[-1]) == "stop"
 
 
-def test_cli_status_returns_json_and_exit_code(monkeypatch, capsys):
+def test_cli_status_and_stop_commands(monkeypatch, capsys):
     info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
     monkeypatch.setattr(colab_runner, "detect", lambda: info)
     monkeypatch.setattr(colab_runner, "check_auth", lambda _info: (False, "login needed"))
@@ -177,6 +210,13 @@ def test_cli_status_returns_json_and_exit_code(monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["available"] is True and payload["authenticated"] is False and payload["distro"] == "Ubuntu-24.04"
     assert payload["drive_cache"] == colab_runner.DEFAULT_DRIVE_CACHE
+    assert payload["default_fallbacks"]["L4"] == ["A100", "T4"]
+
+    seen = []
+    monkeypatch.setattr(colab_runner, "_run_cli",
+                        lambda _info, args, **kw: seen.append(args) or subprocess.CompletedProcess(args, 0, "stopped\n", ""))
+    assert colab_runner.main(["stop", "--session", "ad-measure"]) == 0
+    assert seen == [["stop", "-s", "ad-measure"]]
 
 
 def test_env_vars_and_measure_env_handoff(monkeypatch):

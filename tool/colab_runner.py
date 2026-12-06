@@ -1,9 +1,9 @@
 """Official Google Colab CLI runner over WSL for remote GPU/high-RAM oneshot measurements.
 
-Runs ephemeral Colab sessions (`new -> drivemount -> upload -> install -> exec -> download -> stop`) via
-`wsl.exe -d <distro> -- <colab_bin> ...` without shell-quoting hazards or stdin hangs, fails fast with clear
-diagnostics on external capacity/quota/Drive-auth blocks, and always tears down the session in `finally`
-so Colab compute units are never leaked.
+Runs ephemeral or reusable Colab sessions (`new -> drivemount -> upload -> install -> exec -> download -> stop`)
+via `wsl.exe -d <distro> -- <colab_bin> ...` without shell-quoting hazards or stdin hangs, supports 3-tier GPU
+fallback (`L4 -> A100 --high-mem -> T4 --high-mem`), configurable 503 capacity backoff retries, and guaranteed
+session cleanup so Colab compute units are never leaked.
 """
 
 from __future__ import annotations
@@ -23,13 +23,18 @@ from pathlib import Path
 
 DEFAULT_DISTRO = "Ubuntu-24.04"
 DEFAULT_GPU = "L4"
-DEFAULT_FALLBACK_GPUS = {"L4": ("A100",), "A100": ("L4",)}
+DEFAULT_FALLBACK_GPUS = {
+    "L4": ("A100", "T4"),
+    "A100": ("L4", "T4"),
+    "T4": ("L4", "A100"),
+}
 DEFAULT_DRIVE_MOUNT = "/content/drive"
 DEFAULT_DRIVE_CACHE = "/content/drive/MyDrive/wiki-agent-models"
 ALLOC_DEADLINE_S = 180.0
-ALLOC_ATTEMPT_TIMEOUT_S = 50.0
-ALLOC_MAX_ATTEMPTS = 2
-ALLOC_RETRY_DELAY_S = 2.0
+ALLOC_ATTEMPT_TIMEOUT_S = 45.0
+ALLOC_STEP_DELAY_S = 2.0
+ALLOC_ROUND_BACKOFF_S = 15.0
+ALLOC_MAX_BACKOFF_S = 60.0
 HIGH_MEM_GPUS = frozenset({"T4", "A100", "H100", "G4"})   # L4 and TPUs have a single shape (`colab new --help`)
 AUTH_HINT = (
     "Colab CLI 인증이 필요합니다. 터미널에서 아래 명령을 한 번 실행해 Google 계정 로그인을 완료하세요:\n"
@@ -37,7 +42,7 @@ AUTH_HINT = (
 )
 DRIVE_AUTH_HINT = (
     "Google Drive 마운트 최초 권한 승인이 필요합니다. 터미널에서 아래 명령을 한 번 실행해 브라우저에서 Drive 접근을 승인한 뒤 Enter를 누르세요:\n"
-    "  wsl -d {distro} -- bash -lc 'S=drive-auth && {colab_bin} new -s \"$S\" && {colab_bin} drivemount -s \"$S\" {mount} && {colab_bin} stop -s \"$S\"'"
+    "  wsl -d {distro} -- bash -lc '{colab_bin} new -s drive-auth && {colab_bin} drivemount -s drive-auth {mount} && {colab_bin} stop -s drive-auth'"
 )
 _OAUTH_PROMPT = re.compile(r"To authorize colab-cli|Enter the authorization code|accounts\.google\.com/o/oauth2", re.I)
 _DRIVE_AUTH_PROMPT = re.compile(
@@ -199,7 +204,7 @@ def _diagnose_allocation_error(text: str, gpu: str, *, timed_out: bool = False) 
         return f"Colab 동시 활성 세션 한도 초과(HTTP 412 TooManyAssignments)로 {gpu} 세션을 할당할 수 없습니다."
     if re.search(r"Response:\s*50[234]\b|Error 50[234]\b|50[234]\s+Service Unavailable", text, re.I):
         return f"Colab 외부 백엔드/GPU 용량 일시 불가(HTTP 503 Service Unavailable)로 {gpu} 세션 할당이 거부되었습니다."
-    if re.search(r"Response:\s*403\b|Forbidden|ineligible|compute units|quota", text, re.I):
+    if re.search(r"Response:\s*403\b|Forbidden|ineligible|compute units|quota|rejected accelerator", text, re.I):
         return f"Colab 계정 권한·구독 등급 또는 컴퓨트 유닛 한도로 {gpu} 세션을 할당할 수 없습니다."
     if timed_out:
         return f"Colab {gpu} 세션 할당 응답이 제한 시간 내에 오지 않았습니다."
@@ -243,27 +248,62 @@ def _stop_session(info: dict[str, str], session: str) -> None:
         pass
 
 
+def _session_active(info: dict[str, str], session: str) -> tuple[bool, str]:
+    """Return `(True, gpu_label)` when `session` is already alive and reachable on Colab."""
+
+    try:
+        done = _run_cli(info, ["status", "-s", session], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False, ""
+    if done.returncode != 0:
+        return False, ""
+    text = (done.stdout or "") + "\n" + (done.stderr or "")
+    match = re.search(r"\b(H100|A100|L4|G4|T4|CPU)\b", text)
+    return True, match.group(1) if match else "REUSED"
+
+
+def _drive_already_mounted(info: dict[str, str], session: str, drive_mount: str) -> bool:
+    probe = f"import os, sys; sys.exit(0 if os.path.isdir({drive_mount + '/MyDrive'!r}) else 1)"
+    try:
+        done = _run_cli(info, ["exec", "-s", session, probe], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def _resolve_fallbacks(gpu_upper: str, fallback_gpus: tuple[str, ...] | None) -> tuple[str, ...]:
+    if fallback_gpus is not None:
+        return fallback_gpus
+    if env_val := os.environ.get("WIKI_COLAB_FALLBACK_GPUS"):
+        return tuple(g.strip().upper() for g in env_val.split(",") if g.strip())
+    return DEFAULT_FALLBACK_GPUS.get(gpu_upper, ())
+
+
 def _allocate_session(
     info: dict[str, str],
     gpu_upper: str,
     high_mem: bool,
     *,
+    session_name: str | None = None,
     fallback_gpus: tuple[str, ...] = (),
     deadline_s: float = ALLOC_DEADLINE_S,
 ) -> tuple[str, str]:
-    """Allocate a fresh Colab session within `deadline_s`, retrying transient 503s with a fresh session/nbh."""
+    """Allocate a fresh Colab session within `deadline_s` across the GPU fallback chain with 503 backoff retries."""
 
     started = time.monotonic()
     last_error = ""
     candidates = [gpu_upper, *(g.strip().upper() for g in fallback_gpus if g.strip() and g.strip().upper() != gpu_upper)]
-    for idx, candidate in enumerate(candidates):
-        gpu_label = candidate or "CPU"
-        attempts = ALLOC_MAX_ATTEMPTS if idx == 0 else 1
-        for attempt in range(1, attempts + 1):
+    round_num = 0
+    backoff_s = ALLOC_ROUND_BACKOFF_S
+    while True:
+        round_num += 1
+        any_retryable = False
+        for candidate in candidates:
             remaining = deadline_s - (time.monotonic() - started)
             if remaining < 5.0:
                 break
-            session = f"wiki-{uuid.uuid4().hex[:10]}"
+            gpu_label = candidate or "CPU"
+            session = session_name or f"wiki-{uuid.uuid4().hex[:10]}"
             new_args = ["--logtostderr", "new", "-s", session]
             if candidate:
                 new_args += ["--gpu", candidate]
@@ -284,20 +324,34 @@ def _allocate_session(
                     raise RuntimeError(AUTH_HINT.format(distro=info["distro"] or DEFAULT_DISTRO, colab_bin=info["colab_bin"]))
                 diagnosis = _diagnose_allocation_error(combined, gpu_label)
                 detail = _summary_lines(combined)
-                last_error = f"{diagnosis} (시도 {attempt}/{attempts}, {time.monotonic() - started:.1f}s 경과)\n{detail}".strip()
+                elapsed = time.monotonic() - started
+                last_error = f"{diagnosis} (라운드 {round_num}, {elapsed:.1f}s 경과)\n{detail}".strip()
                 if not _RETRYABLE_ALLOC.search(combined):
+                    if re.search(r"rejected accelerator|ineligible", combined, re.I) and candidate != candidates[-1]:
+                        continue
                     raise RuntimeError(f"colab new 실패: {last_error}")
+                any_retryable = True
+                print(f"[colab-runner] {gpu_label} 할당 503/지연 (라운드 {round_num}, {elapsed:.0f}s/{deadline_s:.0f}s) — 다음 후보 시도", flush=True)
             except subprocess.TimeoutExpired as exc:
                 _stop_session(info, session)
                 captured = (exc.output or "") if isinstance(exc.output, str) else ""
                 if isinstance(exc.stderr, str):
                     captured += "\n" + exc.stderr
+                elapsed = time.monotonic() - started
                 diagnosis = _diagnose_allocation_error(captured, gpu_label, timed_out=True)
                 detail = _summary_lines(captured)
-                last_error = f"{diagnosis} (시도 {attempt}/{attempts}, {time.monotonic() - started:.1f}s 경과)\n{detail}".strip()
-            if time.monotonic() - started + ALLOC_RETRY_DELAY_S >= deadline_s:
+                last_error = f"{diagnosis} (라운드 {round_num}, {elapsed:.1f}s 경과)\n{detail}".strip()
+                any_retryable = True
+                print(f"[colab-runner] {gpu_label} 할당 시간 초과 (라운드 {round_num}, {elapsed:.0f}s/{deadline_s:.0f}s) — 다음 후보 시도", flush=True)
+            if time.monotonic() - started + ALLOC_STEP_DELAY_S >= deadline_s:
                 break
-            time.sleep(ALLOC_RETRY_DELAY_S)
+            time.sleep(ALLOC_STEP_DELAY_S)
+        remaining = deadline_s - (time.monotonic() - started)
+        if not any_retryable or remaining <= backoff_s + 10.0:
+            break
+        print(f"[colab-runner] Colab 외부 GPU 용량 503 대기 중 ({time.monotonic() - started:.0f}s/{deadline_s:.0f}s) — {backoff_s:.0f}초 후 재시도", flush=True)
+        time.sleep(backoff_s)
+        backoff_s = min(backoff_s * 2, ALLOC_MAX_BACKOFF_S)
     fallback = f"Colab {gpu_upper or 'CPU'} 세션 할당이 {deadline_s:.0f}초 내에 완료되지 않았습니다."
     raise RuntimeError(f"colab new 실패: {last_error or fallback}")
 
@@ -353,6 +407,9 @@ def run_job(
     gpu: str = DEFAULT_GPU,
     high_mem: bool = True,
     fallback_gpus: tuple[str, ...] | None = None,
+    session: str | None = None,
+    keep: bool = False,
+    wait_capacity: float | None = None,
     drive_mount: str | None = DEFAULT_DRIVE_MOUNT,
     model_cache: str | None = DEFAULT_DRIVE_CACHE,
     install: list[str] | None = None,
@@ -362,7 +419,7 @@ def run_job(
     timeout: float | None = None,
     info: dict[str, str] | None = None,
 ) -> dict:
-    """Provision an ephemeral Colab session, mount Google Drive cache, run `script` with live streaming, download outputs, and stop."""
+    """Provision or reuse a Colab session, mount Google Drive cache, run `script` with live streaming, download outputs, and stop unless `keep=True`."""
 
     info = info or detect()
     if not info:
@@ -375,13 +432,29 @@ def run_job(
         raise FileNotFoundError(f"실행할 스크립트가 없습니다: {script_path}")
 
     gpu_upper = gpu.strip().upper() if gpu else ""
-    fallbacks = DEFAULT_FALLBACK_GPUS.get(gpu_upper, ()) if fallback_gpus is None else fallback_gpus
-    session, actual_gpu = _allocate_session(info, gpu_upper, high_mem, fallback_gpus=fallbacks)
+    fallbacks = _resolve_fallbacks(gpu_upper, fallback_gpus)
+    if wait_capacity is None:
+        raw_wait = os.environ.get("WIKI_COLAB_WAIT_SECONDS", "").strip()
+        wait_capacity = float(raw_wait) if raw_wait else 0.0
+    deadline_s = max(ALLOC_DEADLINE_S, float(wait_capacity))
+
+    reused = False
+    if session:
+        active, actual_gpu = _session_active(info, session)
+        if active:
+            reused = True
+    if not reused:
+        session, actual_gpu = _allocate_session(
+            info, gpu_upper, high_mem, session_name=session, fallback_gpus=fallbacks, deadline_s=deadline_s,
+        )
+
+    keep_alive = False
     try:
         effective_env = dict(env or {})
         cache_dir = ""
         if drive_mount:
-            _mount_drive(info, session, drive_mount)
+            if not (reused and _drive_already_mounted(info, session, drive_mount)):
+                _mount_drive(info, session, drive_mount)
             cache_dir = (model_cache or DEFAULT_DRIVE_CACHE).rstrip("/")
             effective_env.setdefault("WIKI_COLAB_MODEL_CACHE", cache_dir)
             effective_env.setdefault("HF_HOME", cache_dir)
@@ -408,9 +481,12 @@ def run_job(
             raise RuntimeError(f"colab exec 실패 (exit {ran.returncode})")
         for remote_src, local_dst in downloads or ():
             _download_one(info, session, remote_src, local_dst)
-        return {"session": session, "gpu": actual_gpu, "model_cache": cache_dir, "returncode": 0}
+        keep_alive = keep
+        return {"session": session, "gpu": actual_gpu, "reused": reused, "kept": keep_alive,
+                "model_cache": cache_dir, "returncode": 0}
     finally:
-        _stop_session(info, session)
+        if not keep_alive:
+            _stop_session(info, session)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -419,11 +495,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run remote GPU/high-RAM scripts via official google-colab-cli.")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status", help="Check WSL + google-colab-cli availability and authentication.")
-    run_p = sub.add_parser("run", help="Run a script on an ephemeral Colab runtime and tear it down.")
+    stop_p = sub.add_parser("stop", help="Stop a kept Colab session or all active sessions.")
+    stop_p.add_argument("--session", "-s", default="", help="Session name to stop.")
+    stop_p.add_argument("--all", action="store_true", help="Stop all active Colab sessions.")
+    run_p = sub.add_parser("run", help="Run a script on an ephemeral or reusable Colab runtime.")
     run_p.add_argument("--script", required=True, help="Local Python script to run remotely.")
     run_p.add_argument("--gpu", default=DEFAULT_GPU, help="GPU variant (L4, A100, T4, H100, G4, or empty for CPU).")
-    run_p.add_argument("--no-fallback-gpu", action="store_true", help="Do not fall back between L4 and A100 on HTTP 503.")
+    run_p.add_argument("--fallback-gpu", default="", help="Comma-separated fallback GPUs on HTTP 503 (default: L4->A100,T4).")
+    run_p.add_argument("--no-fallback-gpu", action="store_true", help="Disable automatic GPU fallback on HTTP 503.")
     run_p.add_argument("--no-high-mem", action="store_true", help="Do not pass --high-mem.")
+    run_p.add_argument("--session", "-s", default="", help="Named session to reuse if active or create otherwise.")
+    run_p.add_argument("--keep", action="store_true", help="Keep the session alive on success for subsequent runs.")
+    run_p.add_argument("--wait-capacity", type=float, default=None, help="Total seconds to wait/retry on external 503 capacity limits (min 180).")
     run_p.add_argument("--drive-mount", default=DEFAULT_DRIVE_MOUNT, help="Google Drive mount path (default: /content/drive).")
     run_p.add_argument("--no-drive-mount", action="store_true", help="Skip mounting Google Drive.")
     run_p.add_argument("--model-cache", default=DEFAULT_DRIVE_CACHE, help="Persistent model cache directory on Google Drive.")
@@ -439,15 +522,38 @@ def main(argv: list[str] | None = None) -> int:
         ok, detail = check_auth(info)
         print(json.dumps({"available": bool(info), "authenticated": ok,
                           "distro": (info or {}).get("distro", ""), "colab_bin": (info or {}).get("colab_bin", ""),
-                          "drive_cache": DEFAULT_DRIVE_CACHE, "detail": detail}, ensure_ascii=False))
+                          "drive_cache": DEFAULT_DRIVE_CACHE,
+                          "default_fallbacks": {k: list(v) for k, v in DEFAULT_FALLBACK_GPUS.items()},
+                          "detail": detail}, ensure_ascii=False))
         return 0 if ok else 2
+
+    if args.command == "stop":
+        info = detect()
+        if not info:
+            raise RuntimeError("WSL 또는 google-colab-cli가 설치돼 있지 않습니다.")
+        stop_args = ["stop", "--all"] if args.all else (["stop", "-s", args.session] if args.session else ["stop"])
+        done = _run_cli(info, stop_args, timeout=60)
+        if done.stdout:
+            print(done.stdout.strip())
+        if done.returncode:
+            raise RuntimeError(f"colab stop 실패: {(done.stderr or done.stdout).strip()[-300:]}")
+        return 0
+
+    fallbacks: tuple[str, ...] | None = None
+    if args.no_fallback_gpu:
+        fallbacks = ()
+    elif args.fallback_gpu.strip():
+        fallbacks = tuple(g.strip().upper() for g in args.fallback_gpu.split(",") if g.strip())
 
     env = dict(_parse_mapping(args.env))
     result = run_job(
         args.script,
         gpu=args.gpu,
         high_mem=not args.no_high_mem,
-        fallback_gpus=() if args.no_fallback_gpu else None,
+        fallback_gpus=fallbacks,
+        session=args.session.strip() or None,
+        keep=args.keep,
+        wait_capacity=args.wait_capacity,
         drive_mount=None if args.no_drive_mount else (args.drive_mount or None),
         model_cache=args.model_cache,
         install=args.install,
