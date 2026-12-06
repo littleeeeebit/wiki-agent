@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -45,6 +45,7 @@ KEPT_AT = 1280       # the width whose record the screen counts
 MAX_IMAGES = 24
 MAX_ROUTES = 12
 READY = 2000   # a route's `ready` script: a few clicks or one call, never a test of its own
+READY_MS = oneshot_look.PAGE_MS   # and how long it may take
 TIERS = ("floor", "reflex", "finish")
 IMPECCABLE = "impeccable@4.13.1"   # pinned: a new rule set would move every finding between two runs
 DETECT_SECONDS = 180
@@ -141,8 +142,9 @@ def profile_shape(value) -> dict:
         seen |= {name, (path, ready)}
         out.append({"name": name, "path": path, **({"ready": ready} if ready else {})})
     seed = value.get("seed") or ""
-    if not isinstance(seed, str) or seed and (not seed.endswith(".json") or Path(seed).is_absolute()
-                                              or ".." in Path(seed).parts or re.search(r"\s", seed)):
+    if not isinstance(seed, str) or seed and (not seed.endswith(".json") or PureWindowsPath(seed).anchor
+                                              or ".." in PureWindowsPath(seed).parts or re.search(r"\s", seed)):
+        # `\x.json` and `C:x.json` are not absolute to `Path`, yet each leaves the worktree once joined to it
         raise ValueError("`seed` 는 저장소 안의 `.json` 파일 경로이거나 비어 있다")
     note = value.get("note")
     return {"command": command, "seed": seed, "routes": out,
@@ -240,7 +242,11 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[di
         settled(page)
         if route.get("ready"):
             try:
-                page.evaluate(f"async () => {{\n{route['ready']}\n}}")
+                # Bounded as every other wait of a shot is: a promise that never settles would hold the page, the
+                # app and the worktree past a stop. Playwright's own timeouts do not reach `evaluate`.
+                page.evaluate(f"""() => Promise.race([(async () => {{\n{route['ready']}\n}})(),
+                    new Promise((_, no) => setTimeout(() => no(new Error('{READY_MS // 1000}초 안에 끝나지 않았다')),
+                                                      {READY_MS}))])""")
             except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error for a script that threw
                 raise refactor.Stop("ready", f"화면 `{route['name']}` 의 준비 단계가 실패했다 — "
                                              f"{str(exc).splitlines()[0][:300]}") from exc

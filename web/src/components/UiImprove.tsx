@@ -175,11 +175,19 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
 }) {
   const [command, setCommand] = useState(proposed.command)
   const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}`).join('\n'))
-  const parsed = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+  const lines = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
     const at = l.lastIndexOf('|')
-    const name = l.slice(0, at).trim()
-    const ready = proposed.routes.find((r) => r.name === name)?.ready   // the script stays with its screen's name
-    return { name, path: l.slice(at + 1).trim(), ...(ready ? { ready } : {}) }
+    return { name: l.slice(0, at).trim(), path: l.slice(at + 1).trim() }
+  })
+  // A script stays with its screen's name; a renamed screen is the new name on the path a vanished name had.
+  const orphans = proposed.routes.filter((r) => r.ready && !lines.some((l) => l.name === r.name))
+  const parsed: Route[] = lines.map((l) => {
+    let own = proposed.routes.find((r) => r.name === l.name)
+    if (!own) {
+      const at = orphans.findIndex((r) => r.path === l.path)
+      if (at >= 0) own = orphans.splice(at, 1)[0]
+    }
+    return { ...l, ...(own?.ready ? { ready: own.ready } : {}) }
   })
   const [screen, setScreen] = useState(proposed.routes[0]?.name ?? '')
   const [depth, setDepth] = useState('polish')

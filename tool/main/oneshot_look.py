@@ -275,8 +275,11 @@ def seeded(tree: Path, url: str, seed: str = SEED) -> None:
     """`seed` (`e2e/seed.json` unless named) replayed through the API: the `full` state, made the way a person
     would make it."""
 
+    file = (tree / seed).resolve()
+    if not file.is_relative_to(tree.resolve()):   # a named file is the repository's own
+        raise ValueError(f"`{seed}` 는 저장소 밖을 가리킨다")
     try:
-        calls = json.loads((tree / seed).read_text(encoding="utf-8"))
+        calls = json.loads(file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"`{seed}` 가 없거나 JSON 이 아니다 — {exc}") from exc
     if not isinstance(calls, list) or not calls or not all(

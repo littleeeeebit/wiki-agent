@@ -34,7 +34,8 @@ def test_a_profile_names_one_command_and_distinct_routes_on_the_apps_own_origin(
         {"command": "x", "routes": [{"name": "A", "path": "/", "ready": "x" * (ui_improve.READY + 1)}]},
         {"command": "x", "routes": [{"name": "A", "path": "/", "ready": "a()"}, {"name": "B", "path": "/", "ready": "a()"}]},
         *({"command": "x", "seed": s, "routes": [{"name": "A", "path": "/"}]}
-          for s in ("../seed.json", "C:/seed.json", "e2e/seed.txt", 3)),   # the repository's own JSON file
+          for s in ("../seed.json", "C:/seed.json", "e2e/seed.txt", 3,   # the repository's own JSON file
+                    "\\Users\\x\\seed.json", "C:seed.json", "/etc/seed.json", "e2e\\..\\..\\seed.json")),
     ]
     for value in refused:
         with pytest.raises(ValueError):
@@ -147,8 +148,15 @@ def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_p
             with pytest.raises(ui_improve.refactor.Stop) as stop:
                 ui_improve.shoot(browser, url, {**route, "ready": "window.nothing()"}, 375, tmp_path / "x.png")
             assert stop.value.reason == "ready" and "`Explain` 의 준비 단계가 실패했다" in stop.value.detail
+            with patch.object(ui_improve, "READY_MS", 500), pytest.raises(ui_improve.refactor.Stop) as stop:
+                ui_improve.shoot(browser, url, {**route, "ready": "await new Promise(() => {})"}, 375,
+                                 tmp_path / "y.png")   # a promise that never settles
+            assert "준비 단계가 실패했다" in stop.value.detail and "끝나지 않았다" in stop.value.detail
+            assert sum(len(c.pages) for c in browser.contexts) == 0   # the page closed with it
         finally:
             browser.close()
+        with pytest.raises(ValueError, match="저장소 밖"):   # however the name was let through, never read
+            ui_improve.oneshot_look.seeded(tmp_path / "e2e", url, "../serve.py.json")
     assert json.loads((tmp_path / "posted.log").read_text(encoding="utf-8")) == {"title": "Attention"}
     assert "Why attention scales" in kept["text"] and kept["headings"] == [["#1", True]] and not errors
     assert (tmp_path / "filled.png").is_file()
