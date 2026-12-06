@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,10 +112,17 @@ def test_report_after_a_source_change_runs_a_fresh_diagnostic(field, monkeypatch
     spec = oneshot_spec.spec_of("budget")
     folder = diagnostic.oneshot_measure_app.folder(spec) / "agent/results/background-repair/gate"
     folder = folder / ran[0] / spec["oneshot"]["tests_head"] / "attempts" / ("d" * 32)
-    save(folder / "producer/diagnostic.json", {"candidate": {"build_id": diagnostic.build_id(tree)}})
-    save(folder / "completed.json", {})
+    started = {"candidate": {"build_id": diagnostic.build_id(tree)}}   # `prepare` writes it before the producer runs
+    save(folder / "options.json", started)
+    save(folder / "producer/diagnostic.json", started)
     oneshot_build.judged_turn(tree, run, spec, final, "build", None, "")
-    assert len(ran) == 1 and sent == ["budget", "budget"] and "이미 실행" in run.stop_detail
+    assert len(ran) == 1 and sent == ["budget", "budget"] and "field_result" in run.stop_detail
+    # Review round 2: a later execution of the same source that failed before writing any diagnostic counts too.
+    failed = folder.parent / ("e" * 32) / "options.json"
+    save(failed, started)
+    os.utime(failed, (failed.stat().st_atime, failed.stat().st_mtime + 60))
+    oneshot_build.judged_turn(tree, run, spec, final, "build", None, "")
+    assert len(ran) == 1 and "남기지 못했습니다" in run.stop_detail and "field_result" not in run.stop_detail
 
 
 def test_unbound_or_changed_evidence_never_closes_the_turn(field):
