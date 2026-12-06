@@ -33,6 +33,7 @@ from pydantic import BaseModel
 from common import errorlog, masked
 from common.process import Halt
 
+import colab_runner
 import gpu_queue
 import owner_data
 
@@ -88,15 +89,12 @@ def has(spec: dict, x: dict) -> bool:
 
 
 def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict[str, str]]:
-    """The measurement's environment: the gate's (or `base`), with the design's secrets, and each input under its
-    `env`; and what its output shows instead of each secret. A secret, the design's or the plan's, that cannot be
-    read now raises `ValueError`; one the store does not hold is left out, so a variable of its name the server has
-    never stands in for it. Each secret is read once: an input the design names too takes the design's read."""
-
-    if base is None:   # `oneshot_build.built_env`, its design secrets read strictly
+    """The measurement's environment: the gate's (or `base`), with design secrets, inputs, and host Colab runner."""
+    inherited = base is None
+    if inherited:   # `oneshot_build.built_env`, its design secrets read strictly
         android = "android" in oneshot_build.kinds_of(spec["oneshot"])
         base = oneshot_needs.gate_env(spec, oneshot_build.oneshot_android.build_env() if android else None, True)
-    env = dict(os.environ if base is None else base)   # an empty filtered one stays empty: never the server's again
+    env = {**(os.environ if base is None else base), **(colab_runner.env_vars() if inherited else {})}
     design = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
     secrets, texts = {}, {}
     for x in plan["inputs"]:

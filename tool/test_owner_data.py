@@ -726,3 +726,28 @@ def until(test, seconds: float = 10) -> None:
     while not test():
         assert time.monotonic() < deadline, "never happened"
         time.sleep(0.05)
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_approved_agent_folder_and_other_drive_repo_cache_are_allowed_while_traversal_and_roots_stay_denied(
+        tree, tmp_path, monkeypatch, host):
+    local = tmp_path / "AppData" / "Local"
+    agent = local / "wiki-agent-data" / "oneshot" / "spec-budget" / "measure-app" / "agent"
+    agent.mkdir(parents=True)
+    monkeypatch.setattr(owner_data, "agent_folder", lambda _tree: str(agent))
+    cache = "D:/wiki-agent-data/budget/model-cache"
+    posix_agent = "/" + agent.as_posix().replace(":", "", 1)
+    for command in (
+        f'python scripts/prepare_models.py --data "{agent.as_posix()}" --cache "{cache}"',
+        f'python scripts/prepare_models.py --data "{agent.as_posix()}/model-setup" --cache "{cache}"',
+        f'python scripts/prepare_models.py --data "{agent}" --cache "{cache}"',
+        f'python scripts/prepare_models.py --data "{posix_agent[0:2].lower()}{posix_agent[2:]}" --cache "{cache}"',
+    ):
+        assert not denied(shell(tree, command, host)), command
+    for blocked in (
+        f'python scripts/prepare_models.py --data "{agent.as_posix()}/../../../../budget" --cache "{cache}"',
+        f'cd "{agent.as_posix()}"; cd ../../../..; ls budget',
+        f'python scripts/prepare_models.py --data "{agent.as_posix()}" --other "{(local / "budget").as_posix()}"',
+        f'cat "{(local / "budget" / "db.sqlite").as_posix()}"',
+    ):
+        assert "주인의 실제 데이터 폴더" in denied(shell(tree, blocked, host)), blocked
