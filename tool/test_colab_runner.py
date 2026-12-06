@@ -8,6 +8,22 @@ import pytest
 
 import colab_runner
 
+_FAKE_INFO = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
+
+
+def _stub_reuse(monkeypatch, rclone_conf: str | None) -> list[str]:
+    verbs: list[str] = []
+
+    def fake_run(_info, args, **kw):
+        v = _verb(args)
+        verbs.append(v)
+        out = "Hardware: L4 | Shape: Standard" if v == "status" else "ok\n"
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
+    monkeypatch.setattr(colab_runner, "_rclone_config_path", lambda _info, remote=None: rclone_conf)
+    return verbs
+
 
 def test_to_wsl_path_converts_windows_drives_and_keeps_posix():
     assert colab_runner.to_wsl_path(r"C:\Users\dasdk\work\script.py") == "/mnt/c/Users/dasdk/work/script.py"
@@ -46,6 +62,7 @@ def test_run_job_runs_full_ephemeral_lifecycle_and_always_stops(tmp_path, monkey
         return subprocess.CompletedProcess(args, 0, "ok\n", "")
 
     monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
+    monkeypatch.setattr(colab_runner, "_rclone_config_path", lambda _info, remote=None: None)
     res = colab_runner.run_job(
         script,
         gpu="A100",
@@ -58,15 +75,57 @@ def test_run_job_runs_full_ephemeral_lifecycle_and_always_stops(tmp_path, monkey
         info=info,
     )
     assert res["gpu"] == "A100" and res["returncode"] == 0 and res["reused"] is False and res["kept"] is False
+    assert res["drive_backend"] == "drivemount"
     assert res["model_cache"] == "/content/drive/MyDrive/wiki-agent-models/ad-video-maker"
     verbs = [_verb(args) for args, _ in calls]
     assert verbs == ["usage", "new", "drivemount", "upload", "install", "exec", "exec", "download", "stop"]
     assert calls[1][1]["env_overrides"] == {"COLAB_CLI_ASSIGN_RETRIES": "0"}
     assert "--gpu" in calls[1][0] and "A100" in calls[1][0] and "--high-mem" in calls[1][0]
     assert calls[2][0][-1] == "/content/drive"
-    assert "HF_HOME" in calls[5][0][-1] and "/content/drive/MyDrive/wiki-agent-models/ad-video-maker" in calls[5][0][-1]
+    assert "-f" in calls[5][0] and "--timeout" in calls[5][0]
+    assert "-f" in calls[6][0] and "--timeout" in calls[6][0] and "0" in calls[6][0]
     assert calls[6][1].get("stream") is True   # remote script output streams live
     assert output_file.parent.is_dir()
+
+
+def test_run_job_uses_rclone_headless_mount_and_flushes_without_drivemount(tmp_path, monkeypatch):
+    script = tmp_path / "run_h3.py"
+    script.write_text("print('h3 ok')\n", encoding="utf-8")
+    info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
+    calls = []
+    exec_bodies = []
+
+    def fake_run(_info, args, **kw):
+        calls.append((args, kw))
+        if _verb(args) == "exec" and "-f" in args:
+            farg = args[args.index("-f") + 1]
+            if farg.startswith("/mnt/"):
+                win = f"{farg[5].upper()}:/{farg[7:]}"
+                if Path(win).is_file():
+                    exec_bodies.append(Path(win).read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(args, 0, "ok\n", "")
+
+    monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
+    monkeypatch.setattr(colab_runner, "_rclone_config_path", lambda _info, remote=None: "/home/u/.config/rclone/rclone.conf")
+    res = colab_runner.run_job(script, gpu="L4", info=info)
+    assert res["drive_backend"] == "rclone" and res["kept"] is False
+    verbs = [_verb(args) for args, _ in calls]
+    assert "drivemount" not in verbs
+    assert verbs == ["usage", "new", "upload", "exec", "exec", "exec", "exec", "exec", "stop"]
+    assert calls[2][0][-2:] == ["/home/u/.config/rclone/rclone.conf", colab_runner.REMOTE_RCLONE_CONF]
+    assert any("rclone" in body and "mount" in body for body in exec_bodies)
+    assert any("HF_HOME" in body for body in exec_bodies)
+    assert any("vfs/stats" in body and "False\n" in body for body in exec_bodies)
+    assert any("vfs/stats" in body and "True\n" in body for body in exec_bodies)
+
+
+def test_run_job_keep_flushes_rclone_without_unmounting(tmp_path, monkeypatch):
+    script = tmp_path / "ep1.py"
+    script.write_text("print('ep1')\n", encoding="utf-8")
+    verbs = _stub_reuse(monkeypatch, "/home/u/.config/rclone/rclone.conf")
+    res = colab_runner.run_job(script, session="ad-measure", keep=True, info=_FAKE_INFO)
+    assert res["reused"] is True and res["kept"] is True and res["drive_backend"] == "rclone"
+    assert verbs == ["usage", "status", "exec", "exec", "exec", "exec"]
 
 
 def test_allocate_session_walks_3tier_gpu_fallback_and_uses_high_mem_on_a100_and_t4(tmp_path, monkeypatch):
@@ -96,18 +155,8 @@ def test_allocate_session_walks_3tier_gpu_fallback_and_uses_high_mem_on_a100_and
 def test_session_reuse_and_keep_skips_new_and_drivemount_and_leaves_vm_alive(tmp_path, monkeypatch):
     script = tmp_path / "ep2.py"
     script.write_text("print('ep2')\n", encoding="utf-8")
-    info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
-    verbs = []
-
-    def fake_run(_info, args, **kw):
-        v = _verb(args)
-        verbs.append(v)
-        if v == "status":
-            return subprocess.CompletedProcess(args, 0, "Hardware: L4 | Shape: Standard", "")
-        return subprocess.CompletedProcess(args, 0, "ok\n", "")
-
-    monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
-    res = colab_runner.run_job(script, session="ad-measure", keep=True, info=info)
+    verbs = _stub_reuse(monkeypatch, None)
+    res = colab_runner.run_job(script, session="ad-measure", keep=True, info=_FAKE_INFO)
     assert res["session"] == "ad-measure" and res["gpu"] == "L4" and res["reused"] is True and res["kept"] is True
     assert "new" not in verbs and "drivemount" not in verbs and "stop" not in verbs
     assert verbs == ["usage", "status", "exec", "exec", "exec"]   # drive check, env prelude, script
@@ -173,12 +222,12 @@ def test_drivemount_aborts_immediately_when_drive_oauth_is_needed_and_stops_sess
         return subprocess.CompletedProcess(args, 0, "ok\n", "")
 
     monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
+    monkeypatch.setattr(colab_runner, "_rclone_config_path", lambda _info, remote=None: None)
     with pytest.raises(RuntimeError) as exc_info:
         colab_runner.run_job(script, gpu="L4", keep=True, info=info)
     msg = str(exc_info.value)
-    assert "Google Drive 마운트 최초 권한 승인" in msg
-    assert "new -s drive-auth" in msg and '"$S"' not in msg
-    assert "https://accounts.google.com/o/oauth2/auth?scope=drive" in msg
+    assert "Google Drive 영구 자동 마운트 최초 1회 인증" in msg
+    assert "auth-drive" in msg
     assert verbs == ["usage", "new", "drivemount", "stop"]   # even with keep=True, broken setup stops VM
 
 
@@ -206,13 +255,16 @@ def test_cli_status_and_stop_commands(monkeypatch, capsys):
     info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
     monkeypatch.setattr(colab_runner, "detect", lambda: info)
     monkeypatch.setattr(colab_runner, "check_auth", lambda _info: (False, "login needed"))
+    monkeypatch.setattr(colab_runner, "_rclone_config_path", lambda _info, remote=None: "/home/u/.config/rclone/rclone.conf")
     assert colab_runner.main(["status"]) == 2
     payload = json.loads(capsys.readouterr().out)
     assert payload["available"] is True and payload["authenticated"] is False and payload["distro"] == "Ubuntu-24.04"
+    assert payload["drive_persistent_auth"] is True
     assert payload["drive_cache"] == colab_runner.DEFAULT_DRIVE_CACHE
     assert payload["default_fallbacks"]["L4"] == ["A100", "T4"]
 
     seen = []
+    monkeypatch.setattr(colab_runner, "_rclone_config_path", lambda _info, remote=None: None)
     monkeypatch.setattr(colab_runner, "_run_cli",
                         lambda _info, args, **kw: seen.append(args) or subprocess.CompletedProcess(args, 0, "stopped\n", ""))
     assert colab_runner.main(["stop", "--session", "ad-measure"]) == 0
