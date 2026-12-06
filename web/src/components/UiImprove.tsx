@@ -112,7 +112,7 @@ function Report({ run, widths, korean, working, onAct }: {
     run.proposed?.note ?? '', run.candidates?.identity ?? '', run.candidates?.label ?? '',
     ...(run.candidates?.recommended ?? []).flatMap((a) => [a.label, a.brief]),
     ...items.flatMap((i) => [i.brief, i.summary ?? '', i.label ?? '', i.aim ?? '',
-      ...(i.rounds ?? []).flatMap((r) => [r.summary, r.label ?? '']), ...(i.variants?.items ?? []).map((v) => v.summary)])]
+      ...(i.rounds ?? []).flatMap((r) => [r.summary, r.label ?? '']), ...(i.variants?.items ?? []).flatMap((v) => [v.summary, v.label ?? ''])])]
   const chosen = run.screens?.find((s) => s.name === run.candidates?.screen)
   const reported = chosen ? [chosen] : run.screens ?? []   // a run from before the screen was picked first shows all
   const translated = useOverlay(originals, korean)

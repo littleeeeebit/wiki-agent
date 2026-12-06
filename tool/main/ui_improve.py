@@ -566,9 +566,10 @@ def confirm(rid: str, body: Profile) -> dict:
 @router.post("/api/ui/runs/{rid}/resume")
 def resume(rid: str) -> dict:
     repo = current_repo()
-    run = mine(repo, rid)
-    if run["state"] == "stopped" and run["phase"] == "presets":   # no worker: the preset question again
-        return update(repo.name, rid, state="waiting", stopped=None)
+    with _files:   # read and write as one: a late duplicate must not undo the axes picked or a stop since
+        run = mine(repo, rid)
+        if run["state"] == "stopped" and run["phase"] == "presets":   # no worker: the preset question again
+            return update(repo.name, rid, state="waiting", stopped=None)
     if run["state"] != "stopped" or run["phase"] not in PHASES:
         raise HTTPException(409, "멈춘 진단만 잇는다")
     launch(repo, run)

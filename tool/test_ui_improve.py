@@ -159,6 +159,37 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
     assert (repo / "web" / "node_modules" / "dep" / "index.js").read_text(encoding="utf-8") == "installed\n"
 
 
+def test_a_resume_arriving_while_the_axes_are_taken_leaves_the_build_alone(tmp_path):
+    """Two windows, or a request sent twice: a resume of a run stopped at the preset question reads and writes
+    under the records lock, so one that waited on a pick sees the build and is refused rather than undoing it."""
+
+    import threading
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    record = {"id": "run-0001", "created": 0, "state": "stopped", "phase": "presets", "stopped": {"reason": "cancelled"},
+              "candidates": {"screen": "Home", "depth": "polish", "identity": "A page", "items": [], "recommended": []}}
+    answers = []
+
+    def late():
+        try:
+            answers.append(ui_improve.resume("run-0001")["state"])
+        except ui_improve.HTTPException as exc:
+            answers.append(exc.status_code)
+
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "current_repo", return_value=repo):
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, "run-0001"), record)
+        with ui_improve._files:   # the axes route's transition, under way when the resume arrives
+            waiting = threading.Thread(target=late)
+            waiting.start()
+            waiting.join(0.5)
+            assert waiting.is_alive()   # it waits for the lock rather than acting on what it read
+            ui_improve.update(repo.name, "run-0001", state="running", phase="build", stopped=None)
+        waiting.join(10)
+        final = ui_improve.load(repo.name, "run-0001")
+    assert answers == [409] and (final["state"], final["phase"]) == ("running", "build")
+
+
 def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while_it_waits(tmp_path):
     repo = _repo(tmp_path)
     web = client()

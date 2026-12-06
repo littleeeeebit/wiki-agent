@@ -10,7 +10,7 @@ const MOVES: Record<string, string> = { quieter: '차분하게', bolder: '과감
 // `tool/main/ui_variants.py`: the element picked on the running screen, and its variants once made.
 export type Element = { tag: string; selector: string; text: string; html: string }
 export type Variants = { element: Element; move: string; text: string; shown: number | null
-  items: { k: number; commit: string; summary: string }[] }
+  items: { k: number; commit: string; summary: string; label?: string }[] }
 
 /** Before, and the running screen at the same width, scaled to the card; an element picked on it, and its
  * variants. */
@@ -72,7 +72,10 @@ export function LiveView({ live, widths, width, setWidth, before, onStop, varian
             className={cn('rounded-md border px-2 py-1 text-[11.5px]',
               v.k === variants.shown ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{v.k}</button>)}
         </div>
-        {variants.shown && <p className="mt-1">{t(variants.items[variants.shown - 1].summary)}</p>}
+        {variants.shown && (({ label, summary }) => label
+          ? <div className="mt-1"><div>{t(label)}</div><details className="text-muted-foreground">
+            <summary className="cursor-pointer text-[11.5px]">자세히</summary><p className="mt-1">{t(summary)}</p></details></div>
+          : <p className="mt-1">{t(summary)}</p>)(variants.items[variants.shown - 1])}
         <div className="mt-2 flex flex-wrap gap-2">
           <Btn tone="primary" disabled={working || !variants.shown}
             onClick={() => act(`variants/${variants.shown}/accept`)}>이 변형 채택</Btn>
