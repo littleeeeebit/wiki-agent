@@ -365,3 +365,30 @@ def test_a_codex_builder_changes_files_it_names_inside_its_tree_and_nothing_else
         with work._lock:
             work._runs.pop(str(repo), None)
     assert [r["result"]["decision"] for r in replies] == ["accept", "decline", "decline"]
+
+
+def test_a_stop_during_the_last_preview_stops_the_run_rather_than_waiting_at_the_pick(tmp_path):
+    import contextlib
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run = {"id": "run-0001", "repo": repo.name, "phase": "preview", "state": "running",
+           "spent": {"seconds": 0, "calls": 0, "tokens": 0},
+           "proposed": {"command": "x", "routes": [{"name": "Last", "path": "/"}]}}
+    w = ui_improve.Worker(repo, run)
+
+    @contextlib.contextmanager
+    def launched(*_):
+        yield object(), "http://unused"
+
+    def shoot(*_):
+        w.cancel()   # the person's stop arrives while the only screen is shot
+        return {}, [], False
+
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "checkout", return_value=repo), \
+         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "shoot", shoot), \
+         patch.object(ui_improve, "removed") as removed:
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
+        refactor.drive(w)
+        got = ui_improve.load(repo.name, run["id"])
+    assert got["state"] == "stopped" and got["stopped"]["reason"] == "cancelled" and removed.called

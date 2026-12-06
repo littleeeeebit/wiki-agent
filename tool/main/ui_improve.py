@@ -487,6 +487,8 @@ def previewed(w: Worker, run: dict) -> dict:
         if exc.reason != "app":
             raise
         fault = exc.detail
+    if w.halt.is_set():   # a stop during the last shot: the run stops rather than waiting at the pick
+        raise refactor.Stop("cancelled")
     return w.note(previews={"screens": shown, "fault": fault}, phase="confirm", state="waiting")
 
 

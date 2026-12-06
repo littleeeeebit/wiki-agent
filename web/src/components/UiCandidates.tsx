@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 // `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: string; tier: Tier; what: string; label?: string; widths: number[] }
-type Screen = { name: string; path: string; shots: Record<string, string>; findings: Finding[] }
+type Screen = { name: string; path: string; shots: Record<string, string>; findings: Finding[]; size?: [number, number] }
 type Request = { text: string; pins: Pin[]; drawn?: string[]; back?: number }
 // A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
 type Round = { n: number; commit: string; summary: string; label?: string; answers: number[]; request: Request | null
@@ -182,7 +182,8 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, live, 
       {!!asked.pins.length && <ol className="list-decimal pl-5">{asked.pins.map((p, n) =>
         <li key={n}>{p.side === 'before' ? '전' : '후'} · {p.width}px — {p.note || '(메모 없음)'}</li>)}</ol>}
     </div>}
-    {live && <LiveView live={live} widths={widths} width={width} setWidth={setWidth} onStop={() => onLive(false)}
+    {live && <LiveView live={live} widths={widths} width={width} setWidth={setWidth} size={screen.size}
+      onStop={() => onLive(false)}
       before={pictured(pair[0])} variants={item.variants} making={item.state === 'variants'} working={working}
       act={act} t={t} />}
     {item.state === 'done' && shown.shots && <>
