@@ -198,6 +198,12 @@ def role_config(role: str = "", store: Store | None = None) -> dict:
     return ROLES[role]() if role in ROLES else config("next")
 
 
+def flying(role: str, store: Store | None = None) -> dict:
+    """The model a turn of `role` is sent to, as the run's card names it: the model's own id, whatever its provider."""
+    cfg = role_config(role, store)
+    return {"model": str(cfg.get("model") or ""), "effort": str(cfg.get("effort") or "")}
+
+
 def codex_role(role: str = "", store: Store | None = None) -> bool:
     return str(role_config(role, store).get("model") or "").startswith("codex:")
 
@@ -354,7 +360,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         codex = codex_role(role, store)
         with _lock:
             # Recorded before the turn is sent: a server that dies inside it leaves this for `recover` to charge.
-            store.put(inflight={"role": role, "codex": codex, "sent": time.time()})
+            store.put(inflight={"role": role, "codex": codex, "sent": time.time(), **flying(role, store)})
         started = time.monotonic()
         asked = (f"{text}\n\nYour answer below was refused: {fixing.why}. Do not write it again whole: return only "
                  "the blocks that must change to fix that, each block whole as it should now read. Every block you "

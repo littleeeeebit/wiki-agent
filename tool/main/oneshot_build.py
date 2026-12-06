@@ -285,7 +285,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(answering={**(store.get().get("answering") or {}), "build": {"model": cfg["model"], "effort": cfg["effort"]}},
                       working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
-                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token},
+                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token, **oneshot.flying("build", store)},
                       sent_refusal=due and {**due, "turn": turn.token}, owner_note=None,
                       last_build_retry=getattr(text, "retry", None),
                       **({"defects_pending": []} if stage in ("build", "build-front") else {}))   # carried (`told`)

@@ -214,8 +214,8 @@ percentiles and PSS memory.
 ### Who writes it
 
 One turn after each turn that ends at a review, with no tools and no
-worktree, on the run's review model (`run["models"]`). That model did not
-write the design, so it reads the spec afresh rather than echoing it. Its
+worktree, on the run's spec model (`run["models"]`), the model the owner
+picked to write the spec and the design. Its
 input is the review's snapshot and the mandatory lines with what each
 covers. Its output is one `oneshot-brief` block. The server
 checks the block before the review shows it:
@@ -399,13 +399,13 @@ The owner decided these on 2026-11-16, by options.
 | --- | --- |
 | What approving the brief does | Approves every other item of that review at once; the `확인해 주세요` lines are decided one by one |
 | Which reviews | R1, R2 and R3 |
-| Who writes the brief | The run's review model |
+| Who writes the brief | The run's spec model |
 
 ## Steps
 
 | # | Stage | Deliverable | Status |
 | --- | --- | --- | --- |
-| 8a | The brief | The `oneshot-brief` turn on the review model, the snapshot and its `source`, the mandatory lines and the checks, `oneshot.brief` kept out of every agent input; written after `design` and `redesign`; the isolation, stale, snapshot and fallback cases | Done — `oneshot_brief` |
+| 8a | The brief | The `oneshot-brief` turn on the spec model, the snapshot and its `source`, the mandatory lines and the checks, `oneshot.brief` kept out of every agent input; written after `design` and `redesign`; the isolation, stale, snapshot and fallback cases | Done — `oneshot_brief` |
 | 8b | R1 on the brief | The brief first with every line's decision checked, then reduced to items, one approval for the rest, `source` required on every R1 submission, today's sheet folded below; the Android case | Done — R1 opens on the brief |
 | 8c1 | R2 on the brief | Its brief after S6 and `refront`, one line per screen with its pictures, the palette still picked; `source` on every R2 submission; the R2 coverage and missing-line cases | Done — R2 opens on the brief |
 | 8c2 | R3 on the brief | Its brief after the critique loop and phone round; R3's finding references, their screens and the reduction; the comparison baseline for "what changed since R2"; the R3 mapping and reduction cases | Done — R3 opens on the brief |

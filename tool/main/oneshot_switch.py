@@ -50,7 +50,7 @@ def provider_ready(model: str) -> str:
             return ""
     except Exception as exc:  # noqa: BLE001 -- a CLI missing or broken is a reason, never a pass
         return f"{who} 로그인 상태를 확인하지 못했다 — {exc}"
-    return f"{'Claude' if who == 'claude' else 'Codex'} 에 로그인돼 있지 않다 — 다른 모델을 고르거나 로그인한 뒤 다시 하라"
+    return f"{who} 에 로그인돼 있지 않다 — 다른 모델을 고르거나 로그인한 뒤 다시 하라"
 
 
 def checked(body: oneshot.Models) -> dict:

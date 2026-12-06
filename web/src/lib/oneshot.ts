@@ -178,7 +178,8 @@ export type Keep = 'review' | 'build' | 'owner'
 /** A model call's progress (`oneshot.ask`): when it last moved, what it last did, how much answer it wrote, and
  * the provider's capacity wait while the host holds the call ("" once the model moves again). */
 export type Inflight = {
-  role: string; codex: boolean; sent: number; seen?: number; turn?: string
+  /** `model`: the id the turn was sent to, whatever its provider; empty is the CLI's own default. */
+  role: string; model?: string; effort?: string; sent: number; seen?: number; turn?: string
   moved?: number; doing?: string; wrote?: number; waiting?: string
 }
 

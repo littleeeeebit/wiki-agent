@@ -40,8 +40,7 @@ BANNED = {"코드 표기(`)": re.compile(r"`"), "테스트 이름": re.compile(r
           "엔드포인트 경로": re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE)\s+/"),
           "색 코드": re.compile(r"#[0-9a-fA-F]{6}\b")}
 
-oneshot.GROUPS["brief"] = "review"   # the run's review model writes it: it did not write the design
-oneshot.ROLES["brief"] = lambda: oneshot.ROLES["review"]()   # an empty choice is the review's own default
+oneshot.GROUPS["brief"] = "spec"   # the run's spec model writes it, an empty choice its CLI default (owner 2026-12-06)
 
 
 def gate_of(snap: dict) -> str:
@@ -411,7 +410,7 @@ def asked(store: oneshot.Store, snap: dict, mandatory: dict[str, list[str]]) -> 
             return {"failed": "서버가 꺼지는 중이라 요약을 쓰지 못했다"}
         codex = oneshot.codex_role("brief", store)
         with oneshot._lock:
-            store.put(inflight={"role": "brief", "codex": codex, "sent": time.time()})
+            store.put(inflight={"role": "brief", "codex": codex, "sent": time.time(), **oneshot.flying("brief", store)})
         started = time.monotonic()
         try:
             # No tools: every fact comes from the snapshot, never from the folder or the repository.
