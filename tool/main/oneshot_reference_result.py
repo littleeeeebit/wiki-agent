@@ -178,8 +178,10 @@ def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool:
     stopped = (spec["oneshot"].get("stopped") or {}).get("reason") == OUTCOME
     if stopped or any(b["name"] == "terminal-report" for b in blocks):
         try:
+            # A turn that changed code owes `test-cleanup` too (vtuber-ko-dub 2026-12-06): it may ride along.
+            blocks = [b for b in blocks if b["name"] != "test-cleanup"]
             if why or len(blocks) != 1 or blocks[0]["name"] != "terminal-report" or not isinstance(blocks[0].get("value"), dict):
-                raise ValueError(why or "거부된 실행은 단독 terminal-report 로만 보고할 수 있습니다")
+                raise ValueError(why or "거부된 실행은 terminal-report 하나로만 보고할 수 있습니다 (test-cleanup 만 함께 둘 수 있습니다)")
             result = report(path, spec, blocks[0]["value"])
             if problem := oneshot_owner_data.close(repo, oneshot_spec.store(repo), getattr(run, "token", None)):
                 raise ValueError(problem)

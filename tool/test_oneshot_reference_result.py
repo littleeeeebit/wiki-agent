@@ -59,7 +59,8 @@ def test_terminal_rejection_survives_restart_duplicate_and_false_success(field, 
     before = (reference.read_bytes(), calls.read_bytes())
     spec = lambda: oneshot_spec.spec_of(repo)  # noqa: E731
     request = {"target": "R112", "outcome": "terminal_rejected", "candidate": "a" * 40}
-    final = "```terminal-report\n" + json.dumps(request) + "\n```"
+    cleanup = '```test-cleanup\n{"audited":["worker/tests/test_a.py"],"removed":[]}\n```\n'   # owed by a code change
+    final = cleanup + "```terminal-report\n" + json.dumps(request) + "\n```"
     run = SimpleNamespace(checked=False, passed=False)
     monkeypatch.setattr(specs, "note", lambda *args: None)
     if origin == "maintenance":
