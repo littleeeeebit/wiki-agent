@@ -4,6 +4,7 @@ import { Picture } from '@/components/Picture'
 import { Questions } from '@/components/Questions'
 import { Toolbar, type Choice } from '@/components/Toolbar'
 import { CandidateList, CandidateStart, Said, namesOf, type Candidates } from '@/components/UiCandidates'
+import { PC, RatioTabs, brokenAt } from '@/components/UiRatio'
 import * as api from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
 import { PictureRoot } from '@/lib/picture'
@@ -66,7 +67,6 @@ export function UiSurvey({ repo, korean, busy, options }: {
   const [runs, setRuns] = useState<Run[] | null>(null)
   const [picked, setRole] = useState<Choice | null>(null)
   const role = picked ?? runs?.[0]?.role ?? ROLE   // the last run's model until the person picks one
-  const [widths, setWidths] = useState<number[]>([])
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState(false)
   const [revision, setRevision] = useState(0)
@@ -74,10 +74,10 @@ export function UiSurvey({ repo, korean, busy, options }: {
     let stale = false
     let timer: number | undefined
     const read = () => api.get('/api/ui/runs', repo)
-      .then((r) => api.json<{ repo: string; widths: number[]; runs: Run[] }>(r, '화면 진단'))
+      .then((r) => api.json<{ repo: string; runs: Run[] }>(r, '화면 진단'))
       .then((next) => {
         if (stale || next.repo !== repo) return   // an answer for the project this panel no longer shows
-        setRuns(next.runs); setWidths(next.widths); setFault('')
+        setRuns(next.runs); setFault('')
         if (next.runs[0]?.state === 'running') timer = window.setTimeout(read, 3000)
       }).catch((err) => { if (!stale) setFault(String(err instanceof Error ? err.message : err)) })
     void read()
@@ -109,13 +109,13 @@ export function UiSurvey({ repo, korean, busy, options }: {
       {runs && !latest && <p className="mt-2 text-faint">이 프로젝트의 화면 진단이 아직 없다.</p>}
     </div>
     {latest && <PictureRoot.Provider value={repo}>
-      <Report key={latest.id} run={latest} widths={widths} korean={korean} working={working} onAct={act} />
+      <Report key={latest.id} run={latest} korean={korean} working={working} onAct={act} />
     </PictureRoot.Provider>}
   </div>
 }
 
-function Report({ run, widths, korean, working, onAct }: {
-  run: Run; widths: number[]; korean: boolean; working: boolean
+function Report({ run, korean, working, onAct }: {
+  run: Run; korean: boolean; working: boolean
   onAct: (path: string, body?: unknown, method?: string) => Promise<void>
 }) {
   const findings = (run.screens ?? []).flatMap((s) => s.findings)
@@ -161,13 +161,13 @@ function Report({ run, widths, korean, working, onAct }: {
       <AxisPick candidates={run.candidates} korean={korean} working={working} t={t}
         onPick={(axes) => void onAct(`/api/ui/runs/${run.id}/candidates/axes`, { axes }, 'PUT')} />}
     {run.candidates && chosen.length > 0 && !!run.candidates.items.length && <CandidateList runId={run.id}
-      done={run.state === 'done'} candidates={run.candidates} screens={chosen} widths={widths} working={working}
+      done={run.state === 'done'} candidates={run.candidates} screens={chosen} working={working}
       onAct={onAct} t={t} korean={korean} stale={run.stale} task={run.task} />}
     {reported.length > 0 && <details className={box} open={!run.candidates}>
       <summary className="cursor-pointer font-heading text-[13px] font-semibold">진단 보고서
         <span className="font-normal text-muted-foreground"> · {reported.map((s) => s.name).join(', ')}</span></summary>
       <div className="mt-2 space-y-3">
-        {reported.map((s) => <ScreenReport key={s.path} screen={s} widths={widths} t={t} />)}</div>
+        {reported.map((s) => <ScreenReport key={s.path} screen={s} t={t} />)}</div>
     </details>}
   </section>
 }
@@ -316,8 +316,8 @@ function AxisPick({ candidates, korean, working, t, onPick }: {
   </div>
 }
 
-function ScreenReport({ screen, widths, t }: { screen: Screen; widths: number[]; t: (s: string) => string }) {
-  const [width, setWidth] = useState(widths.includes(1440) ? 1440 : widths[0])
+function ScreenReport({ screen, t }: { screen: Screen; t: (s: string) => string }) {
+  const [width, setWidth] = useState(PC)
   const counts = (Object.keys(TIER) as Tier[]).map((tier) => [tier, screen.findings.filter((f) => f.tier === tier)] as const)
   return <section aria-label={`화면 ${screen.name}`}>
     <div className="flex flex-wrap items-baseline gap-2">
@@ -325,11 +325,7 @@ function ScreenReport({ screen, widths, t }: { screen: Screen; widths: number[];
       <span className="font-mono text-faint">{screen.path}</span>
       <span className="ml-auto text-faint">{counts.map(([tier, list]) => `${TIER[tier].label} ${list.length}`).join(' · ')}</span>
     </div>
-    <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
-      {widths.map((w) => <button key={w} type="button" role="tab" aria-selected={w === width} onClick={() => setWidth(w)}
-        className={cn('rounded-md border px-2 py-1 font-mono text-[11.5px]',
-          w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{w}</button>)}
-    </div>
+    <RatioTabs width={width} setWidth={setWidth} broken={brokenAt(screen.findings)} />
     <div role="tabpanel">{screen.shots[String(width)] &&
       <Picture src={screen.shots[String(width)]} alt={`${screen.name} · ${width}px`} />}</div>
     <p className="mt-1 text-faint">지킬 것 · {Object.entries(screen.kept).map(([k, n]) => `${KEPT[k] ?? k} ${n}`).join(' · ')}</p>
