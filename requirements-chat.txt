@@ -13,3 +13,5 @@ psutil==7.0.0
 yt-dlp==2026.11.23
 # Compare decoded video frames from independently acquired listening references.
 numpy>=1.24
+# A PDF the owner names in a spec message is read to text by the server (`oneshot_owner_files`).
+pypdf==6.14.2

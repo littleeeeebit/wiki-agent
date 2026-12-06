@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from common import is_junction
 
-from . import oneshot, oneshot_brief as brief, oneshot_sheet as sheet, specs, work
+from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, specs, work
 from .oneshot_contract import design_prompt
 from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, supported, stacked, tooled,
                               turn_stage, unsettled)
@@ -191,9 +191,10 @@ def talk(repo: str) -> None:
             f"{json.dumps(spec.get('requirements') or [], ensure_ascii=False)}\n\nThe glossary so far:\n\n"
             f"{json.dumps(o.get('glossary') or [], ensure_ascii=False)}\n\nThe conversation so far:\n\n"
             + ("\n\n".join(f"[{t['role']}] {t['text']}" for t in o.get("talk") or []) or "(none yet: this is the first turn)"))
+    files, images = oneshot_owner_files.section(o.get("talk") or [], store(repo).folder)
     kinds = kinds_of(o)
     system = oneshot.prompt("spec-kinds") if len(kinds) > 1 else oneshot.prompt("spec", kinds[0])
-    found = oneshot.turned(store(repo), "spec", system, text, "oneshot-spec,choices", lambda final, _: spec_turn(final, spec))
+    found = oneshot.turned(store(repo), "spec", system, text + files, "oneshot-spec,choices", lambda final, _: spec_turn(final, spec), images=images)
     if found is None:
         return
     reqs, glossary, stack, choices, said, mismatch = found
@@ -708,7 +709,7 @@ def say(repo: str, body: Say) -> dict:
     with oneshot._lock:
         o = spec_of(repo)["oneshot"]
         idle(o, "spec")
-        start(repo, "talk", talk=[*(o.get("talk") or []), {"role": "owner", "text": text, "ts": time.time()}])
+        start(repo, "talk", talk=[*(o.get("talk") or []), oneshot_owner_files.said(text, store(repo).folder)])
     return view(spec_of(repo))
 
 
