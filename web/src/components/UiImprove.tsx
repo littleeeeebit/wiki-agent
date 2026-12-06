@@ -12,8 +12,8 @@ import { cn } from '@/lib/utils'
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
   rule?: string; name?: string; where?: string; fix?: string; screen?: string; label?: string }
-type Route = { name: string; path: string }
-type Profile = { command: string; routes: Route[]; note: string }
+type Route = { name: string; path: string; ready?: string }
+type Profile = { command: string; seed?: string; routes: Route[]; note: string }
 type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number> }
 type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
   proposed?: Profile; profile?: Profile; screens?: Screen[]; live?: { phase: string }; candidates?: Candidates
@@ -177,7 +177,9 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
   const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}`).join('\n'))
   const parsed = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
     const at = l.lastIndexOf('|')
-    return { name: l.slice(0, at).trim(), path: l.slice(at + 1).trim() }
+    const name = l.slice(0, at).trim()
+    const ready = proposed.routes.find((r) => r.name === name)?.ready   // the script stays with its screen's name
+    return { name, path: l.slice(at + 1).trim(), ...(ready ? { ready } : {}) }
   })
   const [screen, setScreen] = useState(proposed.routes[0]?.name ?? '')
   const [depth, setDepth] = useState('polish')
@@ -192,8 +194,12 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
         r.name === screen ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>
         <input type="radio" name="screen" value={r.name} checked={r.name === screen} disabled={working}
           onChange={() => setScreen(r.name)} />
-        <span>{r.name}</span><span className="font-mono text-faint">{r.path}</span></label>)}
+        <span>{r.name}</span><span className="font-mono text-faint">{r.path}</span>
+        {r.ready && <span className="text-faint" title={r.ready}>· 열고 준비</span>}</label>)}
     </div>
+    <p className="mt-2 text-faint">{proposed.seed
+      ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</>
+      : '채울 데이터 파일이 없다 — 빈 상태로 찍힌다'}</p>
     <label className="mt-3 block">깊이 <select value={depth} onChange={(e) => setDepth(e.target.value)} disabled={working}
       className="rounded-md border border-input bg-background px-2 py-1 text-[12.5px]">
       {Object.entries(DEPTHS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
@@ -205,10 +211,15 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
     <label className="mt-3 block">화면 <span className="text-faint">· 한 줄에 하나, <code>이름 | 경로</code></span>
       <textarea value={routes} onChange={(e) => setRoutes(e.target.value)} disabled={working} rows={Math.max(3, parsed.length + 1)}
         className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
+    {parsed.filter((r) => r.ready).map((r) => <div key={r.name} className="mt-2">
+      <div className="text-faint">{r.name} — 찍기 전에 페이지에서 실행할 준비 단계</div>
+      <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-secondary p-2 font-mono text-[11.5px]">{r.ready}</pre>
+    </div>)}
     {note && <p className="mt-2 text-wait">{note}</p>}
     </details>
     <div className="mt-3"><Btn tone="primary" disabled={working || !valid}
-      onClick={() => onConfirm({ command: command.trim(), routes: parsed, note: proposed.note, screen, depth })}>
+      onClick={() => onConfirm({ command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note,
+        screen, depth })}>
       이 화면으로 시작</Btn></div>
   </div>
 }

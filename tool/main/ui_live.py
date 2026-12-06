@@ -237,6 +237,8 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
         with tempfile.TemporaryDirectory() as data, \
                 oneshot_look.served(path, run["profile"]["command"], Path(data), entry["stop"].is_set) as origin, \
                 contextlib.closing(Relay(origin)) as relay:
+            if run["profile"].get("seed"):   # the data the shots were taken with; a `ready` script is the person's
+                oneshot_look.seeded(path, origin, run["profile"]["seed"])
             url = relay.origin + ui_candidates.screen_of(run)["path"]
             entry.update(url=url, state="ready" if framed(url, entry["parent"]) else "refused")
             missed = 0   # two misses in a row, ten seconds: a dev server reloading still answers in between

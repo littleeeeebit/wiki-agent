@@ -16,8 +16,13 @@ from test_main import _repo, client, no_machine_settings  # noqa: F401 — the f
 def test_a_profile_names_one_command_and_distinct_routes_on_the_apps_own_origin():
     got = ui_improve.profile_shape({"command": " npm run dev -- --port $env:PORT ",
                                     "routes": [{"name": "Home", "path": "/"}, {"name": "Settings", "path": "/settings"}]})
-    assert got == {"command": "npm run dev -- --port $env:PORT", "note": "",
+    assert got == {"command": "npm run dev -- --port $env:PORT", "note": "", "seed": "",
                    "routes": [{"name": "Home", "path": "/"}, {"name": "Settings", "path": "/settings"}]}
+    # One page, two screens: the panel its button opens is the same path with a `ready` script.
+    panel = ui_improve.profile_shape({"command": "x", "seed": "e2e/seed.json", "routes": [
+        {"name": "Watch", "path": "/"}, {"name": "Summary", "path": "/", "ready": " document.body.click() "}]})
+    assert panel["seed"] == "e2e/seed.json" and panel["routes"][1] == {
+        "name": "Summary", "path": "/", "ready": "document.body.click()"}
     refused = [
         {"command": "a\nb", "routes": [{"name": "Home", "path": "/"}]},              # two commands
         {"command": "x", "routes": []},                                                # no screen
@@ -26,6 +31,10 @@ def test_a_profile_names_one_command_and_distinct_routes_on_the_apps_own_origin(
         {"command": "x", "routes": [{"name": "A", "path": "/"}, {"name": "A", "path": "/b"}]},   # the critic keys by name
         {"command": "x", "routes": [{"name": "A", "path": "/"}, {"name": "B", "path": "/"}]},
         {"command": "x", "routes": [{"name": str(n), "path": f"/{n}"} for n in range(ui_improve.MAX_ROUTES + 1)]},
+        {"command": "x", "routes": [{"name": "A", "path": "/", "ready": "x" * (ui_improve.READY + 1)}]},
+        {"command": "x", "routes": [{"name": "A", "path": "/", "ready": "a()"}, {"name": "B", "path": "/", "ready": "a()"}]},
+        *({"command": "x", "seed": s, "routes": [{"name": "A", "path": "/"}]}
+          for s in ("../seed.json", "C:/seed.json", "e2e/seed.txt", 3)),   # the repository's own JSON file
     ]
     for value in refused:
         with pytest.raises(ValueError):
@@ -98,6 +107,51 @@ PAGE = """<!doctype html><html><body style="margin:0">
 <div style="width:360px">wider than the smallest phone</div></body></html>"""
 SERVE = ("import http.server, os\nhttp.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])),"
          " http.server.SimpleHTTPRequestHandler).serve_forever()\n")
+
+
+FED = ("import http.server, os\n"
+       "class H(http.server.SimpleHTTPRequestHandler):\n"
+       "    def do_POST(self):\n"
+       "        n = int(self.headers.get('Content-Length') or 0)\n"
+       "        open('posted.log', 'ab').write(self.rfile.read(n) + b'\\n')\n"
+       "        self.send_response(200); self.end_headers()\n"
+       "http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])), H).serve_forever()\n")
+WINDOW = ("<!doctype html><title>companion</title><main id='out'></main><script>"
+          "window.report = (r) => { document.getElementById('out').innerHTML = '<h1>' + r.text + '</h1>' }</script>")
+
+
+def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_path):
+    """A window a path alone leaves empty: the seed file goes to the app once it answers, the route's `ready`
+    script calls what the host would, and the shot and its kept record show what it filled. A script that throws
+    stops the run naming the screen. The app and the browser are real."""
+
+    import sys
+
+    from playwright.sync_api import sync_playwright
+
+    (tmp_path / "serve.py").write_text(FED, encoding="utf-8")
+    (tmp_path / "companion.html").write_text(WINDOW, encoding="utf-8")
+    (tmp_path / "e2e").mkdir()
+    (tmp_path / "e2e" / "fill.json").write_text(json.dumps(
+        [{"method": "POST", "path": "/jobs", "body": {"title": "Attention"}}]), encoding="utf-8")
+    profile = ui_improve.profile_shape({"command": f'& "{sys.executable}" serve.py', "seed": "e2e/fill.json",
+                                        "routes": [{"name": "Explain", "path": "/companion.html",
+                                                    "ready": "window.report({text: 'Why attention scales'})"}]})
+    route = profile["routes"][0]
+    with ui_improve.tempfile.TemporaryDirectory() as data, sync_playwright() as p, \
+            ui_improve.oneshot_look.served(tmp_path, profile["command"], ui_improve.Path(data)) as url:
+        ui_improve.oneshot_look.seeded(tmp_path, url, profile["seed"])
+        browser = p.chromium.launch()
+        try:
+            kept, errors, _ = ui_improve.shoot(browser, url, route, 375, tmp_path / "filled.png")
+            with pytest.raises(ui_improve.refactor.Stop) as stop:
+                ui_improve.shoot(browser, url, {**route, "ready": "window.nothing()"}, 375, tmp_path / "x.png")
+            assert stop.value.reason == "ready" and "`Explain` 의 준비 단계가 실패했다" in stop.value.detail
+        finally:
+            browser.close()
+    assert json.loads((tmp_path / "posted.log").read_text(encoding="utf-8")) == {"title": "Attention"}
+    assert "Why attention scales" in kept["text"] and kept["headings"] == [["#1", True]] and not errors
+    assert (tmp_path / "filled.png").is_file()
 
 
 def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_two_widths(tmp_path):
