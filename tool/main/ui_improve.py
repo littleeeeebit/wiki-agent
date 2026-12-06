@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -44,6 +44,8 @@ SEEN = (1440, 375)   # the widths the critic sees: a desktop page and a phone
 KEPT_AT = 1280       # the width whose record the screen counts
 MAX_IMAGES = 24
 MAX_ROUTES = 12
+READY = 2000   # a route's `ready` script: a few clicks or one call, never a test of its own
+READY_MS = oneshot_look.PAGE_MS   # and how long it may take
 TIERS = ("floor", "reflex", "finish")
 IMPECCABLE = "impeccable@4.13.1"   # pinned: a new rule set would move every finding between two runs
 DETECT_SECONDS = 180
@@ -112,7 +114,9 @@ def _text(value, what: str, limit: int = 400) -> str:
 
 
 def profile_shape(value) -> dict:
-    """How to start the app and which screens it serves. A route is a path on the app's own origin."""
+    """How to start the app, the seed file filling it, and which screens it serves. A route is a path on the app's
+    own origin and, for a screen a path alone does not open (a panel, a window fed by its host), the `ready`
+    script run in the page before it is shot."""
 
     if not isinstance(value, dict):
         raise ValueError("화면 프로필은 객체다")
@@ -129,12 +133,22 @@ def profile_shape(value) -> dict:
         name, path = _text(r.get("name"), f"routes[{n}].name", 80), _text(r.get("path"), f"routes[{n}].path", 200)
         if not path.startswith("/") or path.startswith("//") or re.search(r"\s", path):
             raise ValueError(f"{n}번째 화면의 `path` 는 공백 없이 `/` 로 시작하는 앱 안의 경로다")
-        if name in seen or path in seen:   # a name keys the critic's findings, a path the shots
+        ready = r.get("ready") or ""
+        if not isinstance(ready, str) or len(ready) > READY:
+            raise ValueError(f"{n}번째 화면의 `ready` 는 {READY}자 이하의 스크립트다")
+        ready = ready.strip()
+        if name in seen or (path, ready) in seen:   # a name keys the critic's findings; one page shot once
             raise ValueError(f"`{name if name in seen else path}` 가 두 번 나온다")
-        seen |= {name, path}
-        out.append({"name": name, "path": path})
+        seen |= {name, (path, ready)}
+        out.append({"name": name, "path": path, **({"ready": ready} if ready else {})})
+    seed = value.get("seed") or ""
+    if not isinstance(seed, str) or seed and (not seed.endswith(".json") or PureWindowsPath(seed).anchor
+                                              or ".." in PureWindowsPath(seed).parts or re.search(r"\s", seed)):
+        # `\x.json` and `C:x.json` are not absolute to `Path`, yet each leaves the worktree once joined to it
+        raise ValueError("`seed` 는 저장소 안의 `.json` 파일 경로이거나 비어 있다")
     note = value.get("note")
-    return {"command": command, "routes": out, "note": note.strip() if isinstance(note, str) else ""}
+    return {"command": command, "seed": seed, "routes": out,
+            "note": note.strip() if isinstance(note, str) else ""}
 
 
 def critique_shape(value, names: set[str]) -> list[dict]:
@@ -206,21 +220,53 @@ def lost(before: dict, after: dict) -> list[str]:
     return out
 
 
-def shoot(browser, url: str, route: str, width: int, picture: Path) -> tuple[dict, list[str], bool]:
-    """One page at one width as launched: its picture, its kept record, its uncaught errors, whether it
-    overflows sideways."""
+def settled(page) -> None:
+    try:
+        page.wait_for_load_state("networkidle", timeout=oneshot_look.PAGE_MS)
+    except Exception:   # a page that keeps polling is shot as it stands  # noqa: BLE001
+        pass
+    page.wait_for_timeout(oneshot_look.SETTLE_MS)
+
+
+def readied(page, route: dict) -> None:
+    """The route's `ready` script run in `page`, within `READY_MS` as every other wait of a shot is. It is started,
+    not awaited in the page: a script that never yields would hold `evaluate` itself, and with it the page, the app
+    and the worktree past a stop. The deadline is the driver's, outside the page; the caller closes the page."""
+
+    from playwright.sync_api import TimeoutError as Late
+
+    def failed(why: str) -> refactor.Stop:
+        return refactor.Stop("ready", f"화면 `{route['name']}` 의 준비 단계가 실패했다 — {why[:300]}")
+
+    try:
+        page.evaluate(f"""() => {{ window.__uiReady = null; setTimeout(() => (async () => {{\n{route['ready']}\n}})()
+            .then(() => {{ window.__uiReady = true }}, (e) => {{ window.__uiReady = String(e && e.message || e) }}),
+            0) }}""")
+        page.wait_for_function("() => window.__uiReady !== null", timeout=READY_MS)
+        outcome = page.evaluate("() => window.__uiReady")
+    except Late as exc:
+        raise failed(f"{READY_MS // 1000}초 안에 끝나지 않았다") from exc
+    except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error, a script that does not parse too
+        raise failed(str(exc).splitlines()[0]) from exc
+    if outcome is not True:   # an error's message is a string, whatever it says
+        raise failed(str(outcome))
+
+
+def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[dict, list[str], bool]:
+    """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
+    errors, whether it overflows sideways. A script that throws stops the run: the screen would be shot as
+    something else."""
 
     errors: list[str] = []
     page = browser.new_page(viewport={"width": width, "height": HEIGHT})
     try:
         page.on("console", lambda m: m.type == "error" and errors.append(f"콘솔 오류 {m.text[:200]}"))
         page.on("pageerror", lambda e: errors.append(f"페이지 오류 {str(e)[:200]}"))
-        page.goto(url + route, wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
-        try:
-            page.wait_for_load_state("networkidle", timeout=oneshot_look.PAGE_MS)
-        except Exception:   # a page that keeps polling is shot as it stands  # noqa: BLE001
-            pass
-        page.wait_for_timeout(oneshot_look.SETTLE_MS)
+        page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
+        settled(page)
+        if route.get("ready"):
+            readied(page, route)
+            settled(page)
         page.screenshot(path=str(picture), full_page=True)
         kept = page.evaluate(KEPT)
         wide = page.evaluate("document.documentElement.scrollWidth") > width
@@ -353,12 +399,26 @@ PROFILE_PROMPT = (
     "listens on the port given in the environment variable `PORT` (`$env:PORT`) and answers `GET /` with 200, "
     "for example Vite's dev script given the flags --port $env:PORT --strictPort. Install steps do not belong in "
     "it: the worktree takes the checkout's installed node_modules.\n\n"
+    "The screens are judged as a person sees them in use, so they are shot with data. The app starts on an empty "
+    "data folder (`$env:APP_DATA_DIR`). Prefer the command that serves the app's real API, with the project's own "
+    "stand-ins for outside services when it has them, over a frontend dev server whose API calls answer nothing. "
+    "When the repository keeps a JSON list of `{\"method\", \"path\", \"body\"}` requests that fill the app (an e2e "
+    "seed, for instance), name its repository path in `seed`: it is sent to the app after every start. Otherwise "
+    "leave `seed` empty and say in `note` how the screens could be filled.\n\n"
     "List up to " + str(MAX_ROUTES) + " screens a person actually uses, each as a short plain `name` and the "
-    "`path` it is served at on that port (`/`, `/settings`). A route that needs an id takes one that the app shows "
-    "with no data of its own, or is left out and named in `note`.\n\n"
+    "`path` it is served at on that port (`/`, `/settings`, `/other.html` for another page of the build). A route "
+    "that needs an id takes one the seed makes, or one that the app shows with no data of its own. A screen a path "
+    "alone does not open is still listed: a panel or dialog opened by a button, or a window its host fills by "
+    "calling a function on the page (a companion or overlay window, which the host feeds through something like "
+    "`window.report(...)`). Give it `ready`: the body of an async JavaScript function the shooter runs in the page "
+    "after it loads, which clicks or calls what a person or the host would, using the page's own labels, test ids "
+    "or the function the host calls, with sample values taken from the repository's tests. A page that talks to a "
+    "desktop host usually falls back to HTTP in a browser: read its client before leaving it out. Leave a screen out "
+    "only when no script can bring it up, and say why in `note`.\n\n"
     "End with a fenced block labelled `ui-profile`:\n\n"
-    '```ui-profile\n{"command": "...", "routes": [{"name": "...", "path": "/"}], "note": "what you could not '
-    'settle, or empty"}\n```'
+    '```ui-profile\n{"command": "...", "seed": "path/to/seed.json or empty", "routes": [{"name": "...", "path": '
+    '"/"}, {"name": "...", "path": "/", "ready": "document.querySelector(\'[aria-label=Summary]\').click()"}], '
+    '"note": "what you could not settle, or empty"}\n```'
 )
 
 
@@ -376,9 +436,10 @@ def profiled(w: Worker, run: dict) -> dict:
 
 
 @contextlib.contextmanager
-def opened(w: Worker, path: Path, command: str):
-    """The app of the worktree `path` started by `command`, and a browser on the owner's screen, as the oneshot look
-    is; yields `take(route, picture)`, which shoots one route at every width."""
+def opened(w: Worker, path: Path, profile: dict):
+    """The app of the worktree `path` started by the profile's command and filled from its seed file, and a browser
+    on the owner's screen, as the oneshot look is; yields `take(route, picture)`, which shoots one route at every
+    width."""
 
     from playwright.sync_api import sync_playwright
 
@@ -386,7 +447,9 @@ def opened(w: Worker, path: Path, command: str):
         with tempfile.TemporaryDirectory() as data, sync_playwright() as p:
             browser = p.chromium.launch(headless=False)
             try:
-                with oneshot_look.served(path, command, Path(data), w.halt.is_set) as url:
+                with oneshot_look.served(path, profile["command"], Path(data), w.halt.is_set) as url:
+                    if profile.get("seed"):   # every launch starts on an empty data folder
+                        oneshot_look.seeded(path, url, profile["seed"])
                     yield lambda route, picture: taken(w, browser, url, path, route, picture)
             finally:
                 browser.close()
@@ -403,13 +466,14 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture) -> tup
         if w.halt.is_set():
             raise refactor.Stop("cancelled")
         w.phase = f"shoot {route['path']} {width}"
-        record, errors, wide = shoot(browser, url, route["path"], width, picture(width))
+        record, errors, wide = shoot(browser, url, route, width, picture(width))
         shots[str(width)], kept[str(width)] = str(picture(width)), record
         found += [{"source": "page", "tier": "floor", "what": e, "widths": [width]} for e in errors]
         if wide:
             found.append({"source": "page", "tier": "floor", "widths": [width],
                           "what": "가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)"})
         w.phase = f"detect {route['path']} {width}"
+        # ponytail: the detector loads the path itself, so it judges a `ready` screen before its script runs
         found += detected(path, url + route["path"], width)
     return shots, merged(found), kept
 
@@ -423,7 +487,7 @@ def shot(w: Worker, run: dict) -> dict:
     (folder / "shots").mkdir(parents=True)
     screens, kept = [], {}
     focus = (run.get("candidates") or {}).get("screen")   # the screen picked at the profile: only it is shot
-    with opened(w, path, profile["command"]) as take:
+    with opened(w, path, profile) as take:
         for n, route in enumerate(profile["routes"], 1):
             if focus and route["name"] != focus:
                 continue
@@ -491,6 +555,7 @@ class Start(BaseModel):
 
 class Profile(BaseModel):
     command: str
+    seed: str = ""
     routes: list[dict]
     note: str = ""
     screen: str   # the one route to improve: only it is shot, judged and given candidates

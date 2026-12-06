@@ -158,7 +158,7 @@ def rebased(w: ui_improve.Worker, run: dict) -> dict:
     run = w.note(base=tip)
     folder = ui_improve.folder_of(w.repo.name, w.rid) / "bases" / tip[:12]
     folder.mkdir(parents=True, exist_ok=True)
-    with ui_improve.opened(w, ui_improve.checkout(w, run), run["profile"]["command"]) as take:
+    with ui_improve.opened(w, ui_improve.checkout(w, run), run["profile"]) as take:
         shots, _, record = take(screen, lambda width: folder / f"{width}.png")
     ui_improve.removed(w.repo, w.rid)
     file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"

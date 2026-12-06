@@ -271,17 +271,21 @@ def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = 
         log.close()
 
 
-def seeded(tree: Path, url: str) -> None:
-    """`e2e/seed.json` replayed through the API: the `full` state, made the way a person would make it."""
+def seeded(tree: Path, url: str, seed: str = SEED) -> None:
+    """`seed` (`e2e/seed.json` unless named) replayed through the API: the `full` state, made the way a person
+    would make it."""
 
+    file = (tree / seed).resolve()
+    if not file.is_relative_to(tree.resolve()):   # a named file is the repository's own
+        raise ValueError(f"`{seed}` 는 저장소 밖을 가리킨다")
     try:
-        calls = json.loads((tree / SEED).read_text(encoding="utf-8"))
+        calls = json.loads(file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ValueError(f"`{SEED}` 가 없거나 JSON 이 아니다 — {exc}") from exc
+        raise ValueError(f"`{seed}` 가 없거나 JSON 이 아니다 — {exc}") from exc
     if not isinstance(calls, list) or not calls or not all(
             isinstance(c, dict) and isinstance(c.get("method"), str) and isinstance(c.get("path"), str)
             and c["path"].startswith("/") for c in calls):
-        raise ValueError(f"`{SEED}` 는 `{{method, path, body}}` 호출의 비지 않은 목록이다")
+        raise ValueError(f"`{seed}` 는 `{{method, path, body}}` 호출의 비지 않은 목록이다")
     for c in calls:
         body = json.dumps(c["body"]).encode("utf-8") if "body" in c else None
         request = urllib.request.Request(url + c["path"], data=body, method=c["method"].upper(),
@@ -290,7 +294,7 @@ def seeded(tree: Path, url: str) -> None:
             with urllib.request.urlopen(request, timeout=30):
                 pass
         except (urllib.error.URLError, OSError) as exc:
-            raise ValueError(f"`{SEED}` 의 `{c['method']} {c['path']}` 가 실패했다 — {exc}") from exc
+            raise ValueError(f"`{seed}` 의 `{c['method']} {c['path']}` 가 실패했다 — {exc}") from exc
 
 
 def opened(browser, url: str, route: str, view: str, state: str, api: re.Pattern, found: list[str]):

@@ -349,7 +349,7 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                 continue
             run, item = put(w, run, item, state="built", commit=head, branch=branch_of(w.rid, item),
                             reverted=sorted({*item.get("reverted", []), *back}), **value)
-        with ui_improve.opened(w, path, run["profile"]["command"]) as take:
+        with ui_improve.opened(w, path, run["profile"]) as take:
             shots, found, record = take(screen, lambda width: folder / f"{width}.png")
         gone = list(dict.fromkeys(p for width in ui_improve.WIDTHS
                                   for p in ui_improve.lost(kept[str(width)], record[str(width)])))

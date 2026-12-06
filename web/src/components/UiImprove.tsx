@@ -12,8 +12,8 @@ import { cn } from '@/lib/utils'
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
   rule?: string; name?: string; where?: string; fix?: string; screen?: string; label?: string }
-type Route = { name: string; path: string }
-type Profile = { command: string; routes: Route[]; note: string }
+type Route = { name: string; path: string; ready?: string }
+type Profile = { command: string; seed?: string; routes: Route[]; note: string }
 type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number> }
 type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
   proposed?: Profile; profile?: Profile; screens?: Screen[]; live?: { phase: string }; candidates?: Candidates
@@ -174,14 +174,19 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
   proposed: Profile; note: string; working: boolean; onConfirm: (p: Profile & { screen: string; depth: string }) => void
 }) {
   const [command, setCommand] = useState(proposed.command)
-  const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}`).join('\n'))
-  const parsed = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-    const at = l.lastIndexOf('|')
-    return { name: l.slice(0, at).trim(), path: l.slice(at + 1).trim() }
+  // A ready script travels by its tag on the line, `준비 N`: a rename keeps it, a deleted line drops it, and the
+  // person may move it; nothing is matched by name or path.
+  const scripts = proposed.routes.flatMap((r) => r.ready ? [r.ready] : [])
+  const tagged = (r: Route) => r.ready ? ` | 준비 ${scripts.indexOf(r.ready) + 1}` : ''
+  const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}${tagged(r)}`).join('\n'))
+  const parsed: (Route & { tag?: string })[] = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    const [name = '', path = '', tag = ''] = l.split('|').map((p) => p.trim())
+    const ready = scripts[Number(/^준비 (\d+)$/.exec(tag)?.[1] ?? 0) - 1]
+    return { name, path, ...(ready ? { ready } : {}), ...(tag && !ready ? { tag } : {}) }
   })
   const [screen, setScreen] = useState(proposed.routes[0]?.name ?? '')
   const [depth, setDepth] = useState('polish')
-  const valid = command.trim() && parsed.length && parsed.every((r) => r.name && r.path.startsWith('/'))
+  const valid = command.trim() && parsed.length && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
     && parsed.some((r) => r.name === screen)
   return <div className={box}>
     <div className="font-heading text-[13px] font-semibold">고칠 화면 고르기</div>
@@ -192,8 +197,12 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
         r.name === screen ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>
         <input type="radio" name="screen" value={r.name} checked={r.name === screen} disabled={working}
           onChange={() => setScreen(r.name)} />
-        <span>{r.name}</span><span className="font-mono text-faint">{r.path}</span></label>)}
+        <span>{r.name}</span><span className="font-mono text-faint">{r.path}</span>
+        {r.ready && <span className="text-faint" title={r.ready}>· 열고 준비</span>}</label>)}
     </div>
+    <p className="mt-2 text-faint">{proposed.seed
+      ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</>
+      : '채울 데이터 파일이 없다 — 빈 상태로 찍힌다'}</p>
     <label className="mt-3 block">깊이 <select value={depth} onChange={(e) => setDepth(e.target.value)} disabled={working}
       className="rounded-md border border-input bg-background px-2 py-1 text-[12.5px]">
       {Object.entries(DEPTHS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
@@ -202,13 +211,22 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
     <label className="mt-3 block">실행 명령 <span className="text-faint">· PowerShell, 포트는 <code>$env:PORT</code></span>
       <input value={command} onChange={(e) => setCommand(e.target.value)} disabled={working}
         className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
-    <label className="mt-3 block">화면 <span className="text-faint">· 한 줄에 하나, <code>이름 | 경로</code></span>
+    <label className="mt-3 block">화면 <span className="text-faint">· 한 줄에 하나, <code>이름 | 경로</code>, 준비 단계가 있으면
+      <code>| 준비 N</code></span>
       <textarea value={routes} onChange={(e) => setRoutes(e.target.value)} disabled={working} rows={Math.max(3, parsed.length + 1)}
         className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
+    {parsed.filter((r) => r.tag).map((r) => <p key={r.name} role="alert" className="mt-2 text-destructive">
+      {r.name} — <code>{r.tag}</code> 는 아래 목록에 없는 준비 단계다</p>)}
+    {scripts.map((s, i) => <div key={s} className="mt-2">
+      <div className="text-faint">준비 {i + 1} — 찍기 전에 페이지에서 실행한다
+        {!parsed.some((r) => r.ready === s) && ' (지금은 어느 화면에도 붙어 있지 않다)'}</div>
+      <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-secondary p-2 font-mono text-[11.5px]">{s}</pre>
+    </div>)}
     {note && <p className="mt-2 text-wait">{note}</p>}
     </details>
     <div className="mt-3"><Btn tone="primary" disabled={working || !valid}
-      onClick={() => onConfirm({ command: command.trim(), routes: parsed, note: proposed.note, screen, depth })}>
+      onClick={() => onConfirm({ command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note,
+        screen, depth })}>
       이 화면으로 시작</Btn></div>
   </div>
 }
