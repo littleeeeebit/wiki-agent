@@ -188,7 +188,7 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
     try:
         w.budget.call()
     except Cancelled as exc:
-        raise Stop("cancelled", str(exc)) from exc
+        raise Stop("cancelled") from exc
     role = run["role"]
     def state() -> tuple[str, str]:
         seen = specs.status(where)
@@ -274,16 +274,38 @@ def drive(w: Worker) -> None:
 
 def launch(repo: Path, run: dict, make: type[Worker] = Worker) -> None:
     w = make(repo, run)
-    with _launching, _lock:
-        if runtime.stopping.is_set():
-            raise HTTPException(503, "서버가 종료 중이다")
-        w.admit(run)
-        if (repo.name, run["id"]) in w.home._workers:
-            raise HTTPException(409, w.busy)
-        w.home._workers[(repo.name, run["id"])] = w
-        w.note(state="running", stopped=None)
-        w.thread = threading.Thread(target=drive, args=(w,), daemon=True)
-        w.thread.start()
+    key = (repo.name, run["id"])
+    with _launching:
+        with _lock:
+            if runtime.stopping.is_set():
+                raise HTTPException(503, "서버가 종료 중이다")
+            w.admit(run)
+            if key in w.home._workers:
+                raise HTTPException(409, w.busy)
+        try:
+            w.note(state="running", stopped=None)
+            with _lock:
+                if runtime.stopping.is_set():
+                    raise HTTPException(503, "서버가 종료 중이다")
+                if key in w.home._workers:
+                    raise HTTPException(409, w.busy)
+                w.thread = threading.Thread(target=drive, args=(w,), daemon=True)
+                w.home._workers[key] = w
+                try:
+                    w.thread.start()
+                except Exception:
+                    w.home._workers.pop(key, None)
+                    w.thread = None
+                    raise
+        except Exception as exc:
+            restart = runtime.stopping.is_set()
+            try:
+                w.note(state="stopped", stopped={"reason": "restart" if restart else "start",
+                       "detail": "서버가 다시 시작됐다 — [재개] 로 잇는다" if restart else str(getattr(exc, "detail", exc)),
+                       "ts": time.time()})
+            except Exception as failure:
+                errorlog.record(w.area, failure, repo=repo.name, run=w.rid)
+            raise
 
 
 def close_all(wait: bool = True) -> list[threading.Thread]:

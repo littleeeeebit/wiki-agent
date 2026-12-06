@@ -328,6 +328,8 @@ def detected(where: Path, url: str, width: int, height: int = HEIGHT,
             job = process.contained(proc)
             if not job:
                 raise refactor.Stop("detect", "Impeccable 검사의 프로세스 트리를 맡지 못해 실행하지 않았다")
+            if halt is not None and halt.is_set():
+                raise refactor.Stop("cancelled")
             process.resumed(proc)
             deadline = time.monotonic() + DETECT_SECONDS
             while True:
@@ -348,8 +350,15 @@ def detected(where: Path, url: str, width: int, height: int = HEIGHT,
             done = subprocess.CompletedProcess(argv, proc.returncode, out.read(), err.read())
         finally:
             process.terminated(job)
-            if proc.poll() is None:
-                proc.kill()
+            if job:
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+            else:
+                with contextlib.suppress(OSError):
+                    proc.kill()
             proc.wait()
     try:
         found = json.loads(done.stdout or "[]") if done.returncode in (0, 2) else None

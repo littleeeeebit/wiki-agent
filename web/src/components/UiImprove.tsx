@@ -146,7 +146,9 @@ function Report({ run, widths, korean, working, onAct }: {
         {run.state === 'stopped' && run.phase in PHASE && run.phase !== 'confirm' && run.phase !== 'done' &&
           <Btn disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/resume`)}>재개</Btn>}
       </div>
-      {run.state === 'stopped' && run.stopped && <Stopped text={run.stopped.detail || STOP_REASON[run.stopped.reason] || run.stopped.reason} />}
+      {run.state === 'stopped' && run.stopped && <Stopped text={
+        (run.stopped.detail && run.stopped.detail !== run.stopped.reason ? run.stopped.detail : STOP_REASON[run.stopped.reason])
+        || run.stopped.detail || run.stopped.reason} />}
       {run.base && <p className="mt-2 text-faint">기준 커밋 <span className="font-mono">{run.base.slice(0, 12)}</span>
         {run.branch && ` · ${run.branch}`}</p>}
     </div>

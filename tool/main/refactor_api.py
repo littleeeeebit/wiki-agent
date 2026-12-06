@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from agent import deepseek
 import improvement
 
-from . import channels, planning, refactor, refactor_run, refactor_survey, specs, work
+from . import channels, planning, refactor, refactor_run, refactor_survey, runtime, specs, work
 from .query import _lock, current_repo, hold
 
 router = APIRouter()
@@ -150,8 +150,11 @@ def started(repo: Path, run: dict, pin: bool) -> None:
         refactor.launch(repo, run)
     except BaseException as exc:
         if (repo.name, run["id"]) not in refactor._workers:
+            restart = runtime.stopping.is_set()
             refactor.update(repo.name, run["id"], state="stopped",
-                            stopped={"reason": "start", "detail": str(getattr(exc, "detail", exc)), "ts": time.time()})
+                            stopped={"reason": "restart" if restart else "start",
+                                     "detail": "서버가 다시 시작됐다 — [재개] 로 잇는다" if restart
+                                     else str(getattr(exc, "detail", exc)), "ts": time.time()})
         raise
 
 

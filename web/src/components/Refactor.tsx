@@ -32,6 +32,9 @@ const MODES: { id: RefactorMode; purpose: string; changes: string[]; not: string
 const STATE: Record<string, string> = { running: '진행 중', stopped: '멈춤', done: '완료', superseded: '새 조사로 대체',
   continued: '에이전트 작업으로 전환' }
 const STOP_REASON: Record<string, string> = { cancelled: '사람이 멈췄다', restart: '서버가 다시 시작됐다 — [재개] 로 잇는다' }
+function stopText({ detail, reason }: { detail: string; reason: string }): string {
+  return (detail && detail !== reason ? detail : STOP_REASON[reason]) || detail || reason
+}
 const PHASE: Record<string, string> = { baseline: '기준 커밋 게이트', map: '저장소 지도', pipelines: '파이프라인 설명',
   integrate: '명세 정리', recheck: '명세 다시 확인', done: '끝' }
 const KIND: Record<string, string> = { duplication: '중복', coupling: '결합', mixed_responsibility: '책임 혼재',
@@ -202,7 +205,7 @@ function Report({ run, korean, working, onAct }: {
       {run.state === 'running' && <Btn disabled={working} onClick={() => void onAct(`/api/refactors/${run.id}/cancel`)}>멈추기</Btn>}
       {run.state === 'stopped' && <Btn disabled={working} onClick={() => void onAct(`/api/refactors/${run.id}/resume`)}>재개</Btn>}
     </div>
-    {run.stopped && run.state === 'stopped' && <p className="mt-2 whitespace-pre-wrap break-words text-destructive">{run.stopped.detail || STOP_REASON[run.stopped.reason] || run.stopped.reason}</p>}
+    {run.stopped && run.state === 'stopped' && <p className="mt-2 whitespace-pre-wrap break-words text-destructive">{stopText(run.stopped)}</p>}
     {run.state === 'running' && run.live && <p aria-label="지금 턴" className="mt-2 break-words">
       {turnName(run.live.phase)} · {elapsed(run.live.since)} · 읽기 {run.live.tools}번
       {run.live.last && <span className="text-muted-foreground"> · {run.live.last}</span>}</p>}
@@ -287,7 +290,7 @@ function LegacyRun({ run, korean }: { run: api.Survey; korean: boolean }) {
     {run.goal && <p className="mt-1 break-words">{goal}</p>}
     {!!run.steps?.length && <ol className="mt-1">{run.steps.map((s) => <li key={s.n}>
       {s.n}. {s.state}{s.pr ? ` · PR #${s.pr}` : ''}{s.spec ? ` · ${s.spec}` : ''}</li>)}</ol>}
-    {run.stopped && <p className="mt-1 break-words text-muted-foreground">{run.stopped.detail || STOP_REASON[run.stopped.reason] || run.stopped.reason}</p>}
+    {run.stopped && <p className="mt-1 break-words text-muted-foreground">{stopText(run.stopped)}</p>}
     <p className="mt-1 text-faint">시작 {new Date(run.created * 1000).toLocaleString('ko-KR')}</p>
   </div>
 }

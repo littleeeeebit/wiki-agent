@@ -188,6 +188,99 @@ def test_shutdown_waits_for_the_worker_cleanup_and_restart_record(tmp_path, monk
     assert not module._workers
 
 
+@pytest.fixture(params=["refactor", "ui_improve"])
+def workflow(tmp_path, monkeypatch, request):
+    module = getattr(app, request.param)
+    monkeypatch.setattr(runtime, "stopping", threading.Event())
+    monkeypatch.setattr(module, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(module, "_workers", {})
+    monkeypatch.setattr(module.Worker, "ended", lambda *_: None)
+    repo = tmp_path / "repo"
+    run = {"id": "run-0001", "kind": "survey", "phase": "held", "state": "stopped",
+           "spent": {"seconds": 0, "calls": 0, "tokens": 0}}
+    module.improvement.atomic(module.file_of(repo.name, run["id"]), run)
+    return module, repo, run
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_budget_cancellation_saves_a_readable_stop(workflow, monkeypatch, restart):
+    module, repo, run = workflow
+
+    def phase(w, run):
+        w.cancel()
+        if restart:
+            runtime.stopping.set()
+        app.refactor.turn(w, run, "unused", "unused", repo)
+
+    monkeypatch.setattr(module, "PHASES", {"held": phase})
+    app.refactor.drive(module.Worker(repo, run))
+    stopped = module.load(repo.name, run["id"])["stopped"]
+    assert stopped["reason"] == ("restart" if restart else "cancelled")
+    assert stopped["detail"] == ("서버가 다시 시작됐다 — [재개] 로 잇는다" if restart else "사람이 멈췄다")
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_worker_start_records_without_the_global_lock_and_rechecks_shutdown(workflow, monkeypatch, restart):
+    module, repo, run = workflow
+    note = module.Worker.note
+    acquired = threading.Event()
+
+    def probe():
+        with app.refactor._lock:
+            acquired.set()
+
+    def recorded(w, **fields):
+        thread = threading.Thread(target=probe, daemon=True)
+        thread.start()
+        try:
+            assert acquired.wait(2), "Recording a run holds the server's global lock"
+        finally:
+            thread.join(2)
+        if restart:
+            runtime.stopping.set()
+        return note(w, **fields)
+
+    monkeypatch.setattr(module.Worker, "note", recorded)
+    monkeypatch.setattr(module, "PHASES", {})
+    if restart:
+        with pytest.raises(app.refactor.HTTPException) as error:
+            module.launch(repo, run)
+        assert error.value.status_code == 503
+        stopped = module.load(repo.name, run["id"])
+        assert stopped["state"] == "stopped" and stopped["stopped"]["reason"] == "restart"
+    else:
+        module.launch(repo, run)
+    module.close_all()
+    assert not module._workers
+
+
+@pytest.mark.parametrize("failure", ["note", "thread"])
+def test_worker_start_failure_leaves_no_worker_or_unstarted_thread(workflow, monkeypatch, failure):
+    module, repo, run = workflow
+    workers = []
+    note = module.Worker.note
+
+    def recorded(w, **fields):
+        workers.append(w)
+        assert not module._workers
+        if failure == "note" and fields["state"] == "running":
+            raise OSError("record failed")
+        return note(w, **fields)
+
+    def failed_start(thread):
+        raise RuntimeError("thread failed")
+
+    monkeypatch.setattr(module.Worker, "note", recorded)
+    if failure == "thread":
+        monkeypatch.setattr(threading.Thread, "start", failed_start)
+    with pytest.raises((OSError, RuntimeError), match="failed"):
+        module.launch(repo, run)
+    assert not module._workers and all(w.thread is None for w in workers)
+    assert module.close_all() == []
+    stopped = module.load(repo.name, run["id"])
+    assert stopped["state"] == "stopped" and stopped["stopped"]["reason"] == "start"
+
+
 def test_a_shutdown_ends_running_turns_before_it_waits_for_their_streams(monkeypatch):
     # Ctrl+C reaches no provider, which leads its own group; an unbounded drain keeps a merge request owned.
     ended = threading.Event()
