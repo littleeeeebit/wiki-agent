@@ -4,6 +4,8 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
+const MAX_EVENT_BYTES: usize = 4_000_000;
+
 fn permitted() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
     let port = args.next().and_then(|p| p.to_str()?.parse::<u16>().ok());
@@ -11,8 +13,8 @@ fn permitted() -> io::Result<bool> {
         return Ok(false);
     };
     let mut event = Vec::new();
-    io::stdin().take(100_001).read_to_end(&mut event)?;
-    if event.is_empty() || event.len() > 100_000 {
+    io::stdin().take((MAX_EVENT_BYTES + 1) as u64).read_to_end(&mut event)?;
+    if event.is_empty() || event.len() > MAX_EVENT_BYTES {
         return Ok(false);
     }
     let wait = Duration::from_secs(2);

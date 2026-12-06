@@ -1023,3 +1023,49 @@ def test_a_record_that_holds_nothing_refuses_only_its_own_tree(tmp_path):
             zeroed.write_bytes(broken)
             with pytest.raises(ValueError):
                 oneshot_build.record(tmp_path / "elsewhere")   # every record is read for a tree no run owns
+
+
+def test_rewrite_prompt_keeps_small_design_inline_and_compacts_large_design_with_instructions_first(world):  # noqa: F811
+    at("build")
+    spec = specs.load("budget", oneshot.BRANCH)
+    small = oneshot_tell.rewrite_prompt(spec, ["작은 변경"], "webapp", review=False, answered_review=False)
+    assert "\nThe current design:\n" in small and "작은 변경" in small
+
+    # Build a large core-style design exceeding COMPACT_PROMPT_BYTES with committed design files on disk.
+    tree = Path(spec["worktree"])
+    (tree / "docs" / "design").mkdir(parents=True, exist_ok=True)
+    (tree / "docs" / "design" / "core.md").write_text("# core\n", encoding="utf-8")
+    (tree / "docs" / "design" / "core.json").write_text("{}\n", encoding="utf-8")
+    big_spec = copy.deepcopy(spec)
+    big_spec["requirements"] = [
+        {"id": "R1", "text": "핵심 요구 R1 설명", "postconditions": ["done"]},
+        *[{"id": f"R{i}", "text": f"요구 {i} " + ("가" * 150), "postconditions": ["done"]} for i in range(2, 60)],
+    ]
+    big_spec["oneshot"]["intent"]["kind"] = "desktop"
+    big_spec["oneshot"]["intent"]["kinds"] = ["desktop"]
+    big_spec["oneshot"]["design"] = {
+        "modules": [
+            {"id": "M1", "name": "huge_mod", "contract": "거대 모듈 " + ("나" * 16_000),
+             "inputs": {}, "outputs": {}, "errors": [], "state": "", "stores": "", "calls": [], "depends_on": ["R1"]},
+            {"id": "M2", "name": "small_mod", "contract": "작은 모듈",
+             "inputs": {}, "outputs": {}, "errors": [], "state": "", "stores": "", "calls": [], "depends_on": ["R1"]},
+        ],
+        "outside": [],
+        "assumptions": [{"id": "A1", "what": "가정", "why": "이유", "rejected": "대안", "depends_on": []}],
+        "tests": [
+            {"id": "T1", "test_name": "test_target_case", "given": "g", "when": "w", "then": "t",
+             "depends_on": ["R1"], "after_measure": {"episode": "ep1", "approved_at": 1}},
+            *[{"id": f"T{i}", "test_name": f"test_case_{i}", "given": "g" * 200, "when": "w", "then": "t",
+               "depends_on": ["R1"]} for i in range(2, 120)],
+        ],
+    }
+    said = ["R1 과 T1 과 M1 을 다시 검토해 주세요"]
+    compact = oneshot_tell.rewrite_prompt(big_spec, said, ["desktop"], review=True, answered_review=False)
+    assert "\nThe current design:\n" not in compact
+    assert len(compact.encode("utf-8")) < oneshot_tell.COMPACT_PROMPT_BYTES
+    assert compact.index("R1 과 T1 과 M1 을 다시 검토해 주세요") < compact.index("Current requirement and design index:")
+    assert "oneshot-input" in compact and "Measurement progress:" in compact
+    assert "docs/design/core.md" in compact and "docs/design/core.json" in compact
+    assert '"id": "R1"' in compact and '"id": "T1"' in compact
+    assert "omitted from inline JSON due to size" in compact and "M1" in compact.split("omitted from inline JSON")[1]
+    assert "[after_measure=ep1]" in compact
