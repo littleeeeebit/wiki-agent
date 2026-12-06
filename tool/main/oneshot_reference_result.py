@@ -131,14 +131,16 @@ def selection(field: dict, folder: Path, acquisition: Path, acquired: dict, pins
         raise ValueError("최신 등록 거부 근거의 위치 또는 해시가 다릅니다")
     observed = diagnostic.load(record)
     plan = observed.get("plan") or {}
-    reason = field["reason"]
+    # A product reports every failed check, joined; each one must be among the record's own.
+    reasons = field["reason"].split("; ")
+    # The pins are proven by where the server put the run (`folder` carries them), not by the
+    # product's own `selection_pins`: the server never hands the product its pins, so it can only guess.
     if (observed.get("source_kind") != "retained_reference_selection" or observed.get("decision") != "rejected"
-            or observed.get("complete") is not False or reason not in (observed.get("reasons") or [])
-            or reason not in (observed.get("failed_checks") or [])
+            or observed.get("complete") is not False or not set(reasons) <= set(observed.get("reasons") or [])
+            or not set(reasons) <= set(observed.get("failed_checks") or [])
             or field.get("build_id") != build_id or field.get("pins") != pins or field.get("source_sha256") != source
-            or observed.get("selection_build_id") != build_id or observed.get("selection_pins") != pins
+            or observed.get("selection_build_id") != build_id
             or observed.get("source_sha256") != source or plan.get("selection_build_id") != build_id
-            or plan.get("selection_pins") != pins
             or Path(observed.get("acquisition_record_path", "")).resolve() != acquisition
             or observed.get("acquisition_record_sha256") != diagnostic.digest(acquisition)
             or observed.get("acquisition_ledger_sha256") != acquired["ledger_sha256"]
@@ -176,8 +178,10 @@ def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool:
     stopped = (spec["oneshot"].get("stopped") or {}).get("reason") == OUTCOME
     if stopped or any(b["name"] == "terminal-report" for b in blocks):
         try:
+            # A turn that changed code owes `test-cleanup` too (vtuber-ko-dub 2026-12-06): it may ride along.
+            blocks = [b for b in blocks if b["name"] != "test-cleanup"]
             if why or len(blocks) != 1 or blocks[0]["name"] != "terminal-report" or not isinstance(blocks[0].get("value"), dict):
-                raise ValueError(why or "거부된 실행은 단독 terminal-report 로만 보고할 수 있습니다")
+                raise ValueError(why or "거부된 실행은 terminal-report 하나로만 보고할 수 있습니다 (test-cleanup 만 함께 둘 수 있습니다)")
             result = report(path, spec, blocks[0]["value"])
             if problem := oneshot_owner_data.close(repo, oneshot_spec.store(repo), getattr(run, "token", None)):
                 raise ValueError(problem)
