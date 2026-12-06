@@ -10,7 +10,7 @@ from pathlib import Path, PureWindowsPath
 import gpu_queue
 from common import shell
 
-from . import oneshot_kept, oneshot_measure_app, specs
+from . import oneshot_contract, oneshot_kept, oneshot_measure_app, specs
 
 PIN = ["vtuber-core::contract", "test_cached_background_repair_diagnostic_requires_complete_independent_evidence",
        "crates/core/tests/contract.rs"]
@@ -24,11 +24,13 @@ ASKED = '```pre-gate-diagnostic\n{"test":"T156"}\n```\n'
 REQUEST = ('\nFor T156, the server can run the approved short diagnostic before the ordinary gate. '
            'Commit the candidate, then request the diagnostic without claiming a passing gate:\n' + ASKED +
            'The server supplies the evidence, runs the ordinary gate once and retains its JUnit result. Submit the done-report after success. '
-           'R112 retries have no execution-count limit. Preserve all prior results and ledgers without resetting them. '
+           'Preserve all prior results and ledgers without resetting them. Never reopen an owner-approved terminal closure. '
            'For a rejected R112 reference, record the latest result as top-level field_result in docs/reference-acquisition-build-handoff.json. '
            'Close the build turn with a single terminal-report JSON block containing target "R112", outcome "terminal_rejected" '
            'and candidate (the full field commit). The server reads the retained evidence and ledgers. '
-           'A terminal-report on a diagnostic of an older source makes the server run a fresh diagnostic of HEAD instead.')
+           'An approved R112::terminal-rejection may preserve a completed historical quality rejection: report the '
+           'implementation candidate without a new diagnostic, selection or evaluation. Otherwise a diagnostic of '
+           'an older source makes the server run a fresh diagnostic of HEAD instead.')
 
 
 class MissingHistory(ValueError):
@@ -36,7 +38,8 @@ class MissingHistory(ValueError):
 
 
 def required(spec: dict) -> bool:
-    return (spec.get("repo"), spec.get("id")) == ("vtuber-ko-dub", "oneshot-initial") and PIN in spec["oneshot"].get("cases", [])
+    return ((spec.get("repo"), spec.get("id")) == ("vtuber-ko-dub", "oneshot-initial")
+            and PIN in spec["oneshot"].get("cases", []) and tuple(PIN) not in oneshot_contract.deferred(spec["oneshot"]))
 
 
 def requested(spec: dict, final: str) -> bool:

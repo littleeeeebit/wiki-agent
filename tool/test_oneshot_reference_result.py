@@ -8,10 +8,10 @@ import pytest
 from fastapi import HTTPException
 
 from main import oneshot_build, oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
-from main import oneshot_spec, oneshot_stuck, specs
+from main import oneshot_sheet as sheet, oneshot_spec, oneshot_stuck, specs
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_repair_diagnostic import save
-from test_oneshot_spec import world  # noqa: F401
+from test_oneshot_spec import DESIGN, world  # noqa: F401
 
 
 @pytest.fixture
@@ -19,6 +19,8 @@ def field(world, monkeypatch):  # noqa: F811
     repo = "budget"
     candidate, pins = "a" * 40, "b" * 40
     monkeypatch.setattr(diagnostic, "required", lambda spec: spec["repo"] == repo)
+    monkeypatch.setattr(specs, "dirty", lambda path: False)
+    monkeypatch.setattr(oneshot_build, "pinned", lambda path, o: "")
     save(world / "worker/src/main.json", {})
     build = diagnostic.build_id(world)
     oneshot_spec.saved(repo, oneshot={"stage": "build", "working": "build", "tests_head": pins})
@@ -205,10 +207,8 @@ def test_explicit_resume_preserves_the_rejection_and_starts_a_new_build_turn(fie
     assert o["terminal_result"] == result and before == (reference.read_bytes(), calls.read_bytes())
 
 
-@pytest.mark.parametrize("attempt", [False, True])
-def test_latest_selection_rejection_uses_its_receipt_and_preserves_the_acquisition(field, attempt):
-    tree, reference, calls = field
-    before = reference.read_bytes(), calls.read_bytes()
+def selection_field(field, attempt=False):
+    tree, _, _ = field
     spec = oneshot_spec.spec_of("budget")
     original = terminal.report(tree, spec)
     terminal.close("budget", original)
@@ -238,6 +238,15 @@ def test_latest_selection_rejection_uses_its_receipt_and_preserves_the_acquisiti
                   source_sha256=source, evidence={"path": str(evidence), "sha256": diagnostic.digest(evidence)},
                   diagnostic={"path": str(proof), "sha256": diagnostic.digest(proof)})
     save(tree / terminal.HANDOFF, {**handoff, "field_result": latest})
+    return spec, original, folder, evidence, latest, handoff
+
+
+@pytest.mark.parametrize("attempt", [False, True])
+def test_latest_selection_rejection_uses_its_receipt_and_preserves_the_acquisition(field, attempt):
+    tree, reference, calls = field
+    before = reference.read_bytes(), calls.read_bytes()
+    spec, original, folder, evidence, latest, handoff = selection_field(field, attempt)
+    candidate, reason = latest["candidate"], latest["reason"]
     request = dict(target="R112", candidate=candidate, outcome=terminal.OUTCOME)
     result = terminal.report(tree, spec, request)
     assert result["candidate"] == candidate and result["reason"] == reason
@@ -264,4 +273,139 @@ def test_latest_selection_rejection_uses_its_receipt_and_preserves_the_acquisiti
     latest["evidence"]["sha256"] = diagnostic.digest(evidence)
     save(tree / terminal.HANDOFF, {**handoff, "field_result": latest})
     with pytest.raises(ValueError):
+        terminal.report(tree, spec, request)
+
+
+@pytest.fixture
+def closed_field(field, monkeypatch):
+    from main import oneshot_pins
+    tree, _, _ = field
+    spec, original, folder, evidence, latest, handoff = selection_field(field, attempt=True)
+    save(evidence, {**diagnostic.load(evidence), "checks": {"complete": True}})
+    latest["evidence"]["sha256"] = diagnostic.digest(evidence)
+    save(tree / terminal.HANDOFF, {**handoff, "field_result": latest,
+                                  "terminal_closure_implementation": {"effect": "ReferenceSelectionClosed"}})
+    contract = "worker/tests/contract.json"
+    save(tree / contract, {"assertions": "unchanged"})
+    specs.sh(["git", "add", "."], tree)
+    assert specs.sh(["git", "commit", "-m", "Pin the contract"], tree).returncode == 0
+    pins = oneshot_build.head(tree)
+    save(tree / "worker/src/main.json", {"terminal": "ReferenceSelectionClosed"})
+    specs.sh(["git", "add", "."], tree)
+    assert specs.sh(["git", "commit", "-m", "Implement approved closure"], tree).returncode == 0
+    implementation = oneshot_build.head(tree)
+    save(tree / "docs/note.json", {"preserved": True})
+    specs.sh(["git", "add", "."], tree)
+    assert specs.sh(["git", "commit", "-m", "Record implementation"], tree).returncode == 0
+    spec = oneshot_spec.saved("budget", oneshot={"tests_head": pins, "contract": [contract],
+        "working": None, "stopped": {"state": "build", "reason": "maintenance", "detail": "closure"},
+        "design": {**sheet.parsed(DESIGN), "modules": [{"id": "M4", "name": "Reference selection", "stores": "",
+            "contract": "R112::terminal-rejection: ReferenceSelectionClosed", "inputs": {}, "outputs": {},
+            "errors": [], "state": "", "calls": []}]},
+        "retold": [{"review_key": original["evidence_sha256"], "changed": ["M4"]}]})
+    monkeypatch.setattr(specs, "dirty", lambda path: bool(specs.status(path).stdout.strip()))
+    monkeypatch.setattr(oneshot_build, "pinned", oneshot_pins.pinned)
+    monkeypatch.setattr(oneshot_stuck, "queue_review", lambda *a, **k: pytest.fail("closure must not auto-review"))
+    return field, spec, latest, implementation
+
+
+@pytest.mark.parametrize("origin", ["builder", "maintenance", "producing"])
+def test_cross_pin_completed_rejection_closes_on_current_implementation(closed_field, origin):
+    field, spec, latest, implementation = closed_field
+    tree, reference, calls = field
+    preserved = {p: p.read_bytes() for p in (reference, calls, Path(latest["diagnostic"]["path"]), Path(latest["evidence"]["path"]))}
+    request = None if origin == "maintenance" else dict(target="R112", outcome=terminal.OUTCOME,
+        candidate=implementation if origin == "builder" else latest["candidate"])
+    if request is None:
+        value = dict(scope="maintenance", changes=[dict(id=terminal.MAINTENANCE, before="old", after="new")])
+        approval = oneshot_stuck.word(spec, value)
+        oneshot_spec.saved("budget", escalations=[dict(escalation={"target": terminal.MAINTENANCE}, answer={"value": value})],
+            oneshot={"told": [{"text": approval, "ts": 2}], "stopped": {"reason": "maintenance", "state": "build", "detail": approval}})
+        oneshot_spec.resume("budget")
+        result = oneshot_spec.spec_of("budget")["oneshot"]["terminal_result"]
+    else:
+        run = SimpleNamespace(checked=False, passed=False)
+        final = "```terminal-report\n" + json.dumps(request) + "\n```"
+        assert oneshot_build.judged_turn(tree, run, spec, final, "build", None, "") is None
+        assert run.checked and not run.passed
+        result = oneshot_spec.spec_of("budget")["oneshot"]["terminal_result"]
+    assert result["closure"] == terminal.OUTCOME
+    assert result["candidate"] == (request["candidate"] if request else oneshot_build.head(tree))
+    assert result["pins"] == spec["oneshot"]["tests_head"] != result["producing_pins"] == latest["pins"]
+    assert result["build_id"] == diagnostic.build_id(tree) != result["producing_build_id"] == latest["build_id"]
+    assert result["producing_candidate"] == latest["candidate"]
+    assert result["checks"] == {"R112": terminal.OUTCOME, "T156": "failed", "ordinary_gate": "not_run", "T129": "not_run"}
+    terminal.close("budget", result)
+    oneshot_spec.recover()
+    o = oneshot_spec.spec_of("budget")["oneshot"]
+    assert o["stopped"]["reason"] == terminal.OUTCOME and not o.get("tell_pending") and not o.get("working")
+    assert all(p.read_bytes() == contents for p, contents in preserved.items())
+
+
+def test_closed_review_context_keeps_current_direction_and_producing_identity(closed_field):
+    field, spec, latest, _ = closed_field
+    tree, _, _ = field
+    result = terminal.report(tree, spec)
+    handoff = diagnostic.load(tree / terminal.HANDOFF)
+    handoff["next_design_review"] = {"obsolete": "evaluate the rejected interval again"}
+    handoff["remaining_status"]["follow_up"] = "T156 and R110 still need owner direction"
+    save(tree / terminal.HANDOFF, handoff)
+    context = terminal.review_context(tree, result)
+    assert "ReferenceSelectionClosed" in context and "R110" in context and "obsolete" not in context
+    assert result["candidate"] != latest["candidate"] == result["producing_candidate"]
+
+
+def test_rejection_already_reviewed_does_not_call_the_queue(field, monkeypatch):
+    tree, _, _ = field
+    result = terminal.report(tree, oneshot_spec.spec_of("budget"))
+    oneshot_spec.saved("budget", oneshot={"retold": [{"review_key": result["evidence_sha256"]}]})
+    monkeypatch.setattr(oneshot_stuck, "queue_review", lambda *a, **k: pytest.fail("duplicate review"))
+    o = terminal.close("budget", result)["oneshot"]
+    assert o["stopped"]["reason"] == terminal.OUTCOME and not o.get("tell_pending")
+
+
+@pytest.mark.parametrize("damage", ["dirty", "pins", "unrelated", "older_source", "ignored_source", "root", "receipt", "diagnostic", "selection", "acquisition", "wesep", "passed", "gate_cases", "incomplete", "unapproved"])
+def test_terminal_closure_preserves_trust_boundaries(closed_field, damage):
+    field, spec, latest, implementation = closed_field
+    tree, reference, calls = field
+    proof, evidence = Path(latest["diagnostic"]["path"]), Path(latest["evidence"]["path"])
+    handoff = diagnostic.load(tree / terminal.HANDOFF)
+    request = dict(target="R112", outcome=terminal.OUTCOME, candidate=implementation)
+    if damage in ("dirty", "pins"):
+        save(tree / ("worker/tests/contract.json" if damage == "pins" else "new.json"), {"tampered": True})
+        if damage == "pins":
+            specs.sh(["git", "add", "."], tree)
+            specs.sh(["git", "commit", "-m", "Change pins"], tree)
+    elif damage == "ignored_source":
+        (tree / ".gitignore").write_text("worker/src/generated.json\n", encoding="utf-8")
+        specs.sh(["git", "add", "."], tree)
+        specs.sh(["git", "commit", "-m", "Ignore generated source"], tree)
+        save(tree / "worker/src/generated.json", {"compiled": "additional source"})
+    elif damage in ("unrelated", "older_source"):
+        request["candidate"] = "f" * 40 if damage == "unrelated" else spec["oneshot"]["tests_head"]
+    elif damage == "unapproved":
+        spec["oneshot"]["design"] = {}
+        request["candidate"] = latest["candidate"]
+    elif damage in ("receipt", "passed", "gate_cases"):
+        receipt = diagnostic.load(proof.parent.parent / "completed.json")
+        if damage == "receipt":
+            receipt["pins"] = spec["oneshot"]["tests_head"]
+        else:
+            receipt["verdict"].update({"ok": True} if damage == "passed" else {"gate_cases": []})
+        save(proof.parent.parent / "completed.json", receipt)
+    elif damage == "incomplete":
+        save(evidence, {**diagnostic.load(evidence), "checks": {"complete": False}})
+        handoff["field_result"]["evidence"]["sha256"] = diagnostic.digest(evidence)
+        save(tree / terminal.HANDOFF, handoff)
+        specs.sh(["git", "add", "."], tree)
+        specs.sh(["git", "commit", "-m", "Retain incomplete result"], tree)
+    elif damage == "root":
+        handoff["field_result"]["diagnostic"]["path"] = str(tree / "producer/diagnostic.json")
+        save(tree / terminal.HANDOFF, handoff)
+        specs.sh(["git", "add", "."], tree)
+        specs.sh(["git", "commit", "-m", "Retain unrelated proof"], tree)
+    else:
+        damaged = {"diagnostic": proof, "selection": evidence, "acquisition": Path(diagnostic.load(reference)["record_path"]), "wesep": calls}[damage]
+        save(damaged, {})
+    with pytest.raises((ValueError, OSError)):
         terminal.report(tree, spec, request)

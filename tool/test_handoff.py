@@ -65,6 +65,17 @@ def test_checked_wants_a_task_and_ranked_documents_that_exist(repo):
     assert handoff.checked(repo, {**good, "precedence": [{"ref": "gone.md", "role": "current"}]}, strict=False)
 
 
+def test_oneshot_escalation_carries_measurement_progress_and_an_honest_route(task):
+    _, sid = task
+    spec = specs.load("proj", sid)
+    spec["oneshot"] = {"stage": "build", "measures": [{"ts": 10}],
+                       "retold": [{"review_key": "first", "ts": 11}, {"review_key": "second", "ts": 12}]}
+    spec["escalations"] = [{"ts": 11, "answer": {"value": "Keep limits"}}]
+    prompt = handoff.question(spec, ESCALATION)
+    assert "2 design rewrites" in prompt and "1 escalations" in prompt and "2/2" in prompt
+    assert "after_measure" in prompt and "oneshot-input" in prompt and "Never lower quality" in prompt
+
+
 def test_text_puts_the_task_order_lengths_and_stop_conditions_first(repo):
     (repo / "b.md").write_text("x\n" * 329, encoding="utf-8")
     spec = {"task": {"kind": "fix", "what": "Fix the reader"}, "escalate": ["Own transaction"],
