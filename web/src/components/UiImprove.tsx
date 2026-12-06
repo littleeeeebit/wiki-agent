@@ -1,9 +1,9 @@
 import { useContext, useEffect, useState } from 'react'
-import { Btn } from '@/components/Modal'
+import { Btn, Zoom } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Questions } from '@/components/Questions'
 import { Toolbar, type Choice } from '@/components/Toolbar'
-import { CandidateList, CandidateStart, Said, type Candidates } from '@/components/UiCandidates'
+import { CandidateList, CandidateStart, Said, namesOf, type Candidates } from '@/components/UiCandidates'
 import * as api from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
 import { PictureRoot } from '@/lib/picture'
@@ -120,12 +120,13 @@ function Report({ run, widths, korean, working, onAct }: {
   const findings = (run.screens ?? []).flatMap((s) => s.findings)
   const items = run.candidates?.items ?? []
   const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '', f.label ?? '']),
-    run.proposed?.note ?? '', run.candidates?.identity ?? '', run.candidates?.label ?? '',
+    run.proposed?.note ?? '', ...(run.proposed?.routes ?? []).map((r) => r.name),
+    ...(run.previews?.screens ?? []).flatMap((s) => [s.fault ?? '', ...(s.errors ?? [])]), run.candidates?.identity ?? '', run.candidates?.label ?? '',
     ...(run.candidates?.recommended ?? []).flatMap((a) => [a.label, a.brief]),
     ...items.flatMap((i) => [i.brief, i.summary ?? '', i.label ?? '', i.aim ?? '',
       ...(i.rounds ?? []).flatMap((r) => [r.summary, r.label ?? '']), ...(i.variants?.items ?? []).flatMap((v) => [v.summary, v.label ?? ''])])]
-  const chosen = run.screens?.find((s) => s.name === run.candidates?.screen)
-  const reported = chosen ? [chosen] : run.screens ?? []   // a run from before the screen was picked first shows all
+  const chosen = namesOf(run.candidates).flatMap((n) => run.screens?.filter((s) => s.name === n) ?? [])
+  const reported = chosen.length ? chosen : run.screens ?? []   // a run from before the screen was picked first shows all
   const translated = useOverlay(originals, korean)
   const overlay = new Map(originals.map((text, i) => [text, translated[i]]))
   const t = (text: string) => overlay.get(text) ?? text
@@ -149,15 +150,15 @@ function Report({ run, widths, korean, working, onAct }: {
         {run.branch && ` · ${run.branch}`}</p>}
     </div>
     {run.state === 'waiting' && run.phase === 'confirm' && run.proposed &&
-      <ProfileForm proposed={run.proposed} previews={run.previews} note={t(run.proposed.note)} working={working}
+      <ProfileForm proposed={run.proposed} previews={run.previews} note={t(run.proposed.note)} t={t} working={working}
         onConfirm={(profile) => void onAct(`/api/ui/runs/${run.id}/profile`, profile, 'PUT')} />}
     {run.state === 'done' && !run.candidates && !!run.screens?.length &&
       <CandidateStart screens={run.screens} runId={run.id} working={working} onAct={onAct} />}
     {run.state === 'waiting' && run.phase === 'presets' && run.candidates?.recommended &&
       <AxisPick candidates={run.candidates} korean={korean} working={working} t={t}
         onPick={(axes) => void onAct(`/api/ui/runs/${run.id}/candidates/axes`, { axes }, 'PUT')} />}
-    {run.candidates && chosen && !!run.candidates.items.length && <CandidateList runId={run.id}
-      done={run.state === 'done'} candidates={run.candidates} screen={chosen} widths={widths} working={working}
+    {run.candidates && chosen.length > 0 && !!run.candidates.items.length && <CandidateList runId={run.id}
+      done={run.state === 'done'} candidates={run.candidates} screens={chosen} widths={widths} working={working}
       onAct={onAct} t={t} korean={korean} stale={run.stale} task={run.task} />}
     {reported.length > 0 && <details className={box} open={!run.candidates}>
       <summary className="cursor-pointer font-heading text-[13px] font-semibold">진단 보고서
@@ -182,9 +183,9 @@ function Stopped({ text }: { text: string }) {
 }
 
 /** The model's proposal, as the person leaves it: one command, one screen a line as `name | path`. */
-function ProfileForm({ proposed, previews, note, working, onConfirm }: {
-  proposed: Profile; previews?: Previews; note: string; working: boolean
-  onConfirm: (p: Profile & { screen: string; depth: string }) => void
+function ProfileForm({ proposed, previews, note, t, working, onConfirm }: {
+  proposed: Profile; previews?: Previews; note: string; t: (s: string) => string; working: boolean
+  onConfirm: (p: Profile & { screens: string[]; depth: string }) => void
 }) {
   const [command, setCommand] = useState(proposed.command)
   // A ready script travels by its tag on the line, `준비 N`: a rename keeps it, a deleted line drops it, and the
@@ -196,48 +197,59 @@ function ProfileForm({ proposed, previews, note, working, onConfirm }: {
   const parsed: (Route & { tag?: string })[] = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
     const [name = '', path = '', ...tags] = l.split('|').map((p) => p.trim())
     let ready: string | undefined, size: [number, number] | undefined, tag = ''
-    for (const t of tags.filter(Boolean)) {
-      const n = /^준비 (\d+)$/.exec(t)?.[1], s = /^(\d+)x(\d+)$/.exec(t)
+    for (const x of tags.filter(Boolean)) {
+      const n = /^준비 (\d+)$/.exec(x)?.[1], s = /^(\d+)x(\d+)$/.exec(x)
       if (n && scripts[Number(n) - 1]) ready = scripts[Number(n) - 1]
       else if (s) size = [Number(s[1]), Number(s[2])]
-      else tag = t
+      else tag = x
     }
     return { name, path, ...(ready ? { ready } : {}), ...(size ? { size } : {}), ...(tag ? { tag } : {}) }
   })
   const shown = (name: string) => previews?.screens.find((s) => s.name === name)
   const repo = useContext(PictureRoot)
-  const [screen, setScreen] = useState(proposed.routes[0]?.name ?? '')
+  const url = (path: string) => `/api/image?${new URLSearchParams({ repo: repo ?? '', path })}`
+  const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null)
+  const [picked, setPicked] = useState<string[]>(proposed.routes[0] ? [proposed.routes[0].name] : [])
+  const toggle = (name: string) => setPicked((p) => p.includes(name) ? p.filter((n) => n !== name) : [...p, name])
+  // Only names still on a line go: a renamed or deleted line drops its pick.
+  const screens = picked.filter((n) => parsed.some((r) => r.name === n))
   const [depth, setDepth] = useState('polish')
   const valid = command.trim() && parsed.length && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
-    && parsed.some((r) => r.name === screen)
+    && screens.length > 0
   return <div className={box}>
     <div className="font-heading text-[13px] font-semibold">고칠 화면 고르기</div>
-    <p className="mt-1 text-muted-foreground">지금 모습 그대로 찍은 화면이다. 고른 화면 하나만 검사한 뒤, 그 화면에 쓸 프리셋을 고른다.</p>
+    <p className="mt-1 text-muted-foreground">지금 모습 그대로 찍은 화면이다. 여러 개를 고를 수 있다 — 고른 화면들을 함께 검사하고,
+      후보 하나가 고른 화면을 함께 고친다. 그림을 누르면 크게 보인다.</p>
     {previews?.fault && <p role="alert" className="mt-2 whitespace-pre-wrap break-words text-destructive">
       앱이 뜨지 않아 화면을 찍지 못했다 — {previews.fault}</p>}
-    <div role="radiogroup" aria-label="고칠 화면" className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
+    <div role="group" aria-label="고칠 화면" className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
       {parsed.filter((r) => r.name).map((r) => {
         const p = shown(r.name)
-        return <label key={r.name} className={cn(
+        const on = screens.includes(r.name)
+        // The card picks; its picture, a control of its own, zooms. A label would hand every click to the picture.
+        return <div key={r.name} onClick={() => !working && toggle(r.name)} className={cn(
           'flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-md border',
-          r.name === screen ? 'border-primary ring-1 ring-primary' : 'border-border hover:bg-secondary')}>
+          on ? 'border-primary ring-1 ring-primary' : 'border-border hover:bg-secondary')}>
           <div className="flex h-36 items-start justify-center overflow-hidden bg-secondary">
-            {p?.picture && repo ? <img src={`/api/image?${new URLSearchParams({ repo, path: p.picture })}`} alt={r.name}
-              loading="lazy" className="w-full object-contain object-top" />
+            {p?.picture && repo ? <button type="button" title="크게 본다" aria-label={`${t(r.name)} 크게 보기`}
+              className="block w-full cursor-zoom-in"
+              onClick={(e) => { e.stopPropagation(); setZoom({ src: url(p.picture!), alt: t(r.name) }) }}>
+              <img src={url(p.picture)} alt={t(r.name)} loading="lazy" className="w-full object-contain object-top" />
+            </button>
               : <span className={cn('p-2 text-[11.5px]', p?.fault ? 'text-destructive' : 'text-faint')}>
-                {p?.fault ? `찍지 못했다 — ${p.fault}` : '아직 찍지 않았다'}</span>}
+                {p?.fault ? `찍지 못했다 — ${t(p.fault)}` : '아직 찍지 않았다'}</span>}
           </div>
-          <div className="flex min-w-0 items-center gap-2 px-2 py-1.5">
-            <input type="radio" name="screen" value={r.name} checked={r.name === screen} disabled={working}
-              onChange={() => setScreen(r.name)} />
-            <span className="truncate">{r.name}</span>
+          <label className="flex min-w-0 cursor-pointer items-center gap-2 px-2 py-1.5" onClick={(e) => e.stopPropagation()}>
+            <input type="checkbox" value={r.name} checked={on} disabled={working} onChange={() => toggle(r.name)} />
+            <span className="truncate" title={r.name}>{t(r.name)}</span>
             <span className="ml-auto shrink-0 font-mono text-[11px] text-faint">{r.size ? `${r.size[0]}×${r.size[1]}` : r.path}</span>
-          </div>
-          {!!p?.errors?.length && <p className="truncate px-2 pb-1.5 text-[11px] text-wait" title={p.errors.join('\n')}>
-            {p.errors[0]}</p>}
-        </label>
+          </label>
+          {!!p?.errors?.length && <p className="px-2 pb-1.5 text-[11px] text-wait break-words">
+            {p.errors.map(t).join(' · ')}</p>}
+        </div>
       })}
     </div>
+    {zoom && <Zoom src={zoom.src} alt={zoom.alt} close={() => setZoom(null)} />}
     <p className="mt-2 text-faint">{proposed.seed
       ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</>
       : '채울 데이터 파일이 없다 — 빈 상태로 찍힌다'}</p>
@@ -264,8 +276,8 @@ function ProfileForm({ proposed, previews, note, working, onConfirm }: {
     </details>
     <div className="mt-3"><Btn tone="primary" disabled={working || !valid}
       onClick={() => onConfirm({ command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note,
-        screen, depth })}>
-      이 화면으로 시작</Btn></div>
+        screens, depth })}>
+      {screens.length > 1 ? `화면 ${screens.length}개로 시작` : '이 화면으로 시작'}</Btn></div>
   </div>
 }
 
@@ -282,7 +294,7 @@ function AxisPick({ candidates, korean, working, t, onPick }: {
   const order = [...told.map((a) => a.axis), ...Object.keys(AXES).filter((k) => !told.some((a) => a.axis === k))]
   const [fault, setFault] = useState('')
   return <div className={box}>
-    <div className="font-heading text-[13px] font-semibold">프리셋 고르기 · {candidates.screen}</div>
+    <div className="font-heading text-[13px] font-semibold">프리셋 고르기 · {namesOf(candidates).map(t).join(', ')}</div>
     <div className="mt-1 text-muted-foreground"><Said line={t(candidates.label ?? '')} more={[t(candidates.identity)]} /></div>
     <div className="mt-3"><Questions korean={korean} disabled={working} allowCustom={false} questions={[{
       header: '프리셋', multiSelect: true,

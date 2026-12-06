@@ -26,29 +26,34 @@ import improvement
 from . import refactor, release_repair, specs, ui_candidates, ui_improve, ui_live
 from .query import current_repo
 
-LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for the screen `{name}` at `{path}`. Its change is "
+LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for {named}. Its change is "
         "already committed on this branch, from the base commit `{base}`. Check it with the gate, fix only what "
         "the gate or the review finds without undoing the design, and open the pull request")
 # Held from a screen's in-flight check until its task exists, so two adoptions never both pass the check.
 _screens = threading.Lock()
-REVERT = ("Revert the `[화면 개선]` change for the screen `{name}` at `{path}`, merged as `{commit}` from task "
+REVERT = ("Revert the `[화면 개선]` change for {named}, merged as `{commit}` from task "
           "`{task}`. The revert commit is already on this branch. Check it with the gate and open the pull request")
 
 
-def active(repo: Path, path: str) -> str | None:
-    """The unmerged task of an adopted improvement to the screen at `path`, if one is in flight."""
+def named(screens: list[dict]) -> str:
+    return ("the screen " if len(screens) == 1 else "the screens ") + ", ".join(
+        f"`{s['name']}` at `{s['path']}`" for s in screens)
+
+
+def active(repo: Path, paths: list[str]) -> str | None:
+    """The unmerged task of an adopted improvement to any screen at `paths`, if one is in flight."""
 
     return next((s["id"] for s in specs.listing(repo.name) if (s.get("source") or {}).get("focus") == "ui"
-                 and s["source"].get("screen") == path and s["state"] != "머지됨"), None)
+                 and {*s["source"].get("screens", []), s["source"].get("screen")} & set(paths)
+                 and s["state"] != "머지됨"), None)
 
 
 def landing(repo: Path, run: dict, item: dict):
     """The adopted task's spec fields for its gate: what it lands, what it leaves alone, and what was decided."""
 
-    screen, c = ui_candidates.screen_of(run), run["candidates"]
+    screens, c = ui_candidates.screens_of(run), run["candidates"]
     asked = [r["request"]["text"] for r in item.get("rounds", []) if r.get("request") and r["request"]["text"]]
-    block = {"goal": LAND.format(id=item["id"], preset=item["preset"], name=screen["name"], path=screen["path"],
-                                 base=run["base"][:12]),
+    block = {"goal": LAND.format(id=item["id"], preset=item["preset"], named=named(screens), base=run["base"][:12]),
              "out": ["Features, content, data and API contracts: the candidate changes markup and styles only",
                      "Another design round: revisions belong to [화면 개선]"],
              "decisions": [{"what": f"The screen keeps its identity: {c['identity']}",
@@ -78,12 +83,13 @@ def adopt(rid: str, cid: int) -> dict:
     repo = current_repo()
     run, item = owned(repo, rid, cid)
     ui_live.stop(rid, cid)   # its worktree holds the branch the task replaces
-    screen = ui_candidates.screen_of(run)
-    source = {"focus": "ui", "run": rid, "candidate": cid, "screen": screen["path"], "plan": None}
-    name = specs.slugged(f"ui-{screen['name']}-{item['preset']}") or f"ui-{item['preset']}"
+    screens = ui_candidates.screens_of(run)
+    paths = [s["path"] for s in screens]
+    source = {"focus": "ui", "run": rid, "candidate": cid, "screen": paths[0], "screens": paths, "plan": None}
+    name = specs.slugged(f"ui-{screens[0]['name']}-{item['preset']}") or f"ui-{item['preset']}"
     fault = ""
     with _screens:
-        if task := active(repo, screen["path"]):
+        if task := active(repo, paths):
             raise HTTPException(409, f"이 화면은 채택한 개선 `{task}` 이 아직 머지되지 않았다 — 그 작업이 끝난 뒤 채택한다")
         try:
             sid = release_repair.pinned(repo, name, item["commit"], landing(repo, run, item), source,
@@ -153,16 +159,22 @@ def rebased(w: ui_improve.Worker, run: dict) -> dict:
     """The screen shot again at the latest commit, for its before pictures and kept record; then every candidate
     moves (`ui_candidates.moved`), each branch set to the new base first. Its earlier rounds stay on its card."""
 
-    c, screen, old, tip = run["candidates"], ui_candidates.screen_of(run), run["base"], run["stale"]["tip"]
+    c, picked, old, tip = run["candidates"], ui_candidates.screens_of(run), run["base"], run["stale"]["tip"]
     ui_improve.removed(w.repo, w.rid)
     run = w.note(base=tip)
     folder = ui_improve.folder_of(w.repo.name, w.rid) / "bases" / tip[:12]
     folder.mkdir(parents=True, exist_ok=True)
+    again = {}
     with ui_improve.opened(w, ui_improve.checkout(w, run), run["profile"]) as take:
-        shots, _, record = take(screen, lambda width: folder / f"{width}.png")
+        for n, screen in enumerate(picked):
+            sub = folder if n == 0 else folder / f"screen-{n + 1}"
+            sub.mkdir(exist_ok=True)
+            shots, _, record = take(screen, lambda width, sub=sub: sub / f"{width}.png")
+            again[screen["name"]] = shots, record
     ui_improve.removed(w.repo, w.rid)
     file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"
-    improvement.atomic(file, {**json.loads(file.read_text(encoding="utf-8")), screen["name"]: record})
+    improvement.atomic(file, {**json.loads(file.read_text(encoding="utf-8")),
+                              **{name: record for name, (_, record) in again.items()}})
     items = []
     for i in c["items"]:
         if i["state"] != "dropped":
@@ -171,7 +183,7 @@ def rebased(w: ui_improve.Worker, run: dict) -> dict:
                  "variants": None,   # made on the old base
                  "since": len(i.get("rounds", [])), "request": {"text": "최신 기준 위로 옮긴다", "pins": []}}
         items.append(i)
-    screens = [{**s, "shots": shots} if s["name"] == screen["name"] else s for s in run["screens"]]
+    screens = [{**s, "shots": again[s["name"]][0]} if s["name"] in again else s for s in run["screens"]]
     return w.note(screens=screens, candidates={**c, "items": items}, stale=None, phase="build")
 
 
@@ -195,13 +207,14 @@ def revert(rid: str) -> dict:
         raise HTTPException(502, "머지 커밋이나 최신 기준 브랜치를 GitHub 에서 읽지 못했다")
     tip = refactor.git(repo, "rev-parse", f"refs/remotes/origin/{base}")
     parents = refactor.git(repo, "rev-list", "--parents", "-n", "1", commit).split()[1:]
-    screen = ui_candidates.screen_of(run)
-    block = {"goal": REVERT.format(name=screen["name"], path=screen["path"], commit=commit[:12], task=spec["id"]),
+    screens = ui_candidates.screens_of(run)
+    block = {"goal": REVERT.format(named=named(screens), commit=commit[:12], task=spec["id"]),
              "out": ["Anything but the revert: a fix or another design belongs to its own task"]}
     try:
         sid = release_repair.pinned(
             repo, f"revert-{spec['id']}", tip, lambda gate: specs.fields(repo, block, gate),
-            {"focus": "ui", "run": rid, "revert": spec["id"], "screen": screen["path"], "plan": None}, base,
+            {"focus": "ui", "run": rid, "revert": spec["id"], "screen": screens[0]["path"],
+             "screens": [s["path"] for s in screens], "plan": None}, base,
             prepare=lambda path: refactor.git(path, "revert", "--no-edit", *(["-m", "1"] if len(parents) > 1 else []),
                                               commit))
         fault = ""

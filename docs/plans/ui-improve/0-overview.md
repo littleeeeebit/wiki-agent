@@ -43,7 +43,7 @@ Decided on 2026-12-03.
 | What | Decided |
 | --- | --- |
 | Entrance | A new focus, `[화면 개선]`, shaped like the refactoring survey: a read-only diagnosis, then candidates, then an adopted candidate runs as an ordinary task |
-| Unit | One screen (route) at a time, picked first: the profile proposal lists the screens, the person picks one and a depth as they confirm it, and only that screen is shot and judged |
+| Unit | The screens (routes) picked first, together: the profile proposal lists the screens, the person picks one or more and a depth as they confirm it, and only those are shot and judged. Every candidate changes all the picked screens at once: its turn sees each one's pictures and the findings numbered across them, it is shot on each, each is held to its own kept record, and its card shows one picked screen at a time in tabs, its pins and live frame on that screen |
 | Order the person sees | Screen, presets, candidates, compare, adopt: a step bar on the card says which. The critic's findings go to the identity turn and the builders as evidence; the report sits folded under the run |
 | Text for a person | Every model block carries a `label`, one plain line of at most 12 words, which the card shows translated; the agent's long text (identity, brief, summary, finding, fix) folds under `자세히` |
 | Depth | `polish` (default), `restyle`, `full`, chosen per task; a depth never blends into another, and a polish that finds the concept wrong recommends a deeper run instead of making one |
@@ -94,7 +94,9 @@ window its host fills (video-translate-overlay-2's `companion.html`, fed through
 `window.vtoReport`) are screens with a `ready` script, not notes; a script that
 throws stops the run naming the screen. Before the person picks, every proposed
 screen is shot once as it is now, with its script, and the pick shows those
-pictures; a screen whose script or page fails shows the error instead, and an
+pictures, each enlarged on a click; a screen whose script or page fails shows
+the error instead (a picture, stylesheet, script or font that fails to load
+names its address; the browser's own address-less echo of it is left out), and an
 app that does not start shows that for the list, so the command can be fixed
 there. `impeccable detect` loads the bare path,
 so for such a screen it judges the page before its script. The app runs from a detached worktree of the base commit with a

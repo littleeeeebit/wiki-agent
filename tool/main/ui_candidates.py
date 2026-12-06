@@ -88,33 +88,54 @@ def candidate_shape(value, count: int) -> dict:
 
 # -- The texts -----------------------------------------------------------------
 
-def screen_of(run: dict) -> dict:
-    return next(s for s in run["screens"] if s["name"] == run["candidates"]["screen"])
+def screens_of(run: dict) -> list[dict]:
+    """The screens picked to improve, as shot, in the order picked: every candidate changes them all."""
+
+    shot = {s["name"]: s for s in run["screens"]}
+    return [shot[n] for n in ui_improve.picked(run) if n in shot]
 
 
-def seen(screen: dict) -> tuple[Path, ...]:
-    return tuple(Path(screen["shots"][str(width)]) for width in ui_improve.SEEN)
+def views(item: dict, screens: list[dict]) -> dict:
+    """A built candidate's `{screen: {shots, findings, kept}}`; one from before several screens holds its single
+    screen's at the top."""
+
+    return item.get("views") or {screens[0]["name"]: {"shots": item["shots"], "findings": item.get("findings", []),
+                                                      "kept": item.get("kept", {})}}
 
 
-def numbered(screen: dict) -> str:
-    return "\n".join(f"{n}. [{f['tier']}] {f['what']}" + (f" — fix: {f['fix']}" if f.get("fix") else "")
-                     for n, f in enumerate(screen["findings"], 1)) or "(none)"
+def seen(screens: list[dict]) -> tuple[Path, ...]:
+    return tuple(Path(s["shots"][str(width)]) for s in screens for width in ui_improve.SEEN)
 
 
-def where(screen: dict) -> str:
-    return (f"the screen `{screen['name']}` at `{screen['path']}`, attached as it is now at "
+def numbered(screens: list[dict]) -> str:
+    """Every picked screen's findings, numbered as one list: a candidate answers them by these numbers."""
+
+    many = len(screens) > 1
+    return "\n".join(f"{n}. " + (f"[{s['name']}] " if many else "") + f"[{f['tier']}] {f['what']}"
+                     + (f" — fix: {f['fix']}" if f.get("fix") else "")
+                     for n, (s, f) in enumerate(((s, f) for s in screens for f in s["findings"]), 1)) or "(none)"
+
+
+def where(screens: list[dict]) -> str:
+    names = ", ".join(f"`{s['name']}` at `{s['path']}`" for s in screens)
+    return ((f"the screen {names}, attached as it is now at " if len(screens) == 1 else
+             f"the screens {names}, changed together, each attached as it is now at ")
             + " and ".join(f"{w}px" for w in ui_improve.SEEN))
 
 
-def identity_text(screen: dict, depth: str) -> str:
-    return (f"Read {where(screen)}, and its source in this worktree.\n\n"
+def counted(screens: list[dict]) -> int:
+    return sum(len(s["findings"]) for s in screens)
+
+
+def identity_text(screens: list[dict], depth: str) -> str:
+    return (f"Read {where(screens)}, and the source in this worktree.\n\n"
             "First write the identity: one sentence of what is actually on this screen and how it looks — its "
             "purpose, its type, its colour, its density — that every candidate must still match.\n\n"
             f"Then recommend the three primary axes that would most improve it at depth `{depth}` ({DEPTHS[depth]}), "
             "three different ones from the list below, best first; the person picks one to three of the six, so "
             "these are a recommendation:\n\n" + "\n".join(f"- `{k}`: {v}" for k, v in AXES.items())
             + "\n\nFor each, a brief of two or three sentences: what to change on this screen along that axis and "
-            "why.\n\nThe diagnosis's findings on this screen:\n\n" + numbered(screen)
+            "why.\n\nThe diagnosis's findings:\n\n" + numbered(screens)
             + '\n\nEnd with a fenced block labelled `ui-identity`: {"identity": "...", "label": "...", "axes": '
             '[{"axis": "...", "label": "...", "brief": "..."}, ...]} with exactly three axes. '
             + ui_improve.LABELLED + "\n")
@@ -126,51 +147,60 @@ def held(kept: dict) -> str:
             + "\n".join(f"- {label}: {', '.join(must[kind]) or '(none)'}" for kind, label in ui_improve.KINDS.items()))
 
 
+def held_each(kept: dict) -> str:
+    """`held` for each picked screen, by name: `{screen: its kept record}`."""
+
+    if len(kept) == 1:
+        return held(next(iter(kept.values())))
+    return "\n\n".join(f"On `{name}`: " + held(record) for name, record in kept.items())
+
+
 BLOCK = ('End with a fenced block labelled `ui-candidate`: {"answers": [the numbers of the findings this candidate '
          'addresses], "label": "...", "summary": "what changed and why, two or three sentences, naming any file '
          'split, changed props or moved state"}. ' + ui_improve.LABELLED + '\n')
 
 
-def build_text(run: dict, screen: dict, item: dict, kept: dict) -> str:
+def build_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
     c = run["candidates"]
-    return (f"Build candidate {item['id']} for {where(screen)}.\n\n"
+    return (f"Build candidate {item['id']} for {where(screens)}.\n\n"
             f"Identity, which this candidate keeps: {c['identity']}\n\n"
             f"Depth `{c['depth']}`: {DEPTHS[c['depth']]}.\n\n"
             f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item["brief"] or "") + "\n\n"
-            "The diagnosis's findings on this screen, numbered:\n\n" + numbered(screen)
-            + "\n\n" + held(kept) + "\n\nEdit the source in this worktree. " + BLOCK)
+            "The diagnosis's findings, numbered:\n\n" + numbered(screens)
+            + "\n\n" + held_each(kept) + "\n\nEdit the source in this worktree. " + BLOCK)
 
 
-def revise_text(run: dict, screen: dict, item: dict, kept: dict) -> str:
+def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
     """A person's request on a finished candidate: their text, and each pin with its note; the pictures with the
     numbered pins drawn on them travel with the turn."""
 
     request, c = item["request"], run["candidates"]
-    pins = "\n".join(f"{n}. on the {p['side']} picture at {p['width']}px, {round(p['x'] * 100)}% across and "
+    pins = "\n".join(f"{n}. on the {p['side']} picture" + (f" of `{p['screen']}`" if p.get("screen") else "")
+                     + f" at {p['width']}px, {round(p['x'] * 100)}% across and "
                      f"{round(p['y'] * 100)}% down: {p['note'] or '(no note; see the request)'}"
                      for n, p in enumerate(request["pins"], 1))
-    return (f"Revise candidate {item['id']} of {where(screen)}. This worktree holds it as it stands; the before "
+    return (f"Revise candidate {item['id']} of {where(screens)}. This worktree holds it as it stands; the before "
             "picture is the screen before any candidate.\n\n"
             f"Identity, which it keeps: {c['identity']}\n\nIts axis `{item['preset']}`: {PRESETS[item['preset']]}. "
             f"Its last summary: {item.get('summary', '')}\n\n"
             "The person's request:\n\n" + (request["text"] or "(only the pins)")
             + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
-            + "\n\nThe diagnosis's findings on this screen, numbered:\n\n" + numbered(screen)
-            + "\n\n" + held(kept) + "\n\nChange the source in this worktree to do what they asked. " + BLOCK)
+            + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
+            + "\n\n" + held_each(kept) + "\n\nChange the source in this worktree to do what they asked. " + BLOCK)
 
 
-def rebuild_text(run: dict, screen: dict, item: dict, kept: dict, diff: str) -> str:
+def rebuild_text(run: dict, screens: list[dict], item: dict, kept: dict, diff: str) -> str:
     """A candidate whose files changed on the base branch, which did not move onto the latest commit as it was."""
 
     asked = [r["request"]["text"] for r in item.get("rounds", []) if r.get("request") and r["request"]["text"]]
-    return (f"Rebuild candidate {item['id']} of {where(screen)} on the latest code in this worktree. It was made on "
+    return (f"Rebuild candidate {item['id']} of {where(screens)} on the latest code in this worktree. It was made on "
             "an older commit as the change below; the files it touched have changed since, so it does not apply as "
             "it is. Make the same change on this code, keeping what the latest code changed.\n\n"
             f"Identity, which it keeps: {run['candidates']['identity']}\n\nIts axis `{item['preset']}`: "
             f"{PRESETS[item['preset']]}. Its last summary: {item.get('summary', '')}\n\n"
             + ("The person's requests it went through:\n\n" + "\n".join(f"- {a}" for a in asked) + "\n\n"
                if asked else "")
-            + f"The change on the older commit:\n\n```diff\n{diff}\n```\n\n" + held(kept) + "\n\n" + BLOCK)
+            + f"The change on the older commit:\n\n```diff\n{diff}\n```\n\n" + held_each(kept) + "\n\n" + BLOCK)
 
 
 def repair_text(item: dict) -> str:
@@ -198,9 +228,9 @@ def put(w: ui_improve.Worker, run: dict, item: dict, **fields) -> tuple[dict, di
 
 
 def identified(w: ui_improve.Worker, run: dict) -> dict:
-    screen, c = screen_of(run), run["candidates"]
-    value = ui_improve.asked(w, run, "identity", identity_text(screen, c["depth"]), "ui-identity", identity_shape,
-                             seen(screen))
+    screens, c = screens_of(run), run["candidates"]
+    value = ui_improve.asked(w, run, "identity", identity_text(screens, c["depth"]), "ui-identity", identity_shape,
+                             seen(screens))
     ui_improve.removed(w.repo, w.rid)
     # The person picks the axes (`picked`); the model's three are shown first, as its recommendation.
     return w.note(candidates={**c, "identity": value["identity"], "label": value["label"], "items": [],
@@ -219,31 +249,35 @@ def checkout(w: ui_improve.Worker, run: dict, item: dict) -> Path:
     return path
 
 
-def drawn(w: ui_improve.Worker, screen: dict, item: dict, folder: Path) -> list[str]:
-    """Each picture the person pinned, with its pins drawn on it as numbered dots, in `folder`."""
+def drawn(w: ui_improve.Worker, screens: list[dict], item: dict, folder: Path) -> list[str]:
+    """Each picture the person pinned, with its pins drawn on it as numbered dots, in `folder`. A pin names its
+    screen; one from before several screens were picked is on the first."""
 
     from playwright.sync_api import sync_playwright
 
-    pins = list(enumerate(item["request"]["pins"], 1))
-    pictures = list(dict.fromkeys((p["side"], p["width"]) for _, p in pins))
+    first = screens[0]["name"]
+    pins = [(n, {**p, "screen": p.get("screen") or first}) for n, p in enumerate(item["request"]["pins"], 1)]
+    pictures = list(dict.fromkeys((p["screen"], p["side"], p["width"]) for _, p in pins))
+    before, after = {s["name"]: s["shots"] for s in screens}, {k: v["shots"] for k, v in views(item, screens).items()}
     out = []
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
             page = browser.new_page()
-            for side, width in pictures:
-                w.phase = f"pins {side} {width}"
-                src = Path((screen if side == "before" else item)["shots"][str(width)])
+            for n_picture, (name, side, width) in enumerate(pictures):
+                w.phase = f"pins {name} {side} {width}"
+                src = Path((before if side == "before" else after)[name][str(width)])
                 dots = "".join(
                     f'<b style="left:{pin["x"] * 100}%;top:{pin["y"] * 100}%">{n}</b>' for n, pin in pins
-                    if (pin["side"], pin["width"]) == (side, width))
+                    if (pin["screen"], pin["side"], pin["width"]) == (name, side, width))
                 page.set_content(
                     '<style>body{margin:0}div{position:relative;display:inline-block}img{display:block}'
                     'b{position:absolute;transform:translate(-50%,-50%);width:30px;height:30px;border-radius:50%;'
                     'background:#e11d48;color:#fff;border:3px solid #fff;font:700 17px sans-serif;display:flex;'
                     'align-items:center;justify-content:center;box-shadow:0 0 0 2px #000}</style><div><img src="'
                     f'data:image/png;base64,{base64.b64encode(src.read_bytes()).decode()}">{dots}</div>')
-                picture = folder / f"pins-{side}-{width}.png"
+                picture = folder / (f"pins-{side}-{width}.png" if name == first else
+                                    f"pins-{n_picture}-{side}-{width}.png")   # a screen's name is no file name
                 page.locator("div").screenshot(path=str(picture))
                 out.append(str(picture))
         finally:
@@ -305,11 +339,12 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
     item = next((i for i in c["items"] if i["state"] not in ("done", "dropped")), None)
     if item is None:
         return w.note(phase="done", state="done")
-    screen = screen_of(run)
+    screens = screens_of(run)
     kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
-    kept = kept[screen["name"]]
+    kept = {s["name"]: kept[s["name"]] for s in screens}
+    at = {name: record[str(ui_improve.KEPT_AT)] for name, record in kept.items()}
     path = checkout(w, run, item)
-    count = len(screen["findings"])
+    count = counted(screens)
     folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(
         len(item.get("rounds", [])))
     folder.mkdir(parents=True, exist_ok=True)
@@ -326,16 +361,16 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
         if item["state"] in ("queued", "revise", "repair"):
             # A round's task travels with each of its turns, its repairs too: every turn is a fresh session.
             if item.get("old"):
-                task, images = rebuild_text(run, screen, item, kept[str(ui_improve.KEPT_AT)], refactor.git(
-                    path, "diff", item["old"]["base"], item["old"]["commit"])), seen(screen)
+                task, images = rebuild_text(run, screens, item, at, refactor.git(
+                    path, "diff", item["old"]["base"], item["old"]["commit"])), seen(screens)
             elif item.get("request"):
-                task = revise_text(run, screen, item, kept[str(ui_improve.KEPT_AT)])
+                task = revise_text(run, screens, item, at)
                 if item["request"]["pins"] and not item["request"].get("drawn"):
-                    run, item = put(w, run, item, request={**item["request"], "drawn": drawn(w, screen, item, folder)})
-                images = tuple(map(Path, item["request"].get("drawn") or (item["shots"][str(s)]
-                                                                           for s in ui_improve.SEEN)))
+                    run, item = put(w, run, item, request={**item["request"], "drawn": drawn(w, screens, item, folder)})
+                images = tuple(map(Path, item["request"].get("drawn") or (
+                    v["shots"][str(s)] for v in views(item, screens).values() for s in ui_improve.SEEN)))
             else:
-                task, images = build_text(run, screen, item, kept[str(ui_improve.KEPT_AT)]), seen(screen)
+                task, images = build_text(run, screens, item, at), seen(screens)
             value = ui_improve.asked(w, run, f"build {item['id']}",
                                      task + (repair_text(item) if item["state"] == "repair" else ""),
                                      "ui-candidate", lambda v: candidate_shape(v, count), images, where=path,
@@ -349,24 +384,34 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                 continue
             run, item = put(w, run, item, state="built", commit=head, branch=branch_of(w.rid, item),
                             reverted=sorted({*item.get("reverted", []), *back}), **value)
+        shot = {}
         with ui_improve.opened(w, path, run["profile"]) as take:
-            shots, found, record = take(screen, lambda width: folder / f"{width}.png")
-        gone = list(dict.fromkeys(p for width in ui_improve.WIDTHS
-                                  for p in ui_improve.lost(kept[str(width)], record[str(width)])))
+            for n, s in enumerate(screens):   # the first screen's pictures where one screen's always were
+                sub = folder if n == 0 else folder / f"screen-{n + 1}"
+                sub.mkdir(exist_ok=True)
+                shot[s["name"]] = take(s, lambda width, sub=sub: sub / f"{width}.png")
+        many = len(screens) > 1
+        gone = list(dict.fromkeys((f"`{name}` " if many else "") + p for name, (_, _, record) in shot.items()
+                                  for width in ui_improve.WIDTHS
+                                  for p in ui_improve.lost(kept[name][str(width)], record[str(width)])))
         if gone:
             run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1,
                             problems=[f"지켜야 할 것을 잃었다: {p}" for p in gone])
             continue
         changes = refactor.git(path, "diff", "--name-status", "--find-renames", run["base"], "HEAD").splitlines()
-        done = {"shots": shots, "findings": found, "files": [line.split("\t")[-1] for line in changes],
+        each = {name: {"shots": shots, "findings": found,
+                       "kept": {k: len(v) for k, v in record[str(ui_improve.KEPT_AT)].items()}}
+                for name, (shots, found, record) in shot.items()}
+        top = each[screens[0]["name"]]   # the first screen's, at the top, where a card from before reads them
+        done = {"shots": top["shots"], "findings": top["findings"], "views": each,
+                "files": [line.split("\t")[-1] for line in changes],
                 "structural": [line.replace("\t", " ") for line in changes if line[:1] in "ADR"]}
         # Each round is a checkpoint: its commit, its shots and what it was asked, kept for the card.
         rounds = [*item.get("rounds", []), {"n": len(item.get("rounds", [])), "commit": item["commit"],
                                             "summary": item["summary"], "label": item.get("label", ""),
                                             "answers": item["answers"],
                                             "request": item.get("request"), **done}]
-        run, item = put(w, run, item, state="done", problems=[], rounds=rounds, old=None, **done,
-                        kept={k: len(v) for k, v in record[str(ui_improve.KEPT_AT)].items()})
+        run, item = put(w, run, item, state="done", problems=[], rounds=rounds, old=None, **done, kept=top["kept"])
     from . import ui_live   # it reads this module's records
 
     if not ui_live.held(w.rid, item["id"]):   # a live dev server runs from it; it removes the worktree as it stops
@@ -380,7 +425,8 @@ ui_improve.PHASES.update(identity=identified, build=built)
 # -- The routes ----------------------------------------------------------------
 
 class Pick(BaseModel):
-    screen: str
+    screens: list[str] = []
+    screen: str = ""   # one, as a card from before several could be picked sends it
     depth: str = "polish"
 
 
@@ -398,6 +444,7 @@ class Pin(BaseModel):
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
     note: str = ""
+    screen: str = ""   # which picked screen's picture; empty is the first
 
 
 class Revision(BaseModel):
@@ -443,17 +490,19 @@ def finished(repo: Path, rid: str, cid: int) -> tuple[dict, dict]:
 
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates")
 def start(rid: str, body: Pick) -> dict:
-    """Three candidates for one screen of a finished diagnosis, at one depth."""
+    """Candidates for the picked screens of a finished diagnosis, changed together, at one depth."""
 
     repo = current_repo()
+    names = body.screens or [body.screen]
     with ui_improve._files:
         run = ready(repo, rid)
         if run.get("candidates"):
             raise HTTPException(409, "이 진단에는 이미 후보가 있다")
-        if body.screen not in {s["name"] for s in run["screens"]} or body.depth not in DEPTHS:
-            raise HTTPException(400, "진단한 화면과 polish·restyle·full 가운데 하나를 골라라")
+        if not names or len(set(names)) != len(names) or not set(names) <= {s["name"] for s in run["screens"]} \
+                or body.depth not in DEPTHS:
+            raise HTTPException(400, "진단한 화면 하나 이상과 polish·restyle·full 가운데 하나를 골라라")
         run = ui_improve.update(repo.name, rid, state="stopped", phase="identity", stopped=None,
-                                candidates={"screen": body.screen, "depth": body.depth, "identity": "", "items": []})
+                                candidates={"screens": names, "depth": body.depth, "identity": "", "items": []})
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
 
@@ -514,7 +563,8 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
             raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 고친다")
         if not body.text.strip() and not body.pins:
             raise HTTPException(400, "요청 글을 적거나 그림에 핀을 찍어라")
-        if any(p.width not in ui_improve.WIDTHS for p in body.pins):
+        if any(p.width not in ui_improve.WIDTHS or p.screen and p.screen not in ui_improve.picked(run)
+               for p in body.pins):
             raise HTTPException(400, "핀은 찍은 폭의 그림 위에 있어야 한다")
         request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins]}
         item = {**item, "state": "revise", "from": item["commit"], "request": request, "problems": []}
