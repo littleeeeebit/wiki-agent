@@ -1100,7 +1100,8 @@ def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
     if run.halt.is_set():   # the work pane stopped this turn: its answer is not judged, and nothing is retried
         raise Halted()
     end = next((e for e in reversed(run.events) if e["kind"] in ("done", "error")), None)
-    failure = next((e for e in run.events if e["kind"] == "error" or (e.get("meta") or {}).get("error")), None)
+    failure = next((e for e in run.events if e["kind"] == "error" or
+                    (e["kind"] == "done" and (e.get("meta") or {}).get("error"))), None)
     answered = (failure.get("meta") or {}).get("answer") or "" if failure else ""
     if answered.strip() and work.REFUSED.search(failure["text"] or ""):
         # The provider cut a response: what the turn went on to answer is the caller's to judge, and
