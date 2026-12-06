@@ -289,9 +289,11 @@ def kept_out(root: Path) -> str:
     """The exclude pathspec for the Cargo build folder handed on under `root`. Git refuses an `add` whose pathspec
     names an ignored folder by its literal start, an exclude included, and most projects ignore `target`
     (video-translate-overlay-2, 2026-12-06): `[t]arget` starts it with a class instead, and the root's own glob
-    characters are made literal."""
+    characters are made literal (a backslash, a POSIX name may hold one, quotes the next character to git)."""
 
-    prefix = re.sub(r"([\[*?])", r"[\1]", (root / "target").as_posix()[:-len("target")])
+    # A class for `[ * ?` (Git for Windows reads a backslash in a pathspec as a separator), a doubled backslash for one.
+    prefix = re.sub(r"[\[*?\\]", lambda m: "\\\\" if m[0] == "\\" else f"[{m[0]}]",
+                    (root / "target").as_posix()[:-len("target")])
     return f":(exclude,glob){prefix}[t]arget/**"
 
 
