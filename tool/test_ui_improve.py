@@ -265,8 +265,13 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
          patch.object(main_app.query, "current_repo", return_value=repo), \
          patch.object(ui_improve, "current_repo", return_value=repo):
-        first = web.post("/api/ui/runs", json={"request_id": "run-0001"}).json()
+        for role in ({"model": "", "effort": "high"}, {"model": "fable; rm", "effort": "high"},
+                     {"model": "fable", "effort": "High!"}):   # the card's model is named and runnable
+            assert web.post("/api/ui/runs", json={"request_id": "run-0009", "role": role}).status_code == 400
+        first = web.post("/api/ui/runs", json={"request_id": "run-0001",
+                                               "role": {"model": " fable ", "effort": "high"}}).json()
         assert first["phase"] == "base" and launch.call_count == 1
+        assert first["role"] == {"model": "fable", "effort": "high"}   # every turn of the run takes it
         ui_improve.update(repo.name, "run-0001", state="waiting", phase="confirm")
         assert web.post("/api/ui/runs", json={"request_id": "run-0001"}).json()["id"] == "run-0001"   # the same request
         assert web.post("/api/ui/runs", json={"request_id": "run-0002"}).status_code == 409
