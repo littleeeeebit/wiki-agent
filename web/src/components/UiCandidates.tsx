@@ -3,6 +3,7 @@ import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Questions } from '@/components/Questions'
 import { LiveView, type Variants } from '@/components/UiLive'
+import { RATIOS, PC, RatioTabs, brokenAt } from '@/components/UiRatio'
 import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
 import { useLive, type Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
@@ -41,7 +42,6 @@ const STATE: Record<Item['state'], string> = { queued: '차례 기다림', built
   revise: '요청대로 고치는 중', restore: '지난 회차로 돌아가는 중', rebuild: '최신 기준으로 옮기는 중',
   variants: '고른 요소의 변형을 만드는 중', done: '완료',
   dropped: '버림' }
-const SHOWN = 1440   // the width a question's previews compare at
 const TIERS: [Tier, string][] = [['floor', '바닥 기준'], ['reflex', '생성형 기본값'], ['finish', '마감']]
 
 /** One plain line for the person, the agent's long text folded under it. */
@@ -90,8 +90,8 @@ export function CandidateStart({ screens, working, onAct, runId }: {
 }
 
 /** The picked screens' identity and their candidates, each before and after at the same width. */
-export function CandidateList({ runId, done, candidates, screens, widths, working, onAct, t, korean, stale, task }: {
-  runId: string; done: boolean; candidates: Candidates; screens: Screen[]; widths: number[]; working: boolean
+export function CandidateList({ runId, done, candidates, screens, working, onAct, t, korean, stale, task }: {
+  runId: string; done: boolean; candidates: Candidates; screens: Screen[]; working: boolean
   onAct: Act; t: (s: string) => string; korean: boolean; stale?: { tip: string; files: string[] }; task?: string
 }) {
   const unused = Object.keys(PRESET).filter((p) => !candidates.items.some((i) => i.preset === p))
@@ -135,12 +135,12 @@ export function CandidateList({ runId, done, candidates, screens, widths, workin
       <Questions korean={korean} disabled={working} allowCustom={false} questions={[{
         header: '후보 고르기', question: '어느 후보로 갈까? 고른 후보의 카드에서 그림에 핀을 찍어 고치거나 채택한다.',
         options: kept.map((i) => ({ label: `후보 ${i.id} · ${PRESET[i.preset] ?? i.preset}`,
-          description: i.label || i.summary || '', preview: screens.flatMap((s) => [
-            picture(s.shots[String(SHOWN)], `${s.name} 전 · ${SHOWN}px`),
-            picture(viewOf(i, s.name, screens[0].name)?.shots?.[String(SHOWN)], `${s.name} 후 · ${SHOWN}px`)]).join(' ') })) }]}
+          description: i.label || i.summary || '', preview: screens.flatMap((s) => RATIOS.flatMap(([w, ratio]) => [
+            picture(s.shots[String(w)], `${s.name} 전 · ${ratio}`),
+            picture(viewOf(i, s.name, screens[0].name)?.shots?.[String(w)], `${s.name} 후 · ${ratio}`)])).join(' ') })) }]}
         onSubmit={(_, picks) => setFocus(kept[picks[0]?.[0] ?? -1]?.id ?? null)} />
     </div>}
-    {candidates.items.map((item) => <CandidateCard key={item.id} item={item} screens={screens} widths={widths} t={t}
+    {candidates.items.map((item) => <CandidateCard key={item.id} item={item} screens={screens} t={t}
       focused={finished && focus === item.id} open={open} working={working}
       live={live.rid === runId && live.cid === item.id && live.state !== 'off' ? live : null}
       onLive={(on) => onLive(on ? `/api/ui/runs/${runId}/candidates/${item.id}/live` : '/api/ui/live/stop')}
@@ -148,11 +148,11 @@ export function CandidateList({ runId, done, candidates, screens, widths, workin
   </section>
 }
 
-function CandidateCard({ item, screens, widths, t, focused, open, working, live, onLive, act }: {
-  item: Item; screens: Screen[]; widths: number[]; t: (s: string) => string; focused: boolean; open: boolean
+function CandidateCard({ item, screens, t, focused, open, working, live, onLive, act }: {
+  item: Item; screens: Screen[]; t: (s: string) => string; focused: boolean; open: boolean
   working: boolean; live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => void
 }) {
-  const [width, setWidth] = useState(widths.includes(SHOWN) ? SHOWN : widths[0])
+  const [width, setWidth] = useState(PC)
   const [pins, setPins] = useState<Pin[]>([])
   const rounds = item.rounds ?? []
   const [picked, setPicked] = useState<number | null>(null)   // a round's number; none is the latest
@@ -212,17 +212,14 @@ function CandidateCard({ item, screens, widths, t, focused, open, working, live,
         className={cn('rounded-md border px-2 py-1 text-[11.5px]',
           s === screen ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{t(s.name)}</button>)}
     </div>}
-    {here && <LiveView key={screen.name} live={here} widths={widths} width={width} setWidth={setWidth} size={screen.size}
+    {here && <LiveView key={screen.name} live={here} width={width} setWidth={setWidth} size={screen.size}
       onStop={() => onLive(false)}
       before={pictured(pair[0])} variants={item.variants} making={item.state === 'variants'} working={working}
       act={acted} t={t} />}
     {item.state === 'done' && shown.shots && <>
       {!framed && <>
-        <div role="tablist" aria-label="화면 폭" className="mt-2 flex flex-wrap gap-1">
-          {widths.map((w) => <button key={w} type="button" role="tab" aria-selected={w === width} onClick={() => setWidth(w)}
-            className={cn('rounded-md border px-2 py-1 font-mono text-[11.5px]',
-              w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{w}</button>)}
-        </div>
+        {!screen.size && <RatioTabs width={width} setWidth={setWidth}
+          broken={brokenAt(view?.findings ?? [], view?.shots)} />}
         <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
           {pair.map((one) => <div key={one[0]}>{pictured(one)}</div>)}
         </div>

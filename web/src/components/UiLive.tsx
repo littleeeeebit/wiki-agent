@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Btn } from '@/components/Modal'
+import { RatioTabs } from '@/components/UiRatio'
 import type { Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
 
@@ -14,8 +15,8 @@ export type Variants = { element: Element; move: string; text: string; shown: nu
 
 /** Before, and the running screen at the same width, scaled to the card; an element picked on it, and its
  * variants. */
-export function LiveView({ live, widths, width, setWidth, size, before, onStop, variants, making, working, act, t }: {
-  live: Live; widths: number[]; width: number; setWidth: (w: number) => void; before: ReactNode; onStop: () => void
+export function LiveView({ live, width, setWidth, size, before, onStop, variants, making, working, act, t }: {
+  live: Live; width: number; setWidth: (w: number) => void; before: ReactNode; onStop: () => void
   size?: [number, number]   // a window its host sizes: that size, not the width tabs
   variants?: Variants | null; making: boolean; working: boolean; act: (tail: string, body?: unknown) => void
   t: (s: string) => string
@@ -85,11 +86,7 @@ export function LiveView({ live, widths, width, setWidth, size, before, onStop, 
       </>}
     </div>}
     {live.state === 'ready' && live.url && <>
-      {!size && <div role="tablist" aria-label="실시간 화면 폭" className="mt-2 flex flex-wrap gap-1">
-        {widths.map((w) => <button key={w} type="button" role="tab" aria-selected={w === width} onClick={() => setWidth(w)}
-          className={cn('rounded-md border px-2 py-1 font-mono text-[11.5px]',
-            w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{w}</button>)}
-      </div>}
+      {!size && <RatioTabs width={width} setWidth={setWidth} />}
       <div className="mt-2 grid grid-cols-2 gap-2">
         <div>{before}</div>
         <Frame url={live.url} width={size?.[0] ?? width} height={size?.[1] ?? VIEWPORT} frame={frame} />
