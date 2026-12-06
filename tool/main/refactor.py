@@ -125,6 +125,7 @@ class Worker:
     def __init__(self, repo: Path, run: dict) -> None:
         self.repo, self.rid = repo, run["id"]
         self.halt = threading.Event()
+        self.thread: threading.Thread | None = None
         self.base = dict(run["spent"])
         self.budget = Budget(seconds=None, calls=None, candidates=0, cancel=self.halt)
         self.unknown = self.base.get("unknown", False)
@@ -255,6 +256,11 @@ def drive(w: Worker) -> None:
                 raise Stop("cancelled")
             w.home.PHASES[run["phase"]](w, run)
     except Stop as stop:
+        if stop.reason == "cancelled":
+            if runtime.stopping.is_set():
+                stop = Stop("restart", "서버가 다시 시작됐다 — [재개] 로 잇는다")
+            elif not stop.detail:
+                stop = Stop("cancelled", "사람이 멈췄다")
         w.ended(stop)
         w.note(state="stopped", stopped={"reason": stop.reason, "detail": stop.detail, "ts": time.time()})
     except Exception as exc:  # a broken worker still owes the run a reason
@@ -275,15 +281,20 @@ def launch(repo: Path, run: dict, make: type[Worker] = Worker) -> None:
         if (repo.name, run["id"]) in w.home._workers:
             raise HTTPException(409, w.busy)
         w.home._workers[(repo.name, run["id"])] = w
-    w.note(state="running", stopped=None)
-    threading.Thread(target=drive, args=(w,), daemon=True).start()
+        w.note(state="running", stopped=None)
+        w.thread = threading.Thread(target=drive, args=(w,), daemon=True)
+        w.thread.start()
 
 
-def close_all() -> None:
+def close_all(wait: bool = True) -> list[threading.Thread]:
     with _lock:
         workers = list(_workers.values())
     for w in workers:
         w.cancel()
+    threads = [w.thread for w in workers if w.thread is not None and w.thread is not threading.current_thread()]
+    for thread in threads if wait else []:
+        thread.join()
+    return threads
 
 
 def recover() -> None:

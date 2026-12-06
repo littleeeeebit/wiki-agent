@@ -514,6 +514,7 @@ def test_a_cancelled_survey_stops_and_resumes_from_its_phase(surveyed, monkeypat
     gate.set()
     run = settled(api, rid)
     assert run["state"] == "stopped" and run["stopped"]["reason"] == "cancelled" and not Host.made
+    assert run["stopped"]["detail"]
     api.post(f"/api/refactors/{rid}/resume")
     assert settled(api, rid)["state"] == "done"
 

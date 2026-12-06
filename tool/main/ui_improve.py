@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from pathlib import Path, PureWindowsPath
@@ -305,20 +306,51 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[di
     return kept, list(dict.fromkeys(errors)), wide
 
 
-def detected(where: Path, url: str, width: int, height: int = HEIGHT) -> list[dict]:
+def detected(where: Path, url: str, width: int, height: int = HEIGHT,
+             halt: threading.Event | None = None) -> list[dict]:
     """`impeccable detect` on the rendered page at `width`, run from the base worktree so the project's own
     DESIGN.md and detector ignores apply. Exit 2 means findings; anything else but 0 is a scan that failed."""
 
+    if halt is not None and halt.is_set():
+        raise refactor.Stop("cancelled")
     npx = shutil.which("npx")
     if not npx:
         raise refactor.Stop("detect", "Node 의 `npx` 가 없어 Impeccable 검사를 돌리지 못했다 — Node 18.19 이상을 깔아라")
     argv = [npx, "--yes", IMPECCABLE, "detect", "--json", "--viewport", f"{width}x{height}", url]
-    try:
-        done = subprocess.run(argv, cwd=where, env={**os.environ, "DO_NOT_TRACK": "1"}, capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=DETECT_SECONDS,
-                              **process.background_options())
-    except subprocess.TimeoutExpired as exc:
-        raise refactor.Stop("detect", f"Impeccable 검사가 {DETECT_SECONDS}초 안에 끝나지 않았다 — {url}") from exc
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, \
+         tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
+        proc = subprocess.Popen(argv, cwd=where, env={**os.environ, "DO_NOT_TRACK": "1"}, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=err, start_new_session=os.name != "nt",
+                                **{**process.background_options(), "creationflags":
+                                   process.background_options().get("creationflags", 0) | process.SUSPENDED})
+        job = None
+        try:
+            job = process.contained(proc)
+            if not job:
+                raise refactor.Stop("detect", "Impeccable 검사의 프로세스 트리를 맡지 못해 실행하지 않았다")
+            process.resumed(proc)
+            deadline = time.monotonic() + DETECT_SECONDS
+            while True:
+                if halt is not None and halt.is_set():
+                    raise refactor.Stop("cancelled")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise refactor.Stop("detect", f"Impeccable 검사가 {DETECT_SECONDS}초 안에 끝나지 않았다 — {url}")
+                try:
+                    proc.wait(timeout=min(0.1, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            if halt is not None and halt.is_set():
+                raise refactor.Stop("cancelled")
+            out.seek(0)
+            err.seek(0)
+            done = subprocess.CompletedProcess(argv, proc.returncode, out.read(), err.read())
+        finally:
+            process.terminated(job)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
     try:
         found = json.loads(done.stdout or "[]") if done.returncode in (0, 2) else None
     except ValueError:
@@ -561,7 +593,7 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture) -> tup
                           "what": "가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)"})
         w.phase = f"detect {route['path']} {width}"
         # ponytail: the detector loads the path itself, so it judges a `ready` screen before its script runs
-        found += detected(path, url + route["path"], *viewport(route, width))
+        found += detected(path, url + route["path"], *viewport(route, width), halt=w.halt)
     return shots, merged(found), kept
 
 
@@ -619,9 +651,15 @@ def launch(repo: Path, run: dict) -> None:
     refactor.launch(repo, run, Worker)
 
 
-def close_all() -> None:
-    for w in list(_workers.values()):   # a copy: each worker leaves the table as it ends
+def close_all(wait: bool = True) -> list[threading.Thread]:
+    with _lock:
+        workers = list(_workers.values())
+    for w in workers:
         w.cancel()
+    threads = [w.thread for w in workers if w.thread is not None and w.thread is not threading.current_thread()]
+    for thread in threads if wait else []:
+        thread.join()
+    return threads
 
 
 def recover() -> None:
