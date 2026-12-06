@@ -1,8 +1,9 @@
 """Official Google Colab CLI runner over WSL for remote GPU/high-RAM oneshot measurements.
 
-Runs ephemeral Colab sessions (`new -> upload -> install -> exec -> download -> stop`) via
-`wsl.exe -d <distro> -- <colab_bin> ...` without shell-quoting hazards or stdin hangs, and
-always tears down the session in `finally` so Colab compute units are never leaked.
+Runs ephemeral Colab sessions (`new -> drivemount -> upload -> install -> exec -> download -> stop`) via
+`wsl.exe -d <distro> -- <colab_bin> ...` without shell-quoting hazards or stdin hangs, fails fast with clear
+diagnostics on external capacity/quota/Drive-auth blocks, and always tears down the session in `finally`
+so Colab compute units are never leaked.
 """
 
 from __future__ import annotations
@@ -15,19 +16,36 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 
 DEFAULT_DISTRO = "Ubuntu-24.04"
 DEFAULT_GPU = "L4"
+DEFAULT_FALLBACK_GPUS = {"L4": ("A100",), "A100": ("L4",)}
 DEFAULT_DRIVE_MOUNT = "/content/drive"
 DEFAULT_DRIVE_CACHE = "/content/drive/MyDrive/wiki-agent-models"
+ALLOC_DEADLINE_S = 180.0
+ALLOC_ATTEMPT_TIMEOUT_S = 50.0
+ALLOC_MAX_ATTEMPTS = 2
+ALLOC_RETRY_DELAY_S = 2.0
 HIGH_MEM_GPUS = frozenset({"T4", "A100", "H100", "G4"})   # L4 and TPUs have a single shape (`colab new --help`)
 AUTH_HINT = (
     "Colab CLI 인증이 필요합니다. 터미널에서 아래 명령을 한 번 실행해 Google 계정 로그인을 완료하세요:\n"
     "  wsl -d {distro} -- {colab_bin} usage"
 )
+DRIVE_AUTH_HINT = (
+    "Google Drive 마운트 최초 권한 승인이 필요합니다. 터미널에서 아래 명령을 한 번 실행해 브라우저에서 Drive 접근을 승인한 뒤 Enter를 누르세요:\n"
+    "  wsl -d {distro} -- bash -lc 'S=drive-auth && {colab_bin} new -s \"$S\" && {colab_bin} drivemount -s \"$S\" {mount} && {colab_bin} stop -s \"$S\"'"
+)
 _OAUTH_PROMPT = re.compile(r"To authorize colab-cli|Enter the authorization code|accounts\.google\.com/o/oauth2", re.I)
+_DRIVE_AUTH_PROMPT = re.compile(
+    r"REQUIRED:\s*Google Drive Authorization needed|Press Enter after you have granted access|unauthorized_redirect_uri",
+    re.I,
+)
+_DRIVE_ABORT = re.compile(r"Press Enter after you have granted access", re.I)
+_RETRYABLE_ALLOC = re.compile(r"Response:\s*50[234]\b|Error 50[234]\b|50[234]\s+Service Unavailable|ReadTimeout|timed out", re.I)
 
 
 def to_wsl_path(path: str | Path) -> str:
@@ -91,32 +109,101 @@ def env_vars() -> dict[str, str]:
     return out
 
 
-def _base_cmd(info: dict[str, str]) -> list[str]:
+def _base_cmd(info: dict[str, str], env_overrides: dict[str, str] | None = None) -> list[str]:
     if info["mode"] == "wsl":
-        return [info["wsl"], "-d", info["distro"], "--", info["colab_bin"]]
+        prefix = ["env", *(f"{k}={v}" for k, v in (env_overrides or {}).items())] if env_overrides else []
+        return [info["wsl"], "-d", info["distro"], "--", *prefix, info["colab_bin"]]
     return [info["colab_bin"]]
 
 
-def _run_cli(info: dict[str, str], args: list[str], *, timeout: float | None = 120,
-             stream: bool = False) -> subprocess.CompletedProcess:
-    cmd = [*_base_cmd(info), *args]
-    if not stream:
+def _subprocess_env(info: dict[str, str], env_overrides: dict[str, str] | None = None) -> dict[str, str] | None:
+    if info["mode"] == "wsl":
+        # Strip WSLENV so host HTTP_PROXY/HTTPS_PROXY (e.g. netcap loopback proxy) cannot leak into WSL.
+        if "WSLENV" not in os.environ:
+            return None
+        return {k: v for k, v in os.environ.items() if k.upper() != "WSLENV"}
+    return {**os.environ, **env_overrides} if env_overrides else None
+
+
+def _run_cli(
+    info: dict[str, str],
+    args: list[str],
+    *,
+    timeout: float | None = 120,
+    stream: bool = False,
+    env_overrides: dict[str, str] | None = None,
+    abort_pattern: re.Pattern[str] | None = None,
+) -> subprocess.CompletedProcess:
+    cmd = [*_base_cmd(info, env_overrides), *args]
+    sub_env = _subprocess_env(info, env_overrides)
+    if not stream and abort_pattern is None:
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              stdin=subprocess.DEVNULL, timeout=timeout)
+                              stdin=subprocess.DEVNULL, timeout=timeout, env=sub_env)
     lines: list[str] = []
+    aborted = False
+    timed_out = False
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                          encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL) as proc:
+                          encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=sub_env) as proc:
         assert proc.stdout is not None
-        for line in proc.stdout:
-            lines.append(line)
-            sys.stdout.write(line)
-            sys.stdout.flush()
-        code = proc.wait(timeout=timeout)
-    return subprocess.CompletedProcess(cmd, code, "".join(lines), "")
+        timer = None
+        if timeout is not None:
+            def _kill():
+                nonlocal timed_out
+                timed_out = True
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            timer = threading.Timer(timeout, _kill)
+            timer.daemon = True
+            timer.start()
+        try:
+            for line in proc.stdout:
+                lines.append(line)
+                if stream:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                if abort_pattern is not None and abort_pattern.search(line):
+                    aborted = True
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    break
+            code = proc.wait(timeout=15)
+        finally:
+            if timer is not None:
+                timer.cancel()
+    output = "".join(lines)
+    if timed_out and not aborted:
+        raise subprocess.TimeoutExpired(cmd, timeout or 0, output=output)
+    return subprocess.CompletedProcess(cmd, -99 if aborted else code, output, "")
 
 
 def _needs_auth(text: str) -> bool:
     return bool(_OAUTH_PROMPT.search(text or ""))
+
+
+def _summary_lines(text: str, limit: int = 400) -> str:
+    kept = [
+        line.strip() for line in (text or "").splitlines()
+        if line.strip() and "keyring.backend - DEBUG" not in line and not line.strip().startswith(("<", "}", "*{"))
+    ]
+    return "\n".join(kept[-8:])[-limit:]
+
+
+def _diagnose_allocation_error(text: str, gpu: str, *, timed_out: bool = False) -> str:
+    if _needs_auth(text):
+        return "Colab OAuth 인증이 만료되었거나 필요합니다."
+    if re.search(r"TooManyAssignments|Response:\s*412\b|412\s+Precondition", text, re.I):
+        return f"Colab 동시 활성 세션 한도 초과(HTTP 412 TooManyAssignments)로 {gpu} 세션을 할당할 수 없습니다."
+    if re.search(r"Response:\s*50[234]\b|Error 50[234]\b|50[234]\s+Service Unavailable", text, re.I):
+        return f"Colab 외부 백엔드/GPU 용량 일시 불가(HTTP 503 Service Unavailable)로 {gpu} 세션 할당이 거부되었습니다."
+    if re.search(r"Response:\s*403\b|Forbidden|ineligible|compute units|quota", text, re.I):
+        return f"Colab 계정 권한·구독 등급 또는 컴퓨트 유닛 한도로 {gpu} 세션을 할당할 수 없습니다."
+    if timed_out:
+        return f"Colab {gpu} 세션 할당 응답이 제한 시간 내에 오지 않았습니다."
+    return f"Colab {gpu} 세션 할당 실패"
 
 
 def check_auth(info: dict[str, str] | None = None) -> tuple[bool, str]:
@@ -149,6 +236,98 @@ def _parse_mapping(items: list[str]) -> list[tuple[str, str]]:
     return out
 
 
+def _stop_session(info: dict[str, str], session: str) -> None:
+    try:
+        _run_cli(info, ["stop", "-s", session], timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _allocate_session(
+    info: dict[str, str],
+    gpu_upper: str,
+    high_mem: bool,
+    *,
+    fallback_gpus: tuple[str, ...] = (),
+    deadline_s: float = ALLOC_DEADLINE_S,
+) -> tuple[str, str]:
+    """Allocate a fresh Colab session within `deadline_s`, retrying transient 503s with a fresh session/nbh."""
+
+    started = time.monotonic()
+    last_error = ""
+    candidates = [gpu_upper, *(g.strip().upper() for g in fallback_gpus if g.strip() and g.strip().upper() != gpu_upper)]
+    for idx, candidate in enumerate(candidates):
+        gpu_label = candidate or "CPU"
+        attempts = ALLOC_MAX_ATTEMPTS if idx == 0 else 1
+        for attempt in range(1, attempts + 1):
+            remaining = deadline_s - (time.monotonic() - started)
+            if remaining < 5.0:
+                break
+            session = f"wiki-{uuid.uuid4().hex[:10]}"
+            new_args = ["--logtostderr", "new", "-s", session]
+            if candidate:
+                new_args += ["--gpu", candidate]
+            if high_mem and (not candidate or candidate in HIGH_MEM_GPUS):
+                new_args.append("--high-mem")
+            try:
+                created = _run_cli(
+                    info,
+                    new_args,
+                    timeout=min(ALLOC_ATTEMPT_TIMEOUT_S, remaining),
+                    env_overrides={"COLAB_CLI_ASSIGN_RETRIES": "0"},
+                )
+                combined = (created.stdout or "") + "\n" + (created.stderr or "")
+                if created.returncode == 0:
+                    return session, gpu_label
+                _stop_session(info, session)
+                if _needs_auth(combined):
+                    raise RuntimeError(AUTH_HINT.format(distro=info["distro"] or DEFAULT_DISTRO, colab_bin=info["colab_bin"]))
+                diagnosis = _diagnose_allocation_error(combined, gpu_label)
+                detail = _summary_lines(combined)
+                last_error = f"{diagnosis} (시도 {attempt}/{attempts}, {time.monotonic() - started:.1f}s 경과)\n{detail}".strip()
+                if not _RETRYABLE_ALLOC.search(combined):
+                    raise RuntimeError(f"colab new 실패: {last_error}")
+            except subprocess.TimeoutExpired as exc:
+                _stop_session(info, session)
+                captured = (exc.output or "") if isinstance(exc.output, str) else ""
+                if isinstance(exc.stderr, str):
+                    captured += "\n" + exc.stderr
+                diagnosis = _diagnose_allocation_error(captured, gpu_label, timed_out=True)
+                detail = _summary_lines(captured)
+                last_error = f"{diagnosis} (시도 {attempt}/{attempts}, {time.monotonic() - started:.1f}s 경과)\n{detail}".strip()
+            if time.monotonic() - started + ALLOC_RETRY_DELAY_S >= deadline_s:
+                break
+            time.sleep(ALLOC_RETRY_DELAY_S)
+    fallback = f"Colab {gpu_upper or 'CPU'} 세션 할당이 {deadline_s:.0f}초 내에 완료되지 않았습니다."
+    raise RuntimeError(f"colab new 실패: {last_error or fallback}")
+
+
+def _mount_drive(info: dict[str, str], session: str, drive_mount: str) -> None:
+    try:
+        mounted = _run_cli(
+            info,
+            ["--logtostderr", "drivemount", "-s", session, drive_mount],
+            timeout=120,
+            abort_pattern=_DRIVE_ABORT,
+        )
+    except subprocess.TimeoutExpired as exc:
+        captured = (exc.output or "") if isinstance(exc.output, str) else ""
+        if _DRIVE_AUTH_PROMPT.search(captured):
+            raise RuntimeError(DRIVE_AUTH_HINT.format(
+                distro=info["distro"] or DEFAULT_DISTRO, colab_bin=info["colab_bin"], mount=drive_mount)) from None
+        raise RuntimeError(f"colab drivemount 시간 초과: {_summary_lines(captured)}") from None
+    combined = (mounted.stdout or "") + "\n" + (mounted.stderr or "")
+    if mounted.returncode == -99 or _DRIVE_AUTH_PROMPT.search(combined):
+        hint = DRIVE_AUTH_HINT.format(
+            distro=info["distro"] or DEFAULT_DISTRO, colab_bin=info["colab_bin"], mount=drive_mount)
+        url_match = re.search(r"https://accounts\.google\.com/\S+", combined)
+        if url_match:
+            hint += f"\n(승인 URL: {url_match.group(0)})"
+        raise RuntimeError(hint)
+    if mounted.returncode:
+        raise RuntimeError(f"colab drivemount 실패: {_summary_lines(combined)}")
+
+
 def _upload_one(info: dict[str, str], session: str, local_path: str, remote_path: str) -> None:
     src = Path(local_path)
     if not src.exists():
@@ -173,6 +352,7 @@ def run_job(
     *,
     gpu: str = DEFAULT_GPU,
     high_mem: bool = True,
+    fallback_gpus: tuple[str, ...] | None = None,
     drive_mount: str | None = DEFAULT_DRIVE_MOUNT,
     model_cache: str | None = DEFAULT_DRIVE_CACHE,
     install: list[str] | None = None,
@@ -194,28 +374,14 @@ def run_job(
     if not script_path.is_file():
         raise FileNotFoundError(f"실행할 스크립트가 없습니다: {script_path}")
 
-    session = f"wiki-{uuid.uuid4().hex[:10]}"
     gpu_upper = gpu.strip().upper() if gpu else ""
-    new_args = ["new", "-s", session]
-    if gpu_upper:
-        new_args += ["--gpu", gpu_upper]
-    if high_mem and (not gpu_upper or gpu_upper in HIGH_MEM_GPUS):
-        new_args.append("--high-mem")
-
-    created = _run_cli(info, new_args, timeout=180)
-    if created.returncode:
-        combined = (created.stderr or "") + "\n" + (created.stdout or "")
-        if _needs_auth(combined):
-            raise RuntimeError(AUTH_HINT.format(distro=info["distro"] or DEFAULT_DISTRO, colab_bin=info["colab_bin"]))
-        raise RuntimeError(f"colab new 실패: {combined.strip()[-500:]}")
-
+    fallbacks = DEFAULT_FALLBACK_GPUS.get(gpu_upper, ()) if fallback_gpus is None else fallback_gpus
+    session, actual_gpu = _allocate_session(info, gpu_upper, high_mem, fallback_gpus=fallbacks)
     try:
         effective_env = dict(env or {})
         cache_dir = ""
         if drive_mount:
-            mounted = _run_cli(info, ["drivemount", "-s", session, drive_mount], timeout=180)
-            if mounted.returncode:
-                raise RuntimeError(f"colab drivemount 실패: {(mounted.stderr or mounted.stdout).strip()[-500:]}")
+            _mount_drive(info, session, drive_mount)
             cache_dir = (model_cache or DEFAULT_DRIVE_CACHE).rstrip("/")
             effective_env.setdefault("WIKI_COLAB_MODEL_CACHE", cache_dir)
             effective_env.setdefault("HF_HOME", cache_dir)
@@ -242,12 +408,9 @@ def run_job(
             raise RuntimeError(f"colab exec 실패 (exit {ran.returncode})")
         for remote_src, local_dst in downloads or ():
             _download_one(info, session, remote_src, local_dst)
-        return {"session": session, "gpu": gpu_upper or "CPU", "model_cache": cache_dir, "returncode": 0}
+        return {"session": session, "gpu": actual_gpu, "model_cache": cache_dir, "returncode": 0}
     finally:
-        try:
-            _run_cli(info, ["stop", "-s", session], timeout=60)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        _stop_session(info, session)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -259,6 +422,7 @@ def main(argv: list[str] | None = None) -> int:
     run_p = sub.add_parser("run", help="Run a script on an ephemeral Colab runtime and tear it down.")
     run_p.add_argument("--script", required=True, help="Local Python script to run remotely.")
     run_p.add_argument("--gpu", default=DEFAULT_GPU, help="GPU variant (L4, A100, T4, H100, G4, or empty for CPU).")
+    run_p.add_argument("--no-fallback-gpu", action="store_true", help="Do not fall back between L4 and A100 on HTTP 503.")
     run_p.add_argument("--no-high-mem", action="store_true", help="Do not pass --high-mem.")
     run_p.add_argument("--drive-mount", default=DEFAULT_DRIVE_MOUNT, help="Google Drive mount path (default: /content/drive).")
     run_p.add_argument("--no-drive-mount", action="store_true", help="Skip mounting Google Drive.")
@@ -283,6 +447,7 @@ def main(argv: list[str] | None = None) -> int:
         args.script,
         gpu=args.gpu,
         high_mem=not args.no_high_mem,
+        fallback_gpus=() if args.no_fallback_gpu else None,
         drive_mount=None if args.no_drive_mount else (args.drive_mount or None),
         model_cache=args.model_cache,
         install=args.install,

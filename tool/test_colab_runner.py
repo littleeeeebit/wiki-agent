@@ -26,6 +26,10 @@ def test_check_auth_detects_oauth_prompt_without_hanging(monkeypatch):
     assert "wsl -d Ubuntu-24.04 -- /home/u/.colab-venv/bin/colab usage" in detail
 
 
+def _verb(args: list[str]) -> str:
+    return args[1] if args and args[0] == "--logtostderr" else args[0]
+
+
 def test_run_job_runs_full_ephemeral_lifecycle_and_always_stops(tmp_path, monkeypatch):
     script = tmp_path / "run_h3.py"
     script.write_text("print('h3 ok')\n", encoding="utf-8")
@@ -36,8 +40,8 @@ def test_run_job_runs_full_ephemeral_lifecycle_and_always_stops(tmp_path, monkey
     calls = []
 
     def fake_run(_info, args, **kw):
-        calls.append((args, kw.get("stream", False)))
-        if args[0] == "usage":
+        calls.append((args, kw))
+        if _verb(args) == "usage":
             return subprocess.CompletedProcess(args, 0, "Balance: 100.0", "")
         return subprocess.CompletedProcess(args, 0, "ok\n", "")
 
@@ -55,13 +59,94 @@ def test_run_job_runs_full_ephemeral_lifecycle_and_always_stops(tmp_path, monkey
     )
     assert res["gpu"] == "A100" and res["returncode"] == 0
     assert res["model_cache"] == "/content/drive/MyDrive/wiki-agent-models/ad-video-maker"
-    verbs = [args[0] for args, _ in calls]
+    verbs = [_verb(args) for args, _ in calls]
     assert verbs == ["usage", "new", "drivemount", "upload", "install", "exec", "exec", "download", "stop"]
+    assert calls[1][1]["env_overrides"] == {"COLAB_CLI_ASSIGN_RETRIES": "0"}
     assert "--gpu" in calls[1][0] and "A100" in calls[1][0] and "--high-mem" in calls[1][0]
     assert calls[2][0][-1] == "/content/drive"
     assert "HF_HOME" in calls[5][0][-1] and "/content/drive/MyDrive/wiki-agent-models/ad-video-maker" in calls[5][0][-1]
-    assert calls[6][1] is True   # remote script output streams live
+    assert calls[6][1].get("stream") is True   # remote script output streams live
     assert output_file.parent.is_dir()
+
+
+def test_allocate_session_retries_transient_503_with_fresh_session_and_stops_failed_attempt(tmp_path, monkeypatch):
+    script = tmp_path / "ok.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
+    monkeypatch.setattr(colab_runner, "ALLOC_RETRY_DELAY_S", 0.0)
+    calls = []
+    seen_sessions = []
+
+    def fake_run(_info, args, **kw):
+        calls.append(args)
+        verb = _verb(args)
+        if verb == "new":
+            s = args[args.index("-s") + 1]
+            seen_sessions.append(s)
+            if len(seen_sessions) == 1:
+                return subprocess.CompletedProcess(args, 1, "", "Response: 503 Service Unavailable\n")
+        return subprocess.CompletedProcess(args, 0, "ok\n", "")
+
+    monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
+    res = colab_runner.run_job(script, gpu="L4", drive_mount=None, info=info)
+    assert res["returncode"] == 0 and len(seen_sessions) == 2 and seen_sessions[0] != seen_sessions[1]
+    assert [_verb(c) for c in calls] == ["usage", "new", "stop", "new", "exec", "stop"]
+
+
+def test_allocate_session_fails_fast_on_412_and_diagnoses_persistent_503(monkeypatch):
+    info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
+    monkeypatch.setattr(colab_runner, "ALLOC_RETRY_DELAY_S", 0.0)
+    calls = []
+
+    def fake_412(_info, args, **kw):
+        calls.append(_verb(args))
+        if _verb(args) == "new":
+            return subprocess.CompletedProcess(args, 1, "", "Response: 412 Precondition Failed\nTooManyAssignmentsError")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(colab_runner, "_run_cli", fake_412)
+    with pytest.raises(RuntimeError, match="HTTP 412 TooManyAssignments"):
+        colab_runner._allocate_session(info, "L4", False)
+    assert calls == ["new", "stop"]   # non-retryable: fails on attempt 1 and cleans up
+
+    calls.clear()
+
+    def fake_503(_info, args, **kw):
+        calls.append(_verb(args))
+        if _verb(args) == "new":
+            return subprocess.CompletedProcess(args, 1, "", "Response: 503 Service Unavailable\n")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(colab_runner, "_run_cli", fake_503)
+    with pytest.raises(RuntimeError, match="HTTP 503 Service Unavailable"):
+        colab_runner._allocate_session(info, "A100", True, fallback_gpus=("L4",))
+    assert calls == ["new", "stop", "new", "stop", "new", "stop"]
+
+
+def test_drivemount_aborts_immediately_when_drive_oauth_is_needed_and_stops_session(tmp_path, monkeypatch):
+    script = tmp_path / "run.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    info = {"mode": "wsl", "wsl": "wsl.exe", "distro": "Ubuntu-24.04", "colab_bin": "/home/u/.colab-venv/bin/colab"}
+    verbs = []
+
+    def fake_run(_info, args, **kw):
+        v = _verb(args)
+        verbs.append(v)
+        if v == "drivemount":
+            out = (
+                "[colab] REQUIRED: Google Drive Authorization needed.\n"
+                "Please visit:\n\nhttps://accounts.google.com/o/oauth2/auth?scope=drive\n"
+                "Press Enter after you have granted access... "
+            )
+            return subprocess.CompletedProcess(args, -99, out, "")
+        return subprocess.CompletedProcess(args, 0, "ok\n", "")
+
+    monkeypatch.setattr(colab_runner, "_run_cli", fake_run)
+    with pytest.raises(RuntimeError) as exc_info:
+        colab_runner.run_job(script, gpu="L4", info=info)
+    assert "Google Drive 마운트 최초 권한 승인" in str(exc_info.value)
+    assert "https://accounts.google.com/o/oauth2/auth?scope=drive" in str(exc_info.value)
+    assert verbs == ["usage", "new", "drivemount", "stop"]
 
 
 def test_run_job_omits_high_mem_for_l4_and_stops_session_on_exec_failure(tmp_path, monkeypatch):
@@ -72,7 +157,7 @@ def test_run_job_omits_high_mem_for_l4_and_stops_session_on_exec_failure(tmp_pat
 
     def fake_run(_info, args, **kw):
         calls.append(args)
-        if args[0] == "exec":
+        if _verb(args) == "exec":
             return subprocess.CompletedProcess(args, 1, "boom\n", "")
         return subprocess.CompletedProcess(args, 0, "ok\n", "")
 
@@ -80,8 +165,8 @@ def test_run_job_omits_high_mem_for_l4_and_stops_session_on_exec_failure(tmp_pat
     with pytest.raises(RuntimeError, match="colab exec 실패"):
         colab_runner.run_job(script, gpu="L4", high_mem=True, drive_mount=None, info=info)
     assert "--high-mem" not in calls[1]
-    assert all(c[0] != "drivemount" for c in calls)
-    assert calls[-1][0] == "stop"
+    assert all(_verb(c) != "drivemount" for c in calls)
+    assert _verb(calls[-1]) == "stop"
 
 
 def test_cli_status_returns_json_and_exit_code(monkeypatch, capsys):
