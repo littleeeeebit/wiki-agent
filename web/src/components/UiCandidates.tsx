@@ -218,7 +218,8 @@ function CandidateCard({ item, screens, t, focused, open, working, live, onLive,
       act={acted} t={t} />}
     {item.state === 'done' && shown.shots && <>
       {!framed && <>
-        <RatioTabs width={width} setWidth={setWidth} broken={brokenAt(view?.findings ?? [])} />
+        {!screen.size && <RatioTabs width={width} setWidth={setWidth}
+          broken={brokenAt(view?.findings ?? [], view?.shots)} />}
         <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
           {pair.map((one) => <div key={one[0]}>{pictured(one)}</div>)}
         </div>

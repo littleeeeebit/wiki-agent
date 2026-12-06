@@ -6,11 +6,14 @@ export const PC = RATIOS[0][0]
 
 type Finding = { tier: string; widths: number[] }
 
-/** Widths outside the two where a floor finding shows: each a badge that opens that width's picture. */
-export const brokenAt = (findings: Finding[]) => [...new Set(findings.filter((f) => f.tier === 'floor')
-  .flatMap((f) => f.widths))].filter((w) => !RATIOS.some(([r]) => r === w)).sort((a, b) => a - b)
+/** Shot widths outside the two where a floor finding shows, each opening that width's picture. A finding at a
+ * width with no shot (a host-sized window's detector runs at its own size) opens nothing, so it is left out. */
+export const brokenAt = (findings: Finding[], shots: Record<string, string> = {}) => [...new Set(findings
+  .filter((f) => f.tier === 'floor').flatMap((f) => f.widths))]
+  .filter((w) => !RATIOS.some(([r]) => r === w) && shots[String(w)]).sort((a, b) => a - b)
 
-/** PC and phone tabs; a width opened from a badge shows as a third tab until another is picked. */
+/** PC and phone tabs, then a tab for each broken width and for the open width when it is neither, so the width the
+ * pictures and the frame are at is always the selected tab. */
 export function RatioTabs({ width, setWidth, broken = [] }: {
   width: number; setWidth: (w: number) => void; broken?: number[]
 }) {
@@ -18,8 +21,10 @@ export function RatioTabs({ width, setWidth, broken = [] }: {
     aria-selected={w === width} onClick={() => setWidth(w)}
     className={cn('rounded-md border px-2.5 py-1 text-[12px]', warn && 'text-destructive',
       w === width ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{label}</button>
+  const stray = !RATIOS.some(([r]) => r === width) && !broken.includes(width)
   return <div role="tablist" aria-label="화면비" className="mt-2 flex flex-wrap items-center gap-1">
     {RATIOS.map(([w, label]) => tab(w, label))}
     {broken.map((w) => tab(w, `${w}px에서 깨짐`, true))}
+    {stray && tab(width, `${width}px`)}
   </div>
 }

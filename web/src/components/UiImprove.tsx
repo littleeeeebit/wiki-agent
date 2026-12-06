@@ -325,7 +325,7 @@ function ScreenReport({ screen, t }: { screen: Screen; t: (s: string) => string 
       <span className="font-mono text-faint">{screen.path}</span>
       <span className="ml-auto text-faint">{counts.map(([tier, list]) => `${TIER[tier].label} ${list.length}`).join(' · ')}</span>
     </div>
-    <RatioTabs width={width} setWidth={setWidth} broken={brokenAt(screen.findings)} />
+    {!screen.size && <RatioTabs width={width} setWidth={setWidth} broken={brokenAt(screen.findings, screen.shots)} />}
     <div role="tabpanel">{screen.shots[String(width)] &&
       <Picture src={screen.shots[String(width)]} alt={`${screen.name} · ${width}px`} />}</div>
     <p className="mt-1 text-faint">지킬 것 · {Object.entries(screen.kept).map(([k, n]) => `${KEPT[k] ?? k} ${n}`).join(' · ')}</p>
