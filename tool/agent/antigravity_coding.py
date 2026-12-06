@@ -285,6 +285,9 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             env["WIKI_PYTHON_SOURCE"] = str(python)
             env["WIKI_PYTHON_EXECUTABLE"] = str(tools / "python/python.exe")
             env["PYTHONNOUSERSITE"] = "1"
+            # Windows can deny the NUL device in an AppContainer; stream capture needs no device access.
+            options = next((key for key in env if key.upper() == "PYTEST_ADDOPTS"), "PYTEST_ADDOPTS")
+            env[options] = ("--capture=sys " + env.get(options, "")).rstrip()
         env["WIKI_COMMAND_ROOT"] = str(tree)
         env["WIKI_COMMAND_DIRECTORY"] = "Work:\\" + str(cwd.relative_to(repo))
         script = ("$ErrorActionPreference = 'Stop'; "

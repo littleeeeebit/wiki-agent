@@ -886,7 +886,7 @@ def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
 
     def run(command):
         code, output = commands.run({"write": True, "repo": str(tmp_path)}, command, tmp_path, 60,
-                                    extra_env={"WIKI_AGENT_ROLE": "build"}, permit=permit)
+                                    extra_env={"WIKI_AGENT_ROLE": "build", "pytest_addopts": "--strict-markers"}, permit=permit)
         assert code == 0, output
         return output
 
@@ -915,6 +915,7 @@ def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
         "import os\nfrom pathlib import Path\nimport example_fixture\ndef test_role(tmp_path):\n"
         "    assert example_fixture.installed and Path('empty/nested').is_dir()\n"
         "    assert os.environ['WIKI_AGENT_ROLE'] == 'build'\n"
+        "    assert '--strict-markers' in os.environ['PYTEST_ADDOPTS'].split()\n"
         "    assert 'WIKI_FIXTURE_AMBIENT' not in os.environ\n"
         "    assert not Path('ignored').exists()\n"
         "    (tmp_path / 'test').write_bytes(b'ok')\n", encoding="utf-8")
