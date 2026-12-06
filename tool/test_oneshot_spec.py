@@ -209,6 +209,70 @@ def test_several_kinds_talk_on_one_stack_and_go_on_to_the_core_design(world):
     assert handed == [(("budget", "design"), {"stage": "design"})] and not o().get("stopped")
 
 
+def pdf(text: str) -> bytes:
+    """A one-page PDF whose text layer holds `text`, or none when `text` is empty (a scan)."""
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode() if text else b""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+               b"/Resources << /Font << /F1 5 0 R >> >> >>",
+               b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    return bytes(out)
+
+
+def test_files_the_owner_names_are_read_by_the_server_and_reach_the_turn(world, tmp_path):
+    # ad-video-maker 2026-12-06: the owner named a PDF on their PC; the Gemini spec turn could not open it
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    (downloads / "타우리 버전 비교.pdf").write_bytes(pdf("Tauri 3 keeps the WebView"))
+    (downloads / "scan.pdf").write_bytes(pdf(""))
+    (downloads / "notes.md").write_text("의존성 목록", encoding="utf-8")
+    (downloads / "screen.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    said = (f'평가해줘 "{downloads / "타우리 버전 비교.pdf"}" 그리고 {downloads / "notes.md"}, {downloads / "screen.png"} '
+            f'{downloads / "scan.pdf"} {downloads / "gone.txt"}')
+    oneshot_spec.say("budget", oneshot_spec.Say(text=said))
+    files = o()["talk"][-1]["files"]
+    assert [f.get("kind") or "error" for f in files] == ["text", "text", "image", "error", "error"]
+    assert "스캔본" in files[3]["error"] and "파일이 없다" in files[4]["error"]
+    heard = []
+    with patch.object(oneshot, "ask", lambda store, role, system, text, where=None, images=(), *a, **k: heard.append(
+            (text, images)) or (fenced("oneshot-spec", {"requirements": REQS, "glossary": GLOSSARY}), {}, False)), \
+            patch.object(oneshot_spec, "handoff", lambda *a, **k: None):
+        oneshot_spec.talk("budget")
+    text, images = heard[0]
+    assert "Tauri 3 keeps the WebView" in text and "의존성 목록" in text and "스캔본" in text
+    assert len(images) == 1 and Path(images[0]).read_bytes().startswith(b"\x89PNG")
+
+
+def test_a_quoted_path_is_read_whole_and_an_unreadable_file_is_named_not_raised(tmp_path):
+    from main import oneshot_owner_files as owner_files
+    (tmp_path / "Owner's plan.txt").write_text("requested plan", encoding="utf-8")
+    (tmp_path / "draft.md.final.txt").write_text("requested final", encoding="utf-8")
+    (tmp_path / "draft.md").write_text("wrong earlier draft", encoding="utf-8")
+    (tmp_path / "broken.pdf").write_bytes(b"%PDF-1.4\ntruncated")
+    (tmp_path / "screen.gif").write_bytes(b"GIF89a")
+    run = tmp_path / "run"
+    said = " ".join(f'"{tmp_path / n}"' for n in ("Owner's plan.txt", "draft.md.final.txt", "broken.pdf", "screen.gif"))
+    files = owner_files.named(said, run)
+    assert [f.get("kind") or "error" for f in files] == ["text", "text", "error", "error"]
+    text, images = owner_files.section([{"files": files}], run)
+    assert "requested plan" in text and "requested final" in text and "wrong earlier draft" not in text
+    assert "읽을 수 있는 종류가 아니다" in files[3]["error"] and images == ()
+    # Unquoted, a refused kind ends its own path and leaves the next one whole.
+    (tmp_path / "notes.txt").write_text("required document text", encoding="utf-8")
+    files = owner_files.named(f'{tmp_path / "screen.gif"}, {tmp_path / "notes.txt"}', run)
+    assert [f.get("kind") or "error" for f in files] == ["error", "text"]
+    assert "required document text" in owner_files.section([{"files": files}], run)[0]
+
+
 def test_a_requirement_the_owner_keeps_beyond_the_kind_stops_the_run_for_good(world):
     beyond = {"requirement": "R1", "reason": "웹앱은 다른 앱 화면 위에 그릴 수 없다"}
     for bad, said in (({**beyond, "requirement": "R9"}, "`kinds_mismatch`"), ({**beyond, "reason": " "}, "`kinds_mismatch`")):
