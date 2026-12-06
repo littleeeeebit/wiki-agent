@@ -82,7 +82,7 @@ under this app's `raw/`, never written into the project during diagnosis.
 | Field | Meaning |
 | --- | --- |
 | `command` | Starts the app; `PORT` is given in its environment |
-| `routes` | The screens, each with a name, a path and, for a screen a path alone does not open, `ready`: the body of an async script run in the page before each shot, which clicks what a person would or calls what the host would |
+| `routes` | The screens, each with a name, a path and, for a screen a path alone does not open, `ready`: the body of an async script run in the page before each shot, which clicks what a person would or calls what the host would, and brings everything its screen shows by itself. A window its host sizes (a subtitle band) has `size`, `[width, height]`: it is shot once at that size and the shot stands for every width |
 | `seed` | The repository path of a JSON list of API calls in `e2e/seed.json`'s shape, sent after every start; empty when the repository keeps none |
 | `states` | `as launched` always; `empty`, `full`, `loading` and `error` only where the profile supports them |
 
@@ -92,7 +92,11 @@ seed is sent to each launch's own empty data folder, the live view's included,
 so nothing writes into the project's data. A panel opened by a button and a
 window its host fills (video-translate-overlay-2's `companion.html`, fed through
 `window.vtoReport`) are screens with a `ready` script, not notes; a script that
-throws stops the run naming the screen. `impeccable detect` loads the bare path,
+throws stops the run naming the screen. Before the person picks, every proposed
+screen is shot once as it is now, with its script, and the pick shows those
+pictures; a screen whose script or page fails shows the error instead, and an
+app that does not start shows that for the list, so the command can be fixed
+there. `impeccable detect` loads the bare path,
 so for such a screen it judges the page before its script. The app runs from a detached worktree of the base commit with a
 copy of the checkout's installed `node_modules`, so whatever the app writes
 there, a dev server's cache included, stays out of the checkout. Beside each tracked `Cargo.lock`, the worktree's
