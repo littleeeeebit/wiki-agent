@@ -298,7 +298,7 @@ def test_file_lease_token_is_verified_before_the_child_starts(tmp_path):
     marker = runtime / "fixture.txt"
     marker.write_bytes(b"private")
     executable = str((Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe").resolve(strict=True))
-    with win.launch_token(sid) as token, win.lifetime() as (name, job):
+    with win.launch_token(sid) as token:
         with win.launch_token(launch_sid()) as peer:
             for path in (runtime, marker):
                 with win.handle(path) as handle:
@@ -310,19 +310,22 @@ def test_file_lease_token_is_verified_before_the_child_starts(tmp_path):
         with pytest.raises(RecoveryError):
             win.check_launch_token(token, sid, low_candidate=True)
         arguments = [executable, "fixture path with spaces", 'embedded"quote', ""]
-        with win.handle(marker) as wrong, pytest.raises(RecoveryError, match="image differs"), win.suspended(
-                token, sid, job, arguments, runtime, dict(os.environ), image=wrong):
-            pytest.fail("A different executable passed image admission")
-        assert win.job_empty(name)
-        with win.handle(executable, access=0x80) as image, win.suspended(
-                token, sid, job, arguments, runtime, dict(os.environ), image=image) as (child, streams):
-            assert child.pid and len(streams) == 3
-            with pytest.raises(RecoveryError, match="differs from the selected invocation"):
-                win.check_command_line(child.process, arguments[:-1])
-            with win.handle(marker, access=0x80) as wrong_image, pytest.raises(RecoveryError, match="image differs"):
-                win.check_process_image(child.process, wrong_image)
-            assert not win.job_empty(name)
-        assert win.job_empty(name)
+        # Rejected admission retires its job; the next launch needs a fresh lifetime.
+        with win.lifetime() as (name, job):
+            with win.handle(marker) as wrong, pytest.raises(RecoveryError, match="image differs"), win.suspended(
+                    token, sid, job, arguments, runtime, dict(os.environ), image=wrong):
+                pytest.fail("A different executable passed image admission")
+            assert win.job_empty(name)
+        with win.lifetime() as (name, job):
+            with win.handle(executable, access=0x80) as image, win.suspended(
+                    token, sid, job, arguments, runtime, dict(os.environ), image=image) as (child, streams):
+                assert child.pid and len(streams) == 3
+                with pytest.raises(RecoveryError, match="differs from the selected invocation"):
+                    win.check_command_line(child.process, arguments[:-1])
+                with win.handle(marker, access=0x80) as wrong_image, pytest.raises(RecoveryError, match="image differs"):
+                    win.check_process_image(child.process, wrong_image)
+                assert not win.job_empty(name)
+            assert win.job_empty(name)
 
 
 def test_low_launch_token_refuses_process_and_thread_rights_before_use(process_probe):
