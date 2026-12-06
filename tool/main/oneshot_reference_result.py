@@ -89,6 +89,9 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
             or build.get("candidate_id") != candidate):
         raise ValueError("현재 빌드와 일치하는 서버의 T156 거부 기록이 필요합니다")
     if (ran := build.get("build_id")) != (now := diagnostic.build_id(path)):   # vtuber-ko-dub 2026-12-06
+        if done := diagnosed(app / "agent/results/background-repair/gate", path, pins, now):
+            raise ValueError(f"지금 소스의 T156 진단은 이미 실행됐습니다 ({done}) — 같은 진단을 다시 돌리지 않습니다. "
+                             "그 결과를 field_result 로 적고 terminal-report 를 내세요")
         raise Stale(f"T156 진단 뒤에 소스가 바뀌었습니다 (진단한 빌드 {str(ran)[:12]}, 지금 {now[:12]}) — "
                     "옛 진단으로는 종료 보고를 할 수 없어 서버가 지금 HEAD 로 새 T156 진단을 실행합니다")
     data = app / "data/background-recovery"
@@ -130,6 +133,16 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
             "reference_consumed": 1, "wesep_consumed": budget["consumed"],
             "wesep_limit": budget.get("limit"), "wesep_ledger_sha256": receipt["ledger"],
             "checks": {"R112": OUTCOME, "T156": "failed", "ordinary_gate": "not_run", "T129": "not_run"}}
+
+
+def diagnosed(gate: Path, path: Path, pins: str, build: str) -> Path | None:
+    """The newest retained diagnostic of this very source, if one ran: a stale report repeated on it is refused, not
+    run again, so the same refusal reaches the build's repeat check instead of spending another diagnostic."""
+    from .oneshot_build import head
+    folder = gate / head(path) / pins
+    proofs = [r.parent / "producer/diagnostic.json" for r in (folder / "completed.json", *folder.glob("attempts/*/completed.json"))]
+    ran = [p for p in proofs if p.is_file() and (diagnostic.load(p).get("candidate") or {}).get("build_id") == build]
+    return max(ran, key=lambda p: p.stat().st_mtime) if ran else None
 
 
 def selection(field: dict, folder: Path, acquisition: Path, acquired: dict, pins: str, build_id: str, source: str) -> Path:

@@ -107,6 +107,14 @@ def test_report_after_a_source_change_runs_a_fresh_diagnostic(field, monkeypatch
     assert ran == [oneshot_build.head(tree)] and sent == ["budget"]
     assert not o.get("stopped") and "terminal_result" not in o
     assert "ReferenceAcquisitionRejected: new" in run.stop_detail
+    # The same stale report again, once this source's diagnostic is retained: refused, never run a second time.
+    spec = oneshot_spec.spec_of("budget")
+    folder = diagnostic.oneshot_measure_app.folder(spec) / "agent/results/background-repair/gate"
+    folder = folder / ran[0] / spec["oneshot"]["tests_head"] / "attempts" / ("d" * 32)
+    save(folder / "producer/diagnostic.json", {"candidate": {"build_id": diagnostic.build_id(tree)}})
+    save(folder / "completed.json", {})
+    oneshot_build.judged_turn(tree, run, spec, final, "build", None, "")
+    assert len(ran) == 1 and sent == ["budget", "budget"] and "이미 실행" in run.stop_detail
 
 
 def test_unbound_or_changed_evidence_never_closes_the_turn(field):
