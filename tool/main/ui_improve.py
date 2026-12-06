@@ -140,7 +140,11 @@ def profile_shape(value) -> dict:
         if name in seen or (path, ready) in seen:   # a name keys the critic's findings; one page shot once
             raise ValueError(f"`{name if name in seen else path}` 가 두 번 나온다")
         seen |= {name, (path, ready)}
-        out.append({"name": name, "path": path, **({"ready": ready} if ready else {})})
+        size = r.get("size")
+        if size is not None and not (isinstance(size, list) and len(size) == 2 and all(
+                type(v) is int for v in size) and 160 <= size[0] <= 3840 and 32 <= size[1] <= 2160):
+            raise ValueError(f"{n}번째 화면의 `size` 는 호스트가 주는 창 크기 `[폭, 높이]` 다")
+        out.append({"name": name, "path": path, **({"ready": ready} if ready else {}), **({"size": size} if size else {})})
     seed = value.get("seed") or ""
     if not isinstance(seed, str) or seed and (not seed.endswith(".json") or PureWindowsPath(seed).anchor
                                               or ".." in PureWindowsPath(seed).parts or re.search(r"\s", seed)):
@@ -252,13 +256,21 @@ def readied(page, route: dict) -> None:
         raise failed(str(outcome))
 
 
+def viewport(route: dict, width: int) -> tuple[int, int]:
+    """The page's size: a window its host sizes (`size`, a subtitle band, say) is that size at every width, as
+    the host shows it; any other is `width` by `HEIGHT`."""
+
+    return tuple(route["size"]) if route.get("size") else (width, HEIGHT)
+
+
 def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[dict, list[str], bool]:
     """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
     errors, whether it overflows sideways. A script that throws stops the run: the screen would be shot as
     something else."""
 
     errors: list[str] = []
-    page = browser.new_page(viewport={"width": width, "height": HEIGHT})
+    width, height = viewport(route, width)
+    page = browser.new_page(viewport={"width": width, "height": height})
     try:
         page.on("console", lambda m: m.type == "error" and errors.append(f"콘솔 오류 {m.text[:200]}"))
         page.on("pageerror", lambda e: errors.append(f"페이지 오류 {str(e)[:200]}"))
@@ -267,7 +279,7 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[di
         if route.get("ready"):
             readied(page, route)
             settled(page)
-        page.screenshot(path=str(picture), full_page=True)
+        page.screenshot(path=str(picture), full_page=not route.get("size"))   # a host's window does not scroll
         kept = page.evaluate(KEPT)
         wide = page.evaluate("document.documentElement.scrollWidth") > width
     finally:
@@ -275,14 +287,14 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[di
     return kept, list(dict.fromkeys(errors)), wide
 
 
-def detected(where: Path, url: str, width: int) -> list[dict]:
+def detected(where: Path, url: str, width: int, height: int = HEIGHT) -> list[dict]:
     """`impeccable detect` on the rendered page at `width`, run from the base worktree so the project's own
     DESIGN.md and detector ignores apply. Exit 2 means findings; anything else but 0 is a scan that failed."""
 
     npx = shutil.which("npx")
     if not npx:
         raise refactor.Stop("detect", "Node 의 `npx` 가 없어 Impeccable 검사를 돌리지 못했다 — Node 18.19 이상을 깔아라")
-    argv = [npx, "--yes", IMPECCABLE, "detect", "--json", "--viewport", f"{width}x{HEIGHT}", url]
+    argv = [npx, "--yes", IMPECCABLE, "detect", "--json", "--viewport", f"{width}x{height}", url]
     try:
         done = subprocess.run(argv, cwd=where, env={**os.environ, "DO_NOT_TRACK": "1"}, capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=DETECT_SECONDS,
@@ -415,10 +427,20 @@ PROFILE_PROMPT = (
     "or the function the host calls, with sample values taken from the repository's tests. A page that talks to a "
     "desktop host usually falls back to HTTP in a browser: read its client before leaving it out. Leave a screen out "
     "only when no script can bring it up, and say why in `note`.\n\n"
+    "Each screen is shot on its own, in any order, on a freshly seeded app: a `ready` script must bring up "
+    "everything its screen shows by itself, never rely on another screen's script having run, and must not create "
+    "the same thing twice when it runs again. Data the seed lacks (a playlist, a summary, a key) is made by the "
+    "script through the app's own API or form with values from the repository's tests. A window whose host gives it "
+    "a fixed size (a subtitle band, a popup) takes `size`, `[width, height]` in CSS pixels as the host sets it, read "
+    "from the host's code or the test sample; any other screen leaves it out and is shot at several widths.\n\n"
+    "Before the person picks, the server starts the app with your command and seed and shoots every screen once with "
+    "its script, showing each picture or the error it met. So `note` does not repeat that nothing was run: it says "
+    "only what is still unsettled for a person (a screen left out and why), in at most three short sentences.\n\n"
     "End with a fenced block labelled `ui-profile`:\n\n"
     '```ui-profile\n{"command": "...", "seed": "path/to/seed.json or empty", "routes": [{"name": "...", "path": '
-    '"/"}, {"name": "...", "path": "/", "ready": "document.querySelector(\'[aria-label=Summary]\').click()"}], '
-    '"note": "what you could not settle, or empty"}\n```'
+    '"/"}, {"name": "...", "path": "/", "ready": "document.querySelector(\'[aria-label=Summary]\').click()"}, '
+    '{"name": "...", "path": "/band.html", "ready": "window.report({...})", "size": [800, 64]}], '
+    '"note": "what is still unsettled, or empty"}\n```'
 )
 
 
@@ -432,14 +454,54 @@ def based(w: Worker, run: dict) -> dict:
 
 def profiled(w: Worker, run: dict) -> dict:
     value = asked(w, run, "profile", PROFILE_PROMPT, "ui-profile", profile_shape)
-    return w.note(proposed=value, phase="confirm", state="waiting")
+    return w.note(proposed=value, phase="preview")
+
+
+def previewed(w: Worker, run: dict) -> dict:
+    """Every proposed screen as it is now, shot once at `SEEN[0]` (or its host's size) with its `ready` script, for
+    the person to pick from: the proposal is tried before anything is judged. A screen whose script or page fails
+    keeps the reason in place of its picture; an app that does not start keeps it for the whole list, so the
+    command can still be corrected at the pick."""
+
+    folder = folder_of(w.repo.name, w.rid) / "previews"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    shown, fault = [], ""
+    try:
+        with launched(w, checkout(w, run), run["proposed"]) as (browser, url):
+            for n, route in enumerate(run["proposed"]["routes"], 1):
+                if w.halt.is_set():
+                    raise refactor.Stop("cancelled")
+                w.phase = f"preview {route['name']}"
+                picture = folder / f"{n}.png"
+                try:
+                    _, errors, _ = shoot(browser, url, route, SEEN[0], picture)
+                    shown.append({"name": route["name"], "picture": str(picture), "errors": errors[:3]})
+                except refactor.Stop as exc:
+                    if exc.reason != "ready":
+                        raise
+                    shown.append({"name": route["name"], "fault": exc.detail})
+                except Exception as exc:   # the page itself: one screen's failure, not the list's
+                    shown.append({"name": route["name"], "fault": str(exc).splitlines()[0][:300]})
+    except refactor.Stop as exc:
+        if exc.reason != "app":
+            raise
+        fault = exc.detail
+    return w.note(previews={"screens": shown, "fault": fault}, phase="confirm", state="waiting")
 
 
 @contextlib.contextmanager
 def opened(w: Worker, path: Path, profile: dict):
+    """`launched`, yielding `take(route, picture)`, which shoots one route at every width."""
+
+    with launched(w, path, profile) as (browser, url):
+        yield lambda route, picture: taken(w, browser, url, path, route, picture)
+
+
+@contextlib.contextmanager
+def launched(w: Worker, path: Path, profile: dict):
     """The app of the worktree `path` started by the profile's command and filled from its seed file, and a browser
-    on the owner's screen, as the oneshot look is; yields `take(route, picture)`, which shoots one route at every
-    width."""
+    on the owner's screen, as the oneshot look is; yields `(browser, url)`."""
 
     from playwright.sync_api import sync_playwright
 
@@ -450,7 +512,7 @@ def opened(w: Worker, path: Path, profile: dict):
                 with oneshot_look.served(path, profile["command"], Path(data), w.halt.is_set) as url:
                     if profile.get("seed"):   # every launch starts on an empty data folder
                         oneshot_look.seeded(path, url, profile["seed"])
-                    yield lambda route, picture: taken(w, browser, url, path, route, picture)
+                    yield browser, url
             finally:
                 browser.close()
     except ValueError as exc:   # the harness refused to start or keep the app, or saw the halt
@@ -465,6 +527,9 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture) -> tup
     for width in WIDTHS:
         if w.halt.is_set():
             raise refactor.Stop("cancelled")
+        if route.get("size") and shots:   # one size at every width: the first shot stands for each
+            shots[str(width)], kept[str(width)] = shots[str(WIDTHS[0])], kept[str(WIDTHS[0])]
+            continue
         w.phase = f"shoot {route['path']} {width}"
         record, errors, wide = shoot(browser, url, route, width, picture(width))
         shots[str(width)], kept[str(width)] = str(picture(width)), record
@@ -474,7 +539,7 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture) -> tup
                           "what": "가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)"})
         w.phase = f"detect {route['path']} {width}"
         # ponytail: the detector loads the path itself, so it judges a `ready` screen before its script runs
-        found += detected(path, url + route["path"], width)
+        found += detected(path, url + route["path"], *viewport(route, width))
     return shots, merged(found), kept
 
 
@@ -525,7 +590,7 @@ def critiqued(w: Worker, run: dict) -> dict:
     return w.note(screens=screens, phase="done", state="done")
 
 
-PHASES = {"base": based, "profile": profiled, "shoot": shot, "critique": critiqued}
+PHASES = {"base": based, "profile": profiled, "preview": previewed, "shoot": shot, "critique": critiqued}
 
 
 def launch(repo: Path, run: dict) -> None:

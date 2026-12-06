@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Questions } from '@/components/Questions'
@@ -13,18 +13,20 @@ import { cn } from '@/lib/utils'
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
   rule?: string; name?: string; where?: string; fix?: string; screen?: string; label?: string }
-type Route = { name: string; path: string; ready?: string }
+type Route = { name: string; path: string; ready?: string; size?: [number, number] }
+/** Each proposed screen shot once before the pick: its picture, or the error its script or page met. */
+type Previews = { screens: { name: string; picture?: string; fault?: string; errors?: string[] }[]; fault: string }
 type Profile = { command: string; seed?: string; routes: Route[]; note: string }
 type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number> }
 type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
-  proposed?: Profile; profile?: Profile; screens?: Screen[]; live?: { phase: string }; candidates?: Candidates
+  proposed?: Profile; previews?: Previews; profile?: Profile; screens?: Screen[]; live?: { phase: string }; candidates?: Candidates
   stale?: { tip: string; files: string[] }; task?: string; role?: Choice
   stopped?: { reason: string; detail: string } | null }
 const ROLE: Choice = { model: 'opus', effort: 'high' }   // the server's `ROLE`, until a run has chosen another
 
 const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
 const STATE: Record<string, string> = { running: '진행 중', waiting: '확인 대기', stopped: '멈춤', done: '완료' }
-const PHASE: Record<string, string> = { base: '기준 커밋', profile: '화면 프로필 제안', confirm: '화면 고르기',
+const PHASE: Record<string, string> = { base: '기준 커밋', profile: '화면 프로필 제안', preview: '화면 미리 찍기', confirm: '화면 고르기',
   shoot: '촬영·검사', critique: '비평', identity: '추천 축 고르는 중', presets: '프리셋 고르기', build: '후보 만들기',
   done: '끝' }
 const STEPS = ['화면', '프리셋', '후보', '비교', '채택']
@@ -147,7 +149,7 @@ function Report({ run, widths, korean, working, onAct }: {
         {run.branch && ` · ${run.branch}`}</p>}
     </div>
     {run.state === 'waiting' && run.phase === 'confirm' && run.proposed &&
-      <ProfileForm proposed={run.proposed} note={t(run.proposed.note)} working={working}
+      <ProfileForm proposed={run.proposed} previews={run.previews} note={t(run.proposed.note)} working={working}
         onConfirm={(profile) => void onAct(`/api/ui/runs/${run.id}/profile`, profile, 'PUT')} />}
     {run.state === 'done' && !run.candidates && !!run.screens?.length &&
       <CandidateStart screens={run.screens} runId={run.id} working={working} onAct={onAct} />}
@@ -180,35 +182,61 @@ function Stopped({ text }: { text: string }) {
 }
 
 /** The model's proposal, as the person leaves it: one command, one screen a line as `name | path`. */
-function ProfileForm({ proposed, note, working, onConfirm }: {
-  proposed: Profile; note: string; working: boolean; onConfirm: (p: Profile & { screen: string; depth: string }) => void
+function ProfileForm({ proposed, previews, note, working, onConfirm }: {
+  proposed: Profile; previews?: Previews; note: string; working: boolean
+  onConfirm: (p: Profile & { screen: string; depth: string }) => void
 }) {
   const [command, setCommand] = useState(proposed.command)
   // A ready script travels by its tag on the line, `준비 N`: a rename keeps it, a deleted line drops it, and the
   // person may move it; nothing is matched by name or path.
   const scripts = proposed.routes.flatMap((r) => r.ready ? [r.ready] : [])
-  const tagged = (r: Route) => r.ready ? ` | 준비 ${scripts.indexOf(r.ready) + 1}` : ''
+  const tagged = (r: Route) => (r.ready ? ` | 준비 ${scripts.indexOf(r.ready) + 1}` : '')
+    + (r.size ? ` | ${r.size[0]}x${r.size[1]}` : '')
   const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}${tagged(r)}`).join('\n'))
   const parsed: (Route & { tag?: string })[] = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-    const [name = '', path = '', tag = ''] = l.split('|').map((p) => p.trim())
-    const ready = scripts[Number(/^준비 (\d+)$/.exec(tag)?.[1] ?? 0) - 1]
-    return { name, path, ...(ready ? { ready } : {}), ...(tag && !ready ? { tag } : {}) }
+    const [name = '', path = '', ...tags] = l.split('|').map((p) => p.trim())
+    let ready: string | undefined, size: [number, number] | undefined, tag = ''
+    for (const t of tags.filter(Boolean)) {
+      const n = /^준비 (\d+)$/.exec(t)?.[1], s = /^(\d+)x(\d+)$/.exec(t)
+      if (n && scripts[Number(n) - 1]) ready = scripts[Number(n) - 1]
+      else if (s) size = [Number(s[1]), Number(s[2])]
+      else tag = t
+    }
+    return { name, path, ...(ready ? { ready } : {}), ...(size ? { size } : {}), ...(tag ? { tag } : {}) }
   })
+  const shown = (name: string) => previews?.screens.find((s) => s.name === name)
+  const repo = useContext(PictureRoot)
   const [screen, setScreen] = useState(proposed.routes[0]?.name ?? '')
   const [depth, setDepth] = useState('polish')
   const valid = command.trim() && parsed.length && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
     && parsed.some((r) => r.name === screen)
   return <div className={box}>
     <div className="font-heading text-[13px] font-semibold">고칠 화면 고르기</div>
-    <p className="mt-1 text-muted-foreground">고른 화면 하나만 찍고 검사한 뒤, 그 화면에 쓸 프리셋을 고른다.</p>
-    <div role="radiogroup" aria-label="고칠 화면" className="mt-3 flex flex-wrap gap-2">
-      {parsed.filter((r) => r.name).map((r) => <label key={r.name} className={cn(
-        'flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2',
-        r.name === screen ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>
-        <input type="radio" name="screen" value={r.name} checked={r.name === screen} disabled={working}
-          onChange={() => setScreen(r.name)} />
-        <span>{r.name}</span><span className="font-mono text-faint">{r.path}</span>
-        {r.ready && <span className="text-faint" title={r.ready}>· 열고 준비</span>}</label>)}
+    <p className="mt-1 text-muted-foreground">지금 모습 그대로 찍은 화면이다. 고른 화면 하나만 검사한 뒤, 그 화면에 쓸 프리셋을 고른다.</p>
+    {previews?.fault && <p role="alert" className="mt-2 whitespace-pre-wrap break-words text-destructive">
+      앱이 뜨지 않아 화면을 찍지 못했다 — {previews.fault}</p>}
+    <div role="radiogroup" aria-label="고칠 화면" className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
+      {parsed.filter((r) => r.name).map((r) => {
+        const p = shown(r.name)
+        return <label key={r.name} className={cn(
+          'flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-md border',
+          r.name === screen ? 'border-primary ring-1 ring-primary' : 'border-border hover:bg-secondary')}>
+          <div className="flex h-36 items-start justify-center overflow-hidden bg-secondary">
+            {p?.picture && repo ? <img src={`/api/image?${new URLSearchParams({ repo, path: p.picture })}`} alt={r.name}
+              loading="lazy" className="w-full object-contain object-top" />
+              : <span className={cn('p-2 text-[11.5px]', p?.fault ? 'text-destructive' : 'text-faint')}>
+                {p?.fault ? `찍지 못했다 — ${p.fault}` : '아직 찍지 않았다'}</span>}
+          </div>
+          <div className="flex min-w-0 items-center gap-2 px-2 py-1.5">
+            <input type="radio" name="screen" value={r.name} checked={r.name === screen} disabled={working}
+              onChange={() => setScreen(r.name)} />
+            <span className="truncate">{r.name}</span>
+            <span className="ml-auto shrink-0 font-mono text-[11px] text-faint">{r.size ? `${r.size[0]}×${r.size[1]}` : r.path}</span>
+          </div>
+          {!!p?.errors?.length && <p className="truncate px-2 pb-1.5 text-[11px] text-wait" title={p.errors.join('\n')}>
+            {p.errors[0]}</p>}
+        </label>
+      })}
     </div>
     <p className="mt-2 text-faint">{proposed.seed
       ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</>

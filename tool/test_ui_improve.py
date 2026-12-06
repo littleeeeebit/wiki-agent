@@ -36,7 +36,11 @@ def test_a_profile_names_one_command_and_distinct_routes_on_the_apps_own_origin(
         *({"command": "x", "seed": s, "routes": [{"name": "A", "path": "/"}]}
           for s in ("../seed.json", "C:/seed.json", "e2e/seed.txt", 3,   # the repository's own JSON file
                     "\\Users\\x\\seed.json", "C:seed.json", "/etc/seed.json", "e2e\\..\\..\\seed.json")),
+        *({"command": "x", "routes": [{"name": "A", "path": "/", "size": s}]}   # the host's window, `[width, height]`
+          for s in ([800], [800, 64, 1], ["800", 64], [800.5, 64], [True, 64], [100, 64], [800, 10], "800x64")),
     ]
+    assert ui_improve.profile_shape({"command": "x", "routes": [{"name": "A", "path": "/", "size": [800, 64]}]})[
+        "routes"] == [{"name": "A", "path": "/", "size": [800, 64]}]
     for value in refused:
         with pytest.raises(ValueError):
             ui_improve.profile_shape(value)
@@ -205,6 +209,22 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         # What the app writes there stays there: a dev server's cache once landed in the checkout's own install.
         (taken / ".vite").mkdir()
         assert not (repo / "web" / "node_modules" / ".vite").exists()
+        # Before the pick, every proposed screen as it is now: a picture, or the error its script met in its place.
+        band = {"name": "Band", "path": "/", "size": [400, 64], "ready": "document.body.style.background = 'red'"}
+        run = ui_improve.update(repo.name, run["id"], phase="preview", proposed=ui_improve.profile_shape({
+            "command": f'& "{sys.executable}" serve.py', "note": "", "routes": [
+                {"name": "Orders", "path": "/"}, band, {"name": "Broken", "path": "/", "ready": "throw new Error('nope')"}]}))
+        run = ui_improve.previewed(w, run)
+        assert run["phase"] == "confirm" and run["state"] == "waiting" and run["previews"]["fault"] == ""
+        orders, shown_band, broken = run["previews"]["screens"]
+        assert ui_improve.Path(orders["picture"]).is_file() and "picture" not in broken
+        assert "`Broken` 의 준비 단계가 실패했다" in broken["fault"] and broken["fault"].endswith("— nope")
+        header = ui_improve.Path(shown_band["picture"]).read_bytes()[16:24]   # the PNG's IHDR width and height
+        assert (int.from_bytes(header[:4], "big"), int.from_bytes(header[4:], "big")) == (400, 64)   # the host's size
+        with ui_improve.opened(w, tmp_path / "wt" / "run-0001", run["proposed"]) as take:
+            shots, _, _ = take(band, lambda width: tmp_path / f"band-{width}.png")
+        assert set(shots.values()) == {str(tmp_path / "band-320.png")}   # one shot stands for every width
+        assert sorted(map(int, shots)) == list(ui_improve.WIDTHS)
         run = ui_improve.update(repo.name, run["id"], phase="shoot", profile={
             "command": f'& "{sys.executable}" serve.py', "note": "",
             "routes": [{"name": "Orders", "path": "/"}, {"name": "Help", "path": "/no-such-page"}]},
