@@ -912,7 +912,10 @@ def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
     (metadata / "RECORD").write_bytes(b"example_fixture.py,,\n")
     (tmp_path / "requirements-dev.txt").write_bytes(b"pytest\nruff\nexample-fixture\n")
     (tmp_path / "test_example.py").write_text(
-        "import os\nfrom pathlib import Path\nimport example_fixture\ndef test_role(tmp_path):\n"
+        "import logging, os\nfrom pathlib import Path\nimport example_fixture\ndef test_role(tmp_path, request, caplog):\n"
+        "    logging.warning('role log fixture')\n    assert 'role log fixture' in caplog.text\n"
+        "    if not request.config.getini('log_file'):\n"
+        "        assert Path(request.config.getoption('log_file')).parent == Path(os.environ['TEMP'])\n"
         "    assert example_fixture.installed and Path('empty/nested').is_dir()\n"
         "    assert os.environ['WIKI_AGENT_ROLE'] == 'build'\n"
         "    assert '--strict-markers' in os.environ['PYTEST_ADDOPTS'].split()\n"
@@ -923,9 +926,11 @@ def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
     with (tmp_path / "note.txt").open("r+b"), (tmp_path / "ignored/active.log").open("r+b"):
         output = run("python -m pytest -q; if ($LASTEXITCODE) { exit $LASTEXITCODE }; python -m ruff --version")
     assert "1 passed" in output and "ruff " in output
+    (tmp_path / "pytest.ini").write_text("[pytest]\nlog_file = selected.log\n", encoding="utf-8")
     assert "1 passed" in run("Set-Content empty/nested/source.py 'x = 1'; python -m pytest -q; "
                              "if ($LASTEXITCODE) { exit $LASTEXITCODE }; python -m ruff check empty")
     assert (tmp_path / "empty/nested/source.py").read_text(encoding="utf-8").strip() == "x = 1"
+    assert "role log fixture" in (tmp_path / "selected.log").read_text(encoding="utf-8")
     assert not (tmp_path / ".pytest_cache").exists()
     assert [p.name for p in (tmp_path / ".ruff_cache").iterdir()] == ["owner"]
     run("git add -- note.txt")

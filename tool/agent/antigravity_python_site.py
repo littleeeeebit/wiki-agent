@@ -20,3 +20,9 @@ def install():
         return mkdir(path, mode, dir_fd=dir_fd)
 
     os.mkdir = private_mkdir
+
+
+def pytest_configure(config):
+    # Pytest otherwise opens NUL for its default file handler, even when no log file was requested.
+    if config.pluginmanager.hasplugin("logging") and not (config.getoption("log_file") or config.getini("log_file")):
+        config.option.log_file = str(Path(os.environ["TEMP"]) / f"pytest-{os.getpid()}.log")
