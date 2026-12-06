@@ -1424,21 +1424,6 @@ def test_a_repair_turn_that_went_on_past_a_cut_response_is_judged_by_its_answer(
     assert looped(spec["id"])["state"] == "머지 가능"
 
 
-def test_a_repair_turn_recovers_from_a_failed_tool_call(world, monkeypatch):
-    spec = pr_spec(world, "repair-tool-recovered", 7)
-    finding = "[P1] a.txt:1 — wrong path"
-    say = Worker.say
-
-    def recovered(worker, text, halt=None):
-        yield Event("tool", "Run mcp_wiki_reads_abc_pr_diff", {"tool": "other", "error": True}, worker.id)
-        yield from say(worker, text, halt)
-
-    monkeypatch.setattr(Worker, "say", recovered)
-    Reviewer.replies = [deny(finding), allow]
-    Worker.replies = [fixed((finding, "fixed"))]
-    assert looped(spec["id"])["state"] == "머지 가능"
-
-
 def test_a_repair_turn_cut_short_of_its_disposition_goes_once_more_then_stops(world, monkeypatch):
     spec = pr_spec(world, "repair-cut-short", 7)
     finding = "[P1] a.txt:1 — wrong path"

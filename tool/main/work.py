@@ -704,8 +704,7 @@ class Run:
             self.done = True
             self.wake.notify_all()
         if not self.halt.is_set():
-            failed = any(e["kind"] == "error" or (e["kind"] == "done" and (e.get("meta") or {}).get("error"))
-                         for e in self.events)
+            failed = any(e["kind"] == "error" or (e["kind"] == "done" and (e.get("meta") or {}).get("error")) for e in self.events)
             notice("에이전트 실행 실패" if failed else "에이전트 실행 완료",
                    Path(getattr(self.chat, "repo", getattr(self.chat, "path", "wiki-agent"))).name)
 

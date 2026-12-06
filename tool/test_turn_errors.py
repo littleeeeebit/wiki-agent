@@ -10,6 +10,25 @@ import agent
 import improvement_host
 from agent.chat_events import Event
 from main import maintenance, refactor, runtime, work
+from test_loop import Reviewer, Worker, allow, deny, fixed, looped, pr_spec
+from test_loop import no_machine_settings as no_machine_settings
+from test_loop import template as template
+from test_loop import world as world
+
+
+def test_a_repair_turn_recovers_from_a_failed_tool_call(request, monkeypatch):
+    spec = pr_spec(request.getfixturevalue("world"), "repair-tool-recovered", 7)
+    finding = "[P1] a.txt:1 — wrong path"
+    say = Worker.say
+
+    def recovered(worker, text, halt=None):
+        yield Event("tool", "Run mcp_wiki_reads_abc_pr_diff", {"tool": "other", "error": True}, worker.id)
+        yield from say(worker, text, halt)
+
+    monkeypatch.setattr(Worker, "say", recovered)
+    Reviewer.replies = [deny(finding), allow]
+    Worker.replies = [fixed((finding, "fixed"))]
+    assert looped(spec["id"])["state"] == "머지 가능"
 
 
 @pytest.mark.parametrize("host", ["refactor", "maintenance", "improvement"])
