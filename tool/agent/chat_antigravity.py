@@ -62,6 +62,8 @@ class AntigravitySession:
                 + " to read, search, edit, write, run commands, search the web, "
                 "or ask questions. Never call native filesystem, shell, web, or messaging tools."
             )
+            if "pr_diff" in mcp_names:
+                tool_note += "\nUse `pr_diff` only during a PR review round with a saved PR diff."
             if self.verification is not None:
                 tool_note += (
                     f"\nVerification mode: write verification artifacts only under `{self.verification}`. "

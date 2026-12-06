@@ -121,6 +121,21 @@ def test_session_policies_survive_concurrent_roles_and_are_retired_with_their_ow
         second.close()
 
 
+@pytest.mark.parametrize("tools", ["Read,Glob,Grep", "Glob,Grep"])
+def test_pr_diff_instructions_name_the_saved_review_diff_requirement(tmp_path, tools):
+    chat = ChatSession(tmp_path, tools=tools, model="agy:gemini-example")
+    try:
+        instructions = chat._agy_instructions("wiki_reads_abc")
+        if "Read" in tools.split(","):
+            assert "mcp_wiki_reads_abc_pr_diff" in instructions
+            assert "Use `pr_diff` only during a PR review round with a saved PR diff." in instructions
+        else:
+            assert "mcp_wiki_reads_abc_pr_diff" not in instructions
+            assert "Use `pr_diff`" not in instructions
+    finally:
+        chat.close()
+
+
 def test_missing_guard_or_wiring_prevents_binding_a_managed_process(tmp_path, monkeypatch):
     chat = ChatSession(tmp_path, tools="Read,Glob,Grep", model="agy:gemini-example")
     with pytest.raises(FileNotFoundError):

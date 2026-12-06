@@ -212,7 +212,7 @@ def repair(path: Path, spec: dict, problems: list[tuple[str, str]]) -> None:
                      "session_id": chat.id, "parent_id": None})
             if ev.kind == "done":
                 final = ev.text
-            if ev.kind == "error" or ev.meta.get("error"):
+            if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
                 failed = ev.text or "위키 수정 실패"
         if failed or not final.strip() or run.halt.is_set():
             raise ValueError(failed or "위키 수정이 완료되지 않았다")

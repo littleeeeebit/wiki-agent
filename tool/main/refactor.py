@@ -225,7 +225,7 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
                 said.append(ev.text)
             if ev.kind == "done":
                 final, tokens = ev.text, ev.meta.get("tokens") or {}
-            if ev.kind == "error" or ev.meta.get("error"):
+            if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
                 failed = ev.text or "호스트 오류"
     finally:
         chat.close()

@@ -99,7 +99,7 @@ def propose(request: dict, spec: dict, model: str, effort: str) -> dict:
         for ev in chat.say(prompt(request, spec), halt):
             if ev.kind == "done":
                 final, tokens = ev.text, ev.meta.get("tokens") or {}
-            if ev.kind == "error" or ev.meta.get("error"):
+            if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
                 failed = ev.text or "host error"
     finally:
         if timer:
