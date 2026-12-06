@@ -295,12 +295,18 @@ def _rclone_config_path(info: dict[str, str] | None, remote: str | None = None) 
     name = remote or _rclone_remote()
     explicit = os.environ.get("WIKI_COLAB_RCLONE_CONF", "").strip()
     if info["mode"] == "wsl":
-        probe = (f'cfg={explicit!r}; [ -n "$cfg" ] || cfg="$HOME/.config/rclone/rclone.conf"; '
-                 f'[ -f "$cfg" ] && grep -q "^\\[{name}\\]" "$cfg" && grep -q "token" "$cfg" && printf "%s" "$cfg"')
+        probe = (
+            "import pathlib\n"
+            f"cfg = pathlib.Path({explicit!r}) if {bool(explicit)!r} else (pathlib.Path.home() / '.config/rclone/rclone.conf')\n"
+            "txt = cfg.read_text(encoding='utf-8', errors='replace') if cfg.is_file() else ''\n"
+            f"if {f'[{name}]'!r} in txt and 'token' in txt: print(cfg)\n"
+        )
         try:
-            done = subprocess.run([info["wsl"], "-d", info["distro"], "--", "bash", "-lc", probe],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  stdin=subprocess.DEVNULL, timeout=15, env=_subprocess_env(info))
+            done = subprocess.run(
+                [info["wsl"], "-d", info["distro"], "--", "python3", "-"],
+                input=probe, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=15, env=_subprocess_env(info),
+            )
         except (OSError, subprocess.SubprocessError):
             return None
         return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
@@ -436,13 +442,19 @@ else:
                     shutil.copyfileobj(src, dst)
             os.chmod("/usr/local/bin/rclone", 0o755)
         rclone_bin = "/usr/local/bin/rclone"
-    subprocess.run([rclone_bin, "mount", f"{{remote}}:", target, "--config", conf,
+    if not shutil.which("fusermount3") and os.path.exists("/usr/bin/fusermount"):
+        os.symlink("/usr/bin/fusermount", "/usr/local/bin/fusermount3")
+    proc = subprocess.Popen([rclone_bin, "mount", f"{{remote}}:", target, "--config", conf,
         "--vfs-cache-mode", "full", "--vfs-cache-max-size", "120G", "--vfs-write-back", "2s",
         "--vfs-read-chunk-size", "128M", "--vfs-read-chunk-size-limit", "1G", "--buffer-size", "64M",
         "--drive-chunk-size", "128M", "--transfers", "8",
-        "--rc", "--rc-addr", "127.0.0.1:5572", "--rc-no-auth", "--log-file", log_file, "--daemon"], check=True)
+        "--rc", "--rc-addr", "127.0.0.1:5572", "--rc-no-auth", "--log-file", log_file],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     mounted = False
-    for _ in range(60):
+    for _ in range(90):
+        if proc.poll() is not None:
+            tail = open(log_file, encoding="utf-8", errors="replace").read()[-1000:] if os.path.isfile(log_file) else ""
+            raise RuntimeError(f"rclone mount 실패(rc={{proc.returncode}}): {{tail}}")
         if os.path.ismount(target):
             try:
                 os.listdir(target)
@@ -488,7 +500,7 @@ while True:
     time.sleep(1.0)
 if unmount:
     if os.path.ismount(target):
-        subprocess.run(["fusermount", "-u", target], check=False)
+        subprocess.run(["fusermount3" if os.path.exists("/usr/bin/fusermount3") else "fusermount", "-u", target], check=False)
     if os.path.exists(conf):
         os.remove(conf)
 """
@@ -646,23 +658,40 @@ def auth_drive(info: dict[str, str] | None = None, remote: str | None = None) ->
         raise RuntimeError("WSL 또는 google-colab-cli가 설치돼 있지 않습니다.")
     name = remote or _rclone_remote()
     if info["mode"] == "wsl":
-        install_cmd = (
-            'mkdir -p "$HOME/.local/bin"; '
-            'if [ ! -x "$HOME/.local/bin/rclone" ] && ! command -v rclone >/dev/null 2>&1; then '
-            'tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT; '
-            'curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o "$tmp/rclone.zip" && '
-            'python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$tmp/rclone.zip" "$tmp/out" && '
-            'bin=$(find "$tmp/out" -maxdepth 2 -name rclone -type f | head -n 1) && '
-            'cp "$bin" "$HOME/.local/bin/rclone" && chmod +x "$HOME/.local/bin/rclone"; fi'
+        find_py = (
+            "import os, pathlib, shutil\n"
+            "p = pathlib.Path.home() / '.local/bin/rclone'\n"
+            "print(p if p.is_file() and os.access(p, os.X_OK) else (shutil.which('rclone') or ''))\n"
         )
-        subprocess.run([info["wsl"], "-d", info["distro"], "--", "bash", "-lc", install_cmd], check=True)
-        auth_cmd = (
-            'RCLONE=$([ -x "$HOME/.local/bin/rclone" ] && echo "$HOME/.local/bin/rclone" || command -v rclone); '
-            f'"$RCLONE" config create {name} drive scope drive && '
-            'chmod 600 "$HOME/.config/rclone/rclone.conf" && '
-            f'"$RCLONE" about {name}:'
+        probe = subprocess.run(
+            [info["wsl"], "-d", info["distro"], "--", "python3", "-"],
+            input=find_py, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
-        done = subprocess.run([info["wsl"], "-d", info["distro"], "--", "bash", "-lc", auth_cmd])
+        rclone_bin = probe.stdout.strip()
+        if not rclone_bin:
+            bootstrap = (
+                "import os, pathlib, shutil, tempfile, urllib.request, zipfile\n"
+                "dst = pathlib.Path.home() / '.local/bin/rclone'\n"
+                "dst.parent.mkdir(parents=True, exist_ok=True)\n"
+                "with tempfile.TemporaryDirectory() as tmp:\n"
+                "    zp = os.path.join(tmp, 'rclone.zip')\n"
+                "    urllib.request.urlretrieve('https://downloads.rclone.org/rclone-current-linux-amd64.zip', zp)\n"
+                "    with zipfile.ZipFile(zp) as zf:\n"
+                "        m = next(x for x in zf.namelist() if x.endswith('/rclone'))\n"
+                "        with zf.open(m) as src, open(dst, 'wb') as out: shutil.copyfileobj(src, out)\n"
+                "dst.chmod(0o755)\n"
+                "print(dst)\n"
+            )
+            inst = subprocess.run([info["wsl"], "-d", info["distro"], "--", "python3", "-"],
+                                  input=bootstrap, capture_output=True, text=True, encoding="utf-8", check=True)
+            rclone_bin = inst.stdout.strip().splitlines()[-1]
+        done = subprocess.run([info["wsl"], "-d", info["distro"], "--", rclone_bin,
+                               "config", "create", name, "drive", "scope", "drive"])
+        if done.returncode == 0:
+            subprocess.run([info["wsl"], "-d", info["distro"], "--", "python3", "-"],
+                           input="import pathlib\np = pathlib.Path.home() / '.config/rclone/rclone.conf'\nif p.is_file(): p.chmod(0o600)\n",
+                           text=True, encoding="utf-8")
+            subprocess.run([info["wsl"], "-d", info["distro"], "--", rclone_bin, "about", f"{name}:"])
         return done.returncode
     rclone_bin = shutil.which("rclone")
     if not rclone_bin:
