@@ -289,8 +289,12 @@ def committed(path: Path, item: dict) -> tuple[str, list[str]]:
     """What the turn left, committed on the candidate's branch: `(commit, test files put back)`; the commit is empty
     when nothing else changed."""
 
-    refactor.git(path, "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**",   # the handed-on build folders too
-                 *(f":(exclude,literal){(p / 'target').as_posix()}" for p in ui_improve.cargo_roots(path)))
+    # The handed-on build folders stay out too. One the project already ignores is left unnamed: git refuses an `add`
+    # whose pathspec names an ignored path, an exclude included (video-translate-overlay-2, 2026-12-06).
+    shown = [t for t in ((p / "target").as_posix() for p in ui_improve.cargo_roots(path))
+             if specs.sh(["git", "check-ignore", "-q", t], path, 30).returncode != 0]
+    refactor.git(path, "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**",
+                 *(f":(exclude,literal){t}" for t in shown))
     staged = refactor.git(path, "diff", "--cached", "--name-only").splitlines()
     back = [p for p in staged if TESTS.search(p)]
     for name in back:
