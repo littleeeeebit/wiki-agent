@@ -62,11 +62,14 @@ class Session:
 
     def _next(self, deadline, *, poll: float | None = None):
         remaining = max(0.0, deadline - time.monotonic())
+        if not remaining:
+            raise TimeoutError("Gemini ACP 세션 응답 시간이 초과됐습니다")
         wait = min(remaining, poll) if poll is not None else remaining
         try:
             item = self.messages.get(timeout=wait)
         except queue.Empty:
-            if poll is not None and time.monotonic() < deadline:
+            # Recheck MCP activity and human waits before expiring the prompt.
+            if poll is not None:
                 return False
             raise TimeoutError("Gemini ACP 세션 응답 시간이 초과됐습니다") from None
         if item is None or self.failed.is_set():
@@ -157,7 +160,7 @@ class Session:
             pass
 
     def prompt(self, text: str, images=(), *, on_update=None, cancel_event=None,
-               is_waiting=None, timeout: float = 600.0) -> dict:
+               is_waiting=None, last_activity=None, timeout: float = 600.0) -> dict:
         if not self.id:
             raise RuntimeError("열려 있는 Gemini ACP 세션이 없습니다")
         blocks = []
@@ -185,7 +188,9 @@ class Session:
                     cancelled_sent = True
                     deadline = min(deadline, time.monotonic() + 3.0)
             if is_waiting is not None and is_waiting() and not cancelled_sent:
-                deadline = max(deadline, time.monotonic() + 30.0)
+                deadline = max(deadline, time.monotonic() + timeout)
+            if last_activity is not None and not cancelled_sent:
+                deadline = max(deadline, last_activity() + timeout)
             reply = self._next(deadline, poll=0.2)
             if reply is False:
                 continue
@@ -193,10 +198,13 @@ class Session:
                 self._refuse_server_request(reply)
                 continue
             if "id" not in reply:
-                if reply.get("method") == "session/update" and on_update is not None:
+                if reply.get("method") == "session/update":
                     params = reply.get("params") or {}
                     if params.get("sessionId") in (None, self.id):
-                        on_update(params.get("update") or {})
+                        if not cancelled_sent:
+                            deadline = time.monotonic() + timeout
+                        if on_update is not None:
+                            on_update(params.get("update") or {})
                 continue
             if type(reply["id"]) is not int or reply["id"] != rid:
                 continue

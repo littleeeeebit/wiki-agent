@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Callable
 import uuid
 
@@ -204,6 +205,7 @@ class Policy:
         self._token = secrets.token_urlsafe(32)
         self._web = dict(web or {})
         self._report = report
+        self.last_activity = time.monotonic()
         self._command_env = dict(command_env or {})
         self._results = results
         self._approval = threading.Condition()
@@ -348,6 +350,7 @@ class Policy:
                     or ("id" in request and (type(request["id"]) not in (str, int)
                                              or len(str(request["id"])) > 128))):
                 raise ValueError("Invalid executor request")
+            self.last_activity = time.monotonic()
             if "id" not in request:
                 if request["method"] not in {"notifications/initialized", "notifications/roots/list_changed", "notifications/cancelled"}:
                     raise ValueError("Unsupported executor notification")
@@ -403,6 +406,7 @@ class Policy:
         with self._lock:
             if self.retired or self._process is None or not self._process.alive():
                 raise ValueError("The executor grant ended during this request")
+            self.last_activity = time.monotonic()
             return response
 
     @property
@@ -449,6 +453,7 @@ class Policy:
             item_id = uuid.uuid4().hex
 
             def on_output(chunk: str):
+                self.last_activity = time.monotonic()
                 if self._report:
                     self._report(Event("tool", chunk[:4000], {"tool": "commandExecution", "item_id": item_id}))
 
