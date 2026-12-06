@@ -9,19 +9,21 @@ import { cn } from '@/lib/utils'
 
 // `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
-type Finding = { source: string; tier: Tier; what: string; widths: number[] }
+type Finding = { source: string; tier: Tier; what: string; label?: string; widths: number[] }
 type Screen = { name: string; path: string; shots: Record<string, string>; findings: Finding[] }
 type Request = { text: string; pins: Pin[]; drawn?: string[]; back?: number }
 // A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
-type Round = { n: number; commit: string; summary: string; answers: number[]; request: Request | null
+type Round = { n: number; commit: string; summary: string; label?: string; answers: number[]; request: Request | null
   shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[] }
 export type Item = { id: number; preset: string; brief: string
   state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped'
-  repairs: number; commit?: string; branch?: string; summary?: string; answers?: number[]; problems?: string[]
+  repairs: number; commit?: string; branch?: string; summary?: string; label?: string; aim?: string
+  answers?: number[]; problems?: string[]
   shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
   request?: Request; rounds?: Round[]; since?: number; variants?: Variants | null }
 // `adopted`: the candidate that became an ordinary task, and the task that reverts it once merged.
-export type Candidates = { screen: string; depth: string; identity: string; items: Item[]
+export type Candidates = { screen: string; depth: string; identity: string; label?: string; items: Item[]
+  recommended?: { axis: string; brief: string; label: string }[]
   adopted?: { id: number; task: string; revert?: string } }
 type Act = (path: string, body?: unknown, method?: string) => Promise<void>
 
@@ -38,6 +40,18 @@ const STATE: Record<Item['state'], string> = { queued: '차례 기다림', built
   dropped: '버림' }
 const SHOWN = 1440   // the width a question's previews compare at
 const TIERS: [Tier, string][] = [['floor', '바닥 기준'], ['reflex', '생성형 기본값'], ['finish', '마감']]
+
+/** One plain line for the person, the agent's long text folded under it. */
+export function Said({ line, more }: { line: string; more: string[] }) {
+  const rest = more.filter(Boolean)
+  return <div>
+    <div>{line || rest.join(' — ')}</div>
+    {line && rest.length > 0 && <details className="text-muted-foreground">
+      <summary className="cursor-pointer text-[11.5px]">자세히</summary>
+      {rest.map((r) => <p key={r} className="mt-1">{r}</p>)}
+    </details>}
+  </div>
+}
 
 /** Where the person picks the screen and the depth of a finished diagnosis's candidates. */
 export function CandidateStart({ screens, working, onAct, runId }: {
@@ -79,7 +93,7 @@ export function CandidateList({ runId, done, candidates, screen, widths, working
       <div className="font-heading text-[13px] font-semibold">후보 · {candidates.screen}
         <span className="font-normal text-muted-foreground"> · {DEPTH[candidates.depth] ?? candidates.depth}</span></div>
       {candidates.identity
-        ? <p className="mt-1">정체성 — {t(candidates.identity)}</p>
+        ? <div className="mt-1"><Said line={t(candidates.label ?? '')} more={[t(candidates.identity)]} /></div>
         : <p className="mt-1 text-faint">화면의 정체성과 축을 고르는 중…</p>}
       {open && unused.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-2">
         <select className={select} value={preset} onChange={(e) => setPreset(e.target.value)} disabled={working}>
@@ -106,7 +120,7 @@ export function CandidateList({ runId, done, candidates, screen, widths, working
       <Questions korean={korean} disabled={working} allowCustom={false} questions={[{
         header: '후보 고르기', question: '어느 후보로 갈까? 고른 후보의 카드에서 그림에 핀을 찍어 고치거나 채택한다.',
         options: kept.map((i) => ({ label: `후보 ${i.id} · ${PRESET[i.preset] ?? i.preset}`,
-          description: i.summary ?? '', preview: [picture(screen.shots[String(SHOWN)], `전 · ${SHOWN}px`),
+          description: i.label || i.summary || '', preview: [picture(screen.shots[String(SHOWN)], `전 · ${SHOWN}px`),
             picture(i.shots?.[String(SHOWN)], `후 · ${SHOWN}px`)].join(' ') })) }]}
         onSubmit={(_, picks) => setFocus(kept[picks[0]?.[0] ?? -1]?.id ?? null)} />
     </div>}
@@ -150,8 +164,8 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, live, 
       <span role="status" className="text-muted-foreground">{STATE[item.state]}{item.repairs > 0 && ` · 고침 ${item.repairs}번`}</span>
       {shown.commit && <span className="ml-auto font-mono text-[10.5px] text-faint">{item.branch} · {shown.commit.slice(0, 10)}</span>}
     </div>
-    {item.brief && <p className="mt-1 text-muted-foreground">{t(item.brief)}</p>}
-    {shown.summary && <p className="mt-1">{t(shown.summary)}</p>}
+    <div className="mt-1"><Said line={t((round ? round.label : item.label) || item.aim || '')}
+      more={[shown.summary ? t(shown.summary) : '', item.brief ? t(item.brief) : '']} /></div>
     {item.state === 'repair' && !!item.problems?.length && <ul className="mt-2 list-disc pl-5 text-wait">
       {item.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
     {rounds.length > 1 && <div role="tablist" aria-label="회차" className="mt-2 flex flex-wrap gap-1">
@@ -187,7 +201,8 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, live, 
       {!!shown.answers?.length && <div className="mt-2">
         <div className="font-heading text-[12px] font-semibold">답한 발견</div>
         <ul className="mt-1 list-disc pl-5">{shown.answers.map((n) => screen.findings[n - 1] &&
-          <li key={n}>{t(screen.findings[n - 1].what)}</li>)}</ul></div>}
+          <li key={n}><Said line={t(screen.findings[n - 1].label ?? '')} more={[t(screen.findings[n - 1].what)]} /></li>)}
+        </ul></div>}
       {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
       {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}
       {!!shown.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{shown.files.join(' · ')}</p>}

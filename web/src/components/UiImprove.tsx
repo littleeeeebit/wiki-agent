@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
-import { CandidateList, CandidateStart, type Candidates } from '@/components/UiCandidates'
+import { Questions } from '@/components/Questions'
+import { CandidateList, CandidateStart, Said, type Candidates } from '@/components/UiCandidates'
 import * as api from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
 import { PictureRoot } from '@/lib/picture'
@@ -10,7 +11,7 @@ import { cn } from '@/lib/utils'
 // `tool/main/ui_improve.py`: one diagnosis of one repository at one base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
-  rule?: string; name?: string; where?: string; fix?: string; screen?: string }
+  rule?: string; name?: string; where?: string; fix?: string; screen?: string; label?: string }
 type Route = { name: string; path: string }
 type Profile = { command: string; routes: Route[]; note: string }
 type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number> }
@@ -21,9 +22,29 @@ type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phas
 
 const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
 const STATE: Record<string, string> = { running: '진행 중', waiting: '확인 대기', stopped: '멈춤', done: '완료' }
-const PHASE: Record<string, string> = { base: '기준 커밋', profile: '화면 프로필 제안', confirm: '화면 프로필 확인',
-  shoot: '촬영·검사', critique: '비평', identity: '정체성·축 고르기', build: '후보 만들기', done: '끝' }
-const TIER: Record<Tier, { label: string; note: string }> = {
+const PHASE: Record<string, string> = { base: '기준 커밋', profile: '화면 프로필 제안', confirm: '화면 고르기',
+  shoot: '촬영·검사', critique: '비평', identity: '추천 축 고르는 중', presets: '프리셋 고르기', build: '후보 만들기',
+  done: '끝' }
+const STEPS = ['화면', '프리셋', '후보', '비교', '채택']
+const DEPTHS: Record<string, string> = { polish: '다듬기 — 발견된 것만', restyle: '스타일 — 배치는 그대로',
+  full: '전면 — 구성까지' }
+
+/** Which of `STEPS` the run is on: the screen, then its presets, its candidates, comparing them, adopting one. */
+function stepOf(run: Run): number {
+  if (run.candidates?.adopted) return 4
+  if (!run.candidates || ['base', 'profile', 'confirm'].includes(run.phase)) return 0
+  if (['shoot', 'critique', 'identity', 'presets'].includes(run.phase)) return 1
+  return run.phase === 'build' ? 2 : 3
+}
+
+function Steps({ at }: { at: number }) {
+  return <ol aria-label="단계" className="flex flex-wrap items-center gap-1 text-[12px]">
+    {STEPS.map((s, i) => <li key={s} aria-current={i === at ? 'step' : undefined} className={cn(
+      'rounded-md border px-2 py-0.5', i === at ? 'border-primary bg-primary/10 font-semibold'
+        : i < at ? 'border-border text-muted-foreground' : 'border-dashed border-border text-faint')}>
+      {i + 1} {s}</li>)}
+  </ol>
+}const TIER: Record<Tier, { label: string; note: string }> = {
   floor: { label: '바닥 기준', note: '고치기 전에는 내보내지 않는다' },
   reflex: { label: '생성형 기본값', note: '근거를 남기면 둘 수 있다' },
   finish: { label: '마감', note: '보고만 한다' },
@@ -87,16 +108,20 @@ function Report({ run, widths, korean, working, onAct }: {
 }) {
   const findings = (run.screens ?? []).flatMap((s) => s.findings)
   const items = run.candidates?.items ?? []
-  const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '']), run.proposed?.note ?? '',
-    run.candidates?.identity ?? '', ...items.flatMap((i) => [i.brief, i.summary ?? '',
-      ...(i.rounds ?? []).map((r) => r.summary), ...(i.variants?.items ?? []).map((v) => v.summary)])]
+  const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '', f.label ?? '']),
+    run.proposed?.note ?? '', run.candidates?.identity ?? '', run.candidates?.label ?? '',
+    ...(run.candidates?.recommended ?? []).flatMap((a) => [a.label, a.brief]),
+    ...items.flatMap((i) => [i.brief, i.summary ?? '', i.label ?? '', i.aim ?? '',
+      ...(i.rounds ?? []).flatMap((r) => [r.summary, r.label ?? '']), ...(i.variants?.items ?? []).flatMap((v) => [v.summary, v.label ?? ''])])]
   const chosen = run.screens?.find((s) => s.name === run.candidates?.screen)
+  const reported = chosen ? [chosen] : run.screens ?? []   // a run from before the screen was picked first shows all
   const translated = useOverlay(originals, korean)
   const overlay = new Map(originals.map((text, i) => [text, translated[i]]))
   const t = (text: string) => overlay.get(text) ?? text
   return <section aria-label="화면 진단" className="space-y-3">
     <div className={box}>
-      <div className="flex flex-wrap items-center gap-2 font-heading text-[13px] font-semibold">
+      <Steps at={stepOf(run)} />
+      <div className="mt-2 flex flex-wrap items-center gap-2 font-heading text-[13px] font-semibold">
         <span role="status">{STATE[run.state] ?? run.state}{run.state !== 'done' && ` · ${PHASE[run.phase] ?? run.phase}`}
           {run.state === 'running' && run.live?.phase && <span className="font-normal text-muted-foreground"> · {run.live.phase}</span>}</span>
         <span className="ml-auto font-mono text-[10.5px] font-normal text-muted-foreground">{run.id}</span>
@@ -116,10 +141,18 @@ function Report({ run, widths, korean, working, onAct }: {
         onConfirm={(profile) => void onAct(`/api/ui/runs/${run.id}/profile`, profile, 'PUT')} />}
     {run.state === 'done' && !run.candidates && !!run.screens?.length &&
       <CandidateStart screens={run.screens} runId={run.id} working={working} onAct={onAct} />}
-    {run.candidates && chosen && <CandidateList runId={run.id} done={run.state === 'done'} candidates={run.candidates}
-      screen={chosen} widths={widths} working={working} onAct={onAct} t={t} korean={korean} stale={run.stale}
-      task={run.task} />}
-    {(run.screens ?? []).map((s) => <ScreenReport key={s.path} screen={s} widths={widths} t={t} />)}
+    {run.state === 'waiting' && run.phase === 'presets' && run.candidates?.recommended &&
+      <AxisPick candidates={run.candidates} korean={korean} working={working} t={t}
+        onPick={(axes) => void onAct(`/api/ui/runs/${run.id}/candidates/axes`, { axes }, 'PUT')} />}
+    {run.candidates && chosen && !!run.candidates.items.length && <CandidateList runId={run.id}
+      done={run.state === 'done'} candidates={run.candidates} screen={chosen} widths={widths} working={working}
+      onAct={onAct} t={t} korean={korean} stale={run.stale} task={run.task} />}
+    {reported.length > 0 && <details className={box} open={!run.candidates}>
+      <summary className="cursor-pointer font-heading text-[13px] font-semibold">진단 보고서
+        <span className="font-normal text-muted-foreground"> · {reported.map((s) => s.name).join(', ')}</span></summary>
+      <div className="mt-2 space-y-3">
+        {reported.map((s) => <ScreenReport key={s.path} screen={s} widths={widths} t={t} />)}</div>
+    </details>}
   </section>
 }
 
@@ -138,7 +171,7 @@ function Stopped({ text }: { text: string }) {
 
 /** The model's proposal, as the person leaves it: one command, one screen a line as `name | path`. */
 function ProfileForm({ proposed, note, working, onConfirm }: {
-  proposed: Profile; note: string; working: boolean; onConfirm: (p: Profile) => void
+  proposed: Profile; note: string; working: boolean; onConfirm: (p: Profile & { screen: string; depth: string }) => void
 }) {
   const [command, setCommand] = useState(proposed.command)
   const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}`).join('\n'))
@@ -146,10 +179,26 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
     const at = l.lastIndexOf('|')
     return { name: l.slice(0, at).trim(), path: l.slice(at + 1).trim() }
   })
+  const [screen, setScreen] = useState(proposed.routes[0]?.name ?? '')
+  const [depth, setDepth] = useState('polish')
   const valid = command.trim() && parsed.length && parsed.every((r) => r.name && r.path.startsWith('/'))
+    && parsed.some((r) => r.name === screen)
   return <div className={box}>
-    <div className="font-heading text-[13px] font-semibold">화면 프로필 확인</div>
-    <p className="mt-1 text-muted-foreground">앱을 띄울 명령과 찍을 화면이다. 고친 뒤 확인하면 그대로 촬영한다.</p>
+    <div className="font-heading text-[13px] font-semibold">고칠 화면 고르기</div>
+    <p className="mt-1 text-muted-foreground">고른 화면 하나만 찍고 검사한 뒤, 그 화면에 쓸 프리셋을 고른다.</p>
+    <div role="radiogroup" aria-label="고칠 화면" className="mt-3 flex flex-wrap gap-2">
+      {parsed.filter((r) => r.name).map((r) => <label key={r.name} className={cn(
+        'flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2',
+        r.name === screen ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>
+        <input type="radio" name="screen" value={r.name} checked={r.name === screen} disabled={working}
+          onChange={() => setScreen(r.name)} />
+        <span>{r.name}</span><span className="font-mono text-faint">{r.path}</span></label>)}
+    </div>
+    <label className="mt-3 block">깊이 <select value={depth} onChange={(e) => setDepth(e.target.value)} disabled={working}
+      className="rounded-md border border-input bg-background px-2 py-1 text-[12.5px]">
+      {Object.entries(DEPTHS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+    <details className="mt-3">
+      <summary className="cursor-pointer text-muted-foreground">실행 명령과 화면 목록 고치기</summary>
     <label className="mt-3 block">실행 명령 <span className="text-faint">· PowerShell, 포트는 <code>$env:PORT</code></span>
       <input value={command} onChange={(e) => setCommand(e.target.value)} disabled={working}
         className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
@@ -157,15 +206,49 @@ function ProfileForm({ proposed, note, working, onConfirm }: {
       <textarea value={routes} onChange={(e) => setRoutes(e.target.value)} disabled={working} rows={Math.max(3, parsed.length + 1)}
         className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
     {note && <p className="mt-2 text-wait">{note}</p>}
+    </details>
     <div className="mt-3"><Btn tone="primary" disabled={working || !valid}
-      onClick={() => onConfirm({ command: command.trim(), routes: parsed, note: proposed.note })}>확인하고 촬영</Btn></div>
+      onClick={() => onConfirm({ command: command.trim(), routes: parsed, note: proposed.note, screen, depth })}>
+      이 화면으로 시작</Btn></div>
+  </div>
+}
+
+const AXES: Record<string, string> = { hierarchy: '위계 — 무엇을 먼저 읽는가', layout: '배치 — 영역의 자리와 정렬',
+  typography: '글꼴 체계 — 크기 단계, 굵기, 줄 간격', colour: '색 전략 — 면, 대비, 의미 있는 강조색 하나',
+  density: '밀도 — 여백의 리듬과 묶음 사이 간격', decomposition: '구조 나누기 — 합치고, 나누고, 접는 부분' }
+
+/** The preset step: the screen's six axes, the model's three first as its recommendation; one to three picked. */
+function AxisPick({ candidates, korean, working, t, onPick }: {
+  candidates: Candidates; korean: boolean; working: boolean; t: (s: string) => string
+  onPick: (axes: string[]) => void
+}) {
+  const told = candidates.recommended ?? []
+  const order = [...told.map((a) => a.axis), ...Object.keys(AXES).filter((k) => !told.some((a) => a.axis === k))]
+  const [fault, setFault] = useState('')
+  return <div className={box}>
+    <div className="font-heading text-[13px] font-semibold">프리셋 고르기 · {candidates.screen}</div>
+    <div className="mt-1 text-muted-foreground"><Said line={t(candidates.label ?? '')} more={[t(candidates.identity)]} /></div>
+    <div className="mt-3"><Questions korean={korean} disabled={working} allowCustom={false} questions={[{
+      header: '프리셋', multiSelect: true,
+      question: '어느 방향으로 고칠까? 한~세 개를 고르면 고른 것마다 후보가 하나씩 만들어진다.',
+      options: order.map((k) => {
+        const rec = told.find((a) => a.axis === k)
+        return { label: `${AXES[k].split(' — ')[0]}${rec ? ' (추천)' : ''}`,
+          description: rec ? rec.label : AXES[k].split(' — ')[1] }
+      }) }]}
+      onSubmit={(_, picks) => {
+        const axes = (picks[0] ?? []).map((i) => order[i])
+        if (axes.length < 1 || axes.length > 3) setFault('한~세 개를 고른다')
+        else { setFault(''); onPick(axes) }
+      }} /></div>
+    {fault && <p role="alert" className="mt-2 text-destructive">{fault}</p>}
   </div>
 }
 
 function ScreenReport({ screen, widths, t }: { screen: Screen; widths: number[]; t: (s: string) => string }) {
   const [width, setWidth] = useState(widths.includes(1440) ? 1440 : widths[0])
   const counts = (Object.keys(TIER) as Tier[]).map((tier) => [tier, screen.findings.filter((f) => f.tier === tier)] as const)
-  return <section aria-label={`화면 ${screen.name}`} className={box}>
+  return <section aria-label={`화면 ${screen.name}`}>
     <div className="flex flex-wrap items-baseline gap-2">
       <h3 className="font-heading text-[14px] font-semibold">{screen.name}</h3>
       <span className="font-mono text-faint">{screen.path}</span>
@@ -184,8 +267,8 @@ function ScreenReport({ screen, widths, t }: { screen: Screen; widths: number[];
         <span className="font-normal text-faint"> · {TIER[tier].note}</span></div>
       <ul className="mt-1 space-y-1.5">{list.map((f, i) => <li key={i} className="break-words">
         <span className="text-faint">{SOURCE[f.source]}{f.name && ` · ${t(f.name)}`} · {f.widths.join(', ')}px</span>
-        <div>{t(f.what)}{f.where && <span className="font-mono text-[11.5px] text-muted-foreground"> — {f.where}</span>}</div>
-        {f.fix && <div className="text-muted-foreground">고칠 방향: {t(f.fix)}</div>}
+        <Said line={t(f.label ?? '')} more={[t(f.what) + (f.where ? ` — ${f.where}` : ''),
+          f.fix ? `고칠 방향: ${t(f.fix)}` : '']} />
       </li>)}</ul>
     </div>)}
   </section>

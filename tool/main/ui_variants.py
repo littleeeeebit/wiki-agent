@@ -61,7 +61,7 @@ def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dic
             problem = "\n\nYou already tried this and the source did not change: change the element this time.\n"
         else:   # the variants made so far stay; `[재개]` makes this one again
             raise refactor.Stop("variant", f"변형 {k} 의 두 턴이 모두 소스를 바꾸지 않았다 — [재개] 하면 다시 만든다")
-        made.append({"k": k, "commit": commit, "summary": value["summary"],
+        made.append({"k": k, "commit": commit, "summary": value["summary"], "label": value["label"],
                      "answers": value["answers"]})
         run, item = ui_candidates.put(w, run, item, variants={**v, "items": made})
     refactor.git(path, "checkout", "-q", "--detach", made[0]["commit"])
@@ -167,7 +167,7 @@ def accept(rid: str, cid: int, k: int) -> dict:
         request = {"text": f"{v['move']}{': ' + v['text'] if v['text'] else ''} — {where}", "pins": [],
                    "element": v["element"]}
         item = {**item, "state": "built", "from": item["commit"], "commit": one["commit"], "summary": one["summary"],
-                "answers": one["answers"], "request": request, "variants": None, "problems": []}
+                "label": one.get("label", ""), "answers": one["answers"], "request": request, "variants": None, "problems": []}
         c = run["candidates"]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
             **c, "items": [item if i["id"] == cid else i for i in c["items"]]})

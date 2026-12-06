@@ -42,20 +42,24 @@ def test_three_variants_of_a_picked_element_switch_live_and_one_becomes_a_round(
 
     def turn(w, run, text, system, where, images=(), write=False, tools=""):
         if "ui-identity" in text:
-            return '```ui-identity\n' + json.dumps({"identity": "A plain order page", "axes": [
-                {"axis": a, "brief": f"{a} brief"} for a in ("hierarchy", "density", "colour")]}) + "\n```"
+            return '```ui-identity\n' + json.dumps({"identity": "A plain order page", "label": "l", "axes": [
+                {"axis": a, "label": "l", "brief": f"{a} brief"} for a in ("hierarchy", "density", "colour")]}) + "\n```"
         mark = text.split(" ", 3)[2] if text.startswith("Make variant") else where.name[-1]
         asked.append(text)
         body = (where / "index.html").read_text(encoding="utf-8")
         (where / "index.html").write_text(body.replace("<h1", f'<h1 data-v="{mark}"', 1), encoding="utf-8")
-        return '```ui-candidate\n{"answers": [], "summary": "variant ' + mark + '"}\n```'
+        return '```ui-candidate\n{"label": "line ' + mark + '", "answers": [], "summary": "variant ' + mark + '"}\n```'
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
     web, url = client(), "/api/ui/runs/run-0001/candidates/1"
 
     def drive(run):
-        while run["phase"] in ui_improve.PHASES and run["phase"] != "done":
+        while run["phase"] in ui_improve.PHASES and run["phase"] != "done" or run["phase"] == "presets":
+            if run["phase"] == "presets":   # the person takes the recommended axes
+                run = web.put("/api/ui/runs/run-0001/candidates/axes",
+                              json={"axes": [a["axis"] for a in run["candidates"]["recommended"]]}).json()
+                continue
             run = ui_improve.PHASES[run["phase"]](w, ui_improve.load(repo.name, "run-0001"))
         return run
 
@@ -90,6 +94,7 @@ def test_three_variants_of_a_picked_element_switch_live_and_one_becomes_a_round(
             item = first()
             assert item["state"] == "done" and item["variants"] is None and item["commit"] == v["items"][1]["commit"]
             assert len(item["rounds"]) == rounds + 1 and item["rounds"][-1]["request"]["element"]["selector"] == "h1"
+            assert item["label"] == item["rounds"][-1]["label"] == v["items"][1]["label"] == "line 2"
             assert git(repo, "rev-parse", item["branch"]) == item["commit"]
 
             drive(web.post(url + "/variants", json=ASK).json())
@@ -142,7 +147,7 @@ def test_a_variant_whose_turns_change_nothing_stops_the_run_and_keeps_those_made
         turns.append(label)
         if label.endswith(".1"):
             (tree / "style.css").write_text("h1 { color: red }\n", encoding="utf-8")
-        return {"summary": label, "answers": []}
+        return {"summary": label, "label": label, "answers": []}
 
     folder = tmp_path / "runs"
     folder.mkdir()

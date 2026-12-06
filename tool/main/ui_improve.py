@@ -47,6 +47,10 @@ MAX_ROUTES = 12
 TIERS = ("floor", "reflex", "finish")
 IMPECCABLE = "impeccable@4.13.1"   # pinned: a new rule set would move every finding between two runs
 DETECT_SECONDS = 180
+# A person reads a `label`; the agent reads the long text beside it. One plain line, shown on the card, translated.
+LABEL = 90
+LABELLED = ("`label` is for the person: one plain line of at most 12 words saying what changes or what is wrong, "
+            "no file names, no jargon. The longer fields are for the agent that builds it.")
 # Detector rules that are Hallmark's Floor whatever their severity: contrast, a page that does not render,
 # content that cannot be read where it sits.
 FLOOR = frozenset({"script-error", "content-hidden-at-rest", "low-contrast", "gray-on-color", "text-occlusion",
@@ -143,6 +147,7 @@ def critique_shape(value, names: set[str]) -> list[dict]:
         if f.get("screen") not in names or f.get("width") not in WIDTHS:
             raise ValueError(f"{n}번째 발견의 `screen`·`width` 가 찍은 화면에 없다")
         out.append({"source": "critic", "tier": f["tier"], "screen": f["screen"], "widths": [f["width"]],
+                    "label": _text(f.get("label"), f"{n}.label", LABEL),
                     "what": _text(f.get("what"), f"{n}.what", 600), "fix": _text(f.get("fix"), f"{n}.fix", 600)})
     return out
 
@@ -417,8 +422,11 @@ def shot(w: Worker, run: dict) -> dict:
     shutil.rmtree(folder, ignore_errors=True)
     (folder / "shots").mkdir(parents=True)
     screens, kept = [], {}
+    focus = (run.get("candidates") or {}).get("screen")   # the screen picked at the profile: only it is shot
     with opened(w, path, profile["command"]) as take:
         for n, route in enumerate(profile["routes"], 1):
+            if focus and route["name"] != focus:
+                continue
             shots, found, kept[route["name"]] = take(route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png")
             at = kept[route["name"]][str(KEPT_AT)]
             screens.append({**route, "shots": shots, "findings": found, "kept": {k: len(v) for k, v in at.items()}})
@@ -437,7 +445,7 @@ def critique_text(screens: list[dict], shown: list[tuple[str, int, Path]]) -> st
             + json.dumps(mechanical, ensure_ascii=False)
             + "\n\nEnd with a fenced block labelled `ui-critique`: a JSON list of "
             '{"screen": "<name>", "width": <one of ' + ", ".join(map(str, SEEN)) + '>, "tier": "floor | reflex | '
-            'finish", "what": "...", "fix": "..."}, empty when nothing is left.\n')
+            'finish", "label": "...", "what": "...", "fix": "..."}, empty when nothing is left. ' + LABELLED + '\n')
 
 
 def critiqued(w: Worker, run: dict) -> dict:
@@ -447,6 +455,8 @@ def critiqued(w: Worker, run: dict) -> dict:
                   lambda v: critique_shape(v, {s["name"] for s in screens}), tuple(p for *_, p in shown))
     screens = [{**s, "findings": merged([*s["findings"], *(f for f in found if f["screen"] == s["name"])])}
                for s in screens]
+    if run.get("candidates"):   # a screen was picked at the profile: its axes come next, in this same worktree
+        return w.note(screens=screens, phase="identity")
     removed(w.repo, w.rid)
     return w.note(screens=screens, phase="done", state="done")
 
@@ -483,6 +493,8 @@ class Profile(BaseModel):
     command: str
     routes: list[dict]
     note: str = ""
+    screen: str   # the one route to improve: only it is shot, judged and given candidates
+    depth: str = "polish"
 
 
 def mine(repo: Path, rid: str) -> dict:
@@ -538,10 +550,15 @@ def confirm(rid: str, body: Profile) -> dict:
         if run["phase"] != "confirm":
             raise HTTPException(409, "프로필을 확인할 단계가 아니다")
         try:
-            profile = profile_shape(body.model_dump())
+            profile = profile_shape(body.model_dump(exclude={"screen", "depth"}))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped")
+        from .ui_candidates import DEPTHS
+
+        if body.screen not in {r["name"] for r in profile["routes"]} or body.depth not in DEPTHS:
+            raise HTTPException(400, "고칠 화면 하나와 polish·restyle·full 가운데 하나를 골라라")
+        run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped",
+                     candidates={"screen": body.screen, "depth": body.depth, "identity": "", "items": []})
     launch(repo, run)
     return load(repo.name, rid)
 
@@ -549,7 +566,10 @@ def confirm(rid: str, body: Profile) -> dict:
 @router.post("/api/ui/runs/{rid}/resume")
 def resume(rid: str) -> dict:
     repo = current_repo()
-    run = mine(repo, rid)
+    with _files:   # read and write as one: a late duplicate must not undo the axes picked or a stop since
+        run = mine(repo, rid)
+        if run["state"] == "stopped" and run["phase"] == "presets":   # no worker: the preset question again
+            return update(repo.name, rid, state="waiting", stopped=None)
     if run["state"] != "stopped" or run["phase"] not in PHASES:
         raise HTTPException(409, "멈춘 진단만 잇는다")
     launch(repo, run)
@@ -569,6 +589,7 @@ def cancel(rid: str) -> dict:
         return run
     if run["state"] == "waiting":
         update(repo.name, rid, state="stopped",
-               stopped={"reason": "cancelled", "detail": "프로필 확인 전에 멈췄다", "ts": time.time()})
+               stopped={"reason": "cancelled", "ts": time.time(), "detail": "프리셋을 고르기 전에 멈췄다"
+                        if run["phase"] == "presets" else "프로필 확인 전에 멈췄다"})
     removed(repo, rid)
     return load(repo.name, rid)
