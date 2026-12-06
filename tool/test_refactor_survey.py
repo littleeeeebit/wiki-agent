@@ -215,19 +215,24 @@ def test_a_resumed_survey_pins_the_conversation_again_after_the_mode_came_back(s
     assert settled(api, run["id"])["state"] == "done"
 
 
-def test_a_start_that_fails_leaves_the_record_stopped_and_holds_the_project_until_then(surveyed, monkeypatch):
-    from main import work
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_start_that_fails_leaves_the_record_stopped_and_holds_the_project_until_then(surveyed, monkeypatch, restart):
+    from main import runtime, work
     seen = []
 
     def launch(repo, run):
         seen.append(work.busy())
+        if restart:
+            runtime.stopping.set()
         raise RuntimeError("no worker")
     monkeypatch.setattr(refactor, "launch", launch)
     with pytest.raises(RuntimeError):
         start(client())
     run = refactor.listing("proj")[0]
     assert seen == [True], "a project switch is refused from the record to its worker"
-    assert run["state"] == "stopped" and run["stopped"]["reason"] == "start", "never running with no worker"
+    assert run["state"] == "stopped" and run["stopped"]["reason"] == ("restart" if restart else "start")
+    if restart:
+        assert run["stopped"]["detail"] == "서버가 다시 시작됐다 — [재개] 로 잇는다"
     assert not work.busy()
 
 
@@ -514,6 +519,7 @@ def test_a_cancelled_survey_stops_and_resumes_from_its_phase(surveyed, monkeypat
     gate.set()
     run = settled(api, rid)
     assert run["state"] == "stopped" and run["stopped"]["reason"] == "cancelled" and not Host.made
+    assert run["stopped"]["detail"] in ("사람이 멈췄다", "기준 게이트를 끊었다")
     api.post(f"/api/refactors/{rid}/resume")
     assert settled(api, rid)["state"] == "done"
 

@@ -26,6 +26,7 @@ const ROLE: Choice = { model: 'opus', effort: 'high' }   // the server's `ROLE`,
 
 const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
 const STATE: Record<string, string> = { running: '진행 중', waiting: '확인 대기', stopped: '멈춤', done: '완료' }
+const STOP_REASON: Record<string, string> = { cancelled: '사람이 멈췄다', restart: '서버가 다시 시작됐다 — [재개] 로 잇는다' }
 const PHASE: Record<string, string> = { base: '기준 커밋', profile: '화면 프로필 제안', preview: '화면 미리 찍기', confirm: '화면 고르기',
   shoot: '촬영·검사', critique: '비평', identity: '추천 축 고르는 중', presets: '프리셋 고르기', build: '후보 만들기',
   done: '끝' }
@@ -145,7 +146,9 @@ function Report({ run, widths, korean, working, onAct }: {
         {run.state === 'stopped' && run.phase in PHASE && run.phase !== 'confirm' && run.phase !== 'done' &&
           <Btn disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/resume`)}>재개</Btn>}
       </div>
-      {run.state === 'stopped' && run.stopped && <Stopped text={run.stopped.detail || run.stopped.reason} />}
+      {run.state === 'stopped' && run.stopped && <Stopped text={
+        (run.stopped.detail && run.stopped.detail !== run.stopped.reason ? run.stopped.detail : STOP_REASON[run.stopped.reason])
+        || run.stopped.detail || run.stopped.reason} />}
       {run.base && <p className="mt-2 text-faint">기준 커밋 <span className="font-mono">{run.base.slice(0, 12)}</span>
         {run.branch && ` · ${run.branch}`}</p>}
     </div>

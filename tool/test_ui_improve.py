@@ -3,13 +3,15 @@ model writes, the detector's findings in Hallmark's tiers, and the shots served 
 
 import json
 import subprocess
-from unittest.mock import patch
+import sys
+import threading
+from unittest.mock import Mock, patch
 
 import pytest
 
 from main import app as main_app
 from main import channels as chat_channels
-from main import refactor, ui_candidates, ui_improve
+from main import refactor, runtime, ui_candidates, ui_improve
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 
 
@@ -75,9 +77,12 @@ def test_detect_reads_findings_from_exit_2_and_stops_on_a_scan_that_failed(tmp_p
     found = [{"antipattern": "gradient-text", "name": "Gradient text", "description": "d", "severity": "warning",
               "snippet": "s"}]
 
+    popen = subprocess.Popen
+
     def ran(code, out):
-        return patch.object(ui_improve.subprocess, "run",
-                            return_value=subprocess.CompletedProcess([], code, stdout=out, stderr="boom"))
+        return patch.object(ui_improve.subprocess, "Popen", side_effect=lambda argv, **kwargs: popen(
+            [sys.executable, "-c", "import sys; print(sys.argv[1]); sys.stderr.write('boom'); sys.exit(int(sys.argv[2]))",
+             out, str(code)], **kwargs))
 
     with patch.object(ui_improve.shutil, "which", return_value="npx"):
         with ran(2, json.dumps(found)) as run:
@@ -89,6 +94,77 @@ def test_detect_reads_findings_from_exit_2_and_stops_on_a_scan_that_failed(tmp_p
                         "what": "d", "where": "s", "widths": [375]}]
         with ran(1, ""), pytest.raises(refactor.Stop):   # a page it could not scan is never a clean page
             ui_improve.detected(tmp_path, "http://127.0.0.1:1/", 375)
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_detect_ends_its_process_tree_and_reaps_the_child_on_cancel_or_timeout(tmp_path, monkeypatch, cancel, fallback):
+    halt = threading.Event()
+    child = Mock()
+    child.poll.return_value = None
+    job = object()
+
+    def waited(timeout=None):
+        if timeout is not None and timeout < 1:
+            halt.set()
+            raise subprocess.TimeoutExpired("detect", timeout)
+        if timeout == 1 and fallback:
+            raise subprocess.TimeoutExpired("detect", timeout)
+
+    child.wait.side_effect = waited
+    child.kill.side_effect = PermissionError("already terminating")
+    monkeypatch.setattr(ui_improve, "DETECT_SECONDS", 180 if cancel else 0)
+    with patch.object(ui_improve.shutil, "which", return_value="npx"), \
+         patch.object(ui_improve.subprocess, "Popen", return_value=child), \
+         patch.object(ui_improve.process, "contained", return_value=job), \
+         patch.object(ui_improve.process, "resumed"), \
+         patch.object(ui_improve.process, "terminated") as terminated, \
+         pytest.raises(refactor.Stop) as stopped:
+        ui_improve.detected(tmp_path, "http://unused", 375, halt=halt)
+    assert stopped.value.reason == ("cancelled" if cancel else "detect")
+    terminated.assert_called_once_with(job)
+    assert child.kill.call_count == int(fallback)
+    assert child.wait.call_args.kwargs == {}, "The child is reaped after its tree is killed"
+    if cancel:
+        assert child.wait.call_args_list[0].kwargs["timeout"] <= 0.1
+
+
+@pytest.mark.parametrize("stage", ["uncontained", "contained", "waited"])
+def test_detect_cleans_up_when_containment_fails_or_a_stop_arrives_at_a_boundary(tmp_path, stage):
+    halt, child, job = threading.Event(), Mock(), object()
+    child.kill.side_effect = PermissionError("already terminating")
+
+    def contained(proc):
+        if stage == "contained":
+            halt.set()
+        return None if stage == "uncontained" else job
+
+    def waited(timeout=None):
+        if stage == "waited" and timeout is not None and timeout < 1:
+            halt.set()
+
+    child.wait.side_effect = waited
+    with patch.object(ui_improve.shutil, "which", return_value="npx"), \
+         patch.object(ui_improve.subprocess, "Popen", return_value=child), \
+         patch.object(ui_improve.process, "contained", side_effect=contained), \
+         patch.object(ui_improve.process, "resumed") as resumed, \
+         patch.object(ui_improve.process, "terminated") as terminated, \
+         pytest.raises(refactor.Stop) as stopped:
+        ui_improve.detected(tmp_path, "http://unused", 375, halt=halt)
+    assert stopped.value.reason == ("detect" if stage == "uncontained" else "cancelled")
+    assert resumed.call_count == int(stage == "waited")
+    terminated.assert_called_once_with(None if stage == "uncontained" else job)
+    assert child.kill.call_count == int(stage == "uncontained")
+    assert child.wait.call_args.kwargs == {}, "Even a failed kill must reap the child"
+
+
+def test_detect_starts_nothing_after_a_stop(tmp_path):
+    halt = threading.Event()
+    halt.set()
+    with patch.object(ui_improve.subprocess, "Popen") as popen, pytest.raises(refactor.Stop) as stopped:
+        ui_improve.detected(tmp_path, "http://unused", 375, halt=halt)
+    assert stopped.value.reason == "cancelled"
+    popen.assert_not_called()
 
 
 def test_a_repositorys_shots_are_served_to_it_and_to_no_other(tmp_path):
@@ -410,9 +486,11 @@ def test_a_codex_builder_changes_files_it_names_inside_its_tree_and_nothing_else
     assert [r["result"]["decision"] for r in replies] == ["accept", "decline", "decline"]
 
 
-def test_a_stop_during_the_last_preview_stops_the_run_rather_than_waiting_at_the_pick(tmp_path):
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_stop_during_the_last_preview_stops_the_run_rather_than_waiting_at_the_pick(tmp_path, monkeypatch, restart):
     import contextlib
 
+    monkeypatch.setattr(ui_improve.runtime, "stopping", threading.Event())
     repo = tmp_path / "repo"
     repo.mkdir()
     run = {"id": "run-0001", "repo": repo.name, "phase": "preview", "state": "running",
@@ -425,6 +503,8 @@ def test_a_stop_during_the_last_preview_stops_the_run_rather_than_waiting_at_the
         yield object(), "http://unused"
 
     def shoot(*_):
+        if restart:
+            runtime.stopping.set()
         w.cancel()   # the person's stop arrives while the only screen is shot
         return {}, [], False
 
@@ -434,4 +514,6 @@ def test_a_stop_during_the_last_preview_stops_the_run_rather_than_waiting_at_the
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         refactor.drive(w)
         got = ui_improve.load(repo.name, run["id"])
-    assert got["state"] == "stopped" and got["stopped"]["reason"] == "cancelled" and removed.called
+    assert got["state"] == "stopped" and got["stopped"]["reason"] == ("restart" if restart else "cancelled")
+    assert got["stopped"]["detail"] == ("서버가 다시 시작됐다 — [재개] 로 잇는다" if restart else "사람이 멈췄다")
+    assert removed.called is not restart

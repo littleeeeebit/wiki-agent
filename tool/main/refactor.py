@@ -125,6 +125,7 @@ class Worker:
     def __init__(self, repo: Path, run: dict) -> None:
         self.repo, self.rid = repo, run["id"]
         self.halt = threading.Event()
+        self.thread: threading.Thread | None = None
         self.base = dict(run["spent"])
         self.budget = Budget(seconds=None, calls=None, candidates=0, cancel=self.halt)
         self.unknown = self.base.get("unknown", False)
@@ -187,7 +188,7 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
     try:
         w.budget.call()
     except Cancelled as exc:
-        raise Stop("cancelled", str(exc)) from exc
+        raise Stop("cancelled") from exc
     role = run["role"]
     def state() -> tuple[str, str]:
         seen = specs.status(where)
@@ -255,6 +256,11 @@ def drive(w: Worker) -> None:
                 raise Stop("cancelled")
             w.home.PHASES[run["phase"]](w, run)
     except Stop as stop:
+        if stop.reason == "cancelled":
+            if runtime.stopping.is_set():
+                stop = Stop("restart", "서버가 다시 시작됐다 — [재개] 로 잇는다")
+            elif not stop.detail:
+                stop = Stop("cancelled", "사람이 멈췄다")
         w.ended(stop)
         w.note(state="stopped", stopped={"reason": stop.reason, "detail": stop.detail, "ts": time.time()})
     except Exception as exc:  # a broken worker still owes the run a reason
@@ -268,22 +274,49 @@ def drive(w: Worker) -> None:
 
 def launch(repo: Path, run: dict, make: type[Worker] = Worker) -> None:
     w = make(repo, run)
-    with _launching, _lock:
-        if runtime.stopping.is_set():
-            raise HTTPException(503, "서버가 종료 중이다")
-        w.admit(run)
-        if (repo.name, run["id"]) in w.home._workers:
-            raise HTTPException(409, w.busy)
-        w.home._workers[(repo.name, run["id"])] = w
-    w.note(state="running", stopped=None)
-    threading.Thread(target=drive, args=(w,), daemon=True).start()
+    key = (repo.name, run["id"])
+    with _launching:
+        with _lock:
+            if runtime.stopping.is_set():
+                raise HTTPException(503, "서버가 종료 중이다")
+            w.admit(run)
+            if key in w.home._workers:
+                raise HTTPException(409, w.busy)
+        try:
+            w.note(state="running", stopped=None)
+            with _lock:
+                if runtime.stopping.is_set():
+                    raise HTTPException(503, "서버가 종료 중이다")
+                if key in w.home._workers:
+                    raise HTTPException(409, w.busy)
+                w.thread = threading.Thread(target=drive, args=(w,), daemon=True)
+                w.home._workers[key] = w
+                try:
+                    w.thread.start()
+                except Exception:
+                    w.home._workers.pop(key, None)
+                    w.thread = None
+                    raise
+        except Exception as exc:
+            restart = runtime.stopping.is_set()
+            try:
+                w.note(state="stopped", stopped={"reason": "restart" if restart else "start",
+                       "detail": "서버가 다시 시작됐다 — [재개] 로 잇는다" if restart else str(getattr(exc, "detail", exc)),
+                       "ts": time.time()})
+            except Exception as failure:
+                errorlog.record(w.area, failure, repo=repo.name, run=w.rid)
+            raise
 
 
-def close_all() -> None:
+def close_all(wait: bool = True) -> list[threading.Thread]:
     with _lock:
         workers = list(_workers.values())
     for w in workers:
         w.cancel()
+    threads = [w.thread for w in workers if w.thread is not None and w.thread is not threading.current_thread()]
+    for thread in threads if wait else []:
+        thread.join()
+    return threads
 
 
 def recover() -> None:

@@ -138,8 +138,8 @@ def close_turns() -> None:
     # failure. Queries keep no workflow and close only after their providers
     # are dead: closing stdin waits on a prompt write a stalled provider blocks.
     threads = [*loop.close_all(wait=False), *planning.close_all(wait=False), *oneshot.close_all(wait=False)]
-    refactor.close_all()
-    ui_improve.close_all()
+    threads += refactor.close_all(wait=False)
+    threads += ui_improve.close_all(wait=False)
     ui_live.stop()   # its dev server's process tree and worktree
     release_api.close_all()   # a test build's checkout and keys go before the server lets go of its data
     threads += work.close_all(wait=False)
