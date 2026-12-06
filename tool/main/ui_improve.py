@@ -240,7 +240,7 @@ def readied(page, route: dict) -> None:
 
     try:
         page.evaluate(f"""() => {{ window.__uiReady = null; setTimeout(() => (async () => {{\n{route['ready']}\n}})()
-            .then(() => {{ window.__uiReady = 'ok' }}, (e) => {{ window.__uiReady = String(e && e.message || e) }}),
+            .then(() => {{ window.__uiReady = true }}, (e) => {{ window.__uiReady = String(e && e.message || e) }}),
             0) }}""")
         page.wait_for_function("() => window.__uiReady !== null", timeout=READY_MS)
         outcome = page.evaluate("() => window.__uiReady")
@@ -248,7 +248,7 @@ def readied(page, route: dict) -> None:
         raise failed(f"{READY_MS // 1000}초 안에 끝나지 않았다") from exc
     except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error, a script that does not parse too
         raise failed(str(exc).splitlines()[0]) from exc
-    if outcome != "ok":
+    if outcome is not True:   # an error's message is a string, whatever it says
         raise failed(str(outcome))
 
 

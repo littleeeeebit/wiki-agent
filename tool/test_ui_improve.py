@@ -148,6 +148,9 @@ def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_p
             with pytest.raises(ui_improve.refactor.Stop) as stop:
                 ui_improve.shoot(browser, url, {**route, "ready": "window.nothing()"}, 375, tmp_path / "x.png")
             assert stop.value.reason == "ready" and "`Explain` 의 준비 단계가 실패했다" in stop.value.detail
+            with pytest.raises(ui_improve.refactor.Stop) as stop:   # an error whose message reads like success
+                ui_improve.shoot(browser, url, {**route, "ready": "throw new Error('ok')"}, 375, tmp_path / "w.png")
+            assert stop.value.detail.endswith("— ok")
             with patch.object(ui_improve, "READY_MS", 500), pytest.raises(ui_improve.refactor.Stop) as stop:
                 ui_improve.shoot(browser, url, {**route, "ready": "await new Promise(() => {})"}, 375,
                                  tmp_path / "y.png")   # a promise that never settles
