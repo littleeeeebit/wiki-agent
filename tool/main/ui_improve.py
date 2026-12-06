@@ -567,6 +567,8 @@ def confirm(rid: str, body: Profile) -> dict:
 def resume(rid: str) -> dict:
     repo = current_repo()
     run = mine(repo, rid)
+    if run["state"] == "stopped" and run["phase"] == "presets":   # no worker: the preset question again
+        return update(repo.name, rid, state="waiting", stopped=None)
     if run["state"] != "stopped" or run["phase"] not in PHASES:
         raise HTTPException(409, "멈춘 진단만 잇는다")
     launch(repo, run)
@@ -586,6 +588,7 @@ def cancel(rid: str) -> dict:
         return run
     if run["state"] == "waiting":
         update(repo.name, rid, state="stopped",
-               stopped={"reason": "cancelled", "detail": "프로필 확인 전에 멈췄다", "ts": time.time()})
+               stopped={"reason": "cancelled", "ts": time.time(), "detail": "프리셋을 고르기 전에 멈췄다"
+                        if run["phase"] == "presets" else "프로필 확인 전에 멈췄다"})
     removed(repo, rid)
     return load(repo.name, rid)

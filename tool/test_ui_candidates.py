@@ -101,7 +101,15 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
         run = ui_candidates.identified(w, diagnosed(w, repo))
         assert (run["phase"], run["state"], run["candidates"]["items"]) == ("presets", "waiting", [])
         assert [a["axis"] for a in run["candidates"]["recommended"]] == ["hierarchy", "density", "typography"]
-        with patch.object(ui_candidates, "current_repo", return_value=repo), patch.object(ui_improve, "launch"):
+        with patch.object(ui_candidates, "current_repo", return_value=repo), patch.object(ui_improve, "launch"), \
+             patch.object(ui_improve, "current_repo", return_value=repo):
+            stopped = ui_improve.cancel("run-0001")   # stopped at the question, then resumed: the question again
+            assert (stopped["state"], stopped["stopped"]["detail"]) == ("stopped", "프리셋을 고르기 전에 멈췄다")
+            with pytest.raises(ui_candidates.HTTPException):
+                ui_candidates.picked("run-0001", ui_candidates.Axes(axes=["hierarchy"]))
+            run = ui_improve.resume("run-0001")
+            assert (run["phase"], run["state"], run["stopped"]) == ("presets", "waiting", None)
+            assert len(run["candidates"]["recommended"]) == 3
             for bad in ([], ["hierarchy", "hierarchy"], ["quieter"], ["hierarchy", "density", "colour", "layout"]):
                 with pytest.raises(ui_candidates.HTTPException):
                     ui_candidates.picked("run-0001", ui_candidates.Axes(axes=bad))

@@ -211,7 +211,8 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
         else:
             page = page.replace("<h1>", '<h1 style="color:#333">')
         (where / "index.html").write_text(page, encoding="utf-8")
-        return '```ui-candidate\n{"label": "l", "answers": [], "summary": "changed"}\n```'
+        mark = "revised" if "softer footer" in text else "first"
+        return '```ui-candidate\n{"label": "' + mark + '", "answers": [], "summary": "changed"}\n```'
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
@@ -235,6 +236,8 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
         run = drive(web.post(url + "/1/restore", json={"round": 0}).json())
         first = run["candidates"]["items"][0]
         assert [r["n"] for r in first["rounds"]] == [0, 1, 2] and first["rounds"][2]["request"]["back"] == 0
+        assert [r["label"] for r in first["rounds"]] == ["first", "revised", "first"] == [
+            *[r["label"] for r in first["rounds"][:2]], first["label"]]   # round 0's line comes back with it
         assert git(repo, "rev-parse", f"{first['commit']}^{{tree}}") == git(
             repo, "rev-parse", f"{first['rounds'][0]['commit']}^{{tree}}")   # round 2 is round 0 again
         run = web.post(url + "/3/drop").json()

@@ -281,7 +281,8 @@ def restored(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[d
     refactor.git(path, "revert", "--no-edit", "--no-commit", f"{back['commit']}..HEAD")
     committed(path, item)
     return put(w, run, item, state="built", commit=refactor.git(path, "rev-parse", "HEAD"),
-               branch=branch_of(w.rid, item), summary=back["summary"], answers=back["answers"])
+               branch=branch_of(w.rid, item), summary=back["summary"], label=back.get("label", ""),
+               answers=back["answers"])
 
 
 def moved(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict, dict]:

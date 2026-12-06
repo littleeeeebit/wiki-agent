@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils'
 
 // `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
-type Finding = { source: string; tier: Tier; what: string; widths: number[] }
+type Finding = { source: string; tier: Tier; what: string; label?: string; widths: number[] }
 type Screen = { name: string; path: string; shots: Record<string, string>; findings: Finding[] }
 type Request = { text: string; pins: Pin[]; drawn?: string[]; back?: number }
 // A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
@@ -201,7 +201,8 @@ function CandidateCard({ item, screen, widths, t, focused, open, working, live, 
       {!!shown.answers?.length && <div className="mt-2">
         <div className="font-heading text-[12px] font-semibold">답한 발견</div>
         <ul className="mt-1 list-disc pl-5">{shown.answers.map((n) => screen.findings[n - 1] &&
-          <li key={n}>{t(screen.findings[n - 1].what)}</li>)}</ul></div>}
+          <li key={n}><Said line={t(screen.findings[n - 1].label ?? '')} more={[t(screen.findings[n - 1].what)]} /></li>)}
+        </ul></div>}
       {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
       {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}
       {!!shown.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{shown.files.join(' · ')}</p>}
