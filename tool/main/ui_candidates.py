@@ -232,7 +232,7 @@ def build_text(run: dict, screens: list[dict], item: dict, kept: dict, earlier: 
     depth = depth_of(c["depth"])
     return (f"Build candidate {item['id']} for {where(screens)}.\n\n"
             f"What it keeps: {c['identity']}\n\nDepth `{depth}`: {DEPTHS[depth]}.\n\n" + aim(item, True) + "\n\n"
-            + (f"Earlier candidates, attached last, after the screens as they are now and the references: "
+            + ("Earlier candidates, attached last, after the screens as they are now and the references: "
                + "; ".join(f"candidate {e['id']} ({took(e)}): "
                            f"{e.get('summary', '')}" for e in earlier)
                + (". This one must answer the findings differently, inside the same held look and composition.\n\n"
