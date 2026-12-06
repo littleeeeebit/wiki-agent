@@ -166,11 +166,16 @@ def concept_text(screens: list[dict], depth: str) -> str:
             "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
             "depth holds, with its values — at `polish` the look (the palette, the type scale, the components), at "
             "`recompose` the palette's colours, at `fresh` nothing (leave it empty).\n\n"
-            f"Then {CONCEPTS} composition concepts for these screens, changed together. Each is a different answer "
-            "to the purpose: what the screen leads with, how it is grouped and cut, what folds away behind a tap — "
-            "never two colourings or spacings of the same layout. Each changes hierarchy, layout, type, density and "
-            "grouping together, within the hold. Each states its PC layout and its phone layout on their own, by "
-            "the PC and phone guides in your instructions, never one scaled down to the other.\n\n"
+            + (f"Then {CONCEPTS} concepts for these screens, changed together, each inside the held look and the "
+               "current composition: a different way to answer the findings — what is fixed first and how far it "
+               "goes. If the composition itself is wrong, say so in each concept's line; this depth does not "
+               "rebuild it, a deeper run does. " if depth == "polish" else
+               f"Then {CONCEPTS} composition concepts for these screens, changed together. Each is a different "
+               "answer to the purpose: what the screen leads with, how it is grouped and cut, what folds away "
+               "behind a tap — never two colourings or spacings of the same layout. Each changes hierarchy, layout, "
+               "type, density and grouping together, within the hold. ")
+            + "Each states its PC layout and its phone layout on their own, by the PC and phone guides in your "
+            "instructions, never one scaled down to the other.\n\n"
             "Find each concept's references on the web: search for real products' screens that serve the same "
             "purpose well and open them. Name one or two original pages per concept, by an address that shows the "
             "screen without signing in (the server opens it and shoots it at PC and phone width), and what the "
@@ -190,16 +195,16 @@ def took(item: dict) -> str:
     return (item.get("concept") or {}).get("name") or item["preset"]
 
 
-def aim(item: dict) -> str:
-    """What a candidate builds: its concept, or the one axis or move a candidate from before took."""
+def aim(item: dict, attached: bool = False) -> str:
+    """What a candidate builds: its concept, or the one axis or move a candidate from before took. `attached`: the
+    turn carries the reference pictures, as only the first build's does."""
 
     if c := item.get("concept"):
         return (f"Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
-                "References, attached as pictures where the page could be shot: "
+                + ("References, attached as pictures where the page could be shot: " if attached else "References: ")
                 + "; ".join(f"{r['url']} — {r['take']}" for r in c["references"]))
     if item["preset"] == "concept":   # asked for with `[다른 구성 하나 더]`: the builder finds it
-        return ("A concept of your own: a composition different from every earlier candidate, whose pictures are "
-                "attached; name it in the summary.")
+        return "A concept of your own, different from every earlier candidate; name it in the summary."
     return f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item.get("brief") or "")
 
 
@@ -226,12 +231,13 @@ def build_text(run: dict, screens: list[dict], item: dict, kept: dict, earlier: 
     c = run["candidates"]
     depth = depth_of(c["depth"])
     return (f"Build candidate {item['id']} for {where(screens)}.\n\n"
-            f"What it keeps: {c['identity']}\n\nDepth `{depth}`: {DEPTHS[depth]}.\n\n" + aim(item) + "\n\n"
+            f"What it keeps: {c['identity']}\n\nDepth `{depth}`: {DEPTHS[depth]}.\n\n" + aim(item, True) + "\n\n"
             + (f"Earlier candidates, attached last, after the screens as they are now and the references: "
                + "; ".join(f"candidate {e['id']} ({took(e)}): "
                            f"{e.get('summary', '')}" for e in earlier)
-               + ". This one must arrive at a different composition: a different lead, grouping and cut, not the "
-                 "same layout restyled.\n\n" if earlier else "")
+               + (". This one must answer the findings differently, inside the same held look and composition.\n\n"
+                  if depth == "polish" else ". This one must arrive at a different composition: a different lead, "
+                  "grouping and cut, not the same layout restyled.\n\n") if earlier else "")
             + "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
             + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
             + "\n\n" + held_each(kept) + "\n\nEdit the source in this worktree. " + BLOCK)
@@ -310,8 +316,10 @@ def referenced(w: ui_improve.Worker, concepts: list[dict], folder: Path) -> list
             for n, concept in enumerate(concepts, 1):
                 refs = []
                 for k, ref in enumerate(concept["references"], 1):
-                    shots, fault = {}, ""
+                    shots, faults = {}, []
                     for width, (x, y) in SIZES.items():
+                        if w.halt.is_set():   # a stop or a restart: no further outside page is opened
+                            raise refactor.Stop("cancelled")
                         w.phase = f"reference {ref['url']} {width}"
                         page = browser.new_page(viewport={"width": x, "height": y}, is_mobile=x < 768)
                         try:
@@ -320,10 +328,11 @@ def referenced(w: ui_improve.Worker, concepts: list[dict], folder: Path) -> list
                             page.screenshot(path=str(folder / f"{n}-{k}-{width}.png"))
                             shots[width] = str(folder / f"{n}-{k}-{width}.png")
                         except Exception as exc:   # an outside site: its failure is the reason shown, never a stop
-                            fault = f"{type(exc).__name__}: {(str(exc).splitlines() or [''])[0][:200]}"
+                            faults.append(f"{width}px — {type(exc).__name__}: "
+                                          f"{(str(exc).splitlines() or [''])[0][:200]}")
                         finally:
                             page.close()
-                    refs.append({**ref, "shots": shots, **({"fault": fault} if fault else {})})
+                    refs.append({**ref, "shots": shots, **({"fault": " · ".join(faults)} if faults else {})})
                 out.append({**concept, "references": refs})
         finally:
             browser.close()
@@ -339,6 +348,8 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
                              lambda v: concept_shape(v, [s["name"] for s in screens]), seen(screens), tools=SEARCH)
     ui_improve.removed(w.repo, w.rid)
     concepts = referenced(w, value["concepts"], ui_improve.folder_of(w.repo.name, w.rid) / "references")
+    if w.halt.is_set():   # a stop during the last page: the run stops rather than waiting at the question
+        raise refactor.Stop("cancelled")
     identity = " ".join(f"`{p['screen']}`: {p['purpose']}" for p in value["purposes"]) \
         + (f" Held: {value['hold']}" if value["hold"] else "")
     return w.note(candidates={**c, "depth": depth, "identity": identity, "label": value["label"], "items": [],
@@ -684,7 +695,7 @@ def more(rid: str) -> dict:
         run = ready(repo, rid)
         c = run.get("candidates")
         if not c or not c["items"]:
-            raise HTTPException(409, "먼저 후보 셋을 만든다")
+            raise HTTPException(409, "먼저 후보를 만든다")
         item = {"id": len(c["items"]) + 1, "preset": "concept", "brief": "", "state": "queued", "repairs": 0}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**c, "items": [*c["items"], item]})

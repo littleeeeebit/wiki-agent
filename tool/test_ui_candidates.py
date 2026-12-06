@@ -47,6 +47,21 @@ def test_two_concepts_differ_hold_the_purposes_and_a_candidate_answers_known_fin
         with pytest.raises(ValueError):
             ui_candidates.concept_shape(bad, ["Home"])
     assert ui_candidates.depth_of("restyle") == "recompose" and ui_candidates.depth_of("full") == "fresh"
+
+
+def test_polish_holds_the_composition_in_the_concept_and_builder_requests_and_deeper_depths_rebuild_it():
+    screens = [{"name": "Home", "path": "/", "findings": [], "shots": {}}]
+    item = {"id": 2, "preset": "concept", "state": "queued", "concept": {
+        "name": "c2", "line": "l", "pc": "p", "phone": "f", "references": [{"url": "https://example.com", "take": "t"}]}}
+    earlier = [{"id": 1, "preset": "concept", "state": "done", "summary": "s"}]
+    for depth in ui_candidates.DEPTHS:
+        asked = ui_candidates.concept_text(screens, depth)
+        built = ui_candidates.build_text({"candidates": {"identity": "i", "depth": depth}}, screens, item, {}, earlier)
+        rebuilds = "never two colourings" in asked and "different composition" in built
+        assert rebuilds == (depth != "polish"), depth
+        assert ("does not rebuild it" in asked and "answer the findings differently" in built) == (depth == "polish")
+    assert "attached as pictures" in built
+    assert "attached" not in ui_candidates.aim(item)   # a revision or a rebuild carries no reference pictures
     assert ui_candidates.candidate_shape({"summary": "s", "label": "l", "answers": [2, 1, 2]}, 2) == {
         "summary": "s", "label": "l", "answers": [1, 2]}
     for bad in ({"summary": "s", "label": "l", "answers": [3]}, {"summary": "s", "answers": []}):
@@ -279,14 +294,20 @@ def test_a_reference_page_is_shot_at_pc_and_phone_and_one_that_fails_keeps_its_r
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(
         http.server.SimpleHTTPRequestHandler, directory=str(tmp_path / "site")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    concepts = [{"name": "c1", "references": [{"url": f"http://127.0.0.1:{server.server_port}/", "take": "t"},
+                                              {"url": "http://127.0.0.1:1/", "take": "t"}]}]
     try:
-        found = ui_candidates.referenced(SimpleNamespace(phase=""), [{"name": "c1", "references": [
-            {"url": f"http://127.0.0.1:{server.server_port}/", "take": "t"}, {"url": "http://127.0.0.1:1/", "take": "t"}]}],
-            tmp_path / "refs")
+        found = ui_candidates.referenced(SimpleNamespace(phase="", halt=threading.Event()), concepts, tmp_path / "refs")
+        stopped = threading.Event()
+        stopped.set()   # a stop or a restart before the pages: none is opened, and the run stops
+        with pytest.raises(ui_improve.refactor.Stop):
+            ui_candidates.referenced(SimpleNamespace(phase="", halt=stopped), concepts, tmp_path / "halted")
     finally:
         server.shutdown()
     shot, refused = found[0]["references"]
     assert sorted(shot["shots"]) == ["1440", "375"] and "fault" not in shot
     widths = {k: int.from_bytes(ui_improve.Path(p).read_bytes()[16:20], "big") for k, p in shot["shots"].items()}
     assert widths == {"1440": 1440, "375": 375}
-    assert refused["shots"] == {} and refused["fault"].startswith("Error")
+    # Each width that failed is named: one that loads at one width only keeps that picture beside the other's fault.
+    assert refused["shots"] == {} and refused["fault"].startswith("1440px — Error") and " · 375px — Error" in refused["fault"]
+    assert not list((tmp_path / "halted").iterdir())

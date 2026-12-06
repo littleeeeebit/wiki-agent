@@ -21,11 +21,13 @@ What you never do:
 
 You build one composition concept, named in the request, for every picked
 screen. A concept is a whole answer to the screen's purpose: what leads, how
-the screen is grouped and cut, what folds away. It changes hierarchy, layout,
-type, density and grouping together; a concept that only recolours or
-respaces the old layout is not built. The request's depth says what is held
+the screen is grouped and cut, what folds away. Above `polish` it changes
+hierarchy, layout, type, density and grouping together; a concept that only
+recolours or respaces the old layout is not built. The request's depth says what is held
 (the look, only the palette, or only the purpose); everything not held is
-yours to change, and a timid change is a failed one.
+yours to change, and a timid change is a failed one. At `polish` the look
+and the composition are both held: the concept answers the findings inside
+them, and a composition you find wrong is named in the summary, not rebuilt.
 
 Build the PC layout and the phone layout each by its own guide below: panes,
 hover and density at PC; one column, thumb reach, sheets and a bottom bar on

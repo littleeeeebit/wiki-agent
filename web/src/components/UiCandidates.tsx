@@ -38,7 +38,7 @@ const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]
 const select = 'rounded-md border border-input bg-background px-2 py-1 text-[12.5px]'
 const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', typography: '글꼴 체계',
   colour: '색 전략', density: '밀도', decomposition: '구조 나누기', quieter: '차분하게', bolder: '과감하게',
-  distill: '덜어내기', typeset: '조판 다듬기' }
+  distill: '덜어내기', typeset: '조판 다듬기', concept: '새 구성' }
 const DEPTH: Record<string, string> = { polish: '다듬기 — 생김새는 그대로, 발견된 것만',
   recompose: '다시 짜기 — 색만 남기고 구성부터 새로', fresh: '처음부터 — 화면의 목적만 남기고 전부 새로' }
 const OLD: Record<string, string> = { restyle: 'recompose', full: 'fresh' }   // a run recorded before the renaming
@@ -95,9 +95,9 @@ export function ConceptView({ concept, t }: { concept: Concept; t: (s: string) =
     {concept.references.map((r) => <div key={r.url} className="mt-2">
       <div className="text-[11.5px] text-muted-foreground">참고 <span className="font-mono break-all">{r.url}</span>
         {' — '}{t(r.take)}</div>
-      {r.fault ? <p className="text-[11.5px] text-wait">찍지 못했다 — {r.fault}</p>
-        : RATIOS.map(([w, name]) => r.shots?.[String(w)] &&
-          <Picture key={w} src={r.shots[String(w)]} alt={`참고 · ${name}`} />)}
+      {r.fault && <p className="text-[11.5px] text-wait">찍지 못한 폭 — {r.fault}</p>}
+      {RATIOS.map(([w, name]) => r.shots?.[String(w)] &&
+        <Picture key={w} src={r.shots[String(w)]} alt={`참고 · ${name}`} />)}
     </div>)}
   </div>
 }
