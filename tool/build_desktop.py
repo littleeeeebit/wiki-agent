@@ -17,7 +17,7 @@ import zipfile
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from agent import cli_command
+from agent import build_antigravity_guard, cli_command
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_VERSION = "3.14.10"
@@ -246,6 +246,7 @@ def main() -> None:
     run([*cli_command("npm"), "--prefix", "web", "run", "build", "--", "--outDir", screen, "--emptyOutDir"])
     payload = out / "payload"
     app = stage(payload, args.version, revision, screen)
+    build_antigravity_guard(app / "tool/agy_native_guard.exe")
     runtime(payload, ROOT / "raw/desktop/downloads")
     smoke_backend(payload)
     # Run graph generation against the staged rules and no personal repositories.

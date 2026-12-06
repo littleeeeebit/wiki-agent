@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -528,8 +529,8 @@ def _busy_session(answers, monkeypatch):
 
     from agent.chat_events import Event
 
-    chat = ChatSession.__new__(ChatSession)
-    chat.id, chat.parent_id, chat.isolated, sent = "s", None, False, []
+    chat = ChatSession(Path.cwd())
+    chat.id, sent = "s", []
 
     def turn(text, halt=None, again=False, images=()):
         sent.append(chat_busy.CONTINUE if again else text)   # as `_say` with its thread resumed
@@ -756,7 +757,7 @@ def test_a_capacity_wait_ends_at_once_when_the_session_or_server_ends(monkeypatc
 
     chat, _ = _busy_session([[("error", "Selected model is at capacity.")]], monkeypatch)
     monkeypatch.setattr(chat_busy, "WAITS", (600,))
-    chat._halting, chat._proc, out = threading.Lock(), None, []
+    out = []
     waiting = threading.Thread(target=lambda: [out.append(e) for e in chat.say("x")])
     waiting.start()
     while not out and waiting.is_alive():
@@ -772,7 +773,6 @@ def test_a_capacity_wait_ends_at_once_when_the_session_or_server_ends(monkeypatc
 def test_an_ended_wait_stays_ended_when_the_session_takes_another_turn(monkeypatch):
     full = [("error", "Selected model is at capacity.")]
     chat, sent = _busy_session([full, [("done", "new")], [("done", "old again")]], monkeypatch)
-    chat._halting, chat._proc = threading.Lock(), None
     old = chat.say("old")
     assert next(old).kind == "tool"   # waiting
     chat.end()

@@ -1112,6 +1112,34 @@ def test_a_reconnect_after_the_provider_died_takes_down_what_it_started(tree, tm
     assert not marked.exists()
 
 
+def test_app_web_events_from_a_replaced_or_retired_grant_do_not_reach_the_turn(tree):
+    from agent import Event, antigravity
+    session = ChatSession(tree)
+    policy = session._agy_policy = antigravity.Policy(tree, "Read", False, None)
+    fixture = '''import json,sys,time
+sys.stdin.readline()
+print(json.dumps({'type':'assistant','message':{'role':'assistant','content':[{'type':'text','text':'ready'}]}}),flush=True)
+time.sleep(0.2)
+print(json.dumps({'type':'result','result':'finished','session_id':'fixture'}),flush=True)
+sys.stdin.read()
+'''
+
+    def each(event):
+        if event.text == "ready":
+            session._events.put({"type": "__agy_tool__", "grant": "replaced-grant",
+                                 "event": Event("tool", "stale", {"tool": "WebSearch"})})
+            session._events.put({"type": "__agy_tool__", "grant": policy.server,
+                                 "event": Event("tool", "completed", {"tool": "WebSearch"})})
+        elif event.text == "completed":
+            policy.retire()
+            session._events.put({"type": "__agy_tool__", "grant": policy.server,
+                                 "event": Event("tool", "late", {"tool": "WebFetch"})})
+
+    _, events = run(session, fixture, tree, each=each)
+    assert [(ev.text, ev.meta["tool"]) for ev in events if ev.meta.get("tool") in {"WebSearch", "WebFetch"}] == [
+        ("completed", "WebSearch")]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the job is Windows only")
 def test_nothing_the_provider_starts_escapes_its_job(tree, tmp_path):
     # Assigned a second late: a provider that ran from its spawn would have

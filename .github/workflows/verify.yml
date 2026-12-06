@@ -91,25 +91,10 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt playwright
-      - run: python -m playwright install chromium
-      # The GPU queue admits only the account that owns the hub checkout (`gpu_queue.joinable`). What the elevated
-      # runner creates is owned by the Administrators group, so the checkout is made the running account's, as an
-      # owner's own clone is.
-      - name: Own the checkout as the account the suite runs as
-        run: takeown /F "$env:GITHUB_WORKSPACE" | Out-Null
       - name: Full Windows suite, including owned native fixtures
-        shell: python
         env:
           PYTEST_SHARD: ${{ matrix.shard }}
-        run: |
-          import os, subprocess, sys
-          from pathlib import Path
-          files = sorted(set(Path('tool').rglob('test_*.py')) | set(Path('tool').rglob('*_test.py')))
-          selected = files[int(os.environ['PYTEST_SHARD'])::2]
-          assert selected, 'The test shard is empty'
-          raise SystemExit(subprocess.call([
-              sys.executable, '-u', '-m', 'pytest', *map(str, selected), '-n', '4', '-v',
-              '--maxfail=0', '--durations=25', '--junitxml=pytest-windows.xml']))
+        run: ./.github/scripts/windows-suite.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

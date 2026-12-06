@@ -39,12 +39,14 @@ def effort(model: str | None, chosen: str | None) -> str | None:
 def cost(model: str | None, result: dict) -> float | None:
     """A turn's price in dollars. The CLI reckons it at a Claude model's rates, wrong for DeepSeek's, so none."""
 
-    return None if model == MODEL else result.get("total_cost_usd")
+    return None if provider(model) in ("deepseek", "agy") else result.get("total_cost_usd")
 
 
 def provider(model: str | None) -> str:
     """Whose conversation a model's turns are: a session id from one provider means nothing to another."""
 
+    if (model or "").startswith("agy:"):
+        return "agy"
     return "codex" if (model or "").startswith("codex:") else "deepseek" if model == MODEL else "claude"
 
 
@@ -111,6 +113,8 @@ def row_provider(row: dict) -> str | None:
     """Whose turn a saved row records, or None when it does not say: `deepseek-flash` is DeepSeek's whatever the
     row's own label, since rows from before DeepSeek had its own provider name call it `claude`."""
 
+    if isinstance(row.get("model"), str) and row["model"].startswith("agy:"):
+        return "agy"
     return "deepseek" if row.get("model") == MODEL else row.get("provider")
 
 

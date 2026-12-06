@@ -53,7 +53,7 @@ class Host:
             reply = reply(text, halt)
         said, web, tokens = reply if isinstance(reply, tuple) else (reply, True, USAGE)
         if web:
-            yield Event("tool", "WebSearch · planner roles", {"tool": "WebSearch"}, self.id)
+            yield Event("tool", "WebSearch · planner roles", {"tool": "WebSearch", **(web if isinstance(web, dict) else {})}, self.id)
         yield Event("tool", "Read · docs", {"tool": "Read"}, self.id)
         self.session_id = "cli-plan"
         yield Event("done", said, {"session_id": "cli-plan", "error": False,
@@ -348,10 +348,11 @@ def test_an_answer_it_cannot_read_gets_one_retry_then_stops(checkout):
     assert remote.creates() == 0 and remote.pushes() == 0
 
 
-@pytest.mark.parametrize("said", ["Looked locally.\n\n" + block("plan-sources", [SOURCE]),
-                                  "This host has no web tools, so there are no sources."])
-def test_sources_without_a_web_search_behind_them_stop_visibly(checkout, said):
-    Host.replies = [lambda text, halt: (said, False, USAGE)]
+@pytest.mark.parametrize("said,web", [("Looked locally.\n\n" + block("plan-sources", [SOURCE]), False),
+                                      ("This host has no web tools, so there are no sources.", False),
+                                      ("Service failed.\n\n" + block("plan-sources", [SOURCE]), {"error": True})])
+def test_sources_without_a_web_search_behind_them_stop_visibly(checkout, said, web):
+    Host.replies = [lambda text, halt: (said, web, USAGE)]
     with patch.object(planning, "ChatSession", Host), patch.object(specs, "sh", GitHub()):
         sid = client().post("/api/plans", json=request()).json()["id"]
         spec = settled(sid, "stopped")

@@ -517,7 +517,9 @@ def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, m
     root = Path(ci.__file__).resolve().parent.parent
     job = yaml.load((root / '.github/workflows/verify.yml').read_text(encoding='utf-8'),
                     Loader=yaml.BaseLoader)['jobs']['python']
-    step = next(s for s in job['steps'] if s.get('shell') == 'python')
+    step = next(s for s in job['steps'] if 'PYTEST_SHARD' in s.get('env', {}))
+    assert 'windows-shard.py' in (root / step['run']).read_text(encoding='utf-8')
+    script = (root / '.github/scripts/windows-shard.py').read_text(encoding='utf-8')
     assert job['strategy']['fail-fast'] == 'false'
     files = ['tool/test_a.py', 'tool/test_b.py', 'tool/nested/c_test.py', 'tool/test_b_test.py']
     for name in files:
@@ -530,7 +532,7 @@ def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, m
     for shard in job['strategy']['matrix']['shard']:
         monkeypatch.setenv('PYTEST_SHARD', shard)
         with pytest.raises(SystemExit) as stopped:
-            exec(step['run'], {})
+            exec(script, {})
         assert stopped.value.code == 1
     selected = [str(Path(arg).as_posix()) for call in calls for arg in call if arg.endswith('.py')]
     assert sorted(selected) == sorted(files)

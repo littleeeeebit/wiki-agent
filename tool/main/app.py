@@ -70,6 +70,9 @@ async def lifespan(application: FastAPI):
     """
 
     with server_owner(specs.SPECS.parent):
+        from agent import recover_antigravity_acls
+        if failure := recover_antigravity_acls():
+            errorlog.record("antigravity-acl-recovery", RuntimeError(failure))
         onboarding.desktop_migrate.resume_import(onboarding.DATA)
         runtime.stopping.clear()
         # Only the checkout's owner rebuilds its screen: a second launch, refused

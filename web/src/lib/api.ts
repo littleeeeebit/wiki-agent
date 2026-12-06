@@ -102,6 +102,8 @@ export type Options = {
   codex_error: string
   /** The Codex model list is being fetched in the background (the list here may be an older one); read again. */
   codex_pending: boolean
+  agy_pending?: boolean
+  agy_error?: string
 }
 
 export type Turn = {
@@ -276,7 +278,7 @@ export async function watchOptions(onEach: (options: Options) => void, signal: A
     }
     if (signal.aborted) return
     onEach(options)
-    if (!options.codex_pending) return
+    if (!options.codex_pending && !options.agy_pending) return
     await new Promise((done) => window.setTimeout(done, 3000))
   }
 }
@@ -970,12 +972,12 @@ export const workDiff = (path: string, file = '') => get(`/api/work/diff?${new U
   .then((r) => json<Changes>(r, '코드 변경 현황'))
 
 export type ProviderStatus = {
-  provider: 'claude' | 'codex' | 'deepseek'
+  provider: 'claude' | 'codex' | 'deepseek' | 'agy'
   live: boolean; connection_ms: number | null; error: string
   quota: { name: string; used_percent: number | null; window_minutes?: number; resets_at: number | null; status?: string }[]
   usage: { input_tokens?: number; output_tokens?: number; cost_usd?: number; scope?: 'turn' | 'thread' }
 }
-export const providerUsage = (provider: 'claude' | 'codex', path = '') =>
+export const providerUsage = (provider: 'claude' | 'codex' | 'agy', path = '') =>
   get(`/api/providers/${provider}/usage?${new URLSearchParams({ path })}`).then((r) => json<ProviderStatus>(r, '사용량'))
 export const allProviderUsage = () => get('/api/providers/usage')
   .then((r) => json<{ providers: ProviderStatus[] }>(r, 'CLI 사용 한도'))

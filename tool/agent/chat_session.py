@@ -29,15 +29,17 @@ import time
 import uuid
 import weakref
 from collections import deque
+from contextlib import ExitStack
 from pathlib import Path
 
 from common import question_list, worktree_home
 from common.host import INSTRUCTIONS, environment, skill_config
 from common.process import SUSPENDED, contained, killed, resumed, terminated
+from .chat_antigravity import AntigravitySession
 
 from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
-from . import chat_busy, deepseek, read_tools
+from . import antigravity, antigravity_cli, chat_busy, deepseek, read_tools
 
 # Something opened in a browser that edits files is not a chat, it is a remote
 # shell. So `Edit` and `Write` are not on the list.
@@ -156,7 +158,7 @@ def reopen() -> None:
     reopen_servers()
 
 
-class ChatSession:
+class ChatSession(AntigravitySession):
     """One channel's live conversation. One turn runs at a time."""
 
     READ_PROFILE = read_tools.PROFILE
@@ -169,7 +171,8 @@ class ChatSession:
                  isolated: bool = False, write: bool = False,
                  parent_id: str | None = None, bypass: bool = False,
                  verification: Path | None = None, env: dict | None = None,
-                 fast: bool = False, results: list[str] | None = None, choices: bool = False) -> None:
+                 fast: bool = False, results: list[str] | None = None, choices: bool = False,
+                 web: dict | None = None) -> None:
         self.repo = Path(repo)
         self.evidence: dict[str, str] = {}   # untracked files `repo_read` may also open, by pinned SHA-256
         # Every tool result as the host received it, whole: a caller grading what the host read passes a list.
@@ -199,6 +202,7 @@ class ChatSession:
         # Claude's config). Held from here, so a restart or a `--resume` goes
         # on as the same account even if the server's environment changed.
         self._env = environment(env)
+        self._coding_env = {k: self._env[k] for k in (env or {}) if k in self._env}
         if self.verification is not None:
             # Keep routine tool caches and transient output out of the reviewed source.
             temporary = self.verification / "tmp"
@@ -230,6 +234,13 @@ class ChatSession:
         self._job = None   # `_proc`'s Windows job: its background shells end with it
         self.job_uuid = ""   # names `_proc`'s job, `JOB_PREFIX` + it, and its GPU mark (`gpu_queue.wrapped`)
         self._prompt: str | None = None   # `_proc`'s system prompt file, removed with it
+        self._agy_policy: antigravity.Policy | None = None
+        self._agy_stop: threading.Event | None = None
+        self._agy_stack: ExitStack | None = None
+        self._agy_session = None
+        self._agy_runtime: Path | None = None
+        self._agy_started = False
+        self._web = dict(web or {})
         # `settled(answer)`: the answer closes the work. Background tasks still
         # running after one are left over, not awaited (`_drain`).
         self.settled = None
@@ -295,8 +306,12 @@ class ChatSession:
                     if self.is_codex:
                         self._quota_at = self._quota_poll_at
                     try:
-                        self.quota = (codex_usage(env=self._env, cwd=self.repo) if self.is_codex else []
-                                      if self.model == deepseek.MODEL else claude_usage(env=self._env))
+                        if self.is_codex:
+                            self.quota = codex_usage(env=self._env, cwd=self.repo)
+                        elif deepseek.provider(self.model) == "agy":
+                            self.quota = antigravity_cli.quota()
+                        else:
+                            self.quota = [] if self.model == deepseek.MODEL else claude_usage(env=self._env)
                         self._quota_at = time.monotonic()
                         self._quota_error = ""
                     except Exception:
@@ -309,6 +324,10 @@ class ChatSession:
     @property
     def is_codex(self) -> bool:
         return bool(self.model and self.model.startswith("codex:"))
+
+    @property
+    def is_agy(self) -> bool:
+        return bool(self.model and self.model.startswith("agy:"))
 
     @property
     def app(self) -> bool:
@@ -324,6 +343,10 @@ class ChatSession:
         preamble's `choices` block as they are."""
         if self.is_codex:
             return CODEX_ASKS if (self.write or self.choices) and self.app else ""
+        if self.is_agy:
+            if self.write and "AskUserQuestion" in self.tools.split(","):
+                return CLAUDE_ASKS.replace("AskUserQuestion", "ask_user")
+            return CODEX_ASKS if self.choices else ""
         return CLAUDE_ASKS if self.write else ""
 
     @property
@@ -340,7 +363,29 @@ class ChatSession:
 
     # -- Lifetime -----------------------------------------------------------
 
+    def _register_live(self):
+        with _live_lock:
+            if _ending:
+                return False
+            _live.add(self)
+            return True
+
+    def _turn_stopped(self, halt):
+        return bool(halt and halt.is_set()) or self._ended.is_set() or _ending
+
+    def _ensure_turn(self, halt):
+        with self._halting:
+            self._halt = halt
+        try:
+            self.ensure()
+        except Exception:
+            if halt is None or not halt.is_set():
+                raise
+
     def _spawn(self) -> None:
+        if self.is_agy:
+            self._spawn_agy()
+            return
         cmd = [
             "claude", "-p",
             "--input-format", "stream-json",
@@ -460,11 +505,7 @@ class ChatSession:
         with self._halting:
             self._proc, self._job, self._prompt = proc, job, prompt
         # Registered after the process exists: `end_all` either lists it or was first and refuses it.
-        with _live_lock:
-            refused = _ending
-            if not refused:
-                _live.add(self)
-        if refused:
+        if not self._register_live():
             self.close()
             raise OSError("서버가 꺼지는 중이라 새 세션을 시작하지 않는다")
         try:
@@ -505,12 +546,14 @@ class ChatSession:
 
     @property
     def alive(self) -> bool:
+        if self._agy_session is not None:
+            return bool(self._agy_policy and self._agy_policy.bound and not self._agy_session.failed.is_set())
         return self._proc is not None and self._proc.poll() is None
 
     def ensure(self) -> None:
         with self._start:
             if not self.alive:
-                if self._proc is not None or self._job:
+                if self._proc is not None or self._job or self._agy_stack is not None:
                     # A provider that died between turns: its job still
                     # holds what it started. Gone with it, not overwritten.
                     self.close()
@@ -633,6 +676,9 @@ class ChatSession:
         numbers its requests afresh in each one.
         """
 
+        policy = self._agy_policy
+        if policy is not None and policy.answer(approval_id, allow, scope, answers):
+            return True
         if scope == "session" and allow and approval_id in self._pending and self._pending[approval_id][2] is None:
             raise ValueError("이 요청은 세션 동안 허용할 수 없다")
         # A question answered is one answer per question; declining needs none.
@@ -818,6 +864,7 @@ class ChatSession:
         if deepseek.provider(model) != deepseek.provider(self.model):
             # Another provider's transcript and limits: neither carries, and the next status polls at once.
             self.session_id, self.quota, self._quota_at, self._quota_poll_at, self._quota_error = None, [], 0.0, 0.0, ""
+            self.usage, self._resume, self._lost = {}, None, None
         self.model = model or None
         self.effort = effort or None
         self.fast = fast
@@ -850,6 +897,12 @@ class ChatSession:
             self._kill()
 
     def _kill(self) -> None:
+        if self._agy_session is not None:
+            self._agy_session.cancel()
+        if self._agy_stop is not None:
+            self._agy_stop.set()
+        if self._agy_policy is not None:
+            self._agy_policy.retire()
         if self._proc is not None:
             # Its whole tree: a background child holding the stdout pipe
             # would otherwise keep the turn waiting after the stop.
@@ -864,25 +917,42 @@ class ChatSession:
             proc, self._proc = self._proc, None
             job, self._job = self._job, None
             prompt, self._prompt = self._prompt, None
+            agy_stack, self._agy_stack = self._agy_stack, None
+            agy_session, self._agy_session = self._agy_session, None
+            if self._agy_stop is not None:
+                self._agy_stop.set()
+                self._agy_policy.retire()
+                policy = None  # The launcher closes its endpoint after retiring the job and lease.
+            else:
+                policy, self._agy_policy = self._agy_policy, None
+        if agy_session is not None:
+            agy_session.cancel()
+        if policy:
+            policy.retire()
         self._pending.clear()
         self._asks.clear()
         self._changes.clear()
         try:
+            if agy_stack is not None:
+                agy_stack.close()
             if proc is not None:
                 if proc.stdin:
                     proc.stdin.close()
                 proc.wait(timeout=5)
         except Exception:
-            proc.kill()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass   # still exiting after its kill: the job ends it and its children below
+            if proc is not None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass   # still exiting after its kill: the job ends it and its children below
         finally:
             # Nobody watches its background work after this: no orphans.
             terminated(job)
             if prompt:
                 Path(prompt).unlink(missing_ok=True)
+            if policy:
+                policy.close()
 
     # -- One turn -----------------------------------------------------------
 
@@ -903,6 +973,7 @@ class ChatSession:
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
         yield from chat_busy.patiently(lambda again: self._say(text, halt, again and not self.isolated, images), over, mark)
 
+
     def _say(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = ()):
         if images and self.is_codex and not self.app:   # a turn's images are never dropped: `exec` carries none
             yield Event("error", "이 세션은 그림을 받지 못한다 — 그림이 든 턴은 Claude 나 Codex app-server 세션으로만 보낸다.")
@@ -910,21 +981,29 @@ class ChatSession:
         if not self._turn.acquire(blocking=False):
             yield Event("error", "앞 턴이 아직 안 끝났다.")
             return
-        completed = False
-        with self._halting:
-            self._halt = halt
         try:
             try:
-                self.ensure()
-            except Exception:
-                if halt is None or not halt.is_set():
-                    raise
-                # cut while it started (Codex's `initialize` or `thread/start`): nothing went to the model either
+                self._ensure_turn(halt)
+            except BaseException:
+                self.close()
+                raise
             if halt is not None and halt.is_set():
                 # From here on `_proc` is set, so a later stop reaches it.
                 self.close()
                 yield Event("error", "멈췄다.", {} if again else {"unsent": True})   # nothing went to the model
                 return
+            if self.is_agy:
+                yield from self._say_agy(text, halt, again, images, timeout=TURN_TIMEOUT)
+            else:
+                yield from self._say_cli(text, again, images)
+        finally:
+            with self._halting:
+                self._halt = None
+            self._turn.release()
+
+    def _say_cli(self, text, again, images):
+        completed = False
+        try:
             if again and self._lost:   # a fresh thread holds neither the task nor its steering: never guessed back
                 yield Event("context", f"Codex 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
                 self._lost = None
@@ -979,9 +1058,6 @@ class ChatSession:
             # `codex exec` is one process per turn; the others live on.
             if (self.is_codex and not self.app) or not completed:
                 self.close()
-            with self._halting:
-                self._halt = None
-            self._turn.release()
 
     def _drain(self):
         deadline = BOOT_TIMEOUT if self.session_id is None else TURN_TIMEOUT
@@ -1025,13 +1101,17 @@ class ChatSession:
                 elif held is not None:
                     ev, followups, expired = held, 0, True
                 # The CLI is silent because it waits on a person. Not a hang.
-                elif self._pending:
+                elif self._pending or (self._agy_policy is not None and self._agy_policy.waiting):
                     continue
                 else:
                     self.close()
                     yield Event("error", f"{deadline:.0f}초 안에 답이 없다.")
                     return
             deadline, kind = TURN_TIMEOUT, ev.get("type")
+            if kind == "__agy_tool__":
+                if self._agy_policy and not self._agy_policy.retired and ev.get("grant") == self._agy_policy.server:
+                    yield ev["event"]
+                continue
             # Anything but idle traffic may start the follow-up (`status: requesting` comes first).
             if kind not in ("rate_limit_event", "keep_alive"):
                 held = None

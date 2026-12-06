@@ -1,0 +1,387 @@
+"""Antigravity worker lifecycle and ACP turns for the shared chat session."""
+
+from __future__ import annotations
+
+from contextlib import ExitStack, contextmanager
+import json
+from pathlib import Path
+import queue
+import subprocess
+import sys
+import threading
+import time
+
+from common.host import installed_agents
+from common.process import background_options
+from . import antigravity, chat_busy, deepseek
+from .chat_events import Event, _claude_hook, _hook, merged
+
+
+def update_usage(used, usage):
+    fields = {"in": "inputTokens", "out": "outputTokens", "cache_read": "cachedReadTokens",
+              "cache_write": "cachedWriteTokens", "reasoning": "thoughtTokens"}
+    counts = {name: usage[key] for name, key in fields.items() if type(usage.get(key)) is int}
+    used.update(counts)
+    return bool(counts)
+
+
+class AntigravitySession:
+    def _bind_antigravity(self, runtime: Path | None = None, *, check_wiring: bool = True) -> antigravity.Policy:
+        if check_wiring:
+            antigravity.checked(self.repo)
+        if self._agy_policy is not None:
+            raise RuntimeError("Antigravity 프로세스 정책이 이미 있다")
+        policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence,
+                                    bypass=self.bypass, web=self._web, runtime=runtime,
+                                    command_env=self._coding_env if self.write and not self.verification else self._env,
+                                    results=self.results,
+                                    report=lambda event: self._events.put({"type": "__agy_tool__",
+                                                                         "grant": policy.server, "event": event}))
+        self._agy_policy = policy
+        return self._agy_policy
+
+    def _agy_instructions(self, server: str = "") -> str:
+        tools = set(self.tools.split(",")) if self.tools else set()
+        mcp_names = [name for name, req in antigravity.READ_GRANTS.items() if req in tools]
+        mcp_names += [name for name, (req, _) in antigravity.WEB_GRANTS.items() if req in tools]
+        if self.write or self.verification is not None:
+            from . import antigravity_edits
+            mcp_names += [name for name, req in antigravity_edits.GRANTS.items() if req in tools]
+        if "Bash" in tools:
+            mcp_names.append("repo_command")
+        if "AskUserQuestion" in tools:
+            mcp_names.append("ask_user")
+        if mcp_names:
+            qualified = [f"mcp_{server}_{name}" for name in sorted(mcp_names)] if server else sorted(mcp_names)
+            tool_note = (
+                "\n\n[Managed Execution Boundary]\n"
+                f"Your current working directory is an isolated runtime folder; the repository at `{self.repo}` "
+                "is not directly accessible on disk. Use ONLY your granted MCP tools "
+                f"({', '.join(qualified)})"
+                + (f" on MCP server `{server}`" if server else "")
+                + " to read, search, edit, write, run commands, search the web, "
+                "or ask questions. Never call native filesystem, shell, web, or messaging tools."
+            )
+            if self.verification is not None:
+                tool_note += (
+                    f"\nVerification mode: write verification artifacts only under `{self.verification}`. "
+                    "Never modify tracked source files."
+                )
+        else:
+            tool_note = (
+                "\n\n[Managed Execution Boundary]\n"
+                "No tools are granted for this turn. Answer directly from the prompt and any attached images "
+                "without calling any tools."
+            )
+        return (self.system + self.asking + tool_note).strip()
+
+    @contextmanager
+    def _antigravity_worker(self, *, images=False, check_wiring: bool = True, instructions: str = "",
+                            resume_id: str | None = None, on_close=None):
+        """Prepare this caller's signed-in ACP session under a fresh lease and worker grant."""
+        from .antigravity_windows import ALL
+        from .antigravity_worker import PRIVATE_SETTINGS, guard_wiring, launch_inputs, worker_session
+        from .antigravity_acp import Session
+        from urllib.parse import urlsplit
+
+        if deepseek.provider(self.model) != "agy":
+            raise ValueError("Gemini 모델을 선택하세요")
+        effective_resume = self._resume if resume_id is None else (resume_id or None)
+        with ExitStack() as stack:
+            if check_wiring and not instructions and resume_id is None and on_close is None:
+                inputs = stack.enter_context(launch_inputs(self.repo))
+            else:
+                inputs = stack.enter_context(launch_inputs(
+                    self.repo, check_wiring=check_wiring, instructions=instructions,
+                    resume_id=effective_resume, on_close=on_close))
+            leases, token, sid, job_name, job, binary, runtime, env, profile, guard = inputs
+            with self._halting:
+                policy = self._bind_antigravity(runtime, check_wiring=check_wiring)
+                stop = self._agy_stop = threading.Event()
+                self._agy_runtime = runtime
+
+            def release_policy():
+                try:
+                    policy.close()
+                finally:
+                    with self._halting:
+                        self._agy_policy = self._agy_stop = self._agy_runtime = None
+            stack.callback(release_policy)
+            env.update(policy.env)
+            endpoint = policy.listen()
+            guard_argv = [str(guard), str(urlsplit(endpoint["url"]).port)]
+            hook_file = runtime / antigravity.FILE
+            global_hook_file = profile.parent.parent / "config" / "hooks.json"
+            wiring = guard_wiring(guard_argv)
+            hook_file.write_text(json.dumps(wiring), encoding="utf-8")
+            global_hook_file.write_text(json.dumps(wiring), encoding="utf-8")
+            agents_doc = runtime / "AGENTS.md"
+            if instructions:
+                final_instructions = self._agy_instructions(policy.server) if instructions == "__managed__" else instructions
+                agents_doc.write_text(final_instructions, encoding="utf-8")
+            objects = leases.traversal_inputs([binary, runtime], token)
+            pinned_readonly = [binary, guard.parent, guard, hook_file.parent, hook_file, global_hook_file]
+            if agents_doc.is_file():
+                pinned_readonly.append(agents_doc)
+            objects.extend((path, 0x1200a9, False) for path in pinned_readonly)
+            # agy preloads configured connectors before the first prompt, independently of its hook.
+            inherited = (profile.parent.parent / "config" / "mcp_config.json", hook_file.parent / "mcp_config.json")
+            objects.extend((path, ALL, True) for path in inherited)
+            objects.append((self.repo, ALL, True))
+            if self.verification:
+                objects.append((self.verification, ALL, True))
+            lease = leases.acquire(sid, job_name, objects, token=token)
+            stack.callback(leases.release, lease, retired=True)
+            for path in (policy.path, profile, hook_file, global_hook_file, *inherited,
+                         *([agents_doc] if agents_doc.is_file() else [])):
+                stack.enter_context(leases.win.handle(path, access=0x80000000, share=1))
+            if json.loads(hook_file.read_bytes()) != wiring or json.loads(global_hook_file.read_bytes()) != wiring:
+                raise ValueError("Gemini 실행 폴더의 검사기 설정이 변경됐습니다")
+            if json.loads(profile.read_bytes()) != PRIVATE_SETTINGS:
+                raise ValueError("Gemini 실행 폴더의 권한 설정이 변경됐습니다")
+            guard_image = stack.enter_context(leases.win.handle(guard, access=0x80000000, share=1))
+            streams = stack.enter_context(worker_session(leases.win, token, sid, job, binary, runtime, env, policy,
+                                                        stop, guard_argv, guard_image))
+            session = Session(streams)
+            session.open(runtime, endpoint, self.model.removeprefix("agy:"), resume=effective_resume, images=images)
+            if not policy.bound:
+                raise RuntimeError("Gemini 워커가 세션 권한에 연결되지 않았습니다")
+            if self.tools:
+                policy.listed.wait(5)
+                time.sleep(0.25)
+            yield session
+            if not stop.is_set():
+                try:
+                    session.close()
+                except Exception:
+                    pass
+
+    def _spawn_agy(self, *, images: bool = False) -> None:
+        from .antigravity_acp import PreviousSessionUnavailable
+        from .antigravity_windows import require_recovered
+        from .antigravity_worker import save_conversation
+
+        require_recovered()
+        if not self._register_live():
+            raise OSError("서버가 꺼지는 중이라 새 세션을 시작하지 않는다")
+        # Managed workers have their own mandatory hooks. Check an explicit project installation for drift too.
+        check_wiring = (self.repo / antigravity.FILE).exists() or "agy" in (installed_agents(self.repo) or [])
+        instructions = "__managed__"
+        saved_id = [""]
+
+        def persist(runtime: Path) -> None:
+            if saved_id[0] and not self.isolated:
+                save_conversation(runtime, saved_id[0])
+
+        resume = self._resume
+        for attempt in range(2):
+            stack = ExitStack()
+            try:
+                session = stack.enter_context(self._antigravity_worker(
+                    images=images, check_wiring=check_wiring, instructions=instructions,
+                    resume_id=resume or "", on_close=persist))
+            except PreviousSessionUnavailable:
+                stack.close()
+                if attempt == 0 and resume:
+                    self._lost = resume
+                    self._resume = resume = None
+                    continue
+                raise
+            except BaseException:
+                stack.close()
+                raise
+            saved_id[0] = session.id
+            with self._halting:
+                self._agy_stack = stack
+                self._agy_session = session
+            self.session_id = session.id
+            self.model_name = session.model
+            self.connection_ms = round((time.monotonic() - self._boot_at) * 1000)
+            if self._halt is not None and self._halt.is_set():
+                self._kill()
+            return
+
+    def _agy_hook(self, event_name: str, script: str, args: list[str],
+                  payload: dict | None = None, timeout: float = 20.0) -> tuple[Event | None, str]:
+        script_path = Path(__file__).resolve().parents[1] / script
+        if not script_path.is_file():
+            return None, ""
+        try:
+            done = subprocess.run(
+                [sys.executable, str(script_path), *args],
+                input=json.dumps(payload, ensure_ascii=False) if payload is not None else "",
+                cwd=str(self.repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=timeout, **background_options(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None, ""
+        ev = {"hook_event": event_name, "output": done.stdout, "stderr": done.stderr, "exit_code": done.returncode}
+        said, context = _claude_hook(ev)
+        return _hook(event_name, said, context), context
+
+    def _say_agy(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), *, timeout):
+        from .antigravity_worker import save_conversation
+
+        completed = False
+        try:
+            if again and self._lost:
+                yield Event("context", f"Gemini 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
+                self._lost = None
+                yield Event("error", "용량 초과로 끊긴 턴의 대화를 이어갈 수 없어 멈췄다 — 이미 한 변경을 확인하고 다시 보내라.")
+                return
+            session = self._agy_session
+            policy = self._agy_policy
+            if session is None or policy is None or not policy.bound:
+                self.close()
+                yield Event("error", "프로세스가 죽었다. 다시 보내면 새로 띄운다.")
+                return
+            if images and not session.images:
+                yield Event("error", "선택한 Gemini 세션이 필요한 이미지 입력을 지원하지 않습니다")
+                return
+            requested_model = self.model.removeprefix("agy:")
+            try:
+                session.select(requested_model)
+                self.model_name = session.model
+            except Exception as exc:
+                self.close()
+                yield Event("error", str(exc) or "Gemini 모델을 확인할 수 없습니다")
+                return
+            if self._lost:
+                yield Event("context", f"Gemini 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
+                self._lost = None
+            text = chat_busy.CONTINUE if again else text
+            prefixes = []
+            if not self.isolated and (self.repo / ".git").exists():
+                if not self._agy_started:
+                    self._agy_started = True
+                    hook_ev, ctx = self._agy_hook("SessionStart", "session_state.py",
+                                                  ["--project", str(self.repo)], timeout=25)
+                    if hook_ev:
+                        yield hook_ev
+                    if ctx.strip():
+                        prefixes.append(ctx.strip())
+                hook_ev, ctx = self._agy_hook("UserPromptSubmit", "inject.py",
+                                              ["--project", str(self.repo)],
+                                              {"prompt": text, "cwd": str(self.repo)}, timeout=15)
+                if hook_ev:
+                    yield hook_ev
+                if ctx.strip():
+                    prefixes.append(ctx.strip())
+            prompt_text = "\n\n".join([*prefixes, text]) if prefixes else text
+
+            started = time.monotonic()
+            turn_cancel = threading.Event()
+            events = self._events
+
+            def on_update(update: dict) -> None:
+                events.put({"type": "__agy_update__", "update": update})
+
+            def worker() -> None:
+                try:
+                    result = session.prompt(
+                        prompt_text, images=images, on_update=on_update,
+                        cancel_event=turn_cancel, is_waiting=lambda: policy.waiting, timeout=timeout,
+                    )
+                    events.put({"type": "__agy_done__", "result": result})
+                except Exception as exc:
+                    events.put({"type": "__agy_error__", "message": str(exc) or type(exc).__name__})
+
+            runner = threading.Thread(target=worker, name="agy-prompt", daemon=True)
+            runner.start()
+
+            def drain_agy():
+                nonlocal completed
+                current = ""
+                used = {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
+                has_usage = False
+                while True:
+                    if self._turn_stopped(halt):
+                        turn_cancel.set()
+                        session.cancel()
+                    try:
+                        ev = events.get(timeout=0.25)
+                    except queue.Empty:
+                        if not runner.is_alive():
+                            yield Event("error", "Gemini ACP 응답 스레드가 예기치 않게 종료됐습니다.")
+                            return
+                        continue
+                    kind = ev.get("type")
+                    if kind == "__agy_tool__":
+                        if self._agy_policy and not self._agy_policy.retired and ev.get("grant") == policy.server:
+                            yield ev["event"]
+                        continue
+                    if kind == "__agy_update__":
+                        update = ev.get("update") or {}
+                        u_kind = update.get("sessionUpdate")
+                        if u_kind == "agent_message_chunk":
+                            content = update.get("content") or {}
+                            if content.get("type") == "text" and content.get("text"):
+                                chunk = str(content["text"])
+                                current += chunk
+                                yield Event("delta", chunk)
+                        elif u_kind == "tool_call":
+                            if current.strip():
+                                yield Event("progress", current)
+                                current = ""
+                            title = str(update.get("title") or update.get("kind") or "tool")
+                            yield Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")})
+                        elif u_kind == "tool_call_update":
+                            if update.get("status") == "failed":
+                                detail = str(update.get("title") or "도구 실행 실패")
+                                yield Event("tool", detail[:200], {"tool": str(update.get("kind") or "tool"), "error": True})
+                        elif u_kind == "usage_update":
+                            u = update.get("usage") or update
+                            has_usage = update_usage(used, u) or has_usage
+                        continue
+                    if kind == "__agy_error__":
+                        if self._turn_stopped(halt):
+                            yield Event("error", "멈췄다.")
+                        else:
+                            yield Event("error", str(ev.get("message") or "Gemini 요청 실패"))
+                        return
+                    if kind == "__agy_done__":
+                        result = ev.get("result") or {}
+                        stop_reason = str(result.get("stopReason") or "end_turn")
+                        u = result.get("usage") or {}
+                        has_usage = update_usage(used, u) or has_usage
+                        if has_usage:
+                            self.usage = {"input_tokens": used["in"], "output_tokens": used["out"], "scope": "turn"}
+                        if stop_reason == "cancelled" or (halt is not None and halt.is_set()):
+                            yield Event("error", "멈췄다.")
+                            return
+                        refused = stop_reason == "refusal"
+                        cut = stop_reason == "max_tokens"
+                        reported_model = str(result.get("model") or self.model_name or requested_model)
+                        self.model_name = reported_model
+                        if self._agy_runtime and self.session_id and not self.isolated:
+                            try:
+                                save_conversation(self._agy_runtime, self.session_id)
+                            except OSError:
+                                pass
+                        final = current
+                        completed = not refused and bool(final.strip())
+                        if completed and self.write and not self.isolated and (self.repo / ".git").exists():
+                            hook_ev, _ = self._agy_hook("Stop", "sync.py",
+                                                        ["--project", str(self.repo), "--quiet"], timeout=30)
+                            if hook_ev:
+                                yield hook_ev
+                        yield Event("done", final, {
+                            "ms": round((time.monotonic() - started) * 1000),
+                            "session_id": self.session_id,
+                            "model": reported_model,
+                            "error": not completed,
+                            "refused": refused,
+                            **({"cut": True} if cut else {}),
+                            **({"tokens": used} if has_usage else {}),
+                        })
+                        return
+
+            try:
+                for event in merged(drain_agy()):
+                    yield event
+            finally:
+                turn_cancel.set()
+                runner.join(timeout=5)
+        finally:
+            if not completed or self.isolated:
+                self.close()

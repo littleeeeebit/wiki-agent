@@ -24,7 +24,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from agent import ChatSession, deepseek, explain
+from agent import deepseek, explain
+from .agent_session import ChatSession
 from common import errorlog
 from common.paths import PACKAGED, RAW
 from search import refresh
@@ -154,6 +155,14 @@ def picked(name: str, cid: str, pick: dict | None = None) -> dict:
     default = channels.LOCAL.get("model", channel.model)
     pick = (chosen(name).get(cid) or {}) if pick is None else pick
     model, effort = pick.get("model", default), pick.get("effort", channel.effort)
+    if model.startswith("agy:"):
+        from . import onboarding
+        available = channels.agy_models() if onboarding.agy_selected() else []
+        ids = [m["id"] for m in available]
+        if model in ids:
+            return {"model": model, "effort": ""}
+        model = default if not default.startswith("agy:") or default in ids else (ids[0] if ids else channel.model)
+        effort = "" if model.startswith("agy:") else channel.effort
     if model.startswith("codex:"):
         try:
             listed = channels.codex_models()
@@ -492,6 +501,8 @@ def requested(model: str, effort: str) -> dict:
     """A model and effort a request sets, checked: 400 for one that cannot run, 503 when the Codex list
     cannot be read."""
 
+    if channels.checked_agy(model, effort):
+        return {"model": model, "effort": effort}
     models = channels.MODELS
     if model.startswith("codex:"):
         try:
@@ -516,8 +527,11 @@ def options() -> dict:
     """Everything the screen can choose between."""
 
     codex, error, pending = channels.codex_models_seen()   # never a wait on Codex (`CodexServer` waits minutes)
+    from . import onboarding
+    agy, agy_error, agy_pending = channels.agy_catalog.read() if onboarding.agy_selected() else ([], "", False)
     return {"packaged": PACKAGED, "projects": channels.projects(),
-            "models": channels.MODELS + codex, "efforts": channels.EFFORTS,
+            "models": channels.MODELS + codex + (agy or []), "efforts": channels.EFFORTS,
+            "agy_error": agy_error, "agy_pending": agy_pending,
             "codex_error": f"Codex 모델 목록을 불러오지 못했습니다: {error}" if error else "", "codex_pending": pending}
 
 

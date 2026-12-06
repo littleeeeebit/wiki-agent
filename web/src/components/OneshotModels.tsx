@@ -52,7 +52,7 @@ const HINT: Record<Group, string> = {
 }
 const NAME: Record<Group, string> = { ...ROLE, research: '딥서칭' }
 const ROLES = Object.keys(ROLE) as Group[]
-const PROVIDER: Record<string, string> = { claude: 'Claude', codex: 'Codex' }
+const PROVIDER: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini (Antigravity)' }
 
 /** One picker per role, on the CLIs' live model list: the start's, and a stopped run's switch (plan 21). The deep
  *  search's row shows only where its provider is the one lost (`research`, plan 21c). */

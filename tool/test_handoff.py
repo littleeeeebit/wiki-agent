@@ -142,7 +142,7 @@ def test_the_authors_turn_shows_in_the_implementers_turn():
             pass
 
     run = Run()
-    with patch("agent.ChatSession", Chat):
+    with patch("main.agent_session.ChatSession", Chat):
         final = handoff.ask(Path("."), {"model": "opus", "effort": "high"}, "system", "text", run)
     shown = [(e["kind"], e["text"], e["session_id"]) for e in run.events]
     # Its words go as `said`: a `progress` after the implementer's answer would empty it on the live screen.
@@ -154,7 +154,7 @@ def test_the_authors_turn_shows_in_the_implementers_turn():
             yield SimpleNamespace(kind="error", text="rate limited", meta={})
 
     run = Run()
-    with patch("agent.ChatSession", Broken), pytest.raises(RuntimeError, match="rate limited"):
+    with patch("main.agent_session.ChatSession", Broken), pytest.raises(RuntimeError, match="rate limited"):
         handoff.ask(Path("."), {"model": "", "effort": ""}, "system", "text", run)
     assert run.events[-1]["text"] == "명세 작성 모델 `기본 모델`의 턴이 실패했다 — rate limited"
 
@@ -164,7 +164,7 @@ def test_the_authors_turn_shows_in_the_implementers_turn():
             yield   # a generator, as `ChatSession.say` is
 
     run = Run()
-    with patch("agent.ChatSession", Unstarted), pytest.raises(FileNotFoundError):
+    with patch("main.agent_session.ChatSession", Unstarted), pytest.raises(FileNotFoundError):
         handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
     assert run.events[-1]["text"] == "명세 작성 모델 `opus`의 턴이 실패했다 — CLI unavailable"
 
@@ -178,7 +178,7 @@ def test_the_authors_turn_shows_in_the_implementers_turn():
 
     run = Run()
     run.chat.hide = {"fixtureprefix-suffix": "[N1]"}
-    with patch("agent.ChatSession", Clipped), pytest.raises(RuntimeError):
+    with patch("main.agent_session.ChatSession", Clipped), pytest.raises(RuntimeError):
         handoff.ask(Path("."), {"model": "opus"}, "system", "text", run)
     assert [e["text"] for e in run.events] == ["명세 작성 모델 `opus` · Read",
                                                "명세 작성 모델 `opus` · Checking the grounding reply",
@@ -346,7 +346,7 @@ def test_whatever_halts_the_turn_ends_the_authors_turn(tmp_path):
             pass
     run = Run()
     threading.Timer(0.2, run.halt.set).start()   # the review loop's Stop sets the halt and nothing else
-    with patch("agent.ChatSession", Chat), pytest.raises(RuntimeError):
+    with patch("main.agent_session.ChatSession", Chat), pytest.raises(RuntimeError):
         handoff.ask(tmp_path, {"model": "opus"}, "", "", run)
 
 

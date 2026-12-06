@@ -714,6 +714,27 @@ def test_another_provider_is_a_new_conversation():
     assert query.resumable(rows, "deepseek") == "ds" and query.resumable(rows, "claude") is None
 
 
+def test_gemini_switch_keeps_only_its_own_transcript_tokens_and_quota():
+    session = ChatSession(".", model="opus")
+    session.session_id, session.usage = "claude-history", {"input_tokens": 17}
+    session.reconfigure("agy:gemini-fixture", None)
+    assert session.session_id is None and not session.usage and deepseek.of(session) == "agy"
+    groups = [{"name": "Gemini", "buckets": [{"name": "weekly", "remaining_fraction": 0.75, "window": "weekly"}]}]
+    with patch.object(chat_session.antigravity_cli, "account", return_value=groups), \
+         patch.object(chat_session, "claude_usage") as claude:
+        assert session.status()["quota"] == [{"name": "Gemini · weekly", "used_percent": 25,
+                                             "window_minutes": 10080, "resets_at": None}]
+        claude.assert_not_called()
+    session.session_id = "gemini-history"
+    session.reconfigure("agy:gemini-fixture-2", None)
+    assert session.session_id == "gemini-history"
+    historic = [{"role": "assistant", "session_id": "gemini-history", "model": "agy:gemini-fixture", "provider": "claude"}]
+    assert query.resumable(historic, "agy") == "gemini-history" and query.resumable(historic, "claude") is None
+    session.reconfigure("opus", None)
+    assert session.session_id is None and not session.quota
+    session.close()
+
+
 def test_a_deepseek_turn_shows_no_claude_priced_cost():
     assert deepseek.cost("deepseek-flash", {"total_cost_usd": 0.03}) is None
     assert deepseek.cost("opus", {"total_cost_usd": 0.03}) == 0.03

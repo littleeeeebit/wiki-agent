@@ -13,7 +13,8 @@ import re
 import threading
 import time
 
-from agent import CodexServer, deepseek, server_epoch, servers_retired, settings
+from agent import CodexServer, antigravity_cli, deepseek, server_epoch, servers_retired, settings
+from fastapi import HTTPException
 from .refresh import Refresh
 from common.paths import PACKAGED
 
@@ -89,6 +90,27 @@ def codex_models() -> list[dict]:
 
 # The screen's options read the list here, never waiting on Codex, whose `app-server` may take minutes to answer.
 _codex_seen = Refresh("codex-models", lambda: codex_models(), CODEX_MODELS_TTL, CODEX_RETRY)
+agy_catalog = Refresh("agy-models", antigravity_cli.models, CODEX_MODELS_TTL, CODEX_RETRY)
+
+
+def agy_models():
+    try:
+        return antigravity_cli.models()
+    except Exception as exc:
+        raise HTTPException(503, "공식 Antigravity CLI 모델 목록 조회 실패 · PC 준비에서 계정을 확인하세요") from exc
+
+
+def checked_agy(model: str, effort: str) -> bool:
+    if not model.startswith("agy:"):
+        return False
+    from . import onboarding
+    if not onboarding.agy_selected():
+        raise HTTPException(400, "PC 준비에서 Gemini를 선택하세요")
+    if effort:
+        raise HTTPException(400, "Gemini 추론 강도는 목록의 모델 ID에서 선택하세요")
+    if not any(m["id"] == model for m in agy_models()):
+        raise HTTPException(400, "현재 Gemini 계정 목록에 없는 모델입니다")
+    return True
 
 
 def codex_models_seen() -> tuple[list[dict], str, bool]:
@@ -132,6 +154,9 @@ def efforts_of(model: str) -> set[str]:
     """The efforts `model` takes: a Codex model's own list — empty for a model
     Codex does not list — else the Claude CLI's five and the CLI default."""
 
+    if model.startswith("agy:"):
+        from . import onboarding
+        return {""} if onboarding.agy_selected() and any(m["id"] == model for m in agy_models()) else set()
     if model.startswith("codex:"):
         found = next((m for m in codex_models() if m["id"] == model), None)
         return {e["id"] for e in found["efforts"]} if found else set()

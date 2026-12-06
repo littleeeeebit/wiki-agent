@@ -40,13 +40,17 @@ def settings() -> dict:
 def astra() -> str:
     """The default researcher: Codex's Astra model when the catalogue lists one, else Codex's default."""
 
+    from . import onboarding
+    if onboarding.selected() == ["agy"]:
+        return loop.review_model("")
     models = channels.codex_models()
     return next((m["id"] for m in models if "astra" in m["id"]), loop.review_model(""))
 
 
 def researcher() -> dict:
     s = settings()
-    return {"model": s["deep_model"] or astra(), "effort": s["deep_effort"]}
+    model = s["deep_model"] or astra()
+    return {"model": model, "effort": "" if model.startswith("agy:") else s["deep_effort"]}
 
 
 def rebutter() -> dict:
@@ -277,7 +281,9 @@ def get_settings() -> dict:
 
 @router.post("/api/oneshot/research/settings")
 def set_settings(body: Settings) -> dict:
-    for model in (body.deep_model.strip(), body.rebut_model.strip()):
+    for model, effort in ((body.deep_model.strip(), body.deep_effort), (body.rebut_model.strip(), body.rebut_effort)):
+        if channels.checked_agy(model, effort):
+            continue
         if model and not model.startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(model):
             raise HTTPException(400, "그런 모델 이름은 받지 않는다")
     loop.store(deep_model=body.deep_model.strip(), deep_effort=body.deep_effort,

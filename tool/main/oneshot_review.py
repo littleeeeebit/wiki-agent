@@ -58,7 +58,8 @@ def reviewer() -> dict:
 
     from . import loop   # it imports `specs`, which imports this module's neighbours
 
-    return {"model": loop.review_model(), "effort": loop.settings()["review_effort"]}
+    model = loop.review_model()
+    return {"model": model, "effort": "" if model.startswith("agy:") else loop.settings()["review_effort"]}
 
 
 oneshot.ROLES["review"] = reviewer
@@ -109,7 +110,8 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
         raise ValueError(f"리뷰할 diff 를 읽지 못했다 — {(done.stderr or '').strip()[-300:]}")
     (store.folder / f"review-{head[:12]}.diff").write_text(done.stdout, encoding="utf-8", newline="\n")
     read_tools.save_diff(seen, done.stdout)
-    how = ("read it with the `pr_diff` tool" if oneshot.codex_role("review", store) else
+    model = oneshot.role_config("review", store).get("model") or ""
+    how = ("read it with the `pr_diff` tool" if model.startswith(("agy:", "codex:")) else
            f"read it from `{read_tools.diff_file(seen).resolve()}`; a line starting with ~ continues the line before it")
     try:
         counted = specs.sh(["git", "diff", "--numstat", spec["start_head"], head], tree, 120)
