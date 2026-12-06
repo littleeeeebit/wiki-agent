@@ -364,8 +364,13 @@ def test_native_guard_consults_only_its_own_live_policy(tmp_path, http_client):
         assert invoke(allowed, bind=False) == "deny"
         assert invoke({**allowed, "hookEventName": "PostToolUse"}) == "deny"
         assert invoke({**allowed, "cwd": str(tmp_path.parent)}) == "deny"
+        # `agy` embeds the entire user prompt as `lastUserInput`; events >100 KB must still be decided, >4 MB denied.
+        large_input = "가" * 80_000
+        assert invoke({**allowed, "lastUserInput": large_input}) == "allow"
+        assert invoke({**denied, "lastUserInput": large_input}) == "deny"
+        assert invoke({**allowed, "lastUserInput": "x" * 4_000_001}) == "deny"
         decisions = list(map(json.loads, held.path.with_name("decisions.jsonl").read_bytes().splitlines()))
-        assert [d["decision"] for d in decisions] == ["allow", "deny", "deny"]
+        assert [d["decision"] for d in decisions] == ["allow", "deny", "deny", "allow", "deny"]
         assert all(d["worker_pid"] == worker.pid and d["guard_pid"] != worker.pid for d in decisions)
         held.retire()
         assert invoke(allowed, bind=False) == "deny"

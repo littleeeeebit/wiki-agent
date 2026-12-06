@@ -244,9 +244,10 @@ class Policy:
                                 or not secrets.compare_digest(self.headers["Authorization"], "Bearer " + held._token)):
                             self.respond(403)
                             return
+                        max_body = 4_000_000 if self.path == "/guard" else 100_000
                         lengths = self.headers.get_all("Content-Length") or []
-                        if (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0])
-                                or not 0 < int(lengths[0]) <= 100_000 or "Transfer-Encoding" in self.headers
+                        if (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,7}", lengths[0])
+                                or not 0 < int(lengths[0]) <= max_body or "Transfer-Encoding" in self.headers
                                 or (self.headers.get("Content-Type") or "").split(";")[0].lower() != "application/json"):
                             self.respond(400)
                             return
