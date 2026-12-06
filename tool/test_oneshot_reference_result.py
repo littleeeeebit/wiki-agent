@@ -216,11 +216,11 @@ def test_latest_selection_rejection_uses_its_receipt_and_preserves_the_acquisiti
     save(evidence, stale)
     latest.update(reason=both, evidence={"path": str(evidence), "sha256": diagnostic.digest(evidence)})
     save(folder / "completed.json", {**diagnostic.load(folder / "completed.json"), "verdict": {
-        **diagnostic.load(folder / "completed.json")["verdict"], "tail": both + "\nthe gate was not started"}})
+        **diagnostic.load(folder / "completed.json")["verdict"], "tail": extra + "\nthe gate was not started"}})
     save(tree / terminal.HANDOFF, {**handoff, "field_result": latest})
     assert terminal.report(tree, spec, request)["reason"] == both
     save(tree / terminal.HANDOFF, {**handoff, "field_result": {**latest, "reason": extra}})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="최신 등록 거부 근거가 현재"):
         terminal.report(tree, spec, request)
     save(evidence, {**stale, "selection_build_id": "f" * 64})
     latest["evidence"]["sha256"] = diagnostic.digest(evidence)
