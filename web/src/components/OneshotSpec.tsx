@@ -102,7 +102,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   // A stop saved while its worker is still ending, or the owner's turn holding the worktree, keeps the switch
   // shut until it ends: read on while it lasts (`ending`, the Review Loop's stop past the PR too), not on a stop
   // only the owner can move.
-  const working = !!view?.working || (view?.stopped?.reason === 'asked' && !!view.oneshot.tell_pending?.some((w) => w.answers))
+  const working = !!view?.working || (!!view?.stopped && ['asked', 'design_input'].includes(view.stopped.reason) && !!view.oneshot.tell_pending?.some((w) => w.answers || w.review_key))
     || !!view?.ending || view?.proposal?.editing === 'running' || view?.proposal?.editing === 'needed'
   useEffect(() => {
     if (!working) return

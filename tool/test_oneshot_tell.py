@@ -9,11 +9,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from main import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_spec, oneshot_tell, specs
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_oneshot_spec import DESIGN, GLOSSARY, REQS, world  # noqa: F401 — `world` is a fixture
+from test_oneshot_spec import DESIGN, GLOSSARY, REQS, fenced, world  # noqa: F401 — `world` is a fixture
 
 
 def o() -> dict:
@@ -189,6 +190,100 @@ def test_review_can_request_a_specific_input_and_deliver_the_answer_to_the_desig
     oneshot_spec.store("budget").put(tests_head="t" * 40, working="retell", stopped=None)
     stage, prompt = oneshot_tell.rewritten("budget")
     assert stage == "build" and plan in prompt and not o()["tell_pending"]
+
+
+CHOICE = {"question": "Which reference should be used?", "header": "Reference", "options": [
+    {"label": "New clip", "note": "Needs another recording", "preview": "**Clean speech**"}, {"label": "Current clip"}]}
+
+
+@pytest.mark.usefixtures("world")
+@pytest.mark.parametrize("with_detail", [True, False])
+@pytest.mark.parametrize("choices", [CHOICE, {"questions": [CHOICE, {**CHOICE, "question": "Which fallback?", "multi": True}]}])
+def test_review_stores_choices_and_exposes_them_in_the_view(monkeypatch, with_detail, choices):
+    at("build", working="retell", tell_pending=[{"text": "Review the reference", "stage": "build", "review_key": "audio"}])
+    detail = "Choose a reference within the current budget."
+
+    def ask(store, role, system, text, names, check, *args, **kwargs):
+        assert {"oneshot-input", "choices"} <= set(names.split(","))
+        assert all(s in text for s in ("choices JSON block", "at most three questions", "recommendation first", "free-text"))
+        return check((fenced("oneshot-input", "  " + detail + "  ") if with_detail else "") + fenced("choices", choices), 0)
+
+    monkeypatch.setattr(oneshot, "turned", ask)
+    assert oneshot_tell.rewritten("budget") is None
+    stopped = oneshot_spec.view(oneshot_spec.spec_of("budget"))["stopped"]
+    assert stopped == o()["stopped"]
+    assert stopped["reason"] == "design_input" and stopped["review_key"] == "audio" and stopped["choices"] == choices
+    assert stopped["detail"] == (detail if with_detail else "\n".join(q["question"] for q in choices.get("questions", [choices])))
+    assert not o()["tell_pending"] and o()["working"] is None
+
+
+@pytest.mark.usefixtures("world")
+@pytest.mark.parametrize("answered", [False, True])
+def test_review_rejects_invalid_requests_and_mixed_design_blocks(monkeypatch, answered):
+    word = {"text": "Review the reference", "stage": "build", "review_key": "audio"}
+    if answered:
+        word["asked"] = [{"question": "Which reference?", "answer": "New clip"}]
+    at("build", working="retell", tell_pending=[word])
+    invalid_choices = [None, [], {}, {"question": "Q", "options": []}, {**CHOICE, "header": 1}, {**CHOICE, "multi": "yes"},
+        {**CHOICE, "options": [{"label": "A", "note": []}]}, {**CHOICE, "options": [{"label": "A", "preview": None}]},
+        {"questions": [CHOICE] * 4}, {**CHOICE, "options": [{"label": " A "}, {"label": "A"}]},
+        {**CHOICE, "multi": True, "options": [{"label": "A,B"}]}]
+    invalid = [fenced("choices", value) for value in invalid_choices]
+    invalid += [fenced("oneshot-input", value) + fenced("choices", CHOICE) for value in (None, [], "", "  ", "x" * 4001)]
+    invalid += [fenced("oneshot-plan", value) for value in (None, "", "x" * 4001)]
+    for request in (fenced("oneshot-input", "Explain"), fenced("choices", CHOICE),
+                    fenced("oneshot-input", "Explain") + fenced("choices", CHOICE)):
+        invalid.extend(request + fenced(name, value) for name, value in (
+            ("oneshot-modules", []), ("oneshot-plan", "Continue"), ("oneshot-removed", [])))
+    if not answered:
+        invalid.append(fenced("oneshot-plan", "Continue"))
+
+    def ask(store, role, system, text, names, check, *args, **kwargs):
+        for final in invalid:
+            with pytest.raises(ValueError):
+                check(final, 0)
+        return check(fenced("oneshot-input", "Supply a reference"), 0)
+
+    monkeypatch.setattr(oneshot, "turned", ask)
+    assert oneshot_tell.rewritten("budget") is None
+    assert o()["stopped"]["detail"] == "Supply a reference" and "choices" not in o()["stopped"]
+
+
+@pytest.mark.usefixtures("world")
+@pytest.mark.parametrize("turn", ["audio", ""])
+def test_design_input_click_answer_preserves_context_and_continues_review(monkeypatch, turn):
+    detail = "The current reference overlaps another speaker; choose within the current budget."
+    at("build", stopped={"state": "build", "reason": "design_input", "review_key": "audio", "detail": detail,
+                         "choices": CHOICE}, tests_head="t" * 40)
+    app = FastAPI()
+    app.include_router(oneshot_tell.router)
+    answers = [{**CHOICE, "answer": "New clip", "picked": [0]},
+               {"question": "Any constraints?", "options": [{"label": "None"}], "answer": "Keep the budget", "picked": None}]
+    with TestClient(app) as client:
+        old = client.post("/api/oneshot/spec/budget/tell", json={"text": "New clip", "asked": answers, "turn": "old"})
+        assert old.status_code == 409 and not o().get("tell_pending")
+        response = client.post("/api/oneshot/spec/budget/tell", json={"text": "New clip", "asked": answers, "turn": turn})
+        assert response.status_code == 200 and response.json()["working"] == "retell"
+        pending = o()["tell_pending"][0]
+        shown = [oneshot_tell.Asked(**answer).shown() for answer in answers]
+        assert pending["asked"] == shown and pending["review_key"] == "audio" and pending["contract"] is True
+        assert oneshot_tell.spoken(pending) == {"said": "New clip", "answering": shown, "context": detail}
+        # A second window can still show the old form while the first answer waits for the worktree.
+        oneshot_spec.store("budget").put(working=None, stopped={"state": "build", "reason": "design_input",
+                                                               "review_key": "audio", "detail": detail})
+        twice = client.post("/api/oneshot/spec/budget/tell", json={"text": "New clip", "asked": answers, "turn": turn})
+        assert twice.status_code == 409 and len(o()["tell_pending"]) == 1
+
+    def continue_review(store, role, system, text, names, check, *args, **kwargs):
+        assert "oneshot-plan" in names and detail in text and "Clean speech" in text
+        assert '"chosen": true' in text and '"typed": true' in text and "Keep the budget" in text
+        return check(fenced("oneshot-plan", "Verify the new reference and continue."), 0)
+
+    monkeypatch.setattr(oneshot, "turned", continue_review)
+    monkeypatch.setattr(oneshot_tell, "next_build", lambda spec: "BUILD")
+    oneshot_spec.store("budget").put(working="retell", stopped=None)
+    assert oneshot_tell.rewritten("budget") == ("build", "BUILD")
+    assert not o()["tell_pending"] and o()["retold"][-1]["plan"] == "Verify the new reference and continue."
 
 
 def test_a_word_said_while_the_design_turn_runs_cuts_it_and_goes_into_this_design(world):  # noqa: F811 — the imported fixture, requested by name

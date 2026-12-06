@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Reply } from '@/components/Agent'
+import { Choices } from '@/components/Blocks'
 import { Btn } from '@/components/Modal'
 import { Split, Title } from '@/components/OneshotSpec'
 import { getSwitch, modeOf, type Switch, type TranslationMode } from '@/lib/api'
@@ -17,11 +18,28 @@ export function Track({ view, halt, post, apply }: {
 }) {
   const o = view.oneshot
   const canTell = TELLS.includes(view.stage) && view.stopped?.reason !== 'result_kept'
+  const [sending, setSending] = useState(false)
+  const [fault, setFault] = useState('')
+  const answer = async (text: string, asked?: Answered[]) => {
+    setSending(true); setFault('')
+    try {
+      await (post ?? ((t: string, a?: Answered[], n?: string) => api.tell(view.repo, t, a, n).then(() => true)))(
+        text, asked, view.stopped?.review_key ?? '')
+    } catch (err) {
+      setFault(String(err instanceof Error ? err.message : err))
+    } finally {
+      setSending(false)
+    }
+  }
   const kinds = o.intent?.kinds ?? (o.intent?.kind ? [o.intent.kind] : [])   // a record from before kinds has one
   return (
     <Split label={`${stageLabel(view.stage, kinds)} 진행`} sideLabel="기록" side={<Record view={view} />}>
       <div className="flex flex-col gap-5 px-10 pt-5 pb-8 max-[1500px]:px-7 max-[560px]:px-4">
         {halt}
+        {view.stopped?.reason === 'design_input' && view.stopped.choices && <Choices
+          key={view.stopped.review_key ?? view.stopped.detail} value={view.stopped.choices} korean={false}
+          busy={sending || !!o.tell_pending?.length || !!view.working || !canTell} onSay={answer} />}
+        {fault && <p role="alert" className="text-destructive">{fault}</p>}
         {view.proposal && <Proposal key={view.repo + view.proposal.ts} repo={view.repo} proposal={view.proposal} />}
         {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
@@ -89,7 +107,8 @@ export function Tell({ view, post, apply }: {
           onChange={() => setKind('research')} />딥서칭 요청</label>
       </div>}
       <p className="text-muted-foreground">
-        {needsInput ? '위에서 요청한 입력이나 변경 조건을 보내면 설계 검토를 이어갑니다.' : kind === 'research'
+        {needsInput ? (view.stopped?.choices ? '위 선택지에서 골라 답하거나, 아래에 직접 적어 보내면 설계 검토를 이어갑니다.'
+          : '위에서 요청한 입력이나 변경 조건을 보내면 설계 검토를 이어갑니다.') : kind === 'research'
           ? '루프를 여러 번 돌아도 안 풀리는 문제를 바깥에서 찾게 한다. 서버가 지금까지의 말·시도·피드백을 문제별로 정리하고, 조사 모델이 다른 사람들의 실제 저장소를 찾고, 비판 모델이 이미 해 본 것이나 공식 문서 수준의 답을 되돌린다. 되돌릴 것이 없거나 4회가 되면 멈추고, 답은 [설계에 넣기]를 눌러야 설계에 들어간다.'
           : defect
           ? '프로그램을 써 보고 본 문제다. 설계 모델을 거치지 않는다. 빌드 에이전트가 도는 빌드 턴에 바로 들어가고, 실측에서 쉬고 있으면 고치는 빌드 턴이 바로 시작된다. 그 밖에는 다음 빌드 턴에 전달된다.'
