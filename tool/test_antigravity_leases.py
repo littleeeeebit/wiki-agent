@@ -28,17 +28,19 @@ def owned_acl_fixture():
     from agent.antigravity_windows import Leases
     base = Path(tempfile.mkdtemp(prefix="wiki-agy-acl-test-", dir=Path(os.environ["LOCALAPPDATA"]) / "Temp"))
     manager = Leases(base / "journal")
-    try:
-        yield manager, base
-    finally:
-        if manager.file.exists():
-            for lease in list(manager.read()["leases"]):
-                manager.release(lease, retired=True)
-            assert manager.read() == {"version": 1, "leases": {}, "objects": {}}
-        assert base.resolve() == base
-        assert base.resolve().parent == (Path(os.environ["LOCALAPPDATA"]) / "Temp").resolve()
-        assert base.name.startswith("wiki-agy-acl-test-")
-        shutil.rmtree(base)
+    # Independent test journals share profile ancestors. Keep each fixture's snapshot valid through teardown.
+    with manager.win.locked(manager.mutex + "-test-fixture", timeout_ms=0xffffffff):
+        try:
+            yield manager, base
+        finally:
+            if manager.file.exists():
+                for lease in list(manager.read()["leases"]):
+                    manager.release(lease, retired=True)
+                assert manager.read() == {"version": 1, "leases": {}, "objects": {}}
+            assert base.resolve() == base
+            assert base.resolve().parent == (Path(os.environ["LOCALAPPDATA"]) / "Temp").resolve()
+            assert base.name.startswith("wiki-agy-acl-test-")
+            shutil.rmtree(base)
 
 
 def launch_sid():

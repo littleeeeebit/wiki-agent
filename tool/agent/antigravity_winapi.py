@@ -611,12 +611,12 @@ class Windows:
             self.k.LocalFree(sd)
 
     @contextmanager
-    def locked(self, name):
+    def locked(self, name, timeout_ms=30000):
         with self.security() as attributes:
             handle = self.k.CreateMutexW(c.byref(attributes), False, name)
         self.check(handle)
         try:
-            if self.k.WaitForSingleObject(handle, 30000) not in (0, 0x80):
+            if self.k.WaitForSingleObject(handle, timeout_ms) not in (0, 0x80):
                 raise RecoveryError("Antigravity operation lock is unavailable")
             try:
                 yield
