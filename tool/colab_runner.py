@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -30,6 +31,9 @@ DEFAULT_FALLBACK_GPUS = {
 }
 DEFAULT_DRIVE_MOUNT = "/content/drive"
 DEFAULT_DRIVE_CACHE = "/content/drive/MyDrive/wiki-agent-models"
+DEFAULT_RCLONE_REMOTE = "gdrive"
+REMOTE_RCLONE_CONF = "/tmp/.wiki_rclone.conf"
+REMOTE_RCLONE_RC = "http://127.0.0.1:5572"
 ALLOC_DEADLINE_S = 180.0
 ALLOC_ATTEMPT_TIMEOUT_S = 45.0
 ALLOC_STEP_DELAY_S = 2.0
@@ -41,8 +45,9 @@ AUTH_HINT = (
     "  wsl -d {distro} -- {colab_bin} usage"
 )
 DRIVE_AUTH_HINT = (
-    "Google Drive 마운트 최초 권한 승인이 필요합니다. 터미널에서 아래 명령을 한 번 실행해 브라우저에서 Drive 접근을 승인한 뒤 Enter를 누르세요:\n"
-    "  wsl -d {distro} -- bash -lc '{colab_bin} new -s drive-auth && {colab_bin} drivemount -s drive-auth {mount} && {colab_bin} stop -s drive-auth'"
+    "Google Drive 영구 자동 마운트 최초 1회 인증이 필요합니다. "
+    "Colab 기본 drivemount는 새 VM마다 브라우저 승인을 요구하므로, 터미널에서 아래 명령을 딱 한 번 실행하면 이후 모든 Colab 세션에서 자동 마운트됩니다:\n"
+    "  python {runner_path} auth-drive"
 )
 _OAUTH_PROMPT = re.compile(r"To authorize colab-cli|Enter the authorization code|accounts\.google\.com/o/oauth2", re.I)
 _DRIVE_AUTH_PROMPT = re.compile(
@@ -262,13 +267,60 @@ def _session_active(info: dict[str, str], session: str) -> tuple[bool, str]:
     return True, match.group(1) if match else "REUSED"
 
 
-def _drive_already_mounted(info: dict[str, str], session: str, drive_mount: str) -> bool:
-    probe = f"import os, sys; sys.exit(0 if os.path.isdir({drive_mount + '/MyDrive'!r}) else 1)"
+def _exec_code(info: dict[str, str], session: str, code: str, *, timeout: float | None = 60,
+               exec_timeout: float = 0, stream: bool = False) -> subprocess.CompletedProcess:
+    """Execute inline Python code in a Colab session via a temporary file (`colab exec -f`)."""
+
+    fd, tmp_name = tempfile.mkstemp(prefix="wiki-colab-", suffix=".py")
+    tmp_path = Path(tmp_name)
     try:
-        done = _run_cli(info, ["exec", "-s", session, probe], timeout=30)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(code)
+        remote_arg = to_wsl_path(tmp_path) if info["mode"] == "wsl" else str(tmp_path)
+        return _run_cli(info, ["exec", "-s", session, "-f", remote_arg, "--timeout", str(exec_timeout)],
+                        timeout=timeout, stream=stream)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _rclone_remote() -> str:
+    return os.environ.get("WIKI_COLAB_RCLONE_REMOTE", "").strip() or DEFAULT_RCLONE_REMOTE
+
+
+def _rclone_config_path(info: dict[str, str] | None, remote: str | None = None) -> str | None:
+    """Return the WSL/POSIX path to an rclone.conf containing an authorized `[remote]` token, or None."""
+
+    if not info:
+        return None
+    name = remote or _rclone_remote()
+    explicit = os.environ.get("WIKI_COLAB_RCLONE_CONF", "").strip()
+    if info["mode"] == "wsl":
+        probe = (f'cfg={explicit!r}; [ -n "$cfg" ] || cfg="$HOME/.config/rclone/rclone.conf"; '
+                 f'[ -f "$cfg" ] && grep -q "^\\[{name}\\]" "$cfg" && grep -q "token" "$cfg" && printf "%s" "$cfg"')
+        try:
+            done = subprocess.run([info["wsl"], "-d", info["distro"], "--", "bash", "-lc", probe],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  stdin=subprocess.DEVNULL, timeout=15, env=_subprocess_env(info))
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+    cfg = Path(explicit) if explicit else (Path.home() / ".config" / "rclone" / "rclone.conf")
+    try:
+        text = cfg.read_text(encoding="utf-8", errors="replace") if cfg.is_file() else ""
+    except OSError:
+        return None
+    return str(cfg) if f"[{name}]" in text and "token" in text else None
+
+
+def _drive_already_mounted(info: dict[str, str], session: str, drive_mount: str) -> bool:
+    target = f"{drive_mount.rstrip('/')}/MyDrive"
+    probe = (f"import os\nt, m = {target!r}, {drive_mount.rstrip('/')!r}\n"
+             "if not (os.path.isdir(t) and (os.path.ismount(t) or os.path.ismount(m))):\n"
+             "    raise RuntimeError('not mounted')\n")
+    try:
+        return _exec_code(info, session, probe, timeout=30, exec_timeout=20).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
-    return done.returncode == 0
 
 
 def _resolve_fallbacks(gpu_upper: str, fallback_gpus: tuple[str, ...] | None) -> tuple[str, ...]:
@@ -356,7 +408,102 @@ def _allocate_session(
     raise RuntimeError(f"colab new 실패: {last_error or fallback}")
 
 
-def _mount_drive(info: dict[str, str], session: str, drive_mount: str) -> None:
+def _mount_drive_rclone(info: dict[str, str], session: str, drive_mount: str,
+                        rclone_conf: str, remote: str | None = None) -> None:
+    """Mount Google Drive headlessly inside the Colab VM using the persistent 1-time rclone OAuth token."""
+
+    name = remote or _rclone_remote()
+    target = f"{drive_mount.rstrip('/')}/MyDrive"
+    uploaded = _run_cli(info, ["upload", "-s", session, rclone_conf, REMOTE_RCLONE_CONF], timeout=60)
+    if uploaded.returncode:
+        raise RuntimeError(f"rclone 설정 업로드 실패: {_summary_lines((uploaded.stderr or '') + (uploaded.stdout or ''))}")
+    mount_script = f"""import os, shutil, subprocess, tempfile, time, zipfile
+target, conf, remote, log_file = {target!r}, {REMOTE_RCLONE_CONF!r}, {name!r}, "/tmp/.wiki_rclone.log"
+os.chmod(conf, 0o600)
+os.makedirs(target, exist_ok=True)
+if os.path.ismount(target):
+    print(f"[colab-runner] Google Drive(rclone) 이미 마운트됨: {{target}}", flush=True)
+else:
+    rclone_bin = shutil.which("rclone") or ("/usr/local/bin/rclone" if os.path.isfile("/usr/local/bin/rclone") else "")
+    if not rclone_bin:
+        print("[colab-runner] Colab VM에 rclone 설치 중...", flush=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            zpath = os.path.join(tmp, "rclone.zip")
+            subprocess.run(["curl", "-fsSL", "https://downloads.rclone.org/rclone-current-linux-amd64.zip", "-o", zpath], check=True)
+            with zipfile.ZipFile(zpath) as zf:
+                member = next(m for m in zf.namelist() if m.endswith("/rclone"))
+                with zf.open(member) as src, open("/usr/local/bin/rclone", "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            os.chmod("/usr/local/bin/rclone", 0o755)
+        rclone_bin = "/usr/local/bin/rclone"
+    subprocess.run([rclone_bin, "mount", f"{{remote}}:", target, "--config", conf,
+        "--vfs-cache-mode", "full", "--vfs-cache-max-size", "120G", "--vfs-write-back", "2s",
+        "--vfs-read-chunk-size", "128M", "--vfs-read-chunk-size-limit", "1G", "--buffer-size", "64M",
+        "--drive-chunk-size", "128M", "--transfers", "8",
+        "--rc", "--rc-addr", "127.0.0.1:5572", "--rc-no-auth", "--log-file", log_file, "--daemon"], check=True)
+    mounted = False
+    for _ in range(60):
+        if os.path.ismount(target):
+            try:
+                os.listdir(target)
+                mounted = True
+                break
+            except OSError:
+                pass
+        time.sleep(0.5)
+    if not mounted:
+        tail = open(log_file, encoding="utf-8", errors="replace").read()[-1000:] if os.path.isfile(log_file) else ""
+        raise RuntimeError(f"rclone Google Drive 마운트 대기 초과: {{tail}}")
+    print(f"[colab-runner] Google Drive(rclone) 자동 마운트 완료: {{target}}", flush=True)
+"""
+    done = _exec_code(info, session, mount_script, timeout=180, exec_timeout=180, stream=True)
+    if done.returncode:
+        raise RuntimeError(f"rclone Google Drive 마운트 실패: {_summary_lines((done.stdout or '') + (done.stderr or ''))}")
+
+
+def _flush_rclone_drive(info: dict[str, str], session: str, drive_mount: str, *, unmount: bool = False) -> None:
+    """Wait until all rclone VFS write-back uploads reach Google Drive, optionally unmounting and wiping temp conf."""
+
+    target = f"{drive_mount.rstrip('/')}/MyDrive"
+    flush_script = f"""import json, os, subprocess, time, urllib.request
+rc_url, target, conf, unmount = {REMOTE_RCLONE_RC + '/vfs/stats'!r}, {target!r}, {REMOTE_RCLONE_CONF!r}, {unmount!r}
+quiet, last_log = 0, 0.0
+while True:
+    try:
+        req = urllib.request.Request(rc_url, data=b"{{}}", headers={{"Content-Type": "application/json"}}, method="POST")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            cache = (json.loads(resp.read().decode("utf-8")).get("diskCache") or {{}})
+    except Exception:
+        break
+    in_prog, queued = int(cache.get("uploadsInProgress") or 0), int(cache.get("uploadsQueued") or 0)
+    if in_prog == 0 and queued == 0:
+        quiet += 1
+        if quiet >= 2:
+            break
+    else:
+        quiet = 0
+        if time.monotonic() - last_log >= 5.0:
+            print(f"[colab-runner] Google Drive 모델 캐시 업로드 동기화 중... (진행: {{in_prog}}, 대기: {{queued}})", flush=True)
+            last_log = time.monotonic()
+    time.sleep(1.0)
+if unmount:
+    if os.path.ismount(target):
+        subprocess.run(["fusermount", "-u", target], check=False)
+    if os.path.exists(conf):
+        os.remove(conf)
+"""
+    try:
+        _exec_code(info, session, flush_script, timeout=1800 if not unmount else 120, exec_timeout=0, stream=not unmount)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _mount_drive(info: dict[str, str], session: str, drive_mount: str) -> str:
+    rclone_conf = _rclone_config_path(info)
+    if rclone_conf:
+        _mount_drive_rclone(info, session, drive_mount, rclone_conf)
+        return "rclone"
+    runner_path = str(Path(__file__).resolve()).replace("\\", "/")
     try:
         mounted = _run_cli(
             info,
@@ -367,19 +514,14 @@ def _mount_drive(info: dict[str, str], session: str, drive_mount: str) -> None:
     except subprocess.TimeoutExpired as exc:
         captured = (exc.output or "") if isinstance(exc.output, str) else ""
         if _DRIVE_AUTH_PROMPT.search(captured):
-            raise RuntimeError(DRIVE_AUTH_HINT.format(
-                distro=info["distro"] or DEFAULT_DISTRO, colab_bin=info["colab_bin"], mount=drive_mount)) from None
+            raise RuntimeError(DRIVE_AUTH_HINT.format(runner_path=runner_path)) from None
         raise RuntimeError(f"colab drivemount 시간 초과: {_summary_lines(captured)}") from None
     combined = (mounted.stdout or "") + "\n" + (mounted.stderr or "")
     if mounted.returncode == -99 or _DRIVE_AUTH_PROMPT.search(combined):
-        hint = DRIVE_AUTH_HINT.format(
-            distro=info["distro"] or DEFAULT_DISTRO, colab_bin=info["colab_bin"], mount=drive_mount)
-        url_match = re.search(r"https://accounts\.google\.com/\S+", combined)
-        if url_match:
-            hint += f"\n(승인 URL: {url_match.group(0)})"
-        raise RuntimeError(hint)
+        raise RuntimeError(DRIVE_AUTH_HINT.format(runner_path=runner_path))
     if mounted.returncode:
         raise RuntimeError(f"colab drivemount 실패: {_summary_lines(combined)}")
+    return "drivemount"
 
 
 def _upload_one(info: dict[str, str], session: str, local_path: str, remote_path: str) -> None:
@@ -449,12 +591,15 @@ def run_job(
         )
 
     keep_alive = False
+    drive_backend = ""
     try:
         effective_env = dict(env or {})
         cache_dir = ""
         if drive_mount:
-            if not (reused and _drive_already_mounted(info, session, drive_mount)):
-                _mount_drive(info, session, drive_mount)
+            if reused and _drive_already_mounted(info, session, drive_mount):
+                drive_backend = "rclone" if _rclone_config_path(info) else "drivemount"
+            else:
+                drive_backend = _mount_drive(info, session, drive_mount)
             cache_dir = (model_cache or DEFAULT_DRIVE_CACHE).rstrip("/")
             effective_env.setdefault("WIKI_COLAB_MODEL_CACHE", cache_dir)
             effective_env.setdefault("HF_HOME", cache_dir)
@@ -472,21 +617,60 @@ def run_job(
             if cache_dir:
                 prelude_lines.append(f"os.makedirs({cache_dir!r}, exist_ok=True)")
             prelude_lines += [f"os.environ[{k!r}] = {v!r}" for k, v in effective_env.items()]
-            set_env = _run_cli(info, ["exec", "-s", session, "\n".join(prelude_lines) + "\n"], timeout=60)
+            set_env = _exec_code(info, session, "\n".join(prelude_lines) + "\n", timeout=60, exec_timeout=30)
             if set_env.returncode:
                 raise RuntimeError(f"colab env 설정 실패: {(set_env.stderr or set_env.stdout).strip()[-300:]}")
         wsl_script = to_wsl_path(script_path) if info["mode"] == "wsl" else str(script_path)
-        ran = _run_cli(info, ["exec", "-s", session, "-f", wsl_script], timeout=timeout, stream=True)
+        ran = _run_cli(info, ["exec", "-s", session, "-f", wsl_script, "--timeout", "0"], timeout=timeout, stream=True)
         if ran.returncode:
             raise RuntimeError(f"colab exec 실패 (exit {ran.returncode})")
+        if drive_mount and drive_backend == "rclone":
+            _flush_rclone_drive(info, session, drive_mount, unmount=False)
         for remote_src, local_dst in downloads or ():
             _download_one(info, session, remote_src, local_dst)
         keep_alive = keep
         return {"session": session, "gpu": actual_gpu, "reused": reused, "kept": keep_alive,
-                "model_cache": cache_dir, "returncode": 0}
+                "drive_backend": drive_backend, "model_cache": cache_dir, "returncode": 0}
     finally:
         if not keep_alive:
+            if drive_mount and drive_backend == "rclone":
+                _flush_rclone_drive(info, session, drive_mount, unmount=True)
             _stop_session(info, session)
+
+
+def auth_drive(info: dict[str, str] | None = None, remote: str | None = None) -> int:
+    """Run one-time interactive rclone Google Drive OAuth so all future Colab VMs mount Drive headlessly."""
+
+    info = info or detect()
+    if not info:
+        raise RuntimeError("WSL 또는 google-colab-cli가 설치돼 있지 않습니다.")
+    name = remote or _rclone_remote()
+    if info["mode"] == "wsl":
+        install_cmd = (
+            'mkdir -p "$HOME/.local/bin"; '
+            'if [ ! -x "$HOME/.local/bin/rclone" ] && ! command -v rclone >/dev/null 2>&1; then '
+            'tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT; '
+            'curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o "$tmp/rclone.zip" && '
+            'python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$tmp/rclone.zip" "$tmp/out" && '
+            'bin=$(find "$tmp/out" -maxdepth 2 -name rclone -type f | head -n 1) && '
+            'cp "$bin" "$HOME/.local/bin/rclone" && chmod +x "$HOME/.local/bin/rclone"; fi'
+        )
+        subprocess.run([info["wsl"], "-d", info["distro"], "--", "bash", "-lc", install_cmd], check=True)
+        auth_cmd = (
+            'RCLONE=$([ -x "$HOME/.local/bin/rclone" ] && echo "$HOME/.local/bin/rclone" || command -v rclone); '
+            f'"$RCLONE" config create {name} drive scope drive && '
+            'chmod 600 "$HOME/.config/rclone/rclone.conf" && '
+            f'"$RCLONE" about {name}:'
+        )
+        done = subprocess.run([info["wsl"], "-d", info["distro"], "--", "bash", "-lc", auth_cmd])
+        return done.returncode
+    rclone_bin = shutil.which("rclone")
+    if not rclone_bin:
+        raise RuntimeError("rclone이 설치돼 있지 않습니다.")
+    done = subprocess.run([rclone_bin, "config", "create", name, "drive", "scope", "drive"])
+    if done.returncode == 0:
+        subprocess.run([rclone_bin, "about", f"{name}:"])
+    return done.returncode
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -495,6 +679,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run remote GPU/high-RAM scripts via official google-colab-cli.")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status", help="Check WSL + google-colab-cli availability and authentication.")
+    sub.add_parser("auth-drive", help="Run one-time Google Drive OAuth via rclone for automatic headless mounting.")
     stop_p = sub.add_parser("stop", help="Stop a kept Colab session or all active sessions.")
     stop_p.add_argument("--session", "-s", default="", help="Session name to stop.")
     stop_p.add_argument("--all", action="store_true", help="Stop all active Colab sessions.")
@@ -521,16 +706,22 @@ def main(argv: list[str] | None = None) -> int:
         info = detect()
         ok, detail = check_auth(info)
         print(json.dumps({"available": bool(info), "authenticated": ok,
+                          "drive_persistent_auth": bool(_rclone_config_path(info)),
                           "distro": (info or {}).get("distro", ""), "colab_bin": (info or {}).get("colab_bin", ""),
                           "drive_cache": DEFAULT_DRIVE_CACHE,
                           "default_fallbacks": {k: list(v) for k, v in DEFAULT_FALLBACK_GPUS.items()},
                           "detail": detail}, ensure_ascii=False))
         return 0 if ok else 2
 
+    if args.command == "auth-drive":
+        return auth_drive()
+
     if args.command == "stop":
         info = detect()
         if not info:
             raise RuntimeError("WSL 또는 google-colab-cli가 설치돼 있지 않습니다.")
+        if args.session and _rclone_config_path(info):
+            _flush_rclone_drive(info, args.session, DEFAULT_DRIVE_MOUNT, unmount=True)
         stop_args = ["stop", "--all"] if args.all else (["stop", "-s", args.session] if args.session else ["stop"])
         done = _run_cli(info, stop_args, timeout=60)
         if done.stdout:
