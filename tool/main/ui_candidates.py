@@ -285,12 +285,24 @@ def drawn(w: ui_improve.Worker, screens: list[dict], item: dict, folder: Path) -
     return out
 
 
+def kept_out(root: Path) -> str:
+    """The exclude pathspec for the Cargo build folder handed on under `root`. Git refuses an `add` whose pathspec
+    names an ignored folder by its literal start, an exclude included, and most projects ignore `target`
+    (video-translate-overlay-2, 2026-12-06): `[t]arget` starts it with a class instead, and the root's own glob
+    characters are made literal (a backslash, a POSIX name may hold one, quotes the next character to git)."""
+
+    # A class for `[ * ?` (Git for Windows reads a backslash in a pathspec as a separator), a doubled backslash for one.
+    prefix = re.sub(r"[\[*?\\]", lambda m: "\\\\" if m[0] == "\\" else f"[{m[0]}]",
+                    (root / "target").as_posix()[:-len("target")])
+    return f":(exclude,glob){prefix}[t]arget/**"
+
+
 def committed(path: Path, item: dict) -> tuple[str, list[str]]:
     """What the turn left, committed on the candidate's branch: `(commit, test files put back)`; the commit is empty
     when nothing else changed."""
 
-    refactor.git(path, "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**",   # the handed-on build folders too
-                 *(f":(exclude,literal){(p / 'target').as_posix()}" for p in ui_improve.cargo_roots(path)))
+    refactor.git(path, "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**",
+                 *(kept_out(p) for p in ui_improve.cargo_roots(path)))
     staged = refactor.git(path, "diff", "--cached", "--name-only").splitlines()
     back = [p for p in staged if TESTS.search(p)]
     for name in back:

@@ -357,6 +357,26 @@ def test_a_cargo_build_folder_passes_from_worktree_to_worktree_one_holder_at_a_t
     changed = subprocess.run(["git", "-C", str(second), "show", "--name-only", "--format=", commit],
                              check=True, capture_output=True, text=True, encoding="utf-8").stdout.split()
     assert changed == ["page.css"]   # the build folder it took never enters the candidate's commit
+    # A project that ignores it, as most do, even with a file in it tracked from before: git refuses an `add` that
+    # names an ignored folder, so the commit stopped there (video-translate-overlay-2, 2026-12-06).
+    (taken / ".gitkeep").write_text("", encoding="utf-8")
+    subprocess.run(["git", "-C", str(second), "add", "-f", "한글/target/.gitkeep"], check=True)
+    (second / ".gitignore").write_text("target/\n", encoding="utf-8")
+    (second / "page.css").write_text("body { margin: 0 }\n", encoding="utf-8")
+    commit, _ = ui_candidates.committed(second, {"id": 1, "preset": "colour", "rounds": [{}]})
+    (taken / ".gitkeep").write_text("built\n", encoding="utf-8")   # a build that touches the tracked file
+    (second / "page.css").write_text("body { margin: 1px }\n", encoding="utf-8")
+    again, _ = ui_candidates.committed(second, {"id": 1, "preset": "colour", "rounds": [{}, {}]})
+    changed = [subprocess.run(["git", "-C", str(second), "-c", "core.quotepath=false", "show", "--name-only",
+                               "--format=", c], check=True,
+                              capture_output=True, text=True, encoding="utf-8").stdout.split() for c in (commit, again)]
+    assert sorted(changed[0]) == [".gitignore", "page.css", "한글/target/.gitkeep"]   # only what was added by hand
+    assert changed[1] == ["page.css"]   # the build folder stays out, its tracked file too
+    # A root's own glob characters match as themselves: a class for `[ * ?`, a doubled backslash (a POSIX name).
+    from pathlib import PurePosixPath as posix
+    assert ui_candidates.kept_out(posix("a[1]/x*y?")) == ":(exclude,glob)a[[]1]/x[*]y[?]/[t]arget/**"
+    assert ui_candidates.kept_out(posix("a" + chr(92) + "b")) == ":(exclude,glob)a" + chr(92) * 2 + "b/[t]arget/**"
+    assert ui_candidates.kept_out(posix(".")) == ":(exclude,glob)[t]arget/**"
     ui_improve.dropped(repo, third)
     ui_improve.dropped(repo, second)
     assert (tmp_path / "cargo" / repo.name / "한글" / "dep.rlib").exists()
