@@ -218,7 +218,9 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
             active.put({"kind": ev.kind, "text": ev.text, "meta": ev.meta, "session_id": chat.id, "parent_id": None})
             if write and ev.kind == "approval" and "answer" not in ev.meta:
                 # The session already refused a write outside `where`; what waits is an edit inside it.
-                chat.answer(ev.meta["id"], ev.meta.get("tool") in ("Edit", "Write"))
+                # Codex names the same edit `fileChange`; one whose paths it never said is not checked, so not allowed.
+                tool, paths = ev.meta.get("tool"), (ev.meta.get("input") or {}).get("paths")
+                chat.answer(ev.meta["id"], tool in ("Edit", "Write") or tool == "fileChange" and bool(paths))
             if ev.kind == "progress":
                 said.append(ev.text)
             if ev.kind == "done":

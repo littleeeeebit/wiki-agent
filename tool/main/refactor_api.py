@@ -98,17 +98,24 @@ def named(roles: Roles | None) -> Roles:
     if roles is None:
         raise HTTPException(400, "조사·구현·리뷰 모델을 모두 골라라")
     for label, role in (("조사", roles.survey), ("구현", roles.worker), ("리뷰", roles.reviewer)):
-        # Stored as checked: a padded `codex:` name would pass here and run on Claude.
-        role.model, role.effort = model, effort = role.model.strip(), role.effort.strip()
-        if not model:
-            raise HTTPException(400, f"{label} 모델을 골라라 — 기본 모델로는 시작하지 않는다")
-        if channels.checked_agy(model, effort):
-            continue
-        if not (CODEX_MODEL.fullmatch(model[6:]) if model.startswith("codex:") else channels.CLAUDE_MODEL.fullmatch(model)):
-            raise HTTPException(400, f"{label} 모델 이름을 받지 않는다")
-        if effort and not planning.EFFORT.fullmatch(effort) or model == deepseek.MODEL and effort not in channels.efforts_of(model):
-            raise HTTPException(400, f"{label} 추론 강도를 받지 않는다")
+        runnable(label, role)
     return roles
+
+
+def runnable(label: str, role: Role) -> Role:
+    """One role, named and runnable: `[화면 개선]`'s run takes the same check."""
+
+    # Stored as checked: a padded `codex:` name would pass here and run on Claude.
+    role.model, role.effort = model, effort = role.model.strip(), role.effort.strip()
+    if not model:
+        raise HTTPException(400, f"{label} 모델을 골라라 — 기본 모델로는 시작하지 않는다")
+    if channels.checked_agy(model, effort):
+        return role
+    if not (CODEX_MODEL.fullmatch(model[6:]) if model.startswith("codex:") else channels.CLAUDE_MODEL.fullmatch(model)):
+        raise HTTPException(400, f"{label} 모델 이름을 받지 않는다")
+    if effort and not planning.EFFORT.fullmatch(effort) or model == deepseek.MODEL and effort not in channels.efforts_of(model):
+        raise HTTPException(400, f"{label} 추론 강도를 받지 않는다")
+    return role
 
 
 def pinned(repo: Path, role: dict) -> None:

@@ -32,7 +32,7 @@ import improvement
 from common import process, worktree_home
 from common.paths import RAW
 
-from . import oneshot_look, refactor, refactor_survey, runtime, specs
+from . import oneshot_look, refactor, refactor_api, refactor_survey, runtime, specs
 from .query import ROOT, _lock, current_repo
 
 RUNS = RAW / "ui" / "runs"
@@ -551,6 +551,7 @@ def recover() -> None:
 
 class Start(BaseModel):
     request_id: str
+    role: refactor_api.Role | None = None   # every turn of the run; none is `ROLE`, as before the card chose one
 
 
 class Profile(BaseModel):
@@ -592,13 +593,14 @@ def start(body: Start) -> dict:
     repo = current_repo()
     if not REQUEST.fullmatch(body.request_id):
         raise HTTPException(400, "요청 id 가 올바르지 않다")
+    role = refactor_api.runnable("진단", body.role).model_dump() if body.role else dict(ROLE)
     with _files:
         if run := load(repo.name, body.request_id):
             return run
         if any(r["state"] in ("running", "waiting") for r in listing(repo.name)):
             raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
         run = {"id": body.request_id, "repo": repo.name, "created": time.time(), "updated": time.time(),
-               "state": "stopped", "phase": "base", "role": dict(ROLE),
+               "state": "stopped", "phase": "base", "role": role,
                "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}}
         improvement.atomic(file_of(repo.name, run["id"]), run)
     launch(repo, run)

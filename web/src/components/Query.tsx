@@ -463,7 +463,8 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
               options={options} korean={on} busy={busy} onSpecs={onSpecs}
               onPinned={() => void api.getChannels().then(onChannels).catch(() => {})}
               onMode={(mode: RefactorMode) => void apply({ refactor_mode: mode })} />
-              || active === 'ui' && here && <UiSurvey key={here.repo} repo={here.repo} korean={on} busy={busy} />}
+              || active === 'ui' && here && <UiSurvey key={here.repo} repo={here.repo} korean={on} busy={busy}
+                options={options} />}
             after={active === 'refactor' && here && <div aria-label="리팩터링 명세" className="space-y-3">
               {specs.filter((s) => s.repo === here.repo && s.refactor?.survey && s.refactor.mode === (here.refactor_mode ?? 'preserve')
                 && !messages.some((m) => m.blocks?.some((b) => b.name === 'spec' && 'id' in b && b.id === s.id)))

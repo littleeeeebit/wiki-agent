@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Questions } from '@/components/Questions'
+import { Toolbar, type Choice } from '@/components/Toolbar'
 import { CandidateList, CandidateStart, Said, type Candidates } from '@/components/UiCandidates'
 import * as api from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
@@ -17,8 +18,9 @@ type Profile = { command: string; seed?: string; routes: Route[]; note: string }
 type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number> }
 type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
   proposed?: Profile; profile?: Profile; screens?: Screen[]; live?: { phase: string }; candidates?: Candidates
-  stale?: { tip: string; files: string[] }; task?: string
+  stale?: { tip: string; files: string[] }; task?: string; role?: Choice
   stopped?: { reason: string; detail: string } | null }
+const ROLE: Choice = { model: 'opus', effort: 'high' }   // the server's `ROLE`, until a run has chosen another
 
 const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
 const STATE: Record<string, string> = { running: '진행 중', waiting: '확인 대기', stopped: '멈춤', done: '완료' }
@@ -55,8 +57,12 @@ const KEPT: Record<string, string> = { links: '링크', fields: '입력칸', but
 
 /** The `[화면 개선]` focus's diagnosis: who comes here wants to see, per screen, what reads as generated or hard
  *  to read, with the shot and the reason, before anything is changed. Nothing here edits the project. */
-export function UiSurvey({ repo, korean, busy }: { repo: string; korean: boolean; busy: boolean }) {
+export function UiSurvey({ repo, korean, busy, options }: {
+  repo: string; korean: boolean; busy: boolean; options: api.Options | null
+}) {
   const [runs, setRuns] = useState<Run[] | null>(null)
+  const [picked, setRole] = useState<Choice | null>(null)
+  const role = picked ?? runs?.[0]?.role ?? ROLE   // the last run's model until the person picks one
   const [widths, setWidths] = useState<number[]>([])
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState(false)
@@ -88,9 +94,12 @@ export function UiSurvey({ repo, korean, busy }: { repo: string; korean: boolean
     <div className={box}>
       <p>화면마다 찍어서 생성형 티·가독성·위계·여백 문제를 근거와 함께 보여 준다. 진단은 프로젝트 파일을 바꾸지 않는다.</p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Btn tone="primary" disabled={busy || working || !runs || !!open}
+        <span className="text-muted-foreground">모델</span>
+        <Toolbar value={role} options={options} busy={busy || working || !!open}
+          onChange={(next) => setRole({ model: next.model, effort: next.effort })} />
+        <Btn tone="primary" disabled={busy || working || !runs || !!open || !role.model}
           title={open ? '진행 중인 진단이 끝나거나 멈춘 뒤 시작한다' : '읽기 전용 — 화면 프로필 제안, 촬영, 검사, 비평'}
-          onClick={() => void act('/api/ui/runs', { request_id: crypto.randomUUID() })}>화면 진단 시작</Btn>
+          onClick={() => void act('/api/ui/runs', { request_id: crypto.randomUUID(), role })}>화면 진단 시작</Btn>
       </div>
       {fault && <p role="alert" className="mt-2 whitespace-pre-wrap break-words text-destructive">{fault}</p>}
       {!runs && !fault && <p role="status" className="mt-2 text-faint">진단 기록을 읽는 중…</p>}
@@ -124,6 +133,7 @@ function Report({ run, widths, korean, working, onAct }: {
       <div className="mt-2 flex flex-wrap items-center gap-2 font-heading text-[13px] font-semibold">
         <span role="status">{STATE[run.state] ?? run.state}{run.state !== 'done' && ` · ${PHASE[run.phase] ?? run.phase}`}
           {run.state === 'running' && run.live?.phase && <span className="font-normal text-muted-foreground"> · {run.live.phase}</span>}</span>
+        {run.role && <span className="font-normal text-muted-foreground">{run.role.model} · {run.role.effort}</span>}
         <span className="ml-auto font-mono text-[10.5px] font-normal text-muted-foreground">{run.id}</span>
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
