@@ -756,8 +756,9 @@ def checked(path: Path, run, spec: dict, final: str):
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
     from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
-    if stage == "build" and terminal.checked(path, run, spec, final, hide, why):
-        return None
+    if stage == "build" and (why := terminal.checked(path, run, spec, final, hide, why)) is True:
+        return None   # a refused terminal report came back as `why`, told to the builder like any refusal
+    final, why = (diagnostic.ASKED, "") if why == terminal.STALE else (final, why)   # the server runs the new T156
     if not why and oneshot_pins.hold(path, run, spec):
         return None
     if not why and (hand := HANDOVERS.get(stage)) and hand[0](spec):

@@ -13,6 +13,11 @@ TARGET = "R112"
 MAINTENANCE = "server-terminal-reference-result"
 HANDOFF = "docs/reference-acquisition-build-handoff.json"
 DETAIL = "화자 4 등록 후보의 거부 결과와 실행 이력을 보존했습니다. 재시도 가능 · T156 실패 · 일반 검사 미실행 · T129 미검증"
+STALE = "stale"   # `checked`: the report names a diagnostic of an older source; the server runs a fresh one itself
+
+
+class Stale(ValueError):
+    """The retained diagnostic ran on another source than the tree now holds."""
 
 
 def review_context(path: Path, result: dict) -> str:
@@ -81,8 +86,11 @@ def report(path: Path, spec: dict, request: dict | None = None) -> dict:
             or verdict.get("ok") is not False or verdict.get("code") != 1 or "gate_cases" in verdict
             or "the gate was not started" not in verdict.get("tail", "") or not observed.get("failures")
             or observed.get("t129") != "not_run" or receipt.get("diagnostic_sha256") != diagnostic.digest(proof)
-            or build.get("candidate_id") != candidate or build.get("build_id") != diagnostic.build_id(path)):
+            or build.get("candidate_id") != candidate):
         raise ValueError("현재 빌드와 일치하는 서버의 T156 거부 기록이 필요합니다")
+    if (ran := build.get("build_id")) != (now := diagnostic.build_id(path)):   # vtuber-ko-dub 2026-12-06
+        raise Stale(f"T156 진단 뒤에 소스가 바뀌었습니다 (진단한 빌드 {str(ran)[:12]}, 지금 {now[:12]}) — "
+                    "옛 진단으로는 종료 보고를 할 수 없어 서버가 지금 HEAD 로 새 T156 진단을 실행합니다")
     data = app / "data/background-recovery"
     approved = diagnostic.load(diagnostic.approved_ranges(data / "approved-ranges.json"))
     source, auth = approved["source_sha256"], approved["authorization_id"]
@@ -172,7 +180,11 @@ def close(repo: str, result: dict) -> dict:
         return spec
 
 
-def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool:
+def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool | str:
+    """True: the terminal turn is handled. `STALE`: the report names a diagnostic of an older source, and the build
+    runs a fresh one as if the builder had asked for it. Otherwise the turn's refusal, `why` or this report's own,
+    for the build's ordinary refusal path to tell the builder and count: a stop here left the builder unaware, and
+    every resume repeated the same report (vtuber-ko-dub 2026-12-06)."""
     repo = spec["repo"]
     blocks = specs.blocks(final)[1]
     stopped = (spec["oneshot"].get("stopped") or {}).get("reason") == OUTCOME
@@ -187,9 +199,12 @@ def checked(path: Path, run, spec: dict, final: str, hide, why: str) -> bool:
                 raise ValueError(problem)
             close(repo, result)
         except (ValueError, OSError) as exc:
-            specs.note(run, masked(str(exc), hide))
+            if not stopped and isinstance(exc, Stale):
+                specs.note(run, str(exc))
+                return STALE
             if not stopped:
-                oneshot_spec.store(repo).stop("block", masked(str(exc), hide))
+                return str(exc) or type(exc).__name__
+            specs.note(run, masked(str(exc), hide))
         run.checked = True
         return True
-    return False
+    return why
