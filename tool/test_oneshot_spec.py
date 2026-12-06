@@ -266,6 +266,11 @@ def test_a_quoted_path_is_read_whole_and_an_unreadable_file_is_named_not_raised(
     text, images = owner_files.section([{"files": files}], run)
     assert "requested plan" in text and "requested final" in text and "wrong earlier draft" not in text
     assert "읽을 수 있는 종류가 아니다" in files[3]["error"] and images == ()
+    # Unquoted, a refused kind ends its own path and leaves the next one whole.
+    (tmp_path / "notes.txt").write_text("required document text", encoding="utf-8")
+    files = owner_files.named(f'{tmp_path / "screen.gif"}, {tmp_path / "notes.txt"}', run)
+    assert [f.get("kind") or "error" for f in files] == ["error", "text"]
+    assert "required document text" in owner_files.section([{"files": files}], run)[0]
 
 
 def test_a_requirement_the_owner_keeps_beyond_the_kind_stops_the_run_for_good(world):

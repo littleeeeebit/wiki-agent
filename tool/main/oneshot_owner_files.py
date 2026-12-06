@@ -18,7 +18,8 @@ IMAGES = {".png", ".jpg", ".jpeg", ".webp"}   # `agent.chat_events.IMAGE_TYPES`:
 KINDS = {".pdf", ".txt", ".md", ".csv", ".json", ".yaml", ".yml", *IMAGES}
 # A double-quoted path is whole; elsewhere a drive path runs to the first known extension (a name may hold spaces).
 QUOTED = re.compile(r"\"([A-Za-z]:[\\/][^\"<>|?*\r\n]+)\"")
-PATH = re.compile(r"[A-Za-z]:[\\/][^\"<>|?*\r\n]*?\.(?:pdf|txt|md|csv|json|ya?ml|png|jpe?g|webp)\b", re.I)
+# It ends at kinds it refuses too (gif, docx, ...): one the owner names is reported, and never runs into the next path.
+PATH = re.compile(r"[A-Za-z]:[\\/][^\"<>|?*\r\n]*?\.(?:pdf|txt|md|csv|json|ya?ml|png|jpe?g|webp|gif|bmp|docx?|xlsx?|pptx?|hwpx?|zip)\b", re.I)
 MAX_BYTES = 30 * 1024 * 1024
 MAX_CHARS = 60_000   # of one file's text in a turn
 MAX_IMAGES = 8       # the latest ones, across the whole conversation
