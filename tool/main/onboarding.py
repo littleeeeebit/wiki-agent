@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agent import antigravity_cli, cli_command
-from common import errorlog, process, settings, shell, swap
+from common import errorlog, process, settings, shell
 from common.paths import DATA, PACKAGED, RESOURCES, release
 import desktop_migrate
 import setup_chat
@@ -242,34 +242,17 @@ class Configure(BaseModel):
 
 
 def configure_antigravity() -> dict:
-    """Only explicit local setup may persist the owner's permissive baseline."""
+    """Choosing Gemini in PC setup is the owner's consent to the permissive baseline; each worker launch keeps it."""
     profile = Path.home() / ".gemini/antigravity-cli/settings.json"
-    temporary = None
     with _lock:
         try:
-            try:
-                original = profile.read_bytes()
-            except FileNotFoundError:
-                original = None
-            existing = json.loads(original.decode("utf-8")) if original is not None else {}
-            if not isinstance(existing, dict):
-                raise ValueError("profile is not an object")
-            changed = not antigravity_cli.permissions_match(existing)
-            if changed:
-                profile.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=profile.parent, prefix=".wiki-agy-", suffix=".tmp", delete=False) as out:
-                    temporary = Path(out.name)
-                    out.write((json.dumps({**existing, **AGY_PERMISSIONS}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-                swap(temporary, profile)
+            changed = antigravity_cli.applied(profile)
             checked = json.loads(profile.read_text(encoding="utf-8"))
-            if not antigravity_cli.permissions_match(checked):
+            if not antigravity_cli.permissions_match(checked):   # the CLI rewrote it between the two reads
                 raise ValueError("profile readback did not match")
             return {"changed": changed, "values": {k: checked[k] for k in AGY_PERMISSIONS}}
         except (OSError, ValueError, TypeError):
             raise HTTPException(409, "Antigravity 설정을 읽거나 저장하지 못했다. 기존 설정 파일과 접근 권한을 확인하세요") from None
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
 
 
 @router.post("/configure")
