@@ -208,7 +208,21 @@ def test_latest_selection_rejection_uses_its_receipt_and_preserves_the_acquisiti
     assert before == (reference.read_bytes(), calls.read_bytes())
     with pytest.raises(ValueError):
         terminal.report(tree, spec, {**request, "candidate": original["candidate"]})
-    save(evidence, {**diagnostic.load(evidence), "selection_pins": "e" * 40})
+    # vtuber-ko-dub 2026-12-06: the product wrote the pins it was coded against and both failed checks, joined
+    both = reason + "; ReferenceAcquisitionRejected: reference length or background contrast failed"
+    extra = both + "; ReferenceAcquisitionRejected: other"   # in the tail, never in the record
+    stale = {**diagnostic.load(evidence), "reasons": both.split("; "), "failed_checks": both.split("; ")}
+    stale["selection_pins"] = stale["plan"]["selection_pins"] = "e" * 40
+    save(evidence, stale)
+    latest.update(reason=both, evidence={"path": str(evidence), "sha256": diagnostic.digest(evidence)})
+    save(folder / "completed.json", {**diagnostic.load(folder / "completed.json"), "verdict": {
+        **diagnostic.load(folder / "completed.json")["verdict"], "tail": both + "\nthe gate was not started"}})
+    save(tree / terminal.HANDOFF, {**handoff, "field_result": latest})
+    assert terminal.report(tree, spec, request)["reason"] == both
+    save(tree / terminal.HANDOFF, {**handoff, "field_result": {**latest, "reason": extra}})
+    with pytest.raises(ValueError):
+        terminal.report(tree, spec, request)
+    save(evidence, {**stale, "selection_build_id": "f" * 64})
     latest["evidence"]["sha256"] = diagnostic.digest(evidence)
     save(tree / terminal.HANDOFF, {**handoff, "field_result": latest})
     with pytest.raises(ValueError):

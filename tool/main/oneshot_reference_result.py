@@ -131,14 +131,16 @@ def selection(field: dict, folder: Path, acquisition: Path, acquired: dict, pins
         raise ValueError("최신 등록 거부 근거의 위치 또는 해시가 다릅니다")
     observed = diagnostic.load(record)
     plan = observed.get("plan") or {}
-    reason = field["reason"]
+    # A product reports every failed check, joined; each one must be among the record's own.
+    reasons = field["reason"].split("; ")
+    # The pins are proven by where the server put the run (`folder` carries them), not by the
+    # product's own `selection_pins`: the server never hands the product its pins, so it can only guess.
     if (observed.get("source_kind") != "retained_reference_selection" or observed.get("decision") != "rejected"
-            or observed.get("complete") is not False or reason not in (observed.get("reasons") or [])
-            or reason not in (observed.get("failed_checks") or [])
+            or observed.get("complete") is not False or not set(reasons) <= set(observed.get("reasons") or [])
+            or not set(reasons) <= set(observed.get("failed_checks") or [])
             or field.get("build_id") != build_id or field.get("pins") != pins or field.get("source_sha256") != source
-            or observed.get("selection_build_id") != build_id or observed.get("selection_pins") != pins
+            or observed.get("selection_build_id") != build_id
             or observed.get("source_sha256") != source or plan.get("selection_build_id") != build_id
-            or plan.get("selection_pins") != pins
             or Path(observed.get("acquisition_record_path", "")).resolve() != acquisition
             or observed.get("acquisition_record_sha256") != diagnostic.digest(acquisition)
             or observed.get("acquisition_ledger_sha256") != acquired["ledger_sha256"]
