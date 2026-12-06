@@ -252,6 +252,22 @@ def test_files_the_owner_names_are_read_by_the_server_and_reach_the_turn(world, 
     assert len(images) == 1 and Path(images[0]).read_bytes().startswith(b"\x89PNG")
 
 
+def test_a_quoted_path_is_read_whole_and_an_unreadable_file_is_named_not_raised(tmp_path):
+    from main import oneshot_owner_files as owner_files
+    (tmp_path / "Owner's plan.txt").write_text("requested plan", encoding="utf-8")
+    (tmp_path / "draft.md.final.txt").write_text("requested final", encoding="utf-8")
+    (tmp_path / "draft.md").write_text("wrong earlier draft", encoding="utf-8")
+    (tmp_path / "broken.pdf").write_bytes(b"%PDF-1.4\ntruncated")
+    (tmp_path / "screen.gif").write_bytes(b"GIF89a")
+    run = tmp_path / "run"
+    said = " ".join(f'"{tmp_path / n}"' for n in ("Owner's plan.txt", "draft.md.final.txt", "broken.pdf", "screen.gif"))
+    files = owner_files.named(said, run)
+    assert [f.get("kind") or "error" for f in files] == ["text", "text", "error", "error"]
+    text, images = owner_files.section([{"files": files}], run)
+    assert "requested plan" in text and "requested final" in text and "wrong earlier draft" not in text
+    assert "읽을 수 있는 종류가 아니다" in files[3]["error"] and images == ()
+
+
 def test_a_requirement_the_owner_keeps_beyond_the_kind_stops_the_run_for_good(world):
     beyond = {"requirement": "R1", "reason": "웹앱은 다른 앱 화면 위에 그릴 수 없다"}
     for bad, said in (({**beyond, "requirement": "R9"}, "`kinds_mismatch`"), ({**beyond, "reason": " "}, "`kinds_mismatch`")):

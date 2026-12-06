@@ -12,10 +12,13 @@ import time
 from pathlib import Path
 
 from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
-IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-# A drive path up to the first known extension: a name may hold spaces, and quotes around it are left out.
-PATH = re.compile(r"[A-Za-z]:[\\/][^\"'<>|?*\r\n]*?\.(?:pdf|txt|md|csv|json|ya?ml|png|jpe?g|webp|gif)\b", re.I)
+IMAGES = {".png", ".jpg", ".jpeg", ".webp"}   # `agent.chat_events.IMAGE_TYPES`: what every provider's serialiser takes
+KINDS = {".pdf", ".txt", ".md", ".csv", ".json", ".yaml", ".yml", *IMAGES}
+# A double-quoted path is whole; elsewhere a drive path runs to the first known extension (a name may hold spaces).
+QUOTED = re.compile(r"\"([A-Za-z]:[\\/][^\"<>|?*\r\n]+)\"")
+PATH = re.compile(r"[A-Za-z]:[\\/][^\"<>|?*\r\n]*?\.(?:pdf|txt|md|csv|json|ya?ml|png|jpe?g|webp)\b", re.I)
 MAX_BYTES = 30 * 1024 * 1024
 MAX_CHARS = 60_000   # of one file's text in a turn
 MAX_IMAGES = 8       # the latest ones, across the whole conversation
@@ -36,13 +39,16 @@ def named(text: str, folder: Path) -> list[dict]:
     for one that cannot be read, so the turn tells the owner instead of guessing."""
 
     out, seen = [], set()
-    for path in (m.group(0) for m in PATH.finditer(text)):
+    quoted = [m.group(1) for m in QUOTED.finditer(text)]
+    for path in [*quoted, *(m.group(0) for m in PATH.finditer(QUOTED.sub(" ", text)))]:
         if path in seen:
             continue
         seen.add(path)
         try:
+            if Path(path).suffix.lower() not in KINDS:
+                raise ValueError(f"읽을 수 있는 종류가 아니다 ({', '.join(sorted(KINDS))})")
             out.append(kept(Path(path), folder / FOLDER))
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, PyPdfError) as exc:
             out.append({"path": path, "error": str(exc) or type(exc).__name__})
     return out
 
