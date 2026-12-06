@@ -53,12 +53,14 @@ def landing(repo: Path, run: dict, item: dict):
 
     screens, c = ui_candidates.screens_of(run), run["candidates"]
     asked = [r["request"]["text"] for r in item.get("rounds", []) if r.get("request") and r["request"]["text"]]
-    block = {"goal": LAND.format(id=item["id"], preset=item["preset"], named=named(screens), base=run["base"][:12]),
+    block = {"goal": LAND.format(id=item["id"], preset=ui_candidates.took(item), named=named(screens),
+                                 base=run["base"][:12]),
              "out": ["Features, content, data and API contracts: the candidate changes markup and styles only",
                      "Another design round: revisions belong to [화면 개선]"],
              "decisions": [{"what": f"The screen keeps its identity: {c['identity']}",
                             "why": "Every candidate of a screen reads as the same product"},
-                           {"what": f"Candidate {item['id']} on `{item['preset']}`: {item.get('summary', '')}",
+                           {"what": f"Candidate {item['id']} on `{ui_candidates.took(item)}`: "
+                                    f"{item.get('summary', '')}",
                             "why": "The person picked it from the candidates, before and after side by side"
                                    + ("; their requests: " + " / ".join(asked) if asked else "")}],
              "grounds": {"files": item.get("files", [])}}
@@ -86,7 +88,7 @@ def adopt(rid: str, cid: int) -> dict:
     screens = ui_candidates.screens_of(run)
     paths = [s["path"] for s in screens]
     source = {"focus": "ui", "run": rid, "candidate": cid, "screen": paths[0], "screens": paths, "plan": None}
-    name = specs.slugged(f"ui-{screens[0]['name']}-{item['preset']}") or f"ui-{item['preset']}"
+    name = specs.slugged(f"ui-{screens[0]['name']}-{ui_candidates.took(item)}") or f"ui-{item['preset']}"
     fault = ""
     with _screens:
         if task := active(repo, paths):

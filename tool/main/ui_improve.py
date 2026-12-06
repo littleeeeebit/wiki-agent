@@ -60,7 +60,8 @@ LABELLED = ("`label` is for the person: one plain line of at most 12 words sayin
 FLOOR = frozenset({"script-error", "content-hidden-at-rest", "low-contrast", "gray-on-color", "text-occlusion",
                    "text-overflow", "broken-image"})
 ROLE = {"model": "opus", "effort": "high"}   # the oneshot critic's default
-SYSTEM = (ROOT / "tool/prompts/ui-critic.md").read_text(encoding="utf-8")
+GUIDES = "\n\n".join((ROOT / f"tool/prompts/ui-guide-{k}.md").read_text(encoding="utf-8") for k in ("pc", "phone"))
+SYSTEM = (ROOT / "tool/prompts/ui-critic.md").read_text(encoding="utf-8") + "\n\n" + GUIDES
 
 router = APIRouter()
 _files = refactor._files   # the lock `update` writes under: a check-then-create holds it too
@@ -155,21 +156,6 @@ def profile_shape(value) -> dict:
     note = value.get("note")
     return {"command": command, "seed": seed, "routes": out,
             "note": note.strip() if isinstance(note, str) else ""}
-
-
-def critique_shape(value, names: set[str]) -> list[dict]:
-    if not isinstance(value, list):
-        raise ValueError("`ui-critique` 는 발견의 목록이다 (없으면 빈 목록)")
-    out = []
-    for n, f in enumerate(value, 1):
-        if not isinstance(f, dict) or f.get("tier") not in TIERS:
-            raise ValueError(f"{n}번째 발견의 `tier` 는 floor, reflex, finish 중 하나다")
-        if f.get("screen") not in names or f.get("width") not in WIDTHS:
-            raise ValueError(f"{n}번째 발견의 `screen`·`width` 가 찍은 화면에 없다")
-        out.append({"source": "critic", "tier": f["tier"], "screen": f["screen"], "widths": [f["width"]],
-                    "label": _text(f.get("label"), f"{n}.label", LABEL),
-                    "what": _text(f.get("what"), f"{n}.what", 600), "fix": _text(f.get("fix"), f"{n}.fix", 600)})
-    return out
 
 
 def tier(rule: str, severity: str) -> str:
@@ -626,34 +612,8 @@ def shot(w: Worker, run: dict) -> dict:
     return w.note(screens=screens, phase="critique")
 
 
-def critique_text(screens: list[dict], shown: list[tuple[str, int, Path]]) -> str:
-    mechanical = [{"screen": s["name"], **{k: f[k] for k in ("tier", "what", "widths")}}
-                  for s in screens for f in s["findings"]]
-    return ("Judge these screens of an existing app from their screenshots, attached in this order:\n\n"
-            + "\n".join(f"{i}. screen `{name}` at {width}px" for i, (name, width, _) in enumerate(shown, 1))
-            + "\n\nThe screens and their paths: "
-            + json.dumps([{"name": s["name"], "path": s["path"]} for s in screens], ensure_ascii=False)
-            + "\n\nWhat the detector and the page checks already found (settled; do not repeat them):\n\n"
-            + json.dumps(mechanical, ensure_ascii=False)
-            + "\n\nEnd with a fenced block labelled `ui-critique`: a JSON list of "
-            '{"screen": "<name>", "width": <one of ' + ", ".join(map(str, SEEN)) + '>, "tier": "floor | reflex | '
-            'finish", "label": "...", "what": "...", "fix": "..."}, empty when nothing is left. ' + LABELLED + '\n')
-
-
-def critiqued(w: Worker, run: dict) -> dict:
-    screens = run["screens"]
-    shown = [(s["name"], width, Path(s["shots"][str(width)])) for s in screens for width in SEEN][:MAX_IMAGES]
-    found = asked(w, run, "critique", critique_text(screens, shown), "ui-critique",
-                  lambda v: critique_shape(v, {s["name"] for s in screens}), tuple(p for *_, p in shown))
-    screens = [{**s, "findings": merged([*s["findings"], *(f for f in found if f["screen"] == s["name"])])}
-               for s in screens]
-    if run.get("candidates"):   # a screen was picked at the profile: its axes come next, in this same worktree
-        return w.note(screens=screens, phase="identity")
-    removed(w.repo, w.rid)
-    return w.note(screens=screens, phase="done", state="done")
-
-
-PHASES = {"base": based, "profile": profiled, "preview": previewed, "shoot": shot, "critique": critiqued}
+PHASES = {"base": based, "profile": profiled, "preview": previewed, "shoot": shot}   # `ui_critic` adds its own
+ASKED = {"depth": "깊이를 고르기", "presets": "후보 방향을 확인하기"}   # phases that wait on the person, no worker
 
 
 def launch(repo: Path, run: dict) -> None:
@@ -695,7 +655,6 @@ class Profile(BaseModel):
     note: str = ""
     screens: list[str] = []   # the routes to improve: only they are shot and judged; each candidate changes them all
     screen: str = ""   # one route, as a card from before several could be picked sends it
-    depth: str = "polish"
 
 
 def mine(repo: Path, rid: str) -> dict:
@@ -752,17 +711,15 @@ def confirm(rid: str, body: Profile) -> dict:
         if run["phase"] != "confirm":
             raise HTTPException(409, "프로필을 확인할 단계가 아니다")
         try:
-            profile = profile_shape(body.model_dump(exclude={"screens", "screen", "depth"}))
+            profile = profile_shape(body.model_dump(exclude={"screens", "screen"}))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        from .ui_candidates import DEPTHS
-
         names = body.screens or [body.screen]
-        if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]} \
-                or body.depth not in DEPTHS:
-            raise HTTPException(400, "고칠 화면 하나 이상과 polish·restyle·full 가운데 하나를 골라라")
+        if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]}:
+            raise HTTPException(400, "고칠 화면을 하나 이상 골라라")
+        # The depth is asked after the diagnosis (`ui_candidates.deepened`), with the critic's verdict in view.
         run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped",
-                     candidates={"screens": names, "depth": body.depth, "identity": "", "items": []})
+                     candidates={"screens": names, "depth": "", "identity": "", "items": []})
     launch(repo, run)
     return load(repo.name, rid)
 
@@ -770,9 +727,9 @@ def confirm(rid: str, body: Profile) -> dict:
 @router.post("/api/ui/runs/{rid}/resume")
 def resume(rid: str) -> dict:
     repo = current_repo()
-    with _files:   # read and write as one: a late duplicate must not undo the axes picked or a stop since
+    with _files:   # read and write as one: a late duplicate must not undo the answer given or a stop since
         run = mine(repo, rid)
-        if run["state"] == "stopped" and run["phase"] == "presets":   # no worker: the preset question again
+        if run["state"] == "stopped" and run["phase"] in ASKED:   # no worker: the question again
             return update(repo.name, rid, state="waiting", stopped=None)
     if run["state"] != "stopped" or run["phase"] not in PHASES:
         raise HTTPException(409, "멈춘 진단만 잇는다")
@@ -793,7 +750,9 @@ def cancel(rid: str) -> dict:
         return run
     if run["state"] == "waiting":
         update(repo.name, rid, state="stopped",
-               stopped={"reason": "cancelled", "ts": time.time(), "detail": "프리셋을 고르기 전에 멈췄다"
-                        if run["phase"] == "presets" else "프로필 확인 전에 멈췄다"})
+               stopped={"reason": "cancelled", "ts": time.time(), "detail": ASKED.get(run["phase"], "프로필 확인") + " 전에 멈췄다"})
     removed(repo, rid)
     return load(repo.name, rid)
+
+
+from . import ui_critic  # noqa: E402,F401 — last: its phase joins `PHASES`, and it reads this module whole
