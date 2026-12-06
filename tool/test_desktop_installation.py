@@ -384,6 +384,22 @@ def test_explicit_agy_setup_merges_only_permissions_and_repeated_setup_does_not_
     assert profile.stat().st_mtime_ns == before
 
 
+def test_a_launch_puts_back_a_permission_the_cli_dropped_and_keeps_the_rest(tmp_path):
+    # 2026-12-06: the CLI rewrote its settings without `enableTerminalSandbox`; every Gemini turn then stopped
+    profile = tmp_path / ".gemini/antigravity-cli/settings.json"
+    profile.parent.mkdir(parents=True)
+    dropped = {k: v for k, v in onboarding.AGY_PERMISSIONS.items() if k != "enableTerminalSandbox"}
+    profile.write_text(json.dumps({**dropped, "trustedWorkspaces": ["C:\\work"]}), encoding="utf-8")
+    assert onboarding.antigravity_cli.applied(profile) is True
+    assert json.loads(profile.read_text(encoding="utf-8")) == {**onboarding.AGY_PERMISSIONS, "trustedWorkspaces": ["C:\\work"]}
+    before = profile.read_bytes()
+    assert onboarding.antigravity_cli.applied(profile) is False and profile.read_bytes() == before
+    profile.write_bytes(b"{")
+    with pytest.raises(ValueError):
+        onboarding.antigravity_cli.applied(profile)
+    assert profile.read_bytes() == b"{" and not list(profile.parent.glob(".wiki-agy-*.tmp"))
+
+
 def test_agy_setup_creates_a_missing_profile_without_other_preferences(setup, tmp_path, monkeypatch):
     client, _, _ = setup
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "profile"))
@@ -450,7 +466,7 @@ def test_agy_setup_io_failure_preserves_existing_profile_and_removes_temporary_f
         assert json.loads(source.read_text(encoding="utf-8")) == {"model": "keep-model", **onboarding.AGY_PERMISSIONS}
         raise PermissionError("fixture replace denied")
 
-    monkeypatch.setattr(Path, "read_bytes", read) if failure == "read" else monkeypatch.setattr(onboarding, "swap", replace)
+    monkeypatch.setattr(Path, "read_bytes", read) if failure == "read" else monkeypatch.setattr(onboarding.antigravity_cli, "swap", replace)
     assert client.post("/api/onboarding/configure", json={"agents": ["agy"]}).status_code == 409
     assert real_read(profile) == original and not list(profile.parent.glob(".wiki-agy-*.tmp"))
 

@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
-from common import process
+from common import process, swap
 from common.paths import DATA
 
 PERMISSIONS = {"toolPermission": "always-proceed", "agentMode": "accept-edits",
@@ -19,6 +19,36 @@ PERMISSIONS = {"toolPermission": "always-proceed", "agentMode": "accept-edits",
 
 def permissions_match(data):
     return isinstance(data, dict) and all(type(data.get(k)) is type(v) and data[k] == v for k, v in PERMISSIONS.items())
+
+
+def applied(profile: Path) -> bool:
+    """`profile` holds PERMISSIONS merged over what it had; True when it had to be rewritten. The installed CLI
+    rewrites this file itself and can drop a key (`enableTerminalSandbox` was gone on 2026-12-06), so every
+    worker launch applies it again rather than asking the owner to redo PC setup. Malformed content is never
+    overwritten: it raises `ValueError` and the bytes stay."""
+
+    try:
+        original = profile.read_bytes()
+    except FileNotFoundError:
+        original = None
+    existing = json.loads(original.decode("utf-8")) if original is not None else {}
+    if not isinstance(existing, dict):
+        raise ValueError("profile is not an object")
+    if permissions_match(existing):
+        return False
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=profile.parent, prefix=".wiki-agy-", suffix=".tmp", delete=False) as out:
+            temporary = Path(out.name)
+            out.write((json.dumps({**existing, **PERMISSIONS}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        swap(temporary, profile)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    if not permissions_match(json.loads(profile.read_text(encoding="utf-8"))):
+        raise ValueError("profile readback did not match")
+    return True
 
 
 def runtime_environment(runtime: Path) -> dict:
