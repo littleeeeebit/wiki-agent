@@ -16,7 +16,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from . import refactor, specs, ui_candidates, ui_improve, ui_live
+from . import refactor, specs, ui_actions, ui_candidates, ui_improve, ui_live
 from .query import current_repo
 
 COUNT = 3
@@ -50,12 +50,17 @@ def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dic
     shots = ui_candidates.views(item, screens)[screen["name"]]["shots"]
     images = tuple(Path(shots[str(width)]) for width in ui_improve.SEEN)
     made = list(v["items"])
+    marks = run["candidates"].get("marks")   # a variant folds only its own screen's actions
+    if marks is not None:
+        ids = {str(a["id"]) for a in ui_actions.of(screen)}
+        marks = {k: m for k, m in marks.items() if k in ids}
     for k in range(len(made) + 1, COUNT + 1):
         refactor.git(path, "checkout", "-q", "--detach", item["commit"])
         task, problem = variant_text(run, screen, item, kept, k, made), ""
         for _ in range(2):   # a turn that changed nothing goes back once with that said
             value = ui_improve.asked(w, run, f"variant {item['id']}.{k}", task + problem, "ui-candidate",
-                                     lambda value: ui_candidates.candidate_shape(value, ui_candidates.counted(screens)),
+                                     lambda value: ui_candidates.candidate_shape(value, ui_candidates.counted(screens),
+                                                                                 marks),
                                      images, where=path, system=ui_candidates.BUILDER, write=True,
                                      tools=ui_candidates.TOOLS)
             commit, _ = ui_candidates.committed(path, item)
@@ -65,7 +70,7 @@ def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dic
         else:   # the variants made so far stay; `[재개]` makes this one again
             raise refactor.Stop("variant", f"변형 {k} 의 두 턴이 모두 소스를 바꾸지 않았다 — [재개] 하면 다시 만든다")
         made.append({"k": k, "commit": commit, "summary": value["summary"], "label": value["label"],
-                     "answers": value["answers"]})
+                     "answers": value["answers"], **({"folded": value["folded"]} if "folded" in value else {})})
         run, item = ui_candidates.put(w, run, item, variants={**v, "items": made})
     refactor.git(path, "checkout", "-q", "--detach", made[0]["commit"])
     return ui_candidates.put(w, run, item, state="done", variants={**v, "items": made, "shown": 1})
@@ -174,6 +179,10 @@ def accept(rid: str, cid: int, k: int) -> dict:
                    "element": v["element"]}
         item = {**item, "state": "built", "from": item["commit"], "commit": one["commit"], "summary": one["summary"],
                 "label": one.get("label", ""), "answers": one["answers"], "request": request, "variants": None, "problems": []}
+        if "folded" in one:   # the variant's screen's folded actions, as it left them; the other screens' stay
+            screen = next((s for s in ui_candidates.screens_of(run) if s["name"] == v.get("screen")),
+                          ui_candidates.screens_of(run)[0])
+            item["folded"] = ui_actions.refolded(item.get("folded") or [], one["folded"], screen)
         c = run["candidates"]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
             **c, "items": [item if i["id"] == cid else i for i in c["items"]]})

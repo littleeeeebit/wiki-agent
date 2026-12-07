@@ -71,9 +71,9 @@ def depth_of(name: str) -> str:
     return OLD.get(name, name)
 
 
-def concept_shape(value, names: list[str], actions: list[dict] = ()) -> dict:
+def concept_shape(value, names: list[str], actions: list[dict] | None = None) -> dict:
     """Each picked screen's purpose, what the depth holds, two different concepts, each with one or two original
-    reference pages (`http(s)` addresses the server opens), and a mark for each of the screens' actions."""
+    reference pages (`http(s)` addresses the server opens), and, given the screens' `actions`, a mark for each."""
 
     text = ui_improve._text
     if not isinstance(value, dict):
@@ -103,7 +103,7 @@ def concept_shape(value, names: list[str], actions: list[dict] = ()) -> dict:
         raise ValueError("`hold` 는 600자 이하의 글이다 (fresh 에서는 비워 둔다)")
     return {"purposes": [{"screen": s, "purpose": text(said[s], f"{s}.purpose", 300)} for s in names],
             "hold": hold.strip(), "label": text(value.get("label"), "label", ui_improve.LABEL), "concepts": out,
-            "marks": ui_actions.marks_shape(value.get("marks", {}), actions)}
+            **({} if actions is None else {"marks": ui_actions.marks_shape(value.get("marks", {}), actions)})}
 
 
 def candidate_shape(value, count: int, marks: dict | None = None) -> dict:
@@ -171,7 +171,7 @@ def verdicts(screens: list[dict]) -> str:
                      for s in screens if (c := s.get("composition"))) or "(none)"
 
 
-def concept_text(screens: list[dict], depth: str) -> str:
+def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
     return (f"Read {where(screens)}, and the source in this worktree. Depth `{depth}`: {DEPTHS[depth]}.\n\n"
             "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
             "depth holds, with its values — at `polish` the look (the palette, the type scale, the components), at "
@@ -192,16 +192,17 @@ def concept_text(screens: list[dict], depth: str) -> str:
             "concept takes from each: its structure, never its brand or text.\n\n"
             "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
             + "\n\nThe diagnosis's findings:\n\n" + numbered(screens)
-            + "\n\nWhat a person can do on these screens, by number:\n\n" + actions_listed(screens)
-            + "\n\nMark each by the purpose, for every candidate alike: `keep` stays on the page, `hide` may fold "
-            "behind a tap, `drop` may go"
-            + (" — at `polish` keep what the screen offers now unless it plainly serves no one. " if depth == "polish"
-               else " — what the purpose needs is `keep`, what few use is `hide` or `drop`. ")
+            + ("\n\nWhat a person can do on these screens, by number:\n\n" + actions_listed(screens)
+               + "\n\nMark each by the purpose, for every candidate alike: `keep` stays on the page, `hide` may fold "
+               "behind a tap, `drop` may go"
+               + (" — at `polish` keep what the screen offers now unless it plainly serves no one. "
+                  if depth == "polish" else " — what the purpose needs is `keep`, what few use is `hide` or `drop`. ")
+               if marked else "")
             + '\n\nEnd with a fenced block labelled `ui-concepts`: {"purposes": [{"screen": "<name>", "purpose": '
             '"..."}, one per screen], "hold": "...", "label": "...", "concepts": [{"name": "a short name", "label": '
             '"...", "line": "the idea in one or two sentences", "pc": "the PC layout", "phone": "the phone layout", '
-            '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}], "
-            + '"marks": {"<number>": "keep | hide | drop", one per action}}. '
+            '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}]"
+            + (', "marks": {"<number>": "keep | hide | drop", one per action}}. ' if marked else "}. ")
             + ui_improve.LABELLED + "\n")
 
 
@@ -365,8 +366,11 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
 
     screens, c = screens_of(run), run["candidates"]
     depth = depth_of(c["depth"])
-    value = ui_improve.asked(w, run, "identity", concept_text(screens, depth), "ui-concepts",
-                             lambda v: concept_shape(v, [s["name"] for s in screens], ui_actions.everyone(screens)),
+    kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
+    marked = ui_actions.marked(screens, kept)   # a run diagnosed before the actions has none to mark
+    actions = ui_actions.everyone(screens) if marked else None
+    value = ui_improve.asked(w, run, "identity", concept_text(screens, depth, marked), "ui-concepts",
+                             lambda v: concept_shape(v, [s["name"] for s in screens], actions),
                              seen(screens), tools=SEARCH)
     ui_improve.removed(w.repo, w.rid)
     concepts = referenced(w, value["concepts"], ui_improve.folder_of(w.repo.name, w.rid) / "references")
@@ -376,7 +380,7 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
         + (f" Held: {value['hold']}" if value["hold"] else "")
     return w.note(candidates={**c, "depth": depth, "identity": identity, "label": value["label"], "items": [],
                               "purposes": value["purposes"], "hold": value["hold"], "concepts": concepts,
-                              "marks": value["marks"]},
+                              **({"marks": value["marks"]} if marked else {})},
                   phase="presets", state="waiting")
 
 
@@ -486,7 +490,7 @@ def restored(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[d
     committed(path, item)
     return put(w, run, item, state="built", commit=refactor.git(path, "rev-parse", "HEAD"),
                branch=branch_of(w.rid, item), summary=back["summary"], label=back.get("label", ""),
-               answers=back["answers"])
+               answers=back["answers"], folded=back.get("folded") or [])   # the openers its tree has
 
 
 def moved(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict, dict]:
@@ -511,7 +515,7 @@ def missing(path: Path, c: dict, screens: list[dict], kept: dict, item: dict, sh
         if "marks" in c:
             stays = ui_actions.queried(path, kept[name])
             found = (p for width in ui_improve.WIDTHS for p in ui_actions.missed(
-                ui_actions.of(s), c["marks"], item.get("folded") or [], record[str(width)],
+                ui_actions.of(s), c["marks"], item.get("folded") or [], kept[name][str(width)], record[str(width)],
                 ui_actions.always(kept[name][str(width)], stays)))
         else:
             found = (p for width in ui_improve.WIDTHS for p in ui_improve.lost(kept[name][str(width)], record[str(width)]))
@@ -575,13 +579,14 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
             run, item = put(w, run, item, state="built", commit=head, branch=branch_of(w.rid, item),
                             reverted=sorted({*item.get("reverted", []), *back}), **value)
         shot = {}
-        openers = list(dict.fromkeys(f["opener"] for f in item.get("folded") or ()))
-        reach = openers and ui_actions.reacher(openers, ui_improve.KEPT, ui_improve.settled)
         with ui_improve.opened(w, path, run["profile"]) as take:
             for n, s in enumerate(screens):   # the first screen's pictures where one screen's always were
                 sub = folder if n == 0 else folder / f"screen-{n + 1}"
                 sub.mkdir(exist_ok=True)
-                shot[s["name"]] = take(s, lambda width, sub=sub: sub / f"{width}.png", reach or None)
+                ids = {a["id"] for a in ui_actions.of(s)}   # each screen clicks only the openers of its own actions
+                openers = list(dict.fromkeys(f["opener"] for f in item.get("folded") or () if f["action"] in ids))
+                reach = ui_actions.reacher(openers, ui_improve.KEPT, ui_improve.settled) if openers else None
+                shot[s["name"]] = take(s, lambda width, sub=sub: sub / f"{width}.png", reach)
         gone = missing(path, c, screens, kept, item, shot)
         if gone:
             run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1,
@@ -598,7 +603,7 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
         # Each round is a checkpoint: its commit, its shots and what it was asked, kept for the card.
         rounds = [*item.get("rounds", []), {"n": len(item.get("rounds", [])), "commit": item["commit"],
                                             "summary": item["summary"], "label": item.get("label", ""),
-                                            "answers": item["answers"],
+                                            "answers": item["answers"], "folded": item.get("folded") or [],
                                             "request": item.get("request"), **done}]
         run, item = put(w, run, item, state="done", problems=[], rounds=rounds, old=None, **done, kept=top["kept"])
     from . import ui_live   # it reads this module's records

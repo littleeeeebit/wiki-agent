@@ -29,7 +29,8 @@ def test_actions_name_known_controls_and_every_action_takes_one_mark():
             ui_actions.actions_shape(bad, "Home", controls, 1)
     actions = [SIGN_OUT, SAVE]
     assert ui_actions.marks_shape({"1": "hide", 2: "keep"}, actions) == {"1": "hide", "2": "keep"}
-    for bad in ({"1": "hide"}, {"1": "hide", "2": "maybe"}, {"1": "hide", "2": "keep", "3": "drop"}):
+    for bad in ({"1": "hide"}, {"1": "hide", "2": "maybe"}, {"1": "hide", "2": "keep", "3": "drop"},
+                {"1": "hide", "2": ["keep"]}):   # a list is refused as a value, never a TypeError
         with pytest.raises(ValueError):
             ui_actions.marks_shape(bad, actions)
     marks = {"1": "hide", "2": "keep"}
@@ -37,7 +38,8 @@ def test_actions_name_known_controls_and_every_action_takes_one_mark():
         {"action": 1, "opener": "label:Menu"}]
     assert ui_actions.folded_shape(None, marks) == []
     for bad in ([{"action": 2, "opener": "label:Menu"}],   # only a `hide` action folds
-                [{"action": 1, "opener": "#3"}], [{"action": 1}]):
+                [{"action": 1, "opener": "#3"}], [{"action": 1}], [{"action": 1, "opener": "label:"}],
+                [{"action": 1, "opener": "text"}]):
         with pytest.raises(ValueError):
             ui_actions.folded_shape(bad, marks)
 
@@ -64,15 +66,21 @@ def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_mar
     assert "href:/out" in after["reached"]["label:Menu"] and after["reached"]["label:Nothing"] is None
     marks = {"1": "hide", "2": "keep", "3": "keep"}
     folded = [{"action": 1, "opener": "label:Menu"}]
-    assert ui_actions.missed([SIGN_OUT, SAVE, SEARCH], marks, folded, after, set()) == []
+    before = {"elements": [[["href:/out", "text:Sign out"], True], [["id:hidden-save", "text:Save"], False]]}
+    assert ui_actions.missed([SIGN_OUT, SAVE, SEARCH], marks, folded, before, after, set()) == []
     # Folded behind a control that is not there, or not said at all: out of reach.
-    assert ui_actions.missed([SIGN_OUT], marks, [{"action": 1, "opener": "label:Nothing"}], after, set()) == [
+    assert ui_actions.missed([SIGN_OUT], marks, [{"action": 1, "opener": "label:Nothing"}], before, after, set()) == [
         "접은 일 「Sign out」 이(가) `label:Nothing` 를 눌러도 나오지 않는다"]
-    assert "닿을 수 없다" in ui_actions.missed([SIGN_OUT], marks, [], after, set())[0]
+    assert "닿을 수 없다" in ui_actions.missed([SIGN_OUT], marks, [], before, after, set())[0]
+    # Shown before, hidden by CSS now with no opener named: out of reach; hidden before as well: as it was.
+    hidden = {**SAVE, "do": "Save draft"}
+    assert "닿을 수 없다" in ui_actions.missed([hidden], {"2": "hide"}, [], {"elements": [
+        [["id:hidden-save"], True]]}, after, set())[0]
+    assert ui_actions.missed([hidden], {"2": "hide"}, [], before, after, set()) == []
     # A `keep` action gone, a `drop` one gone freely, and a key that stays whatever the marks.
     gone = {**SEARCH, "keys": ["name:gone"]}
-    assert ui_actions.missed([gone], {"3": "keep"}, [], after, set()) == ["남길 일 「Search orders」 이(가) 페이지에 없다"]
-    assert ui_actions.missed([gone], {"3": "drop"}, [], after, {"href:/terms", "testid:go"}) == [
+    assert ui_actions.missed([gone], {"3": "keep"}, [], before, after, set()) == ["남길 일 「Search orders」 이(가) 페이지에 없다"]
+    assert ui_actions.missed([gone], {"3": "drop"}, [], before, after, {"href:/terms", "testid:go"}) == [
         "`testid:go` 이(가) 사라졌다 (표시와 상관없이 남는다)"]
 
 
@@ -80,12 +88,27 @@ def test_test_ids_terms_links_and_what_the_projects_tests_name_stay_whatever_the
     repo = tmp_path / "repo"
     (repo / "e2e").mkdir(parents=True)
     (repo / "src").mkdir()
-    (repo / "e2e" / "home.spec.ts").write_text("await page.fill('[name=query]', 'x')\n", encoding="utf-8")
+    (repo / "e2e" / "home.spec.ts").write_text("await page.fill('[name=query]', 'x')\n"
+                                               "await page.fill('[name=\"email\"]', 'a@b.c')\n", encoding="utf-8")
     (repo / "src" / "app.ts").write_text("const ok = 'hidden-save'\n", encoding="utf-8")   # source, not a test
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     record = {"elements": [[["testid:go", "text:Search"], True], [["href:/terms", "text:Terms of use"], True],
-                           [["href:/help", "text:Help"], True], [["name:query"], True], [["id:hidden-save"], False]]}
+                           [["href:/help", "text:Help"], True], [["name:query"], True], [["id:hidden-save"], False],
+                           [["name:email", "id:email"], True]]}   # one value, two keys: both stay
     stays = ui_actions.queried(repo, {"375": record})
-    assert stays == {"name:query"}
-    assert ui_actions.always(record, stays) == {"testid:go", "href:/terms", "name:query"}
+    assert stays == {"name:query", "name:email", "id:email"}
+    assert ui_actions.always(record, stays) == {"testid:go", "href:/terms", *stays}
+
+
+def test_only_a_run_diagnosed_with_actions_is_marked_and_a_change_to_one_screen_keeps_the_others_folds():
+    home = {"name": "Home", "composition": {"actions": [SIGN_OUT]}}
+    keys = {"375": {"elements": []}, "1440": {"elements": []}}
+    assert ui_actions.marked([home], {"Home": keys})
+    # Diagnosed before the actions, or shot before the controls' keys: the old check of every element.
+    assert not ui_actions.marked([{"name": "Home", "composition": {"wrong": True}}], {"Home": keys})
+    assert not ui_actions.marked([home], {"Home": {**keys, "375": {"links": []}}})
+    other = {"action": 7, "opener": "label:More"}
+    assert ui_actions.refolded([{"action": 1, "opener": "label:Menu"}, other],
+                               [{"action": 1, "opener": "label:Account"}], home) == [
+        other, {"action": 1, "opener": "label:Account"}]

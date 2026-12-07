@@ -279,6 +279,26 @@ def test_the_depth_is_picked_after_the_diagnosis_once_and_a_stop_asks_it_again(t
         assert web.put(url + "/candidates/depth", json={"depth": "polish"}).status_code == 409   # once
 
 
+def test_a_restored_round_takes_back_the_folded_actions_its_tree_has(tmp_path):
+    from types import SimpleNamespace
+
+    repo = _repo(tmp_path)
+    shas = []
+    for text in ("menu\n", "no menu\n"):
+        (repo / "index.html").write_text(text, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", text.strip()], check=True)
+        shas.append(subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
+                                   text=True).stdout.strip())
+    menu = [{"action": 1, "opener": "label:Menu"}]
+    item = {"id": 1, "preset": "concept", "folded": [], "request": {"back": 0}, "rounds": [
+        {"commit": shas[0], "summary": "s0", "answers": [], "folded": menu},
+        {"commit": shas[1], "summary": "s1", "answers": [], "folded": []}]}
+    w = SimpleNamespace(rid="run-0001", note=lambda **fields: {"candidates": fields["candidates"]})
+    _, item = ui_candidates.restored(w, {"candidates": {"items": [item]}}, item, repo)
+    assert item["folded"] == menu and (repo / "index.html").read_text(encoding="utf-8") == "menu\n"
+
+
 def test_the_person_confirms_the_action_marks_with_the_concepts_changed_where_they_chose(tmp_path):
     repo = _repo(tmp_path)
     web, url = client(), "/api/ui/runs/run-0001/candidates/concepts"

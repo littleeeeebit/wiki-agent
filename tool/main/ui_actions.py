@@ -60,7 +60,8 @@ def marks_shape(value, actions: list[dict]) -> dict[str, str]:
     """`{action id: keep | hide | drop}` for every action, keyed by the id as a string (JSON's keys are)."""
 
     ids = {str(a["id"]) for a in actions}
-    if not isinstance(value, dict) or set(map(str, value)) != ids or not all(m in MARKS for m in value.values()):
+    if not isinstance(value, dict) or set(map(str, value)) != ids or not all(
+            isinstance(m, str) and m in MARKS for m in value.values()):
         raise ValueError("`marks` 는 할 수 있는 일마다 keep, hide, drop 중 하나다")
     return {str(k): m for k, m in value.items()}
 
@@ -72,7 +73,8 @@ def folded_shape(value, marks: dict[str, str]) -> list[dict]:
         return []
     if not isinstance(value, list) or not all(
             isinstance(f, dict) and marks.get(str(f.get("action"))) == "hide" and isinstance(f.get("opener"), str)
-            and f["opener"].partition(":")[0] in (*ATTRS, "text") for f in value):
+            and f["opener"].partition(":")[0] in (*ATTRS, "text") and f["opener"].partition(":")[2].strip()
+            for f in value):
         raise ValueError("`folded` 는 숨겨도 되는 일과 그것을 여는 컨트롤의 키다 ({\"action\": 번호, \"opener\": "
                          "\"label:메뉴\"})")
     return [{"action": int(f["action"]), "opener": f["opener"]} for f in value]
@@ -86,6 +88,21 @@ def of(screen: dict) -> list[dict]:
 
 def everyone(screens: list[dict]) -> list[dict]:
     return [a for s in screens for a in of(s)]
+
+
+def marked(screens: list[dict], kept: dict) -> bool:
+    """Whether a run's screens can be held by actions: each diagnosed with its actions, from a kept record that
+    carries its controls' keys. A run diagnosed before them keeps the old check of every element."""
+
+    return all("actions" in (s.get("composition") or {})
+               and all("elements" in record for record in kept.get(s["name"], {}).values()) for s in screens)
+
+
+def refolded(old: list[dict], new: list[dict], screen: dict) -> list[dict]:
+    """A candidate's folded list after a change to one screen: that screen's entries replaced by `new`."""
+
+    ids = {a["id"] for a in of(screen)}
+    return [f for f in old if f["action"] not in ids] + new
 
 
 def marked_text(screens: list[dict], marks: dict[str, str]) -> str:
@@ -122,9 +139,13 @@ def queried(path: Path, records: dict) -> set[str]:
     search of the tracked files for fixed strings (values under three characters, a bare `/` or `#`, name
     nothing)."""
 
-    values = {k.partition(":")[2]: k for record in records.values() for keys, _ in record.get("elements", [])
-              for k in keys if k.partition(":")[0] in ("name", "id", "label", "testid")}
-    values = {v: k for v, k in values.items() if len(v) >= 3 and "\n" not in v}
+    values: dict[str, set[str]] = {}   # one value may be several keys: `name="email" id="email"`
+    for record in records.values():
+        for keys, _ in record.get("elements", []):
+            for k in keys:
+                kind, _, v = k.partition(":")
+                if kind in ("name", "id", "label", "testid") and len(v) >= 3 and "\n" not in v:
+                    values.setdefault(v, set()).add(k)
     if not values:
         return set()
     found = subprocess.run(["git", "grep", "-F", "-o", "-h", "-I", "--no-color", "-f", "-", "--", *QUERYING],
@@ -132,7 +153,7 @@ def queried(path: Path, records: dict) -> set[str]:
                            errors="replace", timeout=60)
     if found.returncode not in (0, 1):   # 1 is no match
         raise RuntimeError(f"테스트와 스크립트에서 키를 찾지 못했다: {found.stderr[:300]}")
-    return {values[v] for v in set(found.stdout.splitlines()) if v in values}
+    return {k for v in set(found.stdout.splitlines()) for k in values.get(v, ())}
 
 
 def locate(page, key: str):
@@ -163,12 +184,16 @@ def reacher(openers: list[str], read: str, settle) -> callable:
     return reach
 
 
-def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], after: dict, kept: set[str]) -> list[str]:
-    """What `after`, one width's record, lost: a `keep` action gone, a `hide` one out of reach, a key that stays
-    whatever the marks."""
+def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], before: dict, after: dict,
+           kept: set[str]) -> list[str]:
+    """What `after`, one width's record, lost against `before`, the same width's as the screen was: a `keep`
+    action gone, a `hide` one out of reach — hidden where it showed with no opener named, or folded behind one that
+    does not bring it out — and a key that stays whatever the marks. A `hide` action already hidden in `before` and
+    still in the page is as it was."""
 
     keys = {k for ks, _ in after.get("elements", []) for k in ks}
     shown = {k for ks, s in after.get("elements", []) if s for k in ks}
+    was = {k for ks, s in before.get("elements", []) if s for k in ks}
     opener = {f["action"]: f["opener"] for f in folded}
     out = []
     for a in actions:
@@ -178,7 +203,7 @@ def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], after
         elif mark == "hide" and not own & shown and a["id"] in opener:
             if not own & set((after.get("reached") or {}).get(opener[a["id"]]) or ()):
                 out.append(f"접은 일 「{a['do']}」 이(가) `{opener[a['id']]}` 를 눌러도 나오지 않는다")
-        elif mark == "hide" and not own & keys:
+        elif mark == "hide" and not own & shown and (own & was or not own & keys):
             out.append(f"숨겨도 되는 일 「{a['do']}」 에 닿을 수 없다 — 접었다면 여는 컨트롤을 `folded` 에 적는다")
     out += [f"`{k}` 이(가) 사라졌다 (표시와 상관없이 남는다)" for k in sorted(kept - keys)]
     return out
