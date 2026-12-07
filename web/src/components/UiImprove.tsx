@@ -148,7 +148,8 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
     ...(run.candidates?.purposes ?? []).map((p) => p.typed ? '' : p.purpose), run.candidates?.hold ?? '',   // typed: as written
     ...[...(run.candidates?.concepts ?? []), ...items.flatMap((i) => i.concept ? [i.concept] : [])].flatMap((c) =>
       [c.label, c.line, c.pc, c.phone, ...c.references.map((r) => r.take)]),
-    ...items.flatMap((i) => [i.mix ? '' : i.brief, i.summary ?? '',   // a mix's brief is for its builder only i.label ?? '', i.aim ?? '',
+    // A mix's brief is for its builder only.
+    ...items.flatMap((i) => [i.mix ? '' : i.brief, i.summary ?? '', i.label ?? '', i.aim ?? '',
       ...(i.rounds ?? []).flatMap((r) => [r.summary, r.label ?? '']), ...(i.variants?.items ?? []).flatMap((v) => [v.summary, v.label ?? ''])])]
   // A run from before the screens were picked first, with no candidates, reads as its picked screens: all of them.
   const chosen = run.candidates ? namesOf(run.candidates).flatMap((n) => run.screens?.filter((s) => s.name === n) ?? [])
