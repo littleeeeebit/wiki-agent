@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
 import { Compare, measured } from '@/components/UiCompare'
 import { DEPTH_NAME, tierCounts, type Run, type Screen as Diagnosed } from '@/components/UiImprove'
-import { Progress, Seg, ShotButton, card, heading, type Shot, type Step } from '@/components/UiKit'
+import { Progress, Seg, ShotButton, Spinner, card, heading, type Shot, type Step } from '@/components/UiKit'
 import { type Variants } from '@/components/UiLive'
 import { PC } from '@/components/UiRatio'
 import { Refine } from '@/components/UiRefine'
@@ -14,7 +14,12 @@ import { cn } from '@/lib/utils'
 // `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: string; tier: Tier; what: string; label?: string; widths: number[] }
-type Request = { text: string; pins: Pin[]; targets?: Target[]; drawn?: string[]; back?: number }
+// `take`: one part of another candidate brought into this one (`tool/main/ui_refine.py` `take_of`).
+type Request = { text: string; pins: Pin[]; targets?: Target[]; drawn?: string[]; back?: number
+  take?: { source: number; part: string } }
+/** A request in one line, for a round in the making or one looked back on. */
+export const asked = (r: Request) => [r.take && `후보 ${letter(r.take.source)}에서 가져오기 · ${r.take.part}`, r.text]
+  .filter(Boolean).join(' — ') || '핀과 우클릭만'
 // A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
 // `views`: each picked screen as the candidate left it; one from before several screens has only the top `shots`.
 // `fates` (`tool/main/ui_refine.py`): the actions it dropped and folded, and the lines of text it left out.
@@ -30,21 +35,23 @@ export type Item = { id: number; preset: string; brief: string; concept?: Concep
   repairs: number; commit?: string; branch?: string; summary?: string; label?: string; aim?: string
   answers?: number[]; problems?: string[]
   shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
-  request?: Request; rounds?: Round[]; since?: number; variants?: Variants | null; views?: Record<string, View> }
+  request?: Request; rounds?: Round[]; since?: number; variants?: Variants | null; views?: Record<string, View>
+  mix?: number[] }   // `mix`: built from these two candidates
 // `screens`: the screens picked together, every candidate changing them all; a run from before has one `screen`.
 // `adopted`: the candidate that became an ordinary task, and the task that reverts it once merged.
 export type Candidates = { screens?: string[]; screen?: string; depth: string; identity: string; label?: string; items: Item[]
   purposes?: { screen: string; purpose: string }[]; hold?: string; concepts?: Concept[]; marks?: Record<string, string>
   adopted?: { id: number; task: string; revert?: string }; focus?: number | null }   // `focus`: opened to refine
-export type Act = (path: string, body?: unknown, method?: string) => Promise<void>
+export type Act = (path: string, body?: unknown, method?: string) => Promise<boolean>   // true: it went through
 
 const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', typography: '글꼴 체계',
   colour: '색 전략', density: '밀도', decomposition: '구조 나누기', quieter: '차분하게', bolder: '과감하게',
   distill: '덜어내기', typeset: '조판 다듬기', concept: '새 구성' }
-/** What a candidate builds: its concept's name, or the axis a candidate from before took. */
-export const named = (item: Item) => item.concept?.name ?? PRESET[item.preset] ?? item.preset
 /** A candidate as the person names it: A, B, C by its number. */
 export const letter = (id: number) => String.fromCharCode(64 + id)
+/** What a candidate builds: its concept's name, the two it mixes, or the axis a candidate from before took. */
+export const named = (item: Item) => item.concept?.name
+  ?? (item.mix ? `${item.mix.map(letter).join(' + ')} 섞기` : PRESET[item.preset] ?? item.preset)
 /** A reference page as named on the card: its site, without `www.`. */
 export const site = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return url } }
 
@@ -72,7 +79,7 @@ export function Stages({ run, screens, working, onAct, t, live, onLive, onOpen, 
     onBack={() => void onAct(`${path}/back`, { to: 'confirm' })} />
   if (run.phase === 'identity') return <Finding run={run} />
   if (run.phase === 'presets' && c.concepts) return <Direction candidates={c} screens={screens}
-    working={working || run.state !== 'waiting'} t={t}
+    working={working || run.state !== 'waiting'} t={t} act={(tail, body, method) => onAct(`${path}/candidates/${tail}`, body, method)}
     onConfirm={(marks) => void onAct(`${path}/candidates/concepts`, marks && { marks })}
     onBack={() => void onAct(`${path}/back`, { to: 'depth' })} />
   const done = run.state === 'done'
@@ -89,7 +96,8 @@ export function Stages({ run, screens, working, onAct, t, live, onLive, onOpen, 
     : <Compare run={run} screens={screens} open={done} working={working} t={t}
       go={(id) => void onAct(`${path}/candidates/focus`, { id }, 'PUT')}
       drop={(id) => void onAct(`${path}/candidates/${id}/drop`)}
-      more={() => void onAct(`${path}/candidates/more`)} />}</>
+      more={() => void onAct(`${path}/candidates/more`)}
+      mix={(ids) => void onAct(`${path}/candidates/mix`, { ids })} />}</>
 }
 
 /** Stage 2, first: the critic's verdict on each picked screen's composition, then how deep to go. */
@@ -153,8 +161,9 @@ function Finding({ run }: { run: Run }) {
 }
 
 /** Stage 2, last: each screen's purpose, the actions' marks, and the two concepts with their references. */
-function Direction({ candidates, screens, working, t, onConfirm, onBack }: {
+function Direction({ candidates, screens, working, t, act, onConfirm, onBack }: {
   candidates: Candidates; screens: Diagnosed[]; working: boolean; t: (s: string) => string
+  act: Act   // under the run's `candidates/`
   onConfirm: (marks?: Record<string, string>) => void; onBack: () => void
 }) {
   const [marks, setMarks] = useState<Record<string, string>>(candidates.marks ?? {})
@@ -163,8 +172,9 @@ function Direction({ candidates, screens, working, t, onConfirm, onBack }: {
   return <>
     <div className={card}>
       <div className={heading}>화면 목적</div>
-      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">{(candidates.purposes ?? []).map((p) => <div key={p.screen} className="contents">
-        <dt className="font-semibold">{t(p.screen)}</dt><dd>{t(p.purpose)}</dd></div>)}</dl>
+      <dl className="mt-2 grid grid-cols-[auto_1fr] items-baseline gap-x-6 gap-y-2">{(candidates.purposes ?? []).map((p) =>
+        <PurposeRow key={p.screen} screen={p.screen} purpose={p.purpose} t={t} working={working}
+          save={(purpose) => act('purpose', { screen: p.screen, purpose }, 'PUT')} />)}</dl>
       {candidates.hold && <p className="mt-3 border-l-2 border-primary/60 pl-3 text-muted-foreground">
         {DEPTH_NAME[candidates.depth] ?? candidates.depth} · 유지: {t(candidates.hold)}</p>}
     </div>
@@ -192,6 +202,7 @@ function Direction({ candidates, screens, working, t, onConfirm, onBack }: {
     <h3 className={heading}>서로 다른 구성 {concepts.length}개와 참고 사이트</h3>
     <div className="grid gap-4 @4xl:grid-cols-2">{concepts.map((c, n) => <ConceptCard key={c.name} concept={c}
       title={`후보 ${letter(n + 1)} · ${c.name}`} t={t} />)}</div>
+    <AddReference concepts={concepts} working={working} add={(url, concept) => act('references', { url, concept })} />
     <div className="flex flex-wrap items-center gap-3">
       <Btn tone="ghost" disabled={working} onClick={onBack}>← 깊이 다시 고르기</Btn>
       <span className="grow" />
@@ -199,6 +210,50 @@ function Direction({ candidates, screens, working, t, onConfirm, onBack }: {
         후보 {concepts.length}개 만들기 →</Btn>
     </div>
   </>
+}
+
+const field = 'min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1'
+
+/** A screen's purpose line, which every builder keeps, corrected in place. */
+function PurposeRow({ screen, purpose, t, working, save }: {
+  screen: string; purpose: string; t: (s: string) => string; working: boolean; save: (purpose: string) => Promise<boolean>
+}) {
+  const [text, setText] = useState<string | null>(null)
+  return <div className="contents">
+    <dt className="font-semibold">{t(screen)}</dt>
+    <dd className="flex min-w-0 items-center gap-2">{text === null ? <>
+      <span className="min-w-0 flex-1">{t(purpose)}</span>
+      <Btn tone="ghost" disabled={working} onClick={() => setText(purpose)}>✎ 고치기</Btn></>
+      : <form className="flex min-w-0 flex-1 items-center gap-2"
+        onSubmit={(e) => { e.preventDefault(); void save(text.trim()).then((ok) => ok && setText(null)) }}>
+        <input aria-label={`${t(screen)} 목적`} value={text} maxLength={300} autoFocus
+          onChange={(e) => setText(e.target.value)} className={field} />
+        <Btn type="submit" tone="primary" disabled={working || !text.trim()}>저장</Btn>
+        <Btn tone="ghost" onClick={() => setText(null)}>취소</Btn></form>}</dd>
+  </div>
+}
+
+/** A reference site of the person's own, shot and added to one concept. */
+function AddReference({ concepts, working, add }: {
+  concepts: Concept[]; working: boolean; add: (url: string, concept: number) => Promise<boolean>
+}) {
+  const [url, setUrl] = useState('')
+  const [at, setAt] = useState(0)
+  const [shooting, setShooting] = useState(false)
+  return <details className={card}>
+    <summary className="cursor-pointer text-muted-foreground">참고 사이트 직접 추가</summary>
+    <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={(e) => {
+      e.preventDefault(); setShooting(true)
+      void add(url.trim(), at).then((ok) => ok && setUrl('')).finally(() => setShooting(false))
+    }}>
+      {concepts.length > 1 && <Seg label="더할 구성" value={at} onChange={setAt}
+        options={concepts.map((c, n) => [n, `후보 ${letter(n + 1)} · ${c.name}`])} />}
+      <input type="url" aria-label="참고 사이트 주소" placeholder="https://example.com/settings" value={url}
+        onChange={(e) => setUrl(e.target.value)} className={field} />
+      <Btn type="submit" disabled={working || !/^https?:\/\/\S+$/.test(url.trim())}>
+        {shooting ? <><Spinner />찍는 중</> : '촬영해서 추가'}</Btn>
+    </form>
+  </details>
 }
 
 /** One concept: its idea, its PC and phone layouts, and its reference pages, each opening large. */

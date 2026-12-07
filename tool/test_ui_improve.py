@@ -323,9 +323,14 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         run = ui_improve.update(repo.name, run["id"], phase="preview", proposed=ui_improve.profile_shape({
             "command": f'& "{sys.executable}" serve.py', "note": "", "routes": [
                 {"name": "Orders", "path": "/"}, band, {"name": "Broken", "path": "/", "ready": "throw new Error('nope')"}]}))
-        run = ui_improve.previewed(w, run)
+        # The detector at PC and phone width, once for a host-sized screen: one finding with the widths it showed at.
+        side = {"source": "detect", "tier": "reflex", "rule": "r", "name": "n", "what": "w", "where": ""}
+        with patch.object(ui_improve, "detected", side_effect=lambda where, url, width, height, halt: [
+                {**side, "widths": [width]}]):
+            run = ui_steps.previewed(w, run)
         assert run["phase"] == "confirm" and run["state"] == "waiting" and run["previews"]["fault"] == ""
         orders, shown_band, broken = run["previews"]["screens"]
+        assert orders["findings"] == [{**side, "widths": [375, 1440]}] and shown_band["findings"] == [{**side, "widths": [400]}]
         assert ui_improve.Path(orders["picture"]).is_file() and "picture" not in broken
         assert "`Broken` 의 준비 단계가 실패했다" in broken["fault"] and broken["fault"].endswith("— nope")
         header = ui_improve.Path(shown_band["picture"]).read_bytes()[16:24]   # the PNG's IHDR width and height
@@ -480,12 +485,14 @@ def test_each_proposed_screen_is_shot_at_pc_and_phone_and_one_its_host_sizes_onc
 
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "checkout", return_value=repo), \
          patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "shoot", shoot), \
-         patch.object(ui_improve, "removed"):
+         patch.object(ui_improve, "detected", return_value=[]), patch.object(ui_improve, "removed"):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         refactor.drive(w)
         got = ui_improve.load(repo.name, run["id"])
     home, overlay = got["previews"]["screens"]
     assert set(home["pictures"]) == {str(width) for width in ui_improve.SEEN} and home["errors"] == ["Home warns"]
+    # The page's own error is a Floor finding on the card, at the width it showed at.
+    assert home["findings"] == [{"source": "page", "tier": "floor", "what": "Home warns", "widths": [375]}]
     assert home["picture"] == home["pictures"][str(ui_improve.SEEN[0])]   # the pick's first picture is the PC one
     assert list(overlay["pictures"]) == [str(ui_improve.SEEN[0])] and overlay["errors"] == []
 

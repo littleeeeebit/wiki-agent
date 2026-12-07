@@ -17,9 +17,10 @@ type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
   rule?: string; name?: string; where?: string; fix?: string; screen?: string; label?: string }
 type Route = { name: string; path: string; ready?: string; size?: [number, number] }
-/** Each proposed screen shot before the pick, at PC and phone: its pictures, or the error its script or page met. */
+/** Each proposed screen shot before the pick, at PC and phone: its pictures and what the detector found there, or
+ * the error its script or page met. */
 type Previews = { screens: { name: string; picture?: string; pictures?: Record<string, string>; fault?: string
-  errors?: string[] }[]; fault: string }
+  errors?: string[]; findings?: Finding[] }[]; fault: string }
 type Profile = { command: string; seed?: string; routes: Route[]; note: string }
 export type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number>
   composition?: { wrong: boolean; label: string; why: string; actions?: Action[] } }
@@ -93,12 +94,13 @@ export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
     void read()
     return () => { stale = true; window.clearTimeout(timer) }
   }, [repo, revision])
-  async function act(path: string, body?: unknown, method = 'POST') {
+  async function act(path: string, body?: unknown, method = 'POST'): Promise<boolean> {   // true: it went through
     setWorking(true)
     try {
       await api.post(path, body, method, repo).then((r) => api.json(r, '화면 진단'))
       setFault('')
-    } catch (err) { setFault(String(err instanceof Error ? err.message : err)) }
+      return true
+    } catch (err) { setFault(String(err instanceof Error ? err.message : err)); return false }
     finally {
       setWorking(false); setRevision((n) => n + 1)
       if (/\/(adopt|revert)$/.test(path)) onSpecs?.()
@@ -131,7 +133,7 @@ export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
 
 function Report({ run, korean, working, onAct, onFresh, onOpen }: {
   run: Run; korean: boolean; working: boolean
-  onAct: (path: string, body?: unknown, method?: string) => Promise<void>; onFresh: () => void
+  onAct: (path: string, body?: unknown, method?: string) => Promise<boolean>; onFresh: () => void
   onOpen?: (sid: string) => void
 }) {
   const [live, onLive] = useLive()
@@ -243,7 +245,7 @@ function titleOf(run: Run, focused: Item | undefined, live: boolean): string {
 
 /** Stage 1: the screens found, shot as they are, picked; then the picked ones shot at every width and judged. */
 function ScreensStage({ run, t, working, onAct }: {
-  run: Run; t: (s: string) => string; working: boolean; onAct: (path: string, body?: unknown, method?: string) => Promise<void>
+  run: Run; t: (s: string) => string; working: boolean; onAct: (path: string, body?: unknown, method?: string) => Promise<boolean>
 }) {
   if (run.phase === 'confirm' && run.proposed) return <Pick key={JSON.stringify(run.proposed)} run={run}
     proposed={run.proposed} previews={run.previews} t={t} working={working || run.state !== 'waiting'}
@@ -273,7 +275,7 @@ function ScreensStage({ run, t, working, onAct }: {
   if (run.phase === 'preview' && routes.length) return <div className="grid gap-4 @2xl:grid-cols-2">
     {routes.map((r, i) => <div key={r.name} className={cn(card, 'p-3')}>
       <div className="flex h-48 flex-col items-center justify-center gap-2 rounded-md bg-gradient-to-br from-secondary to-background text-muted-foreground">
-        {i === current ? <><Spinner />PC·휴대폰 찍는 중</> : i < current ? '찍음' : '촬영 차례 대기'}</div>
+        {i === current ? <><Spinner />PC·휴대폰 찍고 검사하는 중</> : i < current ? '찍음' : '촬영 차례 대기'}</div>
       <div className="mt-2 font-heading text-[14px] font-semibold">{t(r.name)}</div>
     </div>)}</div>
   return <div className={card}><Progress rows={[
@@ -281,7 +283,7 @@ function ScreensStage({ run, t, working, onAct }: {
       time: run.phase === 'base' ? undefined : took(run.at, 'base', 'profile') },
     { label: '실행 명령과 화면 목록 제안', state: run.phase === 'profile' ? 'now' : run.phase === 'base' ? 'wait' : 'done',
       time: run.phase === 'preview' ? took(run.at, 'profile', 'preview') : undefined },
-    { label: '화면마다 PC·휴대폰 미리 찍기', state: run.phase === 'preview' ? 'now' : 'wait' }]} />
+    { label: '화면마다 PC·휴대폰 찍기와 자동 검사', state: run.phase === 'preview' ? 'now' : 'wait' }]} />
     {run.live?.last && <p className="mt-2 truncate font-mono text-[11px] text-faint">{run.live.last}</p>}</div>
 }
 
@@ -317,8 +319,11 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   const screens = picked.filter((n) => parsed.some((r) => r.name === n))
   const formed = !!command.trim() && parsed.length > 0 && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
   const profile = { command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note }
-  const listed = parsed.filter((r) => r.name)
   const shown = (name: string) => previews?.screens.find((s) => s.name === name)
+  // The screens the detector found most on first: the likeliest to need the work.
+  const listed = parsed.filter((r) => r.name)
+    .sort((a, b) => (shown(b.name)?.findings?.length ?? -1) - (shown(a.name)?.findings?.length ?? -1))
+  const checked = previews?.screens.some((s) => s.findings)
   const group: Shot[] = listed.map((r) => {
     const p = shown(r.name)
     return { title: t(r.name), sub: r.path, shots: p?.pictures ?? { [String(PC)]: p?.picture } }
@@ -334,7 +339,8 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
       {!fixing && <Btn tone="primary" onClick={() => { setFixing(true); window.setTimeout(() => document.getElementById(`${run.id}-command`)?.focus()) }}>
         명령 고치고 다시 찍기</Btn>}
     </div>}
-    <RatioSeg width={width} setWidth={setWidth} />
+    <div className="flex flex-wrap items-center gap-3"><RatioSeg width={width} setWidth={setWidth} />
+      {checked && <span className="text-faint">Impeccable 자동 검사 많은 순</span>}</div>
     <div role="group" aria-label="고칠 화면" className="grid gap-4 @2xl:grid-cols-2">
       {listed.map((r, i) => {
         const p = shown(r.name)
@@ -348,7 +354,8 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
             <span className="truncate font-heading text-[14px] font-semibold" title={r.name}>{t(r.name)}</span>
             <span className="ml-auto shrink-0 font-mono text-[11px] text-faint">{r.size ? `${r.size[0]}×${r.size[1]}` : r.path}</span>
           </label>
-          {!!p?.errors?.length && <p className="break-words text-[12px] text-wait">{p.errors.map(t).join(' · ')}</p>}
+          {p?.findings ? <Checked found={p.findings} t={t} />
+            : !!p?.errors?.length && <p className="break-words text-[12px] text-wait">{p.errors.map(t).join(' · ')}</p>}
         </div>
       })}
     </div>
@@ -381,6 +388,22 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         onClick={() => onShoot(profile)}>이 명령과 목록으로 다시 찍기</Btn>
     </details>
   </>
+}
+
+const chip = 'rounded px-1.5 text-[11.5px]'
+
+/** What the detector found on a screen before the pick: how many, a sideways overflow on the phone, and the first. */
+function Checked({ found, t }: { found: Finding[]; t: (s: string) => string }) {
+  if (!found.length) return <div><span className={cn(chip, 'bg-added/15 text-added')}>✓ 자동 검사 통과</span></div>
+  const floor = found.some((f) => f.tier === 'floor')
+  const wide = found.some((f) => f.what.startsWith('가로로 넘친다') && f.widths.some((w) => w < 800))
+  return <div className="min-w-0 space-y-1">
+    <div className="flex flex-wrap gap-1.5">
+      <span className={cn(chip, floor ? 'bg-destructive/15 text-destructive' : 'bg-wait/15 text-wait')}>자동 검사 {found.length}</span>
+      {wide && <span className={cn(chip, 'bg-secondary text-muted-foreground')}>휴대폰 넘침</span>}</div>
+    <p className="truncate text-[12px] text-muted-foreground" title={found.map((f) => t(f.name || f.what)).join('\n')}>
+      {t(found[0].name || found[0].what)}</p>
+  </div>
 }
 
 /** The diagnosis folded: each picked screen's pictures and findings by tier. */

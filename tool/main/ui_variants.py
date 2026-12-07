@@ -28,7 +28,10 @@ def variant_text(run: dict, screen: dict, item: dict, kept: dict, k: int, made: 
     return (f"Make variant {k} of {COUNT} of one element of candidate {item['id']} on {ui_candidates.where([screen])}. "
             "This worktree holds the candidate as it stands.\n\n"
             f"Identity, which it keeps: {c['identity']}\n\n"
-            f"The person picked this element on the running screen: `<{e['tag']}>` at `{e['selector']}`"
+            + (f"The person picked a whole run of {e['count']} like elements on the running screen, the rows of a list "
+               f"or the buttons of a group, found by `{e['selector']}`; change them all alike, as one. The one they "
+               "right-clicked" if e.get("count", 0) >= 3 else "The person picked this element on the running screen")
+            + f": `<{e['tag']}>`" + ("" if e.get("count", 0) >= 3 else f" at `{e['selector']}`")
             + (f", reading \"{e['text']}\"" if e["text"] else "") + f". Its markup begins:\n\n```html\n{e['html']}\n```\n\n"
             f"Their direction, the move `{v['move']}`: {ui_candidates.MOVES[v['move']]}"
             + (f"\n\nTheir note: {v['text']}" if v["text"] else "")
@@ -83,6 +86,7 @@ class Element(BaseModel):
     selector: str = Field(min_length=1, max_length=400)
     text: str = Field(default="", max_length=200)
     html: str = Field(default="", max_length=1000)
+    count: int = Field(default=0, ge=0, le=1000)   # 3 or more: `selector` finds a whole run of like elements
 
 
 class Ask(BaseModel):

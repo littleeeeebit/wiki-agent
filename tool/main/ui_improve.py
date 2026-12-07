@@ -535,45 +535,6 @@ def profiled(w: Worker, run: dict) -> dict:
     return w.note(proposed=value, phase="preview")
 
 
-def previewed(w: Worker, run: dict) -> dict:
-    """Every proposed screen as it is now, shot at each of `SEEN` (once at its host's size) with its `ready` script,
-    for the person to pick from: the proposal is tried before anything is judged. A screen whose script or page fails
-    keeps the reason in place of its picture; an app that does not start keeps it for the whole list, so the
-    command can still be corrected at the pick."""
-
-    folder = folder_of(w.repo.name, w.rid) / "previews"
-    shutil.rmtree(folder, ignore_errors=True)
-    folder.mkdir(parents=True)
-    shown, fault = [], ""
-    try:
-        with launched(w, checkout(w, run), run["proposed"]) as (browser, url):
-            for n, route in enumerate(run["proposed"]["routes"], 1):
-                if w.halt.is_set():
-                    raise refactor.Stop("cancelled")
-                w.phase = f"preview {route['name']}"
-                pictures, errors = {}, []
-                try:
-                    for width in SEEN[:1] if route.get("size") else SEEN:
-                        picture = folder / f"{n}-{width}.png"
-                        _, found, _ = shoot(browser, url, route, width, picture)
-                        pictures[str(width)], errors = str(picture), errors + [e for e in found if e not in errors]
-                    shown.append({"name": route["name"], "picture": pictures[str(SEEN[0])], "pictures": pictures,
-                                  "errors": errors[:3]})
-                except refactor.Stop as exc:
-                    if exc.reason != "ready":
-                        raise
-                    shown.append({"name": route["name"], "fault": exc.detail})
-                except Exception as exc:   # the page itself: one screen's failure, not the list's
-                    shown.append({"name": route["name"], "fault": str(exc).splitlines()[0][:300]})
-    except refactor.Stop as exc:
-        if exc.reason != "app":
-            raise
-        fault = exc.detail
-    if w.halt.is_set():   # a stop during the last shot: the run stops rather than waiting at the pick
-        raise refactor.Stop("cancelled")
-    return w.note(previews={"screens": shown, "fault": fault}, phase="confirm", state="waiting")
-
-
 @contextlib.contextmanager
 def opened(w: Worker, path: Path, profile: dict):
     """`launched`, yielding `take(route, picture, reach=None)`, which shoots one route at every width."""
@@ -652,7 +613,7 @@ def shot(w: Worker, run: dict) -> dict:
     return w.note(screens=screens, phase="critique")
 
 
-PHASES = {"base": based, "profile": profiled, "preview": previewed, "shoot": shot}   # `ui_critic` adds its own
+PHASES = {"base": based, "profile": profiled, "shoot": shot}   # `ui_steps`, `ui_critic` and the rest add theirs
 ASKED = {"depth": "깊이를 고르기", "presets": "후보 방향을 확인하기"}   # phases that wait on the person, no worker
 
 

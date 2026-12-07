@@ -8,10 +8,12 @@ import { cn } from '@/lib/utils'
 
 const VIEWPORT = 900   // the frame's height in the app's own pixels, before it is scaled to the card
 // `tool/main/ui_candidates.py` MOVES: the directions a picked element's variants take.
-const MOVES: Record<string, string> = { quieter: '차분하게', bolder: '과감하게', distill: '덜어내기', typeset: '조판 다듬기' }
+const MOVES: Record<string, string> = { quieter: '차분하게', bolder: '과감하게', distill: '덜어내기', typeset: '조판 다듬기',
+  move: '자리 옮기기' }
 
-// `tool/main/ui_variants.py`: the element picked on the running screen, and its variants once made.
-export type Element = { tag: string; selector: string; text: string; html: string }
+// `tool/main/ui_variants.py`: the element picked on the running screen, and its variants once made; `count` 3 or
+// more: `selector` finds the whole run of like elements it sits in.
+export type Element = { tag: string; selector: string; text: string; html: string; count?: number }
 export type Variants = { element: Element; move: string; text: string; shown: number | null
   items: { k: number; commit: string; summary: string; label?: string }[] }
 
@@ -26,7 +28,7 @@ export function LiveView({ live, width, size, before, variants, making, working,
   next: number   // the round an accepted variant becomes
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
-  const [element, setElement] = useState<Found | null>(null)
+  const [element, setElement] = useState<(Found & { whole?: boolean }) | null>(null)
   const [menu, setMenu] = useState<{ found: Found; at: { x: number; y: number } } | null>(null)
   const [move, setMove] = useState('quieter')
   const [note, setNote] = useState('')
@@ -50,6 +52,7 @@ export function LiveView({ live, width, size, before, variants, making, working,
   const busy = !!variants || making
   const phone = (size?.[0] ?? width) < 800
   const picked = variants?.element ?? element
+  const count = variants ? variants.element.count ?? 0 : element?.whole ? element.run?.count ?? 0 : 0
   // Narrow, the panels go under the two pictures; wide, they stand beside them.
   return <div className={cn('grid items-start gap-4', phone ? 'grid-cols-[160px_minmax(0,320px)] @4xl:grid-cols-[160px_320px_minmax(0,1fr)]'
     : 'grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)] @4xl:grid-cols-[minmax(0,0.8fr)_minmax(0,2.2fr)_minmax(300px,1.3fr)]')}>
@@ -62,7 +65,8 @@ export function LiveView({ live, width, size, before, variants, making, working,
     <div className="col-span-2 min-w-0 space-y-3 @4xl:col-span-1">
       <div className={cn(card, 'flex items-center gap-3')}>
         <div className="min-w-0 flex-1"><div className="text-faint">선택 대상</div>
-          <div className="mt-0.5 truncate font-semibold">{picked ? `<${picked.tag}> ${picked.text.slice(0, 40)}` : '실시간 화면에서 요소를 우클릭'}</div></div>
+          <div className="mt-0.5 truncate font-semibold">{!picked ? '실시간 화면에서 요소를 우클릭'
+            : count >= 3 ? `목록 전체 (같은 모양 ${count}행)` : `<${picked.tag}> ${picked.text.slice(0, 40)}`}</div></div>
         {element && !busy && <Btn tone="ghost" onClick={() => setElement(null)}>다시 고르기</Btn>}
       </div>
       {element && !busy && <div className={cn(card, 'space-y-3')}>
@@ -71,8 +75,9 @@ export function LiveView({ live, width, size, before, variants, making, working,
         <input aria-label="덧붙일 말" placeholder="덧붙일 말 (선택)" value={note} onChange={(e) => setNote(e.target.value)}
           className="w-full rounded-md border border-input bg-background px-2 py-1.5" />
         <div className="flex justify-end"><Btn tone="primary" disabled={working} onClick={() => {
-          const { tag, selector, text, html } = element
-          act('variants', { element: { tag, selector, text, html }, move, text: note }); setElement(null); setNote('')
+          const { tag, selector, text, html, run, whole } = element
+          act('variants', { element: whole && run ? { tag, selector: run.selector, text, html, count: run.count }
+            : { tag, selector, text, html }, move, text: note }); setElement(null); setNote('')
         }}>세 가지 만들기</Btn></div>
       </div>}
       {busy && <div className={cn(card, 'space-y-3 border-primary/50')}>
@@ -95,6 +100,8 @@ export function LiveView({ live, width, size, before, variants, making, working,
       </div>}
     </div>
     {menu && <Menu at={menu.at} found={menu.found} close={() => setMenu(null)} items={[
+      ...(!busy && menu.found.run ? [entry('이 목록 전체를 세 가지로', `${menu.found.run.count}행`,
+        () => setElement({ ...menu.found, whole: true }))] : []),
       ...(!busy ? [entry(menu.found.run ? '이 행만 세 가지로' : '이 요소를 세 가지로', '', () => setElement(menu.found))] : []),
       ...(onRequest ? [entry('다음 회차 요청에 넣기', '', () => onRequest(menu.found))] : [])]} />}
   </div>
