@@ -40,9 +40,9 @@ _launching = threading.Lock()   # a workerless cancel's release never interleave
 
 
 class Stop(Exception):
-    def __init__(self, reason: str, detail: str = "") -> None:
+    def __init__(self, reason: str, detail: str = "", kind: str = "") -> None:
         super().__init__(reason)
-        self.reason, self.detail = reason, detail
+        self.reason, self.detail, self.kind = reason, detail, kind
 
 
 def block(tag: str, text: str) -> str:

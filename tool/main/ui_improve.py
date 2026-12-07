@@ -240,7 +240,7 @@ def settled(page) -> None:
     page.wait_for_timeout(oneshot_look.SETTLE_MS)
 
 
-def readied(page, route: dict) -> None:
+def readied(page, route: dict, errors=()) -> None:
     """The route's `ready` script run in `page`, within `READY_MS` as every other wait of a shot is. It is started,
     not awaited in the page: a script that never yields would hold `evaluate` itself, and with it the page, the app
     and the worktree past a stop. The deadline is the driver's, outside the page; the caller closes the page."""
@@ -248,7 +248,9 @@ def readied(page, route: dict) -> None:
     from playwright.sync_api import TimeoutError as Late
 
     def failed(why: str) -> refactor.Stop:
-        return refactor.Stop("ready", f"화면 `{route['name']}` 의 준비 단계가 실패했다 — {why[:300]}")
+        context = "\n".join(oneshot_look.excerpt(e, 400) for e in list(dict.fromkeys(errors))[:5])
+        return refactor.Stop("ready", f"화면 `{route['name']}` 의 준비 단계가 실패했다 — {why[:300]}"
+                             + ("\n" + context if context else ""))
 
     try:
         page.evaluate(f"""() => {{ window.__uiReady = null; setTimeout(() => (async () => {{\n{route['ready']}\n}})()
@@ -305,7 +307,7 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path, reach=None)
                 errors.append(f"화면 주소가 응답하지 않았다 ({opened.status}) {opened.url[:200]}")
             settled(page)
             if route.get("ready"):
-                readied(page, route)
+                readied(page, route, errors)
                 settled(page)
 
         load()
@@ -573,7 +575,9 @@ def launched(w: Worker, path: Path, profile: dict):
             finally:
                 browser.close()
     except ValueError as exc:   # the harness refused to start or keep the app, or saw the halt
-        raise refactor.Stop("cancelled" if w.halt.is_set() else "app", str(exc)) from exc
+        cancelled = w.halt.is_set()
+        raise refactor.Stop("cancelled" if cancelled else "app", str(exc),
+                            "" if cancelled else getattr(exc, "kind", "")) from exc
 
 
 def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=None) -> tuple[dict, list[dict], dict]:

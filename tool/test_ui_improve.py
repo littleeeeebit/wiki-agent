@@ -268,6 +268,11 @@ def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_p
                 ui_improve.shoot(browser, url, {**route, "ready": "while (true) {}"}, 375,
                                  tmp_path / "z.png")   # a script that never yields: the deadline is outside it
             assert "끝나지 않았다" in stop.value.detail
+            script = ("console.error('console crash'); console.error('console crash');"
+                      "setTimeout(() => { throw new Error('page crash') }, 0); await new Promise(() => {})")
+            with patch.object(ui_improve, "READY_MS", 500), pytest.raises(refactor.Stop) as stop:
+                ui_improve.shoot(browser, url, {**route, "ready": script}, 375, tmp_path / "crash.png")
+            assert "page crash" in stop.value.detail and stop.value.detail.count("console crash") == 1
             assert sum(len(c.pages) for c in browser.contexts) == 0   # the pages closed with them
         finally:
             browser.close()
@@ -276,6 +281,31 @@ def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_p
     assert json.loads((tmp_path / "posted.log").read_text(encoding="utf-8")) == {"title": "Attention"}
     assert "Why attention scales" in kept["text"] and kept["headings"] == [["#1", True]] and not errors
     assert (tmp_path / "filled.png").is_file()
+
+
+def test_ready_errors_are_deduplicated_and_bounded():
+    page = Mock()
+    page.evaluate.side_effect = [None, "ready failed"]
+    errors = ["first error", "first error", "\x1b[31m" + "x" * 600, "third", "fourth", "fifth", "sixth"]
+    with pytest.raises(refactor.Stop) as stop:
+        ui_improve.readied(page, {"name": "Home", "ready": ""}, errors)
+    assert stop.value.reason == "ready" and stop.value.kind == ""
+    assert stop.value.detail.count("first error") == 1 and stop.value.detail.endswith("third\nfourth\nfifth")
+    assert "sixth" not in stop.value.detail and "\x1b[" not in stop.value.detail
+    assert stop.value.detail.count("x") == 395 and "\n...\n" in stop.value.detail
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_launch_failure_classification_reaches_the_stop_unless_cancelled(tmp_path, cancelled):
+    worker = Mock(halt=threading.Event())
+    if cancelled:
+        worker.halt.set()
+    failure = ui_improve.oneshot_look.LaunchFailed("exited", "compiler error")
+    with patch.object(ui_improve.oneshot_look, "served", side_effect=failure), pytest.raises(refactor.Stop) as stop:
+        with ui_improve.launched(worker, tmp_path, {"command": "unused"}):
+            pytest.fail("the launch must fail")
+    assert stop.value.reason == ("cancelled" if cancelled else "app")
+    assert stop.value.kind == ("" if cancelled else "exited") and stop.value.detail == "compiler error"
 
 
 def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_two_widths(tmp_path):

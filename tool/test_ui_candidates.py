@@ -13,6 +13,7 @@ import pytest
 from main import query, ui_candidates, ui_improve, ui_refine
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_improve import PAGE, SERVE
+from test_oneshot_look import BUILD_ERROR
 
 
 def concepts(text: str) -> str:
@@ -97,6 +98,113 @@ def diagnosed(w, repo, rid: str = "run-0001", both: bool = False) -> dict:
     return ui_improve.update(repo.name, rid, phase="identity", candidates={
         **({"screens": ["Orders", "Again"]} if both else {"screen": "Orders"}),   # one as a run from before has it
         "depth": "polish", "identity": "", "items": []})
+
+
+@pytest.fixture
+def launch_run(tmp_path):
+    """Real candidate branches, app launches and browser shots; one width and no detector or paid model."""
+
+    repo = _repo(tmp_path)
+    for name, text in (("index.html", PAGE), ("serve.py", SERVE)):
+        (repo / name).write_text(text, encoding="utf-8")
+    ui_candidates.refactor.git(repo, "add", ".")
+    ui_candidates.refactor.git(repo, "commit", "-qm", "launch fixture")
+    run = {"id": "launch-0001", "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE),
+           "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}}
+    with patch.object(ui_improve, "RUNS", tmp_path / "records"), \
+         patch.object(ui_improve, "WIDTHS", (1280,)), patch.object(ui_improve, "SEEN", (1280,)), \
+         patch.object(ui_improve, "detected", return_value=[]), \
+         patch.object(ui_improve, "place", lambda r, rid: tmp_path / "base" / rid), \
+         patch.object(ui_candidates, "place", lambda r, rid, i: tmp_path / "candidates" / str(i["id"])):
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
+        worker = ui_improve.Worker(repo, run)
+        run = diagnosed(worker, repo, run["id"])
+        items = [{"id": n, "preset": "hierarchy", "state": "queued", "repairs": 0} for n in (1, 2)]
+        run = ui_improve.update(repo.name, run["id"], phase="build", candidates={**run["candidates"], "items": items})
+        try:
+            yield worker, run
+        finally:
+            for path in (tmp_path / "candidates").glob("*"):
+                ui_improve.dropped(repo, path)
+            ui_improve.dropped(repo, tmp_path / "base" / run["id"])
+
+
+@pytest.mark.parametrize("failure", ["exited", "resume", "ready", "seed"])
+def test_candidate_launch_failures_repair_and_the_next_candidate_finishes(launch_run, failure):
+    worker, run = launch_run
+    broken = f"import sys\nsys.stderr.write({BUILD_ERROR!r})\nsys.exit(1)\n"
+    if failure == "ready":
+        run["screens"][0]["ready"] = "window.checkReady()"
+    if failure == "seed":
+        run["profile"]["seed"] = "seed.json"
+    run = ui_improve.update(worker.repo.name, worker.rid, profile=run["profile"], screens=run["screens"])
+    if failure == "resume":
+        item = run["candidates"]["items"][0]
+        path = ui_candidates.checkout(worker, run, item)
+        (path / "serve.py").write_text(broken, encoding="utf-8")
+        commit, _ = ui_candidates.committed(path, item)
+        run, _ = ui_candidates.put(worker, run, item, state="built", commit=commit, summary="broken", answers=[])
+    calls = []
+
+    def turn(w, record, text, system, where, images=(), **options):
+        repairing = "not finished" in text
+        calls.append((where.name, repairing, text))
+        if repairing:
+            assert ("Library.svelte:516:10" if failure in ("exited", "resume") else
+                    "checkReady" if failure == "ready" else "seed.json") in text
+            assert "\x1b[" not in text
+        (where / "serve.py").write_text(broken if where.name == "1" and not repairing else SERVE, encoding="utf-8")
+        html = PAGE.replace("<h1>", '<h1 style="color:navy">')
+        if failure == "ready" and (repairing or where.name == "2"):
+            html += "<script>window.checkReady = () => true</script>"
+        (where / "index.html").write_text(html, encoding="utf-8")
+        if failure == "seed" and (repairing or where.name == "2"):
+            (where / "seed.json").write_text('[{"method":"GET","path":"/"}]', encoding="utf-8")
+        return '```ui-candidate\n{"label":"l","summary":"repaired","answers":[]}\n```'
+
+    # Only the exited cases fail to start; ready and seed cases must reach their own validation.
+    if failure in ("ready", "seed"):
+        broken = SERVE
+    with patch.object(ui_improve.refactor, "turn", side_effect=turn):
+        while run["phase"] == "build":
+            run = ui_candidates.built(worker, run)
+    first, second = run["candidates"]["items"]
+    assert first["repairs"] == 1 and first["problems"] == [] and second["repairs"] == 0
+    assert first["state"] == second["state"] == "done" and run["state"] == "done"
+    assert [(name, repair) for name, repair, _ in calls] == (
+        [("1", True), ("2", False)] if failure == "resume" else [("1", False), ("1", True), ("2", False)])
+    if failure in ("exited", "resume"):
+        assert ui_improve.oneshot_look.ANSI.sub("", BUILD_ERROR).strip() in calls[-2][2]
+
+
+def test_unchanged_repairs_stop_at_the_launch_limit_with_the_compiler_error(launch_run):
+    worker, run = launch_run
+
+    def unchanged(w, record, text, system, where, images=(), **options):
+        (where / "serve.py").write_text(f"import sys\nprint({BUILD_ERROR!r})\nsys.exit(1)\n", encoding="utf-8")
+        return '```ui-candidate\n{"label":"l","summary":"still broken","answers":[]}\n```'
+
+    with patch.object(ui_improve.refactor, "turn", side_effect=unchanged) as builder, \
+         pytest.raises(ui_candidates.refactor.Stop) as stop:
+        ui_candidates.built(worker, run)
+    assert builder.call_count == 1 + ui_candidates.MAX_LAUNCH_REPAIRS
+    assert stop.value.reason == "app" and stop.value.kind == "exited"
+    assert "Library.svelte:516:10" in stop.value.detail and "\x1b[" not in stop.value.detail
+    saved = ui_improve.load(worker.repo.name, worker.rid)["candidates"]["items"]
+    assert saved[0]["repairs"] == ui_candidates.MAX_LAUNCH_REPAIRS and saved[1]["state"] == "queued"
+
+
+@pytest.mark.parametrize("reason,kind", [("cancelled", ""), ("detect", ""),
+                                        *(("app", k) for k in ("timeout", "port", "tree", ""))])
+def test_infrastructure_and_cancel_stops_never_request_a_repair(launch_run, reason, kind):
+    worker, run = launch_run
+    run["candidates"]["items"][0]["state"] = "built"
+    failure = ui_candidates.refactor.Stop(reason, "infrastructure failure", kind)
+    with patch.object(ui_improve, "opened", side_effect=failure), patch.object(ui_improve, "asked") as builder, \
+         pytest.raises(ui_candidates.refactor.Stop) as stop:
+        ui_candidates.built(worker, run)
+    assert stop.value is failure and not builder.called
+    assert run["candidates"]["items"][0]["repairs"] == 0
 
 
 def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_keep_everything(tmp_path):

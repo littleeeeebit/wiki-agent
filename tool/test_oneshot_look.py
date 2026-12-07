@@ -313,13 +313,50 @@ def test_an_app_the_command_cannot_start_is_refused_with_its_output(tmp_path):
             pass
 
 
+BUILD_ERROR = ("\x1b[31m[plugin vite-plugin-svelte:compile] src/ui/Library.svelte:516:10\n"
+               "RolldownError: `{@const}` must be the immediate child of `{#snippet}`\n"
+               "  514 | <ul>\n  515 | <!-- playlist -->\n  516 | {@const allCurrent = open === ''}\n"
+               + "    at compile (node_modules/vite/dist/node/cli.js:789:3)\n" * 20 + "\x1b[39m")
+
+
+def test_an_exited_build_preserves_its_error_location_and_code_frame_without_ansi(tmp_path):
+    (tmp_path / "fail.py").write_text(f"import sys\nprint({BUILD_ERROR!r})\nsys.exit(1)\n", encoding="utf-8")
+    with pytest.raises(look.LaunchFailed) as stopped:
+        with look.served(tmp_path, f'"{sys.executable}" fail.py', tmp_path):
+            pytest.fail("the build must fail")
+    assert isinstance(stopped.value, ValueError) and stopped.value.kind == "exited"
+    assert look.ANSI.sub("", BUILD_ERROR).strip() in str(stopped.value)
+    assert "\x1b[" not in str(stopped.value)
+
+
+def test_a_long_build_log_keeps_both_ends_within_its_limit():
+    text = "\x1b[31mfirst compiler error\x1b[0m\n" + "building dependencies\n" * 1000 + "last compiler error\x1b[39m"
+    got = look.excerpt(text)
+    assert len(got) == look.LOG_LIMIT and "\n...\n" in got and "\x1b[" not in got
+    assert got.startswith("first compiler error") and got.endswith("last compiler error")
+    short = "\x1b[?25l\x1b[1;31m  small error\ncode frame  \x1b[39m"
+    assert look.excerpt(short) == "small error\ncode frame"
+
+
+@pytest.mark.parametrize("content", [None, "not JSON", "{}", '[{"method": "POST", "path": "/items"}]'])
+def test_seed_file_format_and_api_failures_are_classified(tmp_path, content):
+    if content is not None:
+        (tmp_path / "seed.json").write_text(content, encoding="utf-8")
+    with patch.object(look.urllib.request, "urlopen", side_effect=look.urllib.error.URLError("API failed")), \
+         pytest.raises(look.LaunchFailed) as stopped:
+        look.seeded(tmp_path, "http://127.0.0.1:1", "seed.json")
+    assert stopped.value.kind == "seed"
+
+
 def test_the_app_starts_with_the_secrets_it_was_given_and_its_refusal_never_shows_one(tmp_path):
     value = f"key-{os.getpid()}-{time.time_ns()}"
-    (tmp_path / "boom.py").write_text("import os\nprint('using', os.environ['SERVICE_KEY'])\n", encoding="utf-8")
+    (tmp_path / "boom.py").write_text("import os\nk = os.environ['SERVICE_KEY']\n"
+                                     "print('using', k)\nprint('stack frame\\n' * 70)\nprint('again', k)\n", encoding="utf-8")
     with pytest.raises(ValueError, match="띄우지 못했다") as e:
         look.look(tmp_path, f'"{sys.executable}" boom.py', FRONT, FREQUENCY, OPS, ["desktop"], tmp_path / "shots",
                   env={**os.environ, "SERVICE_KEY": value}, hide={value: "[N1]"})
     assert "using [N1]" in str(e.value) and value not in str(e.value)   # it read the key, and the refusal hid it
+    assert "again [N1]" in str(e.value) and "stack frame" in str(e.value)
 
 
 def test_an_app_whose_process_tree_cannot_be_owned_is_never_started(tmp_path):
@@ -331,10 +368,11 @@ def test_an_app_whose_process_tree_cannot_be_owned_is_never_started(tmp_path):
         return started[-1]
 
     with patch.object(look.subprocess, "Popen", popen), patch.object(look.process, "contained", lambda proc: None), \
-         pytest.raises(ValueError, match="묶지 못해"):
+         pytest.raises(look.LaunchFailed, match="묶지 못해") as stopped:
         with look.served(tmp_path, f'"{sys.executable}" -c "import time; time.sleep(60)"', tmp_path):
             pass
     assert started[0].poll() is not None
+    assert stopped.value.kind == "tree"
 
 
 def unreadable(port):
@@ -364,13 +402,14 @@ def test_another_program_on_the_apps_port_gets_no_request(tmp_path, launcher, ta
     threading.Thread(target=other.serve_forever, daemon=True).start()
     try:
         with patch.object(look, "free_port", lambda: other.server_address[1]), patch.object(look, "READY_SECONDS", 3), \
-             patch.object(look, "listeners", table or look.listeners), pytest.raises(ValueError):
+             patch.object(look, "listeners", table or look.listeners), pytest.raises(look.LaunchFailed) as stopped:
             with look.served(tmp_path, f'"{sys.executable}" -c "{launcher}"', tmp_path) as url:
                 look.seeded(tmp_path, url)
     finally:
         other.shutdown()
         other.server_close()
     assert heard == []
+    assert stopped.value.kind == ("timeout" if table is unreadable else "port")
 
 
 @pytest.mark.parametrize("launch", [

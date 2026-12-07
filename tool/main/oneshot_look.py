@@ -35,6 +35,24 @@ SETTLE_MS = 800
 MAX_CLICKS = 15
 CLICKABLE = "a, button, [role=button], [role=tab], [role=menuitem], summary"
 SEED = "e2e/seed.json"
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+LOG_LIMIT = 4000
+
+
+class LaunchFailed(ValueError):
+    def __init__(self, kind: str, detail: str) -> None:
+        super().__init__(detail)
+        self.kind = kind
+
+
+def excerpt(text: str, limit: int = LOG_LIMIT) -> str:
+    """Plain log text, keeping both the first error and the end of a long build."""
+
+    text = ANSI.sub("", text).strip()
+    if len(text) <= limit:
+        return text
+    head = limit * 2 // 5
+    return text[:head] + "\n...\n" + text[-(limit - head - 5):]
 
 
 def finding(severity: str, sid: str, view: str, state: str, what: str) -> dict:
@@ -243,14 +261,14 @@ def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = 
         if not job:   # its children would outlive the kill, holding the port and the data folder
             proc.kill()
             proc.wait()
-            raise ValueError("`live_cmd` 의 프로세스 트리를 묶지 못해 앱을 띄우지 않았다")
+            raise LaunchFailed("tree", "`live_cmd` 의 프로세스 트리를 묶지 못해 앱을 띄우지 않았다")
         process.resumed(proc)
         url, deadline = f"http://127.0.0.1:{port}", time.monotonic() + READY_SECONDS
         while True:
             halted(stopped)
             mine = owned(apps, port)
             if mine is False:   # the seed's writes would go to that program
-                raise ValueError(f"다른 프로그램이 포트 {port} 를 잡았다 — 앱이 띄운 프로세스가 아니라 요청을 보내지 않았다")
+                raise LaunchFailed("port", f"다른 프로그램이 포트 {port} 를 잡았다 — 앱이 띄운 프로세스가 아니라 요청을 보내지 않았다")
             if mine and proc.poll() is None:   # an answer from a port whose launcher exited is someone else's
                 try:
                     with urllib.request.urlopen(url + "/", timeout=5) as answer:
@@ -263,7 +281,8 @@ def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = 
                 code = proc.poll()   # None: still running at the deadline, a first build for instance
                 why = f"{READY_SECONDS}초 안에 응답하지 않았다 — 명령은 아직 실행 중이었다 (첫 빌드가 길 수 있다)" \
                     if code is None else f"명령이 먼저 끝났다 (종료 코드 {code})"
-                raise ValueError(f"`live_cmd` 가 {url}/ 에 앱을 띄우지 못했다 — {why}\n\n{log.read()[-600:]}")
+                raise LaunchFailed("timeout" if code is None else "exited",
+                                   f"`live_cmd` 가 {url}/ 에 앱을 띄우지 못했다 — {why}\n\n{excerpt(log.read())}")
             time.sleep(0.5)
         yield url
     finally:
@@ -277,15 +296,15 @@ def seeded(tree: Path, url: str, seed: str = SEED) -> None:
 
     file = (tree / seed).resolve()
     if not file.is_relative_to(tree.resolve()):   # a named file is the repository's own
-        raise ValueError(f"`{seed}` 는 저장소 밖을 가리킨다")
+        raise LaunchFailed("seed", f"`{seed}` 는 저장소 밖을 가리킨다")
     try:
         calls = json.loads(file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ValueError(f"`{seed}` 가 없거나 JSON 이 아니다 — {exc}") from exc
+        raise LaunchFailed("seed", f"`{seed}` 가 없거나 JSON 이 아니다 — {exc}") from exc
     if not isinstance(calls, list) or not calls or not all(
             isinstance(c, dict) and isinstance(c.get("method"), str) and isinstance(c.get("path"), str)
             and c["path"].startswith("/") for c in calls):
-        raise ValueError(f"`{seed}` 는 `{{method, path, body}}` 호출의 비지 않은 목록이다")
+        raise LaunchFailed("seed", f"`{seed}` 는 `{{method, path, body}}` 호출의 비지 않은 목록이다")
     for c in calls:
         body = json.dumps(c["body"]).encode("utf-8") if "body" in c else None
         request = urllib.request.Request(url + c["path"], data=body, method=c["method"].upper(),
@@ -294,7 +313,7 @@ def seeded(tree: Path, url: str, seed: str = SEED) -> None:
             with urllib.request.urlopen(request, timeout=30):
                 pass
         except (urllib.error.URLError, OSError) as exc:
-            raise ValueError(f"`{seed}` 의 `{c['method']} {c['path']}` 가 실패했다 — {exc}") from exc
+            raise LaunchFailed("seed", f"`{seed}` 의 `{c['method']} {c['path']}` 가 실패했다 — {exc}") from exc
 
 
 def opened(browser, url: str, route: str, view: str, state: str, api: re.Pattern, found: list[str]):
