@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from common import worktree_home
 
-from . import refactor, specs, ui_actions, ui_improve
+from . import refactor, specs, ui_actions, ui_improve, ui_refine
 from .query import ROOT, current_repo
 
 # What a candidate from before the concepts moved along: one axis each. Its revisions still read it.
@@ -277,6 +277,7 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
             f"What it keeps: {c['identity']}\n\n{aim(item)}\n\nIts last summary: {item.get('summary', '')}\n\n"
             "The person's request:\n\n" + (request["text"] or "(only the pins)")
             + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
+            + ui_refine.targeted(request)
             + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
             + "\n\n" + held_each(kept, run, screens) + "\n\nChange the source in this worktree to do what they asked. "
             + BLOCK)
@@ -596,6 +597,8 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
         each = {name: {"shots": shots, "findings": found,
                        "kept": ui_improve.counts(record[str(ui_improve.KEPT_AT)])}
                 for name, (shots, found, record) in shot.items()}
+        for name, fate in ui_refine.fated(screens, c, item.get("folded") or [], kept, shot).items():
+            each[name]["fates"] = fate
         top = each[screens[0]["name"]]   # the first screen's, at the top, where a card from before reads them
         done = {"shots": top["shots"], "findings": top["findings"], "views": each,
                 "files": [line.split("\t")[-1] for line in changes],
@@ -636,6 +639,7 @@ class Pin(BaseModel):
 class Revision(BaseModel):
     text: str = ""
     pins: list[Pin] = []
+    targets: list[ui_refine.Target] = []   # elements right-clicked on the after picture or the live frame
 
 
 def stale(repo: Path, run: dict, item: dict) -> None:
@@ -753,8 +757,8 @@ def more(rid: str) -> dict:
         if not c or not c["items"]:
             raise HTTPException(409, "먼저 후보를 만든다")
         item = {"id": len(c["items"]) + 1, "preset": "concept", "brief": "", "state": "queued", "repairs": 0}
-        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
-                                candidates={**c, "items": [*c["items"], item]})
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,   # back to comparing
+                                candidates={**c, "focus": None, "items": [*c["items"], item]})
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
 
@@ -771,12 +775,13 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
         c = run["candidates"]
         if item.get("variants"):   # the live worktree stands on one of them, off the branch
             raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 고친다")
-        if not body.text.strip() and not body.pins:
-            raise HTTPException(400, "요청 글을 적거나 그림에 핀을 찍어라")
+        if not body.text.strip() and not body.pins and not body.targets:
+            raise HTTPException(400, "요청 글을 적거나, 그림에 핀을 찍거나, 요소를 우클릭해라")
         if any(p.width not in ui_improve.WIDTHS or p.screen and p.screen not in ui_improve.picked(run)
                for p in body.pins):
             raise HTTPException(400, "핀은 찍은 폭의 그림 위에 있어야 한다")
-        request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins]}
+        request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins],
+                   "targets": ui_refine.targets_of(body.targets, run)}
         item = {**item, "state": "revise", "from": item["commit"], "request": request, "problems": []}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
             **c, "items": [item if i["id"] == cid else i for i in c["items"]]})

@@ -1,0 +1,175 @@
+"""ui_refine — what the `[화면 개선]` tab's compare and refine stages need from the server
+(`docs/plans/ui-improve/0-overview.md`, step 10).
+
+Each shot at PC and phone width keeps its elements' boxes beside the picture (`<width>.boxes.json`), so a
+right-click on a picture finds what was under the cursor as the live picker does in the frame: the smallest box
+holding the point, its selector, and the run of like siblings it sits in (three or more of the same tag and
+classes), which a request may ask for whole. The person's pick of one candidate (`focus`) opens the refine stage.
+A round's `fates` say, per screen, which actions it dropped and which it folded, and how many lines of text went.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi import HTTPException
+from pydantic import BaseModel
+
+from . import ui_actions, ui_improve
+from .query import current_repo
+
+PICK = Path(__file__).with_name("ui_pick.js")
+MAX_BOXES = 3000
+# Every element with a box, in page coordinates, as `[x, y, w, h, selector, tag, text, html, run, run selector]`;
+# `ui_pick.js`, put into the page first, gives the selector and the run.
+BOXES = """() => {
+  const out = []
+  for (const el of document.body ? document.body.querySelectorAll('*') : []) {
+    if (out.length >= %d) break
+    const r = el.getBoundingClientRect()
+    if (!r.width || !r.height || getComputedStyle(el).visibility === 'hidden') continue
+    const run = window.__uiRun(el)
+    out.push([r.left + scrollX, r.top + scrollY, r.width, r.height, window.__uiPath(el), el.tagName.toLowerCase(),
+      (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 120), el.outerHTML.slice(0, 400),
+      run.count, run.selector])
+  }
+  return out
+}""" % MAX_BOXES
+
+
+def boxed(page, picture: Path) -> None:
+    """The page's element boxes beside `picture`; a page that refuses the picker script keeps none."""
+
+    # Run through the browser's own evaluation, not an inline script tag: a page's content policy refuses a tag, and
+    # says so as a console error the shot would record as the page's own.
+    try:
+        page.evaluate("() => {\n" + PICK.read_text(encoding="utf-8") + "\n}")
+        boxes = page.evaluate(BOXES)
+    except Exception:   # a page that navigated away or closed meanwhile: right-click falls back to a pin  # noqa: BLE001
+        return
+    picture.with_suffix(".boxes.json").write_text(json.dumps(boxes, ensure_ascii=False), encoding="utf-8")
+
+
+def size_of(picture: Path) -> tuple[int, int]:
+    """A PNG's width and height, from its header."""
+
+    head = picture.read_bytes()[16:24]
+    return int.from_bytes(head[:4], "big"), int.from_bytes(head[4:], "big")
+
+
+def under(picture: Path, x: float, y: float) -> dict | None:
+    """The element under the point `(x, y)`, fractions of the picture: the smallest box holding it."""
+
+    file = picture.with_suffix(".boxes.json")
+    if not file.is_file():
+        return None
+    width, height = size_of(picture)
+    px, py = x * width, y * height
+    inside = [b for b in json.loads(file.read_text(encoding="utf-8"))
+              if b[0] <= px <= b[0] + b[2] and b[1] <= py <= b[1] + b[3]]
+    if not inside:
+        return None
+    b = min(inside, key=lambda b: b[2] * b[3])
+    return {"selector": b[4], "tag": b[5], "text": b[6], "html": b[7],
+            "run": {"count": b[8], "selector": b[9]} if b[8] >= 3 else None}
+
+
+def fates(actions: list[dict], folded: list[dict], before: dict, after: dict) -> dict:
+    """What a round did to a screen, at PC and phone width: the actions it dropped (on neither, nor behind an opener),
+    the ones it folded (named in `folded`, or hidden at either), and how many fewer lines of text it shows at PC."""
+
+    tucked = {f["action"] for f in folded}
+    records = [after[str(w)] for w in ui_improve.SEEN]
+    # A folded action's controls may mount only once its opener is clicked: what the reach check found counts.
+    keys = [{k for ks, _ in r.get("elements", []) for k in ks}
+            | {k for shown in (r.get("reached") or {}).values() for k in shown or ()} for r in records]
+    shown = [{k for ks, s in r.get("elements", []) if s for k in ks} for r in records]
+    dropped, hidden = [], []
+    for a in actions:
+        own = set(a["keys"])
+        if not any(own & k for k in keys):
+            dropped.append(a["do"])
+        elif a["id"] in tucked or not all(own & s for s in shown):
+            hidden.append(a["do"])
+    pc = str(ui_improve.SEEN[0])
+    return {"dropped": dropped, "folded": hidden,
+            "lines": max(0, len(before[pc].get("text", [])) - len(after[pc].get("text", [])))}
+
+
+def targeted(request: dict) -> str:
+    """The elements a request right-clicked, for the builder's turn."""
+
+    lines = []
+    for n, t in enumerate(request.get("targets") or [], 1):
+        what = f"`<{t['tag']}>` at `{t['selector']}`" + (f" reading \"{t['text'][:80]}\"" if t["text"] else "")
+        if t.get("whole"):
+            what += (f", one of a run of {t['whole']} like siblings at `{t['run_selector']}` — change every member "
+                     "of the run alike")
+        lines.append(f"{n}. " + (f"on `{t['screen']}`, " if t.get("screen") else "") + what + ": "
+                     + (t["note"] or "(no note; see the request)"))
+    return ("\n\nThe elements they right-clicked, each with its note:\n\n" + "\n".join(lines)) if lines else ""
+
+
+class Target(BaseModel):
+    tag: str
+    selector: str
+    text: str = ""
+    html: str = ""
+    whole: int = 0          # the run's size when the whole run is asked for, else 0
+    run_selector: str = ""
+    note: str = ""
+    screen: str = ""        # which picked screen; empty is the first
+
+
+def targets_of(targets: list[Target], run: dict) -> list[dict]:
+    if any(t.screen and t.screen not in ui_improve.picked(run) or not t.selector.strip()
+           or t.whole and (t.whole < 3 or not t.run_selector.strip()) for t in targets):
+        raise HTTPException(400, "우클릭한 요소는 고른 화면 위에 있어야 한다")
+    return [{**t.model_dump(), "note": t.note.strip(), "html": t.html[:800], "text": t.text[:160]} for t in targets]
+
+
+@ui_improve.router.get("/api/ui/runs/{rid}/element")
+def element(rid: str, path: str, x: float, y: float) -> dict:
+    """The element under a right-click on one of the run's pictures, `x` and `y` fractions of it."""
+
+    repo = current_repo()
+    ui_improve.mine(repo, rid)
+    folder = ui_improve.folder_of(repo.name, rid).resolve()
+    picture = Path(path).resolve()
+    if not picture.is_relative_to(folder) or picture.suffix != ".png" or not picture.is_file():
+        raise HTTPException(404, "이 진단의 그림이 아니다")
+    if not (0 <= x <= 1 and 0 <= y <= 1):
+        raise HTTPException(400, "그림 안의 자리여야 한다")
+    found = under(picture, x, y)
+    if found is None:
+        raise HTTPException(404, "그 자리에 요소가 없다 — 핀을 찍는다")
+    return found
+
+
+class Focus(BaseModel):
+    id: int | None = None
+
+
+@ui_improve.router.put("/api/ui/runs/{rid}/candidates/focus")
+def focused(rid: str, body: Focus) -> dict:
+    """The candidate the person goes with, opened to refine; none goes back to comparing them."""
+
+    repo = current_repo()
+    with ui_improve._files:
+        run = ui_improve.mine(repo, rid)
+        c = run.get("candidates") or {}
+        if run["state"] != "done" or not c.get("items") or c.get("adopted"):
+            raise HTTPException(409, "후보를 다 만든 뒤, 채택하기 전에만 고른다")
+        if body.id is not None and not any(i["id"] == body.id and i["state"] == "done" for i in c.get("items", [])):
+            raise HTTPException(409, "다 만들어진 후보만 고른다")
+        ui_improve.update(repo.name, rid, candidates={**c, "focus": body.id})
+    return ui_improve.load(repo.name, rid)
+
+
+def fated(screens: list[dict], c: dict, folded: list[dict], kept: dict, shot: dict) -> dict:
+    """`fates` for each screen of a marked run, by name; none in a run from before the marks."""
+
+    if "marks" not in c:
+        return {}
+    return {s["name"]: fates(ui_actions.of(s), folded, kept[s["name"]], shot[s["name"]][2]) for s in screens}

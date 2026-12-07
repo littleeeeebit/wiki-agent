@@ -139,8 +139,10 @@ def drop(rid: str, cid: int) -> dict:
     with ui_improve._files:
         run, item = ui_candidates.finished(repo, rid, cid)
         specs.sh(["git", "branch", "-D", ui_candidates.branch_of(rid, item)], repo, 30)
-        return ui_improve.update(repo.name, rid, candidates={**run["candidates"], "items": [
-            {**i, "state": "dropped"} if i["id"] == cid else i for i in run["candidates"]["items"]]})
+        c = run["candidates"]
+        return ui_improve.update(repo.name, rid, candidates={   # a dropped pick goes back to comparing
+            **c, "focus": None if c.get("focus") == cid else c.get("focus"),
+            "items": [{**i, "state": "dropped"} if i["id"] == cid else i for i in c["items"]]})
 
 
 @ui_improve.router.post("/api/ui/runs/{rid}/rebuild")

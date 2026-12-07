@@ -20,8 +20,34 @@
       parts.unshift(tag + classes + (same.length > 1 ? `:nth-of-type(${same.indexOf(el) + 1})` : ''))
       el = el.parentElement
     }
-    return parts.join(' > ')
+    return parts.join(' > ') || 'body'   // the body itself, right-clicked where nothing else is
   }
+  // The run an element sits in: itself or a near ancestor with three or more siblings of the same tag and classes
+  // (rows of a list, buttons of a group), and a selector that finds every member.
+  const run = (el) => {
+    for (let at = el, up = 0; at && at !== document.body && up < 4; at = at.parentElement, up++) {
+      const like = at.parentElement ? [...at.parentElement.children].filter((c) => c.tagName === at.tagName
+        && c.className === at.className) : []
+      if (like.length >= 3) {
+        const classes = [...at.classList].slice(0, 2).map((c) => `.${CSS.escape(c)}`).join('')
+        const parent = at.parentElement === document.body ? 'body' : path(at.parentElement)
+        return { count: like.length, selector: `${parent} > ${at.tagName.toLowerCase()}${classes}` }
+      }
+    }
+    return { count: 0, selector: '' }
+  }
+  window.__uiPath = path   // the shot's element boxes (`ui_refine.BOXES`) use the same selectors
+  window.__uiRun = run
+  const described = (el) => ({ tag: el.tagName.toLowerCase(), selector: path(el),
+    text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 160), html: el.outerHTML.slice(0, 800),
+    run: run(el) })
+
+  // A right-click asks the card for a change to the element under it, whether or not picking is on.
+  addEventListener('contextmenu', (e) => {
+    if (parent === window || !(e.target instanceof Element)) return
+    e.preventDefault()
+    parent.postMessage({ type: 'ui-menu', ...described(e.target), x: e.clientX, y: e.clientY }, '*')
+  }, true)
 
   addEventListener('message', (e) => {
     if (e.source !== parent || !e.data || e.data.type !== 'ui-pick') return
@@ -42,8 +68,6 @@
     const el = e.target
     on = false
     mark.style.display = 'none'
-    parent.postMessage({ type: 'ui-picked', tag: el.tagName.toLowerCase(), selector: path(el),
-      text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 160),
-      html: el.outerHTML.slice(0, 800) }, '*')
+    parent.postMessage({ type: 'ui-picked', ...described(el) }, '*')
   }, true)
 })()

@@ -33,14 +33,15 @@ const PHASE: Record<string, string> = { base: '기준 커밋', profile: '화면 
   shoot: '촬영·검사', critique: '비평', depth: '깊이 고르기', identity: '목적·컨셉·참고 사이트 찾는 중',
   presets: '후보 방향 확인',
   build: '후보 만들기', done: '끝' }
-const STEPS = ['화면', '방향', '후보', '비교', '채택']
+const STEPS = ['화면', '방향', '비교', '다듬기', '적용']
 
-/** Which of `STEPS` the run is on: the screen, then its presets, its candidates, comparing them, adopting one. */
+/** Which of `STEPS` the run is on: the screens, the direction, comparing the candidates (built or still building),
+ * refining the one picked, and applying it. */
 function stepOf(run: Run): number {
   if (run.candidates?.adopted) return 4
-  if (!run.candidates || ['base', 'profile', 'confirm'].includes(run.phase)) return 0
-  if (['shoot', 'critique', 'depth', 'identity', 'presets'].includes(run.phase)) return 1
-  return run.phase === 'build' ? 2 : 3
+  if (!run.candidates || ['base', 'profile', 'preview', 'confirm', 'shoot', 'critique'].includes(run.phase)) return 0
+  if (['depth', 'identity', 'presets'].includes(run.phase)) return 1
+  return run.candidates.focus != null ? 3 : 2
 }
 
 function Steps({ at }: { at: number }) {
@@ -169,7 +170,7 @@ function Report({ run, korean, working, onAct }: {
         onConfirm={(marks) => void onAct(`/api/ui/runs/${run.id}/candidates/concepts`, marks && { marks })} />}
     {run.candidates && chosen.length > 0 && !!run.candidates.items.length && <CandidateList runId={run.id}
       done={run.state === 'done'} candidates={run.candidates} screens={chosen} working={working}
-      onAct={onAct} t={t} korean={korean} stale={run.stale} task={run.task} />}
+      onAct={onAct} t={t} stale={run.stale} task={run.task} />}
     {reported.length > 0 && <details className={box} open={!run.candidates}>
       <summary className="cursor-pointer font-heading text-[13px] font-semibold">진단 보고서
         <span className="font-normal text-muted-foreground"> · {reported.map((s) => s.name).join(', ')}</span></summary>
