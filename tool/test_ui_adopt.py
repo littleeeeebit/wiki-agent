@@ -133,6 +133,8 @@ def test_an_adopted_candidate_is_a_task_once_per_screen_and_its_merge_reverts_as
     assert back["source"]["revert"] == sid and back["start_head"] == merged == git(tree, "rev-parse", "HEAD~1")
     assert (tree / "index.html").read_text(encoding="utf-8") == "<h1>Orders</h1>\n"
     assert web.post("/api/ui/runs/run-0001/revert").status_code == 409   # reverted once
+    listed = next(r for r in web.get("/api/ui/runs").json()["runs"] if r["id"] == "run-0001")
+    assert listed["task"] == "머지됨" and listed["pr"] == 7 and listed["reverting"] == back["state"]   # the revert, on the card
 
     stale = web.post("/api/ui/runs/run-0002/candidates/1/adopt")   # main changed the file this candidate changed
     assert stale.status_code == 409 and "index.html" in stale.json()["detail"]

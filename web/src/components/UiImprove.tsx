@@ -27,14 +27,15 @@ export type Screen = Route & { shots: Record<string, string>; findings: Finding[
 export type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
   proposed?: Profile; previews?: Previews; profile?: Profile; screens?: Screen[]
   live?: { phase: string; since?: number; last?: string }; candidates?: Candidates; at?: Record<string, number>
-  stale?: { tip: string; files: string[] }; task?: string; worktree?: string; pr?: number | null
+  stale?: { tip: string; files: string[] }; task?: string; worktree?: string; pr?: number | null; reverting?: string
   history?: { ts: number; state: string }[]; role?: Choice; stopped?: { reason: string; detail: string } | null }
 const ROLE: Choice = { model: 'opus', effort: 'high' }   // the server's `ROLE`, until a run has chosen another
 
 const STOP_REASON: Record<string, string> = { cancelled: '사람이 멈췄다', restart: '서버가 다시 시작됐다 — [재개] 로 잇는다' }
 const PHASE: Record<string, string> = { base: '기준 커밋 잡는 중', profile: '화면 목록 찾는 중', preview: '화면 미리 찍는 중',
   confirm: '화면 고르기', shoot: '8개 폭 촬영·자동 검사 중', critique: '비평 실행 중', depth: '깊이 고르기',
-  identity: '목적·컨셉·참고 사이트 찾는 중', presets: '방향 확인', build: '후보 만드는 중', done: '끝' }
+  identity: '목적·컨셉·참고 사이트 찾는 중', presets: '방향 확인', build: '후보 만드는 중', rebase: '최신 기준으로 옮기는 중',
+  done: '끝' }
 export const DEPTH_NAME: Record<string, string> = { polish: '다듬기', recompose: '다시 짜기', fresh: '처음부터',
   restyle: '다시 짜기', full: '처음부터' }
 // A task still moving: the apply stage reads it again every few seconds.
@@ -66,9 +67,10 @@ export const tierCounts = (findings: { tier: string }[]) =>
 
 /** The `[화면 개선]` focus: who comes here wants to pick screens, see two bold candidates for them, refine one and
  *  apply it. Nothing here edits the project until a candidate is applied. */
-export function UiSurvey({ repo, korean, busy, options, onOpen }: {
+export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
   repo: string; korean: boolean; busy: boolean; options: api.Options | null
   onOpen?: (sid: string) => void   // opens the adopted candidate's task
+  onSpecs?: () => void   // reads the task list again, once an adoption or a revert has made a task
 }) {
   const [runs, setRuns] = useState<Run[] | null>(null)
   const [picked, setRole] = useState<Choice | null>(null)
@@ -85,7 +87,8 @@ export function UiSurvey({ repo, korean, busy, options, onOpen }: {
       .then((next) => {
         if (stale || next.repo !== repo) return   // an answer for the project this panel no longer shows
         setRuns(next.runs); setFault('')
-        if (next.runs[0]?.state === 'running' || MOVING.test(next.runs[0]?.task ?? '')) timer = window.setTimeout(read, 3000)
+        const top = next.runs[0]
+        if (top?.state === 'running' || MOVING.test(top?.reverting ?? top?.task ?? '')) timer = window.setTimeout(read, 3000)
       }).catch((err) => { if (!stale) setFault(String(err instanceof Error ? err.message : err)) })
     void read()
     return () => { stale = true; window.clearTimeout(timer) }
@@ -96,7 +99,10 @@ export function UiSurvey({ repo, korean, busy, options, onOpen }: {
       await api.post(path, body, method, repo).then((r) => api.json(r, '화면 진단'))
       setFault('')
     } catch (err) { setFault(String(err instanceof Error ? err.message : err)) }
-    finally { setWorking(false); setRevision((n) => n + 1) }
+    finally {
+      setWorking(false); setRevision((n) => n + 1)
+      if (/\/(adopt|revert)$/.test(path)) onSpecs?.()
+    }
   }
   const latest = runs?.[0]
   const open = latest && (latest.state === 'running' || latest.state === 'waiting')
@@ -161,30 +167,35 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
     focused?.rounds?.length ? round(focused) : '우클릭·요청',
     run.task ?? '작업·PR']
   const open = run.state === 'running' || run.state === 'waiting'
-  const moving = run.state === 'running'
   const live1 = live.rid === run.id && live.state !== 'off' && focused && live.cid === focused.id ? live : null
+  const framed = live1?.state === 'ready' || live1?.state === 'starting'   // refused or failed: the pictures again
+  // The adopted task, or its merge's revert, still on its way: the line spins while the card reads it again.
+  const task = run.reverting ?? run.task ?? ''
+  const moving = run.state === 'running' || live1?.state === 'starting' || (!!c?.adopted && MOVING.test(task))
   const back = run.state === 'done' && c?.focus != null && !c.adopted
   const resumable = run.state === 'stopped' && run.phase in PHASE && run.phase !== 'confirm' && run.phase !== 'done'
   const fault = run.phase === 'confirm' && !!run.previews?.fault
-  const said = moving ? (building && run.phase === 'build' ? `후보 ${letter(building.id)} 만드는 중`
+  const said = run.state === 'running' ? (building && run.phase === 'build' ? `후보 ${letter(building.id)} 만드는 중`
       + (building.id > 1 ? ` (${letter(building.id - 1)}와 다른 구성)` : '') : PHASE[run.phase] ?? run.phase)
     : run.state === 'waiting' ? (fault ? '멈춤 · 앱이 뜨지 않음' : `확인 대기 · ${PHASE[run.phase] ?? run.phase}`)
     : run.state === 'stopped' ? `멈춤 · ${PHASE[run.phase] ?? run.phase}`
-    : live1 ? `실행 중 · 후보 ${letter(focused!.id)} ${round(focused)}`
+    : live1?.state === 'starting' ? '실시간 화면 띄우는 중'
+    : live1?.state === 'ready' ? `실행 중 · 후보 ${letter(focused!.id)} ${round(focused)}`
+    : run.reverting ? (run.reverting === '머지됨' ? '되돌림 머지 완료' : `머지 되돌리는 중 · ${run.reverting}`)
     : c?.adopted ? (run.task === '머지됨' ? `머지 완료${run.pr ? ` · PR #${run.pr}` : ''}` : `작업 · ${run.task ?? ''}`)
     : focused ? `완료 · 후보 ${letter(focused.id)} ${round(focused)}`
     : finished ? `완료 · 후보 ${finished}개` : '끝'
   const stopText = run.stopped && ((run.stopped.detail && run.stopped.detail !== run.stopped.reason ? run.stopped.detail
     : STOP_REASON[run.stopped.reason]) || run.stopped.detail || run.stopped.reason)
   return <section aria-label="화면 개선" className="@container space-y-4">
-    <Title text={titleOf(run, focused, !!live1 && live1.state !== 'refused' && live1.state !== 'failed')}
+    <Title text={titleOf(run, focused, framed)}
       line={run.phase === 'confirm' && !fault ? '고른 화면만 8개 폭으로 진단하고, 후보는 고른 화면을 함께 고친다.' : undefined} />
     <StepBar at={stage} notes={notes} />
-    <RunBar moving={moving} tone={run.state === 'stopped' || fault ? 'stop' : run.task === '머지됨' ? 'ok' : 'plain'}
-      state={said} since={moving ? run.live?.since ?? run.at?.[run.phase] : undefined} id={run.id.slice(0, 8)}
-      meta={live1 ? '미사용 30분 후 자동 종료' : run.role && `${run.role.model} · ${run.role.effort}`
+    <RunBar moving={moving} tone={run.state === 'stopped' || fault ? 'stop' : task === '머지됨' ? 'ok' : 'plain'}
+      state={said} since={run.state === 'running' ? run.live?.since ?? run.at?.[run.phase] : undefined} id={run.id.slice(0, 8)}
+      meta={live1?.state === 'ready' ? '미사용 30분 후 자동 종료' : run.role && `${run.role.model} · ${run.role.effort}`
         + (run.phase === 'build' && c?.depth ? ` · ${DEPTH_NAME[c.depth] ?? c.depth}` : '')}>
-      {open && !fault && <Btn tone="ghost" disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/cancel`)}>멈추기</Btn>}
+      {open && <Btn tone="ghost" disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/cancel`)}>멈추기</Btn>}
       {resumable && <Btn disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/resume`)}>재개</Btn>}
       {back && !live1 && <Btn tone="ghost" disabled={working}
         onClick={() => void onAct(`/api/ui/runs/${run.id}/candidates/focus`, { id: null }, 'PUT')}>← 후보 비교</Btn>}
@@ -217,6 +228,7 @@ function Stopped({ text }: { text: string }) {
 /** The stage's heading: what the person is looking at, or waiting on, now. */
 function titleOf(run: Run, focused: Item | undefined, live: boolean): string {
   const c = run.candidates
+  if (c?.adopted && run.reverting) return run.reverting === '머지됨' ? '되돌림이 머지됐습니다' : '머지를 되돌리는 중'
   if (c?.adopted && focused) return run.task === '머지됨' ? `후보 ${letter(focused.id)}가 머지됐습니다`
     : `후보 ${letter(focused.id)}를 작업으로 넘겼습니다`
   if (live) return '실시간 화면에서 변형 고르기'
@@ -241,7 +253,8 @@ function ScreensStage({ run, t, working, onAct }: {
     const names = namesOf(run.candidates)
     const shooting = run.phase === 'shoot'
     const rows: Step[] = [
-      { label: `${names.map(t).join(', ')} · 8개 폭 촬영과 자동 검사`, state: shooting ? 'now' : 'done', time: took(run.at, 'shoot', 'critique') },
+      { label: `${names.map(t).join(', ')} · 8개 폭 촬영과 자동 검사`, state: shooting ? 'now' : 'done',
+        time: shooting ? undefined : took(run.at, 'shoot', 'critique') },
       { label: '비평 · 구성 판정과 할 수 있는 일 찾기', state: shooting ? 'wait' : 'now' },
       { label: '깊이 고르기', state: 'wait' }]
     const shown = names.map((n) => run.previews?.screens.find((s) => s.name === n))
@@ -264,9 +277,10 @@ function ScreensStage({ run, t, working, onAct }: {
       <div className="mt-2 font-heading text-[14px] font-semibold">{t(r.name)}</div>
     </div>)}</div>
   return <div className={card}><Progress rows={[
-    { label: '기준 커밋', state: run.phase === 'base' ? 'now' : 'done', time: took(run.at, 'base', 'profile') },
+    { label: '기준 커밋', state: run.phase === 'base' ? 'now' : 'done',
+      time: run.phase === 'base' ? undefined : took(run.at, 'base', 'profile') },
     { label: '실행 명령과 화면 목록 제안', state: run.phase === 'profile' ? 'now' : run.phase === 'base' ? 'wait' : 'done',
-      time: took(run.at, 'profile', 'preview') },
+      time: run.phase === 'preview' ? took(run.at, 'profile', 'preview') : undefined },
     { label: '화면마다 PC·휴대폰 미리 찍기', state: run.phase === 'preview' ? 'now' : 'wait' }]} />
     {run.live?.last && <p className="mt-2 truncate font-mono text-[11px] text-faint">{run.live.last}</p>}</div>
 }
@@ -317,8 +331,8 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         {log.join('\n').trim() && <details className="mt-2 rounded-md border border-border bg-background/40 px-3 py-2">
           <summary className="cursor-pointer text-muted-foreground">실행 명령 출력</summary>
           <pre className="mt-1 whitespace-pre-wrap font-mono text-[11.5px] text-muted-foreground">{log.join('\n').trim()}</pre></details>}</div>
-      <Btn tone="primary" onClick={() => { setFixing(true); window.setTimeout(() => document.getElementById(`${run.id}-command`)?.focus()) }}>
-        명령 고치고 다시 찍기</Btn>
+      {!fixing && <Btn tone="primary" onClick={() => { setFixing(true); window.setTimeout(() => document.getElementById(`${run.id}-command`)?.focus()) }}>
+        명령 고치고 다시 찍기</Btn>}
     </div>}
     <RatioSeg width={width} setWidth={setWidth} />
     <div role="group" aria-label="고칠 화면" className="grid gap-4 @2xl:grid-cols-2">
@@ -326,7 +340,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         const p = shown(r.name)
         const on = screens.includes(r.name)
         return <div key={r.name} className={cn(card, 'flex min-w-0 flex-col gap-2 p-3', on && 'border-primary ring-1 ring-primary')}>
-          <ShotButton group={group} index={i} width={r.size ? PC : width} className="max-h-72">
+          <ShotButton group={group} index={i} width={r.size ? PC : width} className="h-64">
             <span className={p?.fault ? 'text-destructive' : ''}>{p?.fault ? `찍지 못했다 — ${t(p.fault)}` : '찍은 그림이 없다'}</span>
           </ShotButton>
           <label className="flex min-w-0 cursor-pointer items-center gap-2">
@@ -338,12 +352,12 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         </div>
       })}
     </div>
-    <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
+    {!previews?.fault && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
       <span className="min-w-0 flex-1 text-muted-foreground">{screens.length
         ? `${screens.length}개 선택 · ${screens.map(t).join(', ')}` : '고칠 화면을 하나 이상 고른다'}</span>
-      <Btn tone="primary" disabled={working || !formed || !screens.length || !!previews?.fault}
+      <Btn tone="primary" disabled={working || !formed || !screens.length}
         onClick={() => onConfirm({ ...profile, screens })}>선택한 {screens.length}개 진단 →</Btn>
-    </div>
+    </div>}
     <details open={fixing} onToggle={(e) => setFixing(e.currentTarget.open)} className={card}>
       <summary className="cursor-pointer text-muted-foreground">실행 명령과 화면 목록 고치기</summary>
       <label className="mt-3 block">실행 명령 <span className="text-faint">· PowerShell, 포트는 <code>$env:PORT</code></span>
@@ -363,7 +377,8 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
       <p className="mt-2 text-faint">{proposed.seed
         ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</> : '채울 데이터 파일이 없다 — 빈 상태로 찍힌다'}</p>
       {proposed.note && <p className="mt-2 text-wait">{t(proposed.note)}</p>}
-      <Btn className="mt-3" disabled={working || !formed} onClick={() => onShoot(profile)}>이 명령과 목록으로 다시 찍기</Btn>
+      <Btn tone={previews?.fault ? 'primary' : 'plain'} className="mt-3" disabled={working || !formed}
+        onClick={() => onShoot(profile)}>이 명령과 목록으로 다시 찍기</Btn>
     </details>
   </>
 }

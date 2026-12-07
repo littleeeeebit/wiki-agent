@@ -464,7 +464,8 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
               onPinned={() => void api.getChannels().then(onChannels).catch(() => {})}
               onMode={(mode: RefactorMode) => void apply({ refactor_mode: mode })} />
               || active === 'ui' && here && <UiSurvey key={here.repo} repo={here.repo} korean={on} busy={busy}
-                options={options} onOpen={(sid) => { const spec = specs.find((s) => s.id === sid); if (spec) onPlanned(spec) }} />}
+                options={options} onSpecs={onSpecs}
+                onOpen={(sid) => { const spec = specs.find((s) => s.id === sid); if (spec) onPlanned(spec) }} />}
             after={active === 'refactor' && here && <div aria-label="리팩터링 명세" className="space-y-3">
               {specs.filter((s) => s.repo === here.repo && s.refactor?.survey && s.refactor.mode === (here.refactor_mode ?? 'preserve')
                 && !messages.some((m) => m.blocks?.some((b) => b.name === 'spec' && 'id' in b && b.id === s.id)))
@@ -490,7 +491,7 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
                 refactorGeneration={here?.refactor_generation} options={options}
                 onSay={(text) => void send(text)} onSpecs={onSpecs} onStart={start} startChoice={startChoice} />
             ) : undefined}
-            empty={active === 'next' ? propose : active === 'refactor' ? <span /> : undefined}
+            empty={active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
           <Composer busy={busy} onSend={send} seed={typed} />
         </div>

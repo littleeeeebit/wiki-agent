@@ -632,7 +632,12 @@ def shot(w: Worker, run: dict) -> dict:
 
     path, profile = checkout(w, run), run["profile"]
     folder = folder_of(w.repo.name, w.rid)
-    shutil.rmtree(folder, ignore_errors=True)
+    # The pick's previews stay: the diagnosis shows them, and a step back to the pick shows them again.
+    for old in folder.glob("*"):
+        if old.is_file():
+            old.unlink()
+        elif old.name != "previews":
+            shutil.rmtree(old, ignore_errors=True)
     (folder / "shots").mkdir(parents=True)
     screens, kept = [], {}
     focus = picked(run)   # the screens picked at the profile: only they are shot
@@ -695,12 +700,16 @@ def mine(repo: Path, rid: str) -> dict:
 def live(repo: Path, run: dict) -> dict:
     """The run as listed: its worker's live phase, and the state of the task its adopted candidate became."""
 
-    if task := ((run.get("candidates") or {}).get("adopted") or {}).get("task"):
+    adopted = (run.get("candidates") or {}).get("adopted") or {}
+    if task := adopted.get("task"):
         spec = specs.load(repo.name, task) or {}
-        # The states it passed through, for the apply stage's timeline, and its pull request once opened.
+        # The states it passed through, for the apply stage's timeline, and its pull request once opened; once its
+        # merge is being reverted, the revert task's state too.
         run = {**run, "task": spec.get("state", "지워짐"), "worktree": spec.get("worktree", ""),
                "history": [{"ts": h["ts"], "state": h["state"]} for h in spec.get("history", []) if "state" in h],
-               "pr": (spec.get("pr") or {}).get("number")}
+               "pr": (spec.get("pr") or {}).get("number"),
+               **({"reverting": (specs.load(repo.name, adopted["revert"]) or {}).get("state", "지워짐")}
+                  if adopted.get("revert") else {})}
     with _lock:
         w = _workers.get((repo.name, run["id"]))
     return {**run, "live": w.live() or {"phase": w.phase}} if w else run

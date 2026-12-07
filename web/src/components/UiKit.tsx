@@ -136,7 +136,9 @@ function Lightbox({ repo, group, start, width, close }: {
   // PC and phone by name, then any other width the group carries (a broken one), by its number.
   const widths = Object.keys(one.shots).filter((k) => one.shots[k]).map(Number).sort((a, b) => b - a)
     .map((r): [number, string] => [r, RATIOS.find(([x]) => x === r)?.[1] ?? `${r}px`])
-  const src = one.shots[String(w)] ?? Object.values(one.shots).find(Boolean)
+  // A picture without the width picked on the one before shows at its own first width, and says so.
+  const seen = one.shots[String(w)] ? w : widths[0]?.[0] ?? w
+  const src = one.shots[String(seen)]
   const step = (d: number) => setAt((n) => (n + d + group.length) % group.length)
   useEffect(() => {
     if (!box.current || box.current.open) return
@@ -152,7 +154,7 @@ function Lightbox({ repo, group, start, width, close }: {
       <div className="min-w-0"><div className="font-heading text-[14px] font-semibold">{one.title}</div>
         {one.sub && <div className="text-[12px] text-muted-foreground">{one.sub}</div>}</div>
       <span className="grow" />
-      {widths.length > 1 && <Seg label="화면비" value={w} onChange={setW}
+      {widths.length > 1 && <Seg label="화면비" value={seen} onChange={setW}
         options={widths.map(([r, name]) => [r, name.endsWith('px') ? name : `${name} · ${r}`])} />}
       {group.length > 1 && <span className="font-mono text-[11.5px] text-faint">{at + 1} / {group.length}</span>}
       <Btn autoFocus onClick={() => box.current?.close()}>닫기 (Esc)</Btn>
@@ -160,7 +162,7 @@ function Lightbox({ repo, group, start, width, close }: {
     <div className="mt-3 flex items-center gap-2">
       {group.length > 1 && <Btn aria-label="이전 그림" onClick={() => step(-1)}>←</Btn>}
       <div className="flex max-h-[80dvh] min-w-0 flex-1 justify-center overflow-auto">
-        {src && <img src={url(repo, src)} alt={`${one.title} · ${w}px`} className="h-auto max-w-full" />}</div>
+        {src && <img src={url(repo, src)} alt={`${one.title} · ${seen}px`} className="h-auto max-w-full" />}</div>
       {group.length > 1 && <Btn aria-label="다음 그림" onClick={() => step(1)}>→</Btn>}
     </div>
   </dialog>

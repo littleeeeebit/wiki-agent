@@ -263,6 +263,7 @@ function Apply({ run, item, screens, working, onAct, t, onOpen }: {
     { label: merged ? '머지 완료' : state === '머지 가능' || state === '머지 대기' ? state : '머지',
       state: merged ? 'done' : AFTER_REVIEW.test(state) ? 'now' : 'wait', time: hhmm(first(/^머지됨/)) }]
   if (state && !/^(작업 중|PR #|리뷰|고치는 중|머지)/.test(state)) rows.push({ label: state, state: 'now' })   // 멈춤, 정리됨
+  if (run.reverting) rows.push({ label: `머지 되돌리기 · ${run.reverting}`, state: run.reverting === '머지됨' ? 'done' : 'now' })
   const screen = screens[0]
   const view = viewOf(item, screen.name, screen.name)
   const last = item.rounds?.[item.rounds.length - 1]
@@ -274,9 +275,9 @@ function Apply({ run, item, screens, working, onAct, t, onOpen }: {
     <div className={card}>
       <div className={heading}>작업 진행</div>
       <div className="mt-2"><Progress rows={rows} /></div>
-      {adopted.revert && <p className="mt-2 text-muted-foreground">되돌림 작업 <span className="font-mono">{adopted.revert}</span></p>}
       <div className="mt-3 flex flex-wrap gap-2">
-        {onOpen && <Btn tone="primary" onClick={() => onOpen(adopted.task)}>작업 열기</Btn>}
+        {onOpen && <Btn tone="primary" onClick={() => onOpen(adopted.revert ?? adopted.task)}>
+          {adopted.revert ? '되돌림 작업 열기' : '작업 열기'}</Btn>}
         {merged && !adopted.revert && <Btn tone="danger" disabled={working}
           onClick={() => void onAct(`/api/ui/runs/${run.id}/revert`)}>머지 되돌리기</Btn>}
       </div>

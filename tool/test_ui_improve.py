@@ -339,6 +339,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
             "routes": [{"name": "Orders", "path": "/"}, {"name": "Help", "path": "/no-such-page"}]},
             candidates={"screen": "Orders", "depth": "", "identity": "", "items": []})
         run = ui_improve.shot(w, run)
+        assert all(ui_improve.Path(p).is_file() for p in orders["pictures"].values())   # the pick's previews stay
         [screen] = run["screens"]   # only the screen picked at the profile is shot
         assert sorted(map(int, screen["shots"])) == list(ui_improve.WIDTHS)
         assert all(ui_improve.Path(p).is_file() for p in screen["shots"].values())

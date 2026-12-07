@@ -17,13 +17,15 @@ export const broken = (findings: Finding[] = []) =>
   [...new Set(findings.filter((f) => f.tier === 'floor').flatMap((f) => f.widths))].sort((a, b) => a - b)
 
 /** The actions the person kept or let hide, and how many of them a candidate's screens still reach and hid: a
- * dropped one is not reached, a folded one is reached behind its opener. */
+ * dropped one is not reached, a folded one is reached behind its opener. A screen not yet checked (no `fates`)
+ * counts nothing, `all` 0, rather than every action reached. */
 export function reach(run: Run, screens: Screen[], fates: (name: string) => Fates | undefined) {
   const marks = run.candidates?.marks ?? {}
   const kept = screens.flatMap((s) => (s.composition?.actions ?? []).filter((a) => (marks[String(a.id)] ?? 'keep') !== 'drop')
     .map((a) => ({ a, f: fates(s.name) })))
-  return { all: kept.length, reached: kept.filter(({ a, f }) => !f?.dropped.includes(a.do)).length,
-    hidden: kept.filter(({ a, f }) => f?.folded.includes(a.do)).length }
+  if (kept.some(({ f }) => !f)) return { all: 0, reached: 0, hidden: 0 }
+  return { all: kept.length, reached: kept.filter(({ a, f }) => !f!.dropped.includes(a.do)).length,
+    hidden: kept.filter(({ a, f }) => f!.folded.includes(a.do)).length }
 }
 
 /** How a candidate's request is coming along: the code turn, then the shots and the kept check. */
@@ -67,9 +69,11 @@ export function Compare({ run, screens, open, working, go, drop, more, t }: {
     <span className="shrink-0 text-muted-foreground">{label}</span><span className="ml-auto min-w-0 text-right">{value}</span></div>
   const widthLink = (w: number, index: number, shots: Record<string, string>) => <ShotButton key={w} width={w} index={index}
     group={group.map((g, k) => k === index ? { ...g, shots } : g)} link={`${w}px`} className="text-destructive" />
-  // Each column a subgrid over the same rows, so a long line in one column pushes the row down in all of them.
+  // Each column a subgrid over the same ten rows (four heading rows, five figures, the buttons), so a long line in
+  // one column pushes that row down in all of them.
   const column = (key: string, selected: boolean, children: ReactNode) => <section key={key}
-    className={cn(card, 'row-span-6 grid min-w-0 grid-rows-subgrid gap-y-2', selected && 'border-primary ring-1 ring-primary')}>{children}</section>
+    className={cn(card, 'row-span-10 grid min-w-0 grid-rows-subgrid gap-y-0 [&>*:nth-child(-n+4)]:pb-2',
+      selected && 'border-primary ring-1 ring-primary')}>{children}</section>
   return <>
     <div className="flex flex-wrap items-center gap-2">
       {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
@@ -82,10 +86,10 @@ export function Compare({ run, screens, open, working, go, drop, more, t }: {
         <div className="text-muted-foreground">{t(screen.name)}</div>
         <div className="font-mono text-[11.5px] text-faint">{run.base && `기준 커밋 ${run.base.slice(0, 10)}`}</div>
         <ShotButton group={group} index={0} width={width} className={tall} />
-        <div>{cell(ROWS[0], <span className="text-muted-foreground">기준 화면</span>)}{cell(ROWS[1], '—')}{cell(ROWS[2], '—')}
-          {cell(ROWS[3], nowBroken.length ? <span className="text-destructive">✗ {nowBroken.map((w) => widthLink(w, 0, screen.shots))
-            .flatMap((l, k) => k ? [' · ', l] : [l])}</span> : <span className="text-added">✓ 8개 폭 통과</span>)}
-          {cell(ROWS[4], `${total}개 기준 기록`)}</div>
+        {cell(ROWS[0], <span className="text-muted-foreground">기준 화면</span>)}{cell(ROWS[1], '—')}{cell(ROWS[2], '—')}
+        {cell(ROWS[3], nowBroken.length ? <span className="text-destructive">✗ {nowBroken.map((w) => widthLink(w, 0, screen.shots))
+          .flatMap((l, k) => k ? [' · ', l] : [l])}</span> : <span className="text-added">✓ 8개 폭 통과</span>)}
+        {cell(ROWS[4], `${total}개 기준 기록`)}
         <div />
       </>)}
       {items.map((i, k) => {
@@ -96,7 +100,7 @@ export function Compare({ run, screens, open, working, go, drop, more, t }: {
         const fates = view?.fates
         const listed = (names: string[], extra = '') => names.length || extra
           ? <span title={names.map(t).join(', ')}>{names.length} · {[...names.map(t), extra].filter(Boolean).join(', ')}</span> : '0'
-        return column(String(i.id), done && picked?.id === i.id, <>
+        return column(String(i.id), open && done && picked?.id === i.id, <>
           <div className="flex items-start gap-2"><h3 className={cn(heading, 'flex-1')}>후보 {letter(i.id)} · {t(named(i))}</h3>
             {done ? widths.length ? <span className="rounded bg-destructive/15 px-1.5 text-[11.5px] text-destructive">{widths[0]}px 주의</span>
               : <span className="rounded bg-added/15 px-1.5 text-[11.5px] text-added">완료</span>
@@ -108,7 +112,7 @@ export function Compare({ run, screens, open, working, go, drop, more, t }: {
             : <div className={cn('flex flex-col justify-center rounded-md bg-gradient-to-br from-secondary to-background px-4', tall)}>
               <Making item={i} since={run.live?.since} />
               {i.state === 'repair' && !!i.problems?.length && <p className="mt-2 text-[12px] text-wait">{i.problems[0]}</p>}</div>}
-          <div>{done ? <>
+          {done ? <>
             {cell(ROWS[0], <span className="flex items-center gap-2"><span className="h-1.5 w-20 overflow-hidden rounded bg-secondary">
               <span className="block h-full bg-primary" style={{ width: `${shares[k] || 0}%` }} /></span>{measured(shares[k])}</span>)}
             {cell(ROWS[1], fates ? listed(fates.dropped, fates.lines ? `설명 ${fates.lines}줄` : '') : '—')}
@@ -117,9 +121,9 @@ export function Compare({ run, screens, open, working, go, drop, more, t }: {
               .flatMap((l, n) => n ? [' · ', l] : [l])}</span> : <span className="text-added">✓ 8개 폭 통과</span>)}
             {cell(ROWS[4], r.all ? <span className={r.reached === r.all ? 'text-added' : 'text-destructive'}>
               {r.reached === r.all ? '✓' : '✗'} {r.reached}/{r.all} 닿음{r.hidden ? ` (숨김 ${r.hidden} 확인)` : ''}</span> : '—')}
-          </> : ROWS.map((label) => <div key={label}>{cell(label, <span className="text-faint">—</span>)}</div>)}</div>
-          <div className="flex flex-wrap items-center gap-2 pt-1">{open && done && <>
-            {picked?.id === i.id ? <Btn tone="primary" aria-pressed>선택됨</Btn>
+          </> : ROWS.map((label) => <div key={label}>{cell(label, <span className="text-faint">—</span>)}</div>)}
+          <div className="flex flex-wrap items-center gap-2 pt-3">{open && done && <>
+            {picked?.id === i.id ? <span className="rounded-md border border-primary bg-primary/10 px-2.5 py-1 font-medium text-primary">선택됨</span>
               : <Btn disabled={working} onClick={() => setChosen(i.id)}>{letter(i.id)} 선택</Btn>}
             <Btn tone="ghost" disabled={working} onClick={() => hold(`후보 ${letter(i.id)} 버림`, () => drop(i.id))}>버리기</Btn>
           </>}</div>
