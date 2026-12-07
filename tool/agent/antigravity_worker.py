@@ -153,11 +153,7 @@ def launch_inputs(repo, *, check_wiring=True, instructions="", resume_id=None, o
     sid = "S-1-5-21-" + "-".join(str(int.from_bytes(uuid.uuid4().bytes[:4], "little")) for _ in range(4))
     runtime = Path(os.environ["LOCALAPPDATA"]).resolve() / "Temp" / ("wiki-agy-session-" + uuid.uuid4().hex)
     win = leases.win
-    user_profile = Path.home() / relative_profile
-    antigravity_cli.applied(user_profile)   # the CLI rewrites it and drops keys: put back before it is held open
-    with win.handle(user_profile, access=0x80000000, share=1), win.launch_token(sid) as token, win.lifetime() as (name, job):
-        if not antigravity_cli.permissions_match(json.loads(user_profile.read_bytes())):   # changed between the two
-            raise ValueError("Gemini 계정 설정이 방금 다른 프로그램에 의해 바뀌었다 — 다시 보내면 앱이 다시 적용한다")
+    with win.launch_token(sid) as token, win.lifetime() as (name, job):
         win.runtime_directory(runtime, sid)
         with win.handle(runtime, access=0x80) as directory:
             identity = win.file_identity(directory)

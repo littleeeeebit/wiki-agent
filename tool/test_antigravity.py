@@ -11,6 +11,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from email.message import Message
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -91,6 +92,32 @@ def test_workspace_wiring_is_idempotent_and_preserves_unrelated_profiles(tmp_pat
     assert apply.drift(settings, tmp_path, "agy")
     with pytest.raises(ValueError):
         apply.configure({}, None, None, sys.executable, "agy")
+
+
+def test_launch_inputs_uses_private_settings_with_the_user_profile_exclusively_held(acl_fixture, monkeypatch):
+    from agent import antigravity_worker as launcher
+
+    manager, base = acl_fixture
+    wired(base)
+    home = base / "profile"
+    profile = home / ".gemini/antigravity-cli/settings.json"
+    profile.parent.mkdir(parents=True)
+    original = json.dumps({k: v for k, v in antigravity_cli.PERMISSIONS.items()
+                           if k != "enableTerminalSandbox"}).encode("utf-8")
+    profile.write_bytes(original)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(launcher.antigravity_windows, "journal_directory", lambda: manager.directory)
+    monkeypatch.setattr(antigravity_cli, "executable", lambda selected: Path(sys.executable))
+    monkeypatch.setattr(launcher, "ensure_guard", lambda path: path.write_bytes(b"fixture guard"))
+
+    with manager.win.handle(profile, access=0x80000000, share=0):
+        with launcher.launch_inputs(base) as inputs:
+            runtime, env, private_profile = inputs[6:9]
+            assert Path(env["HOME"]) != home
+            assert private_profile == Path(env["HOME"]) / ".gemini/antigravity-cli/settings.json"
+            assert json.loads(private_profile.read_bytes()) == launcher.PRIVATE_SETTINGS
+    assert profile.read_bytes() == original
+    assert not runtime.exists()
 
 
 def test_an_existing_profile_name_is_not_permission_to_overwrite_it(tmp_path):
