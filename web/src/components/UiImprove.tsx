@@ -2,7 +2,8 @@ import { useContext, useEffect, useState } from 'react'
 import { Btn, Zoom } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Toolbar, type Choice } from '@/components/Toolbar'
-import { CandidateList, CandidateStart, ConceptConfirm, DepthPick, Said, namesOf, type Candidates } from '@/components/UiCandidates'
+import { CandidateList, CandidateStart, ConceptConfirm, DepthPick, Said, namesOf, type Action, type Candidates }
+  from '@/components/UiCandidates'
 import { PC, RatioTabs, brokenAt } from '@/components/UiRatio'
 import * as api from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
@@ -18,7 +19,7 @@ type Route = { name: string; path: string; ready?: string; size?: [number, numbe
 type Previews = { screens: { name: string; picture?: string; fault?: string; errors?: string[] }[]; fault: string }
 type Profile = { command: string; seed?: string; routes: Route[]; note: string }
 type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number>
-  composition?: { wrong: boolean; label: string; why: string } }
+  composition?: { wrong: boolean; label: string; why: string; actions?: Action[] } }
 type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
   proposed?: Profile; previews?: Previews; profile?: Profile; screens?: Screen[]; live?: { phase: string }; candidates?: Candidates
   stale?: { tip: string; files: string[] }; task?: string; role?: Choice
@@ -122,7 +123,8 @@ function Report({ run, korean, working, onAct }: {
   const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '', f.label ?? '']),
     run.proposed?.note ?? '', ...(run.proposed?.routes ?? []).map((r) => r.name),
     ...(run.previews?.screens ?? []).flatMap((s) => [s.fault ?? '', ...(s.errors ?? [])]), run.candidates?.identity ?? '', run.candidates?.label ?? '',
-    ...(run.screens ?? []).flatMap((s) => s.composition ? [s.composition.label, s.composition.why] : []),
+    ...(run.screens ?? []).flatMap((s) => s.composition ? [s.composition.label, s.composition.why,
+      ...(s.composition.actions ?? []).map((a) => a.do)] : []),
     ...(run.candidates?.purposes ?? []).map((p) => p.purpose), run.candidates?.hold ?? '',
     ...[...(run.candidates?.concepts ?? []), ...items.flatMap((i) => i.concept ? [i.concept] : [])].flatMap((c) =>
       [c.label, c.line, c.pc, c.phone, ...c.references.map((r) => r.take)]),
@@ -163,8 +165,8 @@ function Report({ run, korean, working, onAct }: {
       <DepthPick screens={chosen} working={working} t={t}
         onPick={(depth) => void onAct(`/api/ui/runs/${run.id}/candidates/depth`, { depth }, 'PUT')} />}
     {run.state === 'waiting' && run.phase === 'presets' && run.candidates?.concepts &&
-      <ConceptConfirm candidates={run.candidates} working={working} t={t}
-        onConfirm={() => void onAct(`/api/ui/runs/${run.id}/candidates/concepts`)} />}
+      <ConceptConfirm candidates={run.candidates} screens={chosen} working={working} t={t}
+        onConfirm={(marks) => void onAct(`/api/ui/runs/${run.id}/candidates/concepts`, marks && { marks })} />}
     {run.candidates && chosen.length > 0 && !!run.candidates.items.length && <CandidateList runId={run.id}
       done={run.state === 'done'} candidates={run.candidates} screens={chosen} working={working}
       onAct={onAct} t={t} korean={korean} stale={run.stale} task={run.task} />}

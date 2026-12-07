@@ -35,7 +35,7 @@ def variant_text(run: dict, screen: dict, item: dict, kept: dict, k: int, made: 
             + ("\n\nThe variants made already, each a different take; make this one clearly unlike them:\n\n"
                + "\n".join(f"{m['k']}. {m['summary']}" for m in made) if made else "")
             + "\n\nChange that element, and only what it needs around it, in the source of this worktree.\n\n"
-            + ui_candidates.held(kept) + "\n\n" + ui_candidates.BLOCK)
+            + ui_candidates.held_each({screen["name"]: kept}, run, [screen]) + "\n\n" + ui_candidates.BLOCK)
 
 
 def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict, dict]:

@@ -49,19 +49,22 @@ def test_a_profile_names_one_command_and_distinct_routes_on_the_apps_own_origin(
 
 
 def test_a_critique_judges_each_screens_composition_and_a_finding_names_a_shot_screen_width_and_tier():
-    names = {"Home"}
-    verdict = [{"screen": "Home", "wrong": True, "label": "Leads with settings", "why": "The orders sit below"}]
+    names = {"Home": [["testid:save", "text:Save"]]}   # each screen's controls by their keys
+    verdict = [{"screen": "Home", "wrong": True, "label": "Leads with settings", "why": "The orders sit below",
+                "actions": [{"do": "Save the order", "keys": ["testid:save"]}]}]
     good = [{"screen": "Home", "width": 1440, "tier": "reflex", "label": "Headings carry a needless eyebrow",
              "what": "Eyebrow over every heading", "fix": "Drop it"}]
     assert ui_critic.critique_shape({"composition": verdict, "findings": good}, names) == (
-        {"Home": {"wrong": True, "label": "Leads with settings", "why": "The orders sit below"}},
+        {"Home": {"wrong": True, "label": "Leads with settings", "why": "The orders sit below",
+                  "actions": [{"id": 1, "do": "Save the order", "keys": ["testid:save"]}]}},
         [{"source": "critic", "tier": "reflex", "screen": "Home", "widths": [1440],
           "label": "Headings carry a needless eyebrow", "what": "Eyebrow over every heading", "fix": "Drop it"}])
     for bad in ({**good[0], "screen": "Nope"}, {**good[0], "width": 1000}, {**good[0], "tier": "high"},
                 {**good[0], "fix": ""}, {**good[0], "label": ""}, {**good[0], "label": "x" * 200}):
         with pytest.raises(ValueError):
             ui_critic.critique_shape({"composition": verdict, "findings": [bad]}, names)
-    for bad in ([], [{**verdict[0], "wrong": "yes"}], [{**verdict[0], "why": ""}], [*verdict, *verdict]):
+    for bad in ([], [{**verdict[0], "wrong": "yes"}], [{**verdict[0], "why": ""}], [*verdict, *verdict],
+                [{**verdict[0], "actions": None}], [{**verdict[0], "actions": [{"do": "Save", "keys": ["#2"]}]}]):
         with pytest.raises(ValueError):   # a verdict for every screen, plainly wrong or not
             ui_critic.critique_shape({"composition": bad, "findings": []}, names)
     with pytest.raises(ValueError):
@@ -296,7 +299,9 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
     def turn(w, run, text, system, where, images=()):
         sent.append(images)
         assert (where / "index.html").is_file() and system == ui_improve.SYSTEM
-        return ('```ui-critique\n{"composition": [{"screen": "Orders", "wrong": true, "label": "c", "why": "y"}], '
+        assert "testid:go · text:Search" in text   # the controls the actions are named by
+        return ('```ui-critique\n{"composition": [{"screen": "Orders", "wrong": true, "label": "c", "why": "y", '
+                '"actions": [{"do": "search", "keys": ["testid:go"]}]}], '
                 '"findings": [{"screen": "Orders", "width": 1440, "tier": "reflex", "label": "l", "what": "w", '
                 '"fix": "f"}]}\n```')
 
@@ -352,7 +357,8 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         ui_improve.removed(repo, "run-0001")
     assert [len(images) for images in sent] == [2, 2]   # 1440 and 375
     assert any(f["source"] == "critic" and f["label"] == "l" for f in run["screens"][0]["findings"])
-    assert run["screens"][0]["composition"] == {"wrong": True, "label": "c", "why": "y"}
+    assert run["screens"][0]["composition"] == {"wrong": True, "label": "c", "why": "y",
+                                                "actions": [{"id": 1, "do": "search", "keys": ["testid:go"]}]}
     assert not (tmp_path / "wt" / "run-0001").exists()
     assert (repo / "web" / "node_modules" / "dep" / "index.js").read_text(encoding="utf-8") == "installed\n"
 

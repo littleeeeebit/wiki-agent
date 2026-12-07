@@ -1,0 +1,91 @@
+"""The `[화면 개선]` kept check by actions (`main/ui_actions.py`): placeless keys, the marks, the builder's folded
+list, and the reach check that clicks a folded action's opener in a real browser."""
+
+import subprocess
+import sys
+
+import pytest
+
+from main import ui_actions, ui_improve
+
+# A menu button that mounts its links only when clicked, a terms link, and a control the project's test names.
+MENU = """<!doctype html><html><body>
+<button aria-label="Menu" onclick="document.getElementById('m').innerHTML = '<a href=&quot;/out&quot;>Sign out</a>'">
+=</button><nav id="m"></nav><a href="/terms">Terms of use</a><button id="hidden-save" style="display:none">Save</button>
+<input name="query" placeholder="Search orders"></body></html>"""
+SERVE = ("import http.server, os\nhttp.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])),"
+         " http.server.SimpleHTTPRequestHandler).serve_forever()\n")
+SIGN_OUT = {"id": 1, "do": "Sign out", "keys": ["href:/out", "text:Sign out"]}
+SAVE = {"id": 2, "do": "Save", "keys": ["id:hidden-save"]}
+SEARCH = {"id": 3, "do": "Search orders", "keys": ["name:query"]}
+
+
+def test_actions_name_known_controls_and_every_action_takes_one_mark():
+    controls = [["label:Menu", "text:="], ["name:query", "placeholder:Search orders"]]
+    assert ui_actions.actions_shape([{"do": "Open the menu", "keys": ["label:Menu"]}], "Home", controls, 4) == [
+        {"id": 4, "do": "Open the menu", "keys": ["label:Menu"]}]
+    for bad in (None, [{"do": "x", "keys": ["#3"]}], [{"do": "x", "keys": []}], [{"do": "", "keys": ["label:Menu"]}]):
+        with pytest.raises(ValueError):   # keys come from the list, never a place among its kind
+            ui_actions.actions_shape(bad, "Home", controls, 1)
+    actions = [SIGN_OUT, SAVE]
+    assert ui_actions.marks_shape({"1": "hide", 2: "keep"}, actions) == {"1": "hide", "2": "keep"}
+    for bad in ({"1": "hide"}, {"1": "hide", "2": "maybe"}, {"1": "hide", "2": "keep", "3": "drop"}):
+        with pytest.raises(ValueError):
+            ui_actions.marks_shape(bad, actions)
+    marks = {"1": "hide", "2": "keep"}
+    assert ui_actions.folded_shape([{"action": 1, "opener": "label:Menu"}], marks) == [
+        {"action": 1, "opener": "label:Menu"}]
+    assert ui_actions.folded_shape(None, marks) == []
+    for bad in ([{"action": 2, "opener": "label:Menu"}],   # only a `hide` action folds
+                [{"action": 1, "opener": "#3"}], [{"action": 1}]):
+        with pytest.raises(ValueError):
+            ui_actions.folded_shape(bad, marks)
+
+
+def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_marks(tmp_path):
+    """The page as a candidate left it: sign out folded behind the menu, save hidden with no opener, the search
+    field in place. The app and the browser are real."""
+
+    from playwright.sync_api import sync_playwright
+
+    (tmp_path / "index.html").write_text(MENU, encoding="utf-8")
+    (tmp_path / "serve.py").write_text(SERVE, encoding="utf-8")
+    route = {"name": "Home", "path": "/"}
+    reach = ui_actions.reacher(["label:Menu", "label:Nothing"], ui_improve.KEPT, ui_improve.settled)
+    with ui_improve.tempfile.TemporaryDirectory() as data, sync_playwright() as p, \
+            ui_improve.oneshot_look.served(tmp_path, f'& "{sys.executable}" serve.py', ui_improve.Path(data)) as url:
+        browser = p.chromium.launch()
+        try:
+            after, _, _ = ui_improve.shoot(browser, url, route, 375, tmp_path / "a.png", reach)
+        finally:
+            browser.close()
+    assert ["label:Menu", "text:="] in [keys for keys, _ in after["elements"]]
+    assert [["id:hidden-save", "text:Save"], False] in after["elements"]   # in the page, not shown
+    assert "href:/out" in after["reached"]["label:Menu"] and after["reached"]["label:Nothing"] is None
+    marks = {"1": "hide", "2": "keep", "3": "keep"}
+    folded = [{"action": 1, "opener": "label:Menu"}]
+    assert ui_actions.missed([SIGN_OUT, SAVE, SEARCH], marks, folded, after, set()) == []
+    # Folded behind a control that is not there, or not said at all: out of reach.
+    assert ui_actions.missed([SIGN_OUT], marks, [{"action": 1, "opener": "label:Nothing"}], after, set()) == [
+        "접은 일 「Sign out」 이(가) `label:Nothing` 를 눌러도 나오지 않는다"]
+    assert "닿을 수 없다" in ui_actions.missed([SIGN_OUT], marks, [], after, set())[0]
+    # A `keep` action gone, a `drop` one gone freely, and a key that stays whatever the marks.
+    gone = {**SEARCH, "keys": ["name:gone"]}
+    assert ui_actions.missed([gone], {"3": "keep"}, [], after, set()) == ["남길 일 「Search orders」 이(가) 페이지에 없다"]
+    assert ui_actions.missed([gone], {"3": "drop"}, [], after, {"href:/terms", "testid:go"}) == [
+        "`testid:go` 이(가) 사라졌다 (표시와 상관없이 남는다)"]
+
+
+def test_test_ids_terms_links_and_what_the_projects_tests_name_stay_whatever_the_marks(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "e2e").mkdir(parents=True)
+    (repo / "src").mkdir()
+    (repo / "e2e" / "home.spec.ts").write_text("await page.fill('[name=query]', 'x')\n", encoding="utf-8")
+    (repo / "src" / "app.ts").write_text("const ok = 'hidden-save'\n", encoding="utf-8")   # source, not a test
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    record = {"elements": [[["testid:go", "text:Search"], True], [["href:/terms", "text:Terms of use"], True],
+                           [["href:/help", "text:Help"], True], [["name:query"], True], [["id:hidden-save"], False]]}
+    stays = ui_actions.queried(repo, {"375": record})
+    assert stays == {"name:query"}
+    assert ui_actions.always(record, stays) == {"testid:go", "href:/terms", "name:query"}

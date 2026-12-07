@@ -181,6 +181,8 @@ def merged(found: list[dict]) -> list[dict]:
 # The key is what finds it — an href, a name, an id, a test id, else its place among its kind — and `filled` is
 # whether its value or text is there. Wording may change; an element gone, or emptied, is lost. Hidden elements
 # count too: a menu folded on a phone is still the page's. `text` is the visible lines, counted, never compared.
+ATTRS = {"testid": "data-testid", "name": "name", "href": "href", "label": "aria-label", "id": "id",
+         "title": "title", "placeholder": "placeholder"}   # a control's keys besides its text
 KEPT = """() => {
   const all = s => [...document.querySelectorAll(s)];
   const said = e => (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\\s+/g, ' ').trim();
@@ -194,9 +196,22 @@ KEPT = """() => {
     testids: all('[data-testid]').map(e => [e.getAttribute('data-testid'), !!said(e)]),
     headings: all('h1, h2, h3, h4, h5, h6').map((e, i) => [key(e, i), !!said(e)]),
     text: [...new Set(lines)].slice(0, 2000),
+    elements: all(CONTROLS).map(e => [[...ATTRS.map(([k, a]) => [k, e.getAttribute(a)]),
+        ['text', (e.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80)]].filter(([, v]) => v)
+        .map(([k, v]) => k + ':' + v), !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'])
+      .filter(([keys]) => keys.length),
   };
-}"""
+}""".replace("CONTROLS", repr("a[href], button, [role=button], [role=link], [role=tab], [role=menuitem], "
+                              "[role=switch], [role=checkbox], input, select, textarea, summary, [data-testid]")) \
+    .replace("ATTRS", repr([list(pair) for pair in ATTRS.items()]))
+# `elements`: each control's keys, never its place (`ui_actions`), and whether it shows.
 KINDS = {"links": "링크", "fields": "입력칸", "buttons": "버튼", "testids": "테스트 id", "headings": "제목"}
+
+
+def counts(record: dict) -> dict[str, int]:
+    """What the card shows of a kept record: how many of each kind, and of the visible lines."""
+
+    return {k: len(record.get(k, [])) for k in (*KINDS, "text")}
 
 
 def lost(before: dict, after: dict) -> list[str]:
@@ -258,10 +273,10 @@ def viewport(route: dict, width: int) -> tuple[int, int]:
     return tuple(route["size"]) if route.get("size") else (width, HEIGHT)
 
 
-def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[dict, list[str], bool]:
+def shoot(browser, url: str, route: dict, width: int, picture: Path, reach=None) -> tuple[dict, list[str], bool]:
     """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
     errors, whether it overflows sideways. A script that throws stops the run: the screen would be shot as
-    something else."""
+    something else. `reach(page, load)` (`ui_actions.reacher`) adds the record's `reached`, after the shot."""
 
     errors: list[str] = []
     width, height = viewport(route, width)
@@ -277,16 +292,21 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path) -> tuple[di
         page.on("requestfailed", lambda r: r.resource_type in DRAWN
                 and errors.append(f"{DRAWN[r.resource_type]}을 불러오지 못했다 ({r.failure}) {r.url[:200]}"))
         page.on("pageerror", lambda e: errors.append(f"페이지 오류 {str(e)[:200]}"))
-        opened = page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
-        if opened is not None and opened.status >= 400:   # the screen itself: `goto` does not throw on a 404 or 500
-            errors.append(f"화면 주소가 응답하지 않았다 ({opened.status}) {opened.url[:200]}")
-        settled(page)
-        if route.get("ready"):
-            readied(page, route)
+        def load() -> None:
+            opened = page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
+            if opened is not None and opened.status >= 400:   # the screen itself: `goto` does not throw on a 404
+                errors.append(f"화면 주소가 응답하지 않았다 ({opened.status}) {opened.url[:200]}")
             settled(page)
+            if route.get("ready"):
+                readied(page, route)
+                settled(page)
+
+        load()
         page.screenshot(path=str(picture), full_page=not route.get("size"))   # a host's window does not scroll
         kept = page.evaluate(KEPT)
         wide = page.evaluate("document.documentElement.scrollWidth") > width
+        if reach:
+            kept["reached"] = reach(page, load)
     finally:
         page.close()
     return kept, list(dict.fromkeys(errors)), wide
@@ -541,10 +561,10 @@ def previewed(w: Worker, run: dict) -> dict:
 
 @contextlib.contextmanager
 def opened(w: Worker, path: Path, profile: dict):
-    """`launched`, yielding `take(route, picture)`, which shoots one route at every width."""
+    """`launched`, yielding `take(route, picture, reach=None)`, which shoots one route at every width."""
 
     with launched(w, path, profile) as (browser, url):
-        yield lambda route, picture: taken(w, browser, url, path, route, picture)
+        yield lambda route, picture, reach=None: taken(w, browser, url, path, route, picture, reach)
 
 
 @contextlib.contextmanager
@@ -568,7 +588,7 @@ def launched(w: Worker, path: Path, profile: dict):
         raise refactor.Stop("cancelled" if w.halt.is_set() else "app", str(exc)) from exc
 
 
-def taken(w: Worker, browser, url: str, path: Path, route: dict, picture) -> tuple[dict, list[dict], dict]:
+def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=None) -> tuple[dict, list[dict], dict]:
     """One route at every width: `(shots, findings, kept)`, the shots at `picture(width)`, the kept record by width,
     the page's own findings and `impeccable detect`'s."""
 
@@ -580,7 +600,7 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture) -> tup
             shots[str(width)], kept[str(width)] = shots[str(WIDTHS[0])], kept[str(WIDTHS[0])]
             continue
         w.phase = f"shoot {route['path']} {width}"
-        record, errors, wide = shoot(browser, url, route, width, picture(width))
+        record, errors, wide = shoot(browser, url, route, width, picture(width), reach)
         shots[str(width)], kept[str(width)] = str(picture(width)), record
         found += [{"source": "page", "tier": "floor", "what": e, "widths": [width]} for e in errors]
         if wide:
@@ -607,7 +627,7 @@ def shot(w: Worker, run: dict) -> dict:
                 continue
             shots, found, kept[route["name"]] = take(route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png")
             at = kept[route["name"]][str(KEPT_AT)]
-            screens.append({**route, "shots": shots, "findings": found, "kept": {k: len(v) for k, v in at.items()}})
+            screens.append({**route, "shots": shots, "findings": found, "kept": counts(at)})
     improvement.atomic(folder / "kept.json", kept)
     return w.note(screens=screens, phase="critique")
 
