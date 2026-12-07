@@ -154,7 +154,15 @@ script drives, so the window shows what the script does.
    judged in the server's own measurement. Together they reach every outside
    call of the design
    (`calls`), so a real Google sign-in or a real live broadcast is in the
-   measurement, not beside it. Set `"clips": true` whenever the product makes
+   measurement, not beside it. Only when the approved design explicitly omits
+   an outside call from live measurement (for example, an optional paid
+   provider excluded by an approved requirement/assumption while the default
+   provider is measured live), declare it under top-level `excluded_calls`:
+   `[{"call": "X2", "basis": ["R4", "A2"], "why": "<Korean>", "checked_by":
+   "<Korean>"}]` naming the outside ID, approved requirement/assumption IDs,
+   why live calls are excluded, and how it is verified instead (such as a
+   contract test). Every other outside call must stay in `metrics[*].calls`;
+   never fabricate `calls`. Set `"clips": true` whenever the product makes
    something a person hears or sees. A bound on time is a metric only where
    a requirement states that time; never invent one. A metric measures the
    whole output, never a sample of its first minutes.
