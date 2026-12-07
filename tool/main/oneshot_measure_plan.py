@@ -107,7 +107,9 @@ def checked(value, spec: dict, path: Path) -> dict:
     if not all(isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids) for ids in serving):
         raise ValueError("during 의 단계마다 `metrics` 에 그 단계가 있어야 잴 수 있는 측정값 id 를 적는다")
     reqs = {str(r["id"]) for r in spec.get("requirements") or []}
-    calls = {x["id"] for x in (o.get("design") or {}).get("outside") or []}
+    design = o.get("design") or {}
+    calls = {str(x["id"]) for x in design.get("outside") or []}
+    basis_ids = reqs | {str(a["id"]) for a in design.get("assumptions") or []}
     metrics, covered = [], set()
     for n, m in enumerate(value.get("metrics") or []):
         where = f"metrics[{n}]"
@@ -139,8 +141,11 @@ def checked(value, spec: dict, path: Path) -> dict:
         raise ValueError(f"during 단계가 적은 측정값 {', '.join(stray)} 은 person: true 인 측정값이 아니다")
     if unserved := sorted(person - {i for ids in serving for i in ids}):
         raise ValueError(f"person: true 인 측정값 {', '.join(unserved)} 을 재게 하는 during 단계가 없다")
-    if missing := sorted(calls - covered):
-        raise ValueError(f"실측이 닿지 않는 바깥 호출이 있다: {', '.join(missing)} — 측정값의 `calls` 에 넣어 진짜로 부른다")
+    excluded_calls = excluded_calls_of(value.get("excluded_calls"), calls, covered, basis_ids)
+    excluded = {e["call"] for e in excluded_calls}
+    if missing := sorted(calls - covered - excluded):
+        raise ValueError(f"실측이 닿지 않는 바깥 호출이 있다: {', '.join(missing)} — 측정값의 `calls` 에 넣어 진짜로 부르거나, "
+                         "승인 설계 근거가 있으면 `excluded_calls` 에 적는다")
     episodes = episodes_of(value.get("episodes"), [m["id"] for m in metrics])
     if missing := set(oneshot_build.deferred(o).values()) - {e["id"] for e in episodes}:
         raise ValueError("실측 후 계약 검사에 필요한 에피소드가 없다: " + ", ".join(sorted(missing)))
@@ -175,7 +180,41 @@ def checked(value, spec: dict, path: Path) -> dict:
         listen = listened(common, bool(value.get("clips")), inputs)
     return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
+            **({"excluded_calls": excluded_calls} if excluded_calls else {}),
             **({"listen": listen} if listen else {})}
+
+
+def excluded_calls_of(value, calls: set[str], covered: set[str], basis_ids: set[str]) -> list[dict]:
+    """Optional design-backed outside-call exclusions (`excluded_calls`), never bypassing unbacked or undeclared calls."""
+
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("`excluded_calls` 는 승인 설계 근거로 실측에서 제외하는 바깥 호출의 목록이다")
+    out, seen = [], set()
+    for n, item in enumerate(value):
+        where = f"excluded_calls[{n}]"
+        if not isinstance(item, dict) or set(item) - {"call", "basis", "why", "checked_by"}:
+            raise ValueError(f"{where}: `call`, `basis`, `why`, `checked_by` 를 담은 객체다")
+        call = item.get("call")
+        if not isinstance(call, str) or call not in calls:
+            raise ValueError(f"{where}: `call` 은 설계의 바깥 호출 번호(X1 …)다")
+        if call in seen:
+            raise ValueError(f"{where} {call}: 같은 바깥 호출을 중복해서 제외할 수 없다")
+        if call in covered:
+            raise ValueError(f"{where} {call}: 이미 `metrics[*].calls` 에 포함된 호출은 `excluded_calls` 에 적지 않는다")
+        basis = item.get("basis")
+        if not isinstance(basis, list) or not basis or not all(isinstance(b, str) and b in basis_ids for b in basis):
+            raise ValueError(f"{where} {call}: `basis` 는 승인 설계의 요구·가정 번호(R·A) 목록이다")
+        why, checked_by = item.get("why"), item.get("checked_by")
+        if not isinstance(why, str) or not why.strip() or len(why) > 500:
+            raise ValueError(f"{where} {call}: `why` 에 비실측 사유를 적는다")
+        if not isinstance(checked_by, str) or not checked_by.strip() or len(checked_by) > 500:
+            raise ValueError(f"{where} {call}: `checked_by` 에 대체 확인 경로(예: 계약 테스트 T4)를 적는다")
+        seen.add(call)
+        out.append({"call": call, "basis": list(basis), "why": " ".join(why.split()),
+                    "checked_by": " ".join(checked_by.split())})
+    return out
 
 
 def listened(value, clips: bool, inputs: list[dict], episodic: bool = False) -> dict | None:
