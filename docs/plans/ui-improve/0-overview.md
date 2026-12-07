@@ -128,7 +128,7 @@ in the floor tier.
 | 9 | Kept by actions | The actions per screen with their marks, confirmed by the person; keys without places; the reach check that clicks a folded action's opener | Done — #546 (4ed396f0) |
 | 10 | The tab rebuilt | One screen per stage of the five in "Order the person sees", as in the mockups (the live frame belongs to refine); how much changed, what was dropped and what was folded on the card's front; a right-click on an element of the after picture or the live frame, a list-like run asked for whole | Done — #548 (b1eaa1ad) |
 | 11 | The rebuilt mockups | Every stage as the rebuilt mockups, on the run's own records: when each phase began, PC and phone pictures at the pick, where each action sits now, the adopted task's states and pull request; one question back; the pick shot again with a corrected command | Done — #550 (2f8e633e) |
-| 12 | The mockups' new decisions | Impeccable findings on the cards before the pick; correcting a purpose line; adding a reference site; mixing two candidates; taking one part of another candidate into this one; three variants of a whole list in the live frame; a `move` direction for live variants | In progress — `tool/main/ui_hand.py`, the preview in `tool/main/ui_steps.py`, `ui_refine.take_of` |
+| 12 | The mockups' new decisions | Impeccable findings on the cards before the pick; correcting a purpose line; adding a reference site; mixing two candidates; taking one part of another candidate into this one; three variants of a whole list in the live frame; a `move` direction for live variants | Done — #552 (1c0fb941) |
 
 ## Reused and added
 
