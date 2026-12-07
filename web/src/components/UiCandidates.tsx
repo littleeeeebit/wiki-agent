@@ -235,7 +235,7 @@ function CandidateCard({ item, runId, screens, t, open, working, live, onLive, a
   const [width, setWidth] = useState(PC)
   const [pins, setPins] = useState<Pin[]>([])
   const [targets, setTargets] = useState<Target[]>([])
-  const [menu, setMenu] = useState<{ at: { x: number; y: number }; found: Found | null; pin?: Pin } | null>(null)
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; found?: Found | null; pin?: Pin } | null>(null)
   const image = useImage()
   const repo = useContext(PictureRoot)
   const rounds = item.rounds ?? []
@@ -259,10 +259,10 @@ function CandidateCard({ item, runId, screens, t, open, working, live, onLive, a
   // recorded element, or a shot from before the boxes, offers only the pin.
   const menuOn = (pin: Pin, at: { x: number; y: number }) => {
     const query = new URLSearchParams({ path: pin.side === 'after' ? pair[1][2] ?? '' : '', x: String(pin.x), y: String(pin.y) })
-    setMenu({ at, found: null, pin })
+    setMenu({ at, pin })
     void api.get(`/api/ui/runs/${runId}/element?${query}`, repo ?? undefined)
       .then((r) => r.ok ? r.json() as Promise<Found> : null).catch(() => null)
-      .then((found) => found && setMenu((m) => m?.pin === pin ? { ...m, found } : m))
+      .then((found) => setMenu((m) => m?.pin === pin ? { ...m, found } : m))
   }
   const pictured = ([side, label, src]: (typeof pair)[number]) => pinning
     ? <PinBoard src={src} alt={`${many ? `${screen.name} ` : ''}${label} · ${width}px`} side={side} width={width}

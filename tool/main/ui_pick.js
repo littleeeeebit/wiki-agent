@@ -20,7 +20,7 @@
       parts.unshift(tag + classes + (same.length > 1 ? `:nth-of-type(${same.indexOf(el) + 1})` : ''))
       el = el.parentElement
     }
-    return parts.join(' > ')
+    return parts.join(' > ') || 'body'   // the body itself, right-clicked where nothing else is
   }
   // The run an element sits in: itself or a near ancestor with three or more siblings of the same tag and classes
   // (rows of a list, buttons of a group), and a selector that finds every member.

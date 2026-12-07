@@ -757,8 +757,8 @@ def more(rid: str) -> dict:
         if not c or not c["items"]:
             raise HTTPException(409, "먼저 후보를 만든다")
         item = {"id": len(c["items"]) + 1, "preset": "concept", "brief": "", "state": "queued", "repairs": 0}
-        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
-                                candidates={**c, "items": [*c["items"], item]})
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,   # back to comparing
+                                candidates={**c, "focus": None, "items": [*c["items"], item]})
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
 

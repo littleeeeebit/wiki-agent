@@ -41,10 +41,12 @@ BOXES = """() => {
 def boxed(page, picture: Path) -> None:
     """The page's element boxes beside `picture`; a page that refuses the picker script keeps none."""
 
+    # Run through the browser's own evaluation, not an inline script tag: a page's content policy refuses a tag, and
+    # says so as a console error the shot would record as the page's own.
     try:
-        page.add_script_tag(content=PICK.read_text(encoding="utf-8"))
+        page.evaluate("() => {\n" + PICK.read_text(encoding="utf-8") + "\n}")
         boxes = page.evaluate(BOXES)
-    except Exception:   # a content policy that blocks inline scripts: right-click falls back to a pin  # noqa: BLE001
+    except Exception:   # a page that navigated away or closed meanwhile: right-click falls back to a pin  # noqa: BLE001
         return
     picture.with_suffix(".boxes.json").write_text(json.dumps(boxes, ensure_ascii=False), encoding="utf-8")
 
@@ -74,12 +76,14 @@ def under(picture: Path, x: float, y: float) -> dict | None:
 
 
 def fates(actions: list[dict], folded: list[dict], before: dict, after: dict) -> dict:
-    """What a round did to a screen, at PC and phone width: the actions it dropped (on neither), the ones it folded
-    (named in `folded`, or hidden at either), and how many fewer lines of text it shows at PC."""
+    """What a round did to a screen, at PC and phone width: the actions it dropped (on neither, nor behind an opener),
+    the ones it folded (named in `folded`, or hidden at either), and how many fewer lines of text it shows at PC."""
 
     tucked = {f["action"] for f in folded}
     records = [after[str(w)] for w in ui_improve.SEEN]
-    keys = [{k for ks, _ in r.get("elements", []) for k in ks} for r in records]
+    # A folded action's controls may mount only once its opener is clicked: what the reach check found counts.
+    keys = [{k for ks, _ in r.get("elements", []) for k in ks}
+            | {k for shown in (r.get("reached") or {}).values() for k in shown or ()} for r in records]
     shown = [{k for ks, s in r.get("elements", []) if s for k in ks} for r in records]
     dropped, hidden = [], []
     for a in actions:
@@ -155,7 +159,7 @@ def focused(rid: str, body: Focus) -> dict:
     with ui_improve._files:
         run = ui_improve.mine(repo, rid)
         c = run.get("candidates") or {}
-        if run["state"] != "done" or c.get("adopted"):
+        if run["state"] != "done" or not c.get("items") or c.get("adopted"):
             raise HTTPException(409, "후보를 다 만든 뒤, 채택하기 전에만 고른다")
         if body.id is not None and not any(i["id"] == body.id and i["state"] == "done" for i in c.get("items", [])):
             raise HTTPException(409, "다 만들어진 후보만 고른다")

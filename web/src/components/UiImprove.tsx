@@ -39,8 +39,8 @@ const STEPS = ['화면', '방향', '비교', '다듬기', '적용']
  * refining the one picked, and applying it. */
 function stepOf(run: Run): number {
   if (run.candidates?.adopted) return 4
-  if (!run.candidates || ['base', 'profile', 'confirm'].includes(run.phase)) return 0
-  if (['shoot', 'critique', 'depth', 'identity', 'presets'].includes(run.phase)) return 1
+  if (!run.candidates || ['base', 'profile', 'preview', 'confirm', 'shoot', 'critique'].includes(run.phase)) return 0
+  if (['depth', 'identity', 'presets'].includes(run.phase)) return 1
   return run.candidates.focus != null ? 3 : 2
 }
 

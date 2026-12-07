@@ -242,9 +242,10 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_asks_for_another
         assert [s["name"] for s in ui_candidates.screens_of(got)] == ["Band", "Home"]
         assert web.post(url, json={"screen": "Home"}).status_code == 409   # still building
         ui_improve.update(repo.name, "run-0001", state="done", phase="done", candidates={
-            **got["candidates"], "items": [{"id": 1, "preset": "hierarchy", "state": "done"}]})
+            **got["candidates"], "items": [{"id": 1, "preset": "hierarchy", "state": "done"}], "focus": 1})
         assert web.post(url, json={"screen": "Home"}).status_code == 409   # one set a diagnosis
         more = web.post(url + "/more").json()
+        assert more["candidates"]["focus"] is None   # refining one, another concept goes back to comparing
         assert more["phase"] == "build" and more["candidates"]["items"][-1]["preset"] == "concept"
         assert "different from every earlier candidate" in ui_candidates.aim(more["candidates"]["items"][-1])
         assert launch.call_count == 2

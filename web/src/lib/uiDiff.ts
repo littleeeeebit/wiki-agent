@@ -51,7 +51,7 @@ export async function changed(a: string, b: string): Promise<number> {
   return Math.round(differ / (rows * WIDTH) * 100)
 }
 
-/** `changed` for each pair of picture addresses, `null` until measured or where either is missing or broken. */
+/** `changed` for each pair of picture addresses: `null` until measured, `NaN` where either is missing or broken. */
 export function useChanged(pairs: [string | undefined, string | undefined][]): (number | null)[] {
   const key = JSON.stringify(pairs)
   const [found, setFound] = useState<Record<string, number>>({})
@@ -59,9 +59,10 @@ export function useChanged(pairs: [string | undefined, string | undefined][]): (
     let stale = false
     for (const [a, b] of JSON.parse(key) as [string | undefined, string | undefined][]) {
       if (!a || !b) continue
-      changed(a, b).then((share) => { if (!stale) setFound((f) => ({ ...f, [`${a}|${b}`]: share })) }, () => {})
+      const put = (share: number) => { if (!stale) setFound((f) => ({ ...f, [`${a}|${b}`]: share })) }
+      changed(a, b).then(put, () => put(NaN))
     }
     return () => { stale = true }
   }, [key])
-  return pairs.map(([a, b]) => a && b ? found[`${a}|${b}`] ?? null : null)
+  return pairs.map(([a, b]) => a && b ? found[`${a}|${b}`] ?? null : NaN)
 }

@@ -9,6 +9,9 @@ type Screen = { name: string; path: string; shots: Record<string, string>; size?
 
 const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
 
+/** A `useChanged` share as read: still measuring, unmeasurable (a picture missing or broken), or the percentage. */
+const measured = (share: number | null) => share === null ? '재는 중' : Number.isNaN(share) ? '잴 수 없음' : `${share}%`
+
 /** How much a candidate changed and what it left out: the card's front, in compare and in refine. */
 export function Stats({ share, fates, apart, t }: {
   share: number | null; fates?: Fates; apart?: number | null; t: (s: string) => string
@@ -17,15 +20,15 @@ export function Stats({ share, fates, apart, t }: {
   return <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
     <dt>바뀐 정도</dt><dd className="flex items-center gap-2">
       <span className="h-1.5 w-24 overflow-hidden rounded bg-secondary"><span className="block h-full bg-primary"
-        style={{ width: `${share ?? 0}%` }} /></span>
-      <b className="text-foreground">{share === null ? '재는 중' : `${share}%`}</b></dd>
+        style={{ width: `${share || 0}%` }} /></span>
+      <b className="text-foreground">{measured(share)}</b></dd>
     {fates && <>
       <dt>뺀 것</dt><dd><b className="text-foreground">{fates.dropped.length}</b>{listed(fates.dropped)}
         {fates.lines > 0 && ` · 글 ${fates.lines}줄`}</dd>
       <dt>한 단계 안으로</dt><dd><b className="text-foreground">{fates.folded.length}</b>{listed(fates.folded)}</dd>
     </>}
     {apart !== undefined && <><dt>다른 후보와 다른 정도</dt>
-      <dd><b className="text-foreground">{apart === null ? '재는 중' : `${apart}%`}</b></dd></>}
+      <dd><b className="text-foreground">{measured(apart)}</b></dd></>}
   </dl>
 }
 
@@ -72,7 +75,7 @@ export function Compare({ candidates, screens, open, working, go, drop, t }: {
         const view = after(i)
         return <section key={i.id} aria-label={`후보 ${i.id}`} className="min-w-0">
           <h4 className="font-heading text-[13px] font-semibold">후보 {i.id} · {t(named(i))}</h4>
-          <p className="mb-2 min-h-8 text-muted-foreground">{t(i.concept?.line ?? i.label ?? '')}</p>
+          <p className="mb-2 min-h-8 text-muted-foreground">{t(i.label || i.concept?.label || '')}</p>
           {i.state !== 'done' ? <p role="status" className="text-muted-foreground">{STATE[i.state]}…</p> : <>
             {shot(image(view?.shots?.[String(width)]), `후보 ${i.id} 후`)}
             <Stats share={shares[k]} fates={view?.fates} t={t}
@@ -90,16 +93,19 @@ export function Compare({ candidates, screens, open, working, go, drop, t }: {
 
 /** What a right-click offers: the element's whole run when it has one, the element alone, or a pin in its place. */
 export function TargetMenu({ at, found, onTarget, onPin, close }: {
-  at: { x: number; y: number }; found: Found | null; onTarget: (whole: boolean) => void; onPin?: () => void
-  close: () => void
+  at: { x: number; y: number }; found?: Found | null   // undefined while the server is still looking
+  onTarget: (whole: boolean) => void; onPin?: () => void; close: () => void
 }) {
   const item = 'flex w-full justify-between gap-3 rounded px-2.5 py-1.5 text-left hover:bg-secondary'
+  // Kept inside the window: a click near the right or bottom edge opens the menu leftward or upward of it.
+  const place = { left: Math.max(0, Math.min(at.x, window.innerWidth - 280)), top: Math.max(0, Math.min(at.y, window.innerHeight - 150)) }
   return <>
     <div className="fixed inset-0 z-40" onClick={close} onContextMenu={(e) => { e.preventDefault(); close() }} />
-    <div role="menu" aria-label="우클릭 메뉴" style={{ left: at.x, top: at.y }}
+    <div role="menu" aria-label="우클릭 메뉴" style={place}
       className="fixed z-50 min-w-60 rounded-md border border-border bg-popover p-1 text-[12.5px] shadow-lg">
       <div className="border-b border-border px-2.5 py-1.5 text-[11px] text-faint">
-        {found ? <>우클릭 · &lt;{found.tag}&gt; {found.text.slice(0, 40)}</> : '이 자리에서 요소를 찾지 못했다'}</div>
+        {found ? <>우클릭 · &lt;{found.tag}&gt; {found.text.slice(0, 40)}</>
+          : found === undefined ? '요소 찾는 중…' : '이 자리에서 요소를 찾지 못했다'}</div>
       {found?.run && <button type="button" role="menuitem" className={item} onClick={() => onTarget(true)}>
         이 목록 전체 고치기 <span className="text-faint">같은 모양 {found.run.count}개 함께</span></button>}
       {found && <button type="button" role="menuitem" className={item} onClick={() => onTarget(false)}>

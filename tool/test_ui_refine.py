@@ -11,8 +11,9 @@ import pytest
 from main import ui_improve, ui_refine
 from test_ui_actions import SERVE
 
-# Four like rows, one row of another class, and a lone button.
-LIST = """<!doctype html><html><body style="margin:0">
+# Four like rows, one row of another class, and a lone button, under a policy that refuses inline scripts.
+LIST = """<!doctype html><html><head>
+<meta http-equiv="Content-Security-Policy" content="script-src 'self'"></head><body style="margin:0">
 <ul id="orders" style="margin:0;padding:0">
 <li class="row"><span>Order 1</span></li><li class="row"><span>Order 2</span></li>
 <li class="row"><span>Order 3</span></li><li class="row"><span>Order 4</span></li>
@@ -31,8 +32,13 @@ def test_a_shot_keeps_its_boxes_and_a_right_click_finds_the_element_and_its_run(
             ui_improve.oneshot_look.served(tmp_path, f'& "{sys.executable}" serve.py', ui_improve.Path(data)) as url:
         browser = p.chromium.launch()
         try:
-            ui_improve.shoot(browser, url, {"name": "Home", "path": "/"}, 375, tmp_path / "375.png")
+            _, errors, _ = ui_improve.shoot(browser, url, {"name": "Home", "path": "/"}, 375, tmp_path / "375.png")
+            assert errors == []   # the boxes are read past the page's policy, and nothing is said in its console
             ui_improve.shoot(browser, url, {"name": "Home", "path": "/"}, 768, tmp_path / "768.png")
+            page = browser.new_page()
+            page.goto(url + "/")
+            page.evaluate("() => {\n" + ui_refine.PICK.read_text(encoding="utf-8") + "\n}")
+            assert page.evaluate("window.__uiPath(document.body)") == "body"   # empty space has a selector too
         finally:
             browser.close()
     assert not (tmp_path / "768.boxes.json").exists()   # only the two widths a person sees keep them
@@ -57,6 +63,10 @@ def test_fates_name_what_a_round_dropped_and_folded():
     got = ui_refine.fates(actions, [{"action": 2, "opener": "label:Menu"}], before, {"1440": shown, "375": phone})
     # Sign out is on neither width; search is named folded; export is hidden at both; save is hidden on the phone.
     assert got == {"dropped": ["Sign out"], "folded": ["Search", "Export", "Save"], "lines": 2}
+    # Sign out mounted only once the menu is clicked: folded, not dropped.
+    reached = {**shown, "reached": {"label:Menu": ["href:/out", "text:Sign out"]}}
+    assert ui_refine.fates(actions[:1], [{"action": 1, "opener": "label:Menu"}], before,
+                           {"1440": reached, "375": {**phone, "reached": reached["reached"]}})["folded"] == ["Sign out"]
     screens = [{"name": "Home", "composition": {"actions": actions}}]
     after = {"Home": ({}, [], {"1440": shown, "375": phone})}
     assert ui_refine.fated(screens, {"marks": {}}, [], {"Home": before}, after)["Home"]["dropped"] == ["Sign out"]
@@ -96,6 +106,9 @@ def test_the_element_route_reads_only_the_runs_own_pictures_and_focus_opens_one_
     outside = tmp_path / "other.png"
     outside.write_bytes(picture.read_bytes())
     with patch.object(ui_refine, "current_repo", return_value=repo), patch.object(ui_improve, "RUNS", tmp_path / "runs"):
+        ui_improve.improvement.atomic(ui_improve.file_of("proj", "run-0001"), {**run, "candidates": None})
+        with pytest.raises(ui_refine.HTTPException):   # a diagnosis with no candidates yet has none to open
+            ui_refine.focused("run-0001", ui_refine.Focus(id=None))
         ui_improve.improvement.atomic(ui_improve.file_of("proj", "run-0001"), run)
         assert ui_refine.element("run-0001", str(picture), 0.15, 0.075)["selector"] == "a#x"
         assert ui_refine.element("run-0001", str(picture), 0.9, 0.9)["tag"] == "body"
