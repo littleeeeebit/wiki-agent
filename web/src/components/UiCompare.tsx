@@ -1,116 +1,174 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
-import { STATE, named, viewOf, type Candidates, type Fates, type Item } from '@/components/UiCandidates'
-import { RATIOS, PC } from '@/components/UiRatio'
+import { Said, letter, named, site, viewOf, type Fates, type Item } from '@/components/UiCandidates'
+import type { Run, Screen } from '@/components/UiImprove'
+import { Progress, RatioSeg, Seg, ShotButton, Spinner, card, clock, heading, useGrace, useNow, type Shot } from '@/components/UiKit'
+import { PC } from '@/components/UiRatio'
 import { useChanged, useImage, type Found, type Target } from '@/lib/uiDiff'
 import { cn } from '@/lib/utils'
 
-type Screen = { name: string; path: string; shots: Record<string, string>; size?: [number, number] }
-
-const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
+type Finding = { tier: string; widths: number[]; label?: string; what: string }
 
 /** A `useChanged` share as read: still measuring, unmeasurable (a picture missing or broken), or the percentage. */
-const measured = (share: number | null) => share === null ? '재는 중' : Number.isNaN(share) ? '잴 수 없음' : `${share}%`
+export const measured = (share: number | null) => share === null ? '재는 중' : Number.isNaN(share) ? '잴 수 없음' : `${share}%`
 
-/** How much a candidate changed and what it left out: the card's front, in compare and in refine. */
-export function Stats({ share, fates, apart, t }: {
-  share: number | null; fates?: Fates; apart?: number | null; t: (s: string) => string
-}) {
-  const listed = (names: string[]) => names.length ? ` · ${names.map(t).join(', ')}` : ''
-  return <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
-    <dt>바뀐 정도</dt><dd className="flex items-center gap-2">
-      <span className="h-1.5 w-24 overflow-hidden rounded bg-secondary"><span className="block h-full bg-primary"
-        style={{ width: `${share || 0}%` }} /></span>
-      <b className="text-foreground">{measured(share)}</b></dd>
-    {fates && <>
-      <dt>뺀 것</dt><dd><b className="text-foreground">{fates.dropped.length}</b>{listed(fates.dropped)}
-        {fates.lines > 0 && ` · 글 ${fates.lines}줄`}</dd>
-      <dt>한 단계 안으로</dt><dd><b className="text-foreground">{fates.folded.length}</b>{listed(fates.folded)}</dd>
-    </>}
-    {apart !== undefined && <><dt>다른 후보와 다른 정도</dt>
-      <dd><b className="text-foreground">{measured(apart)}</b></dd></>}
-  </dl>
+/** The widths a picture's floor findings break at, smallest first. */
+export const broken = (findings: Finding[] = []) =>
+  [...new Set(findings.filter((f) => f.tier === 'floor').flatMap((f) => f.widths))].sort((a, b) => a - b)
+
+/** The actions the person kept or let hide, and how many of them a candidate's screens still reach and hid: a
+ * dropped one is not reached, a folded one is reached behind its opener. */
+export function reach(run: Run, screens: Screen[], fates: (name: string) => Fates | undefined) {
+  const marks = run.candidates?.marks ?? {}
+  const kept = screens.flatMap((s) => (s.composition?.actions ?? []).filter((a) => (marks[String(a.id)] ?? 'keep') !== 'drop')
+    .map((a) => ({ a, f: fates(s.name) })))
+  return { all: kept.length, reached: kept.filter(({ a, f }) => !f?.dropped.includes(a.do)).length,
+    hidden: kept.filter(({ a, f }) => f?.folded.includes(a.do)).length }
 }
 
-/** The compare stage: the screen now and every candidate side by side at PC or phone, each with its front and the
- * button that opens it to refine. */
-export function Compare({ candidates, screens, open, working, go, drop, t }: {
-  candidates: Candidates; screens: Screen[]; open: boolean; working: boolean
-  go: (id: number) => void; drop: (id: number) => void; t: (s: string) => string
+/** How a candidate's request is coming along: the code turn, then the shots and the kept check. */
+export function Making({ item, since }: { item: Item; since?: number }) {
+  const now = useNow(since !== undefined)
+  const coding = ['queued', 'revise', 'repair', 'restore', 'rebuild', 'variants'].includes(item.state)
+  return <Progress rows={[
+    { label: item.state === 'repair' ? `다시 고치기 (${item.repairs}번째)` : '코드 고치기', state: coding ? 'now' : 'done',
+      time: coding && since !== undefined ? clock(Math.max(0, now - since)) : undefined },
+    { label: '8개 폭 촬영 · 지킬 것 확인', state: coding ? 'wait' : 'now' }]} />
+}
+
+const ROWS = ['바뀐 정도', '뺀 것', '접은 것', '폭 검사', '할 수 있는 일']
+
+/** The compare stage: the screen now and every candidate in columns on one grid, every row lined up across them —
+ * the picture, then how much it changed, what it left out, the widths it broke and the actions it reaches. */
+export function Compare({ run, screens, open, working, go, drop, more, t }: {
+  run: Run; screens: Screen[]; open: boolean; working: boolean
+  go: (id: number) => void; drop: (id: number) => void; more: () => void; t: (s: string) => string
 }) {
   const image = useImage()
+  const c = run.candidates!
   const [width, setWidth] = useState(PC)
   const [at, setAt] = useState(0)
   const screen = screens[Math.min(at, screens.length - 1)]
-  const items = candidates.items.filter((i) => i.state !== 'dropped')
+  const items = c.items.filter((i) => i.state !== 'dropped')
+  const built = items.filter((i) => i.state === 'done')
+  const [chosen, setChosen] = useState<number | null>(null)
+  const picked = built.find((i) => i.id === chosen) ?? built[0]
+  const [hold, toast] = useGrace()
   const after = (i: Item) => viewOf(i, screen.name, screens[0].name)
   const before = image(screen.shots[String(width)])
-  const built = items.filter((i) => i.state === 'done')
-  const pairs: [string | undefined, string | undefined][] = items.map((i) => [before, image(after(i)?.shots?.[String(width)])])
-  if (built.length === 2) pairs.push(built.map((i) => image(after(i)?.shots?.[String(width)])) as [string, string])
-  const shares = useChanged(pairs)
-  const shot = (src: string | undefined, alt: string) => src
-    ? <img src={src} alt={alt} loading="lazy" className="block max-h-[640px] w-full rounded-md border border-border bg-background object-contain object-top" />
-    : <p className="text-faint">찍은 그림이 없다</p>
-  const tab = (on: boolean, label: string, onClick: () => void) => <button key={label} type="button" role="tab"
-    aria-selected={on} onClick={onClick} className={cn('rounded-md border px-2.5 py-1 text-[12px]',
-      on ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{label}</button>
-  return <section aria-label="후보 비교" className={box}>
-    <h3 className="font-heading text-[14px] font-semibold">어느 쪽으로 갈까?</h3>
-    <p className="mt-1 text-muted-foreground">같은 목적을 서로 다른 구성으로 풀었다. 고른 후보를 크게 열어 우클릭·핀·요청으로 다듬는다.</p>
-    <div className="mt-2 flex flex-wrap items-center gap-2">
-      {!screen.size && <div role="tablist" aria-label="화면비" className="flex gap-1">
-        {RATIOS.map(([w, label]) => tab(w === width, label, () => setWidth(w)))}</div>}
-      {screens.length > 1 && <div role="tablist" aria-label="고른 화면" className="flex flex-wrap gap-1">
-        {screens.map((s, i) => tab(s === screen, t(s.name), () => setAt(i)))}</div>}
+  const shares = useChanged(items.map((i) => [before, image(after(i)?.shots?.[String(width)])]))
+  const group: Shot[] = [{ title: `지금 · ${t(screen.name)}`, shots: screen.shots },
+    ...items.map((i) => ({ title: `후보 ${letter(i.id)} · ${t(named(i))}`, shots: after(i)?.shots ?? {} }))]
+  const tall = width === PC ? 'h-80' : 'h-[480px]'
+  const total = screens.flatMap((s) => s.composition?.actions ?? []).length
+  const found = screens.flatMap((s) => s.findings)   // the numbers a candidate answers run across every picked screen
+  const nowBroken = broken(screen.findings)
+  const cell = (label: string, value: ReactNode) => <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-t border-border py-2">
+    <span className="shrink-0 text-muted-foreground">{label}</span><span className="ml-auto min-w-0 text-right">{value}</span></div>
+  const widthLink = (w: number, index: number, shots: Record<string, string>) => <ShotButton key={w} width={w} index={index}
+    group={group.map((g, k) => k === index ? { ...g, shots } : g)} link={`${w}px`} className="text-destructive" />
+  // Each column a subgrid over the same rows, so a long line in one column pushes the row down in all of them.
+  const column = (key: string, selected: boolean, children: ReactNode) => <section key={key}
+    className={cn(card, 'row-span-6 grid min-w-0 grid-rows-subgrid gap-y-2', selected && 'border-primary ring-1 ring-primary')}>{children}</section>
+  return <>
+    <div className="flex flex-wrap items-center gap-2">
+      {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
+      {screens.length > 1 && <Seg label="고른 화면" value={at} onChange={setAt} options={screens.map((s, i) => [i, t(s.name)])} />}
     </div>
-    <div className={cn('mt-3 grid gap-4', width === PC ? 'grid-cols-[repeat(auto-fit,minmax(260px,1fr))]'
-      : 'grid-cols-[repeat(auto-fill,minmax(200px,260px))]')}>
-      <section aria-label="지금" className="min-w-0 opacity-90">
-        <h4 className="font-heading text-[13px] font-semibold">지금 <span className="font-normal text-faint">· 전</span></h4>
-        <p className="mb-2 min-h-8 text-muted-foreground">{t(screen.name)}</p>
-        {shot(before, `${screen.name} 전`)}
-      </section>
+    <div className="grid gap-x-4" style={{ gridTemplateColumns: `repeat(${items.length + 1}, minmax(0, 1fr))` }}>
+      {column('now', false, <>
+        <div className="flex items-start gap-2"><h3 className={cn(heading, 'flex-1')}>지금</h3>
+          <span className="rounded bg-secondary px-1.5 text-[11.5px] text-muted-foreground">전</span></div>
+        <div className="text-muted-foreground">{t(screen.name)}</div>
+        <div className="font-mono text-[11.5px] text-faint">{run.base && `기준 커밋 ${run.base.slice(0, 10)}`}</div>
+        <ShotButton group={group} index={0} width={width} className={tall} />
+        <div>{cell(ROWS[0], <span className="text-muted-foreground">기준 화면</span>)}{cell(ROWS[1], '—')}{cell(ROWS[2], '—')}
+          {cell(ROWS[3], nowBroken.length ? <span className="text-destructive">✗ {nowBroken.map((w) => widthLink(w, 0, screen.shots))
+            .flatMap((l, k) => k ? [' · ', l] : [l])}</span> : <span className="text-added">✓ 8개 폭 통과</span>)}
+          {cell(ROWS[4], `${total}개 기준 기록`)}</div>
+        <div />
+      </>)}
       {items.map((i, k) => {
         const view = after(i)
-        return <section key={i.id} aria-label={`후보 ${i.id}`} className="min-w-0">
-          <h4 className="font-heading text-[13px] font-semibold">후보 {i.id} · {t(named(i))}</h4>
-          <p className="mb-2 min-h-8 text-muted-foreground">{t(i.label || i.concept?.label || '')}</p>
-          {i.state !== 'done' ? <p role="status" className="text-muted-foreground">{STATE[i.state]}…</p> : <>
-            {shot(image(view?.shots?.[String(width)]), `후보 ${i.id} 후`)}
-            <Stats share={shares[k]} fates={view?.fates} t={t}
-              apart={built.length === 2 && built.includes(i) ? shares[items.length] : undefined} />
-            {open && <div className="mt-2 flex flex-wrap gap-2">
-              <Btn tone="primary" disabled={working} onClick={() => go(i.id)}>후보 {i.id}로 가기</Btn>
-              <Btn tone="ghost" disabled={working} onClick={() => drop(i.id)}>버리기</Btn>
-            </div>}
-          </>}
-        </section>
+        const done = i.state === 'done'
+        const widths = broken(view?.findings)
+        const r = reach(run, screens, (name) => viewOf(i, name, screens[0].name)?.fates)
+        const fates = view?.fates
+        const listed = (names: string[], extra = '') => names.length || extra
+          ? <span title={names.map(t).join(', ')}>{names.length} · {[...names.map(t), extra].filter(Boolean).join(', ')}</span> : '0'
+        return column(String(i.id), done && picked?.id === i.id, <>
+          <div className="flex items-start gap-2"><h3 className={cn(heading, 'flex-1')}>후보 {letter(i.id)} · {t(named(i))}</h3>
+            {done ? widths.length ? <span className="rounded bg-destructive/15 px-1.5 text-[11.5px] text-destructive">{widths[0]}px 주의</span>
+              : <span className="rounded bg-added/15 px-1.5 text-[11.5px] text-added">완료</span>
+              : <span className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground"><Spinner />만드는 중</span>}</div>
+          <div className="min-w-0"><Said line={t(i.label || i.concept?.label || '')} more={[i.summary ? t(i.summary) : '']} /></div>
+          <div className="truncate text-muted-foreground">{i.concept?.references.length
+            ? `참고: ${i.concept.references.map((x) => site(x.url)).join(' · ')}` : ''}</div>
+          {done ? <ShotButton group={group} index={k + 1} width={width} className={tall} />
+            : <div className={cn('flex flex-col justify-center rounded-md bg-gradient-to-br from-secondary to-background px-4', tall)}>
+              <Making item={i} since={run.live?.since} />
+              {i.state === 'repair' && !!i.problems?.length && <p className="mt-2 text-[12px] text-wait">{i.problems[0]}</p>}</div>}
+          <div>{done ? <>
+            {cell(ROWS[0], <span className="flex items-center gap-2"><span className="h-1.5 w-20 overflow-hidden rounded bg-secondary">
+              <span className="block h-full bg-primary" style={{ width: `${shares[k] || 0}%` }} /></span>{measured(shares[k])}</span>)}
+            {cell(ROWS[1], fates ? listed(fates.dropped, fates.lines ? `설명 ${fates.lines}줄` : '') : '—')}
+            {cell(ROWS[2], fates ? listed(fates.folded) : '—')}
+            {cell(ROWS[3], widths.length ? <span className="text-destructive">✗ {widths.map((w) => widthLink(w, k + 1, view?.shots ?? {}))
+              .flatMap((l, n) => n ? [' · ', l] : [l])}</span> : <span className="text-added">✓ 8개 폭 통과</span>)}
+            {cell(ROWS[4], r.all ? <span className={r.reached === r.all ? 'text-added' : 'text-destructive'}>
+              {r.reached === r.all ? '✓' : '✗'} {r.reached}/{r.all} 닿음{r.hidden ? ` (숨김 ${r.hidden} 확인)` : ''}</span> : '—')}
+          </> : ROWS.map((label) => <div key={label}>{cell(label, <span className="text-faint">—</span>)}</div>)}</div>
+          <div className="flex flex-wrap items-center gap-2 pt-1">{open && done && <>
+            {picked?.id === i.id ? <Btn tone="primary" aria-pressed>선택됨</Btn>
+              : <Btn disabled={working} onClick={() => setChosen(i.id)}>{letter(i.id)} 선택</Btn>}
+            <Btn tone="ghost" disabled={working} onClick={() => hold(`후보 ${letter(i.id)} 버림`, () => drop(i.id))}>버리기</Btn>
+          </>}</div>
+        </>)
       })}
     </div>
-  </section>
+    {open && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
+      <Btn disabled={working} onClick={more}>다른 구성 하나 더</Btn>
+      <span className="grow" />
+      {picked && <Btn tone="primary" disabled={working} onClick={() => go(picked.id)}>
+        후보 {letter(picked.id)} ({t(named(picked))}) 다듬기 →</Btn>}
+    </div>}
+    {built.length > 0 && <details className={card}>
+      <summary className="cursor-pointer text-muted-foreground">고친 발견 · 바뀐 파일 · 커밋</summary>
+      <div className="mt-2 space-y-3">{built.map((i) => <div key={i.id}>
+        <div className="font-semibold">후보 {letter(i.id)} · {t(named(i))}</div>
+        {i.summary && <p className="mt-1 text-muted-foreground">{t(i.summary)}</p>}
+        {!!i.answers?.length && <ul className="mt-1 list-disc pl-5">{i.answers.map((n) => found[n - 1] &&
+          <li key={n}>{t(found[n - 1].label || found[n - 1].what)}</li>)}</ul>}
+        {!!i.structural?.length && <p className="mt-1 text-wait">구조 변경 — {i.structural.join(', ')}</p>}
+        {!!i.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{i.files.join(' · ')}</p>}
+        {i.commit && <p className="mt-1 font-mono text-[11.5px] text-faint">{i.branch} · {i.commit.slice(0, 10)}</p>}
+      </div>)}</div>
+    </details>}
+    {toast}
+  </>
 }
 
-/** What a right-click offers: the element's whole run when it has one, the element alone, or a pin in its place. */
-export function TargetMenu({ at, found, onTarget, onPin, close }: {
+type Entry = [ReactNode, ReactNode, () => void]
+/** One of a `Menu`'s items: its label, a faint hint at its right, and what it does. */
+export const entry = (label: ReactNode, hint: ReactNode, run: () => void): Entry => [label, hint, run]
+
+/** A right-click's menu: what was found under it, and what can be done with it, kept inside the window. */
+export function Menu({ at, found, items, close }: {
   at: { x: number; y: number }; found?: Found | null   // undefined while the server is still looking
-  onTarget: (whole: boolean) => void; onPin?: () => void; close: () => void
+  items: Entry[]; close: () => void
 }) {
-  const item = 'flex w-full justify-between gap-3 rounded px-2.5 py-1.5 text-left hover:bg-secondary'
-  // Kept inside the window: a click near the right or bottom edge opens the menu leftward or upward of it.
-  const place = { left: Math.max(0, Math.min(at.x, window.innerWidth - 280)), top: Math.max(0, Math.min(at.y, window.innerHeight - 150)) }
+  const item = 'flex w-full items-center justify-between gap-4 whitespace-nowrap rounded px-2.5 py-1.5 text-left hover:bg-secondary'
+  // A click near the right or bottom edge opens the menu leftward or upward of it.
+  const place = { left: Math.max(0, Math.min(at.x, window.innerWidth - 320)), top: Math.max(0, Math.min(at.y, window.innerHeight - 160)) }
   return <>
     <div className="fixed inset-0 z-40" onClick={close} onContextMenu={(e) => { e.preventDefault(); close() }} />
     <div role="menu" aria-label="우클릭 메뉴" style={place}
-      className="fixed z-50 min-w-60 rounded-md border border-border bg-popover p-1 text-[12.5px] shadow-lg">
-      <div className="border-b border-border px-2.5 py-1.5 text-[11px] text-faint">
+      className="fixed z-50 min-w-80 rounded-md border border-border bg-popover p-1 text-[12.5px] shadow-lg">
+      <div className="truncate border-b border-border px-2.5 py-1.5 text-[11px] text-faint">
         {found ? <>우클릭 · &lt;{found.tag}&gt; {found.text.slice(0, 40)}</>
           : found === undefined ? '요소 찾는 중…' : '이 자리에서 요소를 찾지 못했다'}</div>
-      {found?.run && <button type="button" role="menuitem" className={item} onClick={() => onTarget(true)}>
-        이 목록 전체 고치기 <span className="text-faint">같은 모양 {found.run.count}개 함께</span></button>}
-      {found && <button type="button" role="menuitem" className={item} onClick={() => onTarget(false)}>
-        {found.run ? '이 요소만 고치기' : '이 요소 고치기'}</button>}
-      {onPin && <button type="button" role="menuitem" className={item} onClick={onPin}>여기에 핀 찍기</button>}
+      {items.map(([label, hint, run], n) => <button key={n} type="button" role="menuitem" className={item}
+        onClick={() => { run(); close() }}>{label}{hint && <span className="text-faint">{hint}</span>}</button>)}
     </div>
   </>
 }
@@ -120,13 +178,11 @@ export function TargetRows({ targets, setTargets, working }: {
   targets: Target[]; setTargets: (t: Target[]) => void; working: boolean
 }) {
   return <ol className="space-y-1">{targets.map((x, n) => <li key={n} className="flex items-center gap-2">
-    <span className="shrink-0 rounded bg-destructive px-1.5 py-0.5 text-[11px] font-semibold text-white">
-      {x.whole ? `목록 전체 · ${x.whole}개` : '요소'}</span>
-    <span className="max-w-48 shrink-0 truncate font-mono text-[11.5px] text-faint" title={x.selector}>
-      {x.screen && `${x.screen} · `}&lt;{x.tag}&gt; {x.text.slice(0, 30)}</span>
-    <input value={x.note} disabled={working} aria-label={`우클릭 ${n + 1} 요청`} placeholder="이것을 어떻게 바꿀지"
+    <span className="shrink-0 rounded bg-destructive px-1.5 py-0.5 text-[11px] font-semibold text-white"
+      title={`${x.screen ? `${x.screen} · ` : ''}<${x.tag}> ${x.text.slice(0, 40)}`}>{x.whole ? `목록 · ${x.whole}개` : '요소'}</span>
+    <input value={x.note} disabled={working} aria-label={`우클릭 ${n + 1} 요청`} placeholder={`<${x.tag}> ${x.text.slice(0, 24)} — 어떻게 바꿀지`}
       onChange={(e) => setTargets(targets.map((y, k) => k === n ? { ...y, note: e.target.value } : y))}
-      className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1" />
-    <Btn disabled={working} onClick={() => setTargets(targets.filter((_, k) => k !== n))}>빼기</Btn>
+      className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1.5" />
+    <Btn tone="ghost" aria-label={`우클릭 ${n + 1} 빼기`} disabled={working} onClick={() => setTargets(targets.filter((_, k) => k !== n))}>✕</Btn>
   </li>)}</ol>
 }

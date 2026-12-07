@@ -24,6 +24,11 @@ def test_actions_name_known_controls_and_every_action_takes_one_mark():
     controls = [["label:Menu", "text:="], ["name:query", "placeholder:Search orders"]]
     assert ui_actions.actions_shape([{"do": "Open the menu", "keys": ["label:Menu"]}], "Home", controls, 4) == [
         {"id": 4, "do": "Open the menu", "keys": ["label:Menu"]}]
+    # Where it sits now goes to the person's table, trimmed; a blank one is left out.
+    assert ui_actions.actions_shape([{"do": "Search", "keys": ["name:query"], "where": " top bar, right " + "x" * 80},
+                                     {"do": "Menu", "keys": ["label:Menu"], "where": "  "}], "Home", controls, 1) == [
+        {"id": 1, "do": "Search", "keys": ["name:query"], "where": ("top bar, right " + "x" * 80)[:60]},
+        {"id": 2, "do": "Menu", "keys": ["label:Menu"]}]
     for bad in (None, [{"do": "x", "keys": ["#3"]}], [{"do": "x", "keys": []}], [{"do": "", "keys": ["label:Menu"]}]):
         with pytest.raises(ValueError):   # keys come from the list, never a place among its kind
             ui_actions.actions_shape(bad, "Home", controls, 1)

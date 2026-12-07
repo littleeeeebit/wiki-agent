@@ -72,8 +72,9 @@ def critique_text(screens: list[dict], shown: list[tuple[str, int, Path]], contr
             + "\n\nEnd with a fenced block labelled `ui-critique`: "
             '{"composition": [{"screen": "<name>", "wrong": true | false, "label": "...", "why": "what the screen '
             'leads with, what it carries its purpose does not need, whether PC and phone are two layouts", "actions": '
-            '[{"do": "what a person can do here, in a few words", "keys": ["one or more keys of the controls that '
-            'do it, copied from the list"]}]}, one per '
+            '[{"do": "what a person can do here, in a few words", "where": "the control that does it now and where '
+            'it sits, in a few words", "keys": ["one or more keys of the controls that do it, copied from the '
+            'list"]}]}, one per '
             'screen], "findings": [{"screen": "<name>", "width": <one of ' + ", ".join(map(str, SEEN)) + '>, "tier": '
             '"floor | reflex | finish", "label": "...", "what": "...", "fix": "..."}, empty when nothing is left]}. '
             + LABELLED + '\n')

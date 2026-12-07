@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Btn } from '@/components/Modal'
-import { RatioTabs } from '@/components/UiRatio'
+import { Menu, entry } from '@/components/UiCompare'
+import { Progress, Seg, Spinner, card, heading } from '@/components/UiKit'
 import type { Found } from '@/lib/uiDiff'
 import type { Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
@@ -14,95 +15,88 @@ export type Element = { tag: string; selector: string; text: string; html: strin
 export type Variants = { element: Element; move: string; text: string; shown: number | null
   items: { k: number; commit: string; summary: string; label?: string }[] }
 
-/** Before, and the running screen at the same width, scaled to the card; an element picked on it, and its
- * variants. */
-export function LiveView({ live, width, setWidth, size, before, onStop, variants, making, working, act, t, onMenu }: {
-  live: Live; width: number; setWidth: (w: number) => void; before: ReactNode; onStop: () => void
+/** The running screen beside before: right-click an element in it for three variants of it, or to put it in the
+ * next round's request; the variants show in the frame as each is picked, and one is accepted as the next round. */
+export function LiveView({ live, width, size, before, variants, making, working, act, t, onRequest, next }: {
+  live: Live; width: number; before: ReactNode
   size?: [number, number]   // a window its host sizes: that size, not the width tabs
   variants?: Variants | null; making: boolean; working: boolean; act: (tail: string, body?: unknown) => void
   t: (s: string) => string
-  onMenu?: (found: Found, at: { x: number; y: number }) => void   // a right-click in the frame, at this page's place
+  onRequest?: (found: Found) => void   // a right-clicked element put in the next round's request
+  next: number   // the round an accepted variant becomes
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
-  const [picking, setPicking] = useState(false)
-  const [element, setElement] = useState<Element | null>(null)
+  const [element, setElement] = useState<Found | null>(null)
+  const [menu, setMenu] = useState<{ found: Found; at: { x: number; y: number } } | null>(null)
   const [move, setMove] = useState('quieter')
   const [note, setNote] = useState('')
-  const menu = useRef(onMenu)
-  useEffect(() => { menu.current = onMenu })
   useEffect(() => {
     const heard = (e: MessageEvent) => {
       const at = frame.current
-      if (!at || e.source !== at.contentWindow) return
-      const { tag, selector, text, html, run, x, y } = e.data ?? {}
-      if (e.data?.type === 'ui-picked') { setElement({ tag, selector, text, html }); setPicking(false) }
-      if (e.data?.type === 'ui-menu' && menu.current) {
-        // The frame is scaled to the card: its own client place times the scale, from the frame's corner.
-        const box = at.getBoundingClientRect(), scale = box.width / at.offsetWidth
-        menu.current({ tag, selector, text, html, run: run?.count >= 3 ? run : null },
-          { x: box.left + x * scale, y: box.top + y * scale })
-      }
+      if (!at || e.source !== at.contentWindow || e.data?.type !== 'ui-menu') return
+      const { tag, selector, text, html, run, x, y } = e.data
+      // The frame is scaled to the card: its own client place times the scale, from the frame's corner.
+      const box = at.getBoundingClientRect(), scale = box.width / at.offsetWidth
+      setMenu({ found: { tag, selector, text, html, run: run?.count >= 3 ? run : null },
+        at: { x: box.left + x * scale, y: box.top + y * scale } })
     }
     window.addEventListener('message', heard)
     return () => window.removeEventListener('message', heard)
   }, [])
-  const pick = (on: boolean) => { frame.current?.contentWindow?.postMessage({ type: 'ui-pick', on }, '*'); setPicking(on) }
-  const say = { starting: '개발 서버를 띄우는 중…', ready: '실시간 — 요청을 보내면 고치는 대로 바로 바뀐다',
-    refused: '이 앱은 다른 화면 안에 띄우는 것을 막는다 — 사진으로 본다', failed: `띄우지 못했다 — ${live.detail ?? ''}`,
-    off: '' }[live.state]
+  if (live.state === 'refused' || live.state === 'failed') return <p role="alert"
+    className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12.5px] text-destructive">
+    {live.state === 'refused' ? '이 앱은 다른 화면 안에 띄우는 것을 막는다 — 그림으로 고친다' : `띄우지 못했다 — ${live.detail ?? ''}`}</p>
   const ready = (variants?.items.length ?? 0) >= 3
-  return <div className="mt-2 rounded-md border border-primary/40 p-2">
-    <div className="flex flex-wrap items-center gap-2">
-      <span role="status" className={cn(live.state === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>{say}</span>
-      {live.state === 'ready' && !variants && !making && <Btn className="ml-auto" disabled={working}
-        title="화면에서 바꿀 요소 하나를 누른다" onClick={() => pick(!picking)}>{picking ? '고르기 취소' : '요소 고르기'}</Btn>}
-      <Btn tone="ghost" className={cn(!(live.state === 'ready' && !variants && !making) && 'ml-auto')} onClick={onStop}>실시간 끄기</Btn>
+  const busy = !!variants || making
+  const phone = (size?.[0] ?? width) < 800
+  const picked = variants?.element ?? element
+  // Narrow, the panels go under the two pictures; wide, they stand beside them.
+  return <div className={cn('grid items-start gap-4', phone ? 'grid-cols-[160px_minmax(0,320px)] @4xl:grid-cols-[160px_320px_minmax(0,1fr)]'
+    : 'grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)] @4xl:grid-cols-[minmax(0,0.8fr)_minmax(0,2.2fr)_minmax(300px,1.3fr)]')}>
+    <div className="min-w-0"><div className="mb-1 text-muted-foreground">전 (참고)</div>{before}</div>
+    <div className="min-w-0"><div className="mb-1 text-muted-foreground">실시간 화면</div>
+      {live.state === 'ready' && live.url
+        ? <Frame url={live.url} width={size?.[0] ?? width} height={size?.[1] ?? VIEWPORT} frame={frame} />
+        : <div className="flex h-96 items-center justify-center gap-2 rounded-md border border-border bg-gradient-to-br from-secondary to-background text-muted-foreground">
+          <Spinner />개발 서버 띄우는 중</div>}</div>
+    <div className="col-span-2 min-w-0 space-y-3 @4xl:col-span-1">
+      <div className={cn(card, 'flex items-center gap-3')}>
+        <div className="min-w-0 flex-1"><div className="text-faint">선택 대상</div>
+          <div className="mt-0.5 truncate font-semibold">{picked ? `<${picked.tag}> ${picked.text.slice(0, 40)}` : '실시간 화면에서 요소를 우클릭'}</div></div>
+        {element && !busy && <Btn tone="ghost" onClick={() => setElement(null)}>다시 고르기</Btn>}
+      </div>
+      {element && !busy && <div className={cn(card, 'space-y-3')}>
+        <div className={heading}>변형 방향</div>
+        <Seg label="변형 방향" value={move} onChange={setMove} options={Object.entries(MOVES)} />
+        <input aria-label="덧붙일 말" placeholder="덧붙일 말 (선택)" value={note} onChange={(e) => setNote(e.target.value)}
+          className="w-full rounded-md border border-input bg-background px-2 py-1.5" />
+        <div className="flex justify-end"><Btn tone="primary" disabled={working} onClick={() => {
+          const { tag, selector, text, html } = element
+          act('variants', { element: { tag, selector, text, html }, move, text: note }); setElement(null); setNote('')
+        }}>세 가지 만들기</Btn></div>
+      </div>}
+      {busy && <div className={cn(card, 'space-y-3 border-primary/50')}>
+        <div className={heading}>변형 3개{variants && ` · ${MOVES[variants.move] ?? variants.move}`}</div>
+        {!ready ? <Progress rows={[1, 2, 3].map((k) => ({ label: `변형 ${k}`,
+          state: k <= (variants?.items.length ?? 0) ? 'done' : k === (variants?.items.length ?? 0) + 1 ? 'now' : 'wait' }))} />
+          : <div role="tablist" aria-label="변형" className="grid grid-cols-3 gap-2">
+            {variants!.items.map((v) => <button key={v.k} type="button" role="tab" aria-selected={v.k === variants!.shown}
+              disabled={working} onClick={() => act(`variants/${v.k}`)} title={t(v.summary)}
+              className={cn('min-w-0 rounded-md border p-2.5 text-left', v.k === variants!.shown
+                ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>
+              <div className="font-semibold">{v.k}</div><div className="mt-1 line-clamp-3">{t(v.label || v.summary)}</div></button>)}
+          </div>}
+        <div className="flex items-center gap-2">
+          <Btn tone="ghost" disabled={working || !variants} onClick={() => act('variants/discard')}>그만두기</Btn>
+          <span className="grow" />
+          {ready && <Btn tone="primary" disabled={working || !variants!.shown}
+            onClick={() => act(`variants/${variants!.shown}/accept`)}>{variants!.shown ?? ''}번으로 {next}회차 확정</Btn>}
+        </div>
+      </div>}
     </div>
-    {picking && <p className="mt-1 text-faint">실시간 화면에서 바꿀 요소를 누른다.</p>}
-    {element && !variants && !making && <div className="mt-2 rounded-md border border-border p-2">
-      <div>고른 요소 — <span className="font-mono text-[11.5px]">&lt;{element.tag}&gt; {element.selector}</span>
-        {element.text && <span className="text-muted-foreground"> · {element.text.slice(0, 60)}</span>}</div>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <select aria-label="변형 방향" className="h-7 rounded-md border border-border bg-background px-2" value={move}
-          onChange={(e) => setMove(e.target.value)}>
-          {Object.entries(MOVES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
-        <input aria-label="덧붙일 말" placeholder="덧붙일 말 (비워 둬도 된다)" value={note} onChange={(e) => setNote(e.target.value)}
-          className="h-7 min-w-[16rem] flex-1 rounded-md border border-border bg-background px-2" />
-        <Btn tone="primary" disabled={working} onClick={() => { act('variants', { element, move, text: note }); setElement(null); setNote('') }}>
-          변형 3개 만들기</Btn>
-        <Btn tone="ghost" onClick={() => setElement(null)}>지우기</Btn>
-      </div>
-    </div>}
-    {(variants || making) && <div className="mt-2 rounded-md border border-border p-2">
-      <div>{variants ? <>변형 · {MOVES[variants.move] ?? variants.move} · <span className="font-mono text-[11.5px]">
-        &lt;{variants.element.tag}&gt; {variants.element.selector}</span></> : '변형'}</div>
-      {!ready && <p role="status" className="mt-1 text-muted-foreground">변형 만드는 중 ({variants?.items.length ?? 0}/3)…</p>}
-      {ready && variants && <>
-        <div role="tablist" aria-label="변형" className="mt-2 flex flex-wrap gap-1">
-          {variants.items.map((v) => <button key={v.k} type="button" role="tab" aria-label={`변형 ${v.k}`}
-            aria-selected={v.k === variants.shown}
-            disabled={working} onClick={() => act(`variants/${v.k}`)}
-            className={cn('rounded-md border px-2 py-1 text-[11.5px]',
-              v.k === variants.shown ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{v.k}</button>)}
-        </div>
-        {variants.shown && (({ label, summary }) => label
-          ? <div className="mt-1"><div>{t(label)}</div><details className="text-muted-foreground">
-            <summary className="cursor-pointer text-[11.5px]">자세히</summary><p className="mt-1">{t(summary)}</p></details></div>
-          : <p className="mt-1">{t(summary)}</p>)(variants.items[variants.shown - 1])}
-        <div className="mt-2 flex flex-wrap gap-2">
-          <Btn tone="primary" disabled={working || !variants.shown}
-            onClick={() => act(`variants/${variants.shown}/accept`)}>이 변형 채택</Btn>
-          <Btn tone="ghost" disabled={working} onClick={() => act('variants/discard')}>그만두기</Btn>
-        </div>
-      </>}
-    </div>}
-    {live.state === 'ready' && live.url && <>
-      {!size && <RatioTabs width={width} setWidth={setWidth} />}
-      <div className="mt-2 grid grid-cols-2 gap-2">
-        <div>{before}</div>
-        <Frame url={live.url} width={size?.[0] ?? width} height={size?.[1] ?? VIEWPORT} frame={frame} />
-      </div>
-    </>}
+    {menu && <Menu at={menu.at} found={menu.found} close={() => setMenu(null)} items={[
+      ...(!busy ? [entry(menu.found.run ? '이 행만 세 가지로' : '이 요소를 세 가지로', '', () => setElement(menu.found))] : []),
+      ...(onRequest ? [entry('다음 회차 요청에 넣기', '', () => onRequest(menu.found))] : [])]} />}
   </div>
 }
 
@@ -126,6 +120,5 @@ function Frame({ url, width, height, frame }: {
         className="absolute left-0 top-0 border-0"
         style={{ width, height, transform: `scale(${scale})`, transformOrigin: '0 0' }} />
     </div>
-    <figcaption className="mt-1 text-[12px] text-muted-foreground">실시간 · {width}px{height !== VIEWPORT && ` × ${height}px`}</figcaption>
   </figure>
 }

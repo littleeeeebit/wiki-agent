@@ -1,20 +1,19 @@
-import { useContext, useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
-import { Picture } from '@/components/Picture'
-import { Compare, Stats, TargetMenu, TargetRows } from '@/components/UiCompare'
-import { LiveView, type Variants } from '@/components/UiLive'
-import { RATIOS, PC, RatioTabs, brokenAt } from '@/components/UiRatio'
-import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
-import * as api from '@/lib/api'
-import { PictureRoot } from '@/lib/picture'
-import { targetOf, useChanged, useImage, type Found, type Target } from '@/lib/uiDiff'
-import { useLive, type Live } from '@/lib/uiLive'
+import { Compare, measured } from '@/components/UiCompare'
+import { DEPTH_NAME, tierCounts, type Run, type Screen as Diagnosed } from '@/components/UiImprove'
+import { Progress, Seg, ShotButton, card, heading, type Shot, type Step } from '@/components/UiKit'
+import { type Variants } from '@/components/UiLive'
+import { PC } from '@/components/UiRatio'
+import { Refine } from '@/components/UiRefine'
+import { type Pin } from '@/components/UiRevise'
+import { useChanged, useImage, type Target } from '@/lib/uiDiff'
+import type { Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
 
 // `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: string; tier: Tier; what: string; label?: string; widths: number[] }
-type Screen = { name: string; path: string; shots: Record<string, string>; findings: Finding[]; size?: [number, number] }
 type Request = { text: string; pins: Pin[]; targets?: Target[]; drawn?: string[]; back?: number }
 // A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
 // `views`: each picked screen as the candidate left it; one from before several screens has only the top `shots`.
@@ -37,102 +36,187 @@ export type Item = { id: number; preset: string; brief: string; concept?: Concep
 export type Candidates = { screens?: string[]; screen?: string; depth: string; identity: string; label?: string; items: Item[]
   purposes?: { screen: string; purpose: string }[]; hold?: string; concepts?: Concept[]; marks?: Record<string, string>
   adopted?: { id: number; task: string; revert?: string }; focus?: number | null }   // `focus`: opened to refine
-type Act = (path: string, body?: unknown, method?: string) => Promise<void>
+export type Act = (path: string, body?: unknown, method?: string) => Promise<void>
 
-const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
-const select = 'rounded-md border border-input bg-background px-2 py-1 text-[12.5px]'
 const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', typography: '글꼴 체계',
   colour: '색 전략', density: '밀도', decomposition: '구조 나누기', quieter: '차분하게', bolder: '과감하게',
   distill: '덜어내기', typeset: '조판 다듬기', concept: '새 구성' }
-const DEPTH: Record<string, string> = { polish: '다듬기 — 생김새는 그대로, 발견된 것만',
-  recompose: '다시 짜기 — 색만 남기고 구성부터 새로', fresh: '처음부터 — 화면의 목적만 남기고 전부 새로' }
-const OLD: Record<string, string> = { restyle: 'recompose', full: 'fresh' }   // a run recorded before the renaming
-const depthOf = (d: string) => DEPTH[OLD[d] ?? d] ?? d
 /** What a candidate builds: its concept's name, or the axis a candidate from before took. */
 export const named = (item: Item) => item.concept?.name ?? PRESET[item.preset] ?? item.preset
+/** A candidate as the person names it: A, B, C by its number. */
+export const letter = (id: number) => String.fromCharCode(64 + id)
+/** A reference page as named on the card: its site, without `www.`. */
+export const site = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return url } }
 
-/** The depth step, after the diagnosis: the critic's verdict on each picked screen's composition, then the depth. */
-/** What a person can do on a screen, found by any of its keys; the run marks each keep, hide or drop. */
-export type Action = { id: number; do: string; keys: string[] }
-type Composed = Screen & { composition?: { wrong: boolean; label: string; why: string; actions?: Action[] } }
+/** What a person can do on a screen, found by any of its keys, and where it sits now; the run marks each keep,
+ * hide or drop. */
+export type Action = { id: number; do: string; keys: string[]; where?: string }
 const MARKS: [string, string][] = [['keep', '남김'], ['hide', '숨겨도 됨'], ['drop', '빼도 됨']]
+// Each depth: what it holds, and what it changes.
+const DEPTHS: [string, string, string][] = [
+  ['polish', '색·글꼴·구성 유지', '발견된 문제만 고친다. 구성이 틀렸으면 다시 짜기를 권한다.'],
+  ['recompose', '색 팔레트만 유지', '배치·글꼴·간격·구성을 새로 짜고 덜 쓰는 것은 접는다.'],
+  ['fresh', '목적 한 줄만 유지', '색·글꼴·구성 모두 백지에서 새로 짠다.']]
+const HOLD: Record<string, string> = { polish: '지금 화면의 생김새(색·글꼴 체계·컴포넌트)를 지키고 발견된 곳만 고친다.',
+  recompose: '색 팔레트만 고정. 배치·글꼴·간격·구성은 자유롭게 바뀐다.', fresh: '화면의 목적 한 줄만 지킨다. 나머지는 모두 새로.' }
 
-export function DepthPick({ screens, working, t, onPick }: {
-  screens: Composed[]
-  working: boolean; t: (s: string) => string; onPick: (depth: string) => void
+/** The stages after the screens: the direction, the candidates compared, the one picked refined, and applied. */
+export function Stages({ run, screens, working, onAct, t, live, onLive, onOpen, report }: {
+  run: Run; screens: Diagnosed[]; working: boolean; onAct: Act; t: (s: string) => string
+  live: Live; onLive: (path: string) => void; onOpen?: (sid: string) => void; report: ReactNode
 }) {
-  const wrong = screens.some((s) => s.composition?.wrong)
-  const [depth, setDepth] = useState(wrong ? 'recompose' : 'polish')
-  return <div className={box}>
-    <div className="font-heading text-[13px] font-semibold">깊이 고르기 · {screens.map((s) => t(s.name)).join(', ')}</div>
-    <ul className="mt-2 space-y-1">{screens.map((s) => s.composition && <li key={s.name}>
-      <span className="font-semibold">{t(s.name)}</span> — 구성이 {s.composition.wrong ? '틀렸다' : '괜찮다'}
-      <Said line={t(s.composition.label)} more={[t(s.composition.why)]} /></li>)}</ul>
-    <div role="radiogroup" aria-label="깊이" className="mt-3 space-y-1">
-      {Object.entries(DEPTH).map(([k, v]) => <label key={k} className="flex items-center gap-2">
-        <input type="radio" name="depth" value={k} checked={depth === k} disabled={working} onChange={() => setDepth(k)} />
-        {v}</label>)}
-    </div>
-    <Btn tone="primary" className="mt-3" disabled={working} onClick={() => onPick(depth)}>이 깊이로 후보 방향 잡기</Btn>
-  </div>
+  const c = run.candidates!
+  const path = `/api/ui/runs/${run.id}`
+  if (run.phase === 'depth') return <DepthStage screens={screens} working={working || run.state !== 'waiting'} t={t} report={report}
+    onPick={(depth) => void onAct(`${path}/candidates/depth`, { depth }, 'PUT')}
+    onBack={() => void onAct(`${path}/back`, { to: 'confirm' })} />
+  if (run.phase === 'identity') return <Finding run={run} />
+  if (run.phase === 'presets' && c.concepts) return <Direction candidates={c} screens={screens}
+    working={working || run.state !== 'waiting'} t={t}
+    onConfirm={(marks) => void onAct(`${path}/candidates/concepts`, marks && { marks })}
+    onBack={() => void onAct(`${path}/back`, { to: 'depth' })} />
+  const done = run.state === 'done'
+  const shown = c.items.find((i) => i.state !== 'dropped' && i.id === (c.adopted?.id ?? c.focus))
+  if (c.adopted && shown) return <Apply run={run} item={shown} screens={screens} working={working} onAct={onAct} t={t} onOpen={onOpen} />
+  // The base moved under the candidates' files: adopting and revising wait for the candidates to move onto it.
+  const stale = done && run.stale && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-wait/50 bg-wait/10 p-3 text-[12.5px]">
+    <span className="min-w-0 flex-1">기준 브랜치에서 후보가 고친 파일이 바뀌었다 — {run.stale.files.join(', ')}</span>
+    <Btn tone="primary" disabled={working} onClick={() => void onAct(`${path}/rebuild`)}>최신에서 다시 만들기</Btn></div>
+  return <>{stale}{shown ? <Refine key={shown.id} run={run} item={shown} screens={screens} t={t} open={done}
+    working={working} live={live.rid === run.id && live.cid === shown.id && live.state !== 'off' ? live : null}
+    onLive={(on) => onLive(on ? `${path}/candidates/${shown.id}/live` : '/api/ui/live/stop')}
+    act={(tail, body) => void onAct(`${path}/candidates/${shown.id}/${tail}`, body)} />
+    : <Compare run={run} screens={screens} open={done} working={working} t={t}
+      go={(id) => void onAct(`${path}/candidates/focus`, { id }, 'PUT')}
+      drop={(id) => void onAct(`${path}/candidates/${id}/drop`)}
+      more={() => void onAct(`${path}/candidates/more`)} />}</>
 }
 
-/** The direction step: each screen's purpose, what the depth holds, and the two concepts with their references. */
-export function ConceptConfirm({ candidates, screens, working, t, onConfirm }: {
-  candidates: Candidates; screens: Composed[]; working: boolean; t: (s: string) => string
-  onConfirm: (marks?: Record<string, string>) => void
+/** Stage 2, first: the critic's verdict on each picked screen's composition, then how deep to go. */
+function DepthStage({ screens, working, t, report, onPick, onBack }: {
+  screens: Diagnosed[]; working: boolean; t: (s: string) => string; report: ReactNode
+  onPick: (depth: string) => void; onBack: () => void
+}) {
+  const wrong = screens.some((s) => s.composition?.wrong)
+  const advised = wrong ? 'recompose' : 'polish'
+  const [depth, setDepth] = useState(advised)
+  return <>
+    <div className={card}>
+      <div className={heading}>비평 구성 판정</div>
+      <dl className="mt-2 grid grid-cols-[auto_auto_1fr] items-baseline gap-x-3 gap-y-2">
+        {screens.map((s) => s.composition && <div key={s.name} className="contents">
+          <dt className="font-semibold">{t(s.name)}</dt>
+          <dd><span className={cn('rounded px-1.5 py-0.5 text-[11.5px]', s.composition.wrong
+            ? 'bg-destructive/15 text-destructive' : 'bg-added/15 text-added')}>{s.composition.wrong ? '구성 틀림' : '구성 괜찮음'}</span></dd>
+          <dd className="min-w-0"><Said line={t(s.composition.label)} more={[t(s.composition.why)]} /></dd>
+        </div>)}
+      </dl>
+      <details className="mt-3 rounded-md border border-border px-3 py-2">
+        <summary className="cursor-pointer text-muted-foreground">진단 발견 전체 ({tierCounts(screens.flatMap((s) => s.findings))})</summary>
+        {report}</details>
+    </div>
+    <h3 className={heading}>바꾸는 깊이</h3>
+    <div role="radiogroup" aria-label="바꾸는 깊이" className="grid gap-3 @3xl:grid-cols-3">
+      {DEPTHS.map(([k, hold, what]) => <button key={k} type="button" role="radio" aria-checked={depth === k} disabled={working}
+        onClick={() => setDepth(k)} className={cn(card, 'flex flex-col justify-start text-left', depth === k ? 'border-primary ring-1 ring-primary' : 'hover:border-primary/50')}>
+        <div className="flex items-center gap-2 font-heading text-[14px] font-semibold">{DEPTH_NAME[k]}
+          {k === advised && <span className="rounded bg-added/15 px-1.5 text-[11px] font-normal text-added">추천</span>}</div>
+        <div className="mt-1 text-primary">{hold}</div>
+        <div className="mt-2 text-muted-foreground">{what}</div>
+      </button>)}
+    </div>
+    <div className="flex flex-wrap items-center gap-3">
+      <Btn tone="ghost" disabled={working} onClick={onBack}>← 화면 다시 고르기</Btn>
+      <span className="grow" />
+      <Btn tone="primary" disabled={working} onClick={() => onPick(depth)}>{DEPTH_NAME[depth]}로 방향 잡기 →</Btn>
+    </div>
+  </>
+}
+
+/** Stage 2 while the concept turn runs: its steps, and what the depth holds meanwhile. */
+function Finding({ run }: { run: Run }) {
+  const c = run.candidates!
+  const reference = /^reference (\S+)/.exec(run.live?.phase ?? '')?.[1]
+  const rows: Step[] = [
+    { label: '화면마다 목적 한 줄, 할 수 있는 일 표시, 서로 다른 구성 2개와 참고 사이트 찾기', state: reference ? 'done' : 'now' },
+    { label: reference ? `참고 사이트 PC·휴대폰 촬영 · ${site(reference)}` : '참고 사이트 PC·휴대폰 촬영', state: reference ? 'now' : 'wait' },
+    { label: '방향 확인', state: 'wait' }]
+  return <>
+    <div className="grid gap-4 @3xl:grid-cols-2">
+      <div className={card}><div className={heading}>방향 찾기 진행</div><div className="mt-2"><Progress rows={rows} /></div>
+        {run.live?.last && !reference && <p className="mt-2 truncate font-mono text-[11px] text-faint" title={run.live.last}>{run.live.last}</p>}</div>
+      <div className={card}><div className={heading}>{DEPTH_NAME[c.depth] ?? c.depth} 유지 기준</div>
+        <p className="mt-2">{HOLD[c.depth] ?? ''}</p>
+        <p className="mt-1 text-muted-foreground">약관·동의 문구와 테스트가 읽는 요소는 깊이와 상관없이 항상 그대로다.</p></div>
+    </div>
+  </>
+}
+
+/** Stage 2, last: each screen's purpose, the actions' marks, and the two concepts with their references. */
+function Direction({ candidates, screens, working, t, onConfirm, onBack }: {
+  candidates: Candidates; screens: Diagnosed[]; working: boolean; t: (s: string) => string
+  onConfirm: (marks?: Record<string, string>) => void; onBack: () => void
 }) {
   const [marks, setMarks] = useState<Record<string, string>>(candidates.marks ?? {})
   const listed = screens.filter((s) => s.composition?.actions?.length)
-  return <div className={box}>
-    <div className="font-heading text-[13px] font-semibold">후보 방향 확인 · {namesOf(candidates).map(t).join(', ')}</div>
-    <ul className="mt-2 space-y-1">{(candidates.purposes ?? []).map((p) =>
-      <li key={p.screen}><span className="font-semibold">{t(p.screen)}</span> — {t(p.purpose)}</li>)}</ul>
-    <p className="mt-1 text-muted-foreground">{depthOf(candidates.depth)}
-      {candidates.hold && ` · 남기는 것: ${t(candidates.hold)}`}</p>
-    <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
-      {(candidates.concepts ?? []).map((c, n) => <section key={c.name} aria-label={`컨셉 ${n + 1}`}
-        className="rounded-md border border-border p-2">
-        <h3 className="font-heading text-[13px] font-semibold">후보 {n + 1} · {c.name}</h3>
-        <ConceptView concept={c} t={t} />
-      </section>)}
+  const concepts = candidates.concepts ?? []
+  return <>
+    <div className={card}>
+      <div className={heading}>화면 목적</div>
+      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">{(candidates.purposes ?? []).map((p) => <div key={p.screen} className="contents">
+        <dt className="font-semibold">{t(p.screen)}</dt><dd>{t(p.purpose)}</dd></div>)}</dl>
+      {candidates.hold && <p className="mt-3 border-l-2 border-primary/60 pl-3 text-muted-foreground">
+        {DEPTH_NAME[candidates.depth] ?? candidates.depth} · 유지: {t(candidates.hold)}</p>}
     </div>
-    {candidates.marks && listed.length > 0 && <section aria-label="할 수 있는 일" className="mt-3">
-      <h3 className="font-heading text-[13px] font-semibold">할 수 있는 일 · 두 후보 모두 이 표시대로 지킨다</h3>
-      {listed.map((s) => <div key={s.name} className="mt-1">
-        {listed.length > 1 && <div className="font-semibold">{t(s.name)}</div>}
-        <ul className="space-y-1">{s.composition!.actions!.map((a) => <li key={a.id} className="flex items-center gap-2">
-          <span className="flex-1">{t(a.do)}</span>
-          <select aria-label={`${t(a.do)} 표시`} className={select} value={marks[String(a.id)] ?? 'keep'}
-            onChange={(e) => setMarks({ ...marks, [String(a.id)]: e.target.value })}>
-            {MARKS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-          </select>
-        </li>)}</ul>
-      </div>)}
-    </section>}
-    <Btn tone="primary" className="mt-3" disabled={working}
-      onClick={() => onConfirm(candidates.marks ? marks : undefined)}>이 방향으로 후보 만들기</Btn>
-  </div>
+    {candidates.marks && listed.length > 0 && <div className={card}>
+      <div className={heading}>남길 일과 뺄 일</div>
+      <table className="mt-2 w-full text-left">
+        <thead className="text-[11.5px] text-faint"><tr><th className="py-1.5 font-normal">할 수 있는 일</th>
+          <th className="py-1.5 font-normal">지금 위치</th><th className="py-1.5 font-normal">표시</th></tr></thead>
+        {listed.map((s) => <tbody key={s.name} className="divide-y divide-border border-t border-border">
+          {listed.length > 1 && <tr><td colSpan={3} className="pt-3 font-semibold">{t(s.name)}</td></tr>}
+          {s.composition!.actions!.map((a) => <tr key={a.id}>
+            <td className="py-2 pr-3">{t(a.do)}</td>
+            <td className="py-2 pr-3 text-muted-foreground">{a.where ? t(a.where) : '—'}</td>
+            <td className="py-2"><Seg label={`${t(a.do)} 표시`} value={marks[String(a.id)] ?? 'keep'}
+              onChange={(v) => setMarks({ ...marks, [String(a.id)]: v })}
+              options={MARKS.map(([v, label]) => [v, v === 'drop' && (marks[String(a.id)] ?? 'keep') === 'drop'
+                ? <span key={v} className="text-destructive">{label}</span> : label])} /></td>
+          </tr>)}
+        </tbody>)}
+        <tbody className="border-t border-border"><tr><td className="py-2 pr-3">약관·동의 문구와 링크</td>
+          <td className="py-2 pr-3 text-muted-foreground">—</td>
+          <td className="py-2"><span className="rounded bg-secondary px-2 py-0.5 text-[12px]">항상 남김</span></td></tr></tbody>
+      </table>
+    </div>}
+    <h3 className={heading}>서로 다른 구성 {concepts.length}개와 참고 사이트</h3>
+    <div className="grid gap-4 @4xl:grid-cols-2">{concepts.map((c, n) => <ConceptCard key={c.name} concept={c}
+      title={`후보 ${letter(n + 1)} · ${c.name}`} t={t} />)}</div>
+    <div className="flex flex-wrap items-center gap-3">
+      <Btn tone="ghost" disabled={working} onClick={onBack}>← 깊이 다시 고르기</Btn>
+      <span className="grow" />
+      <Btn tone="primary" disabled={working} onClick={() => onConfirm(candidates.marks ? marks : undefined)}>
+        후보 {concepts.length}개 만들기 →</Btn>
+    </div>
+  </>
 }
 
-/** One concept: its idea, its PC and phone layouts, and its reference pages at PC and phone. */
-export function ConceptView({ concept, t }: { concept: Concept; t: (s: string) => string }) {
-  return <div>
-    <Said line={t(concept.label)} more={[t(concept.line), `PC: ${t(concept.pc)}`, `휴대폰: ${t(concept.phone)}`]} />
-    {concept.references.map((r) => <div key={r.url} className="mt-2">
-      <div className="text-[11.5px] text-muted-foreground">참고 <span className="font-mono break-all">{r.url}</span>
-        {' — '}{t(r.take)}</div>
-      {r.fault && <p className="text-[11.5px] text-wait">찍지 못한 폭 — {r.fault}</p>}
-      {RATIOS.map(([w, name]) => r.shots?.[String(w)] &&
-        <Picture key={w} src={r.shots[String(w)]} alt={`참고 · ${name}`} />)}
-    </div>)}
-  </div>
+/** One concept: its idea, its PC and phone layouts, and its reference pages, each opening large. */
+export function ConceptCard({ concept, title, t }: { concept: Concept; title: ReactNode; t: (s: string) => string }) {
+  const group: Shot[] = concept.references.map((r) => ({ title: site(r.url), sub: t(r.take), shots: r.shots ?? {} }))
+  return <section className={card}>
+    <h4 className={heading}>{title}</h4>
+    <Said line={t(concept.label)} more={[t(concept.line)]} />
+    <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-muted-foreground">
+      <dt className="text-faint">PC</dt><dd>{t(concept.pc)}</dd><dt className="text-faint">휴대폰</dt><dd>{t(concept.phone)}</dd></dl>
+    {concept.references.length > 0 && <div className="mt-3 grid grid-cols-2 gap-3">{concept.references.map((r, i) =>
+      <div key={r.url} className="min-w-0">
+        <ShotButton group={group} index={i} width={PC} className="h-32">{r.fault ? `찍지 못했다 — ${r.fault}` : undefined}</ShotButton>
+        <a href={r.url} target="_blank" rel="noreferrer" className="mt-1 block truncate font-semibold hover:underline">{site(r.url)}</a>
+        <div className="text-[12px] text-muted-foreground">{t(r.take)}</div>
+      </div>)}</div>}
+  </section>
 }
-export const STATE: Record<Item['state'], string> = { queued: '차례 기다림', built: '촬영·대조 중', repair: '다시 고치는 중',
-  revise: '요청대로 고치는 중', restore: '지난 회차로 돌아가는 중', rebuild: '최신 기준으로 옮기는 중',
-  variants: '고른 요소의 변형을 만드는 중', done: '완료',
-  dropped: '버림' }
-const TIERS: [Tier, string][] = [['floor', '바닥 기준'], ['reflex', '생성형 기본값'], ['finish', '마감']]
 
 /** One plain line for the person, the agent's long text folded under it. */
 export function Said({ line, more }: { line: string; more: string[] }) {
@@ -153,205 +237,57 @@ export const namesOf = (c?: Candidates) => c?.screens ?? (c?.screen ? [c.screen]
 export const viewOf = (x: Round | Item, name: string, first: string): Partial<View> | undefined =>
   x.views?.[name] ?? (name === first ? { shots: x.shots, findings: x.findings } : undefined)
 
-/** Where the person picks the screens and the depth of a finished diagnosis's candidates. */
-export function CandidateStart({ screens, working, onAct, runId }: {
-  screens: Screen[]; working: boolean; onAct: Act; runId: string
+// The task's states in order (`tool/main/work.py`): where the apply stage's steps stand.
+const AFTER_PR = /^(PR #|리뷰|고치는 중|머지)/
+const AFTER_REVIEW = /^머지/
+const hhmm = (ts?: number) => ts ? new Date(ts * 1000).toTimeString().slice(0, 5) : undefined
+
+/** Stage 5: the adopted candidate as an ordinary task — its steps from the task's own history, the way to open
+ * it, and once merged the way back. */
+function Apply({ run, item, screens, working, onAct, t, onOpen }: {
+  run: Run; item: Item; screens: Diagnosed[]; working: boolean; onAct: Act; t: (s: string) => string
+  onOpen?: (sid: string) => void
 }) {
-  const [picked, setPicked] = useState<string[]>(screens[0] ? [screens[0].name] : [])
-  const [depth, setDepth] = useState('recompose')
-  return <div className={box}>
-    <div className="font-heading text-[13px] font-semibold">후보 만들기</div>
-    <p className="mt-1 text-muted-foreground">화면을 하나 이상 골라, 서로 다른 구성 컨셉 두 개로 다시 짠 후보를 하나씩
-      만든다. 후보 하나가 고른 화면을 함께 고친다. 후보마다 자기 브랜치에 커밋되고, 같은 폭으로 찍어 전후를 나란히 보여 준다. 프로젝트의
-      작업 폴더는 바뀌지 않는다.</p>
-    <div role="group" aria-label="고칠 화면" className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
-      {screens.map((s) => <label key={s.name} className="flex items-center gap-1">
-        <input type="checkbox" checked={picked.includes(s.name)} disabled={working}
-          onChange={() => setPicked((p) => p.includes(s.name) ? p.filter((n) => n !== s.name) : [...p, s.name])} />
-        {s.name} <span className="font-mono text-faint">{s.path}</span></label>)}
+  const adopted = run.candidates!.adopted!
+  const history = run.history ?? []
+  const state = run.task ?? ''
+  const first = (test: RegExp) => history.find((h) => test.test(h.state))?.ts
+  const merged = state === '머지됨'
+  const review = /^(리뷰|고치는 중)/.test(state)
+  const rows: Step[] = [
+    { label: <>작업 생성 · <span className="font-mono">{run.worktree?.split(/[\\/]/).pop() ?? adopted.task}</span></>, state: 'done',
+      time: hhmm(history[0]?.ts) },
+    { label: run.pr ? `PR #${run.pr}` : 'PR 열기', state: AFTER_PR.test(state) ? 'done' : state === '작업 중' ? 'now' : 'wait',
+      time: hhmm(first(AFTER_PR)) },
+    { label: review ? state : '리뷰', state: AFTER_REVIEW.test(state) ? 'done' : review ? 'now' : 'wait', time: hhmm(first(AFTER_REVIEW)) },
+    { label: merged ? '머지 완료' : state === '머지 가능' || state === '머지 대기' ? state : '머지',
+      state: merged ? 'done' : AFTER_REVIEW.test(state) ? 'now' : 'wait', time: hhmm(first(/^머지됨/)) }]
+  if (state && !/^(작업 중|PR #|리뷰|고치는 중|머지)/.test(state)) rows.push({ label: state, state: 'now' })   // 멈춤, 정리됨
+  const screen = screens[0]
+  const view = viewOf(item, screen.name, screen.name)
+  const last = item.rounds?.[item.rounds.length - 1]
+  const image = useImage()
+  const [share] = useChanged([[image(screen.shots[String(PC)]), image(view?.shots?.[String(PC)])]])
+  const group: Shot[] = [{ title: `적용 전 · ${t(screen.name)}`, shots: screen.shots },
+    { title: `적용 후 · ${last ? `${last.n}회차` : ''}`, shots: view?.shots ?? {} }]
+  return <div className="grid gap-4 @3xl:grid-cols-2">
+    <div className={card}>
+      <div className={heading}>작업 진행</div>
+      <div className="mt-2"><Progress rows={rows} /></div>
+      {adopted.revert && <p className="mt-2 text-muted-foreground">되돌림 작업 <span className="font-mono">{adopted.revert}</span></p>}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {onOpen && <Btn tone="primary" onClick={() => onOpen(adopted.task)}>작업 열기</Btn>}
+        {merged && !adopted.revert && <Btn tone="danger" disabled={working}
+          onClick={() => void onAct(`/api/ui/runs/${run.id}/revert`)}>머지 되돌리기</Btn>}
+      </div>
     </div>
-    <div className="mt-2 flex flex-wrap items-center gap-2">
-      <label>깊이 <select className={select} value={depth} onChange={(e) => setDepth(e.target.value)} disabled={working}>
-        {Object.entries(DEPTH).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-      <Btn tone="primary" disabled={working || !picked.length}
-        onClick={() => void onAct(`/api/ui/runs/${runId}/candidates`, { screens: picked, depth })}>후보 만들기</Btn>
+    <div className={card}>
+      <div className={heading}>적용 전 · 후</div>
+      <div className="mt-2 grid grid-cols-2 gap-3">{group.map((_, i) => <div key={i} className="min-w-0">
+        <div className="mb-1 text-muted-foreground">{i ? `후${last ? ` · ${last.n}회차` : ''}` : '전'}</div>
+        <ShotButton group={group} index={i} width={PC} className="max-h-48" /></div>)}</div>
+      <p className="mt-3 text-muted-foreground">바뀐 정도 {measured(share)}{view?.fates && ` · 뺌 ${view.fates.dropped.length} · 접음 ${view.fates.folded.length}`}</p>
     </div>
   </div>
 }
 
-/** The picked screens' identity and their candidates, each before and after at the same width. */
-export function CandidateList({ runId, done, candidates, screens, working, onAct, t, stale, task }: {
-  runId: string; done: boolean; candidates: Candidates; screens: Screen[]; working: boolean
-  onAct: Act; t: (s: string) => string; stale?: { tip: string; files: string[] }; task?: string
-}) {
-  const [live, onLive] = useLive()
-  const adopted = candidates.adopted
-  const open = done && !adopted   // the set still takes requests, rounds back, drops and an adoption
-  // The refine stage's one candidate: the one picked, or once adopted the one adopted, read only.
-  const shown = candidates.items.find((i) => i.state !== 'dropped' && i.id === (adopted?.id ?? candidates.focus))
-  const setFocus = (id: number | null) => void onAct(`/api/ui/runs/${runId}/candidates/focus`, { id }, 'PUT')
-  return <section aria-label="후보" className="space-y-3">
-    <div className={box}>
-      <div className="font-heading text-[13px] font-semibold">후보 · {screens.map((s) => s.name).join(', ')}
-        <span className="font-normal text-muted-foreground"> · {depthOf(candidates.depth)}</span></div>
-      {candidates.identity
-        ? <div className="mt-1"><Said line={t(candidates.label ?? '')} more={[t(candidates.identity)]} /></div>
-        : <p className="mt-1 text-faint">화면의 목적과 구성 컨셉을 정하는 중…</p>}
-      {open && <Btn className="mt-2" disabled={working}
-        onClick={() => void onAct(`/api/ui/runs/${runId}/candidates/more`)}>다른 구성 하나 더</Btn>}
-    </div>
-    {open && stale && <div role="alert" className={cn(box, 'border-wait')}>
-      <p>기준 브랜치에서 후보가 고친 파일이 바뀌었다 — {stale.files.join(', ')} ({stale.tip.slice(0, 10)}). 채택과 수정은
-        최신 위로 옮긴 뒤에 한다. 옮기면 최신 화면을 다시 찍고, 후보마다 커밋을 옮겨 심고, 충돌한 후보는 다시 만든다.</p>
-      <Btn tone="primary" className="mt-2" disabled={working}
-        onClick={() => void onAct(`/api/ui/runs/${runId}/rebuild`)}>최신에서 다시 만들기</Btn>
-    </div>}
-    {adopted && <div className={box}>
-      <p>후보 {adopted.id} 을(를) 채택했다 — 작업 <span className="font-mono">{adopted.task}</span>
-        {task && ` · ${task}`}. 게이트, PR, 리뷰는 그 작업에서 이어진다.</p>
-      {adopted.revert
-        ? <p className="mt-1 text-muted-foreground">되돌림 작업 <span className="font-mono">{adopted.revert}</span></p>
-        : task === '머지됨' && <Btn className="mt-2" disabled={working}
-          onClick={() => void onAct(`/api/ui/runs/${runId}/revert`)}>머지 되돌리기</Btn>}
-    </div>}
-    {shown
-      ? <>
-        {open && <Btn tone="ghost" disabled={working} onClick={() => setFocus(null)}>← 후보 비교로 돌아가기</Btn>}
-        <CandidateCard key={shown.id} item={shown} runId={runId} screens={screens} t={t} open={open} working={working}
-          live={live.rid === runId && live.cid === shown.id && live.state !== 'off' ? live : null}
-          onLive={(on) => onLive(on ? `/api/ui/runs/${runId}/candidates/${shown.id}/live` : '/api/ui/live/stop')}
-          act={(tail, body) => void onAct(`/api/ui/runs/${runId}/candidates/${shown.id}/${tail}`, body)} />
-      </>
-      : !adopted && <Compare candidates={candidates} screens={screens} open={open} working={working} t={t}
-        go={setFocus} drop={(id) => void onAct(`/api/ui/runs/${runId}/candidates/${id}/drop`)} />}
-  </section>
-}
-
-/** The refine stage: the one candidate picked, large, with its rounds, pins, right-clicks and live frame. */
-function CandidateCard({ item, runId, screens, t, open, working, live, onLive, act }: {
-  item: Item; runId: string; screens: Screen[]; t: (s: string) => string; open: boolean
-  working: boolean; live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => void
-}) {
-  const [width, setWidth] = useState(PC)
-  const [pins, setPins] = useState<Pin[]>([])
-  const [targets, setTargets] = useState<Target[]>([])
-  const [menu, setMenu] = useState<{ at: { x: number; y: number }; found?: Found | null; pin?: Pin } | null>(null)
-  const image = useImage()
-  const repo = useContext(PictureRoot)
-  const rounds = item.rounds ?? []
-  const [picked, setPicked] = useState<number | null>(null)   // a round's number; none is the latest
-  const [at, setAt] = useState(0)   // which picked screen the pictures, pins and live frame are on
-  const screen = screens[Math.min(at, screens.length - 1)]
-  const many = screens.length > 1
-  const round = picked === null ? null : rounds[picked]
-  const shown = round ?? item
-  const view = viewOf(shown, screen.name, screens[0].name)
-  const current = round ?? rounds[rounds.length - 1]
-  const asked = shown.request
-  const all = screens.flatMap((s) => s.findings)   // the numbers a candidate answers run across every picked screen
-  const before = screen.findings.filter((f) => f.source !== 'critic')
-  const count = (list: Finding[], tier: Tier) => list.filter((f) => f.tier === tier).length
-  const pinning = open && round === null && item.state === 'done'
-  const pair = [['before', '전', screen.shots[String(width)]], ['after', '후', view?.shots?.[String(width)]]] as const
-  const [share] = useChanged([[image(pair[0][2]), image(pair[1][2])]])
-  const where = many ? screen.name : undefined
-  // A right-click on the after picture asks the server what was under it (`ui_refine.element`); a place with no
-  // recorded element, or a shot from before the boxes, offers only the pin.
-  const menuOn = (pin: Pin, at: { x: number; y: number }) => {
-    const query = new URLSearchParams({ path: pin.side === 'after' ? pair[1][2] ?? '' : '', x: String(pin.x), y: String(pin.y) })
-    setMenu({ at, pin })
-    void api.get(`/api/ui/runs/${runId}/element?${query}`, repo ?? undefined)
-      .then((r) => r.ok ? r.json() as Promise<Found> : null).catch(() => null)
-      .then((found) => setMenu((m) => m?.pin === pin ? { ...m, found } : m))
-  }
-  const pictured = ([side, label, src]: (typeof pair)[number]) => pinning
-    ? <PinBoard src={src} alt={`${many ? `${screen.name} ` : ''}${label} · ${width}px`} side={side} width={width}
-      screen={where} pins={pins} onPin={(p) => setPins([...pins, p])}
-      onMenu={side === 'after' ? menuOn : undefined} />
-    : src && <Picture src={src} alt={`${screen.name} · ${width}px · ${label}`} />
-  // The live app opens the tab's screen: the same server, its path.
-  const here = live?.url ? { ...live, url: new URL(screen.path, live.url).href } : live
-  const acted = (tail: string, body?: unknown) =>
-    act(tail, tail === 'variants' ? { ...(body as object), screen: screen.name } : body)
-  const framed = live?.state === 'starting' || live?.state === 'ready'   // the frame stands in for the pictures
-  const since = item.since ?? 0   // rounds before it stand on an older base and are kept to read only
-  const label = (r: Round) => r.n === 0 ? '0 만듦' : r.request?.back !== undefined ? `${r.n} ←${r.request.back}`
-    : r.n === since ? `${r.n} 옮김` : `${r.n} 수정`
-  if (item.state === 'dropped') return <section aria-label={`후보 ${item.id}`} className={cn(box, 'text-faint')}>
-    후보 {item.id} · {named(item)} · 버림</section>
-  return <section aria-label={`후보 ${item.id}`} className={cn(box, 'border-primary')}>
-    <div className="flex flex-wrap items-baseline gap-2">
-      <h3 className="font-heading text-[14px] font-semibold">후보 {item.id} · {named(item)}</h3>
-      <span role="status" className="text-muted-foreground">{STATE[item.state]}{item.repairs > 0 && ` · 고침 ${item.repairs}번`}</span>
-    </div>
-    <div className="mt-1"><Said line={t((round ? round.label : item.label) || item.aim || '')}
-      more={[shown.summary ? t(shown.summary) : '', item.brief ? t(item.brief) : '']} /></div>
-    {item.concept && <details className="mt-1">
-      <summary className="cursor-pointer text-[11.5px] text-muted-foreground">컨셉과 참고 사이트</summary>
-      <ConceptView concept={item.concept} t={t} /></details>}
-    {item.state === 'repair' && !!item.problems?.length && <ul className="mt-2 list-disc pl-5 text-wait">
-      {item.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
-    {rounds.length > 1 && <div role="tablist" aria-label="회차" className="mt-2 flex flex-wrap gap-1">
-      {rounds.map((r) => <button key={r.n} type="button" role="tab" aria-selected={r === current}
-        onClick={() => setPicked(r.n === rounds.length - 1 ? null : r.n)}
-        className={cn('rounded-md border px-2 py-1 text-[11.5px]',
-          r === current ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>
-        {label(r)}</button>)}
-      {open && item.state === 'done' && round && round.n >= since && <Btn disabled={working}
-        onClick={() => { act('restore', { round: round.n }); setPicked(null) }}>{round.n}회차로 돌아가기</Btn>}
-    </div>}
-    {asked && <div className="mt-2 text-muted-foreground">
-      <div>{round ? `${round.n}회차` : '마지막'} 요청 — {asked.text || '핀과 우클릭만'}</div>
-      {!!asked.pins.length && <ol className="list-decimal pl-5">{asked.pins.map((p, n) =>
-        <li key={n}>{p.screen && `${p.screen} · `}{p.side === 'before' ? '전' : '후'} · {p.width}px — {p.note || '(메모 없음)'}</li>)}</ol>}
-      {!!asked.targets?.length && <ul className="list-disc pl-5">{asked.targets.map((x, n) =>
-        <li key={n}>{x.screen && `${x.screen} · `}{x.whole ? `목록 전체 ${x.whole}개` : '요소'} &lt;{x.tag}&gt; {x.text.slice(0, 30)}
-          {' — '}{x.note || '(메모 없음)'}</li>)}</ul>}
-    </div>}
-    {many && <div role="tablist" aria-label="고른 화면" className="mt-2 flex flex-wrap gap-1">
-      {screens.map((s, i) => <button key={s.name} type="button" role="tab" aria-selected={s === screen} onClick={() => setAt(i)}
-        className={cn('rounded-md border px-2 py-1 text-[11.5px]',
-          s === screen ? 'border-primary bg-primary/10' : 'border-border hover:bg-secondary')}>{t(s.name)}</button>)}
-    </div>}
-    {here && <LiveView key={screen.name} live={here} width={width} setWidth={setWidth} size={screen.size}
-      onStop={() => onLive(false)}
-      before={pictured(pair[0])} variants={item.variants} making={item.state === 'variants'} working={working}
-      act={acted} t={t} onMenu={pinning ? (found, at) => setMenu({ at, found }) : undefined} />}
-    {menu && <TargetMenu at={menu.at} found={menu.found} close={() => setMenu(null)}
-      onTarget={(whole) => { setTargets([...targets, targetOf(menu.found!, whole, where)]); setMenu(null) }}
-      onPin={menu.pin && (() => { setPins([...pins, menu.pin!]); setMenu(null) })} />}
-    {item.state === 'done' && shown.shots && <>
-      <Stats share={share} fates={view?.fates} t={t} />
-      {!framed && <>
-        {!screen.size && <RatioTabs width={width} setWidth={setWidth}
-          broken={brokenAt(view?.findings ?? [], view?.shots)} />}
-        <div role="tabpanel" className="mt-2 grid grid-cols-2 gap-2">
-          {pair.map((one) => <div key={one[0]}>{pictured(one)}</div>)}
-        </div>
-      </>}
-      {pinning && <RevisionForm pins={pins} setPins={setPins} working={working}
-        extra={targets.length > 0} rows={<TargetRows targets={targets} setTargets={setTargets} working={working} />}
-        onSend={(text) => { act('revise', { text, pins, targets }); setPins([]); setTargets([]) }} />}
-      <details className="mt-2">
-        <summary className="cursor-pointer text-[11.5px] text-muted-foreground">검사·파일·커밋</summary>
-      <p className="mt-2 text-faint">검사 발견 {TIERS.map(([tier, label]) =>
-        `${label} ${count(before, tier)} → ${count(view?.findings ?? [], tier)}`).join(' · ')}</p>
-      {!!shown.answers?.length && <div className="mt-2">
-        <div className="font-heading text-[12px] font-semibold">답한 발견</div>
-        <ul className="mt-1 list-disc pl-5">{shown.answers.map((n) => all[n - 1] &&
-          <li key={n}><Said line={t(all[n - 1].label ?? '')} more={[t(all[n - 1].what)]} /></li>)}
-        </ul></div>}
-      {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
-      {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}
-      {!!shown.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{shown.files.join(' · ')}</p>}
-      {shown.commit && <p className="mt-1 font-mono text-[11.5px] text-faint">{item.branch} · {shown.commit.slice(0, 10)}</p>}
-      </details>
-      {open && <div className="mt-3 flex flex-wrap gap-2">
-        <Btn tone="primary" disabled={working} onClick={() => act('adopt')}>이대로 적용 →</Btn>
-        {!live && <Btn disabled={working} title="이 후보의 작업 트리에서 개발 서버를 띄워 카드 안에 보여 준다 — 한 번에 하나"
-          onClick={() => onLive(true)}>실시간으로 보면서 고치기</Btn>}
-        <Btn tone="ghost" disabled={working} onClick={() => act('drop')}>버리기</Btn>
-      </div>}
-    </>}
-  </section>
-}

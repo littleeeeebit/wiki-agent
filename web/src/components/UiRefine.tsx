@@ -1,0 +1,156 @@
+import { useContext, useState } from 'react'
+import { Btn } from '@/components/Modal'
+import { Said, letter, named, viewOf, type Item } from '@/components/UiCandidates'
+import { Making, Menu, TargetRows, broken, entry, measured, reach } from '@/components/UiCompare'
+import type { Run, Screen } from '@/components/UiImprove'
+import { RatioSeg, Seg, ShotButton, card, useGrace, type Shot } from '@/components/UiKit'
+import { LiveView } from '@/components/UiLive'
+import { PC } from '@/components/UiRatio'
+import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
+import * as api from '@/lib/api'
+import { PictureRoot } from '@/lib/picture'
+import { targetOf, useChanged, useImage, type Found, type Target } from '@/lib/uiDiff'
+import type { Live } from '@/lib/uiLive'
+import { cn } from '@/lib/utils'
+
+type Side = 'before' | 'after' | 'overlay'
+
+/** The refine stage: the one candidate picked, large, its rounds, the request built by right-clicks and pins at the
+ * side, and the running screen in its place when it is live. */
+export function Refine({ run, item, screens, t, open, working, live, onLive, act }: {
+  run: Run; item: Item; screens: Screen[]; t: (s: string) => string; open: boolean; working: boolean
+  live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => void
+}) {
+  const [width, setWidth] = useState(PC)
+  const [side, setSide] = useState<Side>('after')
+  const [pins, setPins] = useState<Pin[]>([])
+  const [targets, setTargets] = useState<Target[]>([])
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; found?: Found | null; pin: Pin } | null>(null)
+  const [hold, toast] = useGrace()
+  const image = useImage()
+  const repo = useContext(PictureRoot)
+  const rounds = item.rounds ?? []
+  const [picked, setPicked] = useState<number | null>(null)   // a round's number; none is the latest
+  const [at, setAt] = useState(0)   // which picked screen the pictures, pins and live frame are on
+  const screen = screens[Math.min(at, screens.length - 1)]
+  const many = screens.length > 1
+  const round = picked === null ? null : rounds[picked]
+  const shown = round ?? item
+  const view = viewOf(shown, screen.name, screens[0].name)
+  const current = round ?? rounds[rounds.length - 1]
+  const next = rounds.length
+  const done = item.state === 'done'
+  const pinning = open && round === null && done
+  const before = screen.shots[String(width)], after = view?.shots?.[String(width)]
+  const [share] = useChanged([[image(before), image(after)]])
+  const where = many ? screen.name : undefined
+  const r = reach(run, screens, (name) => viewOf(shown, name, screens[0].name)?.fates)
+  const fates = view?.fates
+  const widths = broken(view?.findings)
+  const since = item.since ?? 0   // rounds before it stand on an older base and are kept to read only
+  const label = (x: { n: number; request: { back?: number } | null }) => x.n === 0 ? '만듦'
+    : x.request?.back !== undefined ? `←${x.request.back}` : x.n === since ? '옮김' : '수정'
+  // A right-click on the after picture asks the server what was under it (`ui_refine.element`); a place with no
+  // recorded element, or a shot from before the boxes, offers only the pin.
+  const menuOn = (pin: Pin, place: { x: number; y: number }) => {
+    const query = new URLSearchParams({ path: pin.side === 'after' ? after ?? '' : '', x: String(pin.x), y: String(pin.y) })
+    setMenu({ at: place, pin })
+    void api.get(`/api/ui/runs/${run.id}/element?${query}`, repo ?? undefined)
+      .then((res) => res.ok ? res.json() as Promise<Found> : null).catch(() => null)
+      .then((found) => setMenu((m) => m?.pin === pin ? { ...m, found } : m))
+  }
+  const target = (found: Found, whole: boolean) => setTargets((xs) => [...xs, targetOf(found, whole, where)])
+  // The live app opens the tab's screen: the same server, its path.
+  const here = live?.url ? { ...live, url: new URL(screen.path, live.url).href } : live
+  const framed = !!here && here.state !== 'refused' && here.state !== 'failed'
+  const group: Shot[] = [{ title: `전 · ${t(screen.name)}`, shots: screen.shots },
+    { title: `후 · ${current ? `${current.n}회차` : ''} · ${t(screen.name)}`, shots: view?.shots ?? {} }]
+  const big = side === 'overlay'
+    ? <div className="relative">{repo && before && <img src={image(before)} alt={`${screen.name} 전`} className="block w-full rounded-md" />}
+      {repo && after && <img src={image(after)} alt="" className="absolute inset-0 w-full rounded-md opacity-50" />}</div>
+    : pinning ? <PinBoard src={side === 'before' ? before : after} alt={`${t(screen.name)} ${side === 'before' ? '전' : '후'} · ${width}px`}
+      side={side} width={width} screen={where} pins={pins} onPin={(p) => setPins([...pins, p])}
+      onMenu={side === 'after' ? menuOn : undefined} />
+    : <ShotButton group={group} index={side === 'before' ? 0 : 1} width={width} />
+  return <>
+    <div className="flex flex-wrap items-center gap-2">
+      {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
+      {many && <Seg label="고른 화면" value={at} onChange={setAt} options={screens.map((s, i) => [i, t(s.name)])} />}
+      <span className="grow" />
+      {rounds.length > 0 && <div role="tablist" aria-label="회차" className="flex flex-wrap items-center gap-1">
+        {rounds.map((x, n) => <span key={x.n} className="flex items-center gap-1">{n > 0 && <span className="text-faint">→</span>}
+          <button type="button" role="tab" aria-selected={x === current}
+            onClick={() => setPicked(x.n === rounds.length - 1 ? null : x.n)}
+            className={cn('rounded-md border px-2 py-1 text-[12px]', x === current ? 'border-primary bg-primary/10 font-medium' : 'border-border hover:bg-secondary')}>
+            {x.n} {label(x)}</button></span>)}
+        {!done && <><span className="text-faint">→</span>
+          <span className="rounded-md border border-dashed border-primary/60 px-2 py-1 text-[12px] text-muted-foreground">{next} 만드는 중</span></>}
+      </div>}
+      {open && done && round && round.n >= since && <Btn tone="ghost" disabled={working}
+        onClick={() => { act('restore', { round: round.n }); setPicked(null) }}>{round.n}회차로 되돌리기</Btn>}
+    </div>
+    {framed && here ? <LiveView key={screen.name} live={here} width={width} size={screen.size} before={<ShotButton group={group} index={0} width={width} />}
+      variants={item.variants} making={item.state === 'variants'} working={working} t={t} next={next}
+      act={(tail, body) => act(tail, tail === 'variants' ? { ...(body as object), screen: screen.name } : body)}
+      onRequest={pinning ? (found) => target(found, !!found.run) : undefined} />
+    : <div className="grid items-start gap-4 @4xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="min-w-0 space-y-3">
+        {here && <LiveView live={here} width={width} before={null} working={working} t={t} next={next} making={false} act={act} />}
+        <div className="flex flex-wrap items-center gap-2">
+          <Seg label="전후" value={side} onChange={setSide}
+            options={[['before', '전'], ['after', `후${current ? ` (${current.n}회차)` : ''}`], ['overlay', '겹쳐 보기']]} />
+          <span className="grow" />
+          {pinning && side !== 'overlay' && <span className="text-faint">{side === 'after' ? '우클릭: 대상 지정 · ' : ''}클릭: 핀 찍기</span>}
+        </div>
+        <div className={cn(width !== PC && 'mx-auto max-w-[375px]')}>{big}</div>
+        <div className="grid gap-4 @2xl:grid-cols-[160px_minmax(0,1fr)]">
+          {side !== 'before' ? <div><div className="mb-1 text-muted-foreground">전</div>
+            <ShotButton group={group} index={0} width={width} className="max-h-40" /></div> : <div />}
+          <div className="min-w-0 space-y-2">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
+              <dt className="text-muted-foreground">바뀐 정도</dt><dd><b>{measured(share)}</b> · 전 대비</dd>
+              <dt className="text-muted-foreground">뺀 것 / 접은 것</dt><dd>뺌 {fates?.dropped.length ?? '—'} · 접음 {fates?.folded.length ?? '—'}
+                {r.all > 0 && <span className={r.reached === r.all ? '' : ' text-destructive'}> · 할 수 있는 일 {r.reached}/{r.all} 닿음</span>}</dd>
+              {widths.length > 0 && <><dt className="text-muted-foreground">폭 검사</dt>
+                <dd className="text-destructive">✗ {widths.map((w) => `${w}px`).join(' · ')}</dd></>}
+              <dt className="text-muted-foreground">{current ? `${current.n}회차` : '이번 회차'}</dt>
+              <dd><Said line={t((round ? round.label : item.label) || item.aim || '')} more={[shown.summary ? t(shown.summary) : '']} /></dd>
+            </dl>
+            <details className={cn(card, 'py-2')}>
+              <summary className="cursor-pointer text-muted-foreground">검사 발견 · 바뀐 파일 · 커밋</summary>
+              {shown.request && <p className="mt-2">요청 — {shown.request.text || '핀과 우클릭만'}</p>}
+              {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
+              {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}
+              {!!shown.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{shown.files.join(' · ')}</p>}
+              {shown.commit && <p className="mt-1 font-mono text-[11.5px] text-faint">{item.branch} · {shown.commit.slice(0, 10)}</p>}
+            </details>
+          </div>
+        </div>
+      </div>
+      <aside className={cn(card, 'space-y-4')}>
+        {!done ? <>
+          <div className="font-heading text-[13.5px] font-semibold">{next}회차 만드는 중</div>
+          {item.request && <div className="rounded-md bg-secondary p-2.5">{item.request.text || '핀과 우클릭만'}
+            {(item.request.pins.length > 0 || !!item.request.targets?.length) && <div className="mt-1 text-muted-foreground">
+              핀 {item.request.pins.length} · 대상 {item.request.targets?.length ?? 0}</div>}</div>}
+          <Making item={item} since={run.live?.since} />
+          {item.state === 'repair' && !!item.problems?.length && <p className="text-wait">{item.problems[0]}</p>}
+        </> : pinning ? <RevisionForm pins={pins} setPins={setPins} working={working} next={next}
+          extra={targets.length > 0} rows={<TargetRows targets={targets} setTargets={setTargets} working={working} />}
+          onSend={(text) => { act('revise', { text, pins, targets }); setPins([]); setTargets([]) }} />
+          : <p className="text-muted-foreground">{round ? `${round.n}회차를 보는 중` : `후보 ${letter(item.id)} · ${t(named(item))}`}</p>}
+        {open && done && <div className="space-y-2 border-t border-border pt-4">
+          {!live && <Btn className="w-full justify-center" disabled={working} onClick={() => onLive(true)}>실시간 화면에서 고치기</Btn>}
+          <Btn className="w-full justify-center" disabled={working} onClick={() => act('adopt')}>이대로 적용 →</Btn>
+          <Btn tone="danger" className="w-full justify-center" disabled={working}
+            onClick={() => hold(`후보 ${letter(item.id)} 버림`, () => act('drop'))}>이 후보 버리기</Btn>
+        </div>}
+      </aside>
+    </div>}
+    {menu && <Menu at={menu.at} found={menu.found} close={() => setMenu(null)} items={[
+      ...(menu.found?.run ? [entry('이 목록 전체 고치기', `${menu.found.run.count}개 함께`, () => target(menu.found!, true))] : []),
+      ...(menu.found ? [entry(menu.found.run ? '이 요소만 고치기' : '이 요소 고치기', '', () => target(menu.found!, false))] : []),
+      entry('여기에 핀 찍기', '', () => setPins([...pins, menu.pin]))]} />}
+    {toast}
+  </>
+}
