@@ -621,14 +621,7 @@ def launch(repo: Path, run: dict) -> None:
 
 
 def close_all(wait: bool = True) -> list[threading.Thread]:
-    with _lock:
-        workers = list(_workers.values())
-    for w in workers:
-        w.cancel()
-    threads = [w.thread for w in workers if w.thread is not None and w.thread is not threading.current_thread()]
-    for thread in threads if wait else []:
-        thread.join()
-    return threads
+    return refactor.closed(_workers, wait)
 
 
 def recover() -> None:
