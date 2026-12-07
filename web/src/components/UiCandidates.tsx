@@ -30,7 +30,7 @@ export type Item = { id: number; preset: string; brief: string; concept?: Concep
 // `screens`: the screens picked together, every candidate changing them all; a run from before has one `screen`.
 // `adopted`: the candidate that became an ordinary task, and the task that reverts it once merged.
 export type Candidates = { screens?: string[]; screen?: string; depth: string; identity: string; label?: string; items: Item[]
-  purposes?: { screen: string; purpose: string }[]; hold?: string; concepts?: Concept[]
+  purposes?: { screen: string; purpose: string }[]; hold?: string; concepts?: Concept[]; marks?: Record<string, string>
   adopted?: { id: number; task: string; revert?: string } }
 type Act = (path: string, body?: unknown, method?: string) => Promise<void>
 
@@ -47,8 +47,13 @@ const depthOf = (d: string) => DEPTH[OLD[d] ?? d] ?? d
 const named = (item: Item) => item.concept?.name ?? PRESET[item.preset] ?? item.preset
 
 /** The depth step, after the diagnosis: the critic's verdict on each picked screen's composition, then the depth. */
+/** What a person can do on a screen, found by any of its keys; the run marks each keep, hide or drop. */
+export type Action = { id: number; do: string; keys: string[] }
+type Composed = Screen & { composition?: { wrong: boolean; label: string; why: string; actions?: Action[] } }
+const MARKS: [string, string][] = [['keep', '남김'], ['hide', '숨겨도 됨'], ['drop', '빼도 됨']]
+
 export function DepthPick({ screens, working, t, onPick }: {
-  screens: (Screen & { composition?: { wrong: boolean; label: string; why: string } })[]
+  screens: Composed[]
   working: boolean; t: (s: string) => string; onPick: (depth: string) => void
 }) {
   const wrong = screens.some((s) => s.composition?.wrong)
@@ -68,9 +73,12 @@ export function DepthPick({ screens, working, t, onPick }: {
 }
 
 /** The direction step: each screen's purpose, what the depth holds, and the two concepts with their references. */
-export function ConceptConfirm({ candidates, working, t, onConfirm }: {
-  candidates: Candidates; working: boolean; t: (s: string) => string; onConfirm: () => void
+export function ConceptConfirm({ candidates, screens, working, t, onConfirm }: {
+  candidates: Candidates; screens: Composed[]; working: boolean; t: (s: string) => string
+  onConfirm: (marks?: Record<string, string>) => void
 }) {
+  const [marks, setMarks] = useState<Record<string, string>>(candidates.marks ?? {})
+  const listed = screens.filter((s) => s.composition?.actions?.length)
   return <div className={box}>
     <div className="font-heading text-[13px] font-semibold">후보 방향 확인 · {namesOf(candidates).map(t).join(', ')}</div>
     <ul className="mt-2 space-y-1">{(candidates.purposes ?? []).map((p) =>
@@ -84,7 +92,21 @@ export function ConceptConfirm({ candidates, working, t, onConfirm }: {
         <ConceptView concept={c} t={t} />
       </section>)}
     </div>
-    <Btn tone="primary" className="mt-3" disabled={working} onClick={onConfirm}>이 방향으로 후보 만들기</Btn>
+    {candidates.marks && listed.length > 0 && <section aria-label="할 수 있는 일" className="mt-3">
+      <h3 className="font-heading text-[13px] font-semibold">할 수 있는 일 · 두 후보 모두 이 표시대로 지킨다</h3>
+      {listed.map((s) => <div key={s.name} className="mt-1">
+        {listed.length > 1 && <div className="font-semibold">{t(s.name)}</div>}
+        <ul className="space-y-1">{s.composition!.actions!.map((a) => <li key={a.id} className="flex items-center gap-2">
+          <span className="flex-1">{t(a.do)}</span>
+          <select aria-label={`${t(a.do)} 표시`} className={select} value={marks[String(a.id)] ?? 'keep'}
+            onChange={(e) => setMarks({ ...marks, [String(a.id)]: e.target.value })}>
+            {MARKS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+          </select>
+        </li>)}</ul>
+      </div>)}
+    </section>}
+    <Btn tone="primary" className="mt-3" disabled={working}
+      onClick={() => onConfirm(candidates.marks ? marks : undefined)}>이 방향으로 후보 만들기</Btn>
   </div>
 }
 

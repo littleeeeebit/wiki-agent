@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from common import worktree_home
 
-from . import refactor, specs, ui_improve
+from . import refactor, specs, ui_actions, ui_improve
 from .query import ROOT, current_repo
 
 # What a candidate from before the concepts moved along: one axis each. Its revisions still read it.
@@ -71,9 +71,9 @@ def depth_of(name: str) -> str:
     return OLD.get(name, name)
 
 
-def concept_shape(value, names: list[str]) -> dict:
-    """Each picked screen's purpose, what the depth holds, and two different concepts, each with one or two original
-    reference pages (`http(s)` addresses the server opens)."""
+def concept_shape(value, names: list[str], actions: list[dict] | None = None) -> dict:
+    """Each picked screen's purpose, what the depth holds, two different concepts, each with one or two original
+    reference pages (`http(s)` addresses the server opens), and, given the screens' `actions`, a mark for each."""
 
     text = ui_improve._text
     if not isinstance(value, dict):
@@ -102,17 +102,21 @@ def concept_shape(value, names: list[str]) -> dict:
     if not isinstance(hold, str) or len(hold) > 600:
         raise ValueError("`hold` 는 600자 이하의 글이다 (fresh 에서는 비워 둔다)")
     return {"purposes": [{"screen": s, "purpose": text(said[s], f"{s}.purpose", 300)} for s in names],
-            "hold": hold.strip(), "label": text(value.get("label"), "label", ui_improve.LABEL), "concepts": out}
+            "hold": hold.strip(), "label": text(value.get("label"), "label", ui_improve.LABEL), "concepts": out,
+            **({} if actions is None else {"marks": ui_actions.marks_shape(value.get("marks", {}), actions)})}
 
 
-def candidate_shape(value, count: int) -> dict:
+def candidate_shape(value, count: int, marks: dict | None = None) -> dict:
+    """The builder's block; with the run's `marks`, also the `hide` actions it folded (`folded`)."""
+
     if not isinstance(value, dict) or not isinstance(value.get("summary"), str) or not value["summary"].strip():
         raise ValueError("`summary` 가 있어야 한다")
     answers = value.get("answers", [])
     if not isinstance(answers, list) or not all(type(n) is int and 1 <= n <= count for n in answers):
         raise ValueError(f"`answers` 는 1..{count} 의 발견 번호여야 한다")
     return {"summary": value["summary"].strip()[:1200], "answers": sorted(set(answers)),
-            "label": ui_improve._text(value.get("label"), "label", ui_improve.LABEL)}
+            "label": ui_improve._text(value.get("label"), "label", ui_improve.LABEL),
+            **({} if marks is None else {"folded": ui_actions.folded_shape(value.get("folded"), marks)})}
 
 
 # -- The texts -----------------------------------------------------------------
@@ -145,6 +149,12 @@ def numbered(screens: list[dict]) -> str:
                      for n, (s, f) in enumerate(((s, f) for s in screens for f in s["findings"]), 1)) or "(none)"
 
 
+def actions_listed(screens: list[dict]) -> str:
+    many = len(screens) > 1
+    return "\n".join(f"{a['id']}. " + (f"[{s['name']}] " if many else "") + a["do"]
+                     for s in screens for a in ui_actions.of(s)) or "(none)"
+
+
 def where(screens: list[dict]) -> str:
     names = ", ".join(f"`{s['name']}` at `{s['path']}`" for s in screens)
     return ((f"the screen {names}, attached as it is now at " if len(screens) == 1 else
@@ -161,7 +171,7 @@ def verdicts(screens: list[dict]) -> str:
                      for s in screens if (c := s.get("composition"))) or "(none)"
 
 
-def concept_text(screens: list[dict], depth: str) -> str:
+def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
     return (f"Read {where(screens)}, and the source in this worktree. Depth `{depth}`: {DEPTHS[depth]}.\n\n"
             "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
             "depth holds, with its values — at `polish` the look (the palette, the type scale, the components), at "
@@ -182,10 +192,17 @@ def concept_text(screens: list[dict], depth: str) -> str:
             "concept takes from each: its structure, never its brand or text.\n\n"
             "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
             + "\n\nThe diagnosis's findings:\n\n" + numbered(screens)
+            + ("\n\nWhat a person can do on these screens, by number:\n\n" + actions_listed(screens)
+               + "\n\nMark each by the purpose, for every candidate alike: `keep` stays on the page, `hide` may fold "
+               "behind a tap, `drop` may go"
+               + (" — at `polish` keep what the screen offers now unless it plainly serves no one. "
+                  if depth == "polish" else " — what the purpose needs is `keep`, what few use is `hide` or `drop`. ")
+               if marked else "")
             + '\n\nEnd with a fenced block labelled `ui-concepts`: {"purposes": [{"screen": "<name>", "purpose": '
             '"..."}, one per screen], "hold": "...", "label": "...", "concepts": [{"name": "a short name", "label": '
             '"...", "line": "the idea in one or two sentences", "pc": "the PC layout", "phone": "the phone layout", '
-            '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}]}}. "
+            '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}]"
+            + (', "marks": {"<number>": "keep | hide | drop", one per action}}. ' if marked else "}. ")
             + ui_improve.LABELLED + "\n")
 
 
@@ -214,9 +231,12 @@ def held(kept: dict) -> str:
             + "\n".join(f"- {label}: {', '.join(must[kind]) or '(none)'}" for kind, label in ui_improve.KINDS.items()))
 
 
-def held_each(kept: dict) -> str:
-    """`held` for each picked screen, by name: `{screen: its kept record}`."""
+def held_each(kept: dict, run: dict, screens: list[dict]) -> str:
+    """What a builder is held to: the screens' actions with their marks, or in a run from before the marks, `held`
+    for each picked screen, by name: `{screen: its kept record}`."""
 
+    if "marks" in run["candidates"]:
+        return ui_actions.marked_text(screens, run["candidates"]["marks"])
     if len(kept) == 1:
         return held(next(iter(kept.values())))
     return "\n\n".join(f"On `{name}`: " + held(record) for name, record in kept.items())
@@ -240,7 +260,7 @@ def build_text(run: dict, screens: list[dict], item: dict, kept: dict, earlier: 
                   "grouping and cut, not the same layout restyled.\n\n") if earlier else "")
             + "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
             + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
-            + "\n\n" + held_each(kept) + "\n\nEdit the source in this worktree. " + BLOCK)
+            + "\n\n" + held_each(kept, run, screens) + "\n\nEdit the source in this worktree. " + BLOCK)
 
 
 def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
@@ -258,7 +278,8 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
             "The person's request:\n\n" + (request["text"] or "(only the pins)")
             + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
             + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
-            + "\n\n" + held_each(kept) + "\n\nChange the source in this worktree to do what they asked. " + BLOCK)
+            + "\n\n" + held_each(kept, run, screens) + "\n\nChange the source in this worktree to do what they asked. "
+            + BLOCK)
 
 
 def rebuild_text(run: dict, screens: list[dict], item: dict, kept: dict, diff: str) -> str:
@@ -272,7 +293,8 @@ def rebuild_text(run: dict, screens: list[dict], item: dict, kept: dict, diff: s
             f"Its last summary: {item.get('summary', '')}\n\n"
             + ("The person's requests it went through:\n\n" + "\n".join(f"- {a}" for a in asked) + "\n\n"
                if asked else "")
-            + f"The change on the older commit:\n\n```diff\n{diff}\n```\n\n" + held_each(kept) + "\n\n" + BLOCK)
+            + f"The change on the older commit:\n\n```diff\n{diff}\n```\n\n" + held_each(kept, run, screens) + "\n\n"
+            + BLOCK)
 
 
 def repair_text(item: dict) -> str:
@@ -344,8 +366,12 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
 
     screens, c = screens_of(run), run["candidates"]
     depth = depth_of(c["depth"])
-    value = ui_improve.asked(w, run, "identity", concept_text(screens, depth), "ui-concepts",
-                             lambda v: concept_shape(v, [s["name"] for s in screens]), seen(screens), tools=SEARCH)
+    kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
+    marked = ui_actions.marked(screens, kept)   # a run diagnosed before the actions has none to mark
+    actions = ui_actions.everyone(screens) if marked else None
+    value = ui_improve.asked(w, run, "identity", concept_text(screens, depth, marked), "ui-concepts",
+                             lambda v: concept_shape(v, [s["name"] for s in screens], actions),
+                             seen(screens), tools=SEARCH)
     ui_improve.removed(w.repo, w.rid)
     concepts = referenced(w, value["concepts"], ui_improve.folder_of(w.repo.name, w.rid) / "references")
     if w.halt.is_set():   # a stop during the last page: the run stops rather than waiting at the question
@@ -353,7 +379,8 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
     identity = " ".join(f"`{p['screen']}`: {p['purpose']}" for p in value["purposes"]) \
         + (f" Held: {value['hold']}" if value["hold"] else "")
     return w.note(candidates={**c, "depth": depth, "identity": identity, "label": value["label"], "items": [],
-                              "purposes": value["purposes"], "hold": value["hold"], "concepts": concepts},
+                              "purposes": value["purposes"], "hold": value["hold"], "concepts": concepts,
+                              **({"marks": value["marks"]} if marked else {})},
                   phase="presets", state="waiting")
 
 
@@ -463,7 +490,7 @@ def restored(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[d
     committed(path, item)
     return put(w, run, item, state="built", commit=refactor.git(path, "rev-parse", "HEAD"),
                branch=branch_of(w.rid, item), summary=back["summary"], label=back.get("label", ""),
-               answers=back["answers"])
+               answers=back["answers"], folded=back.get("folded") or [])   # the openers its tree has
 
 
 def moved(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict, dict]:
@@ -476,6 +503,24 @@ def moved(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict
         return put(w, run, item, state="revise")
     return put(w, run, item, state="built", commit=refactor.git(path, "rev-parse", "HEAD"),
                branch=branch_of(w.rid, item))
+
+
+def missing(path: Path, c: dict, screens: list[dict], kept: dict, item: dict, shot: dict) -> list[str]:
+    """What a built candidate lost, at any width: by the marked actions (`ui_actions.missed`), or in a run from
+    before the marks, any element of the kept record."""
+
+    many, out = len(screens) > 1, []
+    for s in screens:
+        name, record = s["name"], shot[s["name"]][2]
+        if "marks" in c:
+            stays = ui_actions.queried(path, kept[name])
+            found = (p for width in ui_improve.WIDTHS for p in ui_actions.missed(
+                ui_actions.of(s), c["marks"], item.get("folded") or [], kept[name][str(width)], record[str(width)],
+                ui_actions.always(kept[name][str(width)], stays)))
+        else:
+            found = (p for width in ui_improve.WIDTHS for p in ui_improve.lost(kept[name][str(width)], record[str(width)]))
+        out += [(f"`{name}` " if many else "") + p for p in found]
+    return list(dict.fromkeys(out))
 
 
 def built(w: ui_improve.Worker, run: dict) -> dict:
@@ -521,7 +566,8 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                     screens, item, earlier)
             value = ui_improve.asked(w, run, f"build {item['id']}",
                                      task + (repair_text(item) if item["state"] == "repair" else ""),
-                                     "ui-candidate", lambda v: candidate_shape(v, count), images, where=path,
+                                     "ui-candidate", lambda v: candidate_shape(v, count, c.get("marks")), images,
+                                     where=path,
                                      system=BUILDER, write=True, tools=TOOLS)
             commit, back = committed(path, item)
             head = refactor.git(path, "rev-parse", "HEAD")
@@ -537,18 +583,18 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
             for n, s in enumerate(screens):   # the first screen's pictures where one screen's always were
                 sub = folder if n == 0 else folder / f"screen-{n + 1}"
                 sub.mkdir(exist_ok=True)
-                shot[s["name"]] = take(s, lambda width, sub=sub: sub / f"{width}.png")
-        many = len(screens) > 1
-        gone = list(dict.fromkeys((f"`{name}` " if many else "") + p for name, (_, _, record) in shot.items()
-                                  for width in ui_improve.WIDTHS
-                                  for p in ui_improve.lost(kept[name][str(width)], record[str(width)])))
+                ids = {a["id"] for a in ui_actions.of(s)}   # each screen clicks only the openers of its own actions
+                openers = list(dict.fromkeys(f["opener"] for f in item.get("folded") or () if f["action"] in ids))
+                reach = ui_actions.reacher(openers, ui_improve.KEPT, ui_improve.settled) if openers else None
+                shot[s["name"]] = take(s, lambda width, sub=sub: sub / f"{width}.png", reach)
+        gone = missing(path, c, screens, kept, item, shot)
         if gone:
             run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1,
                             problems=[f"지켜야 할 것을 잃었다: {p}" for p in gone])
             continue
         changes = refactor.git(path, "diff", "--name-status", "--find-renames", run["base"], "HEAD").splitlines()
         each = {name: {"shots": shots, "findings": found,
-                       "kept": {k: len(v) for k, v in record[str(ui_improve.KEPT_AT)].items()}}
+                       "kept": ui_improve.counts(record[str(ui_improve.KEPT_AT)])}
                 for name, (shots, found, record) in shot.items()}
         top = each[screens[0]["name"]]   # the first screen's, at the top, where a card from before reads them
         done = {"shots": top["shots"], "findings": top["findings"], "views": each,
@@ -557,7 +603,7 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
         # Each round is a checkpoint: its commit, its shots and what it was asked, kept for the card.
         rounds = [*item.get("rounds", []), {"n": len(item.get("rounds", [])), "commit": item["commit"],
                                             "summary": item["summary"], "label": item.get("label", ""),
-                                            "answers": item["answers"],
+                                            "answers": item["answers"], "folded": item.get("folded") or [],
                                             "request": item.get("request"), **done}]
         run, item = put(w, run, item, state="done", problems=[], rounds=rounds, old=None, **done, kept=top["kept"])
     from . import ui_live   # it reads this module's records
@@ -668,9 +714,14 @@ def deepened(rid: str, body: Depth) -> dict:
     return ui_improve.load(repo.name, rid)
 
 
+class Marks(BaseModel):
+    marks: dict[str, str] | None = None
+
+
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates/concepts")
-def confirmed(rid: str) -> dict:
-    """The person confirms the purposes and the concepts: a candidate each, built in turn."""
+def confirmed(rid: str, body: Marks | None = None) -> dict:
+    """The person confirms the purposes, the concepts and the actions' marks, changed where they chose: a
+    candidate each concept, built in turn."""
 
     repo = current_repo()
     with ui_improve._files:
@@ -678,6 +729,11 @@ def confirmed(rid: str) -> dict:
         c = run.get("candidates") or {}
         if run["state"] != "waiting" or run["phase"] != "presets" or not c.get("concepts"):
             raise HTTPException(409, "후보 방향을 확인할 단계가 아니다")
+        if body is not None and body.marks is not None:
+            try:
+                c = {**c, "marks": ui_actions.marks_shape(body.marks, ui_actions.everyone(screens_of(run)))}
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         items = [{"id": n, "preset": "concept", "concept": concept, "brief": concept["line"], "aim": concept["label"],
                   "state": "queued", "repairs": 0} for n, concept in enumerate(c["concepts"], 1)]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
