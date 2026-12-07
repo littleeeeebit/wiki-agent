@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Btn } from '@/components/Modal'
 import { RatioTabs } from '@/components/UiRatio'
+import type { Found } from '@/lib/uiDiff'
 import type { Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
 
@@ -15,22 +16,32 @@ export type Variants = { element: Element; move: string; text: string; shown: nu
 
 /** Before, and the running screen at the same width, scaled to the card; an element picked on it, and its
  * variants. */
-export function LiveView({ live, width, setWidth, size, before, onStop, variants, making, working, act, t }: {
+export function LiveView({ live, width, setWidth, size, before, onStop, variants, making, working, act, t, onMenu }: {
   live: Live; width: number; setWidth: (w: number) => void; before: ReactNode; onStop: () => void
   size?: [number, number]   // a window its host sizes: that size, not the width tabs
   variants?: Variants | null; making: boolean; working: boolean; act: (tail: string, body?: unknown) => void
   t: (s: string) => string
+  onMenu?: (found: Found, at: { x: number; y: number }) => void   // a right-click in the frame, at this page's place
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const [picking, setPicking] = useState(false)
   const [element, setElement] = useState<Element | null>(null)
   const [move, setMove] = useState('quieter')
   const [note, setNote] = useState('')
+  const menu = useRef(onMenu)
+  useEffect(() => { menu.current = onMenu })
   useEffect(() => {
     const heard = (e: MessageEvent) => {
-      if (e.source !== frame.current?.contentWindow || e.data?.type !== 'ui-picked') return
-      const { tag, selector, text, html } = e.data as Element
-      setElement({ tag, selector, text, html }); setPicking(false)
+      const at = frame.current
+      if (!at || e.source !== at.contentWindow) return
+      const { tag, selector, text, html, run, x, y } = e.data ?? {}
+      if (e.data?.type === 'ui-picked') { setElement({ tag, selector, text, html }); setPicking(false) }
+      if (e.data?.type === 'ui-menu' && menu.current) {
+        // The frame is scaled to the card: its own client place times the scale, from the frame's corner.
+        const box = at.getBoundingClientRect(), scale = box.width / at.offsetWidth
+        menu.current({ tag, selector, text, html, run: run?.count >= 3 ? run : null },
+          { x: box.left + x * scale, y: box.top + y * scale })
+      }
     }
     window.addEventListener('message', heard)
     return () => window.removeEventListener('message', heard)

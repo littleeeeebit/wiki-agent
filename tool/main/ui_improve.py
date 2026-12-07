@@ -279,6 +279,8 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path, reach=None)
     something else. `reach(page, load)` (`ui_actions.reacher`) adds the record's `reached`, after the shot."""
 
     errors: list[str] = []
+    # The PC and phone shots, and a host-sized window's one shot, keep their element boxes for a right-click.
+    seen = width in SEEN or bool(route.get("size"))
     width, height = viewport(route, width)
     page = browser.new_page(viewport={"width": width, "height": height})
     try:
@@ -305,6 +307,10 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path, reach=None)
         page.screenshot(path=str(picture), full_page=not route.get("size"))   # a host's window does not scroll
         kept = page.evaluate(KEPT)
         wide = page.evaluate("document.documentElement.scrollWidth") > width
+        if seen:
+            from . import ui_refine
+
+            ui_refine.boxed(page, picture)
         if reach:
             kept["reached"] = reach(page, load)
     finally:

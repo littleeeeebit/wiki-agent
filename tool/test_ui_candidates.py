@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from main import query, ui_candidates, ui_improve
+from main import query, ui_candidates, ui_improve, ui_refine
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_improve import PAGE, SERVE
 
@@ -163,7 +163,9 @@ def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_k
         built = run
         with patch.object(ui_candidates, "current_repo", return_value=repo), patch.object(ui_improve, "launch"):
             run = ui_candidates.revise("run-0001", 2, ui_candidates.Revision(text="calmer", pins=[
-                ui_candidates.Pin(side="after", width=1440, x=0.1, y=0.05, note="this title, larger")]))
+                ui_candidates.Pin(side="after", width=1440, x=0.1, y=0.05, note="this title, larger")],
+                targets=[ui_refine.Target(tag="li", selector="ul > li:nth-of-type(2)", whole=3,
+                                          run_selector="ul > li", note="every row tighter", screen="Again")]))
         assert run["phase"] == "build" and run["candidates"]["items"][1]["state"] == "revise"
         while run["phase"] == "build":
             run = ui_candidates.built(w, run)
@@ -171,6 +173,8 @@ def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_k
     revised = before["candidates"]["items"][1]
     assert [r["n"] for r in revised["rounds"]] == [0, 1] and revised["rounds"][0]["request"] is None
     assert revised["rounds"][1]["request"]["pins"][0]["note"] == "this title, larger"
+    assert revised["rounds"][1]["request"]["targets"][0]["whole"] == 3
+    assert "change every member of the run alike" in next(c["text"] for c in calls if c["text"].startswith("Revise"))
     assert revised["rounds"][1]["commit"] == revised["commit"] != revised["rounds"][0]["commit"]
     assert ui_improve.Path(revised["request"]["drawn"][0]).is_file()
     assert revised["shots"]["1440"].endswith(str(ui_improve.Path("candidates", "2", "1", "1440.png")))
@@ -197,6 +201,8 @@ def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_k
         assert all(ui_improve.Path(p).is_file() for p in item["shots"].values())
         # Each picked screen shot apart; the first's at the top, where a card from before reads it.
         assert list(item["views"]) == ["Orders", "Again"] and item["views"]["Orders"]["shots"] == item["shots"]
+        assert "fates" not in item["views"]["Orders"]   # a run with no marks has no actions to say the fate of
+        assert all(ui_improve.Path(item["shots"][w]).with_suffix(".boxes.json").is_file() for w in ("375", "1440"))
         again = item["views"]["Again"]["shots"]
         assert all(ui_improve.Path(p).is_file() and "screen-2" in p for p in again.values())
         assert re.fullmatch(r"ui-improve/run-0001/\d-\w+", item["branch"])
@@ -255,7 +261,7 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_asks_for_another
         got = web.post(url + "/1/revise", json={"pins": [pin]}).json()
         item = got["candidates"]["items"][0]
         assert item["state"] == "revise" and item["from"] == "c1" and launch.call_count == 3
-        assert item["request"] == {"text": "", "pins": [{**pin, "note": "bigger", "screen": ""}]}
+        assert item["request"] == {"text": "", "pins": [{**pin, "note": "bigger", "screen": ""}], "targets": []}
 
 
 def test_the_depth_is_picked_after_the_diagnosis_once_and_a_stop_asks_it_again(tmp_path):
