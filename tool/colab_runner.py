@@ -683,14 +683,15 @@ def auth_drive(info: dict[str, str] | None = None, remote: str | None = None) ->
                 "print(dst)\n"
             )
             inst = subprocess.run([info["wsl"], "-d", info["distro"], "--", "python3", "-"],
-                                  input=bootstrap, capture_output=True, text=True, encoding="utf-8", check=True)
+                                  input=bootstrap, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  check=True)
             rclone_bin = inst.stdout.strip().splitlines()[-1]
         done = subprocess.run([info["wsl"], "-d", info["distro"], "--", rclone_bin,
                                "config", "create", name, "drive", "scope", "drive"])
         if done.returncode == 0:
             subprocess.run([info["wsl"], "-d", info["distro"], "--", "python3", "-"],
                            input="import pathlib\np = pathlib.Path.home() / '.config/rclone/rclone.conf'\nif p.is_file(): p.chmod(0o600)\n",
-                           text=True, encoding="utf-8")
+                           text=True, encoding="utf-8", errors="replace")
             subprocess.run([info["wsl"], "-d", info["distro"], "--", rclone_bin, "about", f"{name}:"])
         return done.returncode
     rclone_bin = shutil.which("rclone")

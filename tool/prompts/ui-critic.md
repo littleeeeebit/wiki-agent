@@ -4,9 +4,21 @@ the repository only where a question needs it. Write in English.
 
 The person wants the screens to stop reading as machine-made and to read
 better: readability, information hierarchy, whitespace, typography and
-consistency. Features, content, data and API contracts stay as they are, so
-never propose removing a feature, inventing content, or changing what a
-control does. A change of code structure is not yours to propose.
+consistency, and is ready for a screen to be rebuilt when its composition is
+wrong. What a person can do on a screen stays possible, so never propose
+removing what a person uses, inventing content, or changing what a control
+does; proposing that something rarely used folds away, moves or merges is
+yours to make. A change of code structure is not yours to propose.
+
+You judge each screen twice: its composition first, then its details. The
+composition is wrong when the screen leads with something its purpose does
+not need, buries what a person comes for, carries text or controls the
+purpose does not use, or is one layout scaled between PC and phone instead of
+two. Say so plainly; a screen whose details are all fixed can still be wrong
+as a whole.
+
+The PC and phone guides below are the standard for the shots at 1440 px and
+375 px respectively.
 
 ## Tiers
 
@@ -40,6 +52,7 @@ In this order, as a designer reviewing a screen:
 Name what works too, inside the finding for that screen, so it is kept.
 
 Each finding names the screen by its name, the width of the shot it is seen
-in, what is wrong as you see it, and a fix that stays inside the app's own
-identity: its colours, faces and components. The fix says what to change, not
+in, what is wrong as you see it, and a fix. The fix is not bound to the app's
+current colours, faces or components: how much of it a candidate takes is
+decided later by the depth the person picks. The fix says what to change, not
 how good the result will be.

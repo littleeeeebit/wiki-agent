@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from main import ui_candidates, ui_improve, ui_live, ui_variants
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_adopt import PAGE, committed, stood
-from test_ui_candidates import diagnosed
+from test_ui_candidates import concepts, diagnosed
 from test_ui_improve import SERVE
 from test_ui_live import waited
 
@@ -41,9 +41,8 @@ def test_three_variants_of_a_picked_element_switch_live_and_one_becomes_a_round(
     asked = []
 
     def turn(w, run, text, system, where, images=(), write=False, tools=""):
-        if "ui-identity" in text:
-            return '```ui-identity\n' + json.dumps({"identity": "A plain order page", "label": "l", "axes": [
-                {"axis": a, "label": "l", "brief": f"{a} brief"} for a in ("hierarchy", "density", "colour")]}) + "\n```"
+        if "ui-concepts" in text:
+            return concepts(text)
         mark = text.split(" ", 3)[2] if text.startswith("Make variant") else where.name[-1]
         asked.append(text)
         body = (where / "index.html").read_text(encoding="utf-8")
@@ -56,9 +55,8 @@ def test_three_variants_of_a_picked_element_switch_live_and_one_becomes_a_round(
 
     def drive(run):
         while run["phase"] in ui_improve.PHASES and run["phase"] != "done" or run["phase"] == "presets":
-            if run["phase"] == "presets":   # the person takes the recommended axes
-                run = web.put("/api/ui/runs/run-0001/candidates/axes",
-                              json={"axes": [a["axis"] for a in run["candidates"]["recommended"]]}).json()
+            if run["phase"] == "presets":   # the person confirms the concepts
+                run = web.post("/api/ui/runs/run-0001/candidates/concepts").json()
                 continue
             run = ui_improve.PHASES[run["phase"]](w, ui_improve.load(repo.name, "run-0001"))
         return run

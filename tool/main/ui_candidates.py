@@ -1,13 +1,15 @@
 """ui_candidates — step 2 of `docs/plans/ui-improve/0-overview.md`: candidates for one diagnosed screen.
 
-A diagnosed run's person picks a screen and a depth. A read-only turn writes the screen's identity sentence and
-picks three different primary axes; then, one at a time, each candidate is built on its own branch from the run's
-base commit in its own worktree by a turn with read and edit tools and no shell. The server commits what the turn
-left (test files put back), starts that worktree's app, shoots the screen at every width, and holds it to the
-kept record: an element a script or a test reads that went missing or empty sends the same candidate back to be
-repaired, as often as it takes, and nothing is refused. A candidate is a preview of its axis; the person may ask
-for another on any axis or named move. Its record is the manifest the screen reads: base and candidate commits,
-the shots by width, the findings it answers, the files it changed and the structural changes among them.
+A diagnosed run's person picks screens and a depth. A read-only turn with web search writes each screen's purpose,
+what the depth holds, and two composition concepts with the original reference pages they draw on; the server
+shoots those pages at PC and phone width, and the person confirms. Then, one at a time, each concept is built on
+its own branch from the run's base commit in its own worktree by a turn with read and edit tools and no shell; the
+second builder sees the first candidate's pictures and must arrive at a different composition. The server commits
+what the turn left (test files put back), starts that worktree's app, shoots the screen at every width, and holds
+it to the kept record: an element a script or a test reads that went missing or empty sends the same candidate
+back to be repaired, as often as it takes, and nothing is refused. The person may ask for another concept, whose
+builder sees every earlier one. Its record is the manifest the screen reads: base and candidate commits, the shots
+by width, the findings it answers, the files it changed and the structural changes among them.
 
 Step 3: the person revises a finished candidate with text and numbered pins on its pictures. The request is the
 candidate's next round, a commit on the same branch built, shot and held as the first was; each round is kept, as
@@ -33,6 +35,7 @@ from common import worktree_home
 from . import refactor, specs, ui_improve
 from .query import ROOT, current_repo
 
+# What a candidate from before the concepts moved along: one axis each. Its revisions still read it.
 AXES = {
     "hierarchy": "what reads first, second and last: size, weight and position of the screen's parts",
     "layout": "where the parts sit: the grid, the columns, alignment and the order of regions",
@@ -49,31 +52,57 @@ MOVES = {
 }
 PRESETS = {**AXES, **MOVES}
 DEPTHS = {
-    "polish": "change only what the findings name; the layout and the system stay",
-    "restyle": "the layout stays; the visual system (type, colour, spacing, surfaces) may change",
-    "full": "the composition may change too; the content, the wiring and the brand stay",
+    "polish": "hold the screen's look (its palette, type scale and components) and change only what the findings "
+              "name; if the composition itself is wrong, say so in the summary instead of rebuilding it",
+    "recompose": "hold only the colour palette; the composition, the grouping, the type and the spacing are all "
+                 "yours to change",
+    "fresh": "hold only each screen's purpose; the palette, the type and the composition are all yours to set",
 }
+OLD = {"restyle": "recompose", "full": "fresh"}   # a run recorded before the depths were renamed
 TOOLS = "Read,Glob,Grep,Edit,Write"
+SEARCH = "Read,Glob,Grep,WebSearch,WebFetch"   # the concept turn finds its references on the web
+CONCEPTS = 2
 TESTS = re.compile(r"(^|/)(tests?|__tests__|e2e|specs?)/|\.(test|spec)\.[^/]+$")
-BUILDER = (ROOT / "tool/prompts/ui-builder.md").read_text(encoding="utf-8")
+BUILDER = (ROOT / "tool/prompts/ui-builder.md").read_text(encoding="utf-8") + "\n\n" + ui_improve.GUIDES
+SIZES = {"1440": (1440, 900), "375": (375, 812)}   # a reference page at PC and phone, one screenful each
 
 
-def identity_shape(value) -> dict:
-    if not isinstance(value, dict) or not isinstance(value.get("identity"), str) or not value["identity"].strip():
-        raise ValueError("`identity` 는 비지 않은 문장이어야 한다")
-    axes = value.get("axes")
-    if not isinstance(axes, list) or len(axes) != 3 or not all(isinstance(a, dict) for a in axes):
-        raise ValueError("`axes` 는 세 개여야 한다")
-    names = [a.get("axis") for a in axes]
-    if any(n not in AXES for n in names) or len(set(names)) != 3:
-        raise ValueError("축은 " + ", ".join(AXES) + " 가운데 서로 다른 셋이어야 한다")
-    if not all(isinstance(a.get("brief"), str) and a["brief"].strip() for a in axes):
-        raise ValueError("축마다 `brief` 가 있어야 한다")
-    label = ui_improve._text
-    return {"identity": value["identity"].strip()[:600],
-            "label": label(value.get("label"), "label", ui_improve.LABEL),
-            "axes": [{"axis": a["axis"], "brief": a["brief"].strip()[:800],
-                      "label": label(a.get("label"), f"{a['axis']}.label", ui_improve.LABEL)} for a in axes]}
+def depth_of(name: str) -> str:
+    return OLD.get(name, name)
+
+
+def concept_shape(value, names: list[str]) -> dict:
+    """Each picked screen's purpose, what the depth holds, and two different concepts, each with one or two original
+    reference pages (`http(s)` addresses the server opens)."""
+
+    text = ui_improve._text
+    if not isinstance(value, dict):
+        raise ValueError("`ui-concepts` 는 객체다")
+    purposes = value.get("purposes")
+    said = {p.get("screen"): p.get("purpose") for p in purposes if isinstance(p, dict)} \
+        if isinstance(purposes, list) else {}
+    if set(said) != set(names):
+        raise ValueError("`purposes` 는 고른 화면 " + ", ".join(names) + " 마다 하나씩이다")
+    concepts = value.get("concepts")
+    if not isinstance(concepts, list) or len(concepts) != CONCEPTS or not all(isinstance(c, dict) for c in concepts):
+        raise ValueError(f"`concepts` 는 {CONCEPTS}개다")
+    out = []
+    for n, c in enumerate(concepts, 1):
+        refs = c.get("references")
+        if not isinstance(refs, list) or not 1 <= len(refs) <= 2 or not all(
+                isinstance(r, dict) and re.fullmatch(r"https?://\S+", str(r.get("url", ""))) for r in refs):
+            raise ValueError(f"{n}번째 컨셉의 `references` 는 http(s) 원본 주소 한두 개다")
+        out.append({"name": text(c.get("name"), f"{n}.name", 60), "label": text(c.get("label"), f"{n}.label", ui_improve.LABEL),
+                    "line": text(c.get("line"), f"{n}.line", 600), "pc": text(c.get("pc"), f"{n}.pc", 800),
+                    "phone": text(c.get("phone"), f"{n}.phone", 800),
+                    "references": [{"url": r["url"], "take": text(r.get("take"), f"{n}.take", 300)} for r in refs]})
+    if len({c["name"] for c in out}) != len(out):
+        raise ValueError("두 컨셉은 서로 다른 이름의 다른 구성이다")
+    hold = value.get("hold", "")
+    if not isinstance(hold, str) or len(hold) > 600:
+        raise ValueError("`hold` 는 600자 이하의 글이다 (fresh 에서는 비워 둔다)")
+    return {"purposes": [{"screen": s, "purpose": text(said[s], f"{s}.purpose", 300)} for s in names],
+            "hold": hold.strip(), "label": text(value.get("label"), "label", ui_improve.LABEL), "concepts": out}
 
 
 def candidate_shape(value, count: int) -> dict:
@@ -127,18 +156,56 @@ def counted(screens: list[dict]) -> int:
     return sum(len(s["findings"]) for s in screens)
 
 
-def identity_text(screens: list[dict], depth: str) -> str:
-    return (f"Read {where(screens)}, and the source in this worktree.\n\n"
-            "First write the identity: one sentence of what is actually on this screen and how it looks — its "
-            "purpose, its type, its colour, its density — that every candidate must still match.\n\n"
-            f"Then recommend the three primary axes that would most improve it at depth `{depth}` ({DEPTHS[depth]}), "
-            "three different ones from the list below, best first; the person picks one to three of the six, so "
-            "these are a recommendation:\n\n" + "\n".join(f"- `{k}`: {v}" for k, v in AXES.items())
-            + "\n\nFor each, a brief of two or three sentences: what to change on this screen along that axis and "
-            "why.\n\nThe diagnosis's findings:\n\n" + numbered(screens)
-            + '\n\nEnd with a fenced block labelled `ui-identity`: {"identity": "...", "label": "...", "axes": '
-            '[{"axis": "...", "label": "...", "brief": "..."}, ...]} with exactly three axes. '
+def verdicts(screens: list[dict]) -> str:
+    return "\n".join(f"- `{s['name']}`: composition " + ("wrong" if c["wrong"] else "sound") + f" — {c['why']}"
+                     for s in screens if (c := s.get("composition"))) or "(none)"
+
+
+def concept_text(screens: list[dict], depth: str) -> str:
+    return (f"Read {where(screens)}, and the source in this worktree. Depth `{depth}`: {DEPTHS[depth]}.\n\n"
+            "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
+            "depth holds, with its values — at `polish` the look (the palette, the type scale, the components), at "
+            "`recompose` the palette's colours, at `fresh` nothing (leave it empty).\n\n"
+            + (f"Then {CONCEPTS} concepts for these screens, changed together, each inside the held look and the "
+               "current composition: a different way to answer the findings — what is fixed first and how far it "
+               "goes. If the composition itself is wrong, say so in each concept's line; this depth does not "
+               "rebuild it, a deeper run does. " if depth == "polish" else
+               f"Then {CONCEPTS} composition concepts for these screens, changed together. Each is a different "
+               "answer to the purpose: what the screen leads with, how it is grouped and cut, what folds away "
+               "behind a tap — never two colourings or spacings of the same layout. Each changes hierarchy, layout, "
+               "type, density and grouping together, within the hold. ")
+            + "Each states its PC layout and its phone layout on their own, by the PC and phone guides in your "
+            "instructions, never one scaled down to the other.\n\n"
+            "Find each concept's references on the web: search for real products' screens that serve the same "
+            "purpose well and open them. Name one or two original pages per concept, by an address that shows the "
+            "screen without signing in (the server opens it and shoots it at PC and phone width), and what the "
+            "concept takes from each: its structure, never its brand or text.\n\n"
+            "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
+            + "\n\nThe diagnosis's findings:\n\n" + numbered(screens)
+            + '\n\nEnd with a fenced block labelled `ui-concepts`: {"purposes": [{"screen": "<name>", "purpose": '
+            '"..."}, one per screen], "hold": "...", "label": "...", "concepts": [{"name": "a short name", "label": '
+            '"...", "line": "the idea in one or two sentences", "pc": "the PC layout", "phone": "the phone layout", '
+            '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}]}}. "
             + ui_improve.LABELLED + "\n")
+
+
+def took(item: dict) -> str:
+    """What a candidate built: its concept's name, or the axis or move a candidate from before took."""
+
+    return (item.get("concept") or {}).get("name") or item["preset"]
+
+
+def aim(item: dict, attached: bool = False) -> str:
+    """What a candidate builds: its concept, or the one axis or move a candidate from before took. `attached`: the
+    turn carries the reference pictures, as only the first build's does."""
+
+    if c := item.get("concept"):
+        return (f"Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
+                + ("References, attached as pictures where the page could be shot: " if attached else "References: ")
+                + "; ".join(f"{r['url']} — {r['take']}" for r in c["references"]))
+    if item["preset"] == "concept":   # asked for with `[다른 구성 하나 더]`: the builder finds it
+        return "A concept of your own, different from every earlier candidate; name it in the summary."
+    return f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item.get("brief") or "")
 
 
 def held(kept: dict) -> str:
@@ -160,13 +227,19 @@ BLOCK = ('End with a fenced block labelled `ui-candidate`: {"answers": [the numb
          'split, changed props or moved state"}. ' + ui_improve.LABELLED + '\n')
 
 
-def build_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
+def build_text(run: dict, screens: list[dict], item: dict, kept: dict, earlier: list[dict] = ()) -> str:
     c = run["candidates"]
+    depth = depth_of(c["depth"])
     return (f"Build candidate {item['id']} for {where(screens)}.\n\n"
-            f"Identity, which this candidate keeps: {c['identity']}\n\n"
-            f"Depth `{c['depth']}`: {DEPTHS[c['depth']]}.\n\n"
-            f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item["brief"] or "") + "\n\n"
-            "The diagnosis's findings, numbered:\n\n" + numbered(screens)
+            f"What it keeps: {c['identity']}\n\nDepth `{depth}`: {DEPTHS[depth]}.\n\n" + aim(item, True) + "\n\n"
+            + ("Earlier candidates, attached last, after the screens as they are now and the references: "
+               + "; ".join(f"candidate {e['id']} ({took(e)}): "
+                           f"{e.get('summary', '')}" for e in earlier)
+               + (". This one must answer the findings differently, inside the same held look and composition.\n\n"
+                  if depth == "polish" else ". This one must arrive at a different composition: a different lead, "
+                  "grouping and cut, not the same layout restyled.\n\n") if earlier else "")
+            + "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
+            + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
             + "\n\n" + held_each(kept) + "\n\nEdit the source in this worktree. " + BLOCK)
 
 
@@ -181,8 +254,7 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
                      for n, p in enumerate(request["pins"], 1))
     return (f"Revise candidate {item['id']} of {where(screens)}. This worktree holds it as it stands; the before "
             "picture is the screen before any candidate.\n\n"
-            f"Identity, which it keeps: {c['identity']}\n\nIts axis `{item['preset']}`: {PRESETS[item['preset']]}. "
-            f"Its last summary: {item.get('summary', '')}\n\n"
+            f"What it keeps: {c['identity']}\n\n{aim(item)}\n\nIts last summary: {item.get('summary', '')}\n\n"
             "The person's request:\n\n" + (request["text"] or "(only the pins)")
             + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
             + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
@@ -196,8 +268,8 @@ def rebuild_text(run: dict, screens: list[dict], item: dict, kept: dict, diff: s
     return (f"Rebuild candidate {item['id']} of {where(screens)} on the latest code in this worktree. It was made on "
             "an older commit as the change below; the files it touched have changed since, so it does not apply as "
             "it is. Make the same change on this code, keeping what the latest code changed.\n\n"
-            f"Identity, which it keeps: {run['candidates']['identity']}\n\nIts axis `{item['preset']}`: "
-            f"{PRESETS[item['preset']]}. Its last summary: {item.get('summary', '')}\n\n"
+            f"What it keeps: {run['candidates']['identity']}\n\n{aim(item)}\n\n"
+            f"Its last summary: {item.get('summary', '')}\n\n"
             + ("The person's requests it went through:\n\n" + "\n".join(f"- {a}" for a in asked) + "\n\n"
                if asked else "")
             + f"The change on the older commit:\n\n```diff\n{diff}\n```\n\n" + held_each(kept) + "\n\n" + BLOCK)
@@ -227,14 +299,77 @@ def put(w: ui_improve.Worker, run: dict, item: dict, **fields) -> tuple[dict, di
     return run, item
 
 
+def referenced(w: ui_improve.Worker, concepts: list[dict], folder: Path) -> list[dict]:
+    """Each concept's reference pages, opened and shot one screenful at PC and phone width into `folder`; a page that
+    refuses or times out keeps its fault instead of its pictures, and the run goes on."""
+
+    import os
+
+    from playwright.sync_api import sync_playwright
+
+    folder.mkdir(parents=True, exist_ok=True)
+    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")   # the download cap's, when it runs
+    out = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=False, **({"proxy": {"server": proxy}} if proxy else {}))
+        try:
+            for n, concept in enumerate(concepts, 1):
+                refs = []
+                for k, ref in enumerate(concept["references"], 1):
+                    shots, faults = {}, []
+                    for width, (x, y) in SIZES.items():
+                        if w.halt.is_set():   # a stop or a restart: no further outside page is opened
+                            raise refactor.Stop("cancelled")
+                        w.phase = f"reference {ref['url']} {width}"
+                        page = browser.new_page(viewport={"width": x, "height": y}, is_mobile=x < 768)
+                        try:
+                            page.goto(ref["url"], wait_until="load", timeout=30_000)
+                            page.wait_for_timeout(1500)   # a page that paints after load
+                            page.screenshot(path=str(folder / f"{n}-{k}-{width}.png"))
+                            shots[width] = str(folder / f"{n}-{k}-{width}.png")
+                        except Exception as exc:   # an outside site: its failure is the reason shown, never a stop
+                            faults.append(f"{width}px — {type(exc).__name__}: "
+                                          f"{(str(exc).splitlines() or [''])[0][:200]}")
+                        finally:
+                            page.close()
+                    refs.append({**ref, "shots": shots, **({"fault": " · ".join(faults)} if faults else {})})
+                out.append({**concept, "references": refs})
+        finally:
+            browser.close()
+    return out
+
+
 def identified(w: ui_improve.Worker, run: dict) -> dict:
+    """The purposes, the hold and two concepts with their references shot; the person confirms them (`confirmed`)."""
+
     screens, c = screens_of(run), run["candidates"]
-    value = ui_improve.asked(w, run, "identity", identity_text(screens, c["depth"]), "ui-identity", identity_shape,
-                             seen(screens))
+    depth = depth_of(c["depth"])
+    value = ui_improve.asked(w, run, "identity", concept_text(screens, depth), "ui-concepts",
+                             lambda v: concept_shape(v, [s["name"] for s in screens]), seen(screens), tools=SEARCH)
     ui_improve.removed(w.repo, w.rid)
-    # The person picks the axes (`picked`); the model's three are shown first, as its recommendation.
-    return w.note(candidates={**c, "identity": value["identity"], "label": value["label"], "items": [],
-                              "recommended": value["axes"]}, phase="presets", state="waiting")
+    concepts = referenced(w, value["concepts"], ui_improve.folder_of(w.repo.name, w.rid) / "references")
+    if w.halt.is_set():   # a stop during the last page: the run stops rather than waiting at the question
+        raise refactor.Stop("cancelled")
+    identity = " ".join(f"`{p['screen']}`: {p['purpose']}" for p in value["purposes"]) \
+        + (f" Held: {value['hold']}" if value["hold"] else "")
+    return w.note(candidates={**c, "depth": depth, "identity": identity, "label": value["label"], "items": [],
+                              "purposes": value["purposes"], "hold": value["hold"], "concepts": concepts},
+                  phase="presets", state="waiting")
+
+
+def before(run: dict, item: dict) -> list[dict]:
+    """The candidates built before `item` and kept: its builder sees them, to arrive somewhere else."""
+
+    return [i for i in run["candidates"]["items"] if i["id"] < item["id"] and i["state"] == "done"]
+
+
+def shown(screens: list[dict], item: dict, earlier: list[dict]) -> tuple[Path, ...]:
+    """A build's pictures: the screens as they are now, the concept's reference pages, then the earlier candidates,
+    at most `ui_improve.MAX_IMAGES`."""
+
+    refs = [Path(p) for r in (item.get("concept") or {}).get("references", []) for p in r.get("shots", {}).values()]
+    them = [Path(v["shots"][str(width)]) for e in earlier for v in views(e, screens).values() for width in ui_improve.SEEN]
+    return (*seen(screens), *refs, *them)[:ui_improve.MAX_IMAGES]
 
 
 def checkout(w: ui_improve.Worker, run: dict, item: dict) -> Path:
@@ -314,7 +449,7 @@ def committed(path: Path, item: dict) -> tuple[str, list[str]]:
     if len(back) == len(staged):
         return "", back
     n = len(item.get("rounds", []))
-    refactor.git(path, "commit", "-q", "-m", f"ui-improve candidate {item['id']}: {item['preset']}"
+    refactor.git(path, "commit", "-q", "-m", f"ui-improve candidate {item['id']}: {took(item)}"
                  + (f", round {n}" if n else ""))
     return refactor.git(path, "rev-parse", "HEAD"), back
 
@@ -382,7 +517,8 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                 images = tuple(map(Path, item["request"].get("drawn") or (
                     v["shots"][str(s)] for v in views(item, screens).values() for s in ui_improve.SEEN)))
             else:
-                task, images = build_text(run, screens, item, at), seen(screens)
+                task, images = build_text(run, screens, item, at, earlier := before(run, item)), shown(
+                    screens, item, earlier)
             value = ui_improve.asked(w, run, f"build {item['id']}",
                                      task + (repair_text(item) if item["state"] == "repair" else ""),
                                      "ui-candidate", lambda v: candidate_shape(v, count), images, where=path,
@@ -439,15 +575,7 @@ ui_improve.PHASES.update(identity=identified, build=built)
 class Pick(BaseModel):
     screens: list[str] = []
     screen: str = ""   # one, as a card from before several could be picked sends it
-    depth: str = "polish"
-
-
-class More(BaseModel):
-    preset: str
-
-
-class Axes(BaseModel):
-    axes: list[str]
+    depth: str = "recompose"
 
 
 class Pin(BaseModel):
@@ -505,37 +633,53 @@ def start(rid: str, body: Pick) -> dict:
     """Candidates for the picked screens of a finished diagnosis, changed together, at one depth."""
 
     repo = current_repo()
-    names = body.screens or [body.screen]
+    names, depth = body.screens or [body.screen], depth_of(body.depth)
     with ui_improve._files:
         run = ready(repo, rid)
         if run.get("candidates"):
             raise HTTPException(409, "이 진단에는 이미 후보가 있다")
         if not names or len(set(names)) != len(names) or not set(names) <= {s["name"] for s in run["screens"]} \
-                or body.depth not in DEPTHS:
-            raise HTTPException(400, "진단한 화면 하나 이상과 polish·restyle·full 가운데 하나를 골라라")
+                or depth not in DEPTHS:
+            raise HTTPException(400, "진단한 화면 하나 이상과 polish·recompose·fresh 가운데 하나를 골라라")
         run = ui_improve.update(repo.name, rid, state="stopped", phase="identity", stopped=None,
-                                candidates={"screens": names, "depth": body.depth, "identity": "", "items": []})
+                                candidates={"screens": names, "depth": depth, "identity": "", "items": []})
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
 
 
-@ui_improve.router.put("/api/ui/runs/{rid}/candidates/axes")
-def picked(rid: str, body: Axes) -> dict:
-    """The person's one to three axes for the picked screen; a candidate each, built in the order picked. An axis the
-    identity turn recommended keeps its brief, another goes with its axis alone."""
+class Depth(BaseModel):
+    depth: str
+
+
+@ui_improve.router.put("/api/ui/runs/{rid}/candidates/depth")
+def deepened(rid: str, body: Depth) -> dict:
+    """The depth, picked after the diagnosis with the critic's verdicts in view; the concept turn comes next."""
+
+    repo, depth = current_repo(), depth_of(body.depth)
+    if depth not in DEPTHS:
+        raise HTTPException(400, "polish·recompose·fresh 가운데 하나를 골라라")
+    with ui_improve._files:
+        run = ui_improve.mine(repo, rid)
+        if run["state"] != "waiting" or run["phase"] != "depth":
+            raise HTTPException(409, "깊이를 고를 단계가 아니다")
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="identity", stopped=None,
+                                candidates={**run["candidates"], "depth": depth})
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/concepts")
+def confirmed(rid: str) -> dict:
+    """The person confirms the purposes and the concepts: a candidate each, built in turn."""
 
     repo = current_repo()
     with ui_improve._files:
         run = ui_improve.mine(repo, rid)
         c = run.get("candidates") or {}
-        if run["state"] != "waiting" or run["phase"] != "presets":
-            raise HTTPException(409, "축을 고를 단계가 아니다")
-        if not 1 <= len(body.axes) <= 3 or len(set(body.axes)) != len(body.axes) or not set(body.axes) <= set(AXES):
-            raise HTTPException(400, "축은 " + ", ".join(AXES) + " 가운데 서로 다른 한~세 개다")
-        told = {a["axis"]: a for a in c.get("recommended", [])}
-        items = [{"id": n, "preset": axis, "brief": told.get(axis, {}).get("brief", ""),
-                  "aim": told.get(axis, {}).get("label", ""), "state": "queued", "repairs": 0}
-                 for n, axis in enumerate(body.axes, 1)]
+        if run["state"] != "waiting" or run["phase"] != "presets" or not c.get("concepts"):
+            raise HTTPException(409, "후보 방향을 확인할 단계가 아니다")
+        items = [{"id": n, "preset": "concept", "concept": concept, "brief": concept["line"], "aim": concept["label"],
+                  "state": "queued", "repairs": 0} for n, concept in enumerate(c["concepts"], 1)]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**c, "items": items})
     ui_improve.launch(repo, run)
@@ -543,18 +687,16 @@ def picked(rid: str, body: Axes) -> dict:
 
 
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates/more")
-def more(rid: str, body: More) -> dict:
-    """One more candidate on an axis or a named move none of this screen's candidates took."""
+def more(rid: str) -> dict:
+    """One more candidate, a composition its builder finds that differs from every earlier one."""
 
     repo = current_repo()
     with ui_improve._files:
         run = ready(repo, rid)
         c = run.get("candidates")
         if not c or not c["items"]:
-            raise HTTPException(409, "먼저 후보 셋을 만든다")
-        if body.preset not in PRESETS or body.preset in {i["preset"] for i in c["items"]}:
-            raise HTTPException(400, "아직 쓰지 않은 축이나 동작을 골라라")
-        item = {"id": len(c["items"]) + 1, "preset": body.preset, "brief": "", "state": "queued", "repairs": 0}
+            raise HTTPException(409, "먼저 후보를 만든다")
+        item = {"id": len(c["items"]) + 1, "preset": "concept", "brief": "", "state": "queued", "repairs": 0}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**c, "items": [*c["items"], item]})
     ui_improve.launch(repo, run)

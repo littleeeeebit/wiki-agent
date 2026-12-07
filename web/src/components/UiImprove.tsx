@@ -1,9 +1,8 @@
 import { useContext, useEffect, useState } from 'react'
 import { Btn, Zoom } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
-import { Questions } from '@/components/Questions'
 import { Toolbar, type Choice } from '@/components/Toolbar'
-import { CandidateList, CandidateStart, Said, namesOf, type Candidates } from '@/components/UiCandidates'
+import { CandidateList, CandidateStart, ConceptConfirm, DepthPick, Said, namesOf, type Candidates } from '@/components/UiCandidates'
 import { PC, RatioTabs, brokenAt } from '@/components/UiRatio'
 import * as api from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
@@ -18,7 +17,8 @@ type Route = { name: string; path: string; ready?: string; size?: [number, numbe
 /** Each proposed screen shot once before the pick: its picture, or the error its script or page met. */
 type Previews = { screens: { name: string; picture?: string; fault?: string; errors?: string[] }[]; fault: string }
 type Profile = { command: string; seed?: string; routes: Route[]; note: string }
-type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number> }
+type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number>
+  composition?: { wrong: boolean; label: string; why: string } }
 type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
   proposed?: Profile; previews?: Previews; profile?: Profile; screens?: Screen[]; live?: { phase: string }; candidates?: Candidates
   stale?: { tip: string; files: string[] }; task?: string; role?: Choice
@@ -29,17 +29,16 @@ const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]
 const STATE: Record<string, string> = { running: '진행 중', waiting: '확인 대기', stopped: '멈춤', done: '완료' }
 const STOP_REASON: Record<string, string> = { cancelled: '사람이 멈췄다', restart: '서버가 다시 시작됐다 — [재개] 로 잇는다' }
 const PHASE: Record<string, string> = { base: '기준 커밋', profile: '화면 프로필 제안', preview: '화면 미리 찍기', confirm: '화면 고르기',
-  shoot: '촬영·검사', critique: '비평', identity: '추천 축 고르는 중', presets: '프리셋 고르기', build: '후보 만들기',
-  done: '끝' }
-const STEPS = ['화면', '프리셋', '후보', '비교', '채택']
-const DEPTHS: Record<string, string> = { polish: '다듬기 — 발견된 것만', restyle: '스타일 — 배치는 그대로',
-  full: '전면 — 구성까지' }
+  shoot: '촬영·검사', critique: '비평', depth: '깊이 고르기', identity: '목적·컨셉·참고 사이트 찾는 중',
+  presets: '후보 방향 확인',
+  build: '후보 만들기', done: '끝' }
+const STEPS = ['화면', '방향', '후보', '비교', '채택']
 
 /** Which of `STEPS` the run is on: the screen, then its presets, its candidates, comparing them, adopting one. */
 function stepOf(run: Run): number {
   if (run.candidates?.adopted) return 4
   if (!run.candidates || ['base', 'profile', 'confirm'].includes(run.phase)) return 0
-  if (['shoot', 'critique', 'identity', 'presets'].includes(run.phase)) return 1
+  if (['shoot', 'critique', 'depth', 'identity', 'presets'].includes(run.phase)) return 1
   return run.phase === 'build' ? 2 : 3
 }
 
@@ -123,7 +122,10 @@ function Report({ run, korean, working, onAct }: {
   const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '', f.label ?? '']),
     run.proposed?.note ?? '', ...(run.proposed?.routes ?? []).map((r) => r.name),
     ...(run.previews?.screens ?? []).flatMap((s) => [s.fault ?? '', ...(s.errors ?? [])]), run.candidates?.identity ?? '', run.candidates?.label ?? '',
-    ...(run.candidates?.recommended ?? []).flatMap((a) => [a.label, a.brief]),
+    ...(run.screens ?? []).flatMap((s) => s.composition ? [s.composition.label, s.composition.why] : []),
+    ...(run.candidates?.purposes ?? []).map((p) => p.purpose), run.candidates?.hold ?? '',
+    ...[...(run.candidates?.concepts ?? []), ...items.flatMap((i) => i.concept ? [i.concept] : [])].flatMap((c) =>
+      [c.label, c.line, c.pc, c.phone, ...c.references.map((r) => r.take)]),
     ...items.flatMap((i) => [i.brief, i.summary ?? '', i.label ?? '', i.aim ?? '',
       ...(i.rounds ?? []).flatMap((r) => [r.summary, r.label ?? '']), ...(i.variants?.items ?? []).flatMap((v) => [v.summary, v.label ?? ''])])]
   const chosen = namesOf(run.candidates).flatMap((n) => run.screens?.filter((s) => s.name === n) ?? [])
@@ -157,9 +159,12 @@ function Report({ run, korean, working, onAct }: {
         onConfirm={(profile) => void onAct(`/api/ui/runs/${run.id}/profile`, profile, 'PUT')} />}
     {run.state === 'done' && !run.candidates && !!run.screens?.length &&
       <CandidateStart screens={run.screens} runId={run.id} working={working} onAct={onAct} />}
-    {run.state === 'waiting' && run.phase === 'presets' && run.candidates?.recommended &&
-      <AxisPick candidates={run.candidates} korean={korean} working={working} t={t}
-        onPick={(axes) => void onAct(`/api/ui/runs/${run.id}/candidates/axes`, { axes }, 'PUT')} />}
+    {run.state === 'waiting' && run.phase === 'depth' && run.candidates &&
+      <DepthPick screens={chosen} working={working} t={t}
+        onPick={(depth) => void onAct(`/api/ui/runs/${run.id}/candidates/depth`, { depth }, 'PUT')} />}
+    {run.state === 'waiting' && run.phase === 'presets' && run.candidates?.concepts &&
+      <ConceptConfirm candidates={run.candidates} working={working} t={t}
+        onConfirm={() => void onAct(`/api/ui/runs/${run.id}/candidates/concepts`)} />}
     {run.candidates && chosen.length > 0 && !!run.candidates.items.length && <CandidateList runId={run.id}
       done={run.state === 'done'} candidates={run.candidates} screens={chosen} working={working}
       onAct={onAct} t={t} korean={korean} stale={run.stale} task={run.task} />}
@@ -188,7 +193,7 @@ function Stopped({ text }: { text: string }) {
 /** The model's proposal, as the person leaves it: one command, one screen a line as `name | path`. */
 function ProfileForm({ proposed, previews, note, t, working, onConfirm }: {
   proposed: Profile; previews?: Previews; note: string; t: (s: string) => string; working: boolean
-  onConfirm: (p: Profile & { screens: string[]; depth: string }) => void
+  onConfirm: (p: Profile & { screens: string[] }) => void
 }) {
   const [command, setCommand] = useState(proposed.command)
   // A ready script travels by its tag on the line, `준비 N`: a rename keeps it, a deleted line drops it, and the
@@ -216,7 +221,6 @@ function ProfileForm({ proposed, previews, note, t, working, onConfirm }: {
   const toggle = (name: string) => setPicked((p) => p.includes(name) ? p.filter((n) => n !== name) : [...p, name])
   // Only names still on a line go: a renamed or deleted line drops its pick.
   const screens = picked.filter((n) => parsed.some((r) => r.name === n))
-  const [depth, setDepth] = useState('polish')
   const valid = command.trim() && parsed.length && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
     && screens.length > 0
   return <div className={box}>
@@ -256,9 +260,6 @@ function ProfileForm({ proposed, previews, note, t, working, onConfirm }: {
     <p className="mt-2 text-faint">{proposed.seed
       ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</>
       : '채울 데이터 파일이 없다 — 빈 상태로 찍힌다'}</p>
-    <label className="mt-3 block">깊이 <select value={depth} onChange={(e) => setDepth(e.target.value)} disabled={working}
-      className="rounded-md border border-input bg-background px-2 py-1 text-[12.5px]">
-      {Object.entries(DEPTHS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
     <details className="mt-3">
       <summary className="cursor-pointer text-muted-foreground">실행 명령과 화면 목록 고치기</summary>
     <label className="mt-3 block">실행 명령 <span className="text-faint">· PowerShell, 포트는 <code>$env:PORT</code></span>
@@ -279,42 +280,11 @@ function ProfileForm({ proposed, previews, note, t, working, onConfirm }: {
     </details>
     <div className="mt-3"><Btn tone="primary" disabled={working || !valid}
       onClick={() => onConfirm({ command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note,
-        screens, depth })}>
+        screens })}>
       {screens.length > 1 ? `화면 ${screens.length}개로 시작` : '이 화면으로 시작'}</Btn></div>
   </div>
 }
 
-const AXES: Record<string, string> = { hierarchy: '위계 — 무엇을 먼저 읽는가', layout: '배치 — 영역의 자리와 정렬',
-  typography: '글꼴 체계 — 크기 단계, 굵기, 줄 간격', colour: '색 전략 — 면, 대비, 의미 있는 강조색 하나',
-  density: '밀도 — 여백의 리듬과 묶음 사이 간격', decomposition: '구조 나누기 — 합치고, 나누고, 접는 부분' }
-
-/** The preset step: the screen's six axes, the model's three first as its recommendation; one to three picked. */
-function AxisPick({ candidates, korean, working, t, onPick }: {
-  candidates: Candidates; korean: boolean; working: boolean; t: (s: string) => string
-  onPick: (axes: string[]) => void
-}) {
-  const told = candidates.recommended ?? []
-  const order = [...told.map((a) => a.axis), ...Object.keys(AXES).filter((k) => !told.some((a) => a.axis === k))]
-  const [fault, setFault] = useState('')
-  return <div className={box}>
-    <div className="font-heading text-[13px] font-semibold">프리셋 고르기 · {namesOf(candidates).map(t).join(', ')}</div>
-    <div className="mt-1 text-muted-foreground"><Said line={t(candidates.label ?? '')} more={[t(candidates.identity)]} /></div>
-    <div className="mt-3"><Questions korean={korean} disabled={working} allowCustom={false} questions={[{
-      header: '프리셋', multiSelect: true,
-      question: '어느 방향으로 고칠까? 한~세 개를 고르면 고른 것마다 후보가 하나씩 만들어진다.',
-      options: order.map((k) => {
-        const rec = told.find((a) => a.axis === k)
-        return { label: `${AXES[k].split(' — ')[0]}${rec ? ' (추천)' : ''}`,
-          description: rec ? rec.label : AXES[k].split(' — ')[1] }
-      }) }]}
-      onSubmit={(_, picks) => {
-        const axes = (picks[0] ?? []).map((i) => order[i])
-        if (axes.length < 1 || axes.length > 3) setFault('한~세 개를 고른다')
-        else { setFault(''); onPick(axes) }
-      }} /></div>
-    {fault && <p role="alert" className="mt-2 text-destructive">{fault}</p>}
-  </div>
-}
 
 function ScreenReport({ screen, t }: { screen: Screen; t: (s: string) => string }) {
   const [width, setWidth] = useState(PC)

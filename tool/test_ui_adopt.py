@@ -15,7 +15,7 @@ import pytest
 
 from main import query, release_repair, specs, ui_adopt, ui_candidates, ui_improve, work
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_ui_candidates import diagnosed
+from test_ui_candidates import concepts, diagnosed, unshot
 from test_ui_improve import SERVE
 
 
@@ -31,7 +31,8 @@ def stood(tmp_path, repo, turn, *routes):
     with contextlib.ExitStack() as stack:
         for args in [(ui_improve, "RUNS", tmp_path / "runs"), (ui_improve, "WIDTHS", (375, 1280)),
                      (ui_improve, "SEEN", (1280, 375)), (ui_improve, "place", lambda r, rid: tmp_path / "wt" / rid),
-                     (ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}")]:
+                     (ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}"),
+                     (ui_candidates, "referenced", unshot)]:
             stack.enter_context(patch.object(*args))
         stack.enter_context(patch.object(ui_improve, "detected", return_value=[]))
         stack.enter_context(patch.object(ui_improve.refactor, "turn", side_effect=turn))
@@ -195,9 +196,8 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
 
     def turn(w, run, text, system, where, images=(), write=False, tools=""):
         calls.append((where.name, text.split(" ", 2)[:2]))
-        if "ui-identity" in text:
-            return '```ui-identity\n' + json.dumps({"identity": "A plain order page", "label": "l", "axes": [
-                {"axis": a, "label": "l", "brief": f"{a} brief"} for a in ("hierarchy", "density", "colour")]}) + "\n```"
+        if "ui-concepts" in text:
+            return concepts(text)
         page = (where / "index.html").read_text(encoding="utf-8")
         if text.startswith("Revise candidate"):
             page = page.replace("<p>footer</p>", '<p style="color:#555">footer</p>')
@@ -221,13 +221,13 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
 
     def drive(run):
         while run["phase"] in ui_improve.PHASES and run["phase"] != "done" or run["phase"] == "presets":
-            if run["phase"] == "presets":   # the person takes the recommended axes
-                run = web.put(url + "/axes", json={"axes": [a["axis"] for a in run["candidates"]["recommended"]]}).json()
+            if run["phase"] == "presets":   # the person confirms the concepts
+                run = web.post(url + "/concepts").json()
                 continue
             run = ui_improve.PHASES[run["phase"]](w, ui_improve.load(repo.name, "run-0001"))
         return run
 
-    with stood(tmp_path, repo, turn, ui_adopt):
+    with stood(tmp_path, repo, turn, ui_adopt), patch.object(ui_candidates, "CONCEPTS", 3):   # three to tell apart
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         w = ui_improve.Worker(repo, run)
         drive(diagnosed(w, repo))

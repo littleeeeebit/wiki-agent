@@ -309,8 +309,14 @@ def launch(repo: Path, run: dict, make: type[Worker] = Worker) -> None:
 
 
 def close_all(wait: bool = True) -> list[threading.Thread]:
+    return closed(_workers, wait)
+
+
+def closed(table: dict, wait: bool) -> list[threading.Thread]:
+    """Cancels every worker of `table`, a workflow's own, and with `wait` joins their threads."""
+
     with _lock:
-        workers = list(_workers.values())
+        workers = list(table.values())
     for w in workers:
         w.cancel()
     threads = [w.thread for w in workers if w.thread is not None and w.thread is not threading.current_thread()]
