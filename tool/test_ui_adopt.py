@@ -108,8 +108,10 @@ def test_an_adopted_candidate_is_a_task_once_per_screen_and_its_merge_reverts_as
     tree = ui_improve.Path(spec["worktree"])
     assert git(tree, "rev-parse", "HEAD") == first["candidates"]["items"][0]["commit"] and begun == [tree]
     assert not git(repo, "branch", "--list", "ui-improve/run-0001/*")   # the task's branch holds the commit now
-    listed = web.get("/api/ui/runs").json()["runs"]
-    assert next(r for r in listed if r["id"] == "run-0001")["task"] == "작업 중"
+    listed = next(r for r in web.get("/api/ui/runs").json()["runs"] if r["id"] == "run-0001")
+    # The apply stage's steps come from the task's own states and times, and its pull request once one is open.
+    assert listed["task"] == "작업 중" and listed["worktree"] == spec["worktree"] and listed["pr"] is None
+    assert [h["state"] for h in listed["history"]] == [h["state"] for h in spec["history"] if "state" in h]
     assert web.post("/api/ui/runs/run-0001/candidates/1/adopt").status_code == 409   # adopted once
     make("run-0002", "<h1 style='color:#333'>Orders</h1>\n")
     refused = web.post("/api/ui/runs/run-0002/candidates/1/adopt")
@@ -131,6 +133,8 @@ def test_an_adopted_candidate_is_a_task_once_per_screen_and_its_merge_reverts_as
     assert back["source"]["revert"] == sid and back["start_head"] == merged == git(tree, "rev-parse", "HEAD~1")
     assert (tree / "index.html").read_text(encoding="utf-8") == "<h1>Orders</h1>\n"
     assert web.post("/api/ui/runs/run-0001/revert").status_code == 409   # reverted once
+    listed = next(r for r in web.get("/api/ui/runs").json()["runs"] if r["id"] == "run-0001")
+    assert listed["task"] == "머지됨" and listed["pr"] == 7 and listed["reverting"] == back["state"]   # the revert, on the card
 
     stale = web.post("/api/ui/runs/run-0002/candidates/1/adopt")   # main changed the file this candidate changed
     assert stale.status_code == 409 and "index.html" in stale.json()["detail"]

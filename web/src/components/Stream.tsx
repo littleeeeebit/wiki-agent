@@ -8,6 +8,7 @@ import { useCheckedOverlay, useOverlay, useParagraphOverlay } from '@/lib/overla
 import type { RunSummary, Verification } from '@/lib/api'
 import type { Msg } from '@/components/Query'
 import { RunDetails, RunProgress } from '@/components/Run'
+import { cn } from '@/lib/utils'
 
 type Props = {
   messages: Msg[]
@@ -25,9 +26,10 @@ type Props = {
   empty?: ReactNode
   intro?: ReactNode
   after?: ReactNode
+  wide?: boolean   // pictures side by side, as `[화면 개선]` compares them, take the column's whole width
 }
 
-export function Stream({ messages, korean, remote, onPeek, onDecide, onMark, onStop, onMapRun, blocks, empty, intro, after }: Props) {
+export function Stream({ messages, korean, remote, onPeek, onDecide, onMark, onStop, onMapRun, blocks, empty, intro, after, wide }: Props) {
   const end = useRef<HTMLDivElement>(null)
 
   // The answer grows in pieces, so this follows every change in length
@@ -41,7 +43,7 @@ export function Stream({ messages, korean, remote, onPeek, onDecide, onMark, onS
     // `contain: size`: the composer below changes size and text as one types,
     // and without it the whole conversation was laid out again on every key.
     <div className="flex-1 overflow-y-auto [contain:size]">
-      <div className="mx-auto max-w-3xl px-6 py-6">
+      <div className={cn('mx-auto px-6 py-6', wide ? 'max-w-[1400px]' : 'max-w-3xl')}>
         {intro}
         {messages.length === 0 && empty}
         {messages.length === 0 && !empty && (

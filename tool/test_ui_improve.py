@@ -11,7 +11,7 @@ import pytest
 
 from main import app as main_app
 from main import channels as chat_channels
-from main import refactor, runtime, ui_candidates, ui_critic, ui_improve
+from main import refactor, runtime, ui_candidates, ui_critic, ui_improve, ui_steps
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 
 
@@ -339,6 +339,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
             "routes": [{"name": "Orders", "path": "/"}, {"name": "Help", "path": "/no-such-page"}]},
             candidates={"screen": "Orders", "depth": "", "identity": "", "items": []})
         run = ui_improve.shot(w, run)
+        assert all(ui_improve.Path(p).is_file() for p in orders["pictures"].values())   # the pick's previews stay
         [screen] = run["screens"]   # only the screen picked at the profile is shot
         assert sorted(map(int, screen["shots"])) == list(ui_improve.WIDTHS)
         assert all(ui_improve.Path(p).is_file() for p in screen["shots"].values())
@@ -423,6 +424,70 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         assert done["candidates"] == {"screens": ["Band", "Home"], "depth": "", "identity": "", "items": []}
         assert ui_improve.picked({"candidates": {"screen": "Home"}}) == ["Home"]   # a run from before
         assert web.put("/api/ui/runs/run-0001/profile", json=profile).status_code == 409
+
+
+def test_the_pick_shoots_again_on_request_and_a_question_steps_back_until_a_candidate_is_built(tmp_path):
+    repo = _repo(tmp_path)
+    web = client()
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
+         patch.object(main_app.query, "current_repo", return_value=repo), \
+         patch.object(ui_improve, "current_repo", return_value=repo), patch.object(ui_steps, "current_repo", return_value=repo):
+        web.post("/api/ui/runs", json={"request_id": "run-0001", "role": {"model": "fable", "effort": "high"}})
+        began = ui_improve.load(repo.name, "run-0001")["at"]["base"]
+        ui_improve.update(repo.name, "run-0001", state="waiting", phase="confirm", previews={"screens": [], "fault": "x"})
+        at = ui_improve.load(repo.name, "run-0001")["at"]
+        assert at["base"] == began and at["confirm"] >= began   # each phase keeps when it began, for the card's times
+        ui_improve.update(repo.name, "run-0001", state="waiting")
+        assert ui_improve.load(repo.name, "run-0001")["at"] == at   # the same phase again is no new start
+        profile = {"command": "npm run dev -- --port $env:PORT", "routes": [{"name": "Home", "path": "/"}]}
+        assert web.post("/api/ui/runs/run-0001/preview", json={**profile, "routes": []}).status_code == 400
+        shot = web.post("/api/ui/runs/run-0001/preview", json=profile).json()
+        assert shot["phase"] == "preview" and shot["previews"] is None and launch.call_count == 2
+        assert shot["proposed"]["command"] == profile["command"]
+        assert web.post("/api/ui/runs/run-0001/preview", json=profile).status_code == 409   # only at the pick
+        assert web.post("/api/ui/runs/run-0001/back", json={"to": "confirm"}).status_code == 409   # nothing to step back from
+        ui_improve.update(repo.name, "run-0001", state="waiting", phase="depth", screens=[{"name": "Home"}],
+                          candidates={"screens": ["Home"], "depth": "", "identity": "", "items": []})
+        back = web.post("/api/ui/runs/run-0001/back", json={"to": "confirm"}).json()
+        assert back["phase"] == "confirm" and back["candidates"] is None and back["screens"] is None
+        ui_improve.update(repo.name, "run-0001", state="waiting", phase="presets", candidates={
+            "screens": ["Home"], "depth": "recompose", "identity": "x", "concepts": [{"name": "c"}], "items": []})
+        assert web.post("/api/ui/runs/run-0001/back", json={"to": "confirm"}).status_code == 409   # one question at a time
+        back = web.post("/api/ui/runs/run-0001/back", json={"to": "depth"}).json()
+        assert back["phase"] == "depth" and back["candidates"] == {"screens": ["Home"], "depth": "", "identity": "", "items": []}
+        ui_improve.update(repo.name, "run-0001", phase="presets", candidates={**back["candidates"], "items": [{"id": 1}]})
+        assert web.post("/api/ui/runs/run-0001/back", json={"to": "depth"}).status_code == 409   # a candidate was built
+
+
+def test_each_proposed_screen_is_shot_at_pc_and_phone_and_one_its_host_sizes_once(tmp_path, monkeypatch):
+    import contextlib
+
+    monkeypatch.setattr(ui_improve.runtime, "stopping", threading.Event())
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run = {"id": "run-0001", "repo": repo.name, "phase": "preview", "state": "running",
+           "spent": {"seconds": 0, "calls": 0, "tokens": 0},
+           "proposed": {"command": "x", "routes": [{"name": "Home", "path": "/"},
+                                                   {"name": "Overlay", "path": "/o", "size": [400, 300]}]}}
+    w = ui_improve.Worker(repo, run)
+
+    @contextlib.contextmanager
+    def launched(*_):
+        yield object(), "http://unused"
+
+    def shoot(_browser, _url, route, width, _picture):
+        return {}, [f"{route['name']} warns"] if width == ui_improve.SEEN[1] else [], False
+
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "checkout", return_value=repo), \
+         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "shoot", shoot), \
+         patch.object(ui_improve, "removed"):
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
+        refactor.drive(w)
+        got = ui_improve.load(repo.name, run["id"])
+    home, overlay = got["previews"]["screens"]
+    assert set(home["pictures"]) == {str(width) for width in ui_improve.SEEN} and home["errors"] == ["Home warns"]
+    assert home["picture"] == home["pictures"][str(ui_improve.SEEN[0])]   # the pick's first picture is the PC one
+    assert list(overlay["pictures"]) == [str(ui_improve.SEEN[0])] and overlay["errors"] == []
 
 
 def test_a_cargo_build_folder_passes_from_worktree_to_worktree_one_holder_at_a_time(tmp_path, monkeypatch):

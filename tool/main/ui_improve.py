@@ -85,7 +85,12 @@ def load(repo: str, rid: str) -> dict | None:
 
 
 def update(repo: str, rid: str, **fields) -> dict:
-    return refactor.update(repo, rid, runs=RUNS, **fields)
+    """`refactor.update`; a new phase also records when it began in `at`, for the card's elapsed times."""
+
+    with _files:
+        if "phase" in fields and (run := load(repo, rid)) and fields["phase"] != run.get("phase"):
+            fields.setdefault("at", {**run.get("at", {}), fields["phase"]: time.time()})
+        return refactor.update(repo, rid, runs=RUNS, **fields)
 
 
 def listing(repo: str) -> list[dict]:
@@ -531,8 +536,8 @@ def profiled(w: Worker, run: dict) -> dict:
 
 
 def previewed(w: Worker, run: dict) -> dict:
-    """Every proposed screen as it is now, shot once at `SEEN[0]` (or its host's size) with its `ready` script, for
-    the person to pick from: the proposal is tried before anything is judged. A screen whose script or page fails
+    """Every proposed screen as it is now, shot at each of `SEEN` (once at its host's size) with its `ready` script,
+    for the person to pick from: the proposal is tried before anything is judged. A screen whose script or page fails
     keeps the reason in place of its picture; an app that does not start keeps it for the whole list, so the
     command can still be corrected at the pick."""
 
@@ -546,10 +551,14 @@ def previewed(w: Worker, run: dict) -> dict:
                 if w.halt.is_set():
                     raise refactor.Stop("cancelled")
                 w.phase = f"preview {route['name']}"
-                picture = folder / f"{n}.png"
+                pictures, errors = {}, []
                 try:
-                    _, errors, _ = shoot(browser, url, route, SEEN[0], picture)
-                    shown.append({"name": route["name"], "picture": str(picture), "errors": errors[:3]})
+                    for width in SEEN[:1] if route.get("size") else SEEN:
+                        picture = folder / f"{n}-{width}.png"
+                        _, found, _ = shoot(browser, url, route, width, picture)
+                        pictures[str(width)], errors = str(picture), errors + [e for e in found if e not in errors]
+                    shown.append({"name": route["name"], "picture": pictures[str(SEEN[0])], "pictures": pictures,
+                                  "errors": errors[:3]})
                 except refactor.Stop as exc:
                     if exc.reason != "ready":
                         raise
@@ -623,7 +632,12 @@ def shot(w: Worker, run: dict) -> dict:
 
     path, profile = checkout(w, run), run["profile"]
     folder = folder_of(w.repo.name, w.rid)
-    shutil.rmtree(folder, ignore_errors=True)
+    # The pick's previews stay: the diagnosis shows them, and a step back to the pick shows them again.
+    for old in folder.glob("*"):
+        if old.is_file():
+            old.unlink()
+        elif old.name != "previews":
+            shutil.rmtree(old, ignore_errors=True)
     (folder / "shots").mkdir(parents=True)
     screens, kept = [], {}
     focus = picked(run)   # the screens picked at the profile: only they are shot
@@ -686,8 +700,16 @@ def mine(repo: Path, rid: str) -> dict:
 def live(repo: Path, run: dict) -> dict:
     """The run as listed: its worker's live phase, and the state of the task its adopted candidate became."""
 
-    if task := ((run.get("candidates") or {}).get("adopted") or {}).get("task"):
-        run = {**run, "task": (specs.load(repo.name, task) or {}).get("state", "지워짐")}
+    adopted = (run.get("candidates") or {}).get("adopted") or {}
+    if task := adopted.get("task"):
+        spec = specs.load(repo.name, task) or {}
+        # The states it passed through, for the apply stage's timeline, and its pull request once opened; once its
+        # merge is being reverted, the revert task's state too.
+        run = {**run, "task": spec.get("state", "지워짐"), "worktree": spec.get("worktree", ""),
+               "history": [{"ts": h["ts"], "state": h["state"]} for h in spec.get("history", []) if "state" in h],
+               "pr": (spec.get("pr") or {}).get("number"),
+               **({"reverting": (specs.load(repo.name, adopted["revert"]) or {}).get("state", "지워짐")}
+                  if adopted.get("revert") else {})}
     with _lock:
         w = _workers.get((repo.name, run["id"]))
     return {**run, "live": w.live() or {"phase": w.phase}} if w else run
@@ -713,7 +735,7 @@ def start(body: Start) -> dict:
         if any(r["state"] in ("running", "waiting") for r in listing(repo.name)):
             raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
         run = {"id": body.request_id, "repo": repo.name, "created": time.time(), "updated": time.time(),
-               "state": "stopped", "phase": "base", "role": role,
+               "state": "stopped", "phase": "base", "at": {"base": time.time()}, "role": role,
                "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}}
         improvement.atomic(file_of(repo.name, run["id"]), run)
     launch(repo, run)

@@ -52,7 +52,9 @@ def actions_shape(value, screen: str, controls: list[list[str]], first: int) -> 
         keys = a.get("keys") if isinstance(a, dict) else None
         if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k in known for k in keys):
             raise ValueError(f"`{screen}` 의 {n - first + 1}번째 일의 `keys` 는 목록에 있는 컨트롤의 키다")
-        out.append({"id": n, "do": _text(a.get("do"), f"{screen}.do", 80), "keys": list(dict.fromkeys(keys))})
+        where = a.get("where")   # where it sits now, for the person's table; a critic that leaves it out is fine
+        out.append({"id": n, "do": _text(a.get("do"), f"{screen}.do", 80), "keys": list(dict.fromkeys(keys)),
+                    **({"where": where.strip()[:60]} if isinstance(where, str) and where.strip() else {})})
     return out
 
 
