@@ -95,7 +95,12 @@ def test_three_variants_of_a_picked_element_switch_live_and_one_becomes_a_round(
             assert item["label"] == item["rounds"][-1]["label"] == v["items"][1]["label"] == "line 2"
             assert git(repo, "rev-parse", item["branch"]) == item["commit"]
 
-            drive(web.post(url + "/variants", json=ASK).json())
+            # A whole list's rows at once, moved: the selector finds every row.
+            drive(web.post(url + "/variants", json={**ASK, "move": "move", "element": {
+                **ASK["element"], "selector": "ul > li", "count": 4}}).json())
+            whole = [t for t in asked if t.startswith("Make variant")][-1]
+            assert "whole run of 4 like elements" in whole and "`ul > li`" in whole and "`move`" in whole
+            assert "Move those elements to where the task needs them" in whole and "that element" not in whole
             assert git(tree, "rev-parse", "HEAD") != item["commit"]
             web.post(url + "/variants/discard")
             assert first()["variants"] is None and git(tree, "rev-parse", "HEAD") == item["commit"]

@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import ui_actions, ui_improve
 from .query import current_repo
@@ -127,6 +127,41 @@ def targets_of(targets: list[Target], run: dict) -> list[dict]:
            or t.whole and (t.whole < 3 or not t.run_selector.strip()) for t in targets):
         raise HTTPException(400, "우클릭한 요소는 고른 화면 위에 있어야 한다")
     return [{**t.model_dump(), "note": t.note.strip(), "html": t.html[:800], "text": t.text[:160]} for t in targets]
+
+
+DIFF = 20_000   # a candidate's change from the base, as far as a turn reads it
+
+
+class Take(BaseModel):
+    source: int                                       # the candidate it comes from
+    part: str = Field(min_length=1, max_length=300)   # what to take, in the person's words
+
+
+def take_of(take: Take, repo: Path, run: dict, cid: int) -> dict:
+    """One part of another built candidate, for this one's next round: the person's words for it, that candidate's
+    summary, its change from the base and its PC and phone pictures."""
+
+    from . import refactor, ui_candidates
+
+    other = next((i for i in run["candidates"]["items"] if i["id"] == take.source), None)
+    if take.source == cid or other is None or other["state"] != "done":
+        raise HTTPException(400, "다 만들어진 다른 후보에서만 가져온다")
+    if not take.part.strip():
+        raise HTTPException(400, "가져올 부분을 적어라")
+    shots = [v["shots"][str(width)] for v in ui_candidates.views(other, ui_candidates.screens_of(run)).values()
+             for width in ui_improve.SEEN]
+    return {"source": other["id"], "part": take.part.strip(), "summary": other.get("summary", ""), "shots": shots,
+            "diff": refactor.git(repo, "diff", run["base"], other["commit"])[:DIFF]}
+
+
+def taken(request: dict) -> str:
+    """A part of another candidate the request brings in, for the builder's turn."""
+
+    if not (t := request.get("take")):
+        return ""
+    return (f"\n\nBring in from candidate {t['source']} only this part: {t['part']}. Keep the rest of this candidate "
+            f"as it is, and fit the part into it. That candidate, its pictures attached last: {t['summary']}\n\n"
+            f"Its change from the base:\n\n```diff\n{t['diff']}\n```")
 
 
 @ui_improve.router.get("/api/ui/runs/{rid}/element")

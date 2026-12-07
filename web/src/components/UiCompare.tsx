@@ -42,9 +42,10 @@ const ROWS = ['바뀐 정도', '뺀 것', '접은 것', '폭 검사', '할 수 �
 
 /** The compare stage: the screen now and every candidate in columns on one grid, every row lined up across them —
  * the picture, then how much it changed, what it left out, the widths it broke and the actions it reaches. */
-export function Compare({ run, screens, open, working, go, drop, more, t }: {
+export function Compare({ run, screens, open, working, go, drop, more, mix, t }: {
   run: Run; screens: Screen[]; open: boolean; working: boolean
   go: (id: number) => void; drop: (id: number) => void; more: () => void; t: (s: string) => string
+  mix: (ids: [number, number]) => void   // one more candidate, built from these two
 }) {
   const image = useImage()
   const c = run.candidates!
@@ -55,6 +56,7 @@ export function Compare({ run, screens, open, working, go, drop, more, t }: {
   const built = items.filter((i) => i.state === 'done')
   const [chosen, setChosen] = useState<number | null>(null)
   const picked = built.find((i) => i.id === chosen) ?? built[0]
+  const others = built.filter((i) => i.id !== picked?.id)   // what the picked one may be mixed with
   const [hold, toast] = useGrace()
   const after = (i: Item) => viewOf(i, screen.name, screens[0].name)
   const before = image(screen.shots[String(width)])
@@ -132,6 +134,8 @@ export function Compare({ run, screens, open, working, go, drop, more, t }: {
     </div>
     {open && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
       <Btn disabled={working} onClick={more}>다른 구성 하나 더</Btn>
+      {picked && others.map((o) => <Btn key={o.id} disabled={working} onClick={() => mix([picked.id, o.id])}>
+        {letter(picked.id)} + {letter(o.id)} 섞기</Btn>)}
       <span className="grow" />
       {picked && <Btn tone="primary" disabled={working} onClick={() => go(picked.id)}>
         후보 {letter(picked.id)} ({t(named(picked))}) 다듬기 →</Btn>}

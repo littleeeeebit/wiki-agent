@@ -66,9 +66,10 @@ export function RunBar({ moving, tone = 'plain', state, since, meta, id, childre
 export function Seg<T extends string | number>({ value, options, onChange, label }: {
   value: T; options: [T, ReactNode][]; onChange: (v: T) => void; label: string
 }) {
-  return <div role="tablist" aria-label={label} className="inline-flex rounded-md border border-border bg-background p-0.5">
+  // Wraps whole options in a narrow column, never a word inside one.
+  return <div role="tablist" aria-label={label} className="inline-flex flex-wrap rounded-md border border-border bg-background p-0.5">
     {options.map(([v, text]) => <button key={String(v)} type="button" role="tab" aria-selected={v === value}
-      onClick={() => onChange(v)} className={cn('rounded px-2.5 py-1 text-[12px]',
+      onClick={() => onChange(v)} className={cn('whitespace-nowrap rounded px-2.5 py-1 text-[12px]',
         v === value ? 'bg-secondary font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
       {text}</button>)}
   </div>

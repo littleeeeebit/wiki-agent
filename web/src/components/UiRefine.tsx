@@ -1,6 +1,6 @@
 import { useContext, useState } from 'react'
 import { Btn } from '@/components/Modal'
-import { Said, letter, named, viewOf, type Item } from '@/components/UiCandidates'
+import { Said, asked, letter, named, viewOf, type Item } from '@/components/UiCandidates'
 import { Making, Menu, TargetRows, broken, entry, measured, reach } from '@/components/UiCompare'
 import type { Run, Screen } from '@/components/UiImprove'
 import { RatioSeg, Seg, ShotButton, card, useGrace, type Shot } from '@/components/UiKit'
@@ -19,7 +19,7 @@ type Side = 'before' | 'after' | 'overlay'
  * side, and the running screen in its place when it is live. */
 export function Refine({ run, item, screens, t, open, working, live, onLive, act }: {
   run: Run; item: Item; screens: Screen[]; t: (s: string) => string; open: boolean; working: boolean
-  live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => void
+  live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => Promise<boolean>
 }) {
   const [width, setWidth] = useState(PC)
   const [side, setSide] = useState<Side>('after')
@@ -48,6 +48,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
   const fates = view?.fates
   const widths = broken(view?.findings)
   const since = item.since ?? 0   // rounds before it stand on an older base and are kept to read only
+  const others = (run.candidates?.items ?? []).filter((i) => i.state === 'done' && i.id !== item.id)
   const label = (x: { n: number; request: { back?: number } | null }) => x.n === 0 ? '만듦'
     : x.request?.back !== undefined ? `←${x.request.back}` : x.n === since ? '옮김' : '수정'
   // A right-click on the after picture asks the server what was under it (`ui_refine.element`); a place with no
@@ -118,7 +119,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
             </dl>
             <details className={cn(card, 'py-2')}>
               <summary className="cursor-pointer text-muted-foreground">검사 발견 · 바뀐 파일 · 커밋</summary>
-              {shown.request && <p className="mt-2">요청 — {shown.request.text || '핀과 우클릭만'}</p>}
+              {shown.request && <p className="mt-2">요청 — {asked(shown.request)}</p>}
               {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
               {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}
               {!!shown.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{shown.files.join(' · ')}</p>}
@@ -130,7 +131,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
       <aside className={cn(card, 'space-y-4')}>
         {!done ? <>
           <div className="font-heading text-[13.5px] font-semibold">{next}회차 만드는 중</div>
-          {item.request && <div className="rounded-md bg-secondary p-2.5">{item.request.text || '핀과 우클릭만'}
+          {item.request && <div className="rounded-md bg-secondary p-2.5">{asked(item.request)}
             {(item.request.pins.length > 0 || !!item.request.targets?.length) && <div className="mt-1 text-muted-foreground">
               핀 {item.request.pins.length} · 대상 {item.request.targets?.length ?? 0}</div>}</div>}
           <Making item={item} since={run.live?.since} />
@@ -141,6 +142,8 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
           : <p className="text-muted-foreground">{round ? `${round.n}회차를 보는 중` : `후보 ${letter(item.id)} · ${t(named(item))}`}</p>}
         {open && done && <div className="space-y-2 border-t border-border pt-4">
           {!live && <Btn className="w-full justify-center" disabled={working} onClick={() => onLive(true)}>실시간 화면에서 고치기</Btn>}
+          {round === null && <TakePart others={others} next={next} working={working} t={t}
+            take={(source, part) => act('revise', { take: { source, part } })} />}
           <Btn className="w-full justify-center" disabled={working} onClick={() => act('adopt')}>이대로 적용 →</Btn>
           <Btn tone="danger" className="w-full justify-center" disabled={working}
             onClick={() => hold(`후보 ${letter(item.id)} 버림`, () => act('drop'))}>이 후보 버리기</Btn>
@@ -153,4 +156,30 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
       entry('여기에 핀 찍기', '', () => setPins([...pins, menu.pin]))]} />}
     {toast}
   </>
+}
+
+/** One part of another built candidate, named in the person's words, brought into this one as its next round. */
+function TakePart({ others, next, working, t, take }: {
+  others: Item[]; next: number; working: boolean; t: (s: string) => string
+  take: (source: number, part: string) => Promise<boolean>
+}) {
+  const [from, setFrom] = useState<number | null>(null)
+  const [part, setPart] = useState('')
+  if (!others.length) return null
+  const source = others.find((i) => i.id === from) ?? others[0]
+  if (from === null) return <Btn className="w-full justify-center" disabled={working} onClick={() => setFrom(others[0].id)}>
+    {others.length === 1 ? `후보 ${letter(others[0].id)}에서 가져오기` : '다른 후보에서 가져오기'}</Btn>
+  return <form className="space-y-2 rounded-md border border-border p-2.5" onSubmit={(e) => {
+    e.preventDefault()
+    void take(source.id, part.trim()).then((ok) => { if (ok) { setFrom(null); setPart('') } })   // a refusal keeps the words
+  }}>
+    {others.length > 1 && <Seg label="가져올 후보" value={source.id} onChange={setFrom}
+      options={others.map((i) => [i.id, `후보 ${letter(i.id)}`])} />}
+    <input aria-label={`후보 ${letter(source.id)}에서 가져올 부분`} autoFocus maxLength={300} value={part}
+      placeholder={`후보 ${letter(source.id)} · ${t(named(source))}의 어느 부분`} onChange={(e) => setPart(e.target.value)}
+      className="w-full rounded-md border border-input bg-background px-2 py-1" />
+    <div className="flex justify-end gap-2">
+      <Btn tone="ghost" onClick={() => { setFrom(null); setPart('') }}>취소</Btn>
+      <Btn type="submit" tone="primary" disabled={working || !part.trim()}>{next}회차로 가져오기</Btn></div>
+  </form>
 }

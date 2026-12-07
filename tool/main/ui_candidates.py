@@ -49,6 +49,7 @@ MOVES = {
     "bolder": "commit to a stronger contrast of size and weight where the screen's main task is",
     "distill": "take away what does not help the task: redundant labels, wrappers, decoration",
     "typeset": "set the text well: scale, line length, spacing, alignment, nothing else",
+    "move": "put it elsewhere on the screen, where the task needs it: first, or beside what it acts on",
 }
 PRESETS = {**AXES, **MOVES}
 DEPTHS = {
@@ -220,6 +221,8 @@ def aim(item: dict, attached: bool = False) -> str:
         return (f"Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
                 + ("References, attached as pictures where the page could be shot: " if attached else "References: ")
                 + "; ".join(f"{r['url']} — {r['take']}" for r in c["references"]))
+    if item["preset"] == "mix":   # two candidates mixed into one (`ui_hand.mix`): what to take, written there
+        return item["brief"] + (item.get("diffs", "") if attached else "")   # the changes, for its first build only
     if item["preset"] == "concept":   # asked for with `[다른 구성 하나 더]`: the builder finds it
         return "A concept of your own, different from every earlier candidate; name it in the summary."
     return f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item.get("brief") or "")
@@ -255,7 +258,8 @@ def build_text(run: dict, screens: list[dict], item: dict, kept: dict, earlier: 
             + ("Earlier candidates, attached last, after the screens as they are now and the references: "
                + "; ".join(f"candidate {e['id']} ({took(e)}): "
                            f"{e.get('summary', '')}" for e in earlier)
-               + (". This one must answer the findings differently, inside the same held look and composition.\n\n"
+               + (".\n\n" if item["preset"] == "mix" else
+                  ". This one must answer the findings differently, inside the same held look and composition.\n\n"
                   if depth == "polish" else ". This one must arrive at a different composition: a different lead, "
                   "grouping and cut, not the same layout restyled.\n\n") if earlier else "")
             + "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
@@ -275,9 +279,10 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
     return (f"Revise candidate {item['id']} of {where(screens)}. This worktree holds it as it stands; the before "
             "picture is the screen before any candidate.\n\n"
             f"What it keeps: {c['identity']}\n\n{aim(item)}\n\nIts last summary: {item.get('summary', '')}\n\n"
-            "The person's request:\n\n" + (request["text"] or "(only the pins)")
+            "The person's request:\n\n" + (request["text"] or ("(only the part below)" if request.get("take")
+                                                              else "(only the pins)"))
             + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
-            + ui_refine.targeted(request)
+            + ui_refine.targeted(request) + ui_refine.taken(request)
             + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
             + "\n\n" + held_each(kept, run, screens) + "\n\nChange the source in this worktree to do what they asked. "
             + BLOCK)
@@ -377,18 +382,22 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
     concepts = referenced(w, value["concepts"], ui_improve.folder_of(w.repo.name, w.rid) / "references")
     if w.halt.is_set():   # a stop during the last page: the run stops rather than waiting at the question
         raise refactor.Stop("cancelled")
-    identity = " ".join(f"`{p['screen']}`: {p['purpose']}" for p in value["purposes"]) \
-        + (f" Held: {value['hold']}" if value["hold"] else "")
+    identity = identity_of(value["purposes"], value["hold"])
     return w.note(candidates={**c, "depth": depth, "identity": identity, "label": value["label"], "items": [],
                               "purposes": value["purposes"], "hold": value["hold"], "concepts": concepts,
                               **({"marks": value["marks"]} if marked else {})},
                   phase="presets", state="waiting")
 
 
+def identity_of(purposes: list[dict], hold: str) -> str:   # what every builder keeps
+    return " ".join(f"`{p['screen']}`: {p['purpose']}" for p in purposes) + (f" Held: {hold}" if hold else "")
+
+
 def before(run: dict, item: dict) -> list[dict]:
     """The candidates built before `item` and kept: its builder sees them, to arrive somewhere else."""
 
-    return [i for i in run["candidates"]["items"] if i["id"] < item["id"] and i["state"] == "done"]
+    return sorted((i for i in run["candidates"]["items"] if i["id"] < item["id"] and i["state"] == "done"),
+                  key=lambda i: i["id"] not in item.get("mix", ()))   # a mix's two first, so the picture cap keeps them
 
 
 def shown(screens: list[dict], item: dict, earlier: list[dict]) -> tuple[Path, ...]:
@@ -448,24 +457,12 @@ def drawn(w: ui_improve.Worker, screens: list[dict], item: dict, folder: Path) -
     return out
 
 
-def kept_out(root: Path) -> str:
-    """The exclude pathspec for the Cargo build folder handed on under `root`. Git refuses an `add` whose pathspec
-    names an ignored folder by its literal start, an exclude included, and most projects ignore `target`
-    (video-translate-overlay-2, 2026-12-06): `[t]arget` starts it with a class instead, and the root's own glob
-    characters are made literal (a backslash, a POSIX name may hold one, quotes the next character to git)."""
-
-    # A class for `[ * ?` (Git for Windows reads a backslash in a pathspec as a separator), a doubled backslash for one.
-    prefix = re.sub(r"[\[*?\\]", lambda m: "\\\\" if m[0] == "\\" else f"[{m[0]}]",
-                    (root / "target").as_posix()[:-len("target")])
-    return f":(exclude,glob){prefix}[t]arget/**"
-
-
 def committed(path: Path, item: dict) -> tuple[str, list[str]]:
     """What the turn left, committed on the candidate's branch: `(commit, test files put back)`; the commit is empty
     when nothing else changed."""
 
     refactor.git(path, "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**",
-                 *(kept_out(p) for p in ui_improve.cargo_roots(path)))
+                 *(ui_improve.kept_out(p) for p in ui_improve.cargo_roots(path)))
     staged = refactor.git(path, "diff", "--cached", "--name-only").splitlines()
     back = [p for p in staged if TESTS.search(p)]
     for name in back:
@@ -560,8 +557,9 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                 task = revise_text(run, screens, item, at)
                 if item["request"]["pins"] and not item["request"].get("drawn"):
                     run, item = put(w, run, item, request={**item["request"], "drawn": drawn(w, screens, item, folder)})
-                images = tuple(map(Path, item["request"].get("drawn") or (
-                    v["shots"][str(s)] for v in views(item, screens).values() for s in ui_improve.SEEN)))
+                images = tuple(map(Path, [*(item["request"].get("drawn") or (
+                    v["shots"][str(s)] for v in views(item, screens).values() for s in ui_improve.SEEN)),
+                    *(item["request"].get("take") or {}).get("shots", [])]))   # the other candidate's, last
             else:
                 task, images = build_text(run, screens, item, at, earlier := before(run, item)), shown(
                     screens, item, earlier)
@@ -640,6 +638,7 @@ class Revision(BaseModel):
     text: str = ""
     pins: list[Pin] = []
     targets: list[ui_refine.Target] = []   # elements right-clicked on the after picture or the live frame
+    take: ui_refine.Take | None = None   # one part of another candidate, brought into this one
 
 
 def stale(repo: Path, run: dict, item: dict) -> None:
@@ -775,13 +774,14 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
         c = run["candidates"]
         if item.get("variants"):   # the live worktree stands on one of them, off the branch
             raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 고친다")
-        if not body.text.strip() and not body.pins and not body.targets:
+        if not body.text.strip() and not body.pins and not body.targets and not body.take:
             raise HTTPException(400, "요청 글을 적거나, 그림에 핀을 찍거나, 요소를 우클릭해라")
         if any(p.width not in ui_improve.WIDTHS or p.screen and p.screen not in ui_improve.picked(run)
                for p in body.pins):
             raise HTTPException(400, "핀은 찍은 폭의 그림 위에 있어야 한다")
         request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins],
-                   "targets": ui_refine.targets_of(body.targets, run)}
+                   "targets": ui_refine.targets_of(body.targets, run),
+                   **({"take": ui_refine.take_of(body.take, repo, run, cid)} if body.take else {})}
         item = {**item, "state": "revise", "from": item["commit"], "request": request, "problems": []}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
             **c, "items": [item if i["id"] == cid else i for i in c["items"]]})

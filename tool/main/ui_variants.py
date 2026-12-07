@@ -25,16 +25,24 @@ COUNT = 3
 def variant_text(run: dict, screen: dict, item: dict, kept: dict, k: int, made: list[dict]) -> str:
     v, c = item["variants"], run["candidates"]
     e = v["element"]
-    return (f"Make variant {k} of {COUNT} of one element of candidate {item['id']} on {ui_candidates.where([screen])}. "
+    whole = e.get("count", 0) >= 3
+    it = "those elements" if whole else "that element"
+    change = (f"Move {it} to where the task needs {'them' if whole else 'it'}, and change only what the move needs"
+              if v["move"] == "move" else f"Change {it}, and only what {'they need' if whole else 'it needs'}")
+    return (f"Make variant {k} of {COUNT} of {'a run of like elements' if whole else 'one element'} of candidate "
+            f"{item['id']} on {ui_candidates.where([screen])}. "
             "This worktree holds the candidate as it stands.\n\n"
             f"Identity, which it keeps: {c['identity']}\n\n"
-            f"The person picked this element on the running screen: `<{e['tag']}>` at `{e['selector']}`"
+            + (f"The person picked a whole run of {e['count']} like elements on the running screen, the rows of a list "
+               f"or the buttons of a group, found by `{e['selector']}`; change them all alike, as one. The one they "
+               "right-clicked" if whole else "The person picked this element on the running screen")
+            + f": `<{e['tag']}>`" + ("" if whole else f" at `{e['selector']}`")
             + (f", reading \"{e['text']}\"" if e["text"] else "") + f". Its markup begins:\n\n```html\n{e['html']}\n```\n\n"
             f"Their direction, the move `{v['move']}`: {ui_candidates.MOVES[v['move']]}"
             + (f"\n\nTheir note: {v['text']}" if v["text"] else "")
             + ("\n\nThe variants made already, each a different take; make this one clearly unlike them:\n\n"
                + "\n".join(f"{m['k']}. {m['summary']}" for m in made) if made else "")
-            + "\n\nChange that element, and only what it needs around it, in the source of this worktree.\n\n"
+            + f"\n\n{change} around {'them' if whole else 'it'}, in the source of this worktree.\n\n"
             + ui_candidates.held_each({screen["name"]: kept}, run, [screen]) + "\n\n" + ui_candidates.BLOCK)
 
 
@@ -66,7 +74,7 @@ def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dic
             commit, _ = ui_candidates.committed(path, item)
             if commit:
                 break
-            problem = "\n\nYou already tried this and the source did not change: change the element this time.\n"
+            problem = "\n\nYou already tried this and the source did not change: change it this time.\n"
         else:   # the variants made so far stay; `[재개]` makes this one again
             raise refactor.Stop("variant", f"변형 {k} 의 두 턴이 모두 소스를 바꾸지 않았다 — [재개] 하면 다시 만든다")
         made.append({"k": k, "commit": commit, "summary": value["summary"], "label": value["label"],
@@ -83,6 +91,7 @@ class Element(BaseModel):
     selector: str = Field(min_length=1, max_length=400)
     text: str = Field(default="", max_length=200)
     html: str = Field(default="", max_length=1000)
+    count: int = Field(default=0, ge=0, le=1000)   # 3 or more: `selector` finds a whole run of like elements
 
 
 class Ask(BaseModel):
