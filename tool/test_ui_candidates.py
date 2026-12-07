@@ -1,6 +1,6 @@
-"""`[화면 개선]` candidates (`docs/plans/ui-improve/0-overview.md`, step 2): the identity and candidate blocks, the
-kept check, and three candidates built, committed on their own branches, shot and repaired until nothing they must
-keep is lost."""
+"""`[화면 개선]` candidates (`docs/plans/ui-improve/0-overview.md`, steps 2 and 8): the concept and candidate blocks,
+the reference pages shot, the kept check, and two concepts built, committed on their own branches, shot and
+repaired until nothing they must keep is lost."""
 
 import json
 import re
@@ -15,16 +15,53 @@ from test_main import _repo, client, no_machine_settings  # noqa: F401 — the f
 from test_ui_improve import PAGE, SERVE
 
 
-def test_an_identity_names_three_different_axes_and_a_candidate_answers_known_findings():
-    axes = [{"axis": a, "brief": "b", "label": "l"} for a in ("hierarchy", "density", "colour")]
-    good = {"identity": " A dark gallery ", "label": "Dark gallery", "axes": axes}
-    assert ui_candidates.identity_shape(good)["identity"] == "A dark gallery"
-    for bad in ({**good, "identity": ""}, {**good, "axes": axes[:2]}, {**good, "label": ""},
-                {**good, "axes": [*axes[:2], {"axis": "hierarchy", "brief": "b", "label": "l"}]},
-                {**good, "axes": [*axes[:2], {"axis": "quieter", "brief": "b", "label": "l"}]},   # a move is no axis
-                {**good, "axes": [*axes[:2], {"axis": "colour", "brief": "b"}]}):   # each axis says it for a person
+def concepts(text: str) -> str:
+    """The concept turn's block, for the screens its first line names, with `ui_candidates.CONCEPTS` concepts."""
+
+    names = re.findall(r"`(\w+)` at `", text.split("\n", 1)[0])
+    return "```ui-concepts\n" + json.dumps({
+        "purposes": [{"screen": n, "purpose": f"{n}: find an order"} for n in names], "hold": "#222 on white",
+        "label": "l", "concepts": [{"name": f"c{k}", "label": "l", "line": f"line {k}", "pc": "two panes",
+                                    "phone": "one column", "references": [{"url": f"https://example.com/{k}", "take": "t"}]}
+                                   for k in range(1, ui_candidates.CONCEPTS + 1)]}) + "\n```"
+
+
+def unshot(w, found, folder):
+    """`ui_candidates.referenced` with no outside site opened: every reference keeps no pictures."""
+
+    return [{**c, "references": [{**r, "shots": {}} for r in c["references"]]} for c in found]
+
+
+def test_two_concepts_differ_hold_the_purposes_and_a_candidate_answers_known_findings():
+    one = {"name": "Split", "label": "l", "line": "list beside detail", "pc": "p", "phone": "f",
+           "references": [{"url": "https://example.com/a", "take": "the split"}]}
+    good = {"purposes": [{"screen": "Home", "purpose": "find an order"}], "hold": "", "label": "l",
+            "concepts": [one, {**one, "name": "Feed"}]}
+    got = ui_candidates.concept_shape(good, ["Home"])
+    assert [c["name"] for c in got["concepts"]] == ["Split", "Feed"] and got["purposes"][0]["purpose"] == "find an order"
+    for bad in ({**good, "concepts": [one]}, {**good, "concepts": [one, one]},   # two, and different
+                {**good, "purposes": []}, {**good, "label": ""},
+                {**good, "concepts": [one, {**one, "name": "Feed", "references": []}]},
+                {**good, "concepts": [one, {**one, "name": "Feed", "references": [{"url": "file:///x", "take": "t"}]}]},
+                {**good, "concepts": [one, {**one, "name": "Feed", "phone": ""}]}):   # each says its phone layout
         with pytest.raises(ValueError):
-            ui_candidates.identity_shape(bad)
+            ui_candidates.concept_shape(bad, ["Home"])
+    assert ui_candidates.depth_of("restyle") == "recompose" and ui_candidates.depth_of("full") == "fresh"
+
+
+def test_polish_holds_the_composition_in_the_concept_and_builder_requests_and_deeper_depths_rebuild_it():
+    screens = [{"name": "Home", "path": "/", "findings": [], "shots": {}}]
+    item = {"id": 2, "preset": "concept", "state": "queued", "concept": {
+        "name": "c2", "line": "l", "pc": "p", "phone": "f", "references": [{"url": "https://example.com", "take": "t"}]}}
+    earlier = [{"id": 1, "preset": "concept", "state": "done", "summary": "s"}]
+    for depth in ui_candidates.DEPTHS:
+        asked = ui_candidates.concept_text(screens, depth)
+        built = ui_candidates.build_text({"candidates": {"identity": "i", "depth": depth}}, screens, item, {}, earlier)
+        rebuilds = "never two colourings" in asked and "different composition" in built
+        assert rebuilds == (depth != "polish"), depth
+        assert ("does not rebuild it" in asked and "answer the findings differently" in built) == (depth == "polish")
+    assert "attached as pictures" in built
+    assert "attached" not in ui_candidates.aim(item)   # a revision or a rebuild carries no reference pictures
     assert ui_candidates.candidate_shape({"summary": "s", "label": "l", "answers": [2, 1, 2]}, 2) == {
         "summary": "s", "label": "l", "answers": [1, 2]}
     for bad in ({"summary": "s", "label": "l", "answers": [3]}, {"summary": "s", "answers": []}):
@@ -62,10 +99,11 @@ def diagnosed(w, repo, rid: str = "run-0001", both: bool = False) -> dict:
         "depth": "polish", "identity": "", "items": []})
 
 
-def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_they_keep_everything(tmp_path):
-    """The base commit's diagnosis, then the identity turn and three builder turns. The first builder drops the
-    search button and edits a test; the test file is put back and the candidate goes back until the button is on
-    the page again, reworded. The model and the detector are stand-ins; git, the app and the browser are real."""
+def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_keep_everything(tmp_path):
+    """The base commit's diagnosis, then the concept turn with web tools and two builder turns, the second seeing
+    the first's pictures. The first builder drops the search button and edits a test; the test file is put back and
+    the candidate goes back until the button is on the page again, reworded. The model, the detector and the
+    reference sites are stand-ins; git, the app and the browser are real."""
 
     repo = _repo(tmp_path)
     (repo / "index.html").write_text(PAGE, encoding="utf-8")
@@ -78,11 +116,10 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
     calls = []
 
     def turn(w, run, text, system, where, images=(), write=False, tools=""):
-        calls.append({"write": write, "tools": tools, "images": len(images), "where": where.name,
+        calls.append({"write": write, "tools": tools, "images": len(images), "where": where.name, "text": text,
                       "text_repair": text if "지켜야 할 것을 잃었다" in text else ""})
-        if "ui-identity" in text:
-            return '```ui-identity\n' + json.dumps({"identity": "A plain order search page", "label": "l", "axes": [
-                {"axis": a, "label": "l", "brief": f"{a} brief"} for a in ("hierarchy", "density", "typography")]}) + "\n```"
+        if "ui-concepts" in text:
+            return concepts(text)
         page = (where / "index.html").read_text(encoding="utf-8")
         if text.startswith("Revise candidate"):
             page = page.replace('style="margin:0"', 'style="margin:0;background:#f5f5f5"')
@@ -103,25 +140,24 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
          patch.object(ui_improve, "WIDTHS", (375, 1280, 1440)), \
          patch.object(ui_improve.refactor, "turn", side_effect=turn), \
          patch.object(ui_improve, "place", lambda r, rid: tmp_path / "wt" / rid), \
-         patch.object(ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}"):
+         patch.object(ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}"), \
+         patch.object(ui_candidates, "referenced", side_effect=unshot):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         w = ui_improve.Worker(repo, run)
         run = ui_candidates.identified(w, diagnosed(w, repo, both=True))
+        assert calls[-1]["tools"] == ui_candidates.SEARCH   # the concept turn searches the web for its references
         assert (run["phase"], run["state"], run["candidates"]["items"]) == ("presets", "waiting", [])
-        assert [a["axis"] for a in run["candidates"]["recommended"]] == ["hierarchy", "density", "typography"]
+        assert [c["name"] for c in run["candidates"]["concepts"]] == ["c1", "c2"]
+        assert [p["screen"] for p in run["candidates"]["purposes"]] == ["Orders", "Again"]
         with patch.object(ui_candidates, "current_repo", return_value=repo), patch.object(ui_improve, "launch"), \
              patch.object(ui_improve, "current_repo", return_value=repo):
             stopped = ui_improve.cancel("run-0001")   # stopped at the question, then resumed: the question again
-            assert (stopped["state"], stopped["stopped"]["detail"]) == ("stopped", "프리셋을 고르기 전에 멈췄다")
+            assert (stopped["state"], stopped["stopped"]["detail"]) == ("stopped", "후보 방향을 확인하기 전에 멈췄다")
             with pytest.raises(ui_candidates.HTTPException):
-                ui_candidates.picked("run-0001", ui_candidates.Axes(axes=["hierarchy"]))
+                ui_candidates.confirmed("run-0001")
             run = ui_improve.resume("run-0001")
             assert (run["phase"], run["state"], run["stopped"]) == ("presets", "waiting", None)
-            assert len(run["candidates"]["recommended"]) == 3
-            for bad in ([], ["hierarchy", "hierarchy"], ["quieter"], ["hierarchy", "density", "colour", "layout"]):
-                with pytest.raises(ui_candidates.HTTPException):
-                    ui_candidates.picked("run-0001", ui_candidates.Axes(axes=bad))
-            run = ui_candidates.picked("run-0001", ui_candidates.Axes(axes=["hierarchy", "density", "typography"]))
+            run = ui_candidates.confirmed("run-0001")
         while run["phase"] == "build":
             run = ui_candidates.built(w, run)
         built = run
@@ -140,11 +176,12 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
     assert revised["shots"]["1440"].endswith(str(ui_improve.Path("candidates", "2", "1", "1440.png")))
     log = subprocess.run(["git", "-C", str(repo), "log", "--format=%s", f"{run['base']}..{revised['branch']}"],
                          capture_output=True, text=True).stdout.splitlines()
-    assert log == ["ui-improve candidate 2: density, round 1", "ui-improve candidate 2: density"]
+    assert log == ["ui-improve candidate 2: c2, round 1", "ui-improve candidate 2: c2"]
     assert calls[-1]["images"] == 1   # the one pinned picture, pins drawn
-    assert run["state"] == "done" and run["candidates"]["identity"] == "A plain order search page"
+    assert run["state"] == "done" and run["candidates"]["identity"].startswith("`Orders`: Orders: find an order")
+    assert run["candidates"]["identity"].endswith("Held: #222 on white")
     first, *rest = run["candidates"]["items"]
-    assert [i["preset"] for i in run["candidates"]["items"]] == ["hierarchy", "density", "typography"]
+    assert [ui_candidates.took(i) for i in run["candidates"]["items"]] == ["c1", "c2"]
     assert first["repairs"] == 1 and first["reverted"] == ["tests/page.test.js"] and first["problems"] == []
     # Both screens were held to what they keep: the lost button was named on each.
     repair = next(c for c in calls if c["write"] and c["text_repair"])
@@ -163,15 +200,18 @@ def test_three_candidates_are_built_on_their_branches_shot_and_repaired_until_th
         again = item["views"]["Again"]["shots"]
         assert all(ui_improve.Path(p).is_file() and "screen-2" in p for p in again.values())
         assert re.fullmatch(r"ui-improve/run-0001/\d-\w+", item["branch"])
-    writes = [c for c in calls if c["write"]]   # three builds, one repair, one revision
-    assert len(writes) == 5 and all(c["tools"] == ui_candidates.TOOLS for c in writes)
-    assert [c["images"] for c in writes[:4]] == [4, 4, 4, 4]   # both screens, as they are now
+    writes = [c for c in calls if c["write"]]   # two builds, one repair, one revision
+    assert len(writes) == 4 and all(c["tools"] == ui_candidates.TOOLS for c in writes)
+    # Both screens as they are now; the second build sees the first candidate's two screens too, told to differ.
+    assert [c["images"] for c in writes[:3]] == [4, 4, 8]
+    assert "Concept \"c2\"" in writes[2]["text"] and "candidate 1 (c1)" in writes[2]["text"]
+    assert "Earlier candidates" not in writes[0]["text"]
     assert not any((tmp_path / "wt").iterdir())   # every worktree went; the branches stay
     assert subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
                           text=True).stdout.strip() == head
 
 
-def test_candidates_start_on_a_finished_diagnosis_once_and_more_takes_an_unused_preset(tmp_path):
+def test_candidates_start_on_a_finished_diagnosis_once_and_more_asks_for_another_concept(tmp_path):
     repo = _repo(tmp_path)
     web = client()
     screens = [{"name": n, "path": p, "shots": {}, "findings": [], "kept": {}} for n, p in (("Home", "/"), ("Band", "/b"))]
@@ -189,24 +229,24 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_takes_an_unused_
         assert web.post(url, json={"screen": "Home", "depth": "loud"}).status_code == 400
         for bad in ([], ["Home", "Home"], ["Home", "Nope"]):
             assert web.post(url, json={"screens": bad}).status_code == 400
-        assert web.post(url + "/more", json={"preset": "bolder"}).status_code == 409   # no set yet
-        got = web.post(url, json={"screens": ["Band", "Home"], "depth": "restyle"}).json()
-        assert got["phase"] == "identity" and got["candidates"]["depth"] == "restyle" and launch.call_count == 1
+        assert web.post(url + "/more").status_code == 409   # no set yet
+        got = web.post(url, json={"screens": ["Band", "Home"], "depth": "restyle"}).json()   # a page from before
+        assert got["phase"] == "identity" and got["candidates"]["depth"] == "recompose" and launch.call_count == 1
         assert got["candidates"]["screens"] == ["Band", "Home"]   # changed together, in the order picked
         assert [s["name"] for s in ui_candidates.screens_of(got)] == ["Band", "Home"]
         assert web.post(url, json={"screen": "Home"}).status_code == 409   # still building
         ui_improve.update(repo.name, "run-0001", state="done", phase="done", candidates={
             **got["candidates"], "items": [{"id": 1, "preset": "hierarchy", "state": "done"}]})
         assert web.post(url, json={"screen": "Home"}).status_code == 409   # one set a diagnosis
-        assert web.post(url + "/more", json={"preset": "hierarchy"}).status_code == 400
-        more = web.post(url + "/more", json={"preset": "bolder"}).json()
-        assert more["phase"] == "build" and more["candidates"]["items"][-1]["preset"] == "bolder"
+        more = web.post(url + "/more").json()
+        assert more["phase"] == "build" and more["candidates"]["items"][-1]["preset"] == "concept"
+        assert "different from every earlier candidate" in ui_candidates.aim(more["candidates"]["items"][-1])
         assert launch.call_count == 2
         pin = {"side": "after", "width": 1440, "x": 0.5, "y": 0.5, "note": " bigger "}
         assert web.post(url + "/1/revise", json={"text": "x"}).status_code == 409   # still building
         ui_improve.update(repo.name, "run-0001", state="done", phase="done", candidates={
             **more["candidates"], "items": [{"id": 1, "preset": "hierarchy", "state": "done", "commit": "c1"},
-                                            {"id": 2, "preset": "bolder", "state": "queued"}]})
+                                            {"id": 2, "preset": "concept", "state": "queued"}]})
         assert web.post(url + "/2/revise", json={"text": "x"}).status_code == 409   # not built yet
         assert web.post(url + "/1/revise", json={"text": "  "}).status_code == 400   # nothing asked
         assert web.post(url + "/1/revise", json={"pins": [{**pin, "width": 999}]}).status_code == 400
@@ -216,3 +256,99 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_takes_an_unused_
         item = got["candidates"]["items"][0]
         assert item["state"] == "revise" and item["from"] == "c1" and launch.call_count == 3
         assert item["request"] == {"text": "", "pins": [{**pin, "note": "bigger", "screen": ""}]}
+
+
+def test_the_depth_is_picked_after_the_diagnosis_once_and_a_stop_asks_it_again(tmp_path):
+    repo = _repo(tmp_path)
+    web, url = client(), "/api/ui/runs/run-0001"
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
+         patch.object(query, "current_repo", return_value=repo), \
+         patch.object(ui_candidates, "current_repo", return_value=repo), \
+         patch.object(ui_improve, "current_repo", return_value=repo):
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, "run-0001"), {
+            "id": "run-0001", "created": 0, "state": "running", "phase": "critique", "screens": [],
+            "candidates": {"screens": ["Home"], "depth": "", "identity": "", "items": []}})
+        assert web.put(url + "/candidates/depth", json={"depth": "fresh"}).status_code == 409   # not asked yet
+        ui_improve.update(repo.name, "run-0001", state="waiting", phase="depth")
+        assert web.put(url + "/candidates/depth", json={"depth": "loud"}).status_code == 400
+        stopped = web.post(url + "/cancel").json()
+        assert stopped["stopped"]["detail"] == "깊이를 고르기 전에 멈췄다"
+        assert web.post(url + "/resume").json()["state"] == "waiting" and launch.call_count == 0
+        got = web.put(url + "/candidates/depth", json={"depth": "full"}).json()   # a page from before
+        assert (got["phase"], got["candidates"]["depth"], launch.call_count) == ("identity", "fresh", 1)
+        assert web.put(url + "/candidates/depth", json={"depth": "polish"}).status_code == 409   # once
+
+
+def test_a_restored_round_takes_back_the_folded_actions_its_tree_has(tmp_path):
+    from types import SimpleNamespace
+
+    repo = _repo(tmp_path)
+    shas = []
+    for text in ("menu\n", "no menu\n"):
+        (repo / "index.html").write_text(text, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", text.strip()], check=True)
+        shas.append(subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
+                                   text=True).stdout.strip())
+    menu = [{"action": 1, "opener": "label:Menu"}]
+    item = {"id": 1, "preset": "concept", "folded": [], "request": {"back": 0}, "rounds": [
+        {"commit": shas[0], "summary": "s0", "answers": [], "folded": menu},
+        {"commit": shas[1], "summary": "s1", "answers": [], "folded": []}]}
+    w = SimpleNamespace(rid="run-0001", note=lambda **fields: {"candidates": fields["candidates"]})
+    _, item = ui_candidates.restored(w, {"candidates": {"items": [item]}}, item, repo)
+    assert item["folded"] == menu and (repo / "index.html").read_text(encoding="utf-8") == "menu\n"
+
+
+def test_the_person_confirms_the_action_marks_with_the_concepts_changed_where_they_chose(tmp_path):
+    repo = _repo(tmp_path)
+    web, url = client(), "/api/ui/runs/run-0001/candidates/concepts"
+    action = {"id": 1, "do": "Sign out", "keys": ["href:/out"]}
+    concept = {"name": "c1", "line": "l", "label": "l"}
+    with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
+         patch.object(query, "current_repo", return_value=repo), \
+         patch.object(ui_candidates, "current_repo", return_value=repo), \
+         patch.object(ui_improve, "current_repo", return_value=repo):
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, "run-0001"), {
+            "id": "run-0001", "created": 0, "state": "waiting", "phase": "presets",
+            "screens": [{"name": "Home", "composition": {"wrong": True, "label": "c", "why": "y", "actions": [action]}}],
+            "candidates": {"screens": ["Home"], "depth": "fresh", "identity": "", "items": [], "concepts": [concept],
+                           "marks": {"1": "keep"}}})
+        assert web.post(url, json={"marks": {"1": "maybe"}}).status_code == 400
+        assert web.post(url, json={"marks": {}}).status_code == 400   # every action keeps a mark
+        got = web.post(url, json={"marks": {"1": "hide"}}).json()
+        assert got["candidates"]["marks"] == {"1": "hide"} and got["phase"] == "build" and launch.call_count == 1
+        assert [i["concept"]["name"] for i in got["candidates"]["items"]] == ["c1"]
+
+
+def test_a_reference_page_is_shot_at_pc_and_phone_and_one_that_fails_keeps_its_reason(tmp_path, monkeypatch):
+    """The browser is real; the reference site is a local page, and the failing one a closed port."""
+
+    import functools
+    import http.server
+    import threading
+    from types import SimpleNamespace
+
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "site").mkdir()
+    (tmp_path / "site" / "index.html").write_text("<h1>A reference</h1>", encoding="utf-8")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(
+        http.server.SimpleHTTPRequestHandler, directory=str(tmp_path / "site")))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    concepts = [{"name": "c1", "references": [{"url": f"http://127.0.0.1:{server.server_port}/", "take": "t"},
+                                              {"url": "http://127.0.0.1:1/", "take": "t"}]}]
+    try:
+        found = ui_candidates.referenced(SimpleNamespace(phase="", halt=threading.Event()), concepts, tmp_path / "refs")
+        stopped = threading.Event()
+        stopped.set()   # a stop or a restart before the pages: none is opened, and the run stops
+        with pytest.raises(ui_improve.refactor.Stop):
+            ui_candidates.referenced(SimpleNamespace(phase="", halt=stopped), concepts, tmp_path / "halted")
+    finally:
+        server.shutdown()
+    shot, refused = found[0]["references"]
+    assert sorted(shot["shots"]) == ["1440", "375"] and "fault" not in shot
+    widths = {k: int.from_bytes(ui_improve.Path(p).read_bytes()[16:20], "big") for k, p in shot["shots"].items()}
+    assert widths == {"1440": 1440, "375": 375}
+    # Each width that failed is named: one that loads at one width only keeps that picture beside the other's fault.
+    assert refused["shots"] == {} and refused["fault"].startswith("1440px — Error") and " · 375px — Error" in refused["fault"]
+    assert not list((tmp_path / "halted").iterdir())

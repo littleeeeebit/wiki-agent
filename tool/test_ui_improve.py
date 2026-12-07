@@ -11,7 +11,7 @@ import pytest
 
 from main import app as main_app
 from main import channels as chat_channels
-from main import refactor, runtime, ui_candidates, ui_improve
+from main import refactor, runtime, ui_candidates, ui_critic, ui_improve
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 
 
@@ -48,18 +48,28 @@ def test_a_profile_names_one_command_and_distinct_routes_on_the_apps_own_origin(
             ui_improve.profile_shape(value)
 
 
-def test_a_critique_finding_names_a_shot_screen_a_shot_width_and_a_tier():
-    names = {"Home"}
+def test_a_critique_judges_each_screens_composition_and_a_finding_names_a_shot_screen_width_and_tier():
+    names = {"Home": [["testid:save", "text:Save"]]}   # each screen's controls by their keys
+    verdict = [{"screen": "Home", "wrong": True, "label": "Leads with settings", "why": "The orders sit below",
+                "actions": [{"do": "Save the order", "keys": ["testid:save"]}]}]
     good = [{"screen": "Home", "width": 1440, "tier": "reflex", "label": "Headings carry a needless eyebrow",
              "what": "Eyebrow over every heading", "fix": "Drop it"}]
-    assert ui_improve.critique_shape(good, names) == [{"source": "critic", "tier": "reflex", "screen": "Home",
-                                                       "widths": [1440], "label": "Headings carry a needless eyebrow",
-                                                       "what": "Eyebrow over every heading", "fix": "Drop it"}]
+    assert ui_critic.critique_shape({"composition": verdict, "findings": good}, names) == (
+        {"Home": {"wrong": True, "label": "Leads with settings", "why": "The orders sit below",
+                  "actions": [{"id": 1, "do": "Save the order", "keys": ["testid:save"]}]}},
+        [{"source": "critic", "tier": "reflex", "screen": "Home", "widths": [1440],
+          "label": "Headings carry a needless eyebrow", "what": "Eyebrow over every heading", "fix": "Drop it"}])
     for bad in ({**good[0], "screen": "Nope"}, {**good[0], "width": 1000}, {**good[0], "tier": "high"},
                 {**good[0], "fix": ""}, {**good[0], "label": ""}, {**good[0], "label": "x" * 200}):
         with pytest.raises(ValueError):
-            ui_improve.critique_shape([bad], names)
-    assert ui_improve.critique_shape([], names) == []
+            ui_critic.critique_shape({"composition": verdict, "findings": [bad]}, names)
+    for bad in ([], [{**verdict[0], "wrong": "yes"}], [{**verdict[0], "why": ""}], [*verdict, *verdict],
+                [{**verdict[0], "actions": None}], [{**verdict[0], "actions": [{"do": "Save", "keys": ["#2"]}]}]):
+        with pytest.raises(ValueError):   # a verdict for every screen, plainly wrong or not
+            ui_critic.critique_shape({"composition": bad, "findings": []}, names)
+    with pytest.raises(ValueError):
+        ui_critic.critique_shape(good, names)   # the findings alone, as before the verdict
+    assert ui_critic.critique_shape({"composition": verdict, "findings": []}, names)[1] == []
 
 
 def test_detector_findings_take_hallmarks_tiers_and_merge_across_widths():
@@ -289,7 +299,11 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
     def turn(w, run, text, system, where, images=()):
         sent.append(images)
         assert (where / "index.html").is_file() and system == ui_improve.SYSTEM
-        return '```ui-critique\n[{"screen": "Orders", "width": 1440, "tier": "reflex", "label": "l", "what": "w", "fix": "f"}]\n```'
+        assert "testid:go · text:Search" in text   # the controls the actions are named by
+        return ('```ui-critique\n{"composition": [{"screen": "Orders", "wrong": true, "label": "c", "why": "y", '
+                '"actions": [{"do": "search", "keys": ["testid:go"]}]}], '
+                '"findings": [{"screen": "Orders", "width": 1440, "tier": "reflex", "label": "l", "what": "w", '
+                '"fix": "f"}]}\n```')
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
@@ -323,7 +337,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         run = ui_improve.update(repo.name, run["id"], phase="shoot", profile={
             "command": f'& "{sys.executable}" serve.py', "note": "",
             "routes": [{"name": "Orders", "path": "/"}, {"name": "Help", "path": "/no-such-page"}]},
-            candidates={"screen": "Orders", "depth": "polish", "identity": "", "items": []})
+            candidates={"screen": "Orders", "depth": "", "identity": "", "items": []})
         run = ui_improve.shot(w, run)
         [screen] = run["screens"]   # only the screen picked at the profile is shot
         assert sorted(map(int, screen["shots"])) == list(ui_improve.WIDTHS)
@@ -333,26 +347,33 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         kept = json.loads((runs / repo.name / "run-0001" / "kept.json").read_text(encoding="utf-8"))
         assert kept["Orders"]["375"]["testids"] == [["go", True]] and kept["Orders"]["375"]["links"] == [["/new", True]]
         assert [f["widths"] for f in screen["findings"] if "가로로 넘친다" in f["what"]] == [[320]]
-        run = ui_improve.critiqued(w, run)
-        # The axes come next, not a report: the identity turn reads the same worktree, which goes after it.
+        run = ui_critic.critiqued(w, run)
+        # The depth question comes next, not a report, with no worktree held while the person reads the verdicts.
+        assert (run["phase"], run["state"]) == ("depth", "waiting")
+        # A run whose depth was picked with its screens, after a diagnosis, goes on to the concepts in this worktree.
+        run = ui_critic.critiqued(w, ui_improve.update(repo.name, "run-0001", candidates={
+            **run["candidates"], "depth": "recompose"}, screens=[{**screen, "findings": []}]))
         assert run["phase"] == "identity" and (tmp_path / "wt" / "run-0001").exists()
         ui_improve.removed(repo, "run-0001")
-    assert [len(images) for images in sent] == [2]   # 1440 and 375
+    assert [len(images) for images in sent] == [2, 2]   # 1440 and 375
     assert any(f["source"] == "critic" and f["label"] == "l" for f in run["screens"][0]["findings"])
+    assert run["screens"][0]["composition"] == {"wrong": True, "label": "c", "why": "y",
+                                                "actions": [{"id": 1, "do": "search", "keys": ["testid:go"]}]}
     assert not (tmp_path / "wt" / "run-0001").exists()
     assert (repo / "web" / "node_modules" / "dep" / "index.js").read_text(encoding="utf-8") == "installed\n"
 
 
-def test_a_resume_arriving_while_the_axes_are_taken_leaves_the_build_alone(tmp_path):
-    """Two windows, or a request sent twice: a resume of a run stopped at the preset question reads and writes
-    under the records lock, so one that waited on a pick sees the build and is refused rather than undoing it."""
+def test_a_resume_arriving_while_the_concepts_are_confirmed_leaves_the_build_alone(tmp_path):
+    """Two windows, or a request sent twice: a resume of a run stopped at the concept question reads and writes
+    under the records lock, so one that waited on a confirmation sees the build and is refused rather than undoing
+    it."""
 
     import threading
 
     repo = tmp_path / "repo"
     repo.mkdir()
     record = {"id": "run-0001", "created": 0, "state": "stopped", "phase": "presets", "stopped": {"reason": "cancelled"},
-              "candidates": {"screen": "Home", "depth": "polish", "identity": "A page", "items": [], "recommended": []}}
+              "candidates": {"screen": "Home", "depth": "polish", "identity": "A page", "items": [], "concepts": []}}
     answers = []
 
     def late():
@@ -363,7 +384,7 @@ def test_a_resume_arriving_while_the_axes_are_taken_leaves_the_build_alone(tmp_p
 
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "current_repo", return_value=repo):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, "run-0001"), record)
-        with ui_improve._files:   # the axes route's transition, under way when the resume arrives
+        with ui_improve._files:   # the concepts route's transition, under way when the resume arrives
             waiting = threading.Thread(target=late)
             waiting.start()
             waiting.join(0.5)
@@ -393,12 +414,13 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         routes = [{"name": "Home", "path": "/"}, {"name": "Band", "path": "/band.html"}, {"name": "Help", "path": "/h"}]
         profile = {"command": "npm run dev", "routes": routes, "screens": ["Band", "Home"]}
         for bad in ({**profile, "routes": []}, {**profile, "screens": ["Nope"]}, {**profile, "screens": []},
-                    {**profile, "screens": ["Home", "Home"]}, {**profile, "depth": "loud"}):
+                    {**profile, "screens": ["Home", "Home"]}):
             assert web.put("/api/ui/runs/run-0001/profile", json=bad).status_code == 400
-        done = web.put("/api/ui/runs/run-0001/profile", json={**profile, "depth": "restyle"}).json()
+        done = web.put("/api/ui/runs/run-0001/profile", json={**profile, "depth": "polish"}).json()   # a page from before
         assert done["phase"] == "shoot" and done["profile"]["routes"] == routes and launch.call_count == 2
-        # Several screens, in the order picked: each candidate changes them together.
-        assert done["candidates"] == {"screens": ["Band", "Home"], "depth": "restyle", "identity": "", "items": []}
+        # Several screens, in the order picked: each candidate changes them together. The depth is asked after the
+        # diagnosis, so the one a page from before sent is not taken here.
+        assert done["candidates"] == {"screens": ["Band", "Home"], "depth": "", "identity": "", "items": []}
         assert ui_improve.picked({"candidates": {"screen": "Home"}}) == ["Home"]   # a run from before
         assert web.put("/api/ui/runs/run-0001/profile", json=profile).status_code == 409
 

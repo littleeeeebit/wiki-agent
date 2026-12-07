@@ -144,6 +144,44 @@ def test_the_plan_names_each_step_its_copied_value_and_every_outside_call(at_mea
         measure.checked(plan, s, tree)
 
 
+def test_excluded_calls_allows_design_backed_exclusions_and_rejects_unbacked_or_missing_calls(at_measure):
+    tree, _ = at_measure
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    s = spec()
+    s["requirements"] = [{"id": "R1"}, {"id": "R4"}]
+    s["oneshot"]["design"]["outside"] = [{"id": "X1"}, {"id": "X2"}, {"id": "X3"}, {"id": "X4"}]
+    s["oneshot"]["design"]["assumptions"] = [{"id": "A2"}]
+    metrics = [{**plan["metrics"][0], "calls": ["X1", "X4"]}]
+    exclusions = [
+        {"call": "X2", "basis": ["R4", "A2"], "why": "이번 검증은 기본 모델 X1만 실측한다", "checked_by": "계약 테스트 T4"},
+        {"call": "X3", "basis": ["R4", "A2"], "why": "유료 Anthropic 실측 제외", "checked_by": "계약 테스트 T4"},
+    ]
+    valid = {**plan, "metrics": metrics, "excluded_calls": exclusions}
+    (tree / ".wiki/measure.json").write_text(json.dumps(valid, ensure_ascii=False), encoding="utf-8")
+    parsed = measure.planned(tree, s)
+    assert [e["call"] for e in parsed["excluded_calls"]] == ["X2", "X3"]
+
+    # Missing required live call (X4) or undeclared exclusion (X3) is still rejected.
+    with pytest.raises(ValueError, match="X4"):
+        measure.checked({**valid, "metrics": [{**plan["metrics"][0], "calls": ["X1"]}]}, s, tree)
+    with pytest.raises(ValueError, match="X3"):
+        measure.checked({**valid, "excluded_calls": [exclusions[0]]}, s, tree)
+
+    # Unbacked, unknown, empty, duplicate, or overlapping exclusions are rejected.
+    bad_cases = [
+        ([{**exclusions[0], "basis": []}], "basis"),
+        ([{**exclusions[0], "basis": ["R99"]}], "basis"),
+        ([{**exclusions[0], "why": "   "}], "why"),
+        ([{**exclusions[0], "checked_by": ""}], "checked_by"),
+        ([{**exclusions[0], "call": "X9"}], "call"),
+        ([exclusions[0], exclusions[0]], "중복"),
+        ([{**exclusions[0], "call": "X1"}], "이미"),
+    ]
+    for bad, pat in bad_cases:
+        with pytest.raises(ValueError, match=pat):
+            measure.checked({**valid, "excluded_calls": bad}, s, tree)
+
+
 def test_a_measurement_runs_the_backend_and_its_script_with_the_inputs_and_the_owner_approves(at_measure):
     tree, sent = at_measure
     with pytest.raises(HTTPException, match="M1, M2"):
