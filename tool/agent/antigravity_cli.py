@@ -1,6 +1,5 @@
 """Prompt-free discovery through the installed subscription CLI."""
 
-from contextlib import nullcontext
 from datetime import datetime
 import json
 import os
@@ -22,10 +21,10 @@ def permissions_match(data):
 
 
 def applied(profile: Path) -> bool:
-    """`profile` holds PERMISSIONS merged over what it had; True when it had to be rewritten. The installed CLI
-    rewrites this file itself and can drop a key (`enableTerminalSandbox` was gone on 2026-12-06), so every
-    worker launch applies it again rather than asking the owner to redo PC setup. Malformed content is never
-    overwritten: it raises `ValueError` and the bytes stay."""
+    """PC setup merges PERMISSIONS into the user's CLI profile; return True when rewritten.
+
+    Worker launches use a private profile. Malformed content raises ValueError without overwriting it.
+    """
 
     try:
         original = profile.read_bytes()
@@ -44,7 +43,7 @@ def applied(profile: Path) -> bool:
             out.write((json.dumps({**existing, **PERMISSIONS}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         try:
             swap(temporary, profile)
-        except PermissionError:   # another launch repaired it first and holds it open for reading: that is enough
+        except PermissionError:   # A concurrent PC setup may already have applied the baseline.
             if not permissions_match(json.loads(profile.read_text(encoding="utf-8"))):
                 raise
             return False
@@ -100,10 +99,8 @@ def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedPro
     argv = [str(binary), *args]
     win = Windows()
     temporary = Path(os.environ["LOCALAPPDATA"]) / "Temp"
-    profile = Path.home() / ".gemini/antigravity-cli/settings.json"
-    keep_settings = win.handle(profile, access=0x80000000, share=1) if profile.exists() else nullcontext()
     try:
-        with keep_settings, tempfile.TemporaryDirectory(
+        with tempfile.TemporaryDirectory(
             prefix="wiki-agy-discovery-", dir=temporary, ignore_cleanup_errors=True,
         ) as runtime, win.verified_image(
             binary,

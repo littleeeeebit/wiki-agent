@@ -242,7 +242,7 @@ class Configure(BaseModel):
 
 
 def configure_antigravity() -> dict:
-    """Choosing Gemini in PC setup is the owner's consent to the permissive baseline; each worker launch keeps it."""
+    """Apply the permissive baseline to the user's CLI for PC setup; workers use a private profile."""
     profile = Path.home() / ".gemini/antigravity-cli/settings.json"
     with _lock:
         try:
