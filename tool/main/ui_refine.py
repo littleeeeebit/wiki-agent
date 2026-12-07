@@ -146,6 +146,8 @@ def take_of(take: Take, repo: Path, run: dict, cid: int) -> dict:
     other = next((i for i in run["candidates"]["items"] if i["id"] == take.source), None)
     if take.source == cid or other is None or other["state"] != "done":
         raise HTTPException(400, "다 만들어진 다른 후보에서만 가져온다")
+    if not take.part.strip():
+        raise HTTPException(400, "가져올 부분을 적어라")
     shots = [v["shots"][str(width)] for v in ui_candidates.views(other, ui_candidates.screens_of(run)).values()
              for width in ui_improve.SEEN]
     return {"source": other["id"], "part": take.part.strip(), "summary": other.get("summary", ""), "shots": shots,

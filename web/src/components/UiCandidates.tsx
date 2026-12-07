@@ -40,7 +40,7 @@ export type Item = { id: number; preset: string; brief: string; concept?: Concep
 // `screens`: the screens picked together, every candidate changing them all; a run from before has one `screen`.
 // `adopted`: the candidate that became an ordinary task, and the task that reverts it once merged.
 export type Candidates = { screens?: string[]; screen?: string; depth: string; identity: string; label?: string; items: Item[]
-  purposes?: { screen: string; purpose: string }[]; hold?: string; concepts?: Concept[]; marks?: Record<string, string>
+  purposes?: { screen: string; purpose: string; typed?: boolean }[]; hold?: string; concepts?: Concept[]; marks?: Record<string, string>
   adopted?: { id: number; task: string; revert?: string }; focus?: number | null }   // `focus`: opened to refine
 export type Act = (path: string, body?: unknown, method?: string) => Promise<boolean>   // true: it went through
 
@@ -92,7 +92,7 @@ export function Stages({ run, screens, working, onAct, t, live, onLive, onOpen, 
   return <>{stale}{shown ? <Refine key={shown.id} run={run} item={shown} screens={screens} t={t} open={done}
     working={working} live={live.rid === run.id && live.cid === shown.id && live.state !== 'off' ? live : null}
     onLive={(on) => onLive(on ? `${path}/candidates/${shown.id}/live` : '/api/ui/live/stop')}
-    act={(tail, body) => void onAct(`${path}/candidates/${shown.id}/${tail}`, body)} />
+    act={(tail, body) => onAct(`${path}/candidates/${shown.id}/${tail}`, body)} />
     : <Compare run={run} screens={screens} open={done} working={working} t={t}
       go={(id) => void onAct(`${path}/candidates/focus`, { id }, 'PUT')}
       drop={(id) => void onAct(`${path}/candidates/${id}/drop`)}

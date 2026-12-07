@@ -544,9 +544,9 @@ def test_a_cargo_build_folder_passes_from_worktree_to_worktree_one_holder_at_a_t
     assert changed[1] == ["page.css"]   # the build folder stays out, its tracked file too
     # A root's own glob characters match as themselves: a class for `[ * ?`, a doubled backslash (a POSIX name).
     from pathlib import PurePosixPath as posix
-    assert ui_candidates.kept_out(posix("a[1]/x*y?")) == ":(exclude,glob)a[[]1]/x[*]y[?]/[t]arget/**"
-    assert ui_candidates.kept_out(posix("a" + chr(92) + "b")) == ":(exclude,glob)a" + chr(92) * 2 + "b/[t]arget/**"
-    assert ui_candidates.kept_out(posix(".")) == ":(exclude,glob)[t]arget/**"
+    assert ui_improve.kept_out(posix("a[1]/x*y?")) == ":(exclude,glob)a[[]1]/x[*]y[?]/[t]arget/**"
+    assert ui_improve.kept_out(posix("a" + chr(92) + "b")) == ":(exclude,glob)a" + chr(92) * 2 + "b/[t]arget/**"
+    assert ui_improve.kept_out(posix(".")) == ":(exclude,glob)[t]arget/**"
     ui_improve.dropped(repo, third)
     ui_improve.dropped(repo, second)
     assert (tmp_path / "cargo" / repo.name / "한글" / "dep.rlib").exists()

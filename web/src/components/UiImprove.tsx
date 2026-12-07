@@ -141,13 +141,14 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
   const items = run.candidates?.items ?? []
   const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '', f.label ?? '']),
     run.proposed?.note ?? '', ...(run.proposed?.routes ?? []).map((r) => r.name),
-    ...(run.previews?.screens ?? []).flatMap((s) => [s.fault ?? '', ...(s.errors ?? [])]), run.candidates?.identity ?? '', run.candidates?.label ?? '',
+    ...(run.previews?.screens ?? []).flatMap((s) => [s.fault ?? '', ...(s.errors ?? []),
+      ...(s.findings ?? []).flatMap((f) => [f.name ?? '', f.what])]), run.candidates?.identity ?? '', run.candidates?.label ?? '',
     ...(run.screens ?? []).flatMap((s) => s.composition ? [s.composition.label, s.composition.why,
       ...(s.composition.actions ?? []).flatMap((a) => [a.do, a.where ?? ''])] : []),
-    ...(run.candidates?.purposes ?? []).map((p) => p.purpose), run.candidates?.hold ?? '',
+    ...(run.candidates?.purposes ?? []).map((p) => p.typed ? '' : p.purpose), run.candidates?.hold ?? '',   // typed: as written
     ...[...(run.candidates?.concepts ?? []), ...items.flatMap((i) => i.concept ? [i.concept] : [])].flatMap((c) =>
       [c.label, c.line, c.pc, c.phone, ...c.references.map((r) => r.take)]),
-    ...items.flatMap((i) => [i.brief, i.summary ?? '', i.label ?? '', i.aim ?? '',
+    ...items.flatMap((i) => [i.mix ? '' : i.brief, i.summary ?? '',   // a mix's brief is for its builder only i.label ?? '', i.aim ?? '',
       ...(i.rounds ?? []).flatMap((r) => [r.summary, r.label ?? '']), ...(i.variants?.items ?? []).flatMap((v) => [v.summary, v.label ?? ''])])]
   // A run from before the screens were picked first, with no candidates, reads as its picked screens: all of them.
   const chosen = run.candidates ? namesOf(run.candidates).flatMap((n) => run.screens?.filter((s) => s.name === n) ?? [])
@@ -177,8 +178,11 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
   const back = run.state === 'done' && c?.focus != null && !c.adopted
   const resumable = run.state === 'stopped' && run.phase in PHASE && run.phase !== 'confirm' && run.phase !== 'done'
   const fault = run.phase === 'confirm' && !!run.previews?.fault
+  // A first build says what it answers: another composition than the one before, or the two it mixes.
+  const first = building && !building.rounds?.length
   const said = run.state === 'running' ? (building && run.phase === 'build' ? `후보 ${letter(building.id)} 만드는 중`
-      + (building.id > 1 ? ` (${letter(building.id - 1)}와 다른 구성)` : '') : PHASE[run.phase] ?? run.phase)
+      + (first && building.mix ? ` (${building.mix.map(letter).join(' + ')} 섞기)`
+        : first && building.id > 1 ? ` (${letter(building.id - 1)}와 다른 구성)` : '') : PHASE[run.phase] ?? run.phase)
     : run.state === 'waiting' ? (fault ? '멈춤 · 앱이 뜨지 않음' : `확인 대기 · ${PHASE[run.phase] ?? run.phase}`)
     : run.state === 'stopped' ? `멈춤 · ${PHASE[run.phase] ?? run.phase}`
     : live1?.state === 'starting' ? '실시간 화면 띄우는 중'

@@ -41,11 +41,11 @@ def test_the_person_corrects_a_purpose_and_adds_a_reference_site_only_at_the_dir
         assert web.put(url + "/purpose", json={**purpose, "purpose": "  "}).status_code == 400
         c = web.put(url + "/purpose", json=purpose).json()["candidates"]
         # Every builder keeps the corrected line: the identity is written from it again.
-        assert c["purposes"] == [{"screen": "Home", "purpose": "Find an order fast"}]
+        assert c["purposes"] == [{"screen": "Home", "purpose": "Find an order fast", "typed": True}]
         assert c["identity"] == "`Home`: Find an order fast Held: #222"
 
         def shoot(w, concepts, folder, shots=shot):
-            assert folder.name == "added-0-2"   # never over the concept turn's own pictures
+            assert folder.name.startswith("added-")   # never over the concept turn's own pictures, nor another's
             return [{**k, "references": [{**r, "shots": shots, **({} if shots else {"fault": "1440px — Error x"})}
                                          for r in k["references"]]} for k in concepts]
 
@@ -59,6 +59,14 @@ def test_the_person_corrects_a_purpose_and_adds_a_reference_site_only_at_the_dir
         with patch.object(ui_candidates, "referenced", shoot):
             c = web.post(url + "/references", json=ref).json()["candidates"]
         assert c["concepts"][0]["references"][1] == {"url": ref["url"], "take": "", "shots": shot, "added": True}
+
+        def asked_again(w, concepts, folder):   # the direction asked again while the page was being shot
+            ui_improve.update(repo.name, "run-0001", candidates={**c, "concepts": [{**concept, "name": "c9"}]})
+            return shoot(w, concepts, folder)
+
+        with patch.object(ui_candidates, "referenced", asked_again):
+            assert web.post(url + "/references", json={**ref, "url": "https://github.com/x"}).status_code == 409
+        assert len(ui_improve.load(repo.name, "run-0001")["candidates"]["concepts"][0]["references"]) == 1
         ui_improve.update(repo.name, "run-0001", phase="build", state="running")
         assert web.post(url + "/references", json=ref).status_code == 409   # the candidates are under way
     finally:
@@ -94,10 +102,16 @@ def test_two_candidates_mix_into_one_more_and_a_part_of_one_goes_into_the_other(
         mixed = got["candidates"]["items"][-1]
         assert (mixed["id"], mixed["preset"], mixed["mix"], got["phase"]) == (4, "mix", [2, 1], "build")
         assert got["candidates"]["focus"] is None and launch.call_count == 1   # back to comparing
-        # The builder reads both changes and keeps each one's best, never told to differ from them.
-        assert "<main>cards</main>" in mixed["brief"] and "<main>list</main>" in mixed["brief"]
+        # The builder reads both changes and keeps each one's best, never told to differ from them; a revision of it
+        # reads the brief alone.
+        assert "<main>cards</main>" in mixed["diffs"] and "<main>list</main>" in mixed["diffs"]
         text = ui_candidates.build_text(got, ui_candidates.screens_of(got), mixed, {}, ui_candidates.before(got, mixed))
-        assert ui_candidates.aim(mixed) == mixed["brief"] and "different composition" not in text
+        assert "<main>cards</main>" in text and "different composition" not in text
+        assert ui_candidates.aim(mixed) == mixed["brief"] and "diff" not in mixed["brief"]
+        # Its two sources' pictures come first among the earlier candidates', so the picture cap keeps them.
+        three = {**got, "candidates": {**got["candidates"], "items": [
+            {"id": n, "state": "done"} for n in (1, 2, 3)] + [{**mixed, "mix": [3, 2]}]}}
+        assert [i["id"] for i in ui_candidates.before(three, three["candidates"]["items"][-1])] == [2, 3, 1]
 
         ui_improve.update(repo.name, "run-0001", state="done", phase="done", candidates={
             **got["candidates"], "items": items})
@@ -105,6 +119,7 @@ def test_two_candidates_mix_into_one_more_and_a_part_of_one_goes_into_the_other(
         assert web.post(url + "/1/revise", json={"take": {**take, "source": 1}}).status_code == 400   # itself
         assert web.post(url + "/1/revise", json={"take": {**take, "source": 3}}).status_code == 400   # dropped
         assert web.post(url + "/1/revise", json={"take": {**take, "part": ""}}).status_code == 422
+        assert web.post(url + "/1/revise", json={"take": {**take, "part": "   "}}).status_code == 400
         item = web.post(url + "/1/revise", json={"take": take}).json()["candidates"]["items"][0]
         brought = item["request"]["take"]
         assert (brought["source"], brought["part"], brought["summary"]) == (2, "the status cards", "s2")
@@ -112,6 +127,7 @@ def test_two_candidates_mix_into_one_more_and_a_part_of_one_goes_into_the_other(
         run = ui_improve.load(repo.name, "run-0001")
         said = ui_candidates.revise_text(run, ui_candidates.screens_of(run), item, {})
         assert "Bring in from candidate 2 only this part: the status cards" in said and "s2" in said
+        assert "(only the part below)" in said and "(only the pins)" not in said
     finally:
         for p in stack:
             p.stop()

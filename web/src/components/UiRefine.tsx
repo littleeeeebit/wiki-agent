@@ -19,7 +19,7 @@ type Side = 'before' | 'after' | 'overlay'
  * side, and the running screen in its place when it is live. */
 export function Refine({ run, item, screens, t, open, working, live, onLive, act }: {
   run: Run; item: Item; screens: Screen[]; t: (s: string) => string; open: boolean; working: boolean
-  live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => void
+  live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => Promise<boolean>
 }) {
   const [width, setWidth] = useState(PC)
   const [side, setSide] = useState<Side>('after')
@@ -161,7 +161,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
 /** One part of another built candidate, named in the person's words, brought into this one as its next round. */
 function TakePart({ others, next, working, t, take }: {
   others: Item[]; next: number; working: boolean; t: (s: string) => string
-  take: (source: number, part: string) => void
+  take: (source: number, part: string) => Promise<boolean>
 }) {
   const [from, setFrom] = useState<number | null>(null)
   const [part, setPart] = useState('')
@@ -170,7 +170,8 @@ function TakePart({ others, next, working, t, take }: {
   if (from === null) return <Btn className="w-full justify-center" disabled={working} onClick={() => setFrom(others[0].id)}>
     {others.length === 1 ? `후보 ${letter(others[0].id)}에서 가져오기` : '다른 후보에서 가져오기'}</Btn>
   return <form className="space-y-2 rounded-md border border-border p-2.5" onSubmit={(e) => {
-    e.preventDefault(); take(source.id, part.trim()); setFrom(null); setPart('')
+    e.preventDefault()
+    void take(source.id, part.trim()).then((ok) => { if (ok) { setFrom(null); setPart('') } })   // a refusal keeps the words
   }}>
     {others.length > 1 && <Seg label="가져올 후보" value={source.id} onChange={setFrom}
       options={others.map((i) => [i.id, `후보 ${letter(i.id)}`])} />}

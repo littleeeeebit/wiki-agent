@@ -222,7 +222,7 @@ def aim(item: dict, attached: bool = False) -> str:
                 + ("References, attached as pictures where the page could be shot: " if attached else "References: ")
                 + "; ".join(f"{r['url']} — {r['take']}" for r in c["references"]))
     if item["preset"] == "mix":   # two candidates mixed into one (`ui_hand.mix`): what to take, written there
-        return item["brief"]
+        return item["brief"] + (item.get("diffs", "") if attached else "")   # the changes, for its first build only
     if item["preset"] == "concept":   # asked for with `[다른 구성 하나 더]`: the builder finds it
         return "A concept of your own, different from every earlier candidate; name it in the summary."
     return f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item.get("brief") or "")
@@ -279,7 +279,8 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
     return (f"Revise candidate {item['id']} of {where(screens)}. This worktree holds it as it stands; the before "
             "picture is the screen before any candidate.\n\n"
             f"What it keeps: {c['identity']}\n\n{aim(item)}\n\nIts last summary: {item.get('summary', '')}\n\n"
-            "The person's request:\n\n" + (request["text"] or "(only the pins)")
+            "The person's request:\n\n" + (request["text"] or ("(only the part below)" if request.get("take")
+                                                              else "(only the pins)"))
             + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
             + ui_refine.targeted(request) + ui_refine.taken(request)
             + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
@@ -395,7 +396,8 @@ def identity_of(purposes: list[dict], hold: str) -> str:   # what every builder 
 def before(run: dict, item: dict) -> list[dict]:
     """The candidates built before `item` and kept: its builder sees them, to arrive somewhere else."""
 
-    return [i for i in run["candidates"]["items"] if i["id"] < item["id"] and i["state"] == "done"]
+    return sorted((i for i in run["candidates"]["items"] if i["id"] < item["id"] and i["state"] == "done"),
+                  key=lambda i: i["id"] not in item.get("mix", ()))   # a mix's two first, so the picture cap keeps them
 
 
 def shown(screens: list[dict], item: dict, earlier: list[dict]) -> tuple[Path, ...]:
@@ -455,24 +457,12 @@ def drawn(w: ui_improve.Worker, screens: list[dict], item: dict, folder: Path) -
     return out
 
 
-def kept_out(root: Path) -> str:
-    """The exclude pathspec for the Cargo build folder handed on under `root`. Git refuses an `add` whose pathspec
-    names an ignored folder by its literal start, an exclude included, and most projects ignore `target`
-    (video-translate-overlay-2, 2026-12-06): `[t]arget` starts it with a class instead, and the root's own glob
-    characters are made literal (a backslash, a POSIX name may hold one, quotes the next character to git)."""
-
-    # A class for `[ * ?` (Git for Windows reads a backslash in a pathspec as a separator), a doubled backslash for one.
-    prefix = re.sub(r"[\[*?\\]", lambda m: "\\\\" if m[0] == "\\" else f"[{m[0]}]",
-                    (root / "target").as_posix()[:-len("target")])
-    return f":(exclude,glob){prefix}[t]arget/**"
-
-
 def committed(path: Path, item: dict) -> tuple[str, list[str]]:
     """What the turn left, committed on the candidate's branch: `(commit, test files put back)`; the commit is empty
     when nothing else changed."""
 
     refactor.git(path, "add", "-A", "--", ".", ":(exclude,glob)**/node_modules/**",
-                 *(kept_out(p) for p in ui_improve.cargo_roots(path)))
+                 *(ui_improve.kept_out(p) for p in ui_improve.cargo_roots(path)))
     staged = refactor.git(path, "diff", "--cached", "--name-only").splitlines()
     back = [p for p in staged if TESTS.search(p)]
     for name in back:
