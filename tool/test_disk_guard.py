@@ -327,8 +327,9 @@ def test_measurement_disk_guard_routes_stops_and_build_failures(at_measure, monk
     (prior / "untouched.tmp").write_bytes(b"x" * 20)
 
     def small(roots, drive, hf, **kwargs):
-        assert tree in roots and measure.oneshot_spec.store("budget").folder / "measure" in roots
-        assert measure.oneshot_spec.store("budget").folder / "measure-app" in roots
+        folder = measure.oneshot_spec.store("budget").folder
+        assert tree in roots and any(p.suffix == ".raw" for p in roots) and folder / "measure" not in roots
+        assert folder / "measure-app" in roots and callable(kwargs["extra_roots"])
         guard = constructor(roots, drive, hf, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
                             net_bytes_fn=lambda: 0, min_free_bytes=20, critical_free_bytes=10,
                             max_local_amplification_bytes=100, large_file_bytes=50,
@@ -341,7 +342,7 @@ def test_measurement_disk_guard_routes_stops_and_build_failures(at_measure, monk
 
     def episodes(*args, **kwargs):
         value = real(*args, **kwargs)
-        into = args[4].with_name(args[4].name + "-listen.raw") if kind == "sibling_audit" else args[4]
+        into = args[4].with_name(args[4].stem + "-listen.raw") if kind == "sibling_audit" else args[4]
         into.mkdir(exist_ok=True)
         (into / f"{KEY}.tmp").write_bytes(b"x" * 20)
         if kind not in {"audit", "sibling_audit"}:
@@ -545,18 +546,31 @@ def test_missing_hf_home_is_audited_when_created_mid_turn(tmp_path, monkeypatch)
         assert guard.audit()["cache_pollution"][0]["path"] == str(target)
 
 
-def test_episode_sibling_temp_paths_are_in_amplification_diagnostics(tmp_path):
+@pytest.mark.parametrize("kind", ["temp", "copy"])
+def test_current_episode_sibling_paths_are_in_amplification_and_exit_audit(tmp_path, kind):
     free = [1000]
-    with watch(tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
-               net_bytes_fn=lambda: 0, max_local_amplification_bytes=100) as guard:
-        sibling = tmp_path / "m1-head-listen.raw"
+    raw = tmp_path / "m2-head.raw"
+    raw.mkdir()
+    source = raw / "source.safetensors"
+    source.write_bytes(b"a" * 200)
+    prior = tmp_path / "m1-head" / "listen" / "output.wav"
+    prior.parent.mkdir(parents=True)
+    prior.write_bytes(b"x" * 60)
+    with watch(raw, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+               net_bytes_fn=lambda: 0, max_local_amplification_bytes=100,
+               extra_roots=lambda: raw.parent.glob(f"{raw.stem}-*.raw")) as guard:
+        sibling = tmp_path / "m2-head-listen.raw"
         sibling.mkdir()
-        target = sibling / "weights.incomplete"
-        target.write_bytes(b"x" * 60)
+        target = sibling / ("weights.incomplete" if kind == "temp" else "copy.safetensors")
+        target.write_bytes(b"x" * 60 if kind == "temp" else source.read_bytes())
         free[0] = 800
         guard.poll()
         assert str(target) in guard.tripped[1]
-        assert guard.audit()["orphan_temps"][0]["path"] == str(target)
+        result = guard.audit()
+        assert prior not in guard.baseline
+        assert result["orphan_temps" if kind == "temp" else "duplicates"][0]["path"] == str(target)
+        if kind == "temp":
+            assert not result["duplicates"]
 
 
 @pytest.fixture
@@ -716,3 +730,141 @@ def test_a_starting_build_watch_is_not_published_until_ready(tmp_path, build_wat
         release.set()
         thread.join(3)
     assert not errors and not thread.is_alive() and guards[0]._started
+
+
+@pytest.mark.parametrize("episode", [False, True])
+def test_consecutive_measurement_outputs_do_not_compare_with_kept_history(tmp_path, episode):
+    tree, folder = tmp_path / "tree", tmp_path / "store"
+    tree.mkdir()
+    measure = folder / "measure"
+    raw = measure / "m2-1234567890ab.raw"
+    raw.mkdir(parents=True)
+    payload = b"RIFF" + b"x" * 100
+    previous = []
+    for name in ("m1-1234567890ab", "m1-1234567890ab-ep1-xyz", "m1-1234567890ab-cut1",
+                 "m2-1234567890ab-cut1", "m2-1234567890ab-ep1-kept", "m1-1234567890ab-ep1-old.raw"):
+        wave = measure / name / "listen" / "output.wav"
+        wave.parent.mkdir(parents=True)
+        wave.write_bytes(payload)
+        previous.append(wave)
+    with disk_guard.DiskWatch([tree, folder / "measure-app", raw], tree,
+                              extra_roots=lambda: raw.parent.glob(f"{raw.stem}-*.raw"),
+                              disk_usage_fn=lambda _: SimpleNamespace(free=1000), net_bytes_fn=lambda: None,
+                              min_free_bytes=20, critical_free_bytes=10, large_file_bytes=50,
+                              orphan_tmp_bytes=10) as guard:
+        assert not any(p in guard.baseline for p in previous)
+        target = (measure / "m2-1234567890ab-ep1-xyz.raw" if episode else raw) / "listen" / "output.wav"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(payload)
+        assert target.stat().st_size >= guard.large_file_bytes
+        assert target in guard._changed() and not guard.audit()["duplicates"]
+
+
+@pytest.mark.parametrize("where", ["ancestor", "key", "missing_usage", "unavailable_usage"])
+@pytest.mark.parametrize("kind", ["disk_floor", "amplification"])
+def test_unavailable_auxiliary_roots_do_not_disable_available_volumes(tmp_path, monkeypatch, where, kind):
+    tree, auxiliary = tmp_path / "tree", tmp_path / "unmounted"
+    tree.mkdir()
+    auxiliary.mkdir()
+    free = [1000]
+    ancestor = disk_guard._ancestor
+
+    def lookup(path):
+        if path == auxiliary and where == "ancestor":
+            raise FileNotFoundError("drive unavailable")
+        return ancestor(path)
+
+    def drive(path):
+        if path == auxiliary and where == "key":
+            raise OSError("volume identity unavailable")
+        return path.name
+
+    def usage(path):
+        if path == auxiliary:
+            if where == "missing_usage":
+                raise FileNotFoundError("drive unavailable")
+            raise OSError("volume unavailable")
+        return SimpleNamespace(free=free[0])
+
+    monkeypatch.setattr(disk_guard, "_ancestor", lookup)
+    with disk_guard.DiskWatch([tree, auxiliary], tree, [auxiliary], disk_usage_fn=usage,
+                              drive_key_fn=drive, net_bytes_fn=lambda: 0, min_free_bytes=20,
+                              critical_free_bytes=10, max_local_amplification_bytes=100) as guard:
+        assert guard._started and guard.free_before == {tree: 1000}
+        free[0] = 1 if kind == "disk_floor" else 850
+        guard.poll()
+        assert guard.tripped[0] == kind and tree in guard.free_before
+
+
+@pytest.mark.parametrize("during_iteration", [False, True])
+def test_extra_root_discovery_errors_leave_fixed_roots_watched(tmp_path, during_iteration):
+    raw, sibling = tmp_path / "m2-head.raw", tmp_path / "m2-head-ep1-xyz.raw"
+    raw.mkdir()
+
+    def discovery():
+        yield sibling
+        raise OSError("episode directory changed")
+
+    def roots():
+        if during_iteration:
+            return discovery()
+        raise OSError("episode parent unavailable")
+
+    with watch(raw, extra_roots=roots) as guard:
+        target = raw / "current.tmp"
+        target.write_bytes(b"x" * 20)
+        sibling.mkdir()
+        extra = sibling / "episode.tmp"
+        extra.write_bytes(b"y" * 20)
+        changed = guard._changed()
+        assert target in changed and (extra in changed) is during_iteration
+        assert {i["path"] for i in guard.audit()["orphan_temps"]} == {
+            str(p) for p in (target, extra) if p in changed}
+
+
+def test_real_auto_then_owner_measurements_accept_identical_large_outputs(at_measure, monkeypatch):  # noqa: F811
+    from main import oneshot_measure as measure
+
+    tree, sent = at_measure
+    given()
+    folder = measure.oneshot_spec.store("budget").folder / "measure"
+    head = o()["built_head"][:12]
+    payload = b"RIFF" + b"x" * 8188
+    previous, guards = [], []
+    constructor = disk_guard.DiskWatch
+    monkeypatch.setattr(disk_guard, "shared_cache_roots", lambda: [])
+
+    def small(roots, drive, hf, **kwargs):
+        assert folder not in roots and any(p.suffix == ".raw" for p in roots)
+        assert callable(kwargs["extra_roots"])
+        guards.append(constructor(roots, drive, hf, disk_usage_fn=lambda _: SimpleNamespace(free=1000),
+                                  net_bytes_fn=lambda: None, min_free_bytes=20, critical_free_bytes=10,
+                                  large_file_bytes=4096, orphan_tmp_bytes=1024, **kwargs))
+        return guards[-1]
+
+    monkeypatch.setattr(disk_guard, "DiskWatch", small)
+    real = measure.oneshot_measure_episodes.episodes_run
+
+    def episodes(*args, **kwargs):
+        value = real(*args, **kwargs)
+        wave = args[4] / "listen" / "output.wav"
+        wave.parent.mkdir()
+        wave.write_bytes(payload)
+        assert not any(p in guards[-1].baseline for p in previous)
+        assert not guards[-1].audit()["duplicates"]
+        return value
+
+    monkeypatch.setattr(measure.oneshot_measure_episodes, "episodes_run", episodes)
+    turns = len(sent)
+    for mode, expected in (("auto", "passed"), ("owner", "owner")):
+        monkeypatch.setitem(measure.HALTS, "budget", measure.Halted())
+        measure.measure("budget", mode)
+        assert o()["measures"][-1]["status"] == expected, o().get("stopped") or o()["measures"][-1]
+        if mode == "auto":
+            for name in (f"m1-{head}", f"m1-{head}-ep1-kept", f"m1-{head}-cut1"):
+                kept = folder / name / "listen" / "output.wav"
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                kept.write_bytes(payload)
+                previous.append(kept)
+    assert len(guards) == 2 and not any(g._thread.is_alive() for g in guards)
+    assert len(sent) == turns and not o().get("fix")

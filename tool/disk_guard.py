@@ -80,12 +80,14 @@ def _counter(value):
 class DiskWatch:
     def __init__(self, watch_roots: Iterable[Path], drive_path: Path, hf_roots: Iterable[Path] = (),
                  on_trip: Callable[[str, str], None] | None = None, poll_interval: float = 5.0,
-                 disk_usage_fn=None, net_bytes_fn=None, drive_key_fn=None, *, min_free_bytes: int = MIN_FREE_BYTES,
+                 disk_usage_fn=None, net_bytes_fn=None, drive_key_fn=None,
+                 extra_roots: Callable[[], Iterable[Path]] | None = None, *, min_free_bytes: int = MIN_FREE_BYTES,
                  critical_free_bytes: int = CRITICAL_FREE_BYTES, floor_min_drop_bytes: int = FLOOR_MIN_DROP_BYTES,
                  max_local_amplification_bytes: int = MAX_LOCAL_AMPLIFICATION_BYTES,
                  large_file_bytes: int = LARGE_FILE_BYTES, near_copy_min_bytes: int = NEAR_COPY_MIN_BYTES,
                  orphan_tmp_bytes: int = ORPHAN_TMP_BYTES):
         self.roots = list(dict.fromkeys(Path(p).absolute() for p in watch_roots))
+        self.extra_roots = extra_roots
         self.drive_path = drive_path
         self.hf_roots = [Path(p).absolute() for p in hf_roots]
         self.on_trip, self.poll_interval = on_trip, poll_interval
@@ -112,15 +114,20 @@ class DiskWatch:
         with self._poll_lock:
             if self._started:
                 return self
-            volumes = {}
-            for root in [Path(self.drive_path).absolute(), *self.roots]:
-                ancestor = _ancestor(root)
-                volumes.setdefault(self.drive_key(ancestor), ancestor)
-            self.free_before = {path: self.disk_usage(path).free for path in volumes.values()}
+            roots, volumes = self._roots(), set()
+            for root in [Path(self.drive_path).absolute(), *roots]:
+                try:
+                    ancestor = _ancestor(root)
+                    key = self.drive_key(ancestor)
+                    if key not in volumes:
+                        self.free_before[ancestor] = self.disk_usage(ancestor).free
+                        volumes.add(key)
+                except OSError:   # an unavailable auxiliary volume does not prevent watching the others
+                    continue
             if (net := _counter(self.net_bytes())) is not None:
                 self._net_token, self.net_before = net
                 self._net_last = self.net_before
-            for path, info in _files(self.roots):
+            for path, info in _files(roots):
                 if info.st_size >= min(self.large_file_bytes, self.orphan_tmp_bytes):
                     self.baseline[path] = _stamp(info)
                 for root in self.hf_roots:
@@ -144,6 +151,15 @@ class DiskWatch:
     def _run(self) -> None:
         while not self._stop.wait(self.poll_interval):
             self.poll()
+
+    def _roots(self) -> list[Path]:
+        roots = list(self.roots)
+        try:
+            if self.extra_roots is not None:
+                roots.extend(Path(p).absolute() for p in self.extra_roots())
+        except OSError:   # discovering transient episode folders may race with their creation or removal
+            pass
+        return list(dict.fromkeys(roots))
 
     def poll(self) -> None:
         with self._poll_lock:
@@ -186,7 +202,7 @@ class DiskWatch:
                 self.on_trip(kind, why)
 
     def _changed(self, files=None) -> dict:
-        return {p: s for p, s in (files.items() if files is not None else _files(self.roots))
+        return {p: s for p, s in (files.items() if files is not None else _files(self._roots()))
                 if s.st_size >= self.orphan_tmp_bytes and (p not in self.baseline or s.st_size > self.baseline[p][0])}
 
     def _standard(self, path: Path) -> bool:
@@ -219,7 +235,7 @@ class DiskWatch:
         result = {"tripped": self.tripped, "duplicates": [], "near_copies": [], "cache_pollution": [], "orphan_temps": []}
         if not self._started:
             return result
-        files = dict(_files(self.roots))
+        files = dict(_files(self._roots()))
         changed = self._changed(files)
         existing = {p: s for p, s in files.items() if p in self.baseline and p not in changed}
         for path in sorted(changed, key=lambda p: (not self._standard(p), str(p).casefold(), str(p))):
