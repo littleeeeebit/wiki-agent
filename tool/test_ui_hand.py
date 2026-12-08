@@ -23,8 +23,8 @@ def test_the_person_corrects_a_purpose_and_adds_a_reference_site_only_at_the_dir
     repo = _repo(tmp_path)
     web, url = client(), "/api/ui/runs/run-0001/candidates"
     concept = {"name": "c1", "label": "l", "line": "l", "pc": "p", "phone": "p",
-               "references": [{"url": "https://example.com/1", "take": "t", "shots": {"1440": "a.png"}}]}
-    shot = {"1440": "r-1440.png", "375": "r-375.png"}
+               "references": [{"url": "https://example.com/1", "take": "t", "shots": {"1920": "a.png"}}]}
+    shot = {"1920": "r-1920.png", "375": "r-375.png"}
     stack = patched(tmp_path, repo)
     for p in stack:
         p.start()
@@ -46,7 +46,7 @@ def test_the_person_corrects_a_purpose_and_adds_a_reference_site_only_at_the_dir
 
         def shoot(w, concepts, folder, shots=shot):
             assert folder.name.startswith("added-")   # never over the concept turn's own pictures, nor another's
-            return [{**k, "references": [{**r, "shots": shots, **({} if shots else {"fault": "1440px — Error x"})}
+            return [{**k, "references": [{**r, "shots": shots, **({} if shots else {"fault": "1920px — Error x"})}
                                          for r in k["references"]]} for k in concepts]
 
         ref = {"url": "https://linear.app/settings", "concept": 0}
@@ -86,7 +86,7 @@ def test_two_candidates_mix_into_one_more_and_a_part_of_one_goes_into_the_other(
         git(repo, "commit", "-qm", text)
         commits[n] = git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-q", "main")
-    shots = {"1440": "p.png", "375": "f.png"}
+    shots = {"1920": "p.png", "375": "f.png"}
     items = [{"id": n, "preset": "concept", "state": "done", "commit": commits[n], "summary": f"s{n}", "shots": shots}
              for n in (1, 2)] + [{"id": 3, "preset": "concept", "state": "dropped"}]
     stack = [*patched(tmp_path, repo), patch.object(ui_improve, "launch")]

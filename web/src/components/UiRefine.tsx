@@ -1,11 +1,11 @@
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Said, asked, letter, named, viewOf, type Item } from '@/components/UiCandidates'
 import { Making, Menu, TargetRows, broken, entry, measured, reach } from '@/components/UiCompare'
 import type { Run, Screen } from '@/components/UiImprove'
 import { ProblemNote, RatioSeg, Seg, ShotButton, card, useGrace, type Shot } from '@/components/UiKit'
-import { LiveView } from '@/components/UiLive'
-import { PC } from '@/components/UiRatio'
+import { Frame, LiveView, VariantPanel, type VariantElement } from '@/components/UiLive'
+import { PC, frameSize } from '@/components/UiRatio'
 import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
 import * as api from '@/lib/api'
 import { PictureRoot } from '@/lib/picture'
@@ -13,7 +13,7 @@ import { targetOf, useChanged, useImage, type Found, type Target } from '@/lib/u
 import type { Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
 
-type Side = 'before' | 'after' | 'overlay'
+type Side = 'before' | 'after' | 'overlay' | 'mockup'
 
 /** The refine stage: the one candidate picked, large, its rounds, the request built by right-clicks and pins at the
  * side, and the running screen in its place when it is live. */
@@ -22,7 +22,9 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
   live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => Promise<boolean>
 }) {
   const [width, setWidth] = useState(PC)
-  const [side, setSide] = useState<Side>('after')
+  const [side, setSide] = useState<Side>(item.mockups || Object.values(item.views ?? {}).some((v) => v.mockup) ? 'mockup' : 'after')
+  const frame = useRef<HTMLIFrameElement>(null)
+  const [variantElement, setVariantElement] = useState<VariantElement | null>(null)
   const [pins, setPins] = useState<Pin[]>([])
   const [targets, setTargets] = useState<Target[]>([])
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; found?: Found | null; pin: Pin } | null>(null)
@@ -32,15 +34,40 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
   const rounds = item.rounds ?? []
   const [picked, setPicked] = useState<number | null>(null)   // a round's number; none is the latest
   const [at, setAt] = useState(0)   // which picked screen the pictures, pins and live frame are on
+  const scope = `${item.id}-${at}-${picked}`
+  const [draftScope, setDraftScope] = useState(scope)
+  if (draftScope !== scope) {
+    setDraftScope(scope); setPins([]); setTargets([]); setMenu(null); setVariantElement(null)
+  }
   const screen = screens[Math.min(at, screens.length - 1)]
   const many = screens.length > 1
   const round = picked === null ? null : rounds[picked]
   const shown = round ?? item
   const view = viewOf(shown, screen.name, screens[0].name)
+  const hasMockup = Boolean(view?.mockup || shown.mockups?.[screen.name])
+  const [fw, fh] = frameSize(width, screen.size)
+  const variantBusy = !!item.variants || item.state === 'variants'
   const current = round ?? rounds[rounds.length - 1]
   const next = rounds.length
   const done = item.state === 'done'
   const pinning = open && round === null && done
+  // A frame belongs to this repository/run/candidate/screen/round; messages from retired frames are ignored.
+  useEffect(() => {
+    const heard = (e: MessageEvent) => {
+      const iframe = frame.current
+      if (!pinning || !iframe || e.source !== iframe.contentWindow || e.data?.type !== 'ui-menu') return
+      const { tag, selector, text, html, run: list, x, y, px, py } = e.data
+      if (typeof selector !== 'string' || typeof tag !== 'string' || !Number.isFinite(x) || !Number.isFinite(y)) return
+      const box = iframe.getBoundingClientRect(), scale = box.width / fw
+      setMenu({ at: { x: box.left + x * scale, y: box.top + y * scale },
+        found: { tag, selector, text: typeof text === 'string' ? text : '', html: typeof html === 'string' ? html : '',
+          run: typeof list?.selector === 'string' && Number.isInteger(list.count) && list.count >= 3 ? list : null },
+        pin: { side: 'after', width, x: Math.min(1, Math.max(0, Number.isFinite(px) ? px : 0.5)), y: Math.min(1, Math.max(0, Number.isFinite(py) ? py : 0.5)),
+          note: '', screen: screen.name } })
+    }
+    window.addEventListener('message', heard)
+    return () => window.removeEventListener('message', heard)
+  }, [pinning, fw, width, screen.name, picked, item.id])
   const before = screen.shots[String(width)], after = view?.shots?.[String(width)]
   const [share] = useChanged([[image(before), image(after)]])
   const where = many ? screen.name : undefined
@@ -69,10 +96,14 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
   const big = side === 'overlay'
     ? <div className="relative">{repo && before && <img src={image(before)} alt={`${screen.name} 전`} className="block w-full rounded-md" />}
       {repo && after && <img src={image(after)} alt="" className="absolute inset-0 w-full rounded-md opacity-50" />}</div>
+    : side === 'mockup' && hasMockup ? <Frame key={`${item.id}-${screen.name}-${current?.n}`} frame={frame} width={fw} height={fh} sandbox="allow-scripts"
+      url={`/api/ui/runs/${run.id}/candidates/${item.id}/mockup?${new URLSearchParams({ ...(repo ? { repo } : {}), screen: screen.name,
+        ...(round ? { round: String(round.n) } : {}), ...(!round && item.variants?.shown ? { variant: String(item.variants.shown) } : {}),
+        ...(pinning ? { pick: '1' } : {}) })}`} />
     : pinning ? <PinBoard src={side === 'before' ? before : after} alt={`${t(screen.name)} ${side === 'before' ? '전' : '후'} · ${width}px`}
-      side={side} width={width} screen={where} pins={pins} onPin={(p) => setPins([...pins, p])}
+      side={side === 'before' ? 'before' : 'after'} width={width} screen={where} pins={pins} onPin={(p) => setPins([...pins, p])}
       onMenu={side === 'after' ? menuOn : undefined} />
-    : <ShotButton group={group} index={side === 'before' ? 0 : 1} width={width} />
+    : <ShotButton group={group} index={side === 'before' ? 0 : 1} width={width} size={screen.size} />
   return <>
     <div className="flex flex-wrap items-center gap-2">
       {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
@@ -90,7 +121,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
       {open && done && round && round.n >= since && <Btn tone="ghost" disabled={working}
         onClick={() => { act('restore', { round: round.n }); setPicked(null) }}>{round.n}회차로 되돌리기</Btn>}
     </div>
-    {framed && here ? <LiveView key={screen.name} live={here} width={width} size={screen.size} before={<ShotButton group={group} index={0} width={width} />}
+    {!hasMockup && framed && here ? <LiveView key={screen.name} live={here} width={width} size={screen.size} before={<ShotButton group={group} index={0} width={width} size={screen.size} />}
       variants={item.variants} making={item.state === 'variants'} working={working} t={t} next={next}
       act={(tail, body) => act(tail, tail === 'variants' ? { ...(body as object), screen: screen.name } : body)}
       onRequest={pinning ? (found) => target(found, !!found.run) : undefined} />
@@ -99,14 +130,16 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
         {here && <LiveView live={here} width={width} before={null} working={working} t={t} next={next} making={false} act={act} />}
         <div className="flex flex-wrap items-center gap-2">
           <Seg label="전후" value={side} onChange={setSide}
-            options={[['before', '전'], ['after', `후${current ? ` (${current.n}회차)` : ''}`], ['overlay', '겹쳐 보기']]} />
+            options={[...(hasMockup ? [['mockup' as const, `실시간 목업${current ? ` (${current.n}회차)` : ''}`] as [Side, string]] : []),
+              ['after', hasMockup ? '후 그림 (핀)' : `후${current ? ` (${current.n}회차)` : ''}`], ['before', '전'], ['overlay', '겹쳐 보기']]} />
           <span className="grow" />
-          {pinning && side !== 'overlay' && <span className="text-faint">{side === 'after' ? '우클릭: 대상 지정 · ' : ''}클릭: 핀 찍기</span>}
+          {pinning && side !== 'overlay' && <span className="text-faint">{side === 'mockup'
+            ? '클릭·호버: 목업 조작 · 우클릭: 요소 수정·변형·핀' : `${side === 'after' ? '우클릭: 대상 지정 · ' : ''}클릭: 핀 찍기`}</span>}
         </div>
         <div className={cn(width !== PC && 'mx-auto max-w-[375px]')}>{big}</div>
         <div className="grid gap-4 @2xl:grid-cols-[160px_minmax(0,1fr)]">
           {side !== 'before' ? <div><div className="mb-1 text-muted-foreground">전</div>
-            <ShotButton group={group} index={0} width={width} className="max-h-40" /></div> : <div />}
+            <ShotButton group={group} index={0} width={width} size={screen.size} /></div> : <div />}
           <div className="min-w-0 space-y-2">
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
               <dt className="text-muted-foreground">바뀐 정도</dt><dd><b>{measured(share)}</b> · 전 대비</dd>
@@ -129,6 +162,10 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
         </div>
       </div>
       <aside className={cn(card, 'min-w-0 space-y-4')}>
+        {hasMockup && !round && (variantElement || variantBusy) && <VariantPanel key={`${item.id}-${at}-${picked}`}
+          element={variantElement} setElement={setVariantElement} variants={item.variants} making={item.state === 'variants'}
+          working={working || !done} t={t} next={next}
+          act={(tail, body) => act(tail, tail === 'variants' ? { ...(body as object), screen: screen.name } : body)} />}
         {!done ? <>
           <div className="font-heading text-[13.5px] font-semibold">{next}회차 만드는 중</div>
           {item.request && <div className="rounded-md bg-secondary p-2.5">{asked(item.request)}
@@ -136,21 +173,25 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
               핀 {item.request.pins.length} · 대상 {item.request.targets?.length ?? 0}</div>}</div>}
           <Making item={item} since={run.live?.since} />
           {item.state === 'repair' && !!item.problems?.length && <ProblemNote problems={item.problems} className="text-wait" />}
-        </> : pinning ? <RevisionForm pins={pins} setPins={setPins} working={working} next={next}
+        </> : pinning && !variantBusy ? <RevisionForm key={`${item.id}-${at}-${picked}`} pins={pins} setPins={setPins} working={working} next={next}
           extra={targets.length > 0} rows={<TargetRows targets={targets} setTargets={setTargets} working={working} />}
           onSend={(text) => { act('revise', { text, pins, targets }); setPins([]); setTargets([]) }} />
           : <p className="text-muted-foreground">{round ? `${round.n}회차를 보는 중` : `후보 ${letter(item.id)} · ${t(named(item))}`}</p>}
         {open && done && <div className="space-y-2 border-t border-border pt-4">
-          {!live && <Btn className="w-full justify-center" disabled={working} onClick={() => onLive(true)}>실시간 화면에서 고치기</Btn>}
-          {round === null && <TakePart others={others} next={next} working={working} t={t}
+          {!hasMockup && !live && <Btn className="w-full justify-center" disabled={working} onClick={() => onLive(true)}>실시간 화면에서 고치기</Btn>}
+          {round === null && !variantBusy && <TakePart others={others} next={next} working={working} t={t}
             take={(source, part) => act('revise', { take: { source, part } })} />}
-          <Btn className="w-full justify-center" disabled={working} onClick={() => act('adopt')}>이대로 적용 →</Btn>
+          <Btn className="w-full justify-center" disabled={working || variantBusy} onClick={() => act('adopt')}>이대로 적용 →</Btn>
           <Btn tone="danger" className="w-full justify-center" disabled={working}
             onClick={() => hold(`후보 ${letter(item.id)} 버림`, () => act('drop'))}>이 후보 버리기</Btn>
         </div>}
       </aside>
     </div>}
     {menu && <Menu at={menu.at} found={menu.found} close={() => setMenu(null)} items={[
+      ...(hasMockup && !variantBusy && menu.found?.run ? [entry('이 목록 전체를 세 가지로', `${menu.found.run.count}행`,
+        () => setVariantElement({ ...menu.found!, whole: true }))] : []),
+      ...(hasMockup && !variantBusy && menu.found ? [entry(menu.found.run ? '이 행만 세 가지로' : '이 요소를 세 가지로', '',
+        () => setVariantElement({ ...menu.found!, whole: false }))] : []),
       ...(menu.found?.run ? [entry('이 목록 전체 고치기', `${menu.found.run.count}개 함께`, () => target(menu.found!, true))] : []),
       ...(menu.found ? [entry(menu.found.run ? '이 요소만 고치기' : '이 요소 고치기', '', () => target(menu.found!, false))] : []),
       entry('여기에 핀 찍기', '', () => setPins([...pins, menu.pin]))]} />}

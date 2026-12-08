@@ -1,20 +1,4 @@
-"""ui_candidates — step 2 of `docs/plans/ui-improve/0-overview.md`: candidates for one diagnosed screen.
-
-A diagnosed run's person picks screens and a depth. A read-only turn with web search writes each screen's purpose,
-what the depth holds, and two composition concepts with the original reference pages they draw on; the server
-shoots those pages at PC and phone width, and the person confirms. Then, one at a time, each concept is built on
-its own branch from the run's base commit in its own worktree by a turn with read and edit tools and no shell; the
-second builder sees the first candidate's pictures and must arrive at a different composition. The server commits
-what the turn left (test files put back), starts that worktree's app, shoots the screen at every width, and holds
-it to the kept record: an element a script or a test reads that went missing or empty sends the same candidate
-back for focused repairs while the problems shrink, within a per-call safety limit. The person may ask for another
-concept, whose builder sees every earlier one. Its record is the manifest the screen reads: base and candidate
-commits, the shots by width, the findings it answers, the files it changed and the structural changes among them.
-
-Revisions become rounds on the same branch, each keeping its commit, shots and request.
-
-The phases join `ui_improve.PHASES`, so `[재개]`, the stop and a restart work as they do for the diagnosis.
-"""
+"""Concept selection, HTML candidates and compatibility with earlier commit-based runs."""
 
 from __future__ import annotations
 
@@ -33,6 +17,7 @@ from common import worktree_home
 from . import refactor, specs, ui_actions, ui_improve, ui_refine
 from .query import ROOT, current_repo
 from .ui_verification import checked, local_repair, missing as missing, repair_text
+from .ui_mockups import LEGACY_BUILDER, bare_checkout as bare_checkout, mockup_blocks as mockup_blocks, shoot_mockups as shoot_mockups
 
 # What a candidate from before the concepts moved along: one axis each. Its revisions still read it.
 AXES = {
@@ -67,7 +52,7 @@ MAX_KEPT_REPAIRS = 8
 MAX_STALLED_REPAIRS = 2
 TESTS = re.compile(r"(^|/)(tests?|__tests__|e2e|specs?)/|\.(test|spec)\.[^/]+$")
 BUILDER = (ROOT / "tool/prompts/ui-builder.md").read_text(encoding="utf-8") + "\n\n" + ui_improve.GUIDES
-SIZES = {"1440": (1440, 900), "375": (375, 812)}   # a reference page at PC and phone, one screenful each
+SIZES = {"1920": (1920, 1080), "375": (375, 812)}   # a reference page at PC and phone, one screenful each
 
 
 def depth_of(name: str) -> str:
@@ -266,7 +251,7 @@ def build_text(run: dict, screens: list[dict], item: dict, kept: dict, earlier: 
                   "grouping and cut, not the same layout restyled.\n\n") if earlier else "")
             + "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
             + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
-            + "\n\n" + held_each(kept, run, screens) + "\n\nEdit the source in this worktree. " + BLOCK)
+            + "\n\n" + held_each(kept, run, screens) + "\n\nReturn standalone HTML mockups; do not edit source. " + BLOCK)
 
 
 def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
@@ -278,16 +263,21 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
                      + f" at {p['width']}px, {round(p['x'] * 100)}% across and "
                      f"{round(p['y'] * 100)}% down: {p['note'] or '(no note; see the request)'}"
                      for n, p in enumerate(request["pins"], 1))
-    return (f"Revise candidate {item['id']} of {where(screens)}. This worktree holds it as it stands; the before "
+    text = (f"Revise candidate {item['id']} of {where(screens)}. This worktree holds it as it stands; the before "
             "picture is the screen before any candidate.\n\n"
             f"What it keeps: {c['identity']}\n\n{aim(item)}\n\nIts last summary: {item.get('summary', '')}\n\n"
             "The person's request:\n\n" + (request["text"] or ("(only the part below)" if request.get("take")
                                                               else "(only the pins)"))
             + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
             + ui_refine.targeted(request) + ui_refine.taken(request)
-            + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens)
+            + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens_of(run) if item.get("mockups") else screens)
             + "\n\n" + held_each(kept, run, screens) + "\n\nChange the source in this worktree to do what they asked. "
             + BLOCK)
+    if item.get("mockups"):
+        from .ui_mockups import revised
+
+        return revised(text.replace("Change the source in this worktree", "Update the HTML mockup"), screens, item)
+    return text
 
 
 def rebuild_text(run: dict, screens: list[dict], item: dict, kept: dict, diff: str) -> str:
@@ -316,10 +306,12 @@ def branch_of(rid: str, item: dict) -> str:
 
 
 def put(w: ui_improve.Worker, run: dict, item: dict, **fields) -> tuple[dict, dict]:
-    c = run["candidates"]
-    item = {**item, **fields}
-    run = w.note(candidates={**c, "items": [item if i["id"] == item["id"] else i for i in c["items"]]})
-    return run, item
+    with ui_improve._files:
+        run = ui_improve.load(w.repo.name, w.rid) or run
+        c = run["candidates"]
+        item = {**item, **fields}
+        run = w.note(candidates={**c, "items": [item if i["id"] == item["id"] else i for i in c["items"]]})
+        return run, item
 
 
 def referenced(w: ui_improve.Worker, concepts: list[dict], folder: Path) -> list[dict]:
@@ -498,7 +490,7 @@ def moved(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict
                branch=branch_of(w.rid, item))
 
 
-def built(w: ui_improve.Worker, run: dict) -> dict:
+def legacy_built(w: ui_improve.Worker, run: dict) -> dict:
     """Keep partial repairs resumable, and stop stalled or excessively long repair sequences."""
 
     c = run["candidates"]
@@ -546,11 +538,12 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
             else:
                 task, images = build_text(run, screens, item, at, earlier := before(run, item)), shown(
                     screens, item, earlier)
+            task = task.replace("Return standalone HTML mockups; do not edit source.", "Edit the source in this worktree.")
             value = ui_improve.asked(w, run, f"build {item['id']}",
                                      task + (repair_text(item) if item["state"] == "repair" and not focus else ""),
                                      "ui-candidate", lambda v: candidate_shape(v, count, c.get("marks")), images,
                                      where=path,
-                                     system=BUILDER, write=True, tools=TOOLS)
+                                     system=LEGACY_BUILDER, write=True, tools=TOOLS)
             if focus:
                 ids = {a["id"] for s in focus for a in ui_actions.of(s)}
                 if "marks" in c:
@@ -623,9 +616,14 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
     return run
 
 
+def built(w: ui_improve.Worker, run: dict) -> dict:
+    from . import ui_mockups
+
+    pending = [i for i in run["candidates"]["items"] if i["state"] not in ("done", "dropped")]
+    return legacy_built(w, run) if any(i.get("commit") and not i.get("mockups") for i in pending) else ui_mockups.built(w, run)
+
+
 ui_improve.PHASES.update(identity=identified, build=built)
-
-
 # -- The routes ----------------------------------------------------------------
 
 class Pick(BaseModel):
@@ -654,6 +652,8 @@ def stale(repo: Path, run: dict, item: dict) -> None:
     """Refuses a candidate whose files changed on the run's base branch since its base commit, and records the
     latest commit, which `[최신에서 다시 만들기]` moves the run onto. Run outside `_files`: it fetches."""
 
+    if not item.get("commit"):
+        return
     branch = run.get("branch") or "main"
     specs.sh(["git", "fetch", "-q", "origin", branch], repo, 120)   # offline, the local branch is the latest known
     tip = next((out.stdout.strip() for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}")
@@ -791,7 +791,7 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
         request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins],
                    "targets": ui_refine.targets_of(body.targets, run),
                    **({"take": ui_refine.take_of(body.take, repo, run, cid)} if body.take else {})}
-        item = {**item, "state": "revise", "from": item["commit"], "request": request, "problems": []}
+        item = {**item, "state": "revise", "from": item.get("commit"), "request": request, "problems": []}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
             **c, "items": [item if i["id"] == cid else i for i in c["items"]]})
     ui_improve.launch(repo, run)

@@ -46,7 +46,9 @@
   addEventListener('contextmenu', (e) => {
     if (parent === window || !(e.target instanceof Element)) return
     e.preventDefault()
-    parent.postMessage({ type: 'ui-menu', ...described(e.target), x: e.clientX, y: e.clientY }, '*')
+    parent.postMessage({ type: 'ui-menu', ...described(e.target), x: e.clientX, y: e.clientY,
+      px: Math.min(1, Math.max(0, e.clientX / Math.max(1, innerWidth))),
+      py: Math.min(1, Math.max(0, e.clientY / Math.max(1, innerHeight))) }, '*')
   }, true)
 
   addEventListener('message', (e) => {

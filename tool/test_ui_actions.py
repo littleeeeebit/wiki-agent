@@ -90,7 +90,7 @@ def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_mar
         "`testid:go` 이(가) 사라졌다 (표시와 상관없이 남는다)"]
 
 
-@pytest.mark.parametrize("width", [375, 1440])
+@pytest.mark.parametrize("width", [375, 1920])
 def test_responsive_actions_are_checked_only_where_the_before_page_had_them(width):
     mobile = {"id": 1, "do": "Collapse", "keys": ["label:Collapse"]}
     desktop = {"id": 2, "do": "Export", "keys": ["label:Export"]}
@@ -130,7 +130,7 @@ def test_test_ids_terms_links_and_what_the_projects_tests_name_stay_whatever_the
 
 def test_only_a_run_diagnosed_with_actions_is_marked_and_a_change_to_one_screen_keeps_the_others_folds():
     home = {"name": "Home", "composition": {"actions": [SIGN_OUT]}}
-    keys = {"375": {"elements": []}, "1440": {"elements": []}}
+    keys = {"375": {"elements": []}, "1920": {"elements": []}}
     assert ui_actions.marked([home], {"Home": keys})
     # Diagnosed before the actions, or shot before the controls' keys: the old check of every element.
     assert not ui_actions.marked([{"name": "Home", "composition": {"wrong": True}}], {"Home": keys})

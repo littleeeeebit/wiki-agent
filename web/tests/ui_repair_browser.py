@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 
 from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import expect, sync_playwright
 
@@ -21,6 +22,54 @@ LONG_PATH = "C:/Users/fixture/" + "video-translate-overlay/" * 12
 PROBLEMS = [f"Build failed: {LONG_PATH}src/Library.svelte:516:10\n"
             + "\n".join(f"    at file:///{LONG_PATH}node_modules/rolldown/dist/shared/index.mjs:{i}:10"
                         for i in range(12)), "Second independent failure"]
+
+
+def mockup_preview(page, run, candidates, load, requests):
+    item = candidates["items"][0]
+    item.update(state="done", mockups={"Library": "fixture.html"}, shots={}, findings=[],
+                views={"Library": {"mockup": "fixture.html", "shots": {}, "findings": []}},
+                rounds=[{"n": 0, "summary": "Approved", "answers": [], "request": None,
+                         "mockups": {"Library": "fixture.html"}, "shots": {}, "findings": [], "files": [], "structural": []}])
+    candidates.update(focus=1)
+    run.update(state="done", phase="done", stopped=None)
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    load()
+    iframe = page.locator('iframe[src*="/mockup?"]')
+    expect(iframe).to_be_visible()
+    expect(page.get_by_text('클릭·호버: 목업 조작 · 우클릭: 요소 수정·변형·핀', exact=True)).to_be_visible()
+    assert iframe.get_attribute("sandbox") == "allow-scripts"
+    assert iframe.evaluate("e => [e.offsetWidth,e.offsetHeight]") == [1920, 1080]
+    box = iframe.locator("..").bounding_box()
+    assert abs(box["width"] / box["height"] - 16 / 9) < 0.01
+    frame = page.frame_locator('iframe[src*="/mockup?"]')
+    modes = page.get_by_role('tablist', name='전후', exact=True)
+    modes.get_by_role('tab', name='후 그림 (핀)', exact=True).click()
+    expect(page.get_by_text('우클릭: 대상 지정 · 클릭: 핀 찍기', exact=True)).to_be_visible()
+    modes.get_by_role('tab', name='전', exact=True).click()
+    expect(page.get_by_text('클릭: 핀 찍기', exact=True)).to_be_visible()
+    modes.get_by_role('tab', name='실시간 목업', exact=False).click()
+    frame.get_by_role("button", name="Toggle").click()
+    expect(frame.get_by_text("Opened", exact=True)).to_be_visible()
+    frame.locator("li").nth(1).click(button="right")
+    page.get_by_role("menuitem", name="이 목록 전체를 세 가지로", exact=False).click()
+    aside = page.get_by_role("region", name="화면 개선", exact=True).locator("aside")
+    expect(aside.get_by_text("목록 전체 (같은 모양 3행)", exact=True)).to_be_visible()
+    page.get_by_role("button", name="세 가지 만들기", exact=True).click()
+    expect(page.get_by_role("tablist", name="변형", exact=True)).to_be_visible()
+    page.get_by_role("tablist", name="변형", exact=True).get_by_role("tab").nth(1).click()
+    expect(frame.get_by_role("heading", name="Variant 2")).to_be_visible()
+    page.get_by_role("button", name="2번으로 1회차 확정", exact=True).click()
+    expect(page.get_by_role("tablist", name="변형", exact=True)).to_have_count(0)
+    assert requests[0][1]["element"]["count"] == 3
+    frame.locator("li").first.click(button="right")
+    page.get_by_role("menuitem", name="여기에 핀 찍기", exact=True).click()
+    expect(page.get_by_label("핀 1 메모")).to_be_visible()
+    page.get_by_role("tablist", name="화면비", exact=True).get_by_role("tab", name="휴대폰", exact=False).click()
+    expect(iframe).to_have_attribute("title", "실시간 화면 · 375px")
+    assert iframe.evaluate("e => [e.offsetWidth,e.offsetHeight]") == [375, 812]
+    box = iframe.locator("..").bounding_box()
+    assert abs(box["width"] / box["height"] - 375 / 812) < 0.01
+    print("PASS: live mockup PC/phone aspect ratios, sandbox, interaction, list variants, instant switch/accept and pins")
 
 
 def no_overflow(locator):
@@ -49,7 +98,7 @@ def output(panel, problems):
 
 def comparison(page, problems):
     cards = page.get_by_role("heading", name="후보 A", exact=False).locator("xpath=ancestor::section[1]")
-    box = cards.locator("div.h-80")
+    box = cards.locator("div[style*=\"aspect-ratio\"]").first
     expect(box).to_be_visible()
     other = page.get_by_role("heading", name="후보 B", exact=False).locator("xpath=ancestor::section[1]")
 
@@ -64,9 +113,9 @@ def comparison(page, problems):
         b, c, m, row = (measured[k] for k in ("box", "card", "making", "metrics"))
         adjacent = other.bounding_box()
         measured["nextLeft"] = adjacent["x"]
-        assert c["right"] <= adjacent["x"] + 1, measured
+        assert c["right"] <= adjacent["x"] + 1 or c["bottom"] <= adjacent["y"] + 1, measured
         assert b["right"] <= c["right"] + 1 and b["left"] >= c["left"] - 1, measured
-        assert abs(b["height"] - 320) <= 1 and m["top"] >= b["top"] - 1, measured
+        assert abs(b["height"] - (b["right"] - b["left"]) * 9 / 16) <= 1 and m["top"] >= b["top"] - 1, measured
         assert b["bottom"] <= row["top"] + 1, measured
         no_overflow(box)
         return measured
@@ -77,7 +126,7 @@ def comparison(page, problems):
     print(json.dumps({"compare": {"folded": folded, "expanded": expanded, "log": scroll}}))
 
 
-def fallback(box, height, problems):
+def fallback(box, problems):
     def geometry():
         box.evaluate("e => e.scrollTop = 0")
         measured = box.evaluate("""e => {
@@ -87,7 +136,7 @@ def fallback(box, height, problems):
             overflowX:style.overflowX, overflowY:style.overflowY, height:e.clientHeight, scroll:e.scrollHeight};
         }""")
         b, c, content, row = (measured[k] for k in ("box", "card", "content", "next"))
-        assert abs(b["height"] - height) <= 1, measured
+        assert abs(b["height"] - (b["right"] - b["left"]) * 9 / 16) <= 1, measured
         assert b["left"] >= c["left"] - 1 and b["right"] <= c["right"] + 1, measured
         assert b["top"] >= c["top"] - 1 and b["bottom"] <= row["top"] + 1, measured
         assert content["top"] >= b["top"] - 1, measured
@@ -123,10 +172,35 @@ def main():
     run = {"id": "repair-fixture", "phase": "build", "state": "running", "screens": [screen], "candidates": candidates}
     live = {"state": "off"}
     app = FastAPI()
+    requests = []
     mimetypes.add_type("application/javascript", ".js")
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
     async def api(path: str, request: Request):
+        if path == "ui/pick.js":
+            return Response((ROOT / "tool/main/ui_pick.js").read_bytes(), media_type="text/javascript")
+        if path.endswith("/mockup"):
+            variant = request.query_params.get("variant", "Original")
+            return HTMLResponse('<!doctype html><html><head><meta charset="utf-8">'
+                                '<script src="/api/ui/pick.js"></script></head><body>'
+                                f'<h1>Variant {variant}</h1><ul><li class="row">One</li><li class="row">Two</li>'
+                                '<li class="row">Three</li></ul><button onclick="this.textContent=\'Opened\'">Toggle</button>'
+                                '</body></html>', headers={"Content-Security-Policy": "sandbox allow-scripts; "
+                                "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'"})
+        if "/candidates/1/variants" in path:
+            item = candidates["items"][0]
+            tail = path.split("/candidates/1/", 1)[1]
+            body = await request.json() if tail == "variants" else {}
+            requests.append((tail, body))
+            if tail == "variants":
+                item["variants"] = {**body, "shown": 1, "items": [
+                    {"k": k, "summary": f"Variant {k}", "mockup": f"{k}.html"} for k in (1, 2, 3)]}
+            elif tail.endswith("/accept"):
+                item["rounds"].append({**item["rounds"][0], "n": 1})
+                item["variants"] = None
+            else:
+                item["variants"]["shown"] = int(tail.rsplit("/", 1)[1])
+            return run
         if path == "mobile/status":
             return {"local": True}
         if path == "channels":
@@ -219,9 +293,9 @@ def main():
             page.set_viewport_size({"width": width, "height": 900})
             load()
             group = page.get_by_role("group", name="고칠 화면", exact=True)
-            boxes = group.locator("div.h-64")
+            boxes = group.locator("div[style*=\"aspect-ratio\"]")
             expect(boxes).to_have_count(3)
-            fallback(boxes.first, 256, [fault])
+            fallback(boxes.first, [fault])
             bounds = [box.locator("..").bounding_box() for box in boxes.all()]
             for i, a in enumerate(bounds):
                 for b in bounds[i + 1:]:
@@ -239,13 +313,14 @@ def main():
             page.set_viewport_size({"width": width, "height": 900})
             load()
             concept = page.get_by_role("heading", name="후보 A · Reference concept", exact=True).locator("xpath=ancestor::section[1]")
-            boxes = concept.locator("div.h-32")
+            boxes = concept.locator("div[style*=\"aspect-ratio\"]")
             expect(boxes).to_have_count(3)
-            fallback(boxes.first, 128, [reference_fault])
+            fallback(boxes.first, [reference_fault])
             expect(boxes.nth(1)).to_have_text("찍지 못했다 — Short failure")
             expect(boxes.nth(1).locator("details")).to_have_count(0)
             expect(boxes.nth(2)).to_have_text("찍은 그림이 없다")
             no_overflow(concept)
+        mockup_preview(page, run, candidates, load, requests)
         browser.close()
     assert not errors, errors
     print(f"PASS: {len(chr(10).join(problems))}-character output, compare/refine/live/stopped/preview, "

@@ -1,0 +1,320 @@
+"""Offline HTML candidate generation, localized patches and two-viewport snapshots."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from fastapi import HTTPException
+from fastapi.responses import HTMLResponse, Response
+
+from common import worktree_home
+from . import refactor, ui_actions, ui_improve, ui_refine
+from .query import current_repo
+
+LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree. Use read and edit tools without "
+                  "shell commands; the server commits, launches and checks it. Preserve real content, data/API "
+                  "wiring, routes, test ids, queried selectors and terms/consent. Do not edit tests, manifests or "
+                  "lockfiles, add dependencies or edit outside this worktree. Follow the requested depth and "
+                  "composition and return ui-candidate metadata. Write in English.\n\n" + ui_improve.GUIDES)
+
+
+def mockup_blocks(said: str, target_names: list[str], previous: dict[str, str] | None = None) -> dict[str, str]:
+    out = {}
+    for kind, raw_name, body in re.findall(r"```(ui-mockup|ui-patch)(?::([^\r\n]*))?\s*\r?\n(.*?)```", said, re.S):
+        name = raw_name.strip() or (target_names[0] if len(target_names) == 1 else "")
+        if name not in target_names or name in out:
+            raise ValueError(f"Unknown or repeated mockup screen: {name!r}")
+        html = body.strip()
+        if kind == "ui-patch":
+            if previous is None or name not in previous:
+                raise ValueError(f"No previous HTML for patch: {name}")
+            try:
+                patches = json.loads(body)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid ui-patch JSON for {name}: {exc}") from exc
+            if not isinstance(patches, list) or not patches:
+                raise ValueError("ui-patch must be a non-empty JSON array")
+            html = previous[name]
+            for patch in patches:
+                if not isinstance(patch, dict) or not isinstance(patch.get("target"), str) or not patch["target"] \
+                        or not isinstance(patch.get("replacement"), str):
+                    raise ValueError("Each patch needs a non-empty target and a string replacement")
+                if html.count(patch["target"]) != 1:
+                    raise ValueError(f"Patch target must occur exactly once in {name}")
+                html = html.replace(patch["target"], patch["replacement"], 1)
+        if not re.search(r"<(?:html\b|!doctype\b|body\b)", html, re.I):
+            raise ValueError(f"Missing HTML document for {name}")
+        out[name] = html
+    if set(out) != set(target_names):
+        raise ValueError("Missing ui-mockup blocks: " + ", ".join(n for n in target_names if n not in out))
+    return out
+
+
+def bare_checkout(repo: Path, path: Path, base: str) -> Path:
+    if not path.exists():
+        refactor.git(repo, "worktree", "add", "--detach", str(path), base)
+    return path
+
+
+def read_mockups(item: dict) -> dict[str, str]:
+    paths = item.get("mockups") or {n: v["mockup"] for n, v in item.get("views", {}).items() if v.get("mockup")}
+    return {name: Path(path).read_text(encoding="utf-8") for name, path in paths.items()}
+
+
+def source_text(repo: Path, run: dict, item: dict) -> str:
+    if html := read_mockups(item):
+        return "\n\n".join(f"Screen {name}:\n```html\n{text[:ui_refine.DIFF]}\n```" for name, text in html.items())
+    return refactor.git(repo, "diff", run["base"], item["commit"])[:ui_refine.DIFF] if item.get("commit") else ""
+
+
+def selected(screens: list[dict], item: dict) -> list[dict]:
+    request = item.get("request") or {}
+    points = [*request.get("pins", []), *request.get("targets", [])]
+    if points and not request.get("text", "").strip() and request.get("take") is None:
+        names = {p.get("screen") or screens[0]["name"] for p in points}
+        return [s for s in screens if s["name"] in names]
+    return screens
+
+
+PATCH = ("Return one `ui-mockup:<ScreenName>` fenced HTML document per requested screen, or prefer a localized "
+         "`ui-patch:<ScreenName>` JSON array of {\"target\": \"exact unique old HTML\", \"replacement\": "
+         "\"new HTML\"}. Preserve everything outside the request. Do not edit repository files. "
+         "Then return the `ui-candidate` metadata block.\n")
+
+
+def revised(text: str, screens: list[dict], item: dict) -> str:
+    html = read_mockups(item)
+    return text + "\n\n" + "\n\n".join(
+        f"Current screen `{s['name']}`:\n```html\n{html[s['name']]}\n```" for s in screens) + "\n\n" + PATCH
+
+
+def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Path, images=(), tools="") -> dict:
+    from . import ui_candidates as c
+
+    names = [s["name"] for s in screens]
+    previous = read_mockups(item) or None
+    marks = run["candidates"].get("marks")
+    if marks is not None:
+        ids = {str(a["id"]) for screen in screens for a in ui_actions.of(screen)}
+        marks = {key: mark for key, mark in marks.items() if key in ids}
+    def shape(said):
+        html = mockup_blocks(said, names, previous)
+        try:
+            value = json.loads(refactor.block("ui-candidate", said))
+        except refactor.Stop as exc:
+            raise ValueError(exc.detail) from exc
+        meta = c.candidate_shape(value, c.counted(c.screens_of(run)), marks)
+        return {"html": html, **meta}
+
+    # asked normally shapes one JSON fence; HTML and metadata must be validated together on the repair turn too.
+    try:
+        return ui_improve.asked(w, run, f"build {item['id']}", task, "ui-candidate", shape, images,
+                                where=path, system=c.BUILDER, write=False, tools=tools, whole=True)
+    finally:
+        if parent := getattr(w, "_parent", None):
+            parent.absorb(w)
+
+
+def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None) -> dict:
+    from playwright.sync_api import sync_playwright
+    from . import ui_candidates as c
+
+    all_screens = c.screens_of(run)
+    screens = all_screens if screens is None else screens
+    kept_file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"
+    baseline = json.loads(kept_file.read_text(encoding="utf-8")) if kept_file.is_file() else {}
+    each = dict(item.get("views") or {})
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            for screen in screens:
+                name = screen["name"]
+                index = next(n for n, s in enumerate(all_screens, 1) if s["name"] == name)
+                sub = folder if index == 1 else folder / f"screen-{index}"
+                sub.mkdir(parents=True, exist_ok=True)
+                html_file = Path(item["mockups"][name])
+                shots, records, findings = {}, {}, []
+                for width in (ui_improve.SEEN[:1] if screen.get("size") else ui_improve.SEEN):
+                    if w.halt.is_set():
+                        raise refactor.Stop("cancelled")
+                    w.phase = f"mockup shoot {item['id']} {name} {width}"
+                    vw, vh = ui_improve.viewport(screen, width)
+                    page = browser.new_page(viewport={"width": vw, "height": vh})
+                    try:
+                        page.route("http://**", lambda r: r.abort())
+                        page.route("https://**", lambda r: r.abort())
+                        def load():
+                            page.goto(html_file.resolve().as_uri(), wait_until="load", timeout=5000)
+                            page.wait_for_timeout(100)
+                        load()
+                        # Host-populated mockups already carry their state; only call a host function when present.
+                        ready = screen.get("ready", "")
+                        functions = re.findall(r"window\.([\w$]+)\s*\(", ready)
+                        if functions and all(page.evaluate("k => typeof window[k] === 'function'", f) for f in functions):
+                            with contextlib.suppress(Exception):
+                                page.evaluate("async () => {" + ready + "}")
+                        record = page.evaluate(ui_improve.KEPT)
+                        scroll_h = page.evaluate("document.documentElement.scrollHeight")
+                        wide = page.evaluate("document.documentElement.scrollWidth") > vw
+                        picture = sub / f"{width}.png"
+                        page.screenshot(path=str(picture), full_page=not screen.get("size") and scroll_h > vh)
+                        ui_refine.boxed(page, picture)
+                        ids = {a["id"] for a in ui_actions.of(screen)}
+                        openers = [f["opener"] for f in item.get("folded") or [] if f["action"] in ids]
+                        if openers:
+                            record["reached"] = ui_actions.reacher(openers, ui_improve.KEPT,
+                                                                  lambda p: p.wait_for_timeout(50))(page, load)
+                        records[str(width)], shots[str(width)] = record, str(picture)
+                        if wide:
+                            findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
+                    finally:
+                        page.close()
+                if screen.get("size"):
+                    records["375"], shots["375"] = records["1920"], shots["1920"]
+                view = {"mockup": str(html_file), "shots": shots, "findings": findings,
+                        "kept": ui_improve.counts(records["1920"])}
+                if "marks" in run["candidates"]:
+                    before = baseline.get(name, {})
+                    # Old diagnoses used 1440 as PC: their text remains useful for informative fates.
+                    before = {str(k): before.get(str(k), before.get("1440", {})) for k in ui_improve.SEEN}
+                    view["fates"] = ui_refine.fates(ui_actions.of(screen), item.get("folded") or [], before, records)
+                each[name] = view
+        finally:
+            browser.close()
+    top = each[all_screens[0]["name"]]
+    return {"mockups": item["mockups"], "views": each, "shots": top["shots"], "findings": top["findings"],
+            "kept": top["kept"], "files": [], "structural": []}
+
+
+def save_round(w, run: dict, item: dict, html: dict[str, str], targets: list[dict] | None = None) -> tuple[dict, dict]:
+    from . import ui_candidates as c
+
+    n = len(item.get("rounds", []))
+    folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(n)
+    (folder / "screens").mkdir(parents=True, exist_ok=True)
+    paths = {}
+    for idx, screen in enumerate(c.screens_of(run), 1):
+        path = folder / "screens" / f"{idx}.html"
+        path.write_text(html[screen["name"]], encoding="utf-8")
+        paths[screen["name"]] = str(path)
+    item = {**item, "mockups": paths}
+    if run["phase"] == "build" and run["state"] != "done":
+        run, item = c.put(w, run, item, state="built", mockup_screens=[s["name"] for s in targets] if targets is not None else None)
+    done = shoot_mockups(w, run, item, folder, targets)
+    # Untouched screens retain their screenshots and boxes; HTML is snapshotted for every round.
+    for name, view in done["views"].items():
+        done["views"][name] = {**view, "mockup": paths[name]}
+    one = {k: item.get(k) for k in ("summary", "label", "answers", "folded", "request")}
+    one.update(n=n, **done)
+    return c.put(w, run, item, state="done", rounds=[*item.get("rounds", []), one], problems=[], mockup_screens=None, **done)
+
+
+def built(w, run: dict) -> dict:
+    from . import ui_candidates as c, ui_variants
+
+    pending = [i for i in run["candidates"]["items"] if i["state"] not in ("done", "dropped")]
+    if not pending:
+        return w.note(phase="done", state="done")
+
+    def build(item):
+        child = w.child(run)
+        path = worktree_home(w.repo) / f"ui-mock-{w.rid}-{item['id']}"
+        try:
+            latest = ui_improve.load(w.repo.name, w.rid)
+            if item["state"] == "built" and item.get("mockups"):
+                targets = [s for s in c.screens_of(latest) if s["name"] in (item.get("mockup_screens") or item["mockups"])]
+                save_round(child, latest, item, read_mockups(item), targets)
+                return
+            bare_checkout(w.repo, path, run["base"])
+            if item["state"] == "variants":
+                ui_variants.varied(child, latest, item, path)
+                return
+            screens = c.screens_of(latest)
+            targets = selected(screens, item) if item.get("mockups") else screens
+            baseline = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
+            kept = {s["name"]: baseline[s["name"]][str(ui_improve.KEPT_AT)] for s in targets}
+            if item.get("mockups"):
+                request = item.get("request") or {}
+                if request.get("pins") and not request.get("drawn"):
+                    folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(len(item.get("rounds", [])))
+                    folder.mkdir(parents=True, exist_ok=True)
+                    latest, item = c.put(child, latest, item, request={**request, "drawn": c.drawn(child, screens, item, folder)})
+                    request = item["request"]
+                images = tuple(map(Path, [*(request.get("drawn") or ()), *((request.get("take") or {}).get("shots") or ())]))
+                task, tools = c.revise_text(latest, targets, item, kept), ""
+            else:
+                earlier = c.before(latest, item)
+                task = c.build_text(latest, targets, item, kept, earlier)
+                images, tools = c.shown(targets, item, earlier), "Read,Glob,Grep"
+            value = generated(child, latest, item, targets, task, path, images, tools)
+            html = {**read_mockups(item), **value.pop("html")}
+            if len(targets) < len(screens):
+                ids = {a["id"] for screen in targets for a in ui_actions.of(screen)}
+                value["folded"] = [f for f in item.get("folded") or [] if f["action"] not in ids] + value.get("folded", [])
+                value["answers"] = sorted(set(item.get("answers") or []) | set(value["answers"]))
+            save_round(child, latest, {**item, **value}, html, targets)
+        finally:
+            w.collect(child)
+            try:
+                w.note()
+            finally:
+                ui_improve.dropped(w.repo, path)
+
+    queued = [i for i in pending if i["state"] == "queued"]
+    if queued:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(build, item) for item in queued]
+            try:
+                for future in as_completed(futures):
+                    future.result()
+            except BaseException:
+                w.cancel()
+                raise
+    for item in pending:
+        if item["state"] != "queued":
+            build(item)
+    return ui_improve.load(w.repo.name, w.rid)
+
+
+@ui_improve.router.get("/api/ui/pick.js")
+def picker() -> Response:
+    return Response(ui_refine.PICK.read_bytes(), media_type="text/javascript", headers={"Cache-Control": "no-store"})
+
+
+@ui_improve.router.get("/api/ui/runs/{rid}/candidates/{cid}/mockup")
+def mockup(rid: str, cid: int, repo: str | None = None, screen: str = "", round: int | None = None,
+           variant: int | None = None, pick: bool = False) -> HTMLResponse:
+    from . import channels, ui_candidates as c, work
+
+    base = (work.known(repo) if Path(repo).is_absolute() else channels.repo_for(repo)) if repo else current_repo()
+    if base is None:
+        raise HTTPException(404, "알 수 없는 저장소다")
+    run = ui_improve.mine(base, rid)
+    item = next((i for i in (run.get("candidates") or {}).get("items", []) if i["id"] == cid), None)
+    if item is None:
+        raise HTTPException(404, "그런 후보가 없다")
+    name = screen or c.screens_of(run)[0]["name"]
+    chosen = item
+    if variant is not None:
+        chosen = next((v for v in (item.get("variants") or {}).get("items", []) if v["k"] == variant), {})
+    elif round is not None:
+        chosen = next((r for r in item.get("rounds", []) if r["n"] == round), {})
+    raw = ((chosen.get("mockups") or {}).get(name) or (chosen.get("views") or {}).get(name, {}).get("mockup")
+           or (chosen.get("mockup") if variant is not None and name == (item.get("variants") or {}).get("screen") else None))
+    if not raw:
+        raise HTTPException(404, "목업이 없다")
+    path = Path(raw).resolve()
+    if not path.is_relative_to(ui_improve.folder_of(base.name, rid).resolve()) or path.suffix != ".html" or not path.is_file():
+        raise HTTPException(404, "이 실행의 목업이 아니다")
+    html = path.read_text(encoding="utf-8")
+    if pick:
+        script = '<script src="/api/ui/pick.js"></script>'
+        html = re.sub(r"</head\s*>", lambda m: script + m[0], html, count=1, flags=re.I) if re.search(
+            r"</head\s*>", html, re.I) else script + html
+    return HTMLResponse(html, headers={"Cache-Control": "no-store", "Content-Security-Policy":
+                        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'self'; "
+                        "style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'"})

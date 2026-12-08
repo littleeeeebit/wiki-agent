@@ -3,6 +3,38 @@
 What was decided with the owner is under "Decided with the owner"; the text
 follows those decisions.
 
+## HTML mockup architecture (2026-12-08)
+
+The owner compares designs and refines one before commissioning implementation.
+The PC viewport is 1920 × 1080 (16:9); phone is 375 × 812. Fixed host windows
+retain their declared dimensions. Every preview is aspect-locked, with top-aligned
+full-width screenshots and a scrolling lightbox for full-page images. Comparison
+uses responsive columns rather than squeezing all candidates into narrow strips.
+
+Stages 1 and 2 keep read-only real-app diagnosis at eight widths, the kept record,
+actions and keep/hide/drop marks. The critic and references use 1920 and 375.
+Stage 3 supersedes the source-editing candidate architecture described in the
+historical records below: two queued candidates generate self-contained HTML5
+mockups concurrently, using detached read-only source checkouts with no install
+copying, candidate branches, app launches, repair loops or detector runs. One
+headless browser captures the local HTML at both viewports, with external requests
+blocked, element boxes, overflow findings and informative action fates.
+
+Stage 4 opens the HTML immediately in a sandboxed interactive iframe. Right-click
+targets an element or list, adds a pin or requests three localized HTML variants.
+Revisions embed current HTML and use tool-less ui-patch or ui-mockup responses;
+pin/target-only requests update just the named screens. Other screenshots and
+boxes remain available. Rounds snapshot all HTML; restore references an immutable
+saved round immediately. Variant switching is a record update; accepting captures
+the chosen HTML as the next round without starting the real app.
+
+Stage 5 copies final HTML and PC/phone images under the run's adopted directory.
+An ordinary task starts at the latest known target-branch head and ports the
+approved design into real source while preserving live data/state/API wiring,
+routes, test ids, queried selectors, terms/consent and the kept action contract.
+Mockup artifacts never become production sample data or tracked repository files.
+Legacy commit-based runs retain their existing revision and adoption paths.
+
 ## Why
 
 A project's screens drift into the defaults a model falls into: the eyebrow

@@ -52,12 +52,12 @@ def test_a_critique_judges_each_screens_composition_and_a_finding_names_a_shot_s
     names = {"Home": [["testid:save", "text:Save"]]}   # each screen's controls by their keys
     verdict = [{"screen": "Home", "wrong": True, "label": "Leads with settings", "why": "The orders sit below",
                 "actions": [{"do": "Save the order", "keys": ["testid:save"]}]}]
-    good = [{"screen": "Home", "width": 1440, "tier": "reflex", "label": "Headings carry a needless eyebrow",
+    good = [{"screen": "Home", "width": 1920, "tier": "reflex", "label": "Headings carry a needless eyebrow",
              "what": "Eyebrow over every heading", "fix": "Drop it"}]
     assert ui_critic.critique_shape({"composition": verdict, "findings": good}, names) == (
         {"Home": {"wrong": True, "label": "Leads with settings", "why": "The orders sit below",
                   "actions": [{"id": 1, "do": "Save the order", "keys": ["testid:save"]}]}},
-        [{"source": "critic", "tier": "reflex", "screen": "Home", "widths": [1440],
+        [{"source": "critic", "tier": "reflex", "screen": "Home", "widths": [1920],
           "label": "Headings carry a needless eyebrow", "what": "Eyebrow over every heading", "fix": "Drop it"}])
     for bad in ({**good[0], "screen": "Nope"}, {**good[0], "width": 1000}, {**good[0], "tier": "high"},
                 {**good[0], "fix": ""}, {**good[0], "label": ""}, {**good[0], "label": "x" * 200}):
@@ -77,10 +77,10 @@ def test_detector_findings_take_hallmarks_tiers_and_merge_across_widths():
     assert ui_improve.tier("script-error", "error") == "floor"
     assert ui_improve.tier("kicker-above-heading", "warning") == "reflex"
     assert ui_improve.tier("straggler", "advisory") == "finish"
-    rows = [{"source": "detect", "tier": "reflex", "rule": "r", "what": "w", "where": "s", "widths": [1440]},
+    rows = [{"source": "detect", "tier": "reflex", "rule": "r", "what": "w", "where": "s", "widths": [1920]},
             {"source": "detect", "tier": "reflex", "rule": "r", "what": "w", "where": "s", "widths": [375]},
             {"source": "page", "tier": "floor", "what": "overflow", "widths": [320]}]
-    assert ui_improve.merged(rows) == [rows[2], {**rows[0], "widths": [375, 1440]}]
+    assert ui_improve.merged(rows) == [rows[2], {**rows[0], "widths": [375, 1920]}]
 
 
 def test_detect_reads_findings_from_exit_2_and_stops_on_a_scan_that_failed(tmp_path):
@@ -98,7 +98,7 @@ def test_detect_reads_findings_from_exit_2_and_stops_on_a_scan_that_failed(tmp_p
         with ran(2, json.dumps(found)) as run:
             got = ui_improve.detected(tmp_path, "http://127.0.0.1:1/", 375)
         argv, env = run.call_args.args[0], run.call_args.kwargs["env"]
-        assert ui_improve.IMPECCABLE in argv and argv[argv.index("--viewport") + 1] == "375x800"
+        assert ui_improve.IMPECCABLE in argv and argv[argv.index("--viewport") + 1] == "375x1080"
         assert env["DO_NOT_TRACK"] == "1"
         assert got == [{"source": "detect", "tier": "reflex", "rule": "gradient-text", "name": "Gradient text",
                         "what": "d", "where": "s", "widths": [375]}]
@@ -182,7 +182,7 @@ def test_a_repositorys_shots_are_served_to_it_and_to_no_other(tmp_path):
     other.mkdir()
     png = b"\x89PNG\r\n\x1a\n"
     runs = tmp_path / "runs"
-    shot = runs / repo.name / "r1" / "shots" / "1-1440.png"
+    shot = runs / repo.name / "r1" / "shots" / "1-1920.png"
     shot.parent.mkdir(parents=True)
     shot.write_bytes(png)
     web = client()
@@ -364,7 +364,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         assert "testid:go · text:Search" in text   # the controls the actions are named by
         return ('```ui-critique\n{"composition": [{"screen": "Orders", "wrong": true, "label": "c", "why": "y", '
                 '"actions": [{"do": "search", "keys": ["testid:go"]}]}], '
-                '"findings": [{"screen": "Orders", "width": 1440, "tier": "reflex", "label": "l", "what": "w", '
+                '"findings": [{"screen": "Orders", "width": 1920, "tier": "reflex", "label": "l", "what": "w", '
                 '"fix": "f"}]}\n```')
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
@@ -392,7 +392,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
             run = ui_steps.previewed(w, run)
         assert run["phase"] == "confirm" and run["state"] == "waiting" and run["previews"]["fault"] == ""
         orders, shown_band, broken = run["previews"]["screens"]
-        assert orders["findings"] == [{**side, "widths": [375, 1440]}] and shown_band["findings"] == [{**side, "widths": [400]}]
+        assert orders["findings"] == [{**side, "widths": [375, 1920]}] and shown_band["findings"] == [{**side, "widths": [400]}]
         assert ui_improve.Path(orders["picture"]).is_file() and "picture" not in broken
         assert "`Broken` 의 준비 단계가 실패했다" in broken["fault"] and broken["fault"].endswith("— nope")
         header = ui_improve.Path(shown_band["picture"]).read_bytes()[16:24]   # the PNG's IHDR width and height
@@ -423,7 +423,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
             **run["candidates"], "depth": "recompose"}, screens=[{**screen, "findings": []}]))
         assert run["phase"] == "identity" and (tmp_path / "wt" / "run-0001").exists()
         ui_improve.removed(repo, "run-0001")
-    assert [len(images) for images in sent] == [2, 2]   # 1440 and 375
+    assert [len(images) for images in sent] == [2, 2]   # 1920 and 375
     assert any(f["source"] == "critic" and f["label"] == "l" for f in run["screens"][0]["findings"])
     assert run["screens"][0]["composition"] == {"wrong": True, "label": "c", "why": "y",
                                                 "actions": [{"id": 1, "do": "search", "keys": ["testid:go"]}]}
@@ -673,3 +673,22 @@ def test_a_stop_during_the_last_preview_stops_the_run_rather_than_waiting_at_the
     assert got["state"] == "stopped" and got["stopped"]["reason"] == ("restart" if restart else "cancelled")
     assert got["stopped"]["detail"] == ("서버가 다시 시작됐다 — [재개] 로 잇는다" if restart else "사람이 멈췄다")
     assert removed.called is not restart
+
+
+def test_removing_a_run_cleans_bare_mockup_worktrees_and_leaves_other_runs(tmp_path):
+    from main import ui_live
+
+    home = tmp_path / "trees"
+    home.mkdir()
+    paths = [home / name for name in ("ui-cand-run-0001-1", "ui-mock-run-0001-1", "ui-mock-run-0001-2")]
+    other = home / "ui-mock-run-0002-1"
+    for path in [*paths, other]:
+        path.mkdir()
+    base = home / "base-run-0001"
+    with patch.object(ui_improve, "worktree_home", return_value=home), \
+         patch.object(ui_improve, "place", return_value=base), patch.object(ui_improve, "dropped") as dropped, \
+         patch.object(ui_live, "stop") as stop:
+        ui_improve.removed(tmp_path, "run-0001")
+    stop.assert_called_once_with("run-0001")
+    assert {entry.args[1] for entry in dropped.call_args_list} == {base, *paths}
+    assert other not in {entry.args[1] for entry in dropped.call_args_list} and other.is_dir()

@@ -1,5 +1,7 @@
 ## PC guide (1024 px and wider)
 
+Primary target viewport: 1920 × 1080 (16:9 widescreen desktop canvas), responsive across 1024px+.
+
 A PC screen is read at a desk with a pointer and a keyboard, at arm's length,
 often beside other windows. Design it for that, not as a phone screen
 stretched wide.

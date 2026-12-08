@@ -59,16 +59,16 @@ def test_fates_name_what_a_round_dropped_and_folded():
                {"id": 3, "do": "Export", "keys": ["text:Export"]}, {"id": 4, "do": "Save", "keys": ["id:save"]}]
     shown = {"elements": [[["name:q"], True], [["text:Export"], False], [["id:save"], True]], "text": ["a"]}
     phone = {"elements": [[["name:q"], True], [["text:Export"], False], [["id:save"], False]], "text": ["a"]}
-    before = {"1440": {"text": ["a", "b", "c"]}}
-    got = ui_refine.fates(actions, [{"action": 2, "opener": "label:Menu"}], before, {"1440": shown, "375": phone})
+    before = {"1920": {"text": ["a", "b", "c"]}}
+    got = ui_refine.fates(actions, [{"action": 2, "opener": "label:Menu"}], before, {"1920": shown, "375": phone})
     # Sign out is on neither width; search is named folded; export is hidden at both; save is hidden on the phone.
     assert got == {"dropped": ["Sign out"], "folded": ["Search", "Export", "Save"], "lines": 2}
     # Sign out mounted only once the menu is clicked: folded, not dropped.
     reached = {**shown, "reached": {"label:Menu": ["href:/out", "text:Sign out"]}}
     assert ui_refine.fates(actions[:1], [{"action": 1, "opener": "label:Menu"}], before,
-                           {"1440": reached, "375": {**phone, "reached": reached["reached"]}})["folded"] == ["Sign out"]
+                           {"1920": reached, "375": {**phone, "reached": reached["reached"]}})["folded"] == ["Sign out"]
     screens = [{"name": "Home", "composition": {"actions": actions}}]
-    after = {"Home": ({}, [], {"1440": shown, "375": phone})}
+    after = {"Home": ({}, [], {"1920": shown, "375": phone})}
     assert ui_refine.fated(screens, {"marks": {}}, [], {"Home": before}, after)["Home"]["dropped"] == ["Sign out"]
     assert ui_refine.fated(screens, {}, [], {"Home": before}, after) == {}   # a run from before the marks
 

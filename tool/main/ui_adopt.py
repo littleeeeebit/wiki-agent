@@ -15,6 +15,7 @@ its revert is another ordinary task, starting at a commit that reverts the merge
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 from pathlib import Path
 
@@ -67,6 +68,41 @@ def landing(repo: Path, run: dict, item: dict):
     return lambda gate: specs.fields(repo, block, gate, strict=False)   # files the candidate added are not in the checkout
 
 
+def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
+    screens = ui_candidates.screens_of(run)
+    contract = ui_candidates.held_each({}, run, screens)
+    previous = landing(repo, run, item)
+    def fields(gate):
+        result = previous(gate)
+        result["goal"] = (f"Port the approved [화면 개선] HTML mockup design for {named(screens)} into the actual "
+                          "frontend source, faithfully matching the 1920×1080 PC and 375×812 phone responsive layouts. "
+                          "Read the finalized HTML files and screenshots: " + ", ".join(artifacts) + ". "
+                          "Preserve real data, state, API wiring, routes, data-testid attributes, test-queried "
+                          "selectors, terms and consent text/links. Keep required actions visible and hide actions "
+                          "reachable through interactive openers. Run the repository gate and open the pull request.\n"
+                          + contract)
+        result["out"] = ["Backend data models and API contracts, unless a pure UI markup/style change requires minor prop wiring",
+                         "Hardcoding static mockup sample strings in place of live state/API data, or committing files from raw/ui/runs into git",
+                         "Another open-ended redesign: match the approved HTML mockup faithfully"]
+        result["decisions"].append({"what": contract, "why": "Approved action contract; preserve live wiring and queried selectors", "rejected": ""})
+        return result
+    return fields
+
+
+def adopted_mockups(repo: Path, run: dict, item: dict) -> list[str]:
+    folder = ui_improve.folder_of(repo.name, run["id"]) / "adopted"
+    folder.mkdir(parents=True, exist_ok=True)
+    out = []
+    for idx, screen in enumerate(ui_candidates.screens_of(run), 1):
+        view = ui_candidates.views(item, ui_candidates.screens_of(run))[screen["name"]]
+        html = (item.get("mockups") or {}).get(screen["name"]) or view["mockup"]
+        for src, dst in [(html, folder / f"{idx}-{specs.slugged(screen['name']) or 'screen'}.html"),
+                         *[(view["shots"][str(w)], folder / f"{idx}-{w}.png") for w in ui_improve.SEEN]]:
+            shutil.copyfile(src, dst)
+            out.append(str(dst))
+    return out
+
+
 def owned(repo: Path, rid: str, cid: int) -> tuple[dict, dict]:
     """`ui_candidates.finished`, its stale-base refusal first; under `_files` again for the caller to act on."""
 
@@ -84,6 +120,8 @@ def adopt(rid: str, cid: int) -> dict:
 
     repo = current_repo()
     run, item = owned(repo, rid, cid)
+    if item.get("variants"):
+        raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 적용한다")
     ui_live.stop(rid, cid)   # its worktree holds the branch the task replaces
     screens = ui_candidates.screens_of(run)
     paths = [s["path"] for s in screens]
@@ -94,13 +132,23 @@ def adopt(rid: str, cid: int) -> dict:
         if task := active(repo, paths):
             raise HTTPException(409, f"이 화면은 채택한 개선 `{task}` 이 아직 머지되지 않았다 — 그 작업이 끝난 뒤 채택한다")
         try:
-            sid = release_repair.pinned(repo, name, item["commit"], landing(repo, run, item), source,
-                                        run.get("branch") or "main", start_head=run["base"])
+            branch = run.get("branch") or "main"
+            if item.get("mockups") or not item.get("commit"):
+                artifacts = adopted_mockups(repo, run, item)
+                specs.sh(["git", "fetch", "-q", "origin", branch], repo, 120)
+                tip = next((out.stdout.strip() for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}")
+                            if not (out := specs.sh(["git", "rev-parse", "--verify", "--quiet", ref], repo, 30)).returncode), run["base"])
+                sid = release_repair.pinned(repo, name, tip, landing_mockup(repo, run, item, artifacts), source,
+                                            branch, start_head=tip)
+            else:
+                sid = release_repair.pinned(repo, name, item["commit"], landing(repo, run, item), source,
+                                            branch, start_head=run["base"])
         except release_repair.Started as exc:   # the task is there, waiting in its worktree for the person
             sid, fault = exc.task, str(exc)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-    specs.sh(["git", "branch", "-D", ui_candidates.branch_of(rid, item)], repo, 30)
+    if item.get("branch"):
+        specs.sh(["git", "branch", "-D", item["branch"]], repo, 30)
     with ui_improve._files:
         run = ui_improve.load(repo.name, rid)
         run = ui_improve.update(repo.name, rid, candidates={**run["candidates"], "adopted": {"id": cid, "task": sid}})
@@ -122,6 +170,12 @@ def restore(rid: str, cid: int, body: Back) -> dict:
             raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 돌아간다")
         if not item.get("since", 0) <= body.round < len(rounds) - 1:
             raise HTTPException(400, "지금 기준 위의 지난 회차로만 돌아간다")
+        if not item.get("commit"):
+            request = {"text": f"{body.round}회차로 돌아간다", "pins": [], "back": body.round}
+            back = {**rounds[body.round], "n": len(rounds), "request": request}
+            restored = {**item, **back, "rounds": [*rounds, back], "state": "done", "problems": []}
+            return ui_improve.update(repo.name, rid, candidates={**run["candidates"], "items": [
+                restored if i["id"] == cid else i for i in run["candidates"]["items"]]})
         item = {**item, "state": "restore", "from": item["commit"], "problems": [],
                 "request": {"text": f"{body.round}회차로 돌아간다", "pins": [], "back": body.round}}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
@@ -138,7 +192,8 @@ def drop(rid: str, cid: int) -> dict:
     ui_live.stop(rid, cid)   # its worktree holds the branch
     with ui_improve._files:
         run, item = ui_candidates.finished(repo, rid, cid)
-        specs.sh(["git", "branch", "-D", ui_candidates.branch_of(rid, item)], repo, 30)
+        if item.get("branch"):
+            specs.sh(["git", "branch", "-D", item["branch"]], repo, 30)
         c = run["candidates"]
         return ui_improve.update(repo.name, rid, candidates={   # a dropped pick goes back to comparing
             **c, "focus": None if c.get("focus") == cid else c.get("focus"),

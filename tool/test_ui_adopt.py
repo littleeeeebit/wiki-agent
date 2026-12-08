@@ -38,6 +38,7 @@ def stood(tmp_path, repo, turn, *routes):
         stack.enter_context(patch.object(ui_improve, "detected", return_value=[]))
         stack.enter_context(patch.object(ui_improve.refactor, "turn", side_effect=turn))
         stack.enter_context(patch.object(ui_improve, "launch"))
+        stack.enter_context(patch.dict(ui_improve.PHASES, build=ui_candidates.legacy_built))
         for module in (query, ui_candidates, *routes):
             stack.enter_context(patch.object(module, "current_repo", return_value=repo))
         yield
