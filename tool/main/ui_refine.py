@@ -141,7 +141,8 @@ def take_of(take: Take, repo: Path, run: dict, cid: int) -> dict:
     """One part of another built candidate, for this one's next round: the person's words for it, that candidate's
     summary, its change from the base and its PC and phone pictures."""
 
-    from . import refactor, ui_candidates
+    from . import ui_candidates
+    from .ui_mockups import source_text
 
     other = next((i for i in run["candidates"]["items"] if i["id"] == take.source), None)
     if take.source == cid or other is None or other["state"] != "done":
@@ -151,7 +152,7 @@ def take_of(take: Take, repo: Path, run: dict, cid: int) -> dict:
     shots = [v["shots"][str(width)] for v in ui_candidates.views(other, ui_candidates.screens_of(run)).values()
              for width in ui_improve.SEEN]
     return {"source": other["id"], "part": take.part.strip(), "summary": other.get("summary", ""), "shots": shots,
-            "diff": refactor.git(repo, "diff", run["base"], other["commit"])[:DIFF]}
+            "diff": source_text(repo, run, other)}
 
 
 def taken(request: dict) -> str:
@@ -161,7 +162,7 @@ def taken(request: dict) -> str:
         return ""
     return (f"\n\nBring in from candidate {t['source']} only this part: {t['part']}. Keep the rest of this candidate "
             f"as it is, and fit the part into it. That candidate, its pictures attached last: {t['summary']}\n\n"
-            f"Its change from the base:\n\n```diff\n{t['diff']}\n```")
+            f"Its design/source:\n\n````\n{t['diff']}\n````")
 
 
 @ui_improve.router.get("/api/ui/runs/{rid}/element")

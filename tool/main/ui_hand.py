@@ -17,7 +17,8 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from . import refactor, ui_candidates, ui_improve, ui_refine
+from . import ui_candidates, ui_improve
+from .ui_mockups import source_text
 from .query import current_repo
 
 REFERENCES = 4   # a concept's reference pages, the person's included
@@ -116,8 +117,8 @@ def mix(rid: str, body: Mix) -> dict:
         brief = (f"Mix candidates {both[0]['id']} and {both[1]['id']} into one: keep what each does best for the "
                  "purpose and leave out what fights the other — one composition, not the two side by side. "
                  + " ".join(f"Candidate {i['id']} ({ui_candidates.took(i)}): {i.get('summary', '')}" for i in both))
-        diffs = "".join(f"\n\nCandidate {i['id']}'s change from the base:\n\n```diff\n"
-                        f"{refactor.git(repo, 'diff', run['base'], i['commit'])[:ui_refine.DIFF]}\n```" for i in both)
+        diffs = "".join(f"\n\nCandidate {i['id']}'s design/source:\n\n````\n"
+                        f"{source_text(repo, run, i)}\n````" for i in both)
         item = {"id": len(c["items"]) + 1, "preset": "mix", "mix": body.ids, "brief": brief, "diffs": diffs,
                 "state": "queued", "repairs": 0}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,   # back to comparing

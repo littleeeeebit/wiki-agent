@@ -1,15 +1,4 @@
-"""ui_improve — the `[화면 개선]` diagnosis, step 1 of `docs/plans/ui-improve/0-overview.md`.
-
-A run reads one repository at one base commit and changes nothing in it: a read-only turn proposes the screen
-profile, the person confirms it, the server starts the app from a detached worktree of the base commit and shoots
-every route at Hallmark's eight widths, records what each page carries (the kept record a later candidate is held
-to), runs `impeccable detect` against each page, and a read-only critic judges the shots. Findings land in
-Hallmark's three tiers.
-
-The record is `raw/ui/runs/<repo>/<rid>.json`, its pictures and kept record beside it in `<rid>/`. A worker drives
-a run through read-only turns as the refactoring survey's does (`refactor.turn`); a restart stops a running run and
-`[재개]` continues from its phase.
-"""
+"""Read-only real-app diagnosis and resumable UI improvement workers; records live under raw/ui/runs."""
 
 from __future__ import annotations
 
@@ -19,7 +8,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -33,16 +21,19 @@ import improvement
 from common import process, worktree_home
 from common.paths import RAW
 
-from . import oneshot_look, refactor, refactor_api, refactor_survey, runtime, specs
+from . import oneshot_look, refactor, refactor_api, refactor_survey, specs
+from . import runtime as runtime
 from .query import ROOT, _lock, current_repo
 from .ui_verification import Shots as Shots
+from .ui_worker import Worker as Worker
 
 RUNS = RAW / "ui" / "runs"
 CARGO = RAW / "ui" / "cargo"   # one Cargo build folder per project and workspace, shared by its worktrees
 REQUEST = refactor.REQUEST
 WIDTHS = (320, 375, 414, 768, 1024, 1280, 1440, 1920)   # Hallmark's `sloplint-render.mjs`
-HEIGHT = 800
-SEEN = (1440, 375)   # the widths the critic sees: a desktop page and a phone
+HEIGHT = 1080
+PHONE_HEIGHT = 812
+SEEN = (1920, 375)   # the widths the critic sees: a desktop page and a phone
 KEPT_AT = 1280       # the width whose record the screen counts
 MAX_IMAGES = 24
 MAX_ROUTES = 12
@@ -96,22 +87,6 @@ def update(repo: str, rid: str, **fields) -> dict:
 
 def listing(repo: str) -> list[dict]:
     return refactor.listing(repo, RUNS)
-
-
-class Worker(refactor.Worker):
-    """The refactoring survey's worker, `refactor.turn`, `drive` and `launch` included, on this module's records,
-    phases and workers."""
-
-    home = sys.modules[__name__]
-    area = "ui_improve"
-    busy = "이 진단은 이미 돌고 있다"
-
-    def admit(self, run: dict) -> None:
-        pass
-
-    def ended(self, stop: refactor.Stop) -> None:
-        if stop.reason == "cancelled" and not runtime.stopping.is_set():
-            removed(self.repo, self.rid)   # a person's stop; after a restart the worktree waits for `[재개]`
 
 
 # -- Shapes --------------------------------------------------------------------
@@ -276,10 +251,9 @@ def picked(run: dict) -> list[str]:
 
 
 def viewport(route: dict, width: int) -> tuple[int, int]:
-    """The page's size: a window its host sizes (`size`, a subtitle band, say) is that size at every width, as
-    the host shows it; any other is `width` by `HEIGHT`."""
+    """Host window dimensions, or the PC/phone viewport for this width."""
 
-    return tuple(route["size"]) if route.get("size") else (width, HEIGHT)
+    return tuple(route["size"]) if route.get("size") else (width, PHONE_HEIGHT if width < 768 else HEIGHT)
 
 
 def shoot(browser, url: str, route: dict, width: int, picture: Path | None, reach=None) -> tuple[dict, list[str], bool]:
@@ -481,12 +455,13 @@ def removed(repo: Path, rid: str) -> None:
     from . import ui_live   # it reads this module's records
 
     ui_live.stop(rid)
-    for path in [place(repo, rid), *worktree_home(repo).glob(f"ui-cand-{rid}-*")]:
+    for path in [place(repo, rid), *worktree_home(repo).glob(f"ui-cand-{rid}-*"),
+                 *worktree_home(repo).glob(f"ui-mock-{rid}-*")]:
         dropped(repo, path)
 
 
 def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = (), where: Path | None = None,
-          system: str = SYSTEM, **write):
+          system: str = SYSTEM, whole: bool = False, **write):
     """One turn and its block, shaped; a refused block goes back once with the reason. Read-only in the base
     worktree, unless `where` and `write` (`refactor.turn`'s) name a candidate's."""
 
@@ -494,11 +469,15 @@ def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: 
     w.phase = phase
     said = refactor.turn(w, run, text, system, path, images, **write)
     try:
-        return shape(refactor.fenced(tag, said))
+        return shape(said if whole else refactor.fenced(tag, said))
     except ValueError as exc:
-        again = refactor_survey.REPAIR.format(tag=tag, reason=exc, block=refactor.block(tag, said))
+        if whole:
+            again = text + f"\n\nYour previous output was invalid: {exc}. Return all HTML/patch fences and metadata.\n" + said
+        else:
+            again = refactor_survey.REPAIR.format(tag=tag, reason=exc, block=refactor.block(tag, said))
     w.phase = f"{phase}:repair"
-    return shape(refactor.fenced(tag, refactor.turn(w, run, again, system, path, images, **write)))
+    said = refactor.turn(w, run, again, system, path, images, **write)
+    return shape(said if whole else refactor.fenced(tag, said))
 
 
 PROFILE_PROMPT = (

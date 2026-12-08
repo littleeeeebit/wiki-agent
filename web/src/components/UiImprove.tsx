@@ -265,7 +265,7 @@ function ScreensStage({ run, t, working, onAct }: {
       <div className={card}><div className={heading}>진단 대상 ({names.length}개)</div>
         <div className="mt-2 grid grid-cols-2 gap-3">{names.map((n, i) => <div key={n} className="min-w-0">
           <div className="mb-1 truncate text-muted-foreground">{t(n)}</div>
-          <ShotButton group={group} index={i} width={PC} className="max-h-40" /></div>)}</div></div>
+          <ShotButton group={group} index={i} width={PC} size={run.proposed?.routes.find((r) => r.name === n)?.size} /></div>)}</div></div>
     </div>
   }
   // Finding the screens: the commit, the model's proposal, then each proposed screen shot as it is.
@@ -342,7 +342,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         const p = shown(r.name)
         const on = screens.includes(r.name)
         return <div key={r.name} className={cn(card, 'flex min-w-0 flex-col gap-2 p-3', on && 'border-primary ring-1 ring-primary')}>
-          <ShotButton group={group} index={i} width={r.size ? PC : width} className="h-64">
+          <ShotButton group={group} index={i} width={r.size ? PC : width} size={r.size}>
             {p?.fault ? <ProblemNote problems={[`찍지 못했다 — ${t(p.fault)}`]} className="text-left text-destructive" /> : '찍은 그림이 없다'}
           </ShotButton>
           <label className="flex min-w-0 cursor-pointer items-center gap-2">

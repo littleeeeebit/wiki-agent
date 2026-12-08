@@ -1,5 +1,7 @@
 ## Phone guide (below 768 px)
 
+Primary target viewport: 375 × 812.
+
 A phone screen is held in one hand and used with a thumb, in short visits.
 Design it for that, not as the PC layout squeezed narrow.
 

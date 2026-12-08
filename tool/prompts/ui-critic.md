@@ -17,7 +17,7 @@ purpose does not use, or is one layout scaled between PC and phone instead of
 two. Say so plainly; a screen whose details are all fixed can still be wrong
 as a whole.
 
-The PC and phone guides below are the standard for the shots at 1440 px and
+The PC and phone guides below are the standard for the shots at 1920 px and
 375 px respectively.
 
 ## Tiers

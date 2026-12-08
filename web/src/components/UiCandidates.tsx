@@ -24,8 +24,8 @@ export const asked = (r: Request) => [r.take && `후보 ${letter(r.take.source)}
 // `views`: each picked screen as the candidate left it; one from before several screens has only the top `shots`.
 // `fates` (`tool/main/ui_refine.py`): the actions it dropped and folded, and the lines of text it left out.
 export type Fates = { dropped: string[]; folded: string[]; lines: number }
-type View = { shots: Record<string, string>; findings: Finding[]; fates?: Fates }
-type Round = { n: number; commit: string; summary: string; label?: string; answers: number[]; request: Request | null
+type View = { shots: Record<string, string>; findings: Finding[]; fates?: Fates; mockup?: string }
+export type Round = { n: number; commit?: string; mockups?: Record<string, string>; summary: string; label?: string; answers: number[]; request: Request | null
   shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[]; views?: Record<string, View> }
 // A composition concept: its idea, its PC and phone layouts, and the original pages it draws on, shot by the server.
 export type Concept = { name: string; label: string; line: string; pc: string; phone: string
@@ -33,7 +33,7 @@ export type Concept = { name: string; label: string; line: string; pc: string; p
 export type Item = { id: number; preset: string; brief: string; concept?: Concept
   state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped'
   repairs: number; commit?: string; branch?: string; summary?: string; label?: string; aim?: string
-  answers?: number[]; problems?: string[]
+  answers?: number[]; problems?: string[]; mockups?: Record<string, string>
   shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
   request?: Request; rounds?: Round[]; since?: number; variants?: Variants | null; views?: Record<string, View>
   mix?: number[] }   // `mix`: built from these two candidates
@@ -266,7 +266,7 @@ export function ConceptCard({ concept, title, t }: { concept: Concept; title: Re
       <dt className="text-faint">PC</dt><dd>{t(concept.pc)}</dd><dt className="text-faint">휴대폰</dt><dd>{t(concept.phone)}</dd></dl>
     {concept.references.length > 0 && <div className="mt-3 grid grid-cols-2 gap-3">{concept.references.map((r, i) =>
       <div key={r.url} className="min-w-0">
-        <ShotButton group={group} index={i} width={PC} className="h-32">
+        <ShotButton group={group} index={i} width={PC}>
           {r.fault ? <ProblemNote problems={[`찍지 못했다 — ${r.fault}`]} className="text-left text-destructive" /> : undefined}
         </ShotButton>
         <a href={r.url} target="_blank" rel="noreferrer" className="mt-1 block truncate font-semibold hover:underline">{site(r.url)}</a>
@@ -343,7 +343,7 @@ function Apply({ run, item, screens, working, onAct, t, onOpen }: {
       <div className={heading}>적용 전 · 후</div>
       <div className="mt-2 grid grid-cols-2 gap-3">{group.map((_, i) => <div key={i} className="min-w-0">
         <div className="mb-1 text-muted-foreground">{i ? `후${last ? ` · ${last.n}회차` : ''}` : '전'}</div>
-        <ShotButton group={group} index={i} width={PC} className="max-h-48" /></div>)}</div>
+        <ShotButton group={group} index={i} width={PC} size={screen.size} /></div>)}</div>
       <p className="mt-3 text-muted-foreground">바뀐 정도 {measured(share)}{view?.fates && ` · 뺌 ${view.fates.dropped.length} · 접음 ${view.fates.folded.length}`}</p>
     </div>
   </div>

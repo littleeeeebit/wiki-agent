@@ -4,9 +4,9 @@ import { Menu, entry } from '@/components/UiCompare'
 import { ProblemNote, Progress, Seg, Spinner, card, heading } from '@/components/UiKit'
 import type { Found } from '@/lib/uiDiff'
 import type { Live } from '@/lib/uiLive'
+import { frameSize } from '@/components/UiRatio'
 import { cn } from '@/lib/utils'
 
-const VIEWPORT = 900   // the frame's height in the app's own pixels, before it is scaled to the card
 // `tool/main/ui_candidates.py` MOVES: the directions a picked element's variants take.
 const MOVES: Record<string, string> = { quieter: '차분하게', bolder: '과감하게', distill: '덜어내기', typeset: '조판 다듬기',
   move: '자리 옮기기' }
@@ -15,7 +15,7 @@ const MOVES: Record<string, string> = { quieter: '차분하게', bolder: '과감
 // more: `selector` finds the whole run of like elements it sits in.
 export type Element = { tag: string; selector: string; text: string; html: string; count?: number }
 export type Variants = { element: Element; move: string; text: string; shown: number | null
-  items: { k: number; commit: string; summary: string; label?: string }[] }
+  items: { k: number; commit?: string; mockup?: string; summary: string; label?: string }[] }
 
 /** The running screen beside before: right-click an element in it for three variants of it, or to put it in the
  * next round's request; the variants show in the frame as each is picked, and one is accepted as the next round. */
@@ -30,8 +30,6 @@ export function LiveView({ live, width, size, before, variants, making, working,
   const frame = useRef<HTMLIFrameElement>(null)
   const [element, setElement] = useState<(Found & { whole?: boolean }) | null>(null)
   const [menu, setMenu] = useState<{ found: Found; at: { x: number; y: number } } | null>(null)
-  const [move, setMove] = useState('quieter')
-  const [note, setNote] = useState('')
   useEffect(() => {
     const heard = (e: MessageEvent) => {
       const at = frame.current
@@ -49,21 +47,65 @@ export function LiveView({ live, width, size, before, variants, making, working,
     className="min-w-0 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12.5px] text-destructive">
     {live.state === 'refused' ? '이 앱은 다른 화면 안에 띄우는 것을 막는다 — 그림으로 고친다'
       : <ProblemNote problems={[`띄우지 못했다 — ${live.detail ?? ''}`]} />}</div>
-  const ready = (variants?.items.length ?? 0) >= 3
   const busy = !!variants || making
   const phone = (size?.[0] ?? width) < 800
-  const picked = variants?.element ?? element
-  const count = variants ? variants.element.count ?? 0 : element?.whole ? element.run?.count ?? 0 : 0
   // Narrow, the panels go under the two pictures; wide, they stand beside them.
   return <div className={cn('grid items-start gap-4', phone ? 'grid-cols-[160px_minmax(0,320px)] @4xl:grid-cols-[160px_320px_minmax(0,1fr)]'
     : 'grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)] @4xl:grid-cols-[minmax(0,0.8fr)_minmax(0,2.2fr)_minmax(300px,1.3fr)]')}>
     <div className="min-w-0"><div className="mb-1 text-muted-foreground">전 (참고)</div>{before}</div>
     <div className="min-w-0"><div className="mb-1 text-muted-foreground">실시간 화면</div>
       {live.state === 'ready' && live.url
-        ? <Frame url={live.url} width={size?.[0] ?? width} height={size?.[1] ?? VIEWPORT} frame={frame} />
+        ? <Frame url={live.url} width={frameSize(width, size)[0]} height={frameSize(width, size)[1]} frame={frame} />
         : <div className="flex h-96 items-center justify-center gap-2 rounded-md border border-border bg-gradient-to-br from-secondary to-background text-muted-foreground">
           <Spinner />개발 서버 띄우는 중</div>}</div>
     <div className="col-span-2 min-w-0 space-y-3 @4xl:col-span-1">
+      <VariantPanel element={element} setElement={setElement} variants={variants} making={making}
+        working={working} act={act} t={t} next={next} />
+    </div>
+    {menu && <Menu at={menu.at} found={menu.found} close={() => setMenu(null)} items={[
+      ...(!busy && menu.found.run ? [entry('이 목록 전체를 세 가지로', `${menu.found.run.count}행`,
+        () => setElement({ ...menu.found, whole: true }))] : []),
+      ...(!busy ? [entry(menu.found.run ? '이 행만 세 가지로' : '이 요소를 세 가지로', '', () => setElement(menu.found))] : []),
+      ...(onRequest ? [entry('다음 회차 요청에 넣기', '', () => onRequest(menu.found))] : [])]} />}
+  </div>
+}
+
+export function Frame({ url, width, height, frame, sandbox = 'allow-scripts allow-same-origin allow-forms' }: {
+  url: string; width: number; height: number; frame: RefObject<HTMLIFrameElement | null>; sandbox?: string
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  const [scale, setScale] = useState(0)
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const seen = new ResizeObserver(() => setScale(el.clientWidth / width))
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [width])
+  return <figure className="m-0">
+    <div ref={box} className="relative overflow-hidden rounded-md border border-border bg-background"
+      style={{ aspectRatio: `${width} / ${height}` }}>
+      {/* Another origin, so its scripts never reach this page; the sandbox also keeps it from navigating it. */}
+      <iframe ref={frame} src={url} title={`실시간 화면 · ${width}px`} sandbox={sandbox}
+        className="absolute left-0 top-0 border-0"
+        style={{ width, height, transform: `scale(${scale})`, transformOrigin: '0 0' }} />
+    </div>
+  </figure>
+}
+
+export type VariantElement = Found & { whole?: boolean }
+
+export function VariantPanel({ element, setElement, variants, making, working, act, t, next }: {
+  element: VariantElement | null; setElement: (v: VariantElement | null) => void; variants?: Variants | null
+  making: boolean; working: boolean; act: (tail: string, body?: unknown) => void; t: (s: string) => string; next: number
+}) {
+  const [move, setMove] = useState('quieter')
+  const [note, setNote] = useState('')
+  const ready = (variants?.items.length ?? 0) >= 3
+  const busy = !!variants || making
+  const picked = variants?.element ?? element
+  const count = variants ? variants.element.count ?? 0 : element?.whole ? element.run?.count ?? 0 : 0
+  return <>
       <div className={cn(card, 'flex items-center gap-3')}>
         <div className="min-w-0 flex-1"><div className="text-faint">선택 대상</div>
           <div className="mt-0.5 truncate font-semibold">{!picked ? '실시간 화면에서 요소를 우클릭'
@@ -99,34 +141,5 @@ export function LiveView({ live, width, size, before, variants, making, working,
             onClick={() => act(`variants/${variants!.shown}/accept`)}>{variants!.shown ?? ''}번으로 {next}회차 확정</Btn>}
         </div>
       </div>}
-    </div>
-    {menu && <Menu at={menu.at} found={menu.found} close={() => setMenu(null)} items={[
-      ...(!busy && menu.found.run ? [entry('이 목록 전체를 세 가지로', `${menu.found.run.count}행`,
-        () => setElement({ ...menu.found, whole: true }))] : []),
-      ...(!busy ? [entry(menu.found.run ? '이 행만 세 가지로' : '이 요소를 세 가지로', '', () => setElement(menu.found))] : []),
-      ...(onRequest ? [entry('다음 회차 요청에 넣기', '', () => onRequest(menu.found))] : [])]} />}
-  </div>
-}
-
-function Frame({ url, width, height, frame }: {
-  url: string; width: number; height: number; frame: RefObject<HTMLIFrameElement | null>
-}) {
-  const box = useRef<HTMLDivElement>(null)
-  const [scale, setScale] = useState(0)
-  useEffect(() => {
-    const el = box.current
-    if (!el) return
-    const seen = new ResizeObserver(() => setScale(el.clientWidth / width))
-    seen.observe(el)
-    return () => seen.disconnect()
-  }, [width])
-  return <figure className="m-0">
-    <div ref={box} className="relative overflow-hidden rounded-md border border-border bg-background"
-      style={{ height: height * scale }}>
-      {/* Another origin, so its scripts never reach this page; the sandbox also keeps it from navigating it. */}
-      <iframe ref={frame} src={url} title={`실시간 화면 · ${width}px`} sandbox="allow-scripts allow-same-origin allow-forms"
-        className="absolute left-0 top-0 border-0"
-        style={{ width, height, transform: `scale(${scale})`, transformOrigin: '0 0' }} />
-    </div>
-  </figure>
+  </>
 }

@@ -1,8 +1,12 @@
 import { cn } from '@/lib/utils'
 
 /** The two ratios a person compares at; the server still shoots and checks every width. */
-export const RATIOS: [number, string][] = [[1440, 'PC'], [375, '휴대폰']]
+export const RATIOS: [number, string][] = [[1920, 'PC'], [375, '휴대폰']]
 export const PC = RATIOS[0][0]
+export const PC_HEIGHT = 1080
+export const PHONE_HEIGHT = 812
+export const frameSize = (width: number, size?: [number, number]): [number, number] =>
+  size ?? [width, width < 768 ? PHONE_HEIGHT : PC_HEIGHT]
 
 type Finding = { tier: string; widths: number[] }
 

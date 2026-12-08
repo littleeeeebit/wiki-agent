@@ -3,7 +3,7 @@ import { Btn } from '@/components/Modal'
 import { Said, letter, named, site, viewOf, type Fates, type Item } from '@/components/UiCandidates'
 import type { Run, Screen } from '@/components/UiImprove'
 import { ProblemNote, Progress, RatioSeg, Seg, ShotButton, Spinner, card, clock, heading, useGrace, useNow, type Shot } from '@/components/UiKit'
-import { PC } from '@/components/UiRatio'
+import { PC, frameSize } from '@/components/UiRatio'
 import { useChanged, useImage, type Found, type Target } from '@/lib/uiDiff'
 import { cn } from '@/lib/utils'
 
@@ -33,9 +33,9 @@ export function Making({ item, since }: { item: Item; since?: number }) {
   const now = useNow(since !== undefined)
   const coding = ['queued', 'revise', 'repair', 'restore', 'rebuild', 'variants'].includes(item.state)
   return <Progress rows={[
-    { label: item.state === 'repair' ? `다시 고치기 (${item.repairs}번째)` : '코드 고치기', state: coding ? 'now' : 'done',
+    { label: item.state === 'repair' ? `다시 고치기 (${item.repairs}번째)` : '목업 HTML 작성 중', state: coding ? 'now' : 'done',
       time: coding && since !== undefined ? clock(Math.max(0, now - since)) : undefined },
-    { label: '8개 폭 촬영 · 지킬 것 확인', state: coding ? 'wait' : 'now' }]} />
+    { label: '1920·375 미리보기 렌더링 중', state: coding ? 'wait' : 'now' }]} />
 }
 
 const ROWS = ['바뀐 정도', '뺀 것', '접은 것', '폭 검사', '할 수 있는 일']
@@ -63,7 +63,8 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
   const shares = useChanged(items.map((i) => [before, image(after(i)?.shots?.[String(width)])]))
   const group: Shot[] = [{ title: `지금 · ${t(screen.name)}`, shots: screen.shots },
     ...items.map((i) => ({ title: `후보 ${letter(i.id)} · ${t(named(i))}`, shots: after(i)?.shots ?? {} }))]
-  const tall = width === PC ? 'h-80' : 'h-[480px]'
+  const [fw, fh] = frameSize(width, screen.size)
+  const phone = !screen.size && fw < 768
   const total = screens.flatMap((s) => s.composition?.actions ?? []).length
   const found = screens.flatMap((s) => s.findings)   // the numbers a candidate answers run across every picked screen
   const nowBroken = broken(screen.findings)
@@ -81,13 +82,13 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
       {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
       {screens.length > 1 && <Seg label="고른 화면" value={at} onChange={setAt} options={screens.map((s, i) => [i, t(s.name)])} />}
     </div>
-    <div className="grid gap-x-4" style={{ gridTemplateColumns: `repeat(${items.length + 1}, minmax(0, 1fr))` }}>
+    <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @6xl:grid-cols-3">
       {column('now', false, <>
         <div className="flex min-w-0 items-start gap-2"><h3 className={cn(heading, 'min-w-0 flex-1 break-words')}>지금</h3>
           <span className="rounded bg-secondary px-1.5 text-[11.5px] text-muted-foreground">전</span></div>
         <div className="text-muted-foreground">{t(screen.name)}</div>
         <div className="font-mono text-[11.5px] text-faint">{run.base && `기준 커밋 ${run.base.slice(0, 10)}`}</div>
-        <ShotButton group={group} index={0} width={width} className={tall} />
+        <ShotButton group={group} index={0} width={width} size={screen.size} />
         {cell(ROWS[0], <span className="text-muted-foreground">기준 화면</span>)}{cell(ROWS[1], '—')}{cell(ROWS[2], '—')}
         {cell(ROWS[3], nowBroken.length ? <span className="text-destructive">✗ {nowBroken.map((w) => widthLink(w, 0, screen.shots))
           .flatMap((l, k) => k ? [' · ', l] : [l])}</span> : <span className="text-added">✓ 8개 폭 통과</span>)}
@@ -110,8 +111,8 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
           <div className="min-w-0"><Said line={t(i.label || i.concept?.label || '')} more={[i.summary ? t(i.summary) : '']} /></div>
           <div className="truncate text-muted-foreground">{i.concept?.references.length
             ? `참고: ${i.concept.references.map((x) => site(x.url)).join(' · ')}` : ''}</div>
-          {done ? <ShotButton group={group} index={k + 1} width={width} className={tall} />
-            : <div className={cn('flex min-w-0 flex-col overflow-y-auto overflow-x-hidden rounded-md bg-gradient-to-br from-secondary to-background px-4 py-3', tall)}>
+          {done ? <ShotButton group={group} index={k + 1} width={width} size={screen.size} />
+            : <div style={{ aspectRatio: `${fw} / ${fh}` }} className={cn('flex w-full min-w-0 flex-col overflow-y-auto overflow-x-hidden rounded-md bg-gradient-to-br from-secondary to-background px-4 py-3', phone && 'mx-auto max-w-[280px]')}>
               <div className="my-auto min-w-0 space-y-2">
                 <Making item={i} since={run.live?.since} />
                 {i.state === 'repair' && !!i.problems?.length && <ProblemNote problems={i.problems} className="text-[12px] text-wait" />}
@@ -122,7 +123,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
             {cell(ROWS[1], fates ? listed(fates.dropped, fates.lines ? `설명 ${fates.lines}줄` : '') : '—')}
             {cell(ROWS[2], fates ? listed(fates.folded) : '—')}
             {cell(ROWS[3], widths.length ? <span className="text-destructive">✗ {widths.map((w) => widthLink(w, k + 1, view?.shots ?? {}))
-              .flatMap((l, n) => n ? [' · ', l] : [l])}</span> : <span className="text-added">✓ 8개 폭 통과</span>)}
+              .flatMap((l, n) => n ? [' · ', l] : [l])}</span> : <span className="text-added">{i.mockups ? '✓ 1920 · 375 통과' : '✓ 8개 폭 통과'}</span>)}
             {cell(ROWS[4], r.all ? <span className={r.reached === r.all ? 'text-added' : 'text-destructive'}>
               {r.reached === r.all ? '✓' : '✗'} {r.reached}/{r.all} 닿음{r.hidden ? ` (숨김 ${r.hidden} 확인)` : ''}</span> : '—')}
           </> : ROWS.map((label) => <div key={label}>{cell(label, <span className="text-faint">—</span>)}</div>)}

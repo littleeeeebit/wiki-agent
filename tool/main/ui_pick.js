@@ -46,7 +46,12 @@
   addEventListener('contextmenu', (e) => {
     if (parent === window || !(e.target instanceof Element)) return
     e.preventDefault()
-    parent.postMessage({ type: 'ui-menu', ...described(e.target), x: e.clientX, y: e.clientY }, '*')
+    const doc = document.documentElement
+    const w = Math.max(1, innerWidth, doc ? doc.scrollWidth : 0)
+    const h = Math.max(1, innerHeight, doc ? doc.scrollHeight : 0)
+    parent.postMessage({ type: 'ui-menu', ...described(e.target), x: e.clientX, y: e.clientY,
+      px: Math.min(1, Math.max(0, (e.clientX + scrollX) / w)),
+      py: Math.min(1, Math.max(0, (e.clientY + scrollY) / h)) }, '*')
   }, true)
 
   addEventListener('message', (e) => {

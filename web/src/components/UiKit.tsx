@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Btn } from '@/components/Modal'
-import { RATIOS } from '@/components/UiRatio'
+import { RATIOS, frameSize } from '@/components/UiRatio'
 import { PictureRoot } from '@/lib/picture'
 import { cn } from '@/lib/utils'
 
@@ -118,22 +118,25 @@ const url = (repo: string, path: string) => `/api/image?${new URLSearchParams({ 
 
 /** A picture that is its own control: a click opens the group large, at this width, from this one. With `link`,
  * the control is that text instead of the picture, as a broken width's note opens its picture. */
-export function ShotButton({ group, index, width, className, children, link }: {
-  group: Shot[]; index: number; width: number; className?: string; children?: ReactNode; link?: ReactNode
+export function ShotButton({ group, index, width, size, className, children, link }: {
+  group: Shot[]; index: number; width: number; size?: [number, number]; className?: string; children?: ReactNode; link?: ReactNode
 }) {
   const repo = useContext(PictureRoot)
   const [open, setOpen] = useState(false)
+  const [fw, fh] = frameSize(width, size)
+  const phone = !size && fw < 768
+  const aspect = { aspectRatio: `${fw} / ${fh}` }
   const one = group[index]
   const src = one?.shots[String(width)] ?? Object.values(one?.shots ?? {}).find(Boolean)
   if (!repo || !src) return link ? <span>{link}</span>
-    : <div className={cn('flex min-w-0 flex-col overflow-y-auto overflow-x-hidden rounded-md bg-secondary p-4 text-center text-faint', className)}>
+    : <div style={aspect} className={cn('flex w-full min-w-0 flex-col overflow-y-auto overflow-x-hidden rounded-md bg-secondary p-4 text-center text-faint', phone && 'mx-auto max-w-[280px]', className)}>
       <div className="my-auto min-w-0 break-words [overflow-wrap:anywhere]">{children ?? '찍은 그림이 없다'}</div></div>
   return <>
     {link ? <button type="button" onClick={() => setOpen(true)} className={cn('underline underline-offset-2 hover:text-foreground', className)}>
       {link}</button>
       : <button type="button" aria-label={`${one.title}${one.sub ? ` · ${one.sub}` : ''} — 크게 보기`} onClick={() => setOpen(true)}
-        className={cn('block w-full cursor-zoom-in overflow-hidden rounded-md border border-border bg-background hover:border-primary/60 focus-visible:outline-2 focus-visible:outline-primary', className)}>
-        <img src={url(repo, src)} alt="" loading="lazy" className="block w-full object-contain object-top" />
+        style={aspect} className={cn('flex w-full items-start cursor-zoom-in overflow-hidden rounded-md border border-border bg-background hover:border-primary/60 focus-visible:outline-2 focus-visible:outline-primary', phone && 'mx-auto max-w-[280px]', className)}>
+        <img src={url(repo, src)} alt="" loading="lazy" className="block h-auto w-full" />
       </button>}
     {open && createPortal(<Lightbox repo={repo} group={group} start={index} width={width} close={() => setOpen(false)} />,
       document.body)}

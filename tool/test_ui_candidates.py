@@ -53,6 +53,358 @@ def test_two_concepts_differ_hold_the_purposes_and_a_candidate_answers_known_fin
     assert ui_candidates.depth_of("restyle") == "recompose" and ui_candidates.depth_of("full") == "fresh"
 
 
+def test_mockup_parser_requires_complete_screens_and_unique_patch_targets():
+    parse = ui_candidates.mockup_blocks
+    old = '<!doctype html><html><body><button id="save">Save</button></body></html>'
+    assert parse(f"```ui-mockup\n{old}\n```", ["Home"]) == {"Home": old}
+    patch_text = '```ui-patch:Home\n[{"target":"Save</button>","replacement":"Send</button>"}]\n```'
+    assert "Send</button>" in parse(patch_text, ["Home"], {"Home": old})["Home"]
+    for bad, names, previous in [("", ["Home"], None), ("```ui-mockup\nx\n```", ["Home"], None),
+                                  (f"```ui-mockup\n{old}\n```", ["Home", "Other"], None),
+                                  (patch_text, ["Home"], None), (patch_text, ["Home"], {"Home": "<html></html>"}),
+                                  ('```ui-patch\n[{"target":"", "replacement":"x"}]\n```', ["Home"], {"Home": old}),
+                                  ('```ui-patch\nnot JSON\n```', ["Home"], {"Home": old})]:
+        with pytest.raises(ValueError):
+            parse(bad, names, previous)
+
+
+@pytest.fixture
+def mockup_run(tmp_path, monkeypatch):
+    from main import ui_mockups, ui_adopt, ui_variants
+
+    repo = _repo(tmp_path)
+    head = ui_candidates.refactor.git(repo, "rev-parse", "HEAD")
+    screens = [{"name": name, "path": f"/{name.lower()}", "findings": [],
+                "shots": {str(w): str(tmp_path / f"{name}-{w}.png") for w in ui_improve.SEEN}} for name in ("Home", "Other")]
+    run = {"id": "mockup-001", "base": head, "created": 0, "phase": "build", "state": "running",
+           "role": dict(ui_improve.ROLE), "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
+           "screens": screens, "candidates": {"screens": [s["name"] for s in screens], "depth": "recompose",
+                                               "identity": "orders", "items": [
+                                                   {"id": n, "preset": "layout", "state": "queued", "repairs": 0}
+                                                   for n in (1, 2)]}}
+    monkeypatch.setattr(ui_improve, "RUNS", tmp_path / "mockups")
+    monkeypatch.setattr(ui_mockups, "worktree_home", lambda r: tmp_path / "bare")
+    for module in (ui_candidates, ui_adopt, ui_variants, ui_mockups):
+        monkeypatch.setattr(module, "current_repo", lambda: repo)
+    monkeypatch.setattr(ui_improve, "launch", Mock())
+    ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
+    ui_improve.improvement.atomic(ui_improve.folder_of(repo.name, run["id"]) / "kept.json", {
+        s["name"]: {str(w): {} for w in ui_improve.WIDTHS} for s in screens})
+    return repo, run, ui_improve.Worker(repo, run)
+
+
+MOCK_HTML = ('<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}button{min-height:44px}</style>'
+             '</head><body><h1>Orders</h1><button data-testid="save">Save</button></body></html>')
+
+
+def mockup_reply(names, html=MOCK_HTML):
+    return "\n".join(f"```ui-mockup:{name}\n{html}\n```" for name in names) + (
+        '\n```ui-candidate\n{"label":"Clear orders","summary":"Clear grouping","answers":[],"folded":[]}\n```')
+
+
+def test_html_candidates_run_in_parallel_without_installs_app_launches_or_repairs(mockup_run):
+    from main import ui_mockups
+
+    repo, run, worker = mockup_run
+    barrier = threading.Barrier(2)
+    def turn(child, run, text, system, where, images=(), **options):
+        assert options == {"write": False, "tools": "Read,Glob,Grep"}
+        child.budget.call()
+        child.budget.charge({"input_tokens": 5, "output_tokens": 7})
+        barrier.wait(timeout=15)
+        return mockup_reply(["Home", "Other"])
+    with patch.object(ui_candidates.refactor, "turn", side_effect=turn), \
+         patch.object(ui_improve, "installed", side_effect=AssertionError("No install copying")), \
+         patch.object(ui_improve, "opened", side_effect=AssertionError("No real app")), \
+         patch.object(ui_improve, "detected", side_effect=AssertionError("No detector")):
+        saved = ui_candidates.built(worker, run)
+    assert worker.budget.used["calls"] == 2 and worker.budget.used["tokens"] == 24
+    assert saved["spent"]["calls"] == 2 and saved["spent"]["tokens"] == 24
+    assert not list((repo.parent / "bare").glob("ui-mock-*"))
+    assert not any("ui-improve/" in b for b in ui_candidates.refactor.git(repo, "branch", "--list").splitlines())
+    for item in saved["candidates"]["items"]:
+        assert item["state"] == "done" and "commit" not in item and item["files"] == []
+        assert set(item["shots"]) == {"1920", "375"}
+        for width, height in ((1920, 1080), (375, 812)):
+            picture = ui_improve.Path(item["shots"][str(width)])
+            assert ui_refine.size_of(picture) == (width, height)
+            assert picture.with_suffix(".boxes.json").is_file()
+        assert ui_mockups.read_mockups(item) == {"Home": MOCK_HTML, "Other": MOCK_HTML}
+
+
+def test_mockup_revisions_are_localized_and_restore_and_drop_are_instant(mockup_run):
+    from main import ui_mockups, ui_adopt
+
+    repo, run, worker = mockup_run
+    item = {**run["candidates"]["items"][0], "summary": "initial", "label": "l", "answers": [], "folded": []}
+    _, item = ui_mockups.save_round(worker, run, item, {"Home": MOCK_HTML, "Other": MOCK_HTML})
+    untouched = item["views"]["Other"]["shots"]
+    run = ui_improve.update(repo.name, run["id"], state="done")
+    ui_candidates.revise(run["id"], 1, ui_candidates.Revision(targets=[ui_refine.Target(
+        tag="button", selector="[data-testid=save]", screen="Home", note="Send")]))
+    revision = ui_improve.load(repo.name, run["id"])
+    def turn(w, run, text, system, where, images=(), **options):
+        assert options == {"write": False, "tools": ""} and MOCK_HTML in text
+        assert images == ()
+        assert "Current screen `Other`" not in text
+        return ('```ui-patch:Home\n[{"target":"Save</button>","replacement":"Send</button>"}]\n```\n'
+                '```ui-candidate\n{"label":"Send","summary":"Send button","answers":[],"folded":[]}\n```')
+    # Only this item is pending; the fixture's second queued candidate is unrelated to this revision.
+    ui_improve.update(repo.name, run["id"], candidates={**revision["candidates"], "items": revision["candidates"]["items"][:1]})
+    with patch.object(ui_candidates.refactor, "turn", side_effect=turn):
+        saved = ui_candidates.built(worker, ui_improve.load(repo.name, run["id"]))
+    item = saved["candidates"]["items"][0]
+    assert item["views"]["Other"]["shots"] == untouched
+    assert "Send</button>" in ui_mockups.read_mockups(item)["Home"]
+    ui_improve.update(repo.name, run["id"], state="done")
+    ui_improve.launch.reset_mock()
+    restored = ui_adopt.restore(run["id"], 1, ui_adopt.Back(round=0))["candidates"]["items"][0]
+    assert restored["rounds"][-1]["n"] == 2 and ui_mockups.read_mockups(restored)["Home"] == MOCK_HTML
+    ui_improve.launch.assert_not_called()
+    with patch.object(ui_adopt.specs, "sh", side_effect=AssertionError("No git branch")):
+        assert ui_adopt.drop(run["id"], 1)["candidates"]["items"][0]["state"] == "dropped"
+
+
+@pytest.mark.parametrize("kind", ["new_pins", "drawn_pins", "take_only"])
+def test_mockup_revisions_attach_numbered_pins_before_taken_screenshots(mockup_run, kind):
+    from main import ui_mockups
+
+    repo, run, worker = mockup_run
+    item = {**run["candidates"]["items"][0], "summary": "initial", "label": "l", "answers": [], "folded": []}
+    run, item = ui_mockups.save_round(worker, run, item, {"Home": MOCK_HTML, "Other": MOCK_HTML})
+    source = [item["views"]["Other"]["shots"][str(width)] for width in ui_improve.SEEN]
+    request = {"text": "Keep the source button", "pins": [] if kind == "take_only" else [
+        {"side": "after", "width": 1920, "x": 0.25, "y": 0.2, "screen": "Home", "note": "This button"}],
+        "take": {"source": 2, "part": "the button", "summary": "Source design", "diff": MOCK_HTML, "shots": source}}
+    item = {**item, "state": "revise", "request": request}
+    if kind == "drawn_pins":
+        folder = ui_improve.folder_of(repo.name, run["id"]) / "candidates/1/1"
+        folder.mkdir(parents=True)
+        request["drawn"] = ui_candidates.drawn(worker, run["screens"], item, folder)
+    run = ui_improve.update(repo.name, run["id"], candidates={**run["candidates"], "items": [item]})
+
+    def turn(w, run, text, system, where, images=(), **options):
+        saved = ui_improve.load(repo.name, run["id"])["candidates"]["items"][0]["request"]
+        drawn = saved.get("drawn") or []
+        assert bool(drawn) == bool(request["pins"])
+        assert images == tuple(map(ui_improve.Path, [*drawn, *source]))
+        assert all(path.is_file() for path in images)
+        assert "its pictures attached last" in text and options == {"write": False, "tools": ""}
+        return mockup_reply(["Home", "Other"])
+
+    with patch.object(ui_candidates, "drawn", wraps=ui_candidates.drawn) as drawn, \
+         patch.object(ui_candidates.refactor, "turn", side_effect=turn):
+        saved = ui_candidates.built(worker, run)
+    assert drawn.call_count == (1 if kind == "new_pins" else 0)
+    assert saved["candidates"]["items"][0]["state"] == "done"
+
+
+def test_mockup_endpoint_restricts_paths_and_injects_picker(mockup_run, tmp_path):
+    from main import ui_mockups
+
+    repo, run, worker = mockup_run
+    item = {**run["candidates"]["items"][0], "summary": "s", "label": "l", "answers": []}
+    _, item = ui_mockups.save_round(worker, run, item, {"Home": MOCK_HTML, "Other": MOCK_HTML})
+    response = ui_mockups.mockup(run["id"], 1, screen="Home", pick=True)
+    assert b'/api/ui/pick.js' in response.body and response.headers["cache-control"] == "no-store"
+    assert "sandbox allow-scripts" in response.headers["content-security-policy"]
+    assert ui_mockups.mockup(run["id"], 1, screen="Other", round=0).body.decode() == MOCK_HTML
+    with pytest.raises(ui_candidates.HTTPException):
+        ui_mockups.mockup(run["id"], 1, screen="Missing")
+    outside = tmp_path / "outside.html"
+    outside.write_text(MOCK_HTML, encoding="utf-8")
+    ui_candidates.put(worker, run, item, mockups={"Home": str(outside)})
+    with pytest.raises(ui_candidates.HTTPException):
+        ui_mockups.mockup(run["id"], 1, screen="Home")
+    with pytest.raises(ui_candidates.HTTPException):
+        ui_mockups.mockup("../other", 1)
+
+
+def test_mockup_variants_switch_without_live_server_and_accept_carries_other_screens(mockup_run):
+    from main import ui_mockups, ui_variants
+
+    repo, run, worker = mockup_run
+    item = {**run["candidates"]["items"][0], "summary": "s", "label": "l", "answers": [], "folded": []}
+    _, item = ui_mockups.save_round(worker, run, item, {"Home": MOCK_HTML, "Other": MOCK_HTML})
+    run = ui_improve.update(repo.name, run["id"], state="done")
+    ui_variants.ask(run["id"], 1, ui_variants.Ask(element=ui_variants.Element(tag="button", selector="button"),
+                                                move="quieter", screen="Home"))
+    run = ui_improve.load(repo.name, run["id"])
+    item = run["candidates"]["items"][0]
+    def turn(w, run, text, system, where, images=(), **options):
+        assert options == {"write": False, "tools": ""}
+        k = re.search(r"Make variant (\d)", text)[1]
+        return mockup_reply(["Home"], MOCK_HTML.replace("Save</button>", f"Save {k}</button>"))
+    with patch.object(ui_candidates.refactor, "turn", side_effect=turn):
+        _, item = ui_variants.varied(worker, run, item, repo)
+    assert len(item["variants"]["items"]) == 3 and item["variants"]["shown"] == 1
+    ui_improve.update(repo.name, run["id"], state="done")
+    with patch.object(ui_variants.refactor, "git", side_effect=AssertionError("No checkout")):
+        shown = ui_variants.show(run["id"], 1, 3)
+        assert shown["candidates"]["items"][0]["variants"]["shown"] == 3
+        with patch.object(ui_mockups, "shoot_mockups", side_effect=RuntimeError("Snapshot failed")), pytest.raises(RuntimeError):
+            ui_variants.accept(run["id"], 1, 2)
+        unchanged = ui_improve.load(repo.name, run["id"])["candidates"]["items"][0]
+        assert unchanged["state"] == "done" and unchanged["variants"]["shown"] == 3 and len(unchanged["rounds"]) == 1
+        folder = ui_improve.folder_of(repo.name, run["id"]) / "candidates/1"
+        assert not list(folder.glob(".accept-*")) and not (folder / "1").exists()
+        ui_variants.changed(repo, run["id"], ui_improve.load(repo.name, run["id"]),
+                            {**unchanged, "variants": {**unchanged["variants"], "screen": ""}})
+        shoot = ui_mockups.shoot_mockups
+        def unlocked(*args, **kwargs):
+            assert not ui_improve._files._is_owned()
+            return shoot(*args, **kwargs)
+        with patch.object(ui_mockups, "shoot_mockups", side_effect=unlocked), \
+             patch.object(ui_variants, "changed", wraps=ui_variants.changed) as changed:
+            accepted = ui_variants.accept(run["id"], 1, 2)["candidates"]["items"][0]
+        assert changed.call_count == 1
+    assert "Save 2</button>" in ui_mockups.read_mockups(accepted)["Home"]
+    assert ui_mockups.read_mockups(accepted)["Other"] == MOCK_HTML
+    assert accepted["variants"] is None and len(accepted["rounds"]) == 2
+    assert not (ui_improve.folder_of(repo.name, run["id"]) / "candidates/1/variants").exists()
+    assert all(ui_improve.Path(p).is_file() for p in accepted["mockups"].values())
+    assert all(ui_improve.Path(p).with_suffix(".boxes.json").is_file()
+               for view in accepted["views"].values() for p in view["shots"].values())
+
+
+@pytest.mark.parametrize("change", ["round", "variant", "discard"])
+def test_mockup_accept_rejects_concurrent_changes_and_cleans_staging(mockup_run, change):
+    from main import ui_mockups, ui_variants
+
+    repo, run, worker = mockup_run
+    item = {**run["candidates"]["items"][0], "summary": "s", "label": "l", "answers": []}
+    run, item = ui_mockups.save_round(worker, run, item, {"Home": MOCK_HTML, "Other": MOCK_HTML})
+    folder = ui_improve.folder_of(repo.name, run["id"]) / "candidates/1"
+    variants = []
+    for k in (1, 2, 3):
+        file = folder / f"variant-{k}.html"
+        file.write_text(MOCK_HTML, encoding="utf-8")
+        variants.append({"k": k, "mockup": str(file), "mockups": {**item["mockups"], "Home": str(file)},
+                         "summary": "s", "label": "l", "answers": []})
+    item = {**item, "variants": {"element": {"tag": "button", "selector": "button"}, "move": "quieter",
+                                  "text": "", "screen": "Home", "shown": 1, "items": variants}}
+    run, item = ui_candidates.put(worker, run, item)
+    ui_improve.update(repo.name, run["id"], state="done")
+    shoot = ui_mockups.shoot_mockups
+    def concurrent(*args, **kwargs):
+        assert not ui_improve._files._is_owned()
+        result = shoot(*args, **kwargs)
+        if change == "round":
+            ui_candidates.put(worker, run, item, rounds=[*item["rounds"], {**item["rounds"][0], "n": 1}])
+        elif change == "variant":
+            ui_candidates.put(worker, run, item, variants={**item["variants"], "items": [
+                {**v, "mockup": "changed.html"} if v["k"] == 1 else v for v in variants]})
+        else:
+            ui_variants.discard(run["id"], 1)
+        return result
+    with patch.object(ui_mockups, "shoot_mockups", side_effect=concurrent), \
+         pytest.raises(ui_candidates.HTTPException) as refused:
+        ui_variants.accept(run["id"], 1, 1)
+    assert refused.value.status_code == 409
+    assert not list(folder.glob(".accept-*")) and not (folder / "1").exists()
+    saved = ui_improve.load(repo.name, run["id"])["candidates"]["items"][0]
+    assert len(saved["rounds"]) == (2 if change == "round" else 1)
+
+
+@pytest.mark.parametrize("baseline", ["present", "empty", "missing"])
+def test_unmarked_mockup_adoption_validates_the_complete_kept_contract(mockup_run, baseline):
+    from main import ui_adopt
+
+    repo, run, _ = mockup_run
+    file = ui_improve.folder_of(repo.name, run["id"]) / "kept.json"
+    if baseline == "missing":
+        file.unlink()
+    else:
+        ui_improve.improvement.atomic(file, {"Home": {str(ui_improve.KEPT_AT): {
+            "buttons": [["save-order", True]], "links": [["/terms", True]]}}} if baseline == "present" else {})
+    fields = ui_adopt.specs.fields
+    def validated(repo, block, gate, **options):
+        assert block["goal"].startswith("Port the approved") and len(block["out"]) == 3
+        assert all(d["what"].strip() for d in block["decisions"])
+        if baseline == "present":
+            assert "save-order" in block["goal"] and "/terms" in block["decisions"][-1]["what"]
+        return fields(repo, block, gate, **options)
+    with patch.object(ui_adopt.specs, "fields", side_effect=validated) as validator:
+        result = ui_adopt.landing_mockup(repo, run, run["candidates"]["items"][0], ["approved.html"])("gate")
+    assert validator.call_count == 1 and validator.call_args.kwargs == {"strict": False}
+    assert all(d["what"].strip() for d in result["decisions"])
+    assert len(result["decisions"]) == (3 if baseline == "present" else 2)
+
+
+def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mockup_run, monkeypatch):
+    from main import ui_adopt, ui_mockups, release_repair
+
+    repo, run, worker = mockup_run
+    item = {**run["candidates"]["items"][0], "summary": "approved design", "label": "l", "answers": []}
+    _, item = ui_mockups.save_round(worker, run, item, {"Home": MOCK_HTML, "Other": MOCK_HTML})
+    ui_improve.update(repo.name, run["id"], state="done")
+    (repo / "new.txt").write_text("latest", encoding="utf-8")
+    ui_candidates.refactor.git(repo, "add", ".")
+    ui_candidates.refactor.git(repo, "commit", "-qm", "latest main")
+    tip = ui_candidates.refactor.git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(ui_adopt, "active", lambda *args: None)
+    captured = {}
+    def pinned(repo, name, at, fields, source, branch, start_head):
+        captured.update(at=at, fields=fields("gate"), source=source, branch=branch, start_head=start_head)
+        return "mockup-task"
+    monkeypatch.setattr(release_repair, "pinned", pinned)
+    adopted = ui_adopt.adopt(run["id"], 1)
+    assert adopted["candidates"]["adopted"]["task"] == "mockup-task"
+    assert captured["at"] == captured["start_head"] == tip and captured["branch"] == "main"
+    goal = captured["fields"]["goal"]
+    assert "Port the approved" in goal and "1920×1080" in goal and "375×812" in goal
+    assert "API wiring" in goal and "test-queried" in goal and "terms and consent" in goal
+    assert captured["fields"]["grounds"]["files"] == [] and len(captured["fields"]["out"]) == 3
+    artifacts = list((ui_improve.folder_of(repo.name, run["id"]) / "adopted").iterdir())
+    assert len(artifacts) == 6 and sum(p.suffix == ".html" for p in artifacts) == 2
+
+
+@pytest.mark.parametrize("broken", ["html", "metadata_missing", "metadata_json"])
+def test_mockup_generation_repairs_invalid_output_once_and_child_usage_is_not_double_counted(mockup_run, broken):
+    from main import ui_mockups
+
+    repo, run, parent = mockup_run
+    worker = parent.child(run)
+    worker.budget.call()
+    worker.budget.charge({"input_tokens": 11, "output_tokens": 4})
+    worker.unknown = True
+    valid = mockup_reply(["Home", "Other"])
+    html = valid.split("\n```ui-candidate", 1)[0]
+    invalid = {"html": '```ui-candidate\n{"label":"l","summary":"s","answers":[]}\n```',
+               "metadata_missing": html, "metadata_json": html + '\n```ui-candidate\n{invalid JSON}\n```'}
+    replies = [invalid[broken], valid]
+    with patch.object(ui_candidates.refactor, "turn", side_effect=replies) as turn:
+        result = ui_mockups.generated(worker, run, run["candidates"]["items"][0], run["screens"], "mockup", repo)
+    assert len(result["html"]) == 2 and turn.call_count == 2 and worker.phase.endswith(":repair")
+    assert "Return all HTML/patch fences and metadata" in turn.call_args.args[2]
+    parent.absorb(worker)
+    parent.collect(worker)
+    assert parent.budget.used["calls"] == 1 and parent.budget.used["tokens"] == 15 and parent.unknown
+    children = [parent.child(run), parent.child(run)]
+    for child in children:
+        child.active = Mock()
+    parent.cancel()
+    assert all(child.halt.is_set() for child in children)
+    for child in children:
+        child.active.chat.stop.assert_called_once()
+        parent.collect(child)
+
+
+def test_mockup_snapshot_records_overflow_at_fixed_host_size_without_network(mockup_run):
+    from main import ui_mockups
+
+    repo, run, worker = mockup_run
+    run["screens"][0]["size"] = [800, 64]
+    run["candidates"]["screens"] = ["Home"]
+    run = ui_improve.update(repo.name, run["id"], screens=run["screens"], candidates=run["candidates"])
+    html = MOCK_HTML.replace('<h1>', '<img src="https://offline.invalid/no.png"><h1 style="width:900px">')
+    item = {**run["candidates"]["items"][0], "summary": "s", "label": "l", "answers": []}
+    _, saved = ui_mockups.save_round(worker, run, item, {"Home": html})
+    assert saved["shots"]["1920"] == saved["shots"]["375"]
+    assert ui_refine.size_of(ui_improve.Path(saved["shots"]["1920"])) == (800, 64)
+    assert saved["findings"][0]["widths"] == [1920]
+
+
 def test_polish_holds_the_composition_in_the_concept_and_builder_requests_and_deeper_depths_rebuild_it():
     screens = [{"name": "Home", "path": "/", "findings": [], "shots": {}}]
     item = {"id": 2, "preset": "concept", "state": "queued", "concept": {
@@ -122,8 +474,8 @@ def test_preparing_a_route_runs_ready_without_images_and_honors_cancellation(tmp
 def test_session_detection_scans_a_fixed_size_once_and_each_normal_width(tmp_path, size):
     worker = SimpleNamespace(halt=threading.Event(), phase="")
     route = {"name": "Home", "path": "/", **({"size": size} if size else {})}
-    widths = (375, 1280, 1440)
-    expected = [tuple(size)] if size else [(width, ui_improve.HEIGHT) for width in widths]
+    widths = (375, 1280, 1920)
+    expected = [tuple(size)] if size else [ui_improve.viewport({}, width) for width in widths]
     session = ui_verification.Shots(worker, Mock(), "https://prepared.test", tmp_path)
     with patch.object(ui_improve, "WIDTHS", widths), patch.object(ui_improve, "detected", return_value=[FOUND]) as detected:
         assert session.detect(route) == [FOUND] * len(expected)
@@ -217,7 +569,7 @@ def test_candidate_launch_failures_repair_and_the_next_candidate_finishes(launch
         broken = SERVE
     with patch.object(ui_improve.refactor, "turn", side_effect=turn):
         while run["phase"] == "build":
-            run = ui_candidates.built(worker, run)
+            run = ui_candidates.legacy_built(worker, run)
     first, second = run["candidates"]["items"]
     assert first["repairs"] == 1 and first["problems"] == [] and second["repairs"] == 0
     assert first["state"] == second["state"] == "done" and run["state"] == "done"
@@ -236,7 +588,7 @@ def test_unchanged_repairs_stop_at_the_launch_limit_with_the_compiler_error(laun
 
     with patch.object(ui_improve.refactor, "turn", side_effect=unchanged) as builder, \
          pytest.raises(ui_candidates.refactor.Stop) as stop:
-        ui_candidates.built(worker, run)
+        ui_candidates.legacy_built(worker, run)
     assert builder.call_count == 1 + ui_candidates.MAX_LAUNCH_REPAIRS
     assert stop.value.reason == "app" and stop.value.kind == "exited"
     assert "Library.svelte:516:10" in stop.value.detail and "\x1b[" not in stop.value.detail
@@ -252,7 +604,7 @@ def test_infrastructure_and_cancel_stops_never_request_a_repair(launch_run, reas
     failure = ui_candidates.refactor.Stop(reason, "infrastructure failure", kind)
     with patch.object(ui_improve, "opened", side_effect=failure), patch.object(ui_improve, "asked") as builder, \
          pytest.raises(ui_candidates.refactor.Stop) as stop:
-        ui_candidates.built(worker, run)
+        ui_candidates.legacy_built(worker, run)
     assert stop.value is failure and not builder.called
     assert run["candidates"]["items"][0]["repairs"] == 0
 
@@ -275,7 +627,7 @@ def test_cancelling_a_ready_failure_preserves_candidate_state_and_repairs(launch
     with patch.object(ui_improve, "opened", opened), \
          patch.object(ui_improve, "asked", side_effect=ui_candidates.refactor.Stop("cancelled")) as builder, \
          pytest.raises(ui_candidates.refactor.Stop) as stop:
-        ui_candidates.built(worker, run)
+        ui_candidates.legacy_built(worker, run)
     assert stop.value.reason == "cancelled" and stop.value.__cause__.reason == "ready"
     assert not builder.called
     saved = ui_improve.load(worker.repo.name, worker.rid)["candidates"]["items"][0]
@@ -287,7 +639,7 @@ def verification_run(tmp_path, monkeypatch):
     """Real saved candidate state and commits; instrument the shots to count costly verification work."""
 
     repo = _repo(tmp_path)
-    widths = (375, 1280, 1440)
+    widths = (375, 1280, 1920)
     screens = [{"name": name, "path": "/" + name.lower(), "ready": "prepare()", "findings": [FOUND],
                 "shots": {str(w): str(tmp_path / f"{name}-{w}.png") for w in widths},
                 "composition": {"wrong": False, "why": "sound", "actions": [
@@ -339,7 +691,7 @@ def verification_run(tmp_path, monkeypatch):
 
 def test_verification_shoots_in_diagnosis_order_and_keeps_picked_views_and_paths(verification_run):
     worker, run, state, _ = verification_run
-    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    item = ui_candidates.legacy_built(worker, run)["candidates"]["items"][0]
     assert [(e[2], e[3], e[4]) for e in state.events if e[0] == "shot"] == [
         ("Orders", "screen-2", False), ("Again", "0", False)]
     assert list(item["views"]) == ["Again", "Orders"]
@@ -351,7 +703,7 @@ def test_verification_shoots_in_diagnosis_order_and_keeps_picked_views_and_paths
 def test_an_unpicked_predecessor_prepares_shared_state_without_shots(verification_run):
     worker, run, state, _ = verification_run
     run["candidates"]["screens"] = ["Again"]
-    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    item = ui_candidates.legacy_built(worker, run)["candidates"]["items"][0]
     assert list(item["views"]) == ["Again"]
     assert [e[:3] for e in state.events] == [
         ("prepare", 1, "Orders"), ("shot", 1, "Again"), ("detect", 1, "Again")]
@@ -363,7 +715,7 @@ def test_a_repair_without_a_commit_keeps_the_full_prompt_and_replaces_metadata(v
                                         folded=[{"action": 1, "opener": "label:Old"}],
                                         problems=["repair-without-a-commit"])
     state.reply.update(answers=[], folded=[])
-    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    item = ui_candidates.legacy_built(worker, run)["candidates"]["items"][0]
     text = state.builds[0][0]
     assert "Build candidate" in text and all(t in text for t in ("`Orders`", "`Again`", "repair-without-a-commit"))
     assert item["answers"] == item["folded"] == []
@@ -388,7 +740,7 @@ def test_local_repairs_skip_passing_shots_and_detection_until_a_fresh_full_pass(
         return original_asked(*args, **options)
 
     with patch.object(ui_improve, "asked", asked):
-        item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+        item = ui_candidates.legacy_built(worker, run)["candidates"]["items"][0]
     assert item["repairs"] == 2 and item["answers"] == [1]
     assert item["folded"] == [{"action": 1, "opener": "label:Untouched"}]
     for text, images in state.builds[1:]:
@@ -411,7 +763,7 @@ def test_stalled_kept_or_empty_repairs_stop_saved_and_can_resume(verification_ru
     with commits:
         for attempt in (1, 2):
             with pytest.raises(ui_candidates.refactor.Stop) as stop:
-                ui_candidates.built(worker, run)
+                ui_candidates.legacy_built(worker, run)
             run = ui_improve.load(worker.repo.name, worker.rid)
             item = run["candidates"]["items"][0]
             assert stop.value.reason == "repair" and item["state"] == "repair"
@@ -429,7 +781,7 @@ def test_shrinking_repairs_continue_past_three_failures_but_obey_the_safety_ceil
         return problems[len(state.builds):] if screens[0]["name"] == "Again" else []
 
     with patch.object(ui_candidates, "missing", side_effect=missing), pytest.raises(ui_candidates.refactor.Stop):
-        ui_candidates.built(worker, run)
+        ui_candidates.legacy_built(worker, run)
     saved = ui_improve.load(worker.repo.name, worker.rid)["candidates"]["items"][0]
     assert saved["repairs"] == len(state.builds) == ui_candidates.MAX_KEPT_REPAIRS
     assert saved["state"] == "repair" and saved["problems"]
@@ -442,7 +794,7 @@ def test_repairs_that_keep_shrinking_finish_after_more_than_three_failures(verif
         return [f"missing-{n}" for n in range(max(0, 5 - len(state.builds)))] if screens[0]["name"] == "Again" else []
 
     with patch.object(ui_candidates, "missing", side_effect=missing):
-        item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+        item = ui_candidates.legacy_built(worker, run)["candidates"]["items"][0]
     assert item["state"] == "done" and item["repairs"] == 4 and len(state.builds) == 5
 
 
@@ -454,7 +806,7 @@ def test_final_full_verification_catches_a_regression_on_a_previously_passing_sc
         return {"elements": []} if s["name"] == broken else records[s["name"]]
 
     state.record = record
-    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    item = ui_candidates.legacy_built(worker, run)["candidates"]["items"][0]
     assert item["state"] == "done" and item["repairs"] == 2
     assert "`Again`" in state.builds[1][0] and "`Orders`" in state.builds[2][0]
     assert state.launches == 5
@@ -468,7 +820,7 @@ def test_oscillating_repairs_stop_instead_of_mistaking_changed_problems_for_prog
         return ["missing-a" if len(state.builds) % 2 else "missing-b"] if screens[0]["name"] == "Again" else []
 
     with patch.object(ui_candidates, "missing", side_effect=missing), pytest.raises(ui_candidates.refactor.Stop):
-        ui_candidates.built(worker, run)
+        ui_candidates.legacy_built(worker, run)
     saved = ui_improve.load(worker.repo.name, worker.rid)["candidates"]["items"][0]
     assert saved["repairs"] == ui_candidates.MAX_STALLED_REPAIRS + 1 and saved["state"] == "repair"
 
@@ -486,7 +838,7 @@ def test_a_predecessors_ready_failure_leaves_localized_repair_mode(verification_
             yield take
 
     with patch.object(ui_improve, "opened", opened):
-        item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+        item = ui_candidates.legacy_built(worker, run)["candidates"]["items"][0]
     assert item["state"] == "done" and item["repairs"] == 2
     assert "`Orders`" not in state.builds[1][0]
     assert all(text in state.builds[2][0] for text in ("`Orders`", "`Again`", "Orders preparation failed"))
@@ -496,7 +848,7 @@ def test_a_repair_covering_every_picked_screen_needs_no_extra_preflight_launch(v
     worker, run, state, records = verification_run
     run["candidates"]["screens"] = ["Again"]
     state.record = lambda s: {"elements": []} if len(state.builds) == 1 else records[s["name"]]
-    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    item = ui_candidates.legacy_built(worker, run)["candidates"]["items"][0]
     assert item["state"] == "done" and item["repairs"] == 1 and state.launches == 2
     assert [e[:3] for e in state.events] == [
         ("prepare", 1, "Orders"), ("shot", 1, "Again"),
@@ -541,7 +893,7 @@ def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_k
            "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), \
          patch.object(ui_improve, "detected", return_value=[FOUND]), \
-         patch.object(ui_improve, "WIDTHS", (375, 1280, 1440)), \
+         patch.object(ui_improve, "WIDTHS", (375, 1280, 1920)), \
          patch.object(ui_improve.refactor, "turn", side_effect=turn), \
          patch.object(ui_improve, "place", lambda r, rid: tmp_path / "wt" / rid), \
          patch.object(ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}"), \
@@ -563,16 +915,16 @@ def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_k
             assert (run["phase"], run["state"], run["stopped"]) == ("presets", "waiting", None)
             run = ui_candidates.confirmed("run-0001")
         while run["phase"] == "build":
-            run = ui_candidates.built(w, run)
+            run = ui_candidates.legacy_built(w, run)
         built = run
         with patch.object(ui_candidates, "current_repo", return_value=repo), patch.object(ui_improve, "launch"):
             run = ui_candidates.revise("run-0001", 2, ui_candidates.Revision(text="calmer", pins=[
-                ui_candidates.Pin(side="after", width=1440, x=0.1, y=0.05, note="this title, larger")],
+                ui_candidates.Pin(side="after", width=1920, x=0.1, y=0.05, note="this title, larger")],
                 targets=[ui_refine.Target(tag="li", selector="ul > li:nth-of-type(2)", whole=3,
                                           run_selector="ul > li", note="every row tighter", screen="Again")]))
         assert run["phase"] == "build" and run["candidates"]["items"][1]["state"] == "revise"
         while run["phase"] == "build":
-            run = ui_candidates.built(w, run)
+            run = ui_candidates.legacy_built(w, run)
     run, before = built, run   # the set as the build left it, then the same after one round on candidate 2
     revised = before["candidates"]["items"][1]
     assert [r["n"] for r in revised["rounds"]] == [0, 1] and revised["rounds"][0]["request"] is None
@@ -581,7 +933,7 @@ def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_k
     assert "change every member of the run alike" in next(c["text"] for c in calls if c["text"].startswith("Revise"))
     assert revised["rounds"][1]["commit"] == revised["commit"] != revised["rounds"][0]["commit"]
     assert ui_improve.Path(revised["request"]["drawn"][0]).is_file()
-    assert revised["shots"]["1440"].endswith(str(ui_improve.Path("candidates", "2", "1", "1440.png")))
+    assert revised["shots"]["1920"].endswith(str(ui_improve.Path("candidates", "2", "1", "1920.png")))
     log = subprocess.run(["git", "-C", str(repo), "log", "--format=%s", f"{run['base']}..{revised['branch']}"],
                          capture_output=True, text=True).stdout.splitlines()
     assert log == ["ui-improve candidate 2: c2, round 1", "ui-improve candidate 2: c2"]
@@ -601,12 +953,12 @@ def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_k
                           capture_output=True, text=True).stdout == "// the page's test\n"
     for item in run["candidates"]["items"]:
         assert item["state"] == "done" and item["files"] == ["index.html"] and item["structural"] == []
-        assert sorted(map(int, item["shots"])) == [375, 1280, 1440]
+        assert sorted(map(int, item["shots"])) == [375, 1280, 1920]
         assert all(ui_improve.Path(p).is_file() for p in item["shots"].values())
         # Each picked screen shot apart; the first's at the top, where a card from before reads it.
         assert list(item["views"]) == ["Orders", "Again"] and item["views"]["Orders"]["shots"] == item["shots"]
         assert "fates" not in item["views"]["Orders"]   # a run with no marks has no actions to say the fate of
-        assert all(ui_improve.Path(item["shots"][w]).with_suffix(".boxes.json").is_file() for w in ("375", "1440"))
+        assert all(ui_improve.Path(item["shots"][w]).with_suffix(".boxes.json").is_file() for w in ("375", "1920"))
         again = item["views"]["Again"]["shots"]
         assert all(ui_improve.Path(p).is_file() and "screen-2" in p for p in again.values())
         assert re.fullmatch(r"ui-improve/run-0001/\d-\w+", item["branch"])
@@ -653,7 +1005,7 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_asks_for_another
         assert more["phase"] == "build" and more["candidates"]["items"][-1]["preset"] == "concept"
         assert "different from every earlier candidate" in ui_candidates.aim(more["candidates"]["items"][-1])
         assert launch.call_count == 2
-        pin = {"side": "after", "width": 1440, "x": 0.5, "y": 0.5, "note": " bigger "}
+        pin = {"side": "after", "width": 1920, "x": 0.5, "y": 0.5, "note": " bigger "}
         assert web.post(url + "/1/revise", json={"text": "x"}).status_code == 409   # still building
         ui_improve.update(repo.name, "run-0001", state="done", phase="done", candidates={
             **more["candidates"], "items": [{"id": 1, "preset": "hierarchy", "state": "done", "commit": "c1"},
@@ -705,7 +1057,7 @@ def test_a_restored_round_takes_back_the_folded_actions_its_tree_has(tmp_path):
     item = {"id": 1, "preset": "concept", "folded": [], "request": {"back": 0}, "rounds": [
         {"commit": shas[0], "summary": "s0", "answers": [], "folded": menu},
         {"commit": shas[1], "summary": "s1", "answers": [], "folded": []}]}
-    w = SimpleNamespace(rid="run-0001", note=lambda **fields: {"candidates": fields["candidates"]})
+    w = SimpleNamespace(repo=repo, rid="run-0001", note=lambda **fields: {"candidates": fields["candidates"]})
     _, item = ui_candidates.restored(w, {"candidates": {"items": [item]}}, item, repo)
     assert item["folded"] == menu and (repo / "index.html").read_text(encoding="utf-8") == "menu\n"
 
@@ -757,9 +1109,9 @@ def test_a_reference_page_is_shot_at_pc_and_phone_and_one_that_fails_keeps_its_r
     finally:
         server.shutdown()
     shot, refused = found[0]["references"]
-    assert sorted(shot["shots"]) == ["1440", "375"] and "fault" not in shot
+    assert sorted(shot["shots"]) == ["1920", "375"] and "fault" not in shot
     widths = {k: int.from_bytes(ui_improve.Path(p).read_bytes()[16:20], "big") for k, p in shot["shots"].items()}
-    assert widths == {"1440": 1440, "375": 375}
+    assert widths == {"1920": 1920, "375": 375}
     # Each width that failed is named: one that loads at one width only keeps that picture beside the other's fault.
-    assert refused["shots"] == {} and refused["fault"].startswith("1440px — Error") and " · 375px — Error" in refused["fault"]
+    assert refused["shots"] == {} and refused["fault"].startswith("1920px — Error") and " · 375px — Error" in refused["fault"]
     assert not list((tmp_path / "halted").iterdir())
