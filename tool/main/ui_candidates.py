@@ -408,7 +408,7 @@ def checkout(w: ui_improve.Worker, run: dict, item: dict) -> Path:
     """The candidate's worktree on its own branch from the run's base commit, with the checkout's install."""
 
     path, branch = place(w.repo, w.rid, item), branch_of(w.rid, item)
-    refactor.ensure_worktree(w.repo, path, run["base"], branch=branch)
+    refactor.ensure_worktree(w.repo, path, run["base"], branch=branch, allow_detached=bool(item.get("variants")))
     ui_improve.installed(w.repo, path)
     return path
 

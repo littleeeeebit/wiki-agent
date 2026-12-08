@@ -460,7 +460,14 @@ def dropped(repo: Path, path: Path) -> None:
 
     if not path.exists() and not path.is_symlink():
         return
-    for target, kept in targets(repo, path) if refactor.valid_worktree(repo, path) else []:
+    owned = refactor.valid_worktree(repo, path)
+    try:
+        # Moving a linked Cargo target first would hide it from the teardown guard.
+        if owned and not refactor._remnants(path, files=True):
+            return
+    except (OSError, UnicodeError):
+        return
+    for target, kept in targets(repo, path) if owned else []:
         if target.is_dir() and not target.is_symlink() and not kept.exists():
             kept.parent.mkdir(parents=True, exist_ok=True)
             with contextlib.suppress(OSError):   # a file still held, or another drive: it goes with the worktree
