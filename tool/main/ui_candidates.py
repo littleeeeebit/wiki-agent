@@ -11,9 +11,7 @@ back to be repaired, as often as it takes, and nothing is refused. The person ma
 builder sees every earlier one. Its record is the manifest the screen reads: base and candidate commits, the shots
 by width, the findings it answers, the files it changed and the structural changes among them.
 
-Step 3: the person revises a finished candidate with text and numbered pins on its pictures. The request is the
-candidate's next round, a commit on the same branch built, shot and held as the first was; each round is kept, as
-a checkpoint, with its commit, shots and request.
+Revisions become rounds on the same branch, each keeping its commit, shots and request.
 
 The phases join `ui_improve.PHASES`, so `[재개]`, the stop and a restart work as they do for the diagnosis.
 """
@@ -63,6 +61,7 @@ OLD = {"restyle": "recompose", "full": "fresh"}   # a run recorded before the de
 TOOLS = "Read,Glob,Grep,Edit,Write"
 SEARCH = "Read,Glob,Grep,WebSearch,WebFetch"   # the concept turn finds its references on the web
 CONCEPTS = 2
+MAX_LAUNCH_REPAIRS = 3
 TESTS = re.compile(r"(^|/)(tests?|__tests__|e2e|specs?)/|\.(test|spec)\.[^/]+$")
 BUILDER = (ROOT / "tool/prompts/ui-builder.md").read_text(encoding="utf-8") + "\n\n" + ui_improve.GUIDES
 SIZES = {"1440": (1440, 900), "375": (375, 812)}   # a reference page at PC and phone, one screenful each
@@ -538,6 +537,7 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
     folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(
         len(item.get("rounds", [])))
     folder.mkdir(parents=True, exist_ok=True)
+    launch_failures = 0
     while item["state"] != "done":
         if item["state"] == "variants":   # a picked element's variants: commits off the branch, no round yet
             from . import ui_variants
@@ -578,14 +578,25 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
             run, item = put(w, run, item, state="built", commit=head, branch=branch_of(w.rid, item),
                             reverted=sorted({*item.get("reverted", []), *back}), **value)
         shot = {}
-        with ui_improve.opened(w, path, run["profile"]) as take:
-            for n, s in enumerate(screens):   # the first screen's pictures where one screen's always were
-                sub = folder if n == 0 else folder / f"screen-{n + 1}"
-                sub.mkdir(exist_ok=True)
-                ids = {a["id"] for a in ui_actions.of(s)}   # each screen clicks only the openers of its own actions
-                openers = list(dict.fromkeys(f["opener"] for f in item.get("folded") or () if f["action"] in ids))
-                reach = ui_actions.reacher(openers, ui_improve.KEPT, ui_improve.settled) if openers else None
-                shot[s["name"]] = take(s, lambda width, sub=sub: sub / f"{width}.png", reach)
+        try:
+            with ui_improve.opened(w, path, run["profile"]) as take:
+                for n, s in enumerate(screens):   # the first screen's pictures where one screen's always were
+                    sub = folder if n == 0 else folder / f"screen-{n + 1}"
+                    sub.mkdir(exist_ok=True)
+                    ids = {a["id"] for a in ui_actions.of(s)}   # each screen clicks only its own openers
+                    openers = list(dict.fromkeys(f["opener"] for f in item.get("folded") or () if f["action"] in ids))
+                    reach = ui_actions.reacher(openers, ui_improve.KEPT, ui_improve.settled) if openers else None
+                    shot[s["name"]] = take(s, lambda width, sub=sub: sub / f"{width}.png", reach)
+        except refactor.Stop as exc:
+            if w.halt.is_set():
+                raise refactor.Stop("cancelled") from exc
+            if exc.reason != "ready" and not (exc.reason == "app" and exc.kind in ("exited", "seed")):
+                raise
+            launch_failures += 1
+            if launch_failures > MAX_LAUNCH_REPAIRS:
+                raise
+            run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1, problems=[exc.detail])
+            continue
         gone = missing(path, c, screens, kept, item, shot)
         if gone:
             run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1,
