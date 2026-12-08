@@ -403,11 +403,7 @@ def place(repo: Path, rid: str) -> Path:
 def checkout(w: Worker, run: dict) -> Path:
     """The detached linked worktree of the base commit every phase reads and the app runs from."""
 
-    path = place(w.repo, w.rid)
-    if not path.exists():
-        refactor.git(w.repo, "worktree", "add", "--detach", str(path), run["base"])
-    if refactor.git(path, "rev-parse", "HEAD") != run["base"]:
-        raise refactor.Stop("worktree", f"`{path}` 이 진단 기준 커밋이 아니다 — 치운 뒤 [재개] 하라")
+    path = refactor.ensure_worktree(w.repo, place(w.repo, w.rid), run["base"], label="진단")
     installed(w.repo, path)
     return path
 
@@ -462,14 +458,21 @@ def kept_out(root: Path) -> str:
 def dropped(repo: Path, path: Path) -> None:
     """The worktree `path` removed, each Cargo build folder given back first (`targets`)."""
 
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():
         return
-    for target, kept in targets(repo, path):
+    owned = refactor.valid_worktree(repo, path)
+    try:
+        # Moving a linked Cargo target first would hide it from the teardown guard.
+        if owned and not refactor._remnants(path, files=True):
+            return
+    except (OSError, UnicodeError):
+        return
+    for target, kept in targets(repo, path) if owned else []:
         if target.is_dir() and not target.is_symlink() and not kept.exists():
             kept.parent.mkdir(parents=True, exist_ok=True)
             with contextlib.suppress(OSError):   # a file still held, or another drive: it goes with the worktree
                 target.rename(kept)
-    specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
+    refactor.remove_worktree(repo, path)
 
 
 def removed(repo: Path, rid: str) -> None:

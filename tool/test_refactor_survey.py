@@ -367,6 +367,9 @@ def test_a_survey_tree_that_cannot_be_rebuilt_stops_the_survey(surveyed, monkeyp
     monkeypatch.setattr(specs, "judge", dirty)
     monkeypatch.setattr(specs, "sh", lambda argv, *rest, **kw: subprocess.CompletedProcess(
         argv, 1, "", "Permission denied") if argv[:3] == ["git", "worktree", "remove"] else sh(argv, *rest, **kw))
+    def held(path):
+        raise PermissionError("the worktree is still held")
+    monkeypatch.setattr(refactor, "_remove_tree", held)
     monkeypatch.setitem(refactor.PHASES, "map", lambda w, run: seen.append(run))
     run = settled(api, start(api).json()["id"])
     assert run["state"] == "stopped" and "되돌리지 못했다" in run["stopped"]["detail"], run
