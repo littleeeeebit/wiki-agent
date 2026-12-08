@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
 import { Compare, measured } from '@/components/UiCompare'
 import { DEPTH_NAME, tierCounts, type Run, type Screen as Diagnosed } from '@/components/UiImprove'
-import { Progress, Seg, ShotButton, Spinner, card, heading, type Shot, type Step } from '@/components/UiKit'
+import { ProblemNote, Progress, Seg, ShotButton, Spinner, card, heading, type Shot, type Step } from '@/components/UiKit'
 import { type Variants } from '@/components/UiLive'
 import { PC } from '@/components/UiRatio'
 import { Refine } from '@/components/UiRefine'
@@ -266,7 +266,9 @@ export function ConceptCard({ concept, title, t }: { concept: Concept; title: Re
       <dt className="text-faint">PC</dt><dd>{t(concept.pc)}</dd><dt className="text-faint">휴대폰</dt><dd>{t(concept.phone)}</dd></dl>
     {concept.references.length > 0 && <div className="mt-3 grid grid-cols-2 gap-3">{concept.references.map((r, i) =>
       <div key={r.url} className="min-w-0">
-        <ShotButton group={group} index={i} width={PC} className="h-32">{r.fault ? `찍지 못했다 — ${r.fault}` : undefined}</ShotButton>
+        <ShotButton group={group} index={i} width={PC} className="h-32">
+          {r.fault ? <ProblemNote problems={[`찍지 못했다 — ${r.fault}`]} className="text-left text-destructive" /> : undefined}
+        </ShotButton>
         <a href={r.url} target="_blank" rel="noreferrer" className="mt-1 block truncate font-semibold hover:underline">{site(r.url)}</a>
         <div className="text-[12px] text-muted-foreground">{t(r.take)}</div>
       </div>)}</div>}

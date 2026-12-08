@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Btn } from '@/components/Modal'
 import { Menu, entry } from '@/components/UiCompare'
-import { Progress, Seg, Spinner, card, heading } from '@/components/UiKit'
+import { ProblemNote, Progress, Seg, Spinner, card, heading } from '@/components/UiKit'
 import type { Found } from '@/lib/uiDiff'
 import type { Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
@@ -45,9 +45,10 @@ export function LiveView({ live, width, size, before, variants, making, working,
     window.addEventListener('message', heard)
     return () => window.removeEventListener('message', heard)
   }, [])
-  if (live.state === 'refused' || live.state === 'failed') return <p role="alert"
-    className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12.5px] text-destructive">
-    {live.state === 'refused' ? '이 앱은 다른 화면 안에 띄우는 것을 막는다 — 그림으로 고친다' : `띄우지 못했다 — ${live.detail ?? ''}`}</p>
+  if (live.state === 'refused' || live.state === 'failed') return <div role="alert"
+    className="min-w-0 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12.5px] text-destructive">
+    {live.state === 'refused' ? '이 앱은 다른 화면 안에 띄우는 것을 막는다 — 그림으로 고친다'
+      : <ProblemNote problems={[`띄우지 못했다 — ${live.detail ?? ''}`]} />}</div>
   const ready = (variants?.items.length ?? 0) >= 3
   const busy = !!variants || making
   const phone = (size?.[0] ?? width) < 800

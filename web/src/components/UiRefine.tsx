@@ -3,7 +3,7 @@ import { Btn } from '@/components/Modal'
 import { Said, asked, letter, named, viewOf, type Item } from '@/components/UiCandidates'
 import { Making, Menu, TargetRows, broken, entry, measured, reach } from '@/components/UiCompare'
 import type { Run, Screen } from '@/components/UiImprove'
-import { RatioSeg, Seg, ShotButton, card, useGrace, type Shot } from '@/components/UiKit'
+import { ProblemNote, RatioSeg, Seg, ShotButton, card, useGrace, type Shot } from '@/components/UiKit'
 import { LiveView } from '@/components/UiLive'
 import { PC } from '@/components/UiRatio'
 import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
@@ -128,14 +128,14 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
           </div>
         </div>
       </div>
-      <aside className={cn(card, 'space-y-4')}>
+      <aside className={cn(card, 'min-w-0 space-y-4')}>
         {!done ? <>
           <div className="font-heading text-[13.5px] font-semibold">{next}회차 만드는 중</div>
           {item.request && <div className="rounded-md bg-secondary p-2.5">{asked(item.request)}
             {(item.request.pins.length > 0 || !!item.request.targets?.length) && <div className="mt-1 text-muted-foreground">
               핀 {item.request.pins.length} · 대상 {item.request.targets?.length ?? 0}</div>}</div>}
           <Making item={item} since={run.live?.since} />
-          {item.state === 'repair' && !!item.problems?.length && <p className="text-wait">{item.problems[0]}</p>}
+          {item.state === 'repair' && !!item.problems?.length && <ProblemNote problems={item.problems} className="text-wait" />}
         </> : pinning ? <RevisionForm pins={pins} setPins={setPins} working={working} next={next}
           extra={targets.length > 0} rows={<TargetRows targets={targets} setTargets={setTargets} working={working} />}
           onSend={(text) => { act('revise', { text, pins, targets }); setPins([]); setTargets([]) }} />
