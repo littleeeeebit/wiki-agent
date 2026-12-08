@@ -44,9 +44,9 @@ the owner.
    ingest native MP4 video directly.
 2. Even when using frame-sequence vision, evaluating a builder's output with the
    exact same model family introduces self-grading bias.
-3. Separating **루프 평가 (`evaluator`)** into its own role slot in
+3. Separating 루프 평가 (`evaluator`) into its own role slot in
    `oneshot.Models` lets the owner keep `build` on `codex:gpt-6.1-sol` while
-   running measurement video evaluation on **Gemini native video**
+   running measurement video evaluation on Gemini native video
    (`gemini:gemini-4-hydrogen`, default), or explicitly switching `evaluator` to
    another Gemini API model, Claude, Codex, or Antigravity whenever desired.
 

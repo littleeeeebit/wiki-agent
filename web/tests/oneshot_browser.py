@@ -556,9 +556,10 @@ def main():
         page.get_by_role("button", name="새 프로젝트", exact=True).click()
         form = page.locator(".oneshot-shell main")
         expect(form.get_by_role("heading", name="새 실행")).to_be_visible()
-        group = {role: form.get_by_role("group", name=f"{role} 모델") for role in ("명세", "구현", "리뷰")}
+        group = {role: form.get_by_role("group", name=f"{role} 모델") for role in ("명세", "구현", "리뷰", "루프 평가")}
         expect(group["리뷰"].get_by_role("combobox", name="모델")).to_contain_text("GPT-6.1-Sol")
         expect(group["명세"].get_by_role("combobox", name="모델")).to_contain_text("Claude 기본")
+        expect(group["루프 평가"].get_by_role("combobox", name="모델")).to_contain_text("gemini-4-hydrogen (기본 · 네이티브 영상)")
         # A person's press: the list opens on the press and lies over the trigger before the release,
         # so the click lands on what holds both — never read as a click on the backdrop.
         box = group["명세"].get_by_role("combobox", name="모델").bounding_box()
@@ -593,12 +594,13 @@ def main():
         slow["start"] = 0.0
         new_row.click()
         models = page.locator(".oneshot-shell main > header dd")
-        expect(models).to_have_text(["opus · high", "Claude 기본", "codex:gpt-6.1-sol · high", "opus · high (기본)"])
+        expect(models).to_have_text(["opus · high", "Claude 기본", "codex:gpt-6.1-sol · high", "opus · high (기본)",
+                                     "gemini-4-hydrogen (기본 · 네이티브 영상)"])
         expect(page.get_by_role("list", name="원샷 단계 1/20").locator("[aria-current=step]")).to_contain_text("하고 싶은 것")
         assert page.url.endswith("#oneshot/run%3A0123456789abcdef"), page.url
         assert posted[-1][2]["models"] == {"spec": {"model": "opus", "effort": "high"}, "build": {"model": "", "effort": ""},
                                            "review": {"model": "codex:gpt-6.1-sol", "effort": "high"},
-                                           "critic": {"model": "", "effort": ""}}, posted[-1]
+                                           "critic": {"model": "", "effort": ""}, "evaluator": {"model": "", "effort": ""}}, posted[-1]
         assert posted[-1][2]["kinds"] == ["webapp"], posted[-1]
 
         # The S1 run's row and the count follow it while another run is open, through a failed list read:
@@ -673,7 +675,7 @@ def main():
           "after and each finding's shot by its line; a kind held at the board shows it without submission; the board moves by drag and by "
           "keys; a stopped run resumes, and a stopped or running stage shows its record and its worktree's turns as they "
           "come; S2 shows its choices and keeps a refused answer; the list follows a saved spec; "
-          "the switch keeps the run shown and its draft; [새 프로젝트] opens the start form, which fixes three models "
+          "the switch keeps the run shown and its draft; [새 프로젝트] opens the start form, which fixes the run models "
           "picked apart; a late start answer leaves the picked run; an S1 run's row and the count follow it through "
           "a failed read; a broken list item drops alone; the run opened by default stays when the list reorders; "
           "a deleted run is neither kept nor reopened, while a late or listless answer deletes nothing; the drawer holds the keyboard")
