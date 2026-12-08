@@ -35,6 +35,7 @@ from common.paths import RAW
 
 from . import oneshot_look, refactor, refactor_api, refactor_survey, runtime, specs
 from .query import ROOT, _lock, current_repo
+from .ui_verification import Shots as Shots
 
 RUNS = RAW / "ui" / "runs"
 CARGO = RAW / "ui" / "cargo"   # one Cargo build folder per project and workspace, shared by its worktrees
@@ -281,7 +282,7 @@ def viewport(route: dict, width: int) -> tuple[int, int]:
     return tuple(route["size"]) if route.get("size") else (width, HEIGHT)
 
 
-def shoot(browser, url: str, route: dict, width: int, picture: Path, reach=None) -> tuple[dict, list[str], bool]:
+def shoot(browser, url: str, route: dict, width: int, picture: Path | None, reach=None) -> tuple[dict, list[str], bool]:
     """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
     errors, whether it overflows sideways. A script that throws stops the run: the screen would be shot as
     something else. `reach(page, load)` (`ui_actions.reacher`) adds the record's `reached`, after the shot."""
@@ -313,10 +314,11 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path, reach=None)
                 settled(page)
 
         load()
-        page.screenshot(path=str(picture), full_page=not route.get("size"))   # a host's window does not scroll
+        if picture is not None:
+            page.screenshot(path=str(picture), full_page=not route.get("size"))   # a host's window does not scroll
         kept = page.evaluate(KEPT)
         wide = page.evaluate("document.documentElement.scrollWidth") > width
-        if seen:
+        if seen and picture is not None:
             from . import ui_refine
 
             ui_refine.boxed(page, picture)
@@ -556,7 +558,7 @@ def opened(w: Worker, path: Path, profile: dict):
     """`launched`, yielding `take(route, picture, reach=None)`, which shoots one route at every width."""
 
     with launched(w, path, profile) as (browser, url):
-        yield lambda route, picture, reach=None: taken(w, browser, url, path, route, picture, reach)
+        yield Shots(w, browser, url, path)
 
 
 @contextlib.contextmanager
@@ -582,7 +584,8 @@ def launched(w: Worker, path: Path, profile: dict):
                             "" if cancelled else getattr(exc, "kind", "")) from exc
 
 
-def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=None) -> tuple[dict, list[dict], dict]:
+def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=None, *,
+          scan: bool = True) -> tuple[dict, list[dict], dict]:
     """One route at every width: `(shots, findings, kept)`, the shots at `picture(width)`, the kept record by width,
     the page's own findings and `impeccable detect`'s."""
 
@@ -600,9 +603,10 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=
         if wide:
             found.append({"source": "page", "tier": "floor", "widths": [width],
                           "what": "가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)"})
-        w.phase = f"detect {route['path']} {width}"
-        # ponytail: the detector loads the path itself, so it judges a `ready` screen before its script runs
-        found += detected(path, url + route["path"], *viewport(route, width), halt=w.halt)
+        if scan:
+            w.phase = f"detect {route['path']} {width}"
+            # ponytail: the detector loads the path itself, so it judges a `ready` screen before its script runs
+            found += detected(path, url + route["path"], *viewport(route, width), halt=w.halt)
     return shots, merged(found), kept
 
 

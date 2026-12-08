@@ -71,7 +71,8 @@ def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_mar
     assert "href:/out" in after["reached"]["label:Menu"] and after["reached"]["label:Nothing"] is None
     marks = {"1": "hide", "2": "keep", "3": "keep"}
     folded = [{"action": 1, "opener": "label:Menu"}]
-    before = {"elements": [[["href:/out", "text:Sign out"], True], [["id:hidden-save", "text:Save"], False]]}
+    before = {"elements": [[["href:/out", "text:Sign out"], True], [["id:hidden-save", "text:Save"], False],
+                           [["name:query"], True], [["name:gone"], True]]}
     assert ui_actions.missed([SIGN_OUT, SAVE, SEARCH], marks, folded, before, after, set()) == []
     # Folded behind a control that is not there, or not said at all: out of reach.
     assert ui_actions.missed([SIGN_OUT], marks, [{"action": 1, "opener": "label:Nothing"}], before, after, set()) == [
@@ -87,6 +88,27 @@ def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_mar
     assert ui_actions.missed([gone], {"3": "keep"}, [], before, after, set()) == ["남길 일 「Search orders」 이(가) 페이지에 없다"]
     assert ui_actions.missed([gone], {"3": "drop"}, [], before, after, {"href:/terms", "testid:go"}) == [
         "`testid:go` 이(가) 사라졌다 (표시와 상관없이 남는다)"]
+
+
+@pytest.mark.parametrize("width", [375, 1440])
+def test_responsive_actions_are_checked_only_where_the_before_page_had_them(width):
+    mobile = {"id": 1, "do": "Collapse", "keys": ["label:Collapse"]}
+    desktop = {"id": 2, "do": "Export", "keys": ["label:Export"]}
+    actions, marks = [mobile, desktop], {"1": "hide", "2": "keep"}
+    before = {"elements": [[mobile["keys"] if width == 375 else desktop["keys"], True],
+                           [["testid:save", "name:save"], False], [["href:/terms"], True]]}
+    stays = {"name:save"}
+    assert ui_actions.missed(actions, marks, [], before, before, ui_actions.always(before, stays)) == []
+    absent = {"elements": []}
+    assert ui_actions.missed([desktop if width == 375 else mobile], marks, [], before, absent, set()) == []
+    assert len(ui_actions.missed(actions, marks, [], before, absent, set())) == 1
+    if width == 375:
+        hidden = {"elements": [[mobile["keys"], False]]}
+        assert "닿을 수 없다" in ui_actions.missed(actions, marks, [], before, hidden, set())[0]
+        folded = [{"action": 1, "opener": "label:Menu"}]
+        assert "눌러도 나오지 않는다" in ui_actions.missed(actions, marks, folded, before, hidden, set())[0]
+        assert ui_actions.missed(actions, marks, folded, before, {
+            **hidden, "reached": {"label:Menu": mobile["keys"]}}, set()) == []
 
 
 def test_test_ids_terms_links_and_what_the_projects_tests_name_stay_whatever_the_marks(tmp_path):

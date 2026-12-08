@@ -194,12 +194,15 @@ def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], befor
     still in the page is as it was."""
 
     keys = {k for ks, _ in after.get("elements", []) for k in ks}
+    had = {k for ks, _ in before.get("elements", []) for k in ks}
     shown = {k for ks, s in after.get("elements", []) if s for k in ks}
     was = {k for ks, s in before.get("elements", []) if s for k in ks}
     opener = {f["action"]: f["opener"] for f in folded}
     out = []
     for a in actions:
         own, mark = set(a["keys"]), marks[str(a["id"])]
+        if not own & had:
+            continue
         if mark == "keep" and not own & keys:
             out.append(f"남길 일 「{a['do']}」 이(가) 페이지에 없다")
         elif mark == "hide" and not own & shown and a["id"] in opener:

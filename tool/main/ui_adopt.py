@@ -169,11 +169,19 @@ def rebased(w: ui_improve.Worker, run: dict) -> dict:
     folder = ui_improve.folder_of(w.repo.name, w.rid) / "bases" / tip[:12]
     folder.mkdir(parents=True, exist_ok=True)
     again = {}
+    positions = {s["name"]: n for n, s in enumerate(picked)}
+    last = max(n for n, s in enumerate(run["screens"]) if s["name"] in positions)
     with ui_improve.opened(w, ui_improve.checkout(w, run), run["profile"]) as take:
-        for n, screen in enumerate(picked):
+        # Ready scripts share backend state; picture paths still follow the picked order.
+        for screen in run["screens"][:last + 1]:
+            if screen["name"] not in positions:
+                if screen.get("ready"):
+                    take.prepare(screen)
+                continue
+            n = positions[screen["name"]]
             sub = folder if n == 0 else folder / f"screen-{n + 1}"
             sub.mkdir(exist_ok=True)
-            shots, _, record = take(screen, lambda width, sub=sub: sub / f"{width}.png")
+            shots, _, record = take(screen, lambda width, sub=sub: sub / f"{width}.png", scan=False)
             again[screen["name"]] = shots, record
     ui_improve.removed(w.repo, w.rid)
     file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"
