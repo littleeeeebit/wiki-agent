@@ -240,7 +240,7 @@ def settled(page) -> None:
     page.wait_for_timeout(oneshot_look.SETTLE_MS)
 
 
-def readied(page, route: dict, errors=()) -> None:
+def readied(page, route: dict, errors=(), start: int = 0) -> None:
     """The route's `ready` script run in `page`, within `READY_MS` as every other wait of a shot is. It is started,
     not awaited in the page: a script that never yields would hold `evaluate` itself, and with it the page, the app
     and the worktree past a stop. The deadline is the driver's, outside the page; the caller closes the page."""
@@ -248,7 +248,8 @@ def readied(page, route: dict, errors=()) -> None:
     from playwright.sync_api import TimeoutError as Late
 
     def failed(why: str) -> refactor.Stop:
-        context = "\n".join(oneshot_look.excerpt(e, 400) for e in list(dict.fromkeys(errors))[:5])
+        # Read the live list here: ready scripts can emit errors while their completion is awaited.
+        context = "\n".join(oneshot_look.excerpt(e, 400) for e in list(dict.fromkeys(errors[start:]))[:5])
         return refactor.Stop("ready", f"화면 `{route['name']}` 의 준비 단계가 실패했다 — {why[:300]}"
                              + ("\n" + context if context else ""))
 
@@ -302,12 +303,13 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path, reach=None)
                 and errors.append(f"{DRAWN[r.resource_type]}을 불러오지 못했다 ({r.failure}) {r.url[:200]}"))
         page.on("pageerror", lambda e: errors.append(f"페이지 오류 {str(e)[:200]}"))
         def load() -> None:
+            start = len(errors)
             opened = page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
             if opened is not None and opened.status >= 400:   # the screen itself: `goto` does not throw on a 404
                 errors.append(f"화면 주소가 응답하지 않았다 ({opened.status}) {opened.url[:200]}")
             settled(page)
             if route.get("ready"):
-                readied(page, route, errors)
+                readied(page, route, errors, start)
                 settled(page)
 
         load()

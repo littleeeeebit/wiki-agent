@@ -338,6 +338,11 @@ def test_a_long_build_log_keeps_both_ends_within_its_limit():
     assert look.excerpt(short) == "small error\ncode frame"
 
 
+@pytest.mark.parametrize("limit,expected", [(-1, ""), (0, ""), (5, "01234"), (8, "01234567"), (9, "012\n...\n9")])
+def test_log_excerpts_respect_small_limits(limit, expected):
+    assert look.excerpt("0123456789" * 10, limit) == expected
+
+
 @pytest.mark.parametrize("content", [None, "not JSON", "{}", '[{"method": "POST", "path": "/items"}]'])
 def test_seed_file_format_and_api_failures_are_classified(tmp_path, content):
     if content is not None:

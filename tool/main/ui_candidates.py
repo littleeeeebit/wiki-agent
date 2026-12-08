@@ -588,6 +588,8 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                     reach = ui_actions.reacher(openers, ui_improve.KEPT, ui_improve.settled) if openers else None
                     shot[s["name"]] = take(s, lambda width, sub=sub: sub / f"{width}.png", reach)
         except refactor.Stop as exc:
+            if w.halt.is_set():
+                raise refactor.Stop("cancelled") from exc
             if exc.reason != "ready" and not (exc.reason == "app" and exc.kind in ("exited", "seed")):
                 raise
             launch_failures += 1

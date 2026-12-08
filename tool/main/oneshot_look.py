@@ -49,10 +49,15 @@ def excerpt(text: str, limit: int = LOG_LIMIT) -> str:
     """Plain log text, keeping both the first error and the end of a long build."""
 
     text = ANSI.sub("", text).strip()
+    if limit <= 0:
+        return ""
     if len(text) <= limit:
         return text
     head = limit * 2 // 5
-    return text[:head] + "\n...\n" + text[-(limit - head - 5):]
+    tail = limit - head - 5
+    if tail <= 0:
+        return text[:limit]
+    return text[:head] + "\n...\n" + text[-tail:]
 
 
 def finding(severity: str, sid: str, view: str, state: str, what: str) -> dict:

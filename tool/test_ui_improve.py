@@ -295,6 +295,38 @@ def test_ready_errors_are_deduplicated_and_bounded():
     assert stop.value.detail.count("x") == 395 and "\n...\n" in stop.value.detail
 
 
+def test_a_reloaded_shot_reports_only_its_current_load_and_ready_errors(tmp_path):
+    page, handlers, loads = Mock(), {}, []
+    page.on.side_effect = handlers.__setitem__
+
+    def goto(*args, **kwargs):
+        loads.append(True)
+        for error in ([f"old load error {i}" for i in range(6)] if len(loads) == 1 else ["current load error"]):
+            handlers["pageerror"](error)
+
+    def evaluate(script):
+        if script.startswith("() => { window.__uiReady"):
+            handlers["console"](Mock(type="error", text="old ready error" if len(loads) == 1 else "current ready error"))
+        elif script == "() => window.__uiReady":
+            return True if len(loads) == 1 else "readiness failed"
+        return {} if script == ui_improve.KEPT else 0
+
+    def reach(current, load):
+        assert current is page
+        for i in range(6):
+            handlers["pageerror"](f"old reach error {i}")
+        load()
+
+    page.goto.side_effect, page.evaluate.side_effect = goto, evaluate
+    with pytest.raises(refactor.Stop) as stop:
+        ui_improve.shoot(Mock(new_page=Mock(return_value=page)), "http://scope.test",
+                         {"name": "Home", "path": "/", "ready": "prepare()"}, 1280, tmp_path / "shot.png", reach)
+    assert len(loads) == 2 and stop.value.reason == "ready"
+    assert "current load error" in stop.value.detail and "current ready error" in stop.value.detail
+    assert "old " not in stop.value.detail
+    page.close.assert_called_once()
+
+
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_launch_failure_classification_reaches_the_stop_unless_cancelled(tmp_path, cancelled):
     worker = Mock(halt=threading.Event())

@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -205,6 +206,31 @@ def test_infrastructure_and_cancel_stops_never_request_a_repair(launch_run, reas
         ui_candidates.built(worker, run)
     assert stop.value is failure and not builder.called
     assert run["candidates"]["items"][0]["repairs"] == 0
+
+
+@pytest.mark.parametrize("during", ["opened", "take"])
+def test_cancelling_a_ready_failure_preserves_candidate_state_and_repairs(launch_run, during):
+    worker, run = launch_run
+    run, item = ui_candidates.put(worker, run, run["candidates"]["items"][0], state="built")
+
+    def fail(*args):
+        worker.halt.set()
+        raise ui_candidates.refactor.Stop("ready", "late ready failure")
+
+    @contextmanager
+    def opened(*args):
+        if during == "opened":
+            fail()
+        yield fail
+
+    with patch.object(ui_improve, "opened", opened), \
+         patch.object(ui_improve, "asked", side_effect=ui_candidates.refactor.Stop("cancelled")) as builder, \
+         pytest.raises(ui_candidates.refactor.Stop) as stop:
+        ui_candidates.built(worker, run)
+    assert stop.value.reason == "cancelled" and stop.value.__cause__.reason == "ready"
+    assert not builder.called
+    saved = ui_improve.load(worker.repo.name, worker.rid)["candidates"]["items"][0]
+    assert saved == item and (saved["state"], saved["repairs"]) == ("built", 0)
 
 
 def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_keep_everything(tmp_path):
