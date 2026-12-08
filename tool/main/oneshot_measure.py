@@ -31,11 +31,11 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from common import errorlog, masked
-from common.process import Halt
 
 import colab_runner
 import gpu_queue
 import owner_data
+import disk_guard
 
 from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as product, oneshot_measure_episodes,
                oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_smoke, oneshot_spec, release,
@@ -48,23 +48,12 @@ from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, 
                                    checked, planned, step_problem)
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, next_mode, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
 from .oneshot_publish import commented
+from .oneshot_measure_stop import HALTS, Halted, disk_failed, halted
 from .query import _lock as work_lock, hold
 
 router = APIRouter()
 MAX_TEXT = 2_000   # an input's typed value, and the owner's note
 CREDENTIAL = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION", re.I)
-
-class Halted(Halt):
-    """A measurement's stop: the owner's, or the server going down. Made before its worker starts (`start`), so
-    a stop pressed in between is never lost. `flag` is the stop itself, taken under any lock; `settled` returns
-    once no launch is between its last look at it and its resume, and is waited on outside every lock."""
-
-    def is_set(self) -> bool:
-        return super().is_set() or runtime.stopping.is_set()
-
-
-HALTS: dict[str, Halted] = {}   # the measurement running now, by repository: `stop` sets it
-
 
 # -- What the owner gives the measurement ----------------------------------------------------------------
 
@@ -249,6 +238,18 @@ def measure(repo: str, mode: str | None = None) -> None:
         ran: list[str] = []   # the episodes run: only their metrics are read and judged
         code, text, cut, found = None, "", "", {}   # what an end that raised before the run said
         watch = oneshot_owner_data.measured(tree)   # the owner's real folders, over the whole measurement
+        def disk_trip(kind, why):
+            halt.disk_trip = (kind, why)
+            halt.flag()
+
+        hf = disk_guard.shared_cache_roots()
+        disk = disk_guard.DiskWatch([tree, store.folder / "measure-app", raw, *hf], tree, hf, on_trip=disk_trip,
+                                    extra_roots=lambda: raw.parent.glob(f"{raw.stem}-*.raw"))
+        try:
+            disk.start()
+        except BaseException:
+            watch.close()
+            raise
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
                          "halt": halt}
@@ -270,7 +271,11 @@ def measure(repo: str, mode: str | None = None) -> None:
         except Exception as exc:   # unforeseen: a masked owner stop once the folder is dealt with
             failed = exc
         finally:
-            seen = masked(owner_data.reason(watch.close()), hide)   # a change fails it as a metric does; masked
+            try:
+                watched = owner_data.reason(watch.close())
+            finally:
+                disk_result = disk.close()
+            seen = masked("; ".join(filter(None, [watched, disk_guard.reason(disk_result)])), hide)
             try:
                 measured = {i for e in plan["episodes"] if e["id"] in ran for i in e["metrics"]}
                 found = report_of(raw, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in measured]}, hide,
@@ -287,11 +292,13 @@ def measure(repo: str, mode: str | None = None) -> None:
             store.put(owner_note=was if was and seen in was else "; ".join(filter(None, [was, seen])))
         # Every end below that judges nothing still keeps what ran (owner, 2026-12-02: a cause is never unknown);
         # a stop says what the watch saw too.
-        def unjudged(why: str, stop: bool = True) -> None:
+        def unjudged(why: str, stop: bool = True, stop_kind: str = "measure") -> None:
             set_aside(store, record, out, why, text, found)
             if stop:
-                store.stop("measure", "; ".join(filter(None, [why, seen])))
+                store.stop(stop_kind, why if not seen or seen in why else "; ".join(filter(None, [why, seen])))
 
+        if (getattr(halt, "disk_trip", None) or (None,))[0] == "disk_floor":
+            return unjudged(seen, stop_kind="disk")
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
             return unjudged(left)
         told = halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set()
@@ -299,9 +306,9 @@ def measure(repo: str, mode: str | None = None) -> None:
             errorlog.record("measure-told-teardown", failed, repo=repo)
             unjudged(TOLD, stop=False)
             return lambda: decided(repo, store, record, since, hide)
-        if failed:   # unforeseen, a launch error naming an input included: its text masked like every other reason
+        if failed and not disk_failed(halt):   # a disk cancellation is judged as a build failure below
             return unjudged(f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}")
-        if found.get("io"):   # the report could not be read off the disk: the owner's, the build is not charged
+        if found.get("io") and not disk_failed(halt):   # a disk cancellation may leave an incomplete report
             return unjudged(found["io"])
         # The ear hears what the script ended on with its report: a metric that failed still gets its notes.
         if listen and "output" in listen and not cut and not code and not halt.is_set() \
@@ -316,7 +323,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         if halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set():   # the ear's wait too
             unjudged(TOLD, stop=False)
             return lambda: decided(repo, store, record, since, hide)   # the owner spoke: the words are taken in
-        if halt.is_set():
+        if halt.is_set() and not disk_failed(halt):
             return unjudged(masked("사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
                                    else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
         found = found if not cut else {"error": cut}
@@ -363,18 +370,6 @@ def moved_repair(repo: str, store, why: str, _build: str = "build"):   # `holdin
         # machine first, and the owner's run waits for the owner's press.
         retire(oneshot_spec.spec_of(repo), f"실측하는 동안 작업트리가 바뀌었다 — {why}")
         return repair(repo, {"moved": why}, "moved")
-
-
-def halted(repo: str, store, hide: dict[str, str] | None = None) -> bool:
-    """A stop the owner pressed, or the server going down, saved as the measurement's; read under `oneshot._lock`,
-    which `stop` sets it under too."""
-
-    if (halt := HALTS.get(repo)) is None or not halt.is_set():
-        return False
-    store.stop("measure", "; ".join(filter(None, [masked(   # the watch's verdict this attempt saw, said too
-        "사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
-        else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide), getattr(halt, "seen", "")])))
-    return True
 
 
 def reads(spec: dict, plan: dict) -> set[str]:
@@ -686,6 +681,7 @@ def launch(repo: str, spec: dict, plan: dict) -> None:
 def stop(repo: str) -> dict:
     with oneshot._lock:   # a stop accepted here is seen by `decided`, which saves the outcome under it
         if halt := HALTS.get(repo):
+            halt.owner_stop = True
             halt.flag()
     if halt:   # a launch between its last look and its resume is waited for outside the shared lock
         halt.settled()

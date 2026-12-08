@@ -1,5 +1,12 @@
 ## How this round meets the rounds before it
 
+Large weight writes. When the diff writes model weights or large binary caches
+(`safetensors`, `save_file`, `shutil.copy`, custom directories under `HF_HOME`),
+verify it does not duplicate already-stored checkpoints verbatim or at nearly
+the same size, pollute shared caches with non-standard large folders, or leave
+temporary files on exit. Raise a blocking finding when it does. Cache size caps
+and eviction are not a fix; legitimate model downloads have no cache size limit.
+
 The builder's answers. When the input lists the builder's answers, the builder
 did not change the code for those findings. It gave evidence, named the
 requirement a change would break, and committed a test pinning the behaviour
