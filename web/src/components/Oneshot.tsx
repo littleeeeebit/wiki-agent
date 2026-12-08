@@ -124,7 +124,7 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
   }, [])
   const shutOf = (k: (typeof KINDS)[number]) => k.soon ?? (off ? off[k.id] : k.host ? '이 PC 에서 만들 수 있는지 확인하는 중…' : undefined)
   const picked = kinds.filter((id) => !shutOf(KINDS.find((k) => k.id === id)!))   // a shut kind is never sent
-  const [models, setModels] = useState<Models>({ spec: NO_ROLE, build: NO_ROLE, review: NO_ROLE, critic: NO_ROLE })
+  const [models, setModels] = useState<Models>({ spec: NO_ROLE, build: NO_ROLE, review: NO_ROLE, critic: NO_ROLE, evaluator: NO_ROLE })
   // The review starts on the Review Loop's own choice, so the run fixes a named model, not "whatever it is then".
   useEffect(() => {
     getLoopSettings().then((s) => setModels((m) => m.review.model || m.review.effort ? m

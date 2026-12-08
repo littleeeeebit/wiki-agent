@@ -181,7 +181,35 @@ def checked(value, spec: dict, path: Path) -> dict:
     return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
-            **({"listen": listen} if listen else {})}
+            **({"listen": listen} if listen else {}),
+            **({"watch": watch} if (watch := watched_plan(value.get("watch"), bool(value.get("clips")))) else {})}
+
+
+def watched_plan(value, clips: bool) -> dict | None:
+    """Optional eye contract; older audio-only plans need no declaration."""
+    from .oneshot_kept import WATCH_CONTEXT, WATCH_IMAGE, WATCH_VIDEO
+
+    def words(v, cap=500):
+        return isinstance(v, str) and bool(v.strip()) and len(v) <= cap
+
+    if value is None:
+        return None
+    if isinstance(value, dict) and set(value) == {"no_video"} and words(value["no_video"]):
+        return {"no_video": value["no_video"].strip()}
+    if not isinstance(value, dict) or set(value) - {"what", "output", "reference", "context", "criteria"} \
+            or not words(value.get("what")) or not clips:
+        raise ValueError("`watch` 는 clips가 있는 영상의 what, output 또는 no_video 사유를 적는다")
+    for key, suffixes in (("output", WATCH_VIDEO), ("reference", WATCH_IMAGE), ("context", WATCH_CONTEXT)):
+        if key not in value and key != "output":
+            continue
+        name = value.get(key)
+        if not isinstance(name, str) or not re.fullmatch(r"watch/[\w.-]+", name) \
+                or Path(name).suffix.lower() not in suffixes:
+            raise ValueError(f"`watch.{key}` 는 watch/ 바로 아래의 지원 파일 경로다")
+    criteria = value.get("criteria", [])
+    if not isinstance(criteria, list) or len(criteria) > 12 or not all(words(c, 300) for c in criteria):
+        raise ValueError("`watch.criteria` 는 300자 이하의 기준 12개 이하 목록이다")
+    return {**value, "what": value["what"].strip(), "criteria": [c.strip() for c in criteria]}
 
 
 def excluded_calls_of(value, calls: set[str], covered: set[str], basis_ids: set[str]) -> list[dict]:

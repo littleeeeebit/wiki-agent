@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import threading
@@ -26,7 +27,7 @@ MAX_FINDINGS = 30
 MAX_TEXT = 600
 MAX_SHEET = 12_000
 ROLE_OF = {"spec": "spec", "build": "build", "review": "review", "critic": "critic",   # each group's own role
-           "research": "research"}
+           "research": "research", "evaluator": "watch"}
 LOGIN_TTL = 60   # a `provider` stop's card reads the logins on every poll, the CLIs at most once a minute
 _logins: dict[str, tuple[float, bool]] = {}
 _login_locks: dict[str, threading.Lock] = {}
@@ -36,6 +37,9 @@ def provider_ready(model: str) -> str:
     """Why `model`'s CLI cannot take a turn, read with no model call; empty when it is logged in. DeepSeek runs on
     the relay's key, not a login."""
 
+    if model.startswith("gemini:"):
+        import translate
+        return "" if translate.setting("GEMINI_API_KEY") else "Gemini API 키가 없다 — GEMINI_API_KEY 를 설정한다"
     who = deepseek.provider(model)
     if who == "deepseek":
         return ""
@@ -64,6 +68,11 @@ def checked(body: oneshot.Models) -> dict:
             default = oneshot.ROLES["review"]()
             models["review"] = {**default, "effort": models["review"]["effort"] or default["effort"]}
         for name, role in models.items():
+            if name == "evaluator" and (not role["model"] or role["model"].startswith("gemini:")):
+                if role["model"] and not re.fullmatch(r"gemini:[a-z0-9][a-z0-9._-]{0,63}", role["model"]) \
+                        or role["effort"] not in ("", "low", "medium", "high"):
+                    raise HTTPException(400, "evaluator Gemini 모델 이름 또는 생각 수준을 받지 않는다")
+                continue
             if channels.checked_agy(role["model"], role["effort"]):
                 continue
             if role["model"] and not role["model"].startswith("codex:") and not channels.CLAUDE_MODEL.fullmatch(role["model"]):
@@ -121,7 +130,10 @@ def logged_in(who: str) -> bool:
         at, ok = _logins.get(who, (float("-inf"), False))
         if time.monotonic() - at > LOGIN_TTL:
             try:
-                if who == "agy":
+                if who == "gemini":
+                    import translate
+                    ok = bool(translate.setting("GEMINI_API_KEY"))
+                elif who == "agy":
                     from . import onboarding
                     ok = bool(onboarding.authenticated("agy"))
                 else:
@@ -137,6 +149,8 @@ def default_of(who: str) -> str:
 
     if who == "claude":
         return "opus"
+    if who == "gemini":
+        return "gemini:gemini-4-hydrogen"
     if who == "agy":
         return channels.antigravity_cli.models()[0]["id"]
     from . import loop   # it imports `specs`, which imports this module's neighbours
@@ -155,7 +169,8 @@ def lost(o: dict, spec: dict | None = None) -> dict | None:
 
     def on_it(role: str) -> bool:
         try:
-            return deepseek.provider(str(oneshot.role_config(role, probe).get("model") or "")) == gone
+            model = str(oneshot.role_config(role, probe).get("model") or "")
+            return ("gemini" if model.startswith("gemini:") else deepseek.provider(model)) == gone
         except Exception:  # noqa: BLE001 -- the deep search's default is listed by Codex, which may be the one gone
             return role == "research" and gone == "codex"
 
@@ -163,6 +178,8 @@ def lost(o: dict, spec: dict | None = None) -> dict | None:
     candidates = ("claude", "codex", *(["agy"] if onboarding.agy_selected() else []))
     roles = [group for group, role in ROLE_OF.items() if on_it(role)]
     other = next((who for who in candidates if who != gone and logged_in(who)), None)
+    if other is None and roles == ["evaluator"] and gone != "gemini" and logged_in("gemini"):
+        other = "gemini"
     try:
         model = default_of(other) if other else ""
     except Exception:  # noqa: BLE001 -- no list, no offer: the owner still picks by hand
@@ -213,7 +230,7 @@ def switch(store: oneshot.Store, body: oneshot.Models, spec_repo: str = "") -> d
         if not switchable(current, store.key, spec):
             raise HTTPException(409, "멈춘 실행에서만 모델을 바꾼다 — 지금은 턴이 돌고 있다")
         held = current.get("switched") or {}
-        changed = [g for g in changed if g != "research"]   # each deep search starts from its own dossier: no handoff
+        changed = [g for g in changed if g not in ("research", "evaluator")]   # independent evaluations need no handoff
         if current.get("stage") == "done":   # each Review Loop round's instruction is whole: no reviewer handoff
             changed = [g for g in changed if g != "review"]
         roles = sorted({*(held.get("roles") or []), *changed})

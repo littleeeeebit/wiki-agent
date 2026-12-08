@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 /** The turns' own names, for "who did it" (`answering`: each role's last accepted turn). */
 const DID: Record<string, string> = {
   intake: '요약', profile: '환경', spec: '명세 대화', design: '설계', split: '기능 나누기', frontend: '화면',
-  build: '구현', review: '리뷰', critic: '화면 비평', brief: '브리프',
+  build: '구현', review: '리뷰', critic: '화면 비평', brief: '브리프', watch: '영상 평가',
 }
 
 /** Which model each part of the run uses now, and which model last did each stage (plan 21a). */
@@ -49,10 +49,12 @@ const HINT: Record<Group, string> = {
   spec: '요구 대화, 백엔드·화면 설계', build: '코드를 쓰는 작업 세션, PR 뒤의 수정',
   review: 'PR 전 리뷰, PR 뒤 리뷰 루프', critic: '스크린샷과 창을 보고 판정한다',
   research: '막힌 원인을 밖에서 찾는 딥서칭',
+  evaluator: 'Gemini API는 네이티브 영상 · Claude/Codex/AGY는 추출한 프레임 시퀀스로 평가한다',
 }
 const NAME: Record<Group, string> = { ...ROLE, research: '딥서칭' }
 const ROLES = Object.keys(ROLE) as Group[]
-const PROVIDER: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini (Antigravity)' }
+const PROVIDER: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini (Antigravity)', gemini: 'Gemini API' }
+const GEMINI_EFFORTS = ['', 'low', 'medium', 'high'].map((id) => ({ id, label: id || 'medium (기본)', note: '' }))
 
 /** One picker per role, on the CLIs' live model list: the start's, and a stopped run's switch (plan 21). The deep
  *  search's row shows only where its provider is the one lost (`research`, plan 21c). */
@@ -80,6 +82,13 @@ export function ModelPicker({ value, busy, legend, research = false, onChange }:
     critic: options && { ...options, models: [
       { id: '', label: 'opus · high (기본)', note: '그림을 읽는 기본 비평 모델' },
       ...options.models.filter((m) => m.id),
+    ] },
+    evaluator: { ...(options ?? { projects: [], efforts: [], codex_error: '', codex_pending: false }), models: [
+      { id: '', label: 'gemini-4-hydrogen (기본 · 네이티브 영상)', note: 'GEMINI_API_KEY로 영상을 직접 본다', efforts: GEMINI_EFFORTS },
+      { id: 'gemini:gemini-4-hydrogen', label: 'Gemini · gemini-4-hydrogen', note: '네이티브 영상', efforts: GEMINI_EFFORTS },
+      ...((value.evaluator?.model.startsWith('gemini:') && value.evaluator.model !== 'gemini:gemini-4-hydrogen')
+        ? [{ id: value.evaluator.model, label: value.evaluator.model, note: '네이티브 영상', efforts: GEMINI_EFFORTS }] : []),
+      ...(options?.models.filter((m) => m.id) ?? []).map((m) => ({ ...m, note: '프레임 시퀀스로 평가한다' })),
     ] },
   }
   return (

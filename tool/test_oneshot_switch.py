@@ -15,7 +15,8 @@ from test_oneshot_spec import fenced, o, world  # noqa: F401 — `world` is the 
 
 CODEX = [{"id": "codex:gpt-6.2-sol", "is_default": True, "efforts": [{"id": e} for e in ("", "high")]}]
 BEFORE = {"spec": {"model": "fable", "effort": "high"}, "build": {"model": "opus", "effort": "high"},
-          "review": {"model": "codex:gpt-6.2-sol", "effort": "high"}, "critic": {"model": "", "effort": ""}}
+          "review": {"model": "codex:gpt-6.2-sol", "effort": "high"}, "critic": {"model": "", "effort": ""},
+          "evaluator": {"model": "", "effort": ""}}
 AFTER = {**BEFORE, "spec": {"model": "codex:gpt-6.2-sol", "effort": "high"},
          "build": {"model": "codex:gpt-6.2-sol", "effort": ""}}
 

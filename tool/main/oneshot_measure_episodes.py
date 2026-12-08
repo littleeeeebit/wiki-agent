@@ -203,10 +203,11 @@ def cut_text(spec: dict) -> str:
 
 def failure(record: dict) -> str:
     from . import oneshot_ear as ear_
+    from . import oneshot_watch as watch_
     if record.get("error"):
         return record["error"]
     bad = [f"{m['id']}={m['value']} (기준 {m['pass']['op']} {m['pass']['value']})" for m in failed_metrics(record)]
-    return "; ".join(filter(None, [ear_.failing(record), ", ".join(bad)])) or f"실측 명령이 {record.get('code')} 로 끝났다"
+    return "; ".join(filter(None, [watch_.failing(record), ear_.failing(record), ", ".join(bad)])) or f"실측 명령이 {record.get('code')} 로 끝났다"
 
 
 def failed_metrics(record: dict) -> list[dict]:
