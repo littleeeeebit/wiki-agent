@@ -454,17 +454,11 @@ def place(repo: Path, rid: str) -> Path:
 def checkout(w, run: dict) -> Path:
     """The detached linked worktree of the base commit every survey turn reads."""
 
-    path = place(w.repo, w.rid)
-    if not path.exists():
-        refactor.git(w.repo, "worktree", "add", "--detach", str(path), run["base"])
-    if refactor.git(path, "rev-parse", "HEAD") != run["base"]:
-        raise refactor.Stop("worktree", f"`{path}` 이 조사 기준 커밋이 아니다 — 치운 뒤 [재개] 하라")
-    return path
+    return refactor.ensure_worktree(w.repo, place(w.repo, w.rid), run["base"])
 
 
 def removed(repo: Path, rid: str) -> None:
-    if place(repo, rid).exists():
-        specs.sh(["git", "worktree", "remove", "--force", str(place(repo, rid))], repo, 120)
+    refactor.remove_worktree(repo, place(repo, rid))
 
 
 def baselined(w, run: dict) -> dict:

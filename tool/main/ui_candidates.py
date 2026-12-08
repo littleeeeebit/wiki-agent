@@ -408,10 +408,7 @@ def checkout(w: ui_improve.Worker, run: dict, item: dict) -> Path:
     """The candidate's worktree on its own branch from the run's base commit, with the checkout's install."""
 
     path, branch = place(w.repo, w.rid, item), branch_of(w.rid, item)
-    if not path.exists():
-        made = specs.sh(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], w.repo, 30).returncode == 0
-        refactor.git(w.repo, "worktree", "add", *([str(path), branch] if made else ["-b", branch, str(path),
-                                                                                    run["base"]]))
+    refactor.ensure_worktree(w.repo, path, run["base"], branch=branch)
     ui_improve.installed(w.repo, path)
     return path
 

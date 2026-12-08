@@ -11,7 +11,10 @@ never run again: their records keep their meaning, their pipeline is gone.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import stat
 import sys
 import threading
 import time
@@ -23,7 +26,7 @@ import debt
 import improvement
 import refactor_profile
 from .agent_session import ChatSession
-from common import errorlog
+from common import errorlog, is_junction
 from common.paths import RAW
 from common.budget import Budget, Cancelled
 
@@ -172,6 +175,110 @@ def git(repo: Path, *args: str) -> str:
     if done.returncode:
         raise Stop("git", specs.said(done))
     return done.stdout.strip()
+
+
+def _real(path: Path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _unlinked(path: Path) -> bool:
+    return not any(p.is_symlink() or is_junction(p) for p in (path, *path.parents))
+
+
+def valid_worktree(repo: Path, path: Path) -> bool:
+    """Only the worktree root itself, sharing this repository's Git common directory."""
+
+    if not _worktree_location(repo, path) or not path.is_dir() or not (path / ".git").exists():
+        return False
+    try:
+        top = specs.sh(["git", "rev-parse", "--show-toplevel"], path, 60)
+        common = specs.sh(["git", "rev-parse", "--git-common-dir"], path, 60)
+        origin = specs.sh(["git", "rev-parse", "--git-common-dir"], repo, 60)
+        return not (top.returncode or common.returncode or origin.returncode) \
+            and _real(Path(top.stdout.strip())) == _real(path) \
+            and _real(path / common.stdout.strip()) == _real(repo / origin.stdout.strip())
+    except OSError:
+        return False
+
+
+def _worktree_location(repo: Path, path: Path) -> bool:
+    # A parent of the repository is as unsafe to remove as the repository itself.
+    return _unlinked(path) and not Path(_real(repo)).is_relative_to(Path(_real(path)))
+
+
+def _remnants(path: Path, modules: bool = False) -> bool:
+    """Only empty folders, installed dependencies and a dangling linked-worktree pointer."""
+
+    for child in path.iterdir():
+        if child.is_symlink() or is_junction(child):
+            return False
+        if child.name == ".git" and not modules:
+            if not child.is_file():
+                return False
+            pointer = re.fullmatch(r"gitdir:\s*(.+)", child.read_text(encoding="utf-8").strip())
+            if not pointer or (child.parent / pointer[1]).exists():
+                return False
+        elif child.is_dir():
+            if not _remnants(child, modules or child.name == "node_modules"):
+                return False
+        elif not modules or not child.is_file():
+            return False
+    return True
+
+
+def _writable(func, path, exc) -> None:
+    if Path(path).is_symlink() or is_junction(path):
+        raise exc if isinstance(exc, BaseException) else exc[1]
+    os.chmod(path, stat.S_IRWXU)
+    func(path)
+
+
+def _remove_tree(path: Path) -> None:
+    shutil.rmtree(path, **({"onexc": _writable} if sys.version_info >= (3, 12) else {"onerror": _writable}))
+
+
+def ensure_worktree(repo: Path, path: Path, base: str, *, branch: str = "", label: str = "조사") -> Path:
+    """Resume an intact worktree without changing edits; recreate only recognized remnants."""
+
+    detail = f"`{path}` 이 올바른 Git 워크트리가 아니다 — 확인하고 치운 뒤 [재개] 하라"
+    if not _worktree_location(repo, path):
+        raise Stop("worktree", detail)
+    if not valid_worktree(repo, path):
+        try:
+            if path.exists() or path.is_symlink():
+                if not path.is_dir() or not _remnants(path):
+                    raise Stop("worktree", detail)
+                _remove_tree(path)
+        except (OSError, UnicodeError) as exc:
+            raise Stop("worktree", detail) from exc
+        specs.sh(["git", "worktree", "prune"], repo, 60)
+        args = ["--detach", str(path), base]
+        if branch:
+            made = specs.sh(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo, 30)
+            args = [str(path), branch] if not made.returncode else ["-b", branch, str(path), base]
+        git(repo, "worktree", "add", *args)
+    if branch:
+        if git(path, "rev-parse", "--abbrev-ref", "HEAD") != branch:
+            raise Stop("worktree", f"`{path}` 이 후보 브랜치 `{branch}` 가 아니다 — 확인하고 치운 뒤 [재개] 하라")
+    elif git(path, "rev-parse", "HEAD") != base:
+        raise Stop("worktree", f"`{path}` 이 {label} 기준 커밋이 아니다 — 치운 뒤 [재개] 하라")
+    return path
+
+
+def remove_worktree(repo: Path, path: Path) -> None:
+    """Git may unregister a Windows worktree but leave its directory behind."""
+
+    if not _worktree_location(repo, path):
+        return
+    done = specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
+    if path.exists() or done.returncode:
+        specs.sh(["git", "worktree", "prune"], repo, 60)
+        if _worktree_location(repo, path) and path.is_dir():
+            try:
+                _remove_tree(path)
+            except OSError:
+                return   # An open Windows handle can outlive teardown; checkout will retry safely.
+            specs.sh(["git", "worktree", "prune"], repo, 60)
 
 
 def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
