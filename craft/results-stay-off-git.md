@@ -6,7 +6,7 @@ triggers: ["벤치마크|benchmark", "(평가|eval|측정|리플레이|replay)\\
 slots: []
 sources: []
 sources_withheld: true
-links: [verify-narrow-then-wide, measure-after-the-last-change]
+links: [verify-narrow-then-wide, measure-after-the-last-change, no-duplicate-large-weights]
 ---
 
 # What a run writes stays on the machine — git keeps the script, not its output

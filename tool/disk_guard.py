@@ -1,0 +1,230 @@
+"""Watch disk headroom and audit new large copies at the turn's exit, without a cache size limit or eviction."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import threading
+from collections.abc import Callable, Iterable
+from pathlib import Path
+
+import netcap
+from common import is_junction
+
+MIN_FREE_BYTES = 20 * 1024**3
+CRITICAL_FREE_BYTES = 10 * 1024**3
+FLOOR_MIN_DROP_BYTES = 256 * 1024**2
+MAX_LOCAL_AMPLIFICATION_BYTES = 15 * 1024**3
+LARGE_FILE_BYTES = 500 * 1024**2
+NEAR_COPY_MIN_BYTES = 6 * 1024**3
+ORPHAN_TMP_BYTES = 100 * 1024**2
+WEIGHT_SUFFIXES = {".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".gguf", ".onnx"}
+TMP_SUFFIXES = {".tmp", ".part", ".incomplete"}
+HF_STANDARD_DIRS = {"hub", "datasets", "assets", "xet", "modules", "stored_tokens", "token"}
+SKIP = {".git", "node_modules", "__pycache__"}
+
+
+def shared_cache_roots() -> list[Path]:
+    root = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface").expanduser()
+    return [root] if root.is_dir() else []
+
+
+def _files(roots: Iterable[Path]):
+    seen = set()
+    for root in roots:
+        for parent, dirs, names in os.walk(root, followlinks=False):
+            dirs[:] = [d for d in dirs if d not in SKIP and not (Path(parent) / d).is_symlink()
+                       and not is_junction(Path(parent) / d)]
+            for name in names:
+                path = Path(parent) / name
+                if path in seen:
+                    continue
+                seen.add(path)
+                try:
+                    stat = path.stat()
+                    if path.is_file():
+                        yield path, stat
+                except OSError:   # a file removed during enumeration has nothing left to audit
+                    continue
+
+
+def _stamp(stat) -> tuple[int, int]:
+    return stat.st_size, stat.st_mtime_ns
+
+
+def _same_inode(a, b) -> bool:
+    return bool(a.st_ino) and (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def _size(size: int) -> str:
+    return f"{size / 1024**3:.2f} GiB ({size:,} bytes)"
+
+
+class DiskWatch:
+    def __init__(self, watch_roots: Iterable[Path], drive_path: Path, hf_roots: Iterable[Path] = (),
+                 on_trip: Callable[[str, str], None] | None = None, poll_interval: float = 5.0,
+                 disk_usage_fn=None, net_bytes_fn=None, *, min_free_bytes: int = MIN_FREE_BYTES,
+                 critical_free_bytes: int = CRITICAL_FREE_BYTES, floor_min_drop_bytes: int = FLOOR_MIN_DROP_BYTES,
+                 max_local_amplification_bytes: int = MAX_LOCAL_AMPLIFICATION_BYTES,
+                 large_file_bytes: int = LARGE_FILE_BYTES, near_copy_min_bytes: int = NEAR_COPY_MIN_BYTES,
+                 orphan_tmp_bytes: int = ORPHAN_TMP_BYTES):
+        self.roots = list(dict.fromkeys(Path(p).absolute() for p in watch_roots))
+        self.drive_path = drive_path
+        self.hf_roots = [Path(p).absolute() for p in hf_roots]
+        self.on_trip, self.poll_interval = on_trip, poll_interval
+        self.disk_usage = disk_usage_fn or shutil.disk_usage
+        self.net_bytes = net_bytes_fn or netcap.downloaded_bytes
+        self.min_free_bytes, self.critical_free_bytes = min_free_bytes, critical_free_bytes
+        self.floor_min_drop_bytes = floor_min_drop_bytes
+        self.max_local_amplification_bytes = max_local_amplification_bytes
+        self.large_file_bytes, self.near_copy_min_bytes = large_file_bytes, near_copy_min_bytes
+        self.orphan_tmp_bytes = orphan_tmp_bytes
+        self.baseline: dict[Path, tuple[int, int]] = {}
+        self.hf_existing: set[Path] = set()
+        self.tripped: tuple[str, str] | None = None
+        self._stop = threading.Event()
+        self._poll_lock = threading.RLock()
+        self._thread = None
+        self._hashes = {}
+
+    def start(self):
+        if self._thread is not None:
+            return self
+        self.free_before = self.disk_usage(self.drive_path).free
+        self.net_before = self.net_bytes()
+        for path, stat in _files(self.roots):
+            if stat.st_size >= min(self.large_file_bytes, self.orphan_tmp_bytes):
+                self.baseline[path] = _stamp(stat)
+            for root in self.hf_roots:
+                if path.is_relative_to(root) and len(parts := path.relative_to(root).parts) > 1:
+                    self.hf_existing.add(root / parts[0])
+        self.poll()   # a drive already below the critical floor must not wait for the first interval
+        self._thread = threading.Thread(target=self._run, name="disk-watch", daemon=True)
+        self._thread.start()
+        return self
+
+    __enter__ = start
+
+    def __exit__(self, *_):
+        self.close()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.poll_interval):
+            self.poll()
+
+    def poll(self) -> None:
+        with self._poll_lock:
+            self._poll()
+
+    def _poll(self) -> None:
+        if self.tripped and self.tripped[0] == "disk_floor":
+            return
+        try:
+            free = self.disk_usage(self.drive_path).free
+        except OSError:
+            return
+        used = max(0, self.free_before - free)
+        kind, why = "", ""
+        if free < self.critical_free_bytes or free < self.min_free_bytes and used >= self.floor_min_drop_bytes:
+            kind, why = "disk_floor", f"디스크 여유 공간이 부족하다: {self.drive_path} — 남음 {_size(free)}, 감소 {_size(used)}"
+        elif not self.tripped and self.net_before is not None and (net := self.net_bytes()) is not None:
+            amp = used - max(0, net - self.net_before)
+            if amp >= self.max_local_amplification_bytes:
+                top = sorted(self._changed().items(), key=lambda item: item[1].st_size, reverse=True)[:5]
+                paths = "; ".join(f"{p} ({_size(s.st_size)})" for p, s in top)
+                kind, why = "amplification", f"다운로드를 제외한 로컬 디스크 쓰기가 과도하다: {_size(amp)} — {paths}"
+        if kind:
+            self.tripped = kind, why
+            if kind == "disk_floor":
+                self._stop.set()
+            # Keep the floor armed after amplification until the producer has actually stopped.
+            if self.on_trip:
+                self.on_trip(kind, why)
+
+    def _changed(self, files=None) -> dict:
+        return {p: s for p, s in (files.items() if files is not None else _files(self.roots))
+                if s.st_size >= self.orphan_tmp_bytes and (p not in self.baseline or s.st_size > self.baseline[p][0])}
+
+    def _standard(self, path: Path) -> bool:
+        for root in self.hf_roots:
+            if path.is_relative_to(root):
+                parts = path.relative_to(root).parts
+                if len(parts) >= 4 and parts[0] == "hub" and parts[1].startswith("models--") \
+                        and parts[2] in {"blobs", "snapshots"}:
+                    return True
+        return False
+
+    def _digest(self, path: Path, stat, full=False):
+        key = path, _stamp(stat), full
+        if key not in self._hashes:
+            digest = hashlib.sha256()
+            with path.open("rb") as file:
+                if full:
+                    while data := file.read(1024 * 1024):
+                        digest.update(data)
+                else:
+                    digest.update(file.read(1024 * 1024))
+                    file.seek(max(0, stat.st_size - 1024 * 1024))
+                    digest.update(file.read(1024 * 1024))
+            if _stamp(path.stat()) != _stamp(stat):
+                raise OSError("file changed during hashing")
+            self._hashes[key] = digest.digest()
+        return self._hashes[key]
+
+    def audit(self) -> dict:
+        files = dict(_files(self.roots))
+        changed = self._changed(files)
+        existing = {p: s for p, s in files.items() if self.baseline.get(p) == _stamp(s)}
+        result = {"tripped": self.tripped, "duplicates": [], "near_copies": [], "cache_pollution": [], "orphan_temps": []}
+        for path, stat in changed.items():
+            item = {"path": str(path), "size": stat.st_size}
+            if path.suffix.lower() in TMP_SUFFIXES:
+                result["orphan_temps"].append(item)
+            if stat.st_size < self.large_file_bytes:
+                continue
+            for root in self.hf_roots:
+                if path.is_relative_to(root) and len(parts := path.relative_to(root).parts) > 1 \
+                        and parts[0] not in HF_STANDARD_DIRS \
+                        and (root / parts[0] not in self.hf_existing or stat.st_size >= self.near_copy_min_bytes):
+                    result["cache_pollution"].append(item)
+                    break
+            duplicate, near = False, False
+            for old, before in existing.items():
+                if _same_inode(stat, before):
+                    continue
+                if not duplicate and stat.st_size == before.st_size:
+                    try:
+                        if self._digest(path, stat) == self._digest(old, before) \
+                                and self._digest(path, stat, True) == self._digest(old, before, True):
+                            result["duplicates"].append({**item, "original": str(old)})
+                            duplicate = True
+                    except OSError:
+                        continue
+                if not near and path.suffix.lower() in WEIGHT_SUFFIXES and stat.st_size >= self.near_copy_min_bytes \
+                        and not self._standard(path) and (old.suffix.lower() in WEIGHT_SUFFIXES or self._standard(old)) \
+                        and 0.90 * before.st_size <= stat.st_size <= 1.10 * before.st_size:
+                    result["near_copies"].append({**item, "original": str(old)})
+                    near = True
+                if duplicate and near:
+                    break
+        return result
+
+    def close(self) -> dict:
+        self._stop.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join()
+        if self._thread is not None:
+            self.poll()   # a short turn can finish before the first polling interval
+        return self.audit()
+
+
+def reason(result: dict) -> str:
+    found = [result["tripped"][1]] if result.get("tripped") else []
+    for key, label in (("duplicates", "대형 파일 중복"), ("near_copies", "거의 같은 크기의 가중치 사본"),
+                       ("cache_pollution", "공유 HF 캐시의 비표준 폴더"), ("orphan_temps", "남겨진 임시 파일")):
+        for item in result.get(key, []):
+            original = f" ← {item['original']}" if item.get("original") else ""
+            found.append(f"{label}: {item['path']} ({_size(item['size'])}){original}")
+    return ("; ".join(found) + ". 이미 저장된 대형 가중치는 디스크에 사본을 복제하지 말고 원본에서 직접 로드하세요. "
+            "임시 `.tmp`/`.part`/`.incomplete` 파일은 종료 전 정리하세요. 캐시 크기 상한이나 자동 퇴거는 추가하지 마세요.") if found else ""

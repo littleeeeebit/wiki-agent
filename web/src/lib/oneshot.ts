@@ -363,6 +363,7 @@ export const stagesOf = <T extends { id: string; label: string }>(stages: readon
   stages.filter((s) => (s.id !== 'phone' || kinds.includes('android')) && (s.id !== 'pc' || kinds.includes('desktop')))
     .map((s) => ({ ...s, label: (cored(kinds) && CORE_LABELS[s.id]) || s.label }))
 export const STOP: Record<string, string> = {
+  disk: '디스크 여유 공간이 부족하거나 비정상적인 대용량 쓰기가 감지되어 멈췄다',
   block: '모델 답을 쓸 수 없었다', restart: '서버가 다시 켜져 멈췄다', tests: '계약 테스트를 쓰지 못했다',
   gate: '빌드가 검사를 통과하지 못했다', review: '백엔드 리뷰가 라운드 상한까지 거절했다', critique: '화면 비평이 멈췄다',
   kind: '이 종류는 여기까지', rekind: '고른 종류로는 만들 수 없는 요구', toolchain: '쓰기로 한 도구가 이 PC 에 없다',

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import owner_data
+import disk_guard
 from common import errorlog, masked, overlaps
 
 from . import oneshot_spec, specs
@@ -23,7 +24,7 @@ from .query import ROOT
 
 LEFTOVER = "주인 데이터 폴더를 감시하지 못한 구간이 있다 — 확인 후 재개"
 RESOURCES = (ROOT / "tool/prompts/oneshot-resources.md").read_text(encoding="utf-8")
-_watches: dict[str, tuple] = {}   # repo -> (turn token, watch, worktree, session, launches' masks)
+_watches: dict[str, tuple] = {}   # repo -> (turn token, owner watch, worktree, session, masks, disk watch)
 _lock = threading.Lock()
 
 
@@ -34,7 +35,7 @@ def leftover(repo: str, o: dict) -> bool:
         return bool(o.get("owner_watch")) and repo not in _watches
 
 
-def said(entry: tuple, result: dict) -> str:
+def said(entry: tuple, result: dict, disk: dict | None = None) -> str:
     """A watch's verdict masked with its session's mask (`chat.hide`, set as the turn is sent): its paths can spell
     a credential the turn held, and the text is saved and sent on."""
 
@@ -45,7 +46,8 @@ def said(entry: tuple, result: dict) -> str:
         every |= hide or {}
     # Each mask chose its labels against its own values only: one that meets any value is chosen again against all.
     values = list(every)
-    return masked(owner_data.reason(result), {
+    why = "; ".join(filter(None, [owner_data.reason(result) if result else "", disk_guard.reason(disk or {})]))
+    return masked(why, {
         v: every[v] if not any(overlaps(x, [every[v]]) for x in values)
         else oneshot_needs.label(str(every[v]).strip("[]⟦⟧‹›«»"), values, i) for i, v in enumerate(values)})
 
@@ -58,17 +60,39 @@ def also(repo: str, hide: dict[str, str] | None) -> None:
             entry[4].append(hide)
 
 
-def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None, chat=None) -> str:
+def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None, chat=None, run=None) -> str:
     """The hold, then the watch, whose first reads are issued before this returns; `text` as sent, told first what
     the last build turn's watch saw (`note`, and an earlier turn's watch still open, closed now)."""
 
     found = owner_data.roots(tree)
     store.put(owner_watch={"turn": token, "started": time.time()})
     watch = owner_data.Watch(found, tree)
+    hf = disk_guard.shared_cache_roots()
+    disk = disk_guard.DiskWatch([tree, store.folder / "measure-app" / "agent", *hf], tree, hf)
+    entry = (token, watch, tree, chat, [], disk)
+
+    def tripped(kind, why):
+        if kind == "disk_floor":
+            if run is not None:
+                run.halt.flag()
+            try:
+                store.stop("disk", said(entry, {}, {"tripped": (kind, why)}))
+            finally:
+                if chat is not None:
+                    chat.close()
+
+    disk.on_trip = tripped
     with _lock:
         old = _watches.pop(repo, None)
-        _watches[repo] = (token, watch, tree, chat, [])
-    stale = said(old, old[1].close()) if old else ""
+        _watches[repo] = entry
+    stale = ""
+    if old:
+        try:
+            result = old[1].close()
+        finally:
+            previous_disk = old[5].close()
+        stale = said(old, result, previous_disk)
+    disk.start()
     note = None if note and note in text else note   # a measurement's repair already quotes it
     if seen := "; ".join(filter(None, [note, stale])):   # `send` read the refusal `text` is bound to already
         return f"The server's watch of the owner's data folders, from the last build turn: {seen}\n\n{text}"
@@ -81,7 +105,10 @@ def read(repo: str) -> str:
 
     with _lock:
         entry = _watches.get(repo)
-    return said(entry, entry[1].settled()) if entry else ""
+    if entry:
+        entry[5].poll()
+        return said(entry, entry[1].settled(), entry[5].audit())
+    return ""
 
 
 def close(repo: str, store, token: str | None = None) -> str:
@@ -92,7 +119,13 @@ def close(repo: str, store, token: str | None = None) -> str:
         if entry is None or token is not None and entry[0] != token:
             return ""
         _watches.pop(repo)
-    why = said(entry, entry[1].close())
+    try:
+        result = entry[1].close()
+    finally:
+        disk = entry[5].close()
+    why = said(entry, result, disk)
+    if disk.get("tripped") and disk["tripped"][0] == "disk_floor":
+        store.stop("disk", why)
     store.put(owner_watch=None)
     return why
 
@@ -174,7 +207,11 @@ def cleared(repo: str) -> None:
     with _lock:
         entry = _watches.pop(repo, None)
     if entry:
-        entry[1].close()
+        entry[5].on_trip = None   # an owner's resume discards this old window without stopping the new one
+        try:
+            entry[1].close()
+        finally:
+            entry[5].close()
 
 
 def measured(tree: Path) -> owner_data.Watch:

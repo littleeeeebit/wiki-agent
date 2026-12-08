@@ -48,6 +48,7 @@ python tool/intersect.py raw/census-*.jsonl
 | [Gate the exit, not the callers](craft/gate-the-exit-not-the-callers.md) | `landmine` |
 | [Measure after the value changes last](craft/measure-after-the-last-change.md) | `landmine` |
 | [What a run writes stays off git](craft/results-stay-off-git.md) | `contract` |
+| [Load large weights from their stored source](craft/no-duplicate-large-weights.md) | `landmine` |
 | [A screen follows its purpose, polish follows an order](craft/screen-follows-the-purpose.md) | `contract` |
 
 A census cannot see a rule that works — the detail is under "there are two

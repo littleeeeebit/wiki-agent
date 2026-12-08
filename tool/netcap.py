@@ -34,6 +34,7 @@ LOCAL = "localhost,127.0.0.1,::1"
 CHUNK = 16 * 1024
 BURST = 0.05   # seconds of the ceiling a quiet line may spend at once: a start never runs at line speed
 IDENTITY = "http://netcap.invalid/identity"   # the proxy answers this itself, with its record's token
+STATS = "http://netcap.invalid/stats"
 IDLE = 600   # seconds a connection may carry nothing either way before it is ended: a host that never closes is let go
 
 
@@ -79,6 +80,7 @@ class Bucket:
     """One budget of bytes per second for every connection at once; 0 Mbps lets everything through."""
 
     def __init__(self, mbps: int):
+        self.downloaded_bytes = 0
         self.set(mbps)
         self.tokens, self.at = self.rate * BURST, time.monotonic()
 
@@ -117,6 +119,8 @@ async def _pipe(reader, writer, bucket: Bucket | None, moved: list | None = None
                 await bucket.take(len(data))
             writer.write(data)
             await writer.drain()
+            if bucket is not None:
+                bucket.downloaded_bytes += len(data)
         if writer.can_write_eof():
             writer.write_eof()
     except (ConnectionError, OSError, asyncio.CancelledError, asyncio.TimeoutError):
@@ -141,6 +145,12 @@ async def _client(reader, writer, bucket: Bucket, token: str = "") -> None:
         return
     if token and target == IDENTITY:   # `running` asks who answers on the recorded port
         writer.write(f"HTTP/1.1 200 OK\r\nContent-Length: {len(token)}\r\n\r\n{token}".encode())
+        await writer.drain()
+        _close(writer)
+        return
+    if token and method == "GET" and target == STATS:
+        body = json.dumps({"token": token, "downloaded_bytes": bucket.downloaded_bytes}).encode()
+        writer.write(f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
         await writer.drain()
         _close(writer)
         return
@@ -265,6 +275,28 @@ def running(folder: Path | None = None) -> str:
 
     port, token = _recorded(folder or home())
     return f"http://127.0.0.1:{port}" if port and _answers(port, token) else ""
+
+
+def downloaded_bytes(folder: Path | None = None) -> int | None:
+    """The recorded proxy's downstream count; an absent, replaced or unreadable proxy gives no measurement."""
+
+    port, token = _recorded(folder or home())
+    if not port:
+        return None
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as sock:
+            sock.settimeout(1.0)
+            sock.sendall(f"GET {STATS} HTTP/1.1\r\nHost: netcap.invalid\r\n\r\n".encode())
+            got = b""
+            while len(got) < 4096 and (data := sock.recv(4096)):
+                got += data
+        value = json.loads(got.partition(b"\r\n\r\n")[2])
+        count = value.get("downloaded_bytes")
+        if got.startswith(b"HTTP/1.1 200 ") and value.get("token") == token and type(count) is int and count >= 0:
+            return count
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
 
 
 def ensure(folder: Path | None = None, wait: float = 5.0) -> str:
