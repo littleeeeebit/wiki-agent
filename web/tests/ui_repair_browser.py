@@ -77,6 +77,36 @@ def comparison(page, problems):
     print(json.dumps({"compare": {"folded": folded, "expanded": expanded, "log": scroll}}))
 
 
+def fallback(box, height, problems):
+    def geometry():
+        box.evaluate("e => e.scrollTop = 0")
+        measured = box.evaluate("""e => {
+          const rect = x => {const r=x.getBoundingClientRect(); return {left:r.left, right:r.right, top:r.top, bottom:r.bottom, height:r.height}};
+          const style=getComputedStyle(e);
+          return {box:rect(e), card:rect(e.parentElement), content:rect(e.firstElementChild), next:rect(e.nextElementSibling),
+            overflowX:style.overflowX, overflowY:style.overflowY, height:e.clientHeight, scroll:e.scrollHeight};
+        }""")
+        b, c, content, row = (measured[k] for k in ("box", "card", "content", "next"))
+        assert abs(b["height"] - height) <= 1, measured
+        assert b["left"] >= c["left"] - 1 and b["right"] <= c["right"] + 1, measured
+        assert b["top"] >= c["top"] - 1 and b["bottom"] <= row["top"] + 1, measured
+        assert content["top"] >= b["top"] - 1, measured
+        assert measured["overflowX"] == "hidden" and measured["overflowY"] == "auto", measured
+        no_overflow(box)
+        return measured
+
+    folded = geometry()
+    output(box, problems)
+    expanded = geometry()
+    assert folded["box"] == expanded["box"], (folded, expanded)
+    assert expanded["scroll"] > expanded["height"], expanded
+    box.evaluate("e => e.scrollTop = e.scrollHeight")
+    assert box.evaluate("e => e.scrollTop > 0")
+    # The final line stays reachable even when both the log and its thumbnail scroll.
+    expect(box.locator("pre")).to_be_in_viewport()
+    print(json.dumps({"fallback": {"folded": folded, "expanded": expanded}}))
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     sys.stderr.reconfigure(encoding="utf-8")
@@ -161,9 +191,65 @@ def main():
         load()
         expect(page.get_by_text("Single failure", exact=True)).to_be_visible()
         expect(page.get_by_text("출력 보기", exact=True)).to_have_count(0)
+        # Normalize leading blank lines/items and all newline styles before choosing the summary.
+        for rows, head, log in ((["\nActual error\nLine 2"], "Actual error", "Line 2"),
+                                (["   ", "Real error"], "Real error", ""),
+                                (["\r\nActual error\rLine 2\r\nLine 3"], "Actual error", "Line 2\nLine 3"),
+                                ([], "", ""), (["   "], "", "")):
+            candidates["items"][0]["problems"] = rows
+            load()
+            aside = page.get_by_role("region", name="화면 개선", exact=True).locator("aside")
+            expect(aside.locator("p.font-semibold")).to_have_count(1 if head else 0)
+            expect(aside.locator("details")).to_have_count(1 if log else 0)
+            if head:
+                expect(aside.locator("p.font-semibold")).to_have_text(head)
+            else:
+                expect(aside.locator(":scope > *")).to_have_count(2)
+            if log:
+                aside.locator("summary").click()
+                expect(aside.locator("pre")).to_have_text(log)
+
+        fault = "Ready failed: " + "x" * 500 + "\n" + "\n".join(problems)
+        assert len(fault) > 2000
+        routes = [{"name": name, "path": f"/{name.lower()}"} for name in ("Library", "Settings", "Queue")]
+        run.update(state="waiting", phase="confirm", stopped=None,
+                   proposed={"command": "npm run dev", "routes": routes},
+                   previews={"screens": [{**route, "fault": fault} for route in routes]})
+        for width in (1280, 600):
+            page.set_viewport_size({"width": width, "height": 900})
+            load()
+            group = page.get_by_role("group", name="고칠 화면", exact=True)
+            boxes = group.locator("div.h-64")
+            expect(boxes).to_have_count(3)
+            fallback(boxes.first, 256, [fault])
+            bounds = [box.locator("..").bounding_box() for box in boxes.all()]
+            for i, a in enumerate(bounds):
+                for b in bounds[i + 1:]:
+                    assert a["x"] + a["width"] <= b["x"] + 1 or a["y"] + a["height"] <= b["y"] + 1, bounds
+            no_overflow(group)
+
+        reference_fault = "Reference failed: https://example.com/" + "u" * 500 + "\n" + "\n".join(problems)
+        candidates["concepts"] = [{"name": "Reference concept", "label": "Reference layout", "line": "Layout idea",
+                                  "pc": "Two columns", "phone": "One column", "references": [
+                                      {"url": "https://example.com/library", "take": "Hierarchy", "fault": reference_fault},
+                                      {"url": "https://example.org/settings", "take": "Spacing", "fault": "Short failure"},
+                                      {"url": "https://example.net/queue", "take": "Rhythm"}]}]
+        run.update(state="waiting", phase="presets")
+        for width in (1280, 600):
+            page.set_viewport_size({"width": width, "height": 900})
+            load()
+            concept = page.get_by_role("heading", name="후보 A · Reference concept", exact=True).locator("xpath=ancestor::section[1]")
+            boxes = concept.locator("div.h-32")
+            expect(boxes).to_have_count(3)
+            fallback(boxes.first, 128, [reference_fault])
+            expect(boxes.nth(1)).to_have_text("찍지 못했다 — Short failure")
+            expect(boxes.nth(1).locator("details")).to_have_count(0)
+            expect(boxes.nth(2)).to_have_text("찍은 그림이 없다")
+            no_overflow(concept)
         browser.close()
     assert not errors, errors
-    print(f"PASS: {len(chr(10).join(problems))}-character output, compare/refine/live/stopped/preview, extra and single problems")
+    print(f"PASS: {len(chr(10).join(problems))}-character output, compare/refine/live/stopped/preview, "
+          "pick/reference fallbacks, normalized/empty problems")
 
 
 if __name__ == "__main__":

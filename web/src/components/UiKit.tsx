@@ -13,7 +13,9 @@ export const heading = 'font-heading text-[13.5px] font-semibold'
 
 /** Keep the cause visible and the complete command output available without expanding the layout. */
 export function ProblemNote({ problems, className }: { problems: string[]; className?: string }) {
-  const [head, ...rest] = problems.join('\n').split('\n')
+  const normalized = problems.join('\n').replace(/\r\n?/g, '\n').trim()
+  if (!normalized) return null
+  const [head, ...rest] = normalized.split('\n')
   const log = rest.join('\n').trim()
   return <div className={cn('min-w-0 break-words [overflow-wrap:anywhere]', className)}>
     <p className="font-semibold">{head}</p>
@@ -124,8 +126,8 @@ export function ShotButton({ group, index, width, className, children, link }: {
   const one = group[index]
   const src = one?.shots[String(width)] ?? Object.values(one?.shots ?? {}).find(Boolean)
   if (!repo || !src) return link ? <span>{link}</span>
-    : <div className={cn('flex items-center justify-center rounded-md bg-secondary p-4 text-center text-faint', className)}>
-      {children ?? '찍은 그림이 없다'}</div>
+    : <div className={cn('flex min-w-0 flex-col overflow-y-auto overflow-x-hidden rounded-md bg-secondary p-4 text-center text-faint', className)}>
+      <div className="my-auto min-w-0 break-words [overflow-wrap:anywhere]">{children ?? '찍은 그림이 없다'}</div></div>
   return <>
     {link ? <button type="button" onClick={() => setOpen(true)} className={cn('underline underline-offset-2 hover:text-foreground', className)}>
       {link}</button>

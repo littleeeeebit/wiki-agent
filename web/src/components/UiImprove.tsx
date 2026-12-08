@@ -343,7 +343,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         const on = screens.includes(r.name)
         return <div key={r.name} className={cn(card, 'flex min-w-0 flex-col gap-2 p-3', on && 'border-primary ring-1 ring-primary')}>
           <ShotButton group={group} index={i} width={r.size ? PC : width} className="h-64">
-            <span className={p?.fault ? 'text-destructive' : ''}>{p?.fault ? `찍지 못했다 — ${t(p.fault)}` : '찍은 그림이 없다'}</span>
+            {p?.fault ? <ProblemNote problems={[`찍지 못했다 — ${t(p.fault)}`]} className="text-left text-destructive" /> : '찍은 그림이 없다'}
           </ShotButton>
           <label className="flex min-w-0 cursor-pointer items-center gap-2">
             <input type="checkbox" checked={on} disabled={working} onChange={() => toggle(r.name)} className="size-4 accent-primary" />
