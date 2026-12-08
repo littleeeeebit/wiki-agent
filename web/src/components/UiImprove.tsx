@@ -3,7 +3,7 @@ import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Toolbar, type Choice } from '@/components/Toolbar'
 import { Stages, Said, letter, named, namesOf, type Action, type Candidates, type Item } from '@/components/UiCandidates'
-import { Progress, RatioSeg, RunBar, ShotButton, Spinner, StepBar, Title, card, clock, heading, type Shot, type Step }
+import { ProblemNote, Progress, RatioSeg, RunBar, ShotButton, Spinner, StepBar, Title, card, clock, heading, type Shot, type Step }
   from '@/components/UiKit'
 import { PC, RatioTabs, brokenAt } from '@/components/UiRatio'
 import * as api from '@/lib/api'
@@ -221,14 +221,8 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
 
 /** Why the run stopped: its first line, the command's own output folded under it. */
 function Stopped({ text }: { text: string }) {
-  const [head, ...rest] = text.split('\n')
-  const log = rest.join('\n').trim()
-  return <div role="alert" className="not-prose break-words rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12.5px] text-destructive">
-    <p className="font-semibold">{head}</p>
-    {log && <details className="mt-1 text-muted-foreground">
-      <summary className="cursor-pointer">출력 보기</summary>
-      <pre className="mt-1 whitespace-pre-wrap font-mono text-[11.5px]">{log}</pre>
-    </details>}
+  return <div role="alert" className="not-prose min-w-0 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12.5px] text-destructive">
+    <ProblemNote problems={[text]} />
   </div>
 }
 
@@ -333,14 +327,11 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
     const p = shown(r.name)
     return { title: t(r.name), sub: r.path, shots: p?.pictures ?? { [String(PC)]: p?.picture } }
   })
-  const [head, ...log] = (previews?.fault ?? '').split('\n')
   return <>
-    {previews?.fault && <div role="alert" className="not-prose flex flex-wrap items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-[12.5px]">
-      <div className="min-w-0 flex-1"><p className="font-semibold text-destructive">{head}</p>
+    {previews?.fault && <div role="alert" className="not-prose flex min-w-0 flex-wrap items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-[12.5px]">
+      <div className="min-w-0 flex-1"><ProblemNote problems={[previews.fault]} className="text-destructive" />
         <p className="mt-1 text-muted-foreground">실행 명령을 고쳐 다시 찍는다.</p>
-        {log.join('\n').trim() && <details className="mt-2 rounded-md border border-border bg-background/40 px-3 py-2">
-          <summary className="cursor-pointer text-muted-foreground">실행 명령 출력</summary>
-          <pre className="mt-1 whitespace-pre-wrap font-mono text-[11.5px] text-muted-foreground">{log.join('\n').trim()}</pre></details>}</div>
+      </div>
       {!fixing && <Btn tone="primary" onClick={() => { setFixing(true); window.setTimeout(() => document.getElementById(`${run.id}-command`)?.focus()) }}>
         명령 고치고 다시 찍기</Btn>}
     </div>}

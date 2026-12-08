@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
 import { Said, letter, named, site, viewOf, type Fates, type Item } from '@/components/UiCandidates'
 import type { Run, Screen } from '@/components/UiImprove'
-import { Progress, RatioSeg, Seg, ShotButton, Spinner, card, clock, heading, useGrace, useNow, type Shot } from '@/components/UiKit'
+import { ProblemNote, Progress, RatioSeg, Seg, ShotButton, Spinner, card, clock, heading, useGrace, useNow, type Shot } from '@/components/UiKit'
 import { PC } from '@/components/UiRatio'
 import { useChanged, useImage, type Found, type Target } from '@/lib/uiDiff'
 import { cn } from '@/lib/utils'
@@ -83,7 +83,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
     </div>
     <div className="grid gap-x-4" style={{ gridTemplateColumns: `repeat(${items.length + 1}, minmax(0, 1fr))` }}>
       {column('now', false, <>
-        <div className="flex items-start gap-2"><h3 className={cn(heading, 'flex-1')}>지금</h3>
+        <div className="flex min-w-0 items-start gap-2"><h3 className={cn(heading, 'min-w-0 flex-1 break-words')}>지금</h3>
           <span className="rounded bg-secondary px-1.5 text-[11.5px] text-muted-foreground">전</span></div>
         <div className="text-muted-foreground">{t(screen.name)}</div>
         <div className="font-mono text-[11.5px] text-faint">{run.base && `기준 커밋 ${run.base.slice(0, 10)}`}</div>
@@ -103,7 +103,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
         const listed = (names: string[], extra = '') => names.length || extra
           ? <span title={names.map(t).join(', ')}>{names.length} · {[...names.map(t), extra].filter(Boolean).join(', ')}</span> : '0'
         return column(String(i.id), open && done && picked?.id === i.id, <>
-          <div className="flex items-start gap-2"><h3 className={cn(heading, 'flex-1')}>후보 {letter(i.id)} · {t(named(i))}</h3>
+          <div className="flex min-w-0 items-start gap-2"><h3 className={cn(heading, 'min-w-0 flex-1 break-words [overflow-wrap:anywhere]')}>후보 {letter(i.id)} · {t(named(i))}</h3>
             {done ? widths.length ? <span className="rounded bg-destructive/15 px-1.5 text-[11.5px] text-destructive">{widths[0]}px 주의</span>
               : <span className="rounded bg-added/15 px-1.5 text-[11.5px] text-added">완료</span>
               : <span className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground"><Spinner />만드는 중</span>}</div>
@@ -111,9 +111,11 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
           <div className="truncate text-muted-foreground">{i.concept?.references.length
             ? `참고: ${i.concept.references.map((x) => site(x.url)).join(' · ')}` : ''}</div>
           {done ? <ShotButton group={group} index={k + 1} width={width} className={tall} />
-            : <div className={cn('flex flex-col justify-center rounded-md bg-gradient-to-br from-secondary to-background px-4', tall)}>
-              <Making item={i} since={run.live?.since} />
-              {i.state === 'repair' && !!i.problems?.length && <p className="mt-2 text-[12px] text-wait">{i.problems[0]}</p>}</div>}
+            : <div className={cn('flex min-w-0 flex-col overflow-y-auto overflow-x-hidden rounded-md bg-gradient-to-br from-secondary to-background px-4 py-3', tall)}>
+              <div className="my-auto min-w-0 space-y-2">
+                <Making item={i} since={run.live?.since} />
+                {i.state === 'repair' && !!i.problems?.length && <ProblemNote problems={i.problems} className="text-[12px] text-wait" />}
+              </div></div>}
           {done ? <>
             {cell(ROWS[0], <span className="flex items-center gap-2"><span className="h-1.5 w-20 overflow-hidden rounded bg-secondary">
               <span className="block h-full bg-primary" style={{ width: `${shares[k] || 0}%` }} /></span>{measured(shares[k])}</span>)}

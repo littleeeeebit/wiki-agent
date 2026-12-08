@@ -11,6 +11,19 @@ import { cn } from '@/lib/utils'
 export const card = 'not-prose rounded-lg border border-border bg-card p-4 text-[12.5px]'
 export const heading = 'font-heading text-[13.5px] font-semibold'
 
+/** Keep the cause visible and the complete command output available without expanding the layout. */
+export function ProblemNote({ problems, className }: { problems: string[]; className?: string }) {
+  const [head, ...rest] = problems.join('\n').split('\n')
+  const log = rest.join('\n').trim()
+  return <div className={cn('min-w-0 break-words [overflow-wrap:anywhere]', className)}>
+    <p className="font-semibold">{head}</p>
+    {log && <details className="mt-1.5 min-w-0">
+      <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">출력 보기</summary>
+      <pre className="mt-1 max-h-48 overflow-auto rounded border border-border/60 bg-background/60 p-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] leading-snug text-muted-foreground">{log}</pre>
+    </details>}
+  </div>
+}
+
 /** Now, in epoch seconds, ticking every second while `on`. */
 export function useNow(on = true): number {
   const [now, setNow] = useState(() => Date.now() / 1000)
