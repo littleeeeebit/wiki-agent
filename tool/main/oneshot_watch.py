@@ -64,6 +64,10 @@ class Blind(Exception):
     """Evaluation infrastructure failed; stop for the owner without charging a product failure."""
 
 
+class NoVideo(Blind):
+    """A successfully probed file has no playable video span."""
+
+
 def watches(plan: dict) -> bool:
     return bool(plan.get("watch")) and "no_video" not in plan["watch"]
 
@@ -79,9 +83,12 @@ def watched(raw: Path, plan: dict, hide: dict[str, str]) -> dict | None:
 
 def undeclared(folder: Path, plan: dict, partial: bool = False) -> str:
     """Inspect the actual clip directory, including videos too large to be accepted as preview clips."""
-    if not partial and not watches(plan) and plain(folder / "clips", stat.S_IFDIR) \
-            and any(p.suffix.lower() in WATCH_VIDEO for p in (folder / "clips").iterdir()):
-        return "영상 클립이 있지만 눈의 평가 계획이 없다 — `.wiki/measure.json` 에 활성 `watch` 를 선언한다"
+    try:
+        if not partial and not watches(plan) and plain(folder / "clips", stat.S_IFDIR) \
+                and any(p.suffix.lower() in WATCH_VIDEO for p in (folder / "clips").iterdir()):
+            return "영상 클립이 있지만 눈의 평가 계획이 없다 — `.wiki/measure.json` 에 활성 `watch` 를 선언한다"
+    except OSError:
+        pass   # kept_from still owns the copy, I/O failure reporting and unconditional raw cleanup
     return ""
 
 
@@ -100,16 +107,21 @@ def binary(name: str) -> str:
 
 def probe(source: Path, halt) -> dict | None:
     raw = ran([binary("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries",
-               "stream=width,height,avg_frame_rate:format=duration", "-of", "json", str(source)], halt)
+               "stream=width,height,avg_frame_rate,duration,nb_frames:format=duration", "-of", "json", str(source)], halt)
     if raw is None:
         return None
     try:
         info = strict(raw)
+        if not info.get("streams"):
+            raise NoVideo("눈이 볼 영상 스트림이 없다")
         stream = info["streams"][0]
-        duration = float(info["format"]["duration"])
+        span = stream.get("duration")
+        duration = float(info["format"]["duration"] if span in (None, "N/A") else span)
+        if not math.isfinite(duration) or duration <= 0 or str(stream.get("nb_frames")) == "0":
+            raise NoVideo("눈이 볼 영상 프레임이나 재생 구간이 없다")
         fps = float(Fraction(stream["avg_frame_rate"]))
         width, height = int(stream["width"]), int(stream["height"])
-        if not math.isfinite(duration) or not math.isfinite(fps) or min(duration, fps, width, height) <= 0:
+        if not math.isfinite(fps) or min(fps, width, height) <= 0:
             raise ValueError
         return {"duration": duration, "fps": fps, "width": width, "height": height}
     except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError):
@@ -134,9 +146,21 @@ def prepare_video(source: Path, folder: Path, halt) -> list[dict] | None:
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "28", "-threads", "2",
                 "-maxrate", "3000k", "-bufsize", "6000k", "-movflags", "+faststart", str(output)], halt, 1200) is None:
             return None
-        if not plain(output) or not 0 < output.stat().st_size <= MAX_WINDOW:
+        if not plain(output) or output.stat().st_size > MAX_WINDOW:
             raise Blind("눈이 준비한 영상 창이 비었거나 15 MB를 넘는다")
-        windows.append({"start": start, "duration": duration, "output": output, "info": info})
+        try:
+            if not output.stat().st_size:
+                raise NoVideo("눈이 준비한 영상 창에 프레임이 없다")
+            actual = probe(output, halt)
+        except NoVideo:
+            if not i:
+                raise
+            output.unlink()
+            break
+        if actual is None:
+            return None
+        windows.append({"start": start, "duration": actual["duration"], "output": output,
+                        "info": {**actual, "duration": info["duration"]}})
     return windows
 
 
@@ -151,7 +175,7 @@ def prepare_frames(w: dict, folder: Path, halt) -> dict | None:
     times[-1] = last
     frames, mads, previous, static, spans = [], [], None, None, []
     for i, t in enumerate(times):
-        image, gray = folder / f"frame-{i:02d}-{w['start'] + t:.3f}s.jpg", folder / f"gray-{i:02d}.raw"
+        image, gray = folder / f"frame-{i:02d}-{t:.3f}s.jpg", folder / f"gray-{i:02d}.raw"
         if ran([ffmpeg, "-nostdin", "-v", "error", "-y", "-ss", f"{t:.6f}", "-i", str(w["output"]),
                 "-map", "0:v:0", "-frames:v", "1", "-q:v", "3", str(image), "-map", "0:v:0", "-frames:v", "1",
                 "-vf", "scale=32:18,format=gray", "-f", "rawvideo", str(gray)], halt) is None:
@@ -258,7 +282,7 @@ def native_window(key: str, model: str, effort: str, prompt: str, w: dict, refer
 
 def frame_window(store, prompt: str, w: dict, prepared: dict, reference: Path | None, halt, hide: dict) -> dict | None:
     # A refused evaluation must not write a provider/block stop into the product's build state.
-    with tempfile.TemporaryDirectory(prefix="oneshot-eye-") as directory:
+    with tempfile.TemporaryDirectory(prefix="oneshot-eye-", ignore_cleanup_errors=True) as directory:
         state = {"models": store.get().get("models"), "spend": store.get().get("spend"), "stage": "watch"}
         before_usd = (state["spend"] or {}).get("usd", 0)
         local = oneshot.Store(f"watch:{store.key}", lambda: state, lambda **v: state.update(v) or state,
@@ -286,6 +310,8 @@ def frame_window(store, prompt: str, w: dict, prepared: dict, reference: Path | 
                 store.put(spend=state["spend"])
         if halt.is_set():
             return None
+        if result is None and (detail := (state.get("stopped") or {}).get("detail")):
+            raise Blind("눈의 프레임 평가가 멈췄다 — " + masked(str(detail), hide))
         if deadline.is_set() or result is None or result is oneshot.CUT:
             raise Blind("눈의 프레임 평가가 거절되었거나 시간 안에 유효한 판정을 내지 않았다")
         return {**result, "usd": max(0.0, (state.get("spend") or {}).get("usd", 0) - before_usd)}
@@ -344,6 +370,9 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
                    "major": big[:SHOWN], "majors": len(big), "minor": len(findings) - len(big),
                    "usd": round(sum(w["usd"] for w in results), 4)}
         written(folder / "eye.json", json.dumps(hidden({**summary, "windows": results}, hide), ensure_ascii=False, indent=1))
+        with oneshot._lock:
+            store.put(answering={**(store.get().get("answering") or {}),
+                                 "watch": {"model": chosen, "effort": cfg.get("effort", "")}})
         return hidden(summary, hide)
     except Exception as exc:  # infrastructure can never be a product failure or leak a raw child error
         detail = masked(str(exc), hide)
@@ -368,8 +397,17 @@ def text(measures: Path, record: dict) -> str:
         findings = [f for w in windows for f in w["findings"]]
     except (OSError, ValueError, KeyError):
         findings = eye["major"]
+    big = [f for f in findings if major(f)]
+    small = [f for f in findings if not major(f) and f["kind"] != "scope"]
+    if not big and not small:
+        return ""
+
+    def line(f):
+        return (f"- {f['start']}–{f['end']}s [{f.get('stage', 'other')}/{f['kind']}] "
+                f"seen «{f['seen']}» / expected «{f['expected']}» — {f['watched']}")
+
     return (f"The eye ({eye['model']}, {eye['backend']}) watched the output against the requirements, reference and intent. "
             "Repair this visual evidence first; mechanical metrics below support it.\n\n"
-            + "\n".join(f"- {f['start']}–{f['end']}s [{f.get('stage', 'other')}/{f['kind']}] "
-                        f"seen «{f['seen']}» / expected «{f['expected']}» — {f['watched']}"
-                        for f in sorted(findings, key=lambda f: not major(f))[:120]) + "\n\n")
+            + f"Major ({len(big)}):\n" + "\n".join(line(f) for f in big[:80])
+            + (f"\n\nMinor or without both quotes ({len(small)}):\n" + "\n".join(line(f) for f in small[:40])
+               if small else "") + "\n\n")

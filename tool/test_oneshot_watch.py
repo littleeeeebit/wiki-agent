@@ -71,7 +71,7 @@ def prepared(source, folder, halt):
 
 def frames(w, folder, halt):
     folder.mkdir()
-    files = [folder / "frame-30.000s.jpg", folder / "frame-32.958s.jpg"]
+    files = [folder / "frame-00-0.000s.jpg", folder / "frame-01-2.958s.jpg"]
     for p in files:
         p.write_bytes(b"jpeg")
     return {"files": files, "telemetry": {"timestamps": [0, 2.958], "static_spans": []}}
@@ -226,6 +226,7 @@ def test_native_backend_sends_video_reference_intent_and_rubric_and_masks_result
     for expected in ("must show WATER", PLAN["what"], PLAN["criteria"][0], "[N1]", "narrative_arc"):
         assert expected in prompt
     assert summary["backend"] == "native_video" and summary["windows"] == 1 and summary["majors"] == 1
+    assert store.get()["answering"]["watch"] == {"model": model or "gemini:" + eye.MODEL, "effort": "low"}
     assert summary["usd"] == (0.006 if not model else 0.0)
     assert "secret-token" not in json.dumps(summary)
     saved = (tmp_path / "watch/eye.json").read_text(encoding="utf-8")
@@ -283,6 +284,7 @@ def test_frame_sequence_uses_independent_read_only_watch_role_and_identical_sche
     assets(tmp_path)
     store, state = store_at(tmp_path, {"build": {"model": "codex:builder", "effort": ""},
                                       "evaluator": {"model": model, "effort": ""}})
+    state["answering"] = {"build": {"model": "codex:builder", "effort": ""}}
     requests = []
 
     def ask(local, role, system, text, where, images, **kwargs):
@@ -298,7 +300,11 @@ def test_frame_sequence_uses_independent_read_only_watch_role_and_identical_sche
     assert summary["model"] == model and summary["backend"] == "frame_sequence" and summary["majors"] == 1
     assert summary["major"][0]["start"] == 31 and not state.get("stopped")
     assert len(requests[0][3]) == 3 and requests[0][3][0].name == "source.jpg"
-    assert "30.000s" in requests[0][2] and "timestamps" in requests[0][2]
+    labels = requests[0][2].split("Images in order:\n", 1)[1]
+    assert "0.000s.jpg" in labels and "2.958s.jpg" in labels and "30.000s.jpg" not in labels
+    assert "timestamps" in requests[0][2]
+    assert state["answering"] == {"build": {"model": "codex:builder", "effort": ""},
+                                   "watch": {"model": model, "effort": ""}}
 
 
 @pytest.mark.parametrize("model", ["codex:gpt-6.1-sol", "opus", "agy:gemini-example"])
@@ -383,7 +389,8 @@ def test_normalization_splits_bounded_mp4_windows_and_frame_samples_include_endp
         Path(command[-1]).write_bytes(b"mp4")
         return ""
 
-    with patch.object(eye, "probe", return_value=info), patch.object(eye, "binary", return_value="ffmpeg"), \
+    with patch.object(eye, "probe", side_effect=[info, *({**info, "duration": d} for d in (30, 30, 1))]), \
+            patch.object(eye, "binary", return_value="ffmpeg"), \
             patch.object(eye, "ran", run):
         windows = eye.prepare_video(tmp_path / "ad.mp4", tmp_path / "windows", threading.Event())
     assert [(w["start"], w["duration"]) for w in windows] == [(0, 30), (30, 30), (60, 1)]
@@ -397,12 +404,14 @@ def test_normalization_splits_bounded_mp4_windows_and_frame_samples_include_endp
         return ""
 
     with patch.object(eye, "binary", return_value="ffmpeg"), patch.object(eye, "ran", frame_run):
-        result = eye.prepare_frames(windows[0], tmp_path / "frames", threading.Event())
+        result = eye.prepare_frames(windows[1], tmp_path / "frames", threading.Event())
     assert len(result["files"]) == eye.MAX_FRAMES
     assert result["telemetry"]["timestamps"][0] == 0
     assert result["telemetry"]["timestamps"][-1] == pytest.approx(30 - 1 / 24)
     assert result["telemetry"]["static_spans"] == [{"start": 0, "end": 30 - 1 / 24}]
     assert all(x["mad"] == 0 for x in result["telemetry"]["luminance_mad"])
+    assert result["files"][0].name == "frame-00-0.000s.jpg"
+    assert all(float(p.stem.rsplit("-", 1)[1][:-1]) <= 30 for p in result["files"])
 
 
 def test_real_ffmpeg_normalizes_portrait_video_and_extracts_motion_telemetry(tmp_path):
@@ -418,6 +427,66 @@ def test_real_ffmpeg_normalizes_portrait_video_and_extracts_motion_telemetry(tmp
     frames_ = eye.prepare_frames(windows[0], tmp_path / "frames", halt)
     assert 2 <= len(frames_["files"]) <= 20
     assert any(x["mad"] > 0 for x in frames_["telemetry"]["luminance_mad"])
+
+
+@pytest.mark.parametrize("span,expected", [("5.0", 5), (None, 5.3), ("N/A", 5.3)])
+def test_probe_prefers_video_duration_and_only_falls_back_when_unavailable(tmp_path, span, expected):
+    stream = {"width": 80, "height": 120, "avg_frame_rate": "8/1", "nb_frames": "40"}
+    if span is not None:
+        stream["duration"] = span
+    reply = {"streams": [stream], "format": {"duration": "5.3"}}
+    with patch.object(eye, "binary", return_value="ffprobe"), patch.object(eye, "ran", return_value=json.dumps(reply)) as ran:
+        assert eye.probe(tmp_path / "source.mp4", threading.Event())["duration"] == expected
+    assert "duration" in ran.call_args.args[0][ran.call_args.args[0].index("-show_entries") + 1].split(":")[0]
+
+
+@pytest.mark.parametrize("span,frames_", [("0", "0"), ("-1", "40"), ("nan", "40"), ("inf", "40"), ("5", "0")])
+def test_probe_rejects_empty_video_instead_of_using_longer_audio(tmp_path, span, frames_):
+    reply = {"streams": [{"width": 80, "height": 120, "avg_frame_rate": "8/1", "duration": span, "nb_frames": frames_}],
+             "format": {"duration": "30.05"}}
+    with patch.object(eye, "binary", return_value="ffprobe"), patch.object(eye, "ran", return_value=json.dumps(reply)), \
+            pytest.raises(eye.NoVideo):
+        eye.probe(tmp_path / "source.mp4", threading.Event())
+
+
+@pytest.mark.parametrize("empty_at", [0, 1])
+def test_preparation_rejects_empty_first_window_but_removes_empty_tail(tmp_path, empty_at):
+    info = {"duration": 30.05, "fps": 24, "width": 80, "height": 120}
+    probes = [info, *([{**info, "duration": 30}] if empty_at else []), eye.NoVideo("no video frames")]
+
+    def run(command, halt, seconds):
+        Path(command[-1]).write_bytes(b"header only")
+        return ""
+
+    with patch.object(eye, "probe", side_effect=probes), patch.object(eye, "binary", return_value="ffmpeg"), \
+            patch.object(eye, "ran", run):
+        if empty_at:
+            windows = eye.prepare_video(tmp_path / "source.mp4", tmp_path / "windows", threading.Event())
+            assert len(windows) == 1 and windows[0]["duration"] == 30
+            assert not (tmp_path / "windows/w0001.mp4").exists()
+        else:
+            with pytest.raises(eye.Blind, match="no video frames"):
+                eye.prepare_video(tmp_path / "source.mp4", tmp_path / "windows", threading.Event())
+
+
+@pytest.mark.parametrize("video,audio", [(30.0, 30.05), (5.0, 5.3)])
+def test_real_ffmpeg_audio_longer_than_video_never_adds_an_empty_tail_or_seeks_past_eof(tmp_path, video, audio):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe are unavailable")
+    halt, source = threading.Event(), tmp_path / "longer-audio.mp4"
+    eye.ran([eye.binary("ffmpeg"), "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+             f"testsrc2=size=80x120:rate=8:duration={video}", "-f", "lavfi", "-i",
+             f"anullsrc=r=48000:cl=mono:d={audio}", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast",
+             "-c:a", "aac", str(source)], halt)
+    raw = eye.ran([eye.binary("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "json", str(source)], halt)
+    assert float(json.loads(raw)["format"]["duration"]) > video
+    assert eye.probe(source, halt)["duration"] == pytest.approx(video)
+    windows = eye.prepare_video(source, tmp_path / "windows", halt)
+    assert len(windows) == 1 and windows[0]["duration"] == pytest.approx(video)
+    assert len(list((tmp_path / "windows").glob("*.mp4"))) == 1
+    extracted = eye.prepare_frames(windows[0], tmp_path / "frames", halt)
+    assert extracted["files"] and all(p.stat().st_size > 0 for p in extracted["files"])
+    assert extracted["telemetry"]["timestamps"][-1] < video
 
 
 @pytest.fixture
@@ -449,6 +518,55 @@ def test_evidence_major_fails_auto_measurement_and_leads_repair_and_review(watch
         assert word in repair
     approved = {**run, "owner": {"approve": True, "note": "승인"}}
     assert '"eye"' in measured_text({"measures": [approved]}, run["head"])
+
+
+@pytest.mark.parametrize("cause", ["crash", "episode"])
+def test_missing_watch_output_never_hides_script_crashes_or_prior_episode_failures(watching, cause):
+    def failed_episode(repo, plan, current, tree, raw, env, halt, hide, how, record):
+        eid = plan["episodes"][0]["id"]
+        record.update({"from": eid, "episodes": [{"id": eid, "ok": False}] if cause == "episode" else []})
+        (raw / "report.json").write_text(json.dumps({"metrics": {"total_ok": cause != "episode"}}), encoding="utf-8")
+        return (7 if cause == "crash" else 0), "the script failed", "", [eid]
+
+    with patch.object(measure.oneshot_measure_episodes, "episodes_run", failed_episode):
+        measure.measure("budget", "auto")
+    run = o()["measures"][-1]
+    assert run["status"] == "failed" and "error" not in run
+    assert eye.NO_OUTPUT not in measure.failure(run)
+    assert ("7" if cause == "crash" else "total_ok=False") in measure.failure(run)
+
+
+@pytest.mark.parametrize("site", ["plain", "iterdir"])
+def test_video_declaration_io_failure_cannot_skip_raw_cleanup_or_secret_masking(at_measure, site):  # noqa: F811
+    given()
+    failures = []
+    original_plain, original_iterdir = eye.plain, Path.iterdir
+
+    def inaccessible(path):
+        return path.name == "clips" and path.parent.name.endswith(".raw") and not failures
+
+    def plain(path, *args):
+        if inaccessible(path):
+            failures.append(path)
+            raise PermissionError("clip inspection failed")
+        return original_plain(path, *args)
+
+    def iterdir(path):
+        if inaccessible(path):
+            failures.append(path)
+            raise PermissionError("clip listing failed")
+        return original_iterdir(path)
+
+    with patch.object(eye, "plain", plain if site == "plain" else original_plain), \
+            patch.object(Path, "iterdir", iterdir if site == "iterdir" else original_iterdir):
+        measure.measure("budget", "auto")
+    assert len(failures) == 1 and not failures[0].parent.exists()
+    run = o()["measures"][-1]
+    folder = oneshot_spec.store("budget").folder / "measure" / run["folder"]
+    assert run["status"] == "passed" and (folder / "report.json").is_file()
+    from test_oneshot_measure import KEY
+    for path in (folder / "report.json", folder / "serve.log"):
+        assert KEY not in path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("fault", ["missing-key", "missing-tool", "malformed", "refused"])
@@ -557,6 +675,42 @@ def test_frame_refusal_and_error_masking_do_not_stop_or_charge_builder(tmp_path)
             patch.object(oneshot, "ask", side_effect=RuntimeError("secret-token")), pytest.raises(eye.Blind) as caught:
         eye.see(tmp_path / "watch", {}, {"watch": PLAN}, store, threading.Event(), {"secret-token": "[N1]"})
     assert "secret-token" not in str(caught.value) and not state.get("stopped")
+
+
+def test_frame_refusal_surfaces_masked_stop_detail_and_allows_windows_cleanup_delays(tmp_path):
+    store, state = store_at(tmp_path, {"evaluator": {"model": "opus", "effort": ""}})
+
+    def refused(local, *args, **kwargs):
+        local.stop("provider", "CLI account secret-token expired")
+        return None
+
+    with patch.object(oneshot, "turned", refused), \
+            patch.object(eye.tempfile, "TemporaryDirectory", wraps=eye.tempfile.TemporaryDirectory) as temporary, \
+            pytest.raises(eye.Blind, match=r"CLI account \[N1\] expired") as caught:
+        eye.frame_window(store, "evaluate", WINDOW, {"files": []}, None, threading.Event(), {"secret-token": "[N1]"})
+    assert temporary.call_args.kwargs["ignore_cleanup_errors"] is True
+    assert "secret-token" not in str(caught.value) and not state.get("stopped")
+
+
+@pytest.mark.parametrize("mode", ["mixed", "scope", "empty"])
+def test_repair_text_groups_evidence_and_excludes_scope_or_empty_verdicts(tmp_path, mode):
+    big = eye.verdict(answer(FINDING), WINDOW)["findings"][0]
+    small = {**big, "severity": "minor", "watched": "small visual flaw"}
+    scope = {**big, "kind": "scope", "severity": "minor", "watched": "outside-scope observation"}
+    unquoted = {**big, "seen": "", "watched": "observation without evidence"}
+    findings = [scope, small, unquoted, big] if mode == "mixed" else [scope] if mode == "scope" else []
+    folder = tmp_path / "m1/watch"
+    folder.mkdir(parents=True)
+    (folder / "eye.json").write_text(json.dumps({"windows": [{"findings": findings}]}), encoding="utf-8")
+    record = {"folder": "m1", "eye": {"model": "gemini:test", "backend": "native_video", "major": [big]}}
+    text = eye.text(tmp_path, record)
+    if mode == "mixed":
+        assert "Major (1):" in text and "Minor or without both quotes (2):" in text
+        assert "outside-scope observation" not in text
+        assert text.index(big["watched"]) < text.index(small["watched"])
+        assert big["stage"] in text and big["seen"] in text and big["expected"] in text
+    else:
+        assert text == ""
 
 
 def test_stop_during_video_preparation_returns_no_verdict(tmp_path):

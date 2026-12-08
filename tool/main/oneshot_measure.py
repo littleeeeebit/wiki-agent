@@ -357,12 +357,13 @@ def measure(repo: str, mode: str | None = None) -> None:
         elif found.get("error") or code or not all(m["ok"] for m in judged) or unheard or unpaired \
                 or ear_.failing(record) or watch_.failing(record) or unwatched or missing_watch or record.get("episode"):
             record["status"] = "failed"
-            if not found.get("error") and (unwatched or missing_watch):
-                record["error"] = (watched or {}).get("error") or (watch_.NO_OUTPUT if unwatched else missing_watch)
-            elif not found.get("error") and unheard:
-                record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
-            elif not found.get("error") and not code and unpaired:
-                record["error"] = (listen or {}).get("error") or ear_.NO_OUTPUT
+            if not found.get("error") and not code and not record.get("episode"):
+                if unwatched or missing_watch:
+                    record["error"] = (watched or {}).get("error") or (watch_.NO_OUTPUT if unwatched else missing_watch)
+                elif unheard:
+                    record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
+                elif unpaired:
+                    record["error"] = (listen or {}).get("error") or ear_.NO_OUTPUT
         else:
             record["status"] = "owner" if how == "owner" else "episodes" if partial else "passed"
         return lambda: decided(repo, store, record, since, hide)
