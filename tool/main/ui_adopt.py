@@ -49,7 +49,7 @@ def active(repo: Path, paths: list[str]) -> str | None:
                  and s["state"] != "머지됨"), None)
 
 
-def landing(repo: Path, run: dict, item: dict):
+def landing_block(run: dict, item: dict) -> dict:
     """The adopted task's spec fields for its gate: what it lands, what it leaves alone, and what was decided."""
 
     screens, c = ui_candidates.screens_of(run), run["candidates"]
@@ -65,28 +65,33 @@ def landing(repo: Path, run: dict, item: dict):
                             "why": "The person picked it from the candidates, before and after side by side"
                                    + ("; their requests: " + " / ".join(asked) if asked else "")}],
              "grounds": {"files": item.get("files", [])}}
-    return lambda gate: specs.fields(repo, block, gate, strict=False)   # files the candidate added are not in the checkout
+    return block
+
+
+def landing(repo: Path, run: dict, item: dict):
+    return lambda gate: specs.fields(repo, landing_block(run, item), gate, strict=False)
 
 
 def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
     screens = ui_candidates.screens_of(run)
-    contract = ui_candidates.held_each({}, run, screens)
-    previous = landing(repo, run, item)
-    def fields(gate):
-        result = previous(gate)
-        result["goal"] = (f"Port the approved [화면 개선] HTML mockup design for {named(screens)} into the actual "
+    kept_file = ui_improve.folder_of(repo.name, run["id"]) / "kept.json"
+    baseline = json.loads(kept_file.read_text(encoding="utf-8")) if kept_file.is_file() else {}
+    kept = {s["name"]: baseline[s["name"]].get(str(ui_improve.KEPT_AT), {}) for s in screens if s["name"] in baseline}
+    contract = ui_candidates.held_each(kept, run, screens)
+    block = landing_block(run, item)
+    block["goal"] = (f"Port the approved [화면 개선] HTML mockup design for {named(screens)} into the actual "
                           "frontend source, faithfully matching the 1920×1080 PC and 375×812 phone responsive layouts. "
                           "Read the finalized HTML files and screenshots: " + ", ".join(artifacts) + ". "
                           "Preserve real data, state, API wiring, routes, data-testid attributes, test-queried "
                           "selectors, terms and consent text/links. Keep required actions visible and hide actions "
                           "reachable through interactive openers. Run the repository gate and open the pull request.\n"
                           + contract)
-        result["out"] = ["Backend data models and API contracts, unless a pure UI markup/style change requires minor prop wiring",
+    block["out"] = ["Backend data models and API contracts, unless a pure UI markup/style change requires minor prop wiring",
                          "Hardcoding static mockup sample strings in place of live state/API data, or committing files from raw/ui/runs into git",
                          "Another open-ended redesign: match the approved HTML mockup faithfully"]
-        result["decisions"].append({"what": contract, "why": "Approved action contract; preserve live wiring and queried selectors", "rejected": ""})
-        return result
-    return fields
+    if contract.strip():
+        block["decisions"].append({"what": contract, "why": "Approved action contract; preserve live wiring and queried selectors"})
+    return lambda gate: specs.fields(repo, block, gate, strict=False)
 
 
 def adopted_mockups(repo: Path, run: dict, item: dict) -> list[str]:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -229,27 +230,65 @@ def accept(rid: str, cid: int, k: int) -> dict:
         if item.get("mockups"):
             from . import ui_mockups
 
-            screen = next(s for s in ui_candidates.screens_of(run) if s["name"] == v["screen"])
-            folded = ui_actions.refolded(item.get("folded") or [], one.get("folded") or [], screen)
-            accepted = {**item, **{key: one[key] for key in ("summary", "label", "answers")}, "folded": folded,
-                        "variants": None, "request": {"text": f"{v['move']}: {v['text']}", "pins": [], "element": v["element"]}}
-            _, saved = ui_mockups.save_round(ui_improve.Worker(repo, run), run, accepted,
-                                            ui_mockups.read_mockups(one), [screen])
-            clear_mockup_variants(repo, rid, cid)
-            return changed(repo, rid, ui_improve.load(repo.name, rid), saved)
-        refactor.git(path, "checkout", "-q", ui_candidates.branch_of(rid, item))
-        refactor.git(path, "merge", "-q", "--ff-only", one["commit"])
-        where = f"`<{v['element']['tag']}>` {v['element']['selector']}"
-        request = {"text": f"{v['move']}{': ' + v['text'] if v['text'] else ''} — {where}", "pins": [],
-                   "element": v["element"]}
-        item = {**item, "state": "built", "from": item["commit"], "commit": one["commit"], "summary": one["summary"],
-                "label": one.get("label", ""), "answers": one["answers"], "request": request, "variants": None, "problems": []}
-        if "folded" in one:   # the variant's screen's folded actions, as it left them; the other screens' stay
-            screen = next((s for s in ui_candidates.screens_of(run) if s["name"] == v.get("screen")),
-                          ui_candidates.screens_of(run)[0])
-            item["folded"] = ui_actions.refolded(item.get("folded") or [], one["folded"], screen)
-        c = run["candidates"]
-        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
-            **c, "items": [item if i["id"] == cid else i for i in c["items"]]})
+            screens = ui_candidates.screens_of(run)
+            screen = next((s for s in screens if s["name"] == v.get("screen")), screens[0])
+            html = ui_mockups.read_mockups(one)
+            expected = len(item.get("rounds", [])), one.get("mockup")
+        else:
+            refactor.git(path, "checkout", "-q", ui_candidates.branch_of(rid, item))
+            refactor.git(path, "merge", "-q", "--ff-only", one["commit"])
+            where = f"`<{v['element']['tag']}>` {v['element']['selector']}"
+            request = {"text": f"{v['move']}{': ' + v['text'] if v['text'] else ''} — {where}", "pins": [],
+                       "element": v["element"]}
+            item = {**item, "state": "built", "from": item["commit"], "commit": one["commit"], "summary": one["summary"],
+                    "label": one.get("label", ""), "answers": one["answers"], "request": request, "variants": None, "problems": []}
+            if "folded" in one:   # the variant's screen's folded actions, as it left them; the other screens' stay
+                screen = next((s for s in ui_candidates.screens_of(run) if s["name"] == v.get("screen")),
+                              ui_candidates.screens_of(run)[0])
+                item["folded"] = ui_actions.refolded(item.get("folded") or [], one["folded"], screen)
+            c = run["candidates"]
+            run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
+                **c, "items": [item if i["id"] == cid else i for i in c["items"]]})
+    if item.get("mockups"):
+        return accept_mockup(repo, run, item, one, screen, html, expected)
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
+
+
+def accept_mockup(repo: Path, run: dict, item: dict, one: dict, screen: dict, html: dict, expected: tuple) -> dict:
+    from . import ui_mockups
+
+    rid, cid, v = run["id"], item["id"], item["variants"]
+    folder = ui_improve.folder_of(repo.name, rid) / "candidates" / str(cid)
+    staging = Path(tempfile.mkdtemp(prefix=".accept-", dir=folder))
+    final = folder / str(expected[0])
+    try:
+        accepted = {**item, **{key: one[key] for key in ("summary", "label", "answers")}, "variants": None,
+                    "folded": ui_actions.refolded(item.get("folded") or [], one.get("folded") or [], screen),
+                    "request": {"text": f"{v['move']}: {v['text']}", "pins": [], "element": v["element"]},
+                    "mockups": ui_mockups.write_mockups(run, html, staging)}
+        done, saved_round = ui_mockups.captured_round(ui_improve.Worker(repo, run), run, accepted, staging, [screen])
+        with ui_improve._files:
+            try:
+                latest, current, _ = picked(repo, rid, cid)
+                current_variant = chosen(current, one["k"])
+            except HTTPException as exc:
+                raise HTTPException(409, "그사이 후보 상태가 바뀌었다 — 다시 확정해라") from exc
+            if len(current.get("rounds", [])) != expected[0] or current_variant.get("mockup") != expected[1] or final.exists():
+                raise HTTPException(409, "그사이 후보 상태가 바뀌었다 — 다시 확정해라")
+            staging.rename(final)
+            paths = {name: str(final / Path(path).relative_to(staging)) for name, path in done["mockups"].items()}
+            for name, view in done["views"].items():
+                shots = {width: str(final / Path(path).relative_to(staging)) if Path(path).is_relative_to(staging) else path
+                         for width, path in view["shots"].items()}
+                done["views"][name] = {**view, "mockup": paths[name], "shots": shots}
+            first = ui_candidates.screens_of(run)[0]["name"]
+            done.update(mockups=paths, shots=done["views"][first]["shots"])
+            saved_round.update(done)
+            saved = {**current, **accepted, **done, "state": "done", "problems": [], "mockup_screens": None,
+                     "rounds": [*current.get("rounds", []), saved_round]}
+            result = changed(repo, rid, latest, saved)
+            clear_mockup_variants(repo, rid, cid)
+            return result
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)

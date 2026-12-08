@@ -246,11 +246,89 @@ def test_mockup_variants_switch_without_live_server_and_accept_carries_other_scr
             ui_variants.accept(run["id"], 1, 2)
         unchanged = ui_improve.load(repo.name, run["id"])["candidates"]["items"][0]
         assert unchanged["state"] == "done" and unchanged["variants"]["shown"] == 3 and len(unchanged["rounds"]) == 1
-        accepted = ui_variants.accept(run["id"], 1, 2)["candidates"]["items"][0]
+        folder = ui_improve.folder_of(repo.name, run["id"]) / "candidates/1"
+        assert not list(folder.glob(".accept-*")) and not (folder / "1").exists()
+        ui_variants.changed(repo, run["id"], ui_improve.load(repo.name, run["id"]),
+                            {**unchanged, "variants": {**unchanged["variants"], "screen": ""}})
+        shoot = ui_mockups.shoot_mockups
+        def unlocked(*args, **kwargs):
+            assert not ui_improve._files._is_owned()
+            return shoot(*args, **kwargs)
+        with patch.object(ui_mockups, "shoot_mockups", side_effect=unlocked), \
+             patch.object(ui_variants, "changed", wraps=ui_variants.changed) as changed:
+            accepted = ui_variants.accept(run["id"], 1, 2)["candidates"]["items"][0]
+        assert changed.call_count == 1
     assert "Save 2</button>" in ui_mockups.read_mockups(accepted)["Home"]
     assert ui_mockups.read_mockups(accepted)["Other"] == MOCK_HTML
     assert accepted["variants"] is None and len(accepted["rounds"]) == 2
     assert not (ui_improve.folder_of(repo.name, run["id"]) / "candidates/1/variants").exists()
+    assert all(ui_improve.Path(p).is_file() for p in accepted["mockups"].values())
+    assert all(ui_improve.Path(p).with_suffix(".boxes.json").is_file()
+               for view in accepted["views"].values() for p in view["shots"].values())
+
+
+@pytest.mark.parametrize("change", ["round", "variant", "discard"])
+def test_mockup_accept_rejects_concurrent_changes_and_cleans_staging(mockup_run, change):
+    from main import ui_mockups, ui_variants
+
+    repo, run, worker = mockup_run
+    item = {**run["candidates"]["items"][0], "summary": "s", "label": "l", "answers": []}
+    run, item = ui_mockups.save_round(worker, run, item, {"Home": MOCK_HTML, "Other": MOCK_HTML})
+    folder = ui_improve.folder_of(repo.name, run["id"]) / "candidates/1"
+    variants = []
+    for k in (1, 2, 3):
+        file = folder / f"variant-{k}.html"
+        file.write_text(MOCK_HTML, encoding="utf-8")
+        variants.append({"k": k, "mockup": str(file), "mockups": {**item["mockups"], "Home": str(file)},
+                         "summary": "s", "label": "l", "answers": []})
+    item = {**item, "variants": {"element": {"tag": "button", "selector": "button"}, "move": "quieter",
+                                  "text": "", "screen": "Home", "shown": 1, "items": variants}}
+    run, item = ui_candidates.put(worker, run, item)
+    ui_improve.update(repo.name, run["id"], state="done")
+    shoot = ui_mockups.shoot_mockups
+    def concurrent(*args, **kwargs):
+        assert not ui_improve._files._is_owned()
+        result = shoot(*args, **kwargs)
+        if change == "round":
+            ui_candidates.put(worker, run, item, rounds=[*item["rounds"], {**item["rounds"][0], "n": 1}])
+        elif change == "variant":
+            ui_candidates.put(worker, run, item, variants={**item["variants"], "items": [
+                {**v, "mockup": "changed.html"} if v["k"] == 1 else v for v in variants]})
+        else:
+            ui_variants.discard(run["id"], 1)
+        return result
+    with patch.object(ui_mockups, "shoot_mockups", side_effect=concurrent), \
+         pytest.raises(ui_candidates.HTTPException) as refused:
+        ui_variants.accept(run["id"], 1, 1)
+    assert refused.value.status_code == 409
+    assert not list(folder.glob(".accept-*")) and not (folder / "1").exists()
+    saved = ui_improve.load(repo.name, run["id"])["candidates"]["items"][0]
+    assert len(saved["rounds"]) == (2 if change == "round" else 1)
+
+
+@pytest.mark.parametrize("baseline", ["present", "empty", "missing"])
+def test_unmarked_mockup_adoption_validates_the_complete_kept_contract(mockup_run, baseline):
+    from main import ui_adopt
+
+    repo, run, _ = mockup_run
+    file = ui_improve.folder_of(repo.name, run["id"]) / "kept.json"
+    if baseline == "missing":
+        file.unlink()
+    else:
+        ui_improve.improvement.atomic(file, {"Home": {str(ui_improve.KEPT_AT): {
+            "buttons": [["save-order", True]], "links": [["/terms", True]]}}} if baseline == "present" else {})
+    fields = ui_adopt.specs.fields
+    def validated(repo, block, gate, **options):
+        assert block["goal"].startswith("Port the approved") and len(block["out"]) == 3
+        assert all(d["what"].strip() for d in block["decisions"])
+        if baseline == "present":
+            assert "save-order" in block["goal"] and "/terms" in block["decisions"][-1]["what"]
+        return fields(repo, block, gate, **options)
+    with patch.object(ui_adopt.specs, "fields", side_effect=validated) as validator:
+        result = ui_adopt.landing_mockup(repo, run, run["candidates"]["items"][0], ["approved.html"])("gate")
+    assert validator.call_count == 1 and validator.call_args.kwargs == {"strict": False}
+    assert all(d["what"].strip() for d in result["decisions"])
+    assert len(result["decisions"]) == (3 if baseline == "present" else 2)
 
 
 def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mockup_run, monkeypatch):

@@ -24,12 +24,18 @@ PROBLEMS = [f"Build failed: {LONG_PATH}src/Library.svelte:516:10\n"
                         for i in range(12)), "Second independent failure"]
 
 
-def mockup_preview(page, run, candidates, load, requests):
+def mockup_preview(page, run, candidates, load, requests, pictures):
+    shot = page.context.browser.new_page(viewport={"width": 1920, "height": 1080})
+    shot.goto(page.url.split("#", 1)[0].rstrip("/") + "/api/ui/runs/repair-fixture/candidates/1/mockup")
+    pictures["full-page.png"] = shot.screenshot(full_page=True)
+    shot.close()
+    shots = {"1920": "full-page.png"}
     item = candidates["items"][0]
-    item.update(state="done", mockups={"Library": "fixture.html"}, shots={}, findings=[],
-                views={"Library": {"mockup": "fixture.html", "shots": {}, "findings": []}},
+    item.update(state="done", mockups={"Library": "fixture.html"}, shots=shots, findings=[],
+                request={"text": "Stale request from the previous round", "pins": []},
+                views={"Library": {"mockup": "fixture.html", "shots": shots, "findings": []}},
                 rounds=[{"n": 0, "summary": "Approved", "answers": [], "request": None,
-                         "mockups": {"Library": "fixture.html"}, "shots": {}, "findings": [], "files": [], "structural": []}])
+                         "mockups": {"Library": "fixture.html"}, "shots": shots, "findings": [], "files": [], "structural": []}])
     candidates.update(focus=1)
     run.update(state="done", phase="done", stopped=None)
     page.set_viewport_size({"width": 1920, "height": 1080})
@@ -55,21 +61,46 @@ def mockup_preview(page, run, candidates, load, requests):
     aside = page.get_by_role("region", name="화면 개선", exact=True).locator("aside")
     expect(aside.get_by_text("목록 전체 (같은 모양 3행)", exact=True)).to_be_visible()
     page.get_by_role("button", name="세 가지 만들기", exact=True).click()
-    expect(page.get_by_role("tablist", name="변형", exact=True)).to_be_visible()
+    expect(aside.get_by_text("변형 1", exact=False)).to_be_visible()
+    expect(aside.locator("ol")).to_have_count(1)
+    expect(aside.get_by_text("1회차 만드는 중", exact=True)).to_have_count(0)
+    expect(aside.get_by_text("Stale request from the previous round", exact=False)).to_have_count(0)
+    expect(aside.get_by_text("목업 HTML 작성 중", exact=True)).to_have_count(0)
+    item["variants"].update(shown=1, items=[{"k": k, "summary": f"Variant {k}", "mockup": f"{k}.html"} for k in (1, 2, 3)])
+    item["state"], run["state"] = "done", "done"
+    expect(page.get_by_role("tablist", name="변형", exact=True)).to_be_visible(timeout=15_000)
     page.get_by_role("tablist", name="변형", exact=True).get_by_role("tab").nth(1).click()
     expect(frame.get_by_role("heading", name="Variant 2")).to_be_visible()
     page.get_by_role("button", name="2번으로 1회차 확정", exact=True).click()
     expect(page.get_by_role("tablist", name="변형", exact=True)).to_have_count(0)
     assert requests[0][1]["element"]["count"] == 3
-    frame.locator("li").first.click(button="right")
+    deep = frame.locator("#deep")
+    deep.scroll_into_view_if_needed()
+    deep.evaluate("""() => addEventListener('contextmenu', e => { window.__pinPoint = {
+      y: e.clientY, scroll: scrollY, height: Math.max(innerHeight, document.documentElement.scrollHeight)
+    } }, {once:true})""")
+    deep.click(button="right")
+    point = deep.evaluate("() => window.__pinPoint")
+    assert point["scroll"] > 0 and point["height"] > 1080, point
+    fraction = (point["y"] + point["scroll"]) / point["height"]
     page.get_by_role("menuitem", name="여기에 핀 찍기", exact=True).click()
     expect(page.get_by_label("핀 1 메모")).to_be_visible()
+    modes.get_by_role('tab', name='후 그림 (핀)', exact=True).click()
+    board = page.locator('button.cursor-crosshair')
+    dot = board.locator(':scope > span[aria-hidden="true"]')
+    expect(dot).to_have_count(1)
+    dot.scroll_into_view_if_needed()
+    expect(dot).to_be_in_viewport()
+    placed = dot.evaluate("""e => { const p=e.parentElement.getBoundingClientRect(), r=e.getBoundingClientRect();
+      return (r.top+r.height/2-p.top)/p.height }""")
+    assert abs(placed - fraction) < 0.001, (placed, fraction, point)
+    modes.get_by_role('tab', name='실시간 목업', exact=False).click()
     page.get_by_role("tablist", name="화면비", exact=True).get_by_role("tab", name="휴대폰", exact=False).click()
     expect(iframe).to_have_attribute("title", "실시간 화면 · 375px")
     assert iframe.evaluate("e => [e.offsetWidth,e.offsetHeight]") == [375, 812]
     box = iframe.locator("..").bounding_box()
     assert abs(box["width"] / box["height"] - 375 / 812) < 0.01
-    print("PASS: live mockup PC/phone aspect ratios, sandbox, interaction, list variants, instant switch/accept and pins")
+    print("PASS: live mockup PC/phone ratios, sandbox, interaction, single variant progress, switch/accept and scrolled single-screen pin geometry")
 
 
 def no_overflow(locator):
@@ -173,18 +204,22 @@ def main():
     live = {"state": "off"}
     app = FastAPI()
     requests = []
+    pictures = {}
     mimetypes.add_type("application/javascript", ".js")
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
     async def api(path: str, request: Request):
         if path == "ui/pick.js":
             return Response((ROOT / "tool/main/ui_pick.js").read_bytes(), media_type="text/javascript")
+        if path == "image":
+            return Response(pictures[request.query_params["path"]], media_type="image/png")
         if path.endswith("/mockup"):
             variant = request.query_params.get("variant", "Original")
             return HTMLResponse('<!doctype html><html><head><meta charset="utf-8">'
-                                '<script src="/api/ui/pick.js"></script></head><body>'
+                                '<script src="/api/ui/pick.js"></script></head><body style="margin:0;min-height:2600px">'
                                 f'<h1>Variant {variant}</h1><ul><li class="row">One</li><li class="row">Two</li>'
                                 '<li class="row">Three</li></ul><button onclick="this.textContent=\'Opened\'">Toggle</button>'
+                                '<button id="deep" style="position:absolute;top:1800px;left:100px">Deep action</button>'
                                 '</body></html>', headers={"Content-Security-Policy": "sandbox allow-scripts; "
                                 "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'"})
         if "/candidates/1/variants" in path:
@@ -193,8 +228,8 @@ def main():
             body = await request.json() if tail == "variants" else {}
             requests.append((tail, body))
             if tail == "variants":
-                item["variants"] = {**body, "shown": 1, "items": [
-                    {"k": k, "summary": f"Variant {k}", "mockup": f"{k}.html"} for k in (1, 2, 3)]}
+                item["state"], run["state"] = "variants", "running"
+                item["variants"] = {**body, "shown": None, "items": []}
             elif tail.endswith("/accept"):
                 item["rounds"].append({**item["rounds"][0], "n": 1})
                 item["variants"] = None
@@ -320,7 +355,7 @@ def main():
             expect(boxes.nth(1).locator("details")).to_have_count(0)
             expect(boxes.nth(2)).to_have_text("찍은 그림이 없다")
             no_overflow(concept)
-        mockup_preview(page, run, candidates, load, requests)
+        mockup_preview(page, run, candidates, load, requests, pictures)
         browser.close()
     assert not errors, errors
     print(f"PASS: {len(chr(10).join(problems))}-character output, compare/refine/live/stopped/preview, "

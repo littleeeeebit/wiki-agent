@@ -190,26 +190,36 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
             "kept": top["kept"], "files": [], "structural": []}
 
 
-def save_round(w, run: dict, item: dict, html: dict[str, str], targets: list[dict] | None = None) -> tuple[dict, dict]:
+def write_mockups(run: dict, html: dict[str, str], folder: Path) -> dict[str, str]:
     from . import ui_candidates as c
 
-    n = len(item.get("rounds", []))
-    folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(n)
     (folder / "screens").mkdir(parents=True, exist_ok=True)
     paths = {}
     for idx, screen in enumerate(c.screens_of(run), 1):
         path = folder / "screens" / f"{idx}.html"
         path.write_text(html[screen["name"]], encoding="utf-8")
         paths[screen["name"]] = str(path)
-    item = {**item, "mockups": paths}
-    if run["phase"] == "build" and run["state"] != "done":
-        run, item = c.put(w, run, item, state="built", mockup_screens=[s["name"] for s in targets] if targets is not None else None)
+    return paths
+
+
+def captured_round(w, run: dict, item: dict, folder: Path, targets: list[dict] | None = None) -> tuple[dict, dict]:
     done = shoot_mockups(w, run, item, folder, targets)
     # Untouched screens retain their screenshots and boxes; HTML is snapshotted for every round.
     for name, view in done["views"].items():
-        done["views"][name] = {**view, "mockup": paths[name]}
+        done["views"][name] = {**view, "mockup": item["mockups"][name]}
     one = {k: item.get(k) for k in ("summary", "label", "answers", "folded", "request")}
-    one.update(n=n, **done)
+    one.update(n=len(item.get("rounds", [])), **done)
+    return done, one
+
+
+def save_round(w, run: dict, item: dict, html: dict[str, str], targets: list[dict] | None = None) -> tuple[dict, dict]:
+    from . import ui_candidates as c
+
+    folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(len(item.get("rounds", [])))
+    item = {**item, "mockups": write_mockups(run, html, folder)}
+    if run["phase"] == "build" and run["state"] != "done":
+        run, item = c.put(w, run, item, state="built", mockup_screens=[s["name"] for s in targets] if targets is not None else None)
+    done, one = captured_round(w, run, item, folder, targets)
     return c.put(w, run, item, state="done", rounds=[*item.get("rounds", []), one], problems=[], mockup_screens=None, **done)
 
 

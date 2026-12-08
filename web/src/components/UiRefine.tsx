@@ -41,6 +41,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
   }
   const screen = screens[Math.min(at, screens.length - 1)]
   const many = screens.length > 1
+  const where = many ? screen.name : undefined
   const round = picked === null ? null : rounds[picked]
   const shown = round ?? item
   const view = viewOf(shown, screen.name, screens[0].name)
@@ -63,14 +64,13 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
         found: { tag, selector, text: typeof text === 'string' ? text : '', html: typeof html === 'string' ? html : '',
           run: typeof list?.selector === 'string' && Number.isInteger(list.count) && list.count >= 3 ? list : null },
         pin: { side: 'after', width, x: Math.min(1, Math.max(0, Number.isFinite(px) ? px : 0.5)), y: Math.min(1, Math.max(0, Number.isFinite(py) ? py : 0.5)),
-          note: '', screen: screen.name } })
+          note: '', ...(where ? { screen: where } : {}) } })
     }
     window.addEventListener('message', heard)
     return () => window.removeEventListener('message', heard)
-  }, [pinning, fw, width, screen.name, picked, item.id])
+  }, [pinning, fw, width, where, picked, item.id])
   const before = screen.shots[String(width)], after = view?.shots?.[String(width)]
   const [share] = useChanged([[image(before), image(after)]])
-  const where = many ? screen.name : undefined
   const r = reach(run, screens, (name) => viewOf(shown, name, screens[0].name)?.fates)
   const fates = view?.fates
   const widths = broken(view?.findings)
@@ -166,7 +166,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
           element={variantElement} setElement={setVariantElement} variants={item.variants} making={item.state === 'variants'}
           working={working || !done} t={t} next={next}
           act={(tail, body) => act(tail, tail === 'variants' ? { ...(body as object), screen: screen.name } : body)} />}
-        {!done ? <>
+        {hasMockup && item.state === 'variants' ? null : !done ? <>
           <div className="font-heading text-[13.5px] font-semibold">{next}회차 만드는 중</div>
           {item.request && <div className="rounded-md bg-secondary p-2.5">{asked(item.request)}
             {(item.request.pins.length > 0 || !!item.request.targets?.length) && <div className="mt-1 text-muted-foreground">

@@ -49,6 +49,7 @@ def test_a_profile_names_one_command_and_distinct_routes_on_the_apps_own_origin(
 
 
 def test_a_critique_judges_each_screens_composition_and_a_finding_names_a_shot_screen_width_and_tier():
+    assert f"shots at {ui_improve.SEEN[0]} px" in ui_improve.SYSTEM and "1440 px" not in ui_improve.SYSTEM
     names = {"Home": [["testid:save", "text:Save"]]}   # each screen's controls by their keys
     verdict = [{"screen": "Home", "wrong": True, "label": "Leads with settings", "why": "The orders sit below",
                 "actions": [{"do": "Save the order", "keys": ["testid:save"]}]}]
