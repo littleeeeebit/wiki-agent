@@ -6,7 +6,8 @@ import json
 import re
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -213,7 +214,7 @@ def test_cancelling_a_ready_failure_preserves_candidate_state_and_repairs(launch
     worker, run = launch_run
     run, item = ui_candidates.put(worker, run, run["candidates"]["items"][0], state="built")
 
-    def fail(*args):
+    def fail(*args, **options):
         worker.halt.set()
         raise ui_candidates.refactor.Stop("ready", "late ready failure")
 
@@ -231,6 +232,215 @@ def test_cancelling_a_ready_failure_preserves_candidate_state_and_repairs(launch
     assert not builder.called
     saved = ui_improve.load(worker.repo.name, worker.rid)["candidates"]["items"][0]
     assert saved == item and (saved["state"], saved["repairs"]) == ("built", 0)
+
+
+@pytest.fixture
+def verification_run(tmp_path, monkeypatch):
+    """Real saved candidate state and commits; instrument the shots to count costly verification work."""
+
+    repo = _repo(tmp_path)
+    widths = (375, 1280, 1440)
+    screens = [{"name": name, "path": "/" + name.lower(), "ready": "prepare()", "findings": [FOUND],
+                "shots": {str(w): str(tmp_path / f"{name}-{w}.png") for w in widths},
+                "composition": {"wrong": False, "why": "sound", "actions": [
+                    {"id": n, "do": name + " save", "keys": [f"id:save-{n}"]}]}}
+               for n, name in enumerate(("Orders", "Again"), 1)]
+    records = {s["name"]: {"elements": [[s["composition"]["actions"][0]["keys"], True]]} for s in screens}
+    run = {"id": "verify-0001", "created": 0, "state": "running", "phase": "build", "profile": {},
+           "role": dict(ui_improve.ROLE), "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
+           "base": ui_candidates.refactor.git(repo, "rev-parse", "HEAD"), "screens": screens,
+           "candidates": {"screens": ["Again", "Orders"], "depth": "polish", "identity": "plain", "marks": {
+               "1": "hide", "2": "hide"}, "items": [
+                   {"id": 1, "preset": "hierarchy", "state": "queued", "repairs": 0}]}}
+    monkeypatch.setattr(ui_improve, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(ui_improve, "WIDTHS", widths)
+    monkeypatch.setattr(ui_candidates, "checkout", lambda *args: repo)
+    monkeypatch.setattr(ui_improve, "dropped", lambda *args: None)
+    ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
+    ui_improve.improvement.atomic(ui_improve.folder_of(repo.name, run["id"]) / "kept.json", {
+        name: {str(w): record for w in widths} for name, record in records.items()})
+    state = SimpleNamespace(builds=[], events=[], launches=0, record=lambda s: records[s["name"]],
+                            reply={"summary": "current summary", "label": "l", "answers": [1], "folded": []})
+
+    def asked(w, run, phase, text, block, shape, images, **options):
+        state.builds.append((text, images))
+        (repo / "candidate.txt").write_text(str(len(state.builds)), encoding="utf-8")
+        return shape(state.reply)
+
+    class Shots:
+        def __call__(self, screen, picture, reach=None, *, scan=True):
+            state.events.append(("shot", state.launches, screen["name"], picture(375).parent.name, scan))
+            return ({str(w): str(picture(w)) for w in widths}, [], {str(w): state.record(screen) for w in widths})
+
+        def prepare(self, screen):
+            state.events.append(("prepare", state.launches, screen["name"]))
+
+        def detect(self, screen):
+            state.events.append(("detect", state.launches, screen["name"]))
+            return [FOUND]
+
+    @contextmanager
+    def opened(*args):
+        state.launches += 1
+        yield Shots()
+
+    monkeypatch.setattr(ui_improve, "asked", asked)
+    monkeypatch.setattr(ui_improve, "opened", opened)
+    return ui_improve.Worker(repo, run), run, state, records
+
+
+def test_verification_shoots_in_diagnosis_order_and_keeps_picked_views_and_paths(verification_run):
+    worker, run, state, _ = verification_run
+    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    assert [(e[2], e[3], e[4]) for e in state.events if e[0] == "shot"] == [
+        ("Orders", "screen-2", False), ("Again", "0", False)]
+    assert list(item["views"]) == ["Again", "Orders"]
+    assert item["shots"] == item["views"]["Again"]["shots"]
+    assert [e[:3] for e in state.events] == [
+        ("shot", 1, "Orders"), ("shot", 1, "Again"), ("detect", 1, "Orders"), ("detect", 1, "Again")]
+
+
+def test_an_unpicked_predecessor_prepares_shared_state_without_shots(verification_run):
+    worker, run, state, _ = verification_run
+    run["candidates"]["screens"] = ["Again"]
+    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    assert list(item["views"]) == ["Again"]
+    assert [e[:3] for e in state.events] == [
+        ("prepare", 1, "Orders"), ("shot", 1, "Again"), ("detect", 1, "Again")]
+
+
+def test_local_repairs_skip_passing_shots_and_detection_until_a_fresh_full_pass(verification_run):
+    worker, run, state, records = verification_run
+    state.reply["folded"] = [{"action": 1, "opener": "label:Untouched"}]
+
+    def record(s):
+        if s["name"] == "Again" and len(state.builds) < 3:
+            return {"elements": []}
+        return records[s["name"]]
+
+    state.record = record
+    original_asked = ui_improve.asked
+
+    def asked(*args, **options):
+        # Localized replies often omit another screen's folds and answers; the server must preserve them.
+        if state.builds:
+            state.reply.update(folded=[], answers=[])
+        return original_asked(*args, **options)
+
+    with patch.object(ui_improve, "asked", asked):
+        item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    assert item["repairs"] == 2 and item["answers"] == [1]
+    assert item["folded"] == [{"action": 1, "opener": "label:Untouched"}]
+    for text, images in state.builds[1:]:
+        assert "`Again`" in text and "`Orders`" not in text and "id:save-2" in text and "id:save-1" not in text
+        assert "current summary" in text and "minimal, surgical" in text
+        assert images == tuple(ui_candidates.seen([run["screens"][1]]))
+    assert [e[:3] for e in state.events] == [
+        ("shot", 1, "Orders"), ("shot", 1, "Again"),
+        ("prepare", 2, "Orders"), ("shot", 2, "Again"),
+        ("prepare", 3, "Orders"), ("shot", 3, "Again"),
+        ("shot", 4, "Orders"), ("shot", 4, "Again"),
+        ("detect", 4, "Orders"), ("detect", 4, "Again")]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_stalled_kept_or_empty_repairs_stop_saved_and_can_resume(verification_run, empty):
+    worker, run, state, _ = verification_run
+    state.record = lambda s: {"elements": []}
+    commits = patch.object(ui_candidates, "committed", return_value=("", [])) if empty else nullcontext()
+    with commits:
+        for attempt in (1, 2):
+            with pytest.raises(ui_candidates.refactor.Stop) as stop:
+                ui_candidates.built(worker, run)
+            run = ui_improve.load(worker.repo.name, worker.rid)
+            item = run["candidates"]["items"][0]
+            assert stop.value.reason == "repair" and item["state"] == "repair"
+            assert item["repairs"] == attempt * (ui_candidates.MAX_STALLED_REPAIRS + 1)
+            assert item["problems"] and all(p in stop.value.detail for p in item["problems"])
+            assert bool(item["repair_screens"]) != empty
+    assert not any(e[0] == "detect" for e in state.events)
+
+
+def test_shrinking_repairs_continue_past_three_failures_but_obey_the_safety_ceiling(verification_run):
+    worker, run, state, _ = verification_run
+    problems = [f"missing-{n}" for n in range(ui_candidates.MAX_KEPT_REPAIRS + 2)]
+
+    def missing(path, c, screens, kept, item, shot):
+        return problems[len(state.builds):] if screens[0]["name"] == "Again" else []
+
+    with patch.object(ui_candidates, "missing", side_effect=missing), pytest.raises(ui_candidates.refactor.Stop):
+        ui_candidates.built(worker, run)
+    saved = ui_improve.load(worker.repo.name, worker.rid)["candidates"]["items"][0]
+    assert saved["repairs"] == len(state.builds) == ui_candidates.MAX_KEPT_REPAIRS
+    assert saved["state"] == "repair" and saved["problems"]
+
+
+def test_repairs_that_keep_shrinking_finish_after_more_than_three_failures(verification_run):
+    worker, run, state, _ = verification_run
+
+    def missing(path, c, screens, kept, item, shot):
+        return [f"missing-{n}" for n in range(max(0, 5 - len(state.builds)))] if screens[0]["name"] == "Again" else []
+
+    with patch.object(ui_candidates, "missing", side_effect=missing):
+        item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    assert item["state"] == "done" and item["repairs"] == 4 and len(state.builds) == 5
+
+
+def test_final_full_verification_catches_a_regression_on_a_previously_passing_screen(verification_run):
+    worker, run, state, records = verification_run
+
+    def record(s):
+        broken = "Again" if len(state.builds) == 1 else "Orders" if len(state.builds) == 2 else None
+        return {"elements": []} if s["name"] == broken else records[s["name"]]
+
+    state.record = record
+    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    assert item["state"] == "done" and item["repairs"] == 2
+    assert "`Again`" in state.builds[1][0] and "`Orders`" in state.builds[2][0]
+    assert state.launches == 5
+    assert {e[1] for e in state.events if e[0] == "detect"} == {5}
+
+
+def test_oscillating_repairs_stop_instead_of_mistaking_changed_problems_for_progress(verification_run):
+    worker, run, state, _ = verification_run
+
+    def missing(path, c, screens, kept, item, shot):
+        return ["missing-a" if len(state.builds) % 2 else "missing-b"] if screens[0]["name"] == "Again" else []
+
+    with patch.object(ui_candidates, "missing", side_effect=missing), pytest.raises(ui_candidates.refactor.Stop):
+        ui_candidates.built(worker, run)
+    saved = ui_improve.load(worker.repo.name, worker.rid)["candidates"]["items"][0]
+    assert saved["repairs"] == ui_candidates.MAX_STALLED_REPAIRS + 1 and saved["state"] == "repair"
+
+
+def test_a_predecessors_ready_failure_leaves_localized_repair_mode(verification_run):
+    worker, run, state, records = verification_run
+    state.record = lambda s: {"elements": []} if s["name"] == "Again" and len(state.builds) == 1 else records[s["name"]]
+    original_opened = ui_improve.opened
+
+    @contextmanager
+    def opened(*args):
+        with original_opened(*args) as take:
+            if state.launches == 2:
+                raise ui_candidates.refactor.Stop("ready", "Orders preparation failed")
+            yield take
+
+    with patch.object(ui_improve, "opened", opened):
+        item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    assert item["state"] == "done" and item["repairs"] == 2
+    assert "`Orders`" not in state.builds[1][0]
+    assert all(text in state.builds[2][0] for text in ("`Orders`", "`Again`", "Orders preparation failed"))
+
+
+def test_a_repair_covering_every_picked_screen_needs_no_extra_preflight_launch(verification_run):
+    worker, run, state, records = verification_run
+    run["candidates"]["screens"] = ["Again"]
+    state.record = lambda s: {"elements": []} if len(state.builds) == 1 else records[s["name"]]
+    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    assert item["state"] == "done" and item["repairs"] == 1 and state.launches == 2
+    assert [e[:3] for e in state.events] == [
+        ("prepare", 1, "Orders"), ("shot", 1, "Again"),
+        ("prepare", 2, "Orders"), ("shot", 2, "Again"), ("detect", 2, "Again")]
 
 
 def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_keep_everything(tmp_path):

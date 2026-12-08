@@ -16,6 +16,7 @@ import pytest
 from main import query, release_repair, specs, ui_adopt, ui_candidates, ui_improve, work
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_candidates import concepts, diagnosed, unshot
+from test_ui_candidates import verification_run  # noqa: F401 — fixture
 from test_ui_improve import SERVE
 
 
@@ -185,6 +186,20 @@ PAGE = """<!doctype html><html><body style="margin:0">
 <!-- i -->
 <p>footer</p></body></html>
 """
+
+
+def test_rebase_uses_diagnosis_order_with_picked_picture_paths(verification_run, monkeypatch):  # noqa: F811 — fixture
+    worker, run, state, _ = verification_run
+    run["stale"] = {"tip": run["base"]}
+    run["candidates"]["items"][0].update(state="done", commit=run["base"])
+    monkeypatch.setattr(ui_improve, "removed", lambda *args: None)
+    monkeypatch.setattr(ui_improve, "checkout", lambda *args: worker.repo)
+    rebased = ui_adopt.rebased(worker, run)
+    assert [(e[2], e[3]) for e in state.events if e[0] == "shot"] == [
+        ("Orders", "screen-2"), ("Again", run["base"][:12])]
+    assert [s["name"] for s in rebased["screens"]] == ["Orders", "Again"]
+    assert rebased["candidates"]["screens"] == ["Again", "Orders"]
+    assert rebased["candidates"]["items"][0]["state"] == "rebuild" and rebased["stale"] is None
 
 
 def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(tmp_path):

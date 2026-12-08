@@ -7,9 +7,9 @@ its own branch from the run's base commit in its own worktree by a turn with rea
 second builder sees the first candidate's pictures and must arrive at a different composition. The server commits
 what the turn left (test files put back), starts that worktree's app, shoots the screen at every width, and holds
 it to the kept record: an element a script or a test reads that went missing or empty sends the same candidate
-back to be repaired, as often as it takes, and nothing is refused. The person may ask for another concept, whose
-builder sees every earlier one. Its record is the manifest the screen reads: base and candidate commits, the shots
-by width, the findings it answers, the files it changed and the structural changes among them.
+back for focused repairs while the problems shrink, within a per-call safety limit. The person may ask for another
+concept, whose builder sees every earlier one. Its record is the manifest the screen reads: base and candidate
+commits, the shots by width, the findings it answers, the files it changed and the structural changes among them.
 
 Revisions become rounds on the same branch, each keeping its commit, shots and request.
 
@@ -32,6 +32,7 @@ from common import worktree_home
 
 from . import refactor, specs, ui_actions, ui_improve, ui_refine
 from .query import ROOT, current_repo
+from .ui_verification import checked, local_repair, missing as missing, repair_text
 
 # What a candidate from before the concepts moved along: one axis each. Its revisions still read it.
 AXES = {
@@ -62,6 +63,8 @@ TOOLS = "Read,Glob,Grep,Edit,Write"
 SEARCH = "Read,Glob,Grep,WebSearch,WebFetch"   # the concept turn finds its references on the web
 CONCEPTS = 2
 MAX_LAUNCH_REPAIRS = 3
+MAX_KEPT_REPAIRS = 8
+MAX_STALLED_REPAIRS = 2
 TESTS = re.compile(r"(^|/)(tests?|__tests__|e2e|specs?)/|\.(test|spec)\.[^/]+$")
 BUILDER = (ROOT / "tool/prompts/ui-builder.md").read_text(encoding="utf-8") + "\n\n" + ui_improve.GUIDES
 SIZES = {"1440": (1440, 900), "375": (375, 812)}   # a reference page at PC and phone, one screenful each
@@ -302,13 +305,6 @@ def rebuild_text(run: dict, screens: list[dict], item: dict, kept: dict, diff: s
             + BLOCK)
 
 
-def repair_text(item: dict) -> str:
-    return ("\n\nYou already made a change for this, and it is not finished:\n\n"
-            + "\n".join(f"- {p}" for p in item["problems"])
-            + "\n\nFix that in this worktree and keep the rest of the change. End with the same `ui-candidate` "
-            "block, for the candidate as it now stands.\n")
-
-
 # -- The phases ----------------------------------------------------------------
 
 def place(repo: Path, rid: str, item: dict) -> Path:
@@ -502,27 +498,8 @@ def moved(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dict
                branch=branch_of(w.rid, item))
 
 
-def missing(path: Path, c: dict, screens: list[dict], kept: dict, item: dict, shot: dict) -> list[str]:
-    """What a built candidate lost, at any width: by the marked actions (`ui_actions.missed`), or in a run from
-    before the marks, any element of the kept record."""
-
-    many, out = len(screens) > 1, []
-    for s in screens:
-        name, record = s["name"], shot[s["name"]][2]
-        if "marks" in c:
-            stays = ui_actions.queried(path, kept[name])
-            found = (p for width in ui_improve.WIDTHS for p in ui_actions.missed(
-                ui_actions.of(s), c["marks"], item.get("folded") or [], kept[name][str(width)], record[str(width)],
-                ui_actions.always(kept[name][str(width)], stays)))
-        else:
-            found = (p for width in ui_improve.WIDTHS for p in ui_improve.lost(kept[name][str(width)], record[str(width)]))
-        out += [(f"`{name}` " if many else "") + p for p in found]
-    return list(dict.fromkeys(out))
-
-
 def built(w: ui_improve.Worker, run: dict) -> dict:
-    """The next candidate not done, to the end: its turn, its commit, its shots, its kept check — repaired until
-    nothing it must keep is lost."""
+    """Keep partial repairs resumable, and stop stalled or excessively long repair sequences."""
 
     c = run["candidates"]
     item = next((i for i in c["items"] if i["state"] not in ("done", "dropped")), None)
@@ -538,7 +515,9 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
         len(item.get("rounds", [])))
     folder.mkdir(parents=True, exist_ok=True)
     launch_failures = 0
+    kept_failures, stalled, previous = 0, 0, None
     while item["state"] != "done":
+        problems, failed = [], {}
         if item["state"] == "variants":   # a picked element's variants: commits off the branch, no round yet
             from . import ui_variants
 
@@ -550,7 +529,10 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
             run, item = moved(w, run, item, path)
         if item["state"] in ("queued", "revise", "repair"):
             # A round's task travels with each of its turns, its repairs too: every turn is a fresh session.
-            if item.get("old"):
+            focus = [s for s in screens if s["name"] in item.get("repair_screens", [])] if item["state"] == "repair" else []
+            if focus and item.get("commit"):
+                task, images = local_repair(run, focus, item, at), seen(focus)
+            elif item.get("old"):
                 task, images = rebuild_text(run, screens, item, at, refactor.git(
                     path, "diff", item["old"]["base"], item["old"]["commit"])), seen(screens)
             elif item.get("request"):
@@ -564,29 +546,34 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                 task, images = build_text(run, screens, item, at, earlier := before(run, item)), shown(
                     screens, item, earlier)
             value = ui_improve.asked(w, run, f"build {item['id']}",
-                                     task + (repair_text(item) if item["state"] == "repair" else ""),
+                                     task + (repair_text(item) if item["state"] == "repair" and not focus else ""),
                                      "ui-candidate", lambda v: candidate_shape(v, count, c.get("marks")), images,
                                      where=path,
                                      system=BUILDER, write=True, tools=TOOLS)
+            if focus:
+                ids = {a["id"] for s in focus for a in ui_actions.of(s)}
+                if "marks" in c:
+                    value["folded"] = [f for f in item.get("folded") or [] if f["action"] not in ids] + [
+                        f for f in value["folded"] if f["action"] in ids]
+                value["answers"] = sorted(set(item.get("answers", [])) | set(value["answers"]))
             commit, back = committed(path, item)
             head = refactor.git(path, "rev-parse", "HEAD")
             if head == item.get("from", run["base"]):
-                run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1, problems=[
+                problems = [
                     "화면 소스에 바뀐 것이 없다 — 요청대로 화면을 바꿔라"
-                    + (f" (테스트 파일은 되돌렸다: {', '.join(back)})" if back else "")])
-                continue
-            run, item = put(w, run, item, state="built", commit=head, branch=branch_of(w.rid, item),
-                            reverted=sorted({*item.get("reverted", []), *back}), **value)
-        shot = {}
+                    + (f" (테스트 파일은 되돌렸다: {', '.join(back)})" if back else "")]
+            else:
+                run, item = put(w, run, item, state="built", commit=head, branch=branch_of(w.rid, item),
+                                reverted=sorted({*item.get("reverted", []), *back}), **value)
         try:
-            with ui_improve.opened(w, path, run["profile"]) as take:
-                for n, s in enumerate(screens):   # the first screen's pictures where one screen's always were
-                    sub = folder if n == 0 else folder / f"screen-{n + 1}"
-                    sub.mkdir(exist_ok=True)
-                    ids = {a["id"] for a in ui_actions.of(s)}   # each screen clicks only its own openers
-                    openers = list(dict.fromkeys(f["opener"] for f in item.get("folded") or () if f["action"] in ids))
-                    reach = ui_actions.reacher(openers, ui_improve.KEPT, ui_improve.settled) if openers else None
-                    shot[s["name"]] = take(s, lambda width, sub=sub: sub / f"{width}.png", reach)
+            if not problems:
+                focus = item.get("repair_screens") or []
+                if set(focus) == {s["name"] for s in screens}:
+                    focus = []
+                shot, failed = checked(w, run, item, path, screens, kept, folder, focus)
+                if focus and not failed:
+                    # Preflight replayed state without the skipped pictures; a fresh seed owns the final record.
+                    shot, failed = checked(w, run, item, path, screens, kept, folder)
         except refactor.Stop as exc:
             if w.halt.is_set():
                 raise refactor.Stop("cancelled") from exc
@@ -595,12 +582,21 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
             launch_failures += 1
             if launch_failures > MAX_LAUNCH_REPAIRS:
                 raise
-            run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1, problems=[exc.detail])
-            continue
-        gone = missing(path, c, screens, kept, item, shot)
-        if gone:
             run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1,
-                            problems=[f"지켜야 할 것을 잃었다: {p}" for p in gone])
+                            problems=[exc.detail], repair_screens=[])
+            continue
+        problems += ["지켜야 할 것을 잃었다: " + (f"`{name}` " if len(screens) > 1 else "") + p
+                     for name, found in failed.items() for p in found]
+        if problems:
+            kept_failures += 1
+            current = set(problems)
+            stalled = stalled + 1 if previous is not None and not current < previous else 0
+            previous = current
+            run, item = put(w, run, item, state="repair", repairs=item["repairs"] + 1,
+                            problems=problems, repair_screens=list(failed))
+            if stalled >= MAX_STALLED_REPAIRS or kept_failures >= MAX_KEPT_REPAIRS:
+                raise refactor.Stop("repair", f"후보 {item['id']} 수리가 진전되지 않거나 재시도 한도에 닿았다: "
+                                    + " · ".join(problems))
             continue
         changes = refactor.git(path, "diff", "--name-status", "--find-renames", run["base"], "HEAD").splitlines()
         each = {name: {"shots": shots, "findings": found,
@@ -617,7 +613,8 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
                                             "summary": item["summary"], "label": item.get("label", ""),
                                             "answers": item["answers"], "folded": item.get("folded") or [],
                                             "request": item.get("request"), **done}]
-        run, item = put(w, run, item, state="done", problems=[], rounds=rounds, old=None, **done, kept=top["kept"])
+        run, item = put(w, run, item, state="done", problems=[], repair_screens=[], rounds=rounds, old=None,
+                        **done, kept=top["kept"])
     from . import ui_live   # it reads this module's records
 
     if not ui_live.held(w.rid, item["id"]):   # a live dev server runs from it; it removes the worktree as it stops
