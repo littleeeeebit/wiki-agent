@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat
 import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -27,7 +28,7 @@ SKIP = {".git", "node_modules", "__pycache__"}
 
 def shared_cache_roots() -> list[Path]:
     root = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface").expanduser()
-    return [root] if root.is_dir() else []
+    return [root]
 
 
 def _files(roots: Iterable[Path]):
@@ -42,9 +43,9 @@ def _files(roots: Iterable[Path]):
                     continue
                 seen.add(path)
                 try:
-                    stat = path.stat()
-                    if path.is_file():
-                        yield path, stat
+                    info = path.lstat()
+                    if stat.S_ISREG(info.st_mode):
+                        yield path, info
                 except OSError:   # a file removed during enumeration has nothing left to audit
                     continue
 
@@ -61,10 +62,25 @@ def _size(size: int) -> str:
     return f"{size / 1024**3:.2f} GiB ({size:,} bytes)"
 
 
+def _ancestor(path: Path) -> Path:
+    while not path.exists() and path.parent != path:
+        path = path.parent
+    return path.resolve()
+
+
+def _drive_key(path: Path):
+    drive = os.path.splitdrive(str(path))[0] if os.name == "nt" else ""
+    return drive.upper() if drive else path.stat().st_dev
+
+
+def _counter(value):
+    return (None, value) if type(value) is int else value
+
+
 class DiskWatch:
     def __init__(self, watch_roots: Iterable[Path], drive_path: Path, hf_roots: Iterable[Path] = (),
                  on_trip: Callable[[str, str], None] | None = None, poll_interval: float = 5.0,
-                 disk_usage_fn=None, net_bytes_fn=None, *, min_free_bytes: int = MIN_FREE_BYTES,
+                 disk_usage_fn=None, net_bytes_fn=None, drive_key_fn=None, *, min_free_bytes: int = MIN_FREE_BYTES,
                  critical_free_bytes: int = CRITICAL_FREE_BYTES, floor_min_drop_bytes: int = FLOOR_MIN_DROP_BYTES,
                  max_local_amplification_bytes: int = MAX_LOCAL_AMPLIFICATION_BYTES,
                  large_file_bytes: int = LARGE_FILE_BYTES, near_copy_min_bytes: int = NEAR_COPY_MIN_BYTES,
@@ -74,7 +90,11 @@ class DiskWatch:
         self.hf_roots = [Path(p).absolute() for p in hf_roots]
         self.on_trip, self.poll_interval = on_trip, poll_interval
         self.disk_usage = disk_usage_fn or shutil.disk_usage
-        self.net_bytes = net_bytes_fn or netcap.downloaded_bytes
+        self.net_bytes = net_bytes_fn or netcap.download_counter
+        self.drive_key = drive_key_fn or _drive_key
+        self.free_before: dict[Path, int] = {}
+        self.net_before = self._net_token = self._net_last = None
+        self._started = False
         self.min_free_bytes, self.critical_free_bytes = min_free_bytes, critical_free_bytes
         self.floor_min_drop_bytes = floor_min_drop_bytes
         self.max_local_amplification_bytes = max_local_amplification_bytes
@@ -89,19 +109,31 @@ class DiskWatch:
         self._hashes = {}
 
     def start(self):
-        if self._thread is not None:
-            return self
-        self.free_before = self.disk_usage(self.drive_path).free
-        self.net_before = self.net_bytes()
-        for path, stat in _files(self.roots):
-            if stat.st_size >= min(self.large_file_bytes, self.orphan_tmp_bytes):
-                self.baseline[path] = _stamp(stat)
-            for root in self.hf_roots:
-                if path.is_relative_to(root) and len(parts := path.relative_to(root).parts) > 1:
-                    self.hf_existing.add(root / parts[0])
-        self.poll()   # a drive already below the critical floor must not wait for the first interval
-        self._thread = threading.Thread(target=self._run, name="disk-watch", daemon=True)
-        self._thread.start()
+        with self._poll_lock:
+            if self._started:
+                return self
+            volumes = {}
+            for root in [Path(self.drive_path).absolute(), *self.roots]:
+                ancestor = _ancestor(root)
+                volumes.setdefault(self.drive_key(ancestor), ancestor)
+            self.free_before = {path: self.disk_usage(path).free for path in volumes.values()}
+            if (net := _counter(self.net_bytes())) is not None:
+                self._net_token, self.net_before = net
+                self._net_last = self.net_before
+            for path, info in _files(self.roots):
+                if info.st_size >= min(self.large_file_bytes, self.orphan_tmp_bytes):
+                    self.baseline[path] = _stamp(info)
+                for root in self.hf_roots:
+                    if path.is_relative_to(root) and len(parts := path.relative_to(root).parts) > 1:
+                        self.hf_existing.add(root / parts[0])
+            self._started = True
+            self.poll()   # a drive already below the critical floor must not wait for the first interval
+            self._thread = threading.Thread(target=self._run, name="disk-watch", daemon=True)
+            try:
+                self._thread.start()
+            except BaseException:
+                self._thread = None
+                raise
         return self
 
     __enter__ = start
@@ -118,18 +150,29 @@ class DiskWatch:
             self._poll()
 
     def _poll(self) -> None:
-        if self.tripped and self.tripped[0] == "disk_floor":
+        if not self._started or self.tripped and self.tripped[0] == "disk_floor":
             return
-        try:
-            free = self.disk_usage(self.drive_path).free
-        except OSError:
-            return
-        used = max(0, self.free_before - free)
         kind, why = "", ""
-        if free < self.critical_free_bytes or free < self.min_free_bytes and used >= self.floor_min_drop_bytes:
-            kind, why = "disk_floor", f"디스크 여유 공간이 부족하다: {self.drive_path} — 남음 {_size(free)}, 감소 {_size(used)}"
-        elif not self.tripped and self.net_before is not None and (net := self.net_bytes()) is not None:
-            amp = used - max(0, net - self.net_before)
+        total, complete = 0, True
+        for path, before in self.free_before.items():
+            try:
+                free = self.disk_usage(path).free
+            except OSError:
+                complete = False
+                continue
+            used = max(0, before - free)
+            total += used
+            if free < self.critical_free_bytes or free < self.min_free_bytes and used >= self.floor_min_drop_bytes:
+                kind, why = "disk_floor", f"디스크 여유 공간이 부족하다: {path} — 남음 {_size(free)}, 감소 {_size(used)}"
+                break
+        if not kind and not self.tripped and complete and self.net_before is not None \
+                and (net := _counter(self.net_bytes())) is not None:
+            token, count = net
+            if token != self._net_token or count < self._net_last:
+                self.net_before = None   # a restarted proxy cannot account for this window's earlier downloads
+                return
+            self._net_last = count
+            amp = total - (count - self.net_before)
             if amp >= self.max_local_amplification_bytes:
                 top = sorted(self._changed().items(), key=lambda item: item[1].st_size, reverse=True)[:5]
                 paths = "; ".join(f"{p} ({_size(s.st_size)})" for p, s in top)
@@ -173,11 +216,14 @@ class DiskWatch:
         return self._hashes[key]
 
     def audit(self) -> dict:
+        result = {"tripped": self.tripped, "duplicates": [], "near_copies": [], "cache_pollution": [], "orphan_temps": []}
+        if not self._started:
+            return result
         files = dict(_files(self.roots))
         changed = self._changed(files)
-        existing = {p: s for p, s in files.items() if self.baseline.get(p) == _stamp(s)}
-        result = {"tripped": self.tripped, "duplicates": [], "near_copies": [], "cache_pollution": [], "orphan_temps": []}
-        for path, stat in changed.items():
+        existing = {p: s for p, s in files.items() if p in self.baseline and p not in changed}
+        for path in sorted(changed, key=lambda p: (not self._standard(p), str(p).casefold(), str(p))):
+            stat = changed[path]
             item = {"path": str(path), "size": stat.st_size}
             if path.suffix.lower() in TMP_SUFFIXES:
                 result["orphan_temps"].append(item)
@@ -189,25 +235,29 @@ class DiskWatch:
                         and (root / parts[0] not in self.hf_existing or stat.st_size >= self.near_copy_min_bytes):
                     result["cache_pollution"].append(item)
                     break
-            duplicate, near = False, False
+            duplicate, near = False, None
+            if any(_same_inode(stat, before) for before in existing.values()):
+                existing[path] = stat
+                continue
             for old, before in existing.items():
                 if _same_inode(stat, before):
                     continue
-                if not duplicate and stat.st_size == before.st_size:
+                if stat.st_size == before.st_size:
                     try:
                         if self._digest(path, stat) == self._digest(old, before) \
                                 and self._digest(path, stat, True) == self._digest(old, before, True):
                             result["duplicates"].append({**item, "original": str(old)})
                             duplicate = True
+                            break
                     except OSError:
                         continue
-                if not near and path.suffix.lower() in WEIGHT_SUFFIXES and stat.st_size >= self.near_copy_min_bytes \
+                if near is None and path.suffix.lower() in WEIGHT_SUFFIXES and stat.st_size >= self.near_copy_min_bytes \
                         and not self._standard(path) and (old.suffix.lower() in WEIGHT_SUFFIXES or self._standard(old)) \
                         and 0.90 * before.st_size <= stat.st_size <= 1.10 * before.st_size:
-                    result["near_copies"].append({**item, "original": str(old)})
-                    near = True
-                if duplicate and near:
-                    break
+                    near = {**item, "original": str(old)}
+            if not duplicate and near is not None:
+                result["near_copies"].append(near)
+            existing[path] = stat
         return result
 
     def close(self) -> dict:

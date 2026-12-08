@@ -24,7 +24,7 @@ from .query import ROOT
 
 LEFTOVER = "주인 데이터 폴더를 감시하지 못한 구간이 있다 — 확인 후 재개"
 RESOURCES = (ROOT / "tool/prompts/oneshot-resources.md").read_text(encoding="utf-8")
-_watches: dict[str, tuple] = {}   # repo -> (turn token, owner watch, worktree, session, masks, disk watch)
+_watches: dict[str, tuple] = {}   # repo -> (turn token, owner watch, worktree, session, masks, disk watch, run)
 _lock = threading.Lock()
 
 
@@ -69,30 +69,40 @@ def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None,
     watch = owner_data.Watch(found, tree)
     hf = disk_guard.shared_cache_roots()
     disk = disk_guard.DiskWatch([tree, store.folder / "measure-app" / "agent", *hf], tree, hf)
-    entry = (token, watch, tree, chat, [], disk)
+    entry = (token, watch, tree, chat, [], disk, run)
 
     def tripped(kind, why):
         if kind == "disk_floor":
-            if run is not None:
-                run.halt.flag()
             try:
-                store.stop("disk", said(entry, {}, {"tripped": (kind, why)}))
+                stop_floor(store, run, said(entry, {}, {"tripped": (kind, why)}))
             finally:
                 if chat is not None:
-                    chat.close()
+                    try:
+                        if run is not None and hasattr(chat, "stop"):
+                            chat.stop(run.halt)
+                    finally:
+                        chat.close()
 
     disk.on_trip = tripped
     with _lock:
         old = _watches.pop(repo, None)
-        _watches[repo] = entry
     stale = ""
-    if old:
+    try:
+        if old:
+            try:
+                result = old[1].close()
+            finally:
+                previous_disk = old[5].close()
+            stale = said(old, result, previous_disk)
+        disk.start()
+    except BaseException:
         try:
-            result = old[1].close()
+            watch.close()
         finally:
-            previous_disk = old[5].close()
-        stale = said(old, result, previous_disk)
-    disk.start()
+            disk.close()
+        raise
+    with _lock:
+        _watches[repo] = entry
     note = None if note and note in text else note   # a measurement's repair already quotes it
     if seen := "; ".join(filter(None, [note, stale])):   # `send` read the refusal `text` is bound to already
         return f"The server's watch of the owner's data folders, from the last build turn: {seen}\n\n{text}"
@@ -111,7 +121,7 @@ def read(repo: str) -> str:
     return ""
 
 
-def close(repo: str, store, token: str | None = None) -> str:
+def close(repo: str, store, token: str | None = None, run=None) -> str:
     """End the watch (only `token`'s, when given) and settle the hold: "" when clean, else the refusal's text."""
 
     with _lock:
@@ -125,7 +135,7 @@ def close(repo: str, store, token: str | None = None) -> str:
         disk = entry[5].close()
     why = said(entry, result, disk)
     if disk.get("tripped") and disk["tripped"][0] == "disk_floor":
-        store.stop("disk", why)
+        stop_floor(store, run or entry[6], why)
     store.put(owner_watch=None)
     return why
 
@@ -134,7 +144,7 @@ def joined(repo: str, run, why=""):
     """The check's outcome with the closed watch's: a refusal says what the watch saw too, a pass is told it in
     the turn's log. Every check read it right before it saved, so a pass that stands is only told what came after."""
 
-    if not (seen := close(repo, oneshot_spec.store(repo), getattr(run, "token", None))):
+    if not (seen := close(repo, oneshot_spec.store(repo), getattr(run, "token", None), run)):
         return why
     if not why:
         specs.note(run, seen)
@@ -195,7 +205,7 @@ def settle(run, path: Path) -> None:
         errorlog.record("gpu-boundary", exc, turn=getattr(run, "turn", None), path=str(path))
     try:
         store = oneshot_spec.store(repo)
-        if why := close(repo, store, token):
+        if why := close(repo, store, token, run):
             store.put(owner_note=why)
     except Exception as exc:  # noqa: BLE001 -- the turn's end goes on; the hold left stops the next send
         errorlog.record("owner-watch", exc, turn=getattr(run, "turn", None), path=str(path))
@@ -219,6 +229,59 @@ def measured(tree: Path) -> owner_data.Watch:
     measurement."""
 
     return owner_data.Watch(owner_data.roots(tree), tree)
+
+
+def stop_floor(store, run, why: str) -> None:
+    if run is not None:
+        run.disk_floor = why
+        run.halt.flag() if hasattr(run.halt, "flag") else run.halt.set()
+    store.stop("disk", why)
+
+
+def floor_stopped(repo: str, run) -> bool:
+    """A host disk stop wins over build refusals and follow-up scheduling, without charging an attempt."""
+
+    if why := getattr(run, "disk_floor", None):
+        oneshot_spec.store(repo).stop("disk", why)
+        return True
+    return False
+
+
+def unsent(repo: str, store, path: Path, turn, release, error=None) -> None:
+    """Unwind a send that never started, preserving the disk stop even if admission itself raised."""
+
+    from . import oneshot_build, runtime
+
+    try:
+        if turn is not None:
+            turn.unsent()
+            close(repo, store, turn.token, turn)
+    finally:
+        release()
+    if error is not None and (runtime.stopping.is_set() or not floor_stopped(repo, turn)):
+        store.stop("restart" if runtime.stopping.is_set() else "block",
+                   f"작업 턴을 보내지 못했다 — {getattr(error, 'detail', error)}")
+    oneshot_build.idle(path)
+
+
+def unless_stopped(run, repo: str, then):
+    """Send the follow-up only while the turn still permits it, with host disk stops preserved."""
+
+    from . import runtime
+
+    if floor_stopped(repo, run):
+        return None
+
+    def next_turn():
+        if floor_stopped(repo, run):
+            return
+        if run.halt.is_set() or runtime.stopping.is_set():
+            oneshot_spec.store(repo).stop("restart" if runtime.stopping.is_set() else "block",
+                                          "다음 턴을 보내기 전에 멈췄다 — [재개] 로 이어 간다")
+            return
+        then()
+
+    return next_turn
 
 
 def gpu_boundary(chat) -> None:

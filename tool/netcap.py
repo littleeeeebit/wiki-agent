@@ -277,8 +277,8 @@ def running(folder: Path | None = None) -> str:
     return f"http://127.0.0.1:{port}" if port and _answers(port, token) else ""
 
 
-def downloaded_bytes(folder: Path | None = None) -> int | None:
-    """The recorded proxy's downstream count; an absent, replaced or unreadable proxy gives no measurement."""
+def download_counter(folder: Path | None = None) -> tuple[str, int] | None:
+    """The authenticated proxy instance and downstream count, or no measurement when it cannot be read."""
 
     port, token = _recorded(folder or home())
     if not port:
@@ -293,10 +293,17 @@ def downloaded_bytes(folder: Path | None = None) -> int | None:
         value = json.loads(got.partition(b"\r\n\r\n")[2])
         count = value.get("downloaded_bytes")
         if got.startswith(b"HTTP/1.1 200 ") and value.get("token") == token and type(count) is int and count >= 0:
-            return count
+            return token, count
     except (OSError, ValueError, AttributeError):
         pass
     return None
+
+
+def downloaded_bytes(folder: Path | None = None) -> int | None:
+    """The downstream count alone, for callers that do not need to distinguish proxy instances."""
+
+    found = download_counter(folder)
+    return found[1] if found is not None else None
 
 
 def ensure(folder: Path | None = None, wait: float = 5.0) -> str:

@@ -4,25 +4,28 @@ import asyncio
 import json
 import os
 import socket
+import stat
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import disk_guard
 import netcap
+from common.process import Halt
 from main import oneshot_owner_data as watched
 from test_main import no_machine_settings  # noqa: F401 -- autouse fixture
-from test_oneshot_build import built_world, o  # noqa: F401 -- fixture dependencies
+from test_oneshot_build import SEND, Turn, built_world, o, spec  # noqa: F401 -- fixture dependencies
 from test_oneshot_measure import at_measure, given, KEY  # noqa: F401 -- shared measurement fixture
 from test_oneshot_spec import world  # noqa: F401 -- fixture dependency
 
 
 def watch(root, **kwargs):
-    return disk_guard.DiskWatch([root], root, disk_usage_fn=lambda _: SimpleNamespace(free=1000),
-                               net_bytes_fn=lambda: None, min_free_bytes=20, critical_free_bytes=10,
-                               floor_min_drop_bytes=5, large_file_bytes=50, near_copy_min_bytes=100,
-                               orphan_tmp_bytes=10, **kwargs).start()
+    options = dict(disk_usage_fn=lambda _: SimpleNamespace(free=1000), net_bytes_fn=lambda: None,
+                   min_free_bytes=20, critical_free_bytes=10, floor_min_drop_bytes=5,
+                   large_file_bytes=50, near_copy_min_bytes=100, orphan_tmp_bytes=10)
+    return disk_guard.DiskWatch([root], root, **(options | kwargs)).start()
 
 
 @pytest.mark.parametrize("net,drop,kind", [(0, 150, "amplification"), (150, 150, None), (None, 150, None),
@@ -223,10 +226,10 @@ def test_proxy_stats_fail_open_when_absent_unreachable_or_malformed(tmp_path):
     assert netcap.downloaded_bytes(tmp_path) is None
 
 
-def test_shared_cache_roots_uses_hf_home_only_when_it_exists(tmp_path, monkeypatch):
+def test_shared_cache_roots_retains_hf_home_before_it_exists(tmp_path, monkeypatch):
     root = tmp_path / "hf"
     monkeypatch.setenv("HF_HOME", str(root))
-    assert disk_guard.shared_cache_roots() == []
+    assert disk_guard.shared_cache_roots() == [root]
     root.mkdir()
     assert disk_guard.shared_cache_roots() == [root]
 
@@ -271,7 +274,7 @@ def test_build_floor_trip_halts_turn_and_saves_masked_disk_stop(tmp_path, build_
     chat = SimpleNamespace(hide={"secret-drive": "[drive]"}, close=lambda: closed.append(True))
     run = SimpleNamespace(halt=SimpleNamespace(flag=halted.set))
     watched.begin("disk-test", tmp_path, store, "turn", "build", None, chat, run)
-    guards[0].drive_path = "secret-drive"
+    guards[0].free_before = {"secret-drive": 1000}
     guards[0].disk_usage = lambda _: SimpleNamespace(free=1)
     guards[0].poll()
     assert halted.is_set() and closed == [True]
@@ -309,7 +312,7 @@ def test_replacing_a_watch_closes_its_disk_thread_even_if_the_owner_watch_raises
     assert not guards[0]._thread.is_alive()
 
 
-@pytest.mark.parametrize("kind", ["disk_floor", "amplification", "audit", "owner_stop"])
+@pytest.mark.parametrize("kind", ["disk_floor", "amplification", "audit", "sibling_audit", "owner_stop"])
 def test_measurement_disk_guard_routes_stops_and_build_failures(at_measure, monkeypatch, kind):  # noqa: F811
     from main import oneshot_measure as measure
 
@@ -319,9 +322,12 @@ def test_measurement_disk_guard_routes_stops_and_build_failures(at_measure, monk
     free, guards = [1000], []
     constructor = disk_guard.DiskWatch
     monkeypatch.setattr(disk_guard, "shared_cache_roots", lambda: [])
+    prior = measure.oneshot_spec.store("budget").folder / "measure" / "prior.raw"
+    prior.mkdir(parents=True)
+    (prior / "untouched.tmp").write_bytes(b"x" * 20)
 
     def small(roots, drive, hf, **kwargs):
-        assert tree in roots and any(p.name.endswith(".raw") for p in roots)
+        assert tree in roots and measure.oneshot_spec.store("budget").folder / "measure" in roots
         assert measure.oneshot_spec.store("budget").folder / "measure-app" in roots
         guard = constructor(roots, drive, hf, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
                             net_bytes_fn=lambda: 0, min_free_bytes=20, critical_free_bytes=10,
@@ -335,8 +341,10 @@ def test_measurement_disk_guard_routes_stops_and_build_failures(at_measure, monk
 
     def episodes(*args, **kwargs):
         value = real(*args, **kwargs)
-        (args[4] / f"{KEY}.tmp").write_bytes(b"x" * 20)
-        if kind != "audit":
+        into = args[4].with_name(args[4].name + "-listen.raw") if kind == "sibling_audit" else args[4]
+        into.mkdir(exist_ok=True)
+        (into / f"{KEY}.tmp").write_bytes(b"x" * 20)
+        if kind not in {"audit", "sibling_audit"}:
             free[0] = 1 if kind == "disk_floor" else 800
             guards[0].poll()
             if kind == "owner_stop":
@@ -352,9 +360,359 @@ def test_measurement_disk_guard_routes_stops_and_build_failures(at_measure, monk
     if kind in {"disk_floor", "owner_stop"}:
         assert o()["stopped"]["reason"] == ("disk" if kind == "disk_floor" else "measure")
         assert o()["stopped"]["detail"]
+        if kind == "disk_floor":
+            assert o()["stopped"]["detail"].count("디스크 여유 공간이 부족하다") == 1
         assert not o().get("measure_fails") and len(sent) == turns
     else:
         assert o().get("measures"), o()
         assert o()["measures"][-1]["status"] == "failed" and o()["fix"] == "measure"
         assert "임시 파일" in o()["measures"][-1]["error"]
+        assert "untouched.tmp" not in o()["measures"][-1]["error"]
         assert len(sent) == turns + 1
+
+
+@pytest.mark.parametrize("near", [False, True])
+def test_mtime_only_changes_keep_the_original_in_the_comparison_pool(tmp_path, near):
+    source = tmp_path / "original.safetensors"
+    source.write_bytes(b"a" * 200)
+    with watch(tmp_path) as guard:
+        info = source.stat()
+        os.utime(source, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+        copy = tmp_path / "copy.safetensors"
+        copy.write_bytes(b"b" * 190 if near else source.read_bytes())
+        result = guard.audit()
+        assert result["near_copies" if near else "duplicates"] == [
+            {"path": str(copy), "size": copy.stat().st_size, "original": str(source)}]
+
+
+@pytest.mark.parametrize("hf", [False, True])
+@pytest.mark.parametrize("near", [False, True])
+def test_same_turn_weights_compare_against_downloads_before_local_copies(tmp_path, hf, near):
+    root = tmp_path / "z-hf"
+    source = root / "hub" / "models--source" / "blobs" / "hash" if hf else tmp_path / "a-source.bin"
+    copy = tmp_path / "b-copy.safetensors"
+    with watch(tmp_path, hf_roots=[root]) as guard:
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(b"a" * 200)
+        copy.write_bytes(b"b" * 190 if near else source.read_bytes())
+        result = guard.audit()
+        assert [i["path"] for i in result["near_copies" if near else "duplicates"]] == [str(copy)]
+        assert result["near_copies" if near else "duplicates"][0]["original"] == str(source)
+        assert not result["duplicates" if near else "near_copies"]
+
+
+def test_exact_duplicate_wins_over_an_earlier_near_match(tmp_path):
+    (tmp_path / "a-near.bin").write_bytes(b"b" * 200)
+    source = tmp_path / "z-original.bin"
+    source.write_bytes(b"a" * 200)
+    with watch(tmp_path) as guard:
+        copy = tmp_path / "copy.safetensors"
+        copy.write_bytes(source.read_bytes())
+        result = guard.audit()
+        assert len(result["duplicates"]) == 1 and not result["near_copies"]
+        assert disk_guard.reason(result).count(str(copy)) == 1
+
+
+@pytest.mark.parametrize("initial,after", [(("old", 500), ("new", 650)), (("old", 500), ("new", 150)),
+                                         (("same", 500), ("same", 150)), (500, 150)])
+def test_proxy_restart_disables_amplification_for_the_window_but_keeps_floors(tmp_path, initial, after):
+    free, counter = [1000], [initial]
+    with watch(tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+               net_bytes_fn=lambda: counter[0], max_local_amplification_bytes=100) as guard:
+        free[0], counter[0] = 850, after
+        guard.poll()
+        assert guard.tripped is None
+        free[0] = 200
+        counter[0] = ("new", 1000) if isinstance(after, tuple) else 1000
+        guard.poll()
+        assert guard.tripped is None
+        free[0] = 1
+        guard.poll()
+        assert guard.tripped[0] == "disk_floor"
+
+
+def test_counter_regression_above_its_initial_count_also_disables_amplification(tmp_path):
+    free, counter = [1000], [500]
+    with watch(tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+               net_bytes_fn=lambda: counter[0], max_local_amplification_bytes=100) as guard:
+        free[0], counter[0] = 850, 650
+        guard.poll()
+        free[0], counter[0] = 800, 600
+        guard.poll()
+        free[0], counter[0] = 200, 1000
+        guard.poll()
+        assert guard.tripped is None
+
+
+def test_default_counter_subtracts_downloads_and_still_detects_local_amplification(tmp_path, monkeypatch):
+    free, downloaded = [1000], [500]
+    monkeypatch.setattr(netcap, "download_counter", lambda: ("instance", downloaded[0]))
+    with disk_guard.DiskWatch([tmp_path], tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+                              min_free_bytes=20, critical_free_bytes=10,
+                              max_local_amplification_bytes=100) as guard:
+        free[0], downloaded[0] = 850, 650
+        guard.poll()
+        assert guard.tripped is None
+        free[0] = 700
+        guard.poll()
+        assert guard.tripped[0] == "amplification"
+
+
+@pytest.mark.parametrize("kind", ["disk_floor", "amplification"])
+def test_all_volumes_and_missing_roots_are_monitored_once(tmp_path, kind):
+    tree, hf = tmp_path / "D-tree", tmp_path / "C-hf"
+    tree.mkdir()
+    hf.mkdir()
+    free, downloaded, queried = {"D": 1000, "C": 1000}, [0], []
+
+    def drive(path):
+        return "C" if path.is_relative_to(hf) else "D"
+
+    def usage(path):
+        queried.append(path)
+        return SimpleNamespace(free=free[drive(path)])
+
+    with disk_guard.DiskWatch([tree, hf / "not-created" / "agent", hf], tree,
+                              disk_usage_fn=usage, net_bytes_fn=lambda: downloaded[0], drive_key_fn=drive,
+                              min_free_bytes=20, critical_free_bytes=10,
+                              max_local_amplification_bytes=100) as guard:
+        assert set(guard.free_before) == {tree, hf}
+        queried.clear()
+        if kind == "disk_floor":
+            free["C"] = 1
+        else:
+            free.update(D=930, C=920)
+            downloaded[0] = 20
+        guard.poll()
+        assert queried == [tree, hf] and guard.tripped[0] == kind
+        if kind == "disk_floor":
+            assert str(hf) in guard.tripped[1] and "999 bytes" in guard.tripped[1]
+        else:
+            assert "130 bytes" in guard.tripped[1]
+
+
+def test_roots_on_the_same_real_volume_do_not_multiply_usage(tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    free = [1000]
+    with disk_guard.DiskWatch([tmp_path, other, other / "future"], tmp_path,
+                              disk_usage_fn=lambda _: SimpleNamespace(free=free[0]), net_bytes_fn=lambda: 0,
+                              min_free_bytes=20, critical_free_bytes=10,
+                              max_local_amplification_bytes=100) as guard:
+        assert len(guard.free_before) == 1
+        free[0] = 940
+        guard.poll()
+        assert guard.tripped is None
+
+
+def test_poll_and_audit_before_start_are_safe(tmp_path):
+    (tmp_path / "existing.tmp").write_bytes(b"x" * 20)
+    guard = disk_guard.DiskWatch([tmp_path], tmp_path, orphan_tmp_bytes=10)
+    guard.poll()
+    assert not guard._started and guard.net_before is None and guard.free_before == {}
+    assert guard.close()["orphan_temps"] == []
+
+
+def test_file_symlinks_are_never_followed_or_audited_as_copies(tmp_path, monkeypatch):
+    root = tmp_path / "hf"
+    custom = root / "converted-weights"
+    custom.mkdir(parents=True)
+    link = custom / "link.safetensors"
+    with watch(tmp_path, hf_roots=[root]) as guard:
+        link.touch()
+        lstat, target_stat = Path.lstat, Path.stat
+
+        def leaf_info(path, *args, **kwargs):
+            return SimpleNamespace(st_mode=stat.S_IFLNK) if path == link else lstat(path, *args, **kwargs)
+
+        def no_follow(path, *args, **kwargs):
+            assert path != link, "the file link was followed"
+            return target_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "lstat", leaf_info)
+        monkeypatch.setattr(Path, "stat", no_follow)
+        result = guard.audit()
+        assert not any(result[k] for k in ("duplicates", "near_copies", "cache_pollution", "orphan_temps"))
+
+
+def test_missing_hf_home_is_audited_when_created_mid_turn(tmp_path, monkeypatch):
+    root = tmp_path / "new-hf"
+    monkeypatch.setenv("HF_HOME", str(root))
+    with watch(tmp_path, hf_roots=disk_guard.shared_cache_roots()) as guard:
+        target = root / "converted-weights" / "weights.bin"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"x" * 60)
+        assert guard.audit()["cache_pollution"][0]["path"] == str(target)
+
+
+def test_episode_sibling_temp_paths_are_in_amplification_diagnostics(tmp_path):
+    free = [1000]
+    with watch(tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+               net_bytes_fn=lambda: 0, max_local_amplification_bytes=100) as guard:
+        sibling = tmp_path / "m1-head-listen.raw"
+        sibling.mkdir()
+        target = sibling / "weights.incomplete"
+        target.write_bytes(b"x" * 60)
+        free[0] = 800
+        guard.poll()
+        assert str(target) in guard.tripped[1]
+        assert guard.audit()["orphan_temps"][0]["path"] == str(target)
+
+
+@pytest.fixture
+def build_floor_world(built_world, monkeypatch):  # noqa: F811
+    from main import oneshot, oneshot_build, oneshot_spec, work
+
+    tree, sent = built_world
+    free, guards, events = [1000], [], []
+    clean = {"state": "clean"}
+    monkeypatch.setattr(watched.owner_data, "roots", lambda _: [])
+    monkeypatch.setattr(watched.owner_data, "Watch", lambda *_: SimpleNamespace(settled=lambda: clean, close=lambda: clean))
+    monkeypatch.setattr(disk_guard, "shared_cache_roots", lambda: [tree.parent / "future-hf"])
+    constructor = disk_guard.DiskWatch
+
+    def small(roots, drive, hf, **kwargs):
+        guard = constructor(roots, drive, hf, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+                            net_bytes_fn=lambda: None, min_free_bytes=20, critical_free_bytes=10,
+                            large_file_bytes=50, near_copy_min_bytes=100, orphan_tmp_bytes=10, **kwargs)
+        guards.append(guard)
+        return guard
+
+    def stopped(halt):
+        assert halt.is_set()
+        events.append("stop")
+
+    chat = SimpleNamespace(id="c", parent_id=None, repo=str(tree), hide={str(tree): "[drive]"},
+                           stop=stopped, close=lambda: events.append("close"))
+    monkeypatch.setattr(disk_guard, "DiskWatch", small)
+    monkeypatch.setattr(work, "session", lambda *a: chat)
+    monkeypatch.setattr(work, "notice", lambda *a: None)
+    monkeypatch.setattr(oneshot, "role_config", lambda *a: {"model": "m", "effort": "e"})
+    monkeypatch.setattr(oneshot, "codex_role", lambda *a: False)
+    monkeypatch.setattr(oneshot_build, "idle", lambda _: events.append("idle"))
+    yield SimpleNamespace(tree=tree, store=oneshot_spec.store("budget"), sent=sent, free=free,
+                          guards=guards, events=events, chat=chat)
+    watched.cleared("budget")
+    assert all(g._thread is None or not g._thread.is_alive() for g in guards)
+
+
+@pytest.mark.parametrize("stage", ["tests", "build"])
+@pytest.mark.parametrize("when", ["background", "read", "check_refused", "check_passed", "joined", "history", "error"])
+def test_checked_preserves_masked_disk_stops_without_charging_attempts(build_floor_world, monkeypatch, stage, when):
+    from main import oneshot_build, oneshot_escalate, oneshot_repair_diagnostic, oneshot_spec
+
+    env = build_floor_world
+    oneshot_spec.saved("budget", oneshot={"stage": stage, "working": stage, "attempts": 2, "turn_head": "before"})
+    run = Turn()
+    run.halt = Halt()
+    run.chat = env.chat
+    watched.begin("budget", env.tree, env.store, run.token, "build", None, env.chat, run)
+    guard = env.guards[0]
+
+    def check(*_):
+        env.free[0] = 1
+        if when != "joined":
+            guard.poll()
+        if when == "history":
+            raise oneshot_repair_diagnostic.MissingHistory("history unavailable")
+        if when == "error":
+            raise RuntimeError("check failed")
+        return "stage refused" if when == "check_refused" else ""
+
+    monkeypatch.setitem(oneshot_build.STAGES, stage, (check, "tests" if stage == "tests" else "gate", None, None))
+    monkeypatch.setattr(oneshot_escalate, "counted", lambda *a: pytest.fail("the host disk stop charged an attempt"))
+    if when in {"background", "read"}:
+        env.free[0] = 1
+        if when == "background":
+            thread = threading.Thread(target=guard.poll)
+            thread.start()
+            thread.join(3)
+            assert not thread.is_alive()
+    assert oneshot_build.checked(env.tree, run, spec(), "done") is None
+    detail = o()["stopped"]["detail"]
+    assert o()["stopped"]["reason"] == "disk" and o()["attempts"] == 2
+    assert detail == run.disk_floor and str(env.tree) not in detail and "[drive]" in detail
+    assert "999 bytes" in detail and not getattr(run, "passed", False)
+    assert env.events[:2] == ["stop", "close"] and not env.sent
+    assert o()["owner_watch"] is None
+
+
+@pytest.mark.parametrize("when", ["initial", "after_watch", "admission"])
+def test_send_never_starts_a_critical_disk_turn_or_replaces_its_stop(build_floor_world, monkeypatch, when):
+    from main import oneshot_build, work
+
+    env = build_floor_world
+    runs, admitted = [], []
+    original = watched.begin
+
+    def begin(*args, **kwargs):
+        runs.append(args[-1])
+        result = original(*args, **kwargs)
+        if when == "after_watch":
+            raise OSError("No space left on device")
+        return result
+
+    def admission(*args):
+        admitted.append(True)
+        assert when == "admission", "work.begin ran after the initial disk floor trip"
+        env.free[0] = 1
+        env.guards[0].poll()
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(watched, "begin", begin)
+    monkeypatch.setattr(work, "begin", admission)
+    env.free[0] = 1000 if when == "admission" else 1
+    before = o().get("attempts", 0)
+    SEND("budget", "tests", "build")
+    assert bool(admitted) is (when == "admission")
+    assert o()["stopped"]["reason"] == "disk" and o()["stopped"]["detail"] == runs[0].disk_floor
+    assert str(env.tree) not in runs[0].disk_floor and "[drive]" in runs[0].disk_floor
+    assert o().get("attempts", 0) == before and o()["owner_watch"] is None and not o().get("inflight")
+    assert runs[0].over and runs[0].ended.is_set() and runs[0].token not in oneshot_build.Turn.alive
+    assert str(env.tree) not in work._busy and env.events == ["stop", "close", "idle"]
+
+
+def test_a_late_disk_floor_preserves_the_stop_when_a_follow_up_is_invoked(build_floor_world):
+    from main import oneshot_build
+
+    env, sent, run = build_floor_world, [], Turn()
+    follow = oneshot_build.unless_stopped(run, "budget", lambda: sent.append(True))
+    watched.stop_floor(env.store, run, "masked disk detail")
+    follow()
+    assert not sent and o()["stopped"]["reason"] == "disk" and o()["stopped"]["detail"] == run.disk_floor
+    assert oneshot_build.unless_stopped(run, "budget", lambda: sent.append(True)) is None
+
+
+def test_a_starting_build_watch_is_not_published_until_ready(tmp_path, build_watch, monkeypatch):
+    store, guards, _ = build_watch
+    reached, release, errors = threading.Event(), threading.Event(), []
+    original = disk_guard.DiskWatch
+
+    def delayed(*args, **kwargs):
+        guard = original(*args, **kwargs)
+        start = guard.start
+
+        def begin():
+            reached.set()
+            assert release.wait(3)
+            return start()
+
+        guard.start = begin
+        return guard
+
+    def begin():
+        try:
+            watched.begin("disk-test", tmp_path, store, "turn", "build", None)
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr(disk_guard, "DiskWatch", delayed)
+    thread = threading.Thread(target=begin)
+    thread.start()
+    try:
+        assert reached.wait(3) and watched.read("disk-test") == ""
+        assert not guards[0]._started
+    finally:
+        release.set()
+        thread.join(3)
+    assert not errors and not thread.is_alive() and guards[0]._started

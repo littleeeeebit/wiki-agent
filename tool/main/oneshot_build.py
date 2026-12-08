@@ -32,6 +32,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
 from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green, missing_evidence,
                                named as named, planned, red, reported)
 from .oneshot_pins import pinned as pinned
+from .oneshot_owner_data import floor_stopped, unless_stopped
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
@@ -100,8 +101,9 @@ class Turn(work.Run):
             own = getattr(self, "stop_detail", None)   # a check's own; else the turn's failure, a lost provider's too
             stop = {"working": None, "stopped": {   # in the same save as its charge: never one without the other
                 **({"reason": "restart"} if runtime.stopping.is_set() else
+                   {"reason": "disk"} if getattr(self, "disk_floor", None) else
                    {"reason": "block"} if own else oneshot_lost.reason(error)),
-                "detail": own or f"작업 턴이 멈췄다 — {error}",
+                "detail": getattr(self, "disk_floor", None) or own or f"작업 턴이 멈췄다 — {error}",
                 "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
             store.put(**({"inflight": None} if mine else {}), **stop,
                       spend=charged(current.get("spend"), self.stage, self.codex,
@@ -293,18 +295,12 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat, turn)   # before the send
+        if getattr(turn, "disk_floor", None):
+            return oneshot_owner_data.unsent(repo, store, path, turn, release)
         work.begin(path, chat, lead + text, release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
-        try:
-            if turn is not None:
-                turn.unsent()
-                oneshot_owner_data.close(repo, store, turn.token)   # nothing ran in that window
-        finally:
-            release()
-        store.stop("restart" if runtime.stopping.is_set() else "block",
-                   f"작업 턴을 보내지 못했다 — {getattr(exc, 'detail', exc)}")
-        idle(path)
+        oneshot_owner_data.unsent(repo, store, path, turn, release, exc)
 
 
 def ending(path: Path) -> bool:
@@ -756,6 +752,8 @@ def checked(path: Path, run, spec: dict, final: str):
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
     from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
+    if floor_stopped(repo, run):
+        return None
     if stage == "build" and (why := terminal.checked(path, run, spec, final, hide, why)) is True:
         return None   # a refused terminal report came back as `why`, told to the builder like any refusal
     final, why = (diagnostic.ASKED, "") if why == terminal.STALE else (final, why)   # the server runs the new T156
@@ -774,12 +772,15 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         why = why or check(path, run, spec, final)
     except diagnostic.MissingHistory as exc:
         detail = oneshot_owner_data.joined(repo, run, str(exc))
-        oneshot_spec.store(repo).stop("block", masked(detail, hide))
+        if not floor_stopped(repo, run):
+            oneshot_spec.store(repo).stop("block", masked(detail, hide))
         return None
     except (ValueError, OSError) as exc:
         why = str(exc)
     except Exception as exc:   # an unforeseen failure still stops with a reason, never leaves the stage running
         why = masked(oneshot_owner_data.joined(repo, run, f"{type(exc).__name__}: {exc}"), hide)   # the watch's too
+        if floor_stopped(repo, run):
+            return None
         oneshot_spec.store(repo).stop("block", why)
         if hide:   # the caller logs and notes what it catches: it gets the masked reason, never the values
             raise RuntimeError(why) from None
@@ -789,6 +790,8 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     except Exception:  # noqa: BLE001
         now = "unread"
     why = oneshot_owner_data.joined(repo, run, why)   # a refusal says it too; a pass is told it in the log
+    if floor_stopped(repo, run):
+        return None
     why = why and type(why)(masked(why, hide))   # a check's reason can quote what the turn wrote; an `Again` stays one
     if isinstance(why, Remeasure):
         specs.note(run, why)
@@ -825,20 +828,6 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
             return None
         text.retry = retry
     return unless_stopped(run, repo, lambda: send(repo, stage, text))
-
-
-def unless_stopped(run, repo: str, then):
-    """The next turn, sent only if no stop arrived by the time `work.run_turn` sends it: a stop pressed
-    after the check, while the turn was being recorded, leaves the stage resumable instead."""
-
-    def next_turn():
-        if run.halt.is_set() or runtime.stopping.is_set():
-            oneshot_spec.store(repo).stop("restart" if runtime.stopping.is_set() else "block",
-                                          "다음 턴을 보내기 전에 멈췄다 — [재개] 로 이어 간다")
-            return
-        then()
-
-    return next_turn
 
 
 def tested(path: Path, run, spec: dict, final: str = "") -> str:

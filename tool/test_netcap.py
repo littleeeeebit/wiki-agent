@@ -489,3 +489,37 @@ def test_two_saves_at_once_never_share_a_file(tmp_path):
     with patch.object(netcap.os, "replace", other_save_first):
         netcap.save(25, tmp_path)
     assert netcap.ceiling(tmp_path) == 25 and not list(tmp_path.glob("*.part"))
+
+
+def test_download_counter_keeps_the_proxy_identity_and_bytes_compatibility(tmp_path):
+    async def scenario():
+        bucket = netcap.Bucket(0)
+        bucket.downloaded_bytes = 500
+        server = await asyncio.start_server(lambda r, w: netcap._client(r, w, bucket, "instance"), "127.0.0.1", 0)
+        async with server:
+            record = tmp_path / "proxy.json"
+            port = server.sockets[0].getsockname()[1]
+            record.write_text(json.dumps({"port": port, "token": "instance"}), encoding="utf-8")
+            assert await asyncio.to_thread(netcap.download_counter, tmp_path) == ("instance", 500)
+            assert await asyncio.to_thread(netcap.downloaded_bytes, tmp_path) == 500
+            record.write_text(json.dumps({"port": port, "token": "different"}), encoding="utf-8")
+            assert await asyncio.to_thread(netcap.download_counter, tmp_path) is None
+        assert netcap.download_counter(tmp_path) is None
+
+    assert netcap.download_counter(tmp_path) is None
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("value", [{"token": "t", "downloaded_bytes": -1}, {"token": "t", "downloaded_bytes": True},
+                                  {"token": "t", "downloaded_bytes": 1.5}, {"token": "wrong", "downloaded_bytes": 2},
+                                  [], {"token": "t"}])
+def test_download_counter_rejects_invalid_or_unauthenticated_stats(tmp_path, monkeypatch, value):
+    from unittest.mock import MagicMock
+
+    (tmp_path / "proxy.json").write_text(json.dumps({"port": 1234, "token": "t"}), encoding="utf-8")
+    sock = MagicMock()
+    sock.recv.side_effect = [b"HTTP/1.1 200 OK\r\n\r\n" + json.dumps(value).encode(), b""]
+    connection = MagicMock()
+    connection.__enter__.return_value = sock
+    monkeypatch.setattr(netcap.socket, "create_connection", lambda *a, **k: connection)
+    assert netcap.download_counter(tmp_path) is None

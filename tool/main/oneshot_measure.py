@@ -243,7 +243,7 @@ def measure(repo: str, mode: str | None = None) -> None:
             halt.flag()
 
         hf = disk_guard.shared_cache_roots()
-        disk = disk_guard.DiskWatch([tree, store.folder / "measure-app", raw, *hf], tree, hf, on_trip=disk_trip)
+        disk = disk_guard.DiskWatch([tree, store.folder / "measure-app", store.folder / "measure", *hf], tree, hf, on_trip=disk_trip)
         try:
             disk.start()
         except BaseException:
@@ -294,7 +294,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         def unjudged(why: str, stop: bool = True, stop_kind: str = "measure") -> None:
             set_aside(store, record, out, why, text, found)
             if stop:
-                store.stop(stop_kind, "; ".join(filter(None, [why, seen])))
+                store.stop(stop_kind, why if not seen or seen in why else "; ".join(filter(None, [why, seen])))
 
         if (getattr(halt, "disk_trip", None) or (None,))[0] == "disk_floor":
             return unjudged(seen, stop_kind="disk")
