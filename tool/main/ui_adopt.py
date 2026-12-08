@@ -181,7 +181,7 @@ def rebased(w: ui_improve.Worker, run: dict) -> dict:
             n = positions[screen["name"]]
             sub = folder if n == 0 else folder / f"screen-{n + 1}"
             sub.mkdir(exist_ok=True)
-            shots, _, record = take(screen, lambda width, sub=sub: sub / f"{width}.png")
+            shots, _, record = take(screen, lambda width, sub=sub: sub / f"{width}.png", scan=False)
             again[screen["name"]] = shots, record
     ui_improve.removed(w.repo, w.rid)
     file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"

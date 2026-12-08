@@ -188,17 +188,22 @@ PAGE = """<!doctype html><html><body style="margin:0">
 """
 
 
-def test_rebase_uses_diagnosis_order_with_picked_picture_paths(verification_run, monkeypatch):  # noqa: F811 — fixture
+@pytest.mark.parametrize("only_last", [False, True])
+def test_rebase_uses_diagnosis_order_with_picked_picture_paths(verification_run, monkeypatch, only_last):  # noqa: F811 — fixture
     worker, run, state, _ = verification_run
+    if only_last:
+        run["candidates"]["screens"] = ["Again"]
     run["stale"] = {"tip": run["base"]}
     run["candidates"]["items"][0].update(state="done", commit=run["base"])
     monkeypatch.setattr(ui_improve, "removed", lambda *args: None)
     monkeypatch.setattr(ui_improve, "checkout", lambda *args: worker.repo)
     rebased = ui_adopt.rebased(worker, run)
-    assert [(e[2], e[3]) for e in state.events if e[0] == "shot"] == [
-        ("Orders", "screen-2"), ("Again", run["base"][:12])]
+    assert [(e[2], e[3], e[4]) for e in state.events if e[0] == "shot"] == (
+        [] if only_last else [("Orders", "screen-2", False)]) + [("Again", run["base"][:12], False)]
+    assert [e[:3] for e in state.events] == [
+        ("prepare" if only_last else "shot", 1, "Orders"), ("shot", 1, "Again")]
     assert [s["name"] for s in rebased["screens"]] == ["Orders", "Again"]
-    assert rebased["candidates"]["screens"] == ["Again", "Orders"]
+    assert rebased["candidates"]["screens"] == (["Again"] if only_last else ["Again", "Orders"])
     assert rebased["candidates"]["items"][0]["state"] == "rebuild" and rebased["stale"] is None
 
 

@@ -529,8 +529,9 @@ def built(w: ui_improve.Worker, run: dict) -> dict:
             run, item = moved(w, run, item, path)
         if item["state"] in ("queued", "revise", "repair"):
             # A round's task travels with each of its turns, its repairs too: every turn is a fresh session.
-            focus = [s for s in screens if s["name"] in item.get("repair_screens", [])] if item["state"] == "repair" else []
-            if focus and item.get("commit"):
+            focus = ([s for s in screens if s["name"] in item.get("repair_screens", [])]
+                     if item["state"] == "repair" and item.get("commit") else [])
+            if focus:
                 task, images = local_repair(run, focus, item, at), seen(focus)
             elif item.get("old"):
                 task, images = rebuild_text(run, screens, item, at, refactor.git(

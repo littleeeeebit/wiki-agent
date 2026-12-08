@@ -6,13 +6,14 @@ import json
 import re
 import subprocess
 import sys
+import threading
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
-from main import query, ui_candidates, ui_improve, ui_refine
+from main import query, ui_candidates, ui_improve, ui_refine, ui_verification
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_improve import PAGE, SERVE
 from test_oneshot_look import BUILD_ERROR
@@ -80,6 +81,53 @@ def test_an_element_is_lost_when_it_is_gone_or_empty_never_when_its_wording_chan
     assert ui_improve.lost(before, reworded) == []
     assert ui_improve.lost(before, {**reworded, "buttons": [["#2", True]]}) == ["버튼 `go` 이(가) 사라졌다"]
     assert ui_improve.lost(before, {**reworded, "headings": [["#1", False]]}) == ["제목 `#1` 이(가) 비었다"]
+
+
+def test_preparing_a_route_runs_ready_without_images_and_honors_cancellation(tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    worker = SimpleNamespace(halt=threading.Event(), phase="")
+    prepared, pages = [], []
+    route = {"name": "Home", "path": "/", "ready": "document.body.textContent = 'Ready'; console.info('prepared')"}
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        new_page = browser.new_page
+
+        def watched(**options):
+            page = new_page(**options)
+            page.route("**/*", lambda r: r.fulfill(body="<h1>Waiting</h1>", content_type="text/html"))
+            page.on("console", lambda message: prepared.append(message.text))
+            page.screenshot = Mock(side_effect=AssertionError("Preparation must not write a screenshot"))
+            pages.append(page)
+            return page
+
+        try:
+            session = ui_verification.Shots(worker, browser, "https://prepared.test", tmp_path)
+            with patch.object(browser, "new_page", side_effect=watched) as opened, \
+                 patch.object(ui_improve, "WIDTHS", (375,)), patch.object(ui_refine, "boxed") as boxed:
+                session.prepare(route)
+                assert prepared == ["prepared"] and pages[0].is_closed()
+                pages[0].screenshot.assert_not_called()
+                boxed.assert_not_called()
+                worker.halt.set()
+                with pytest.raises(ui_candidates.refactor.Stop) as stop:
+                    session.prepare(route)
+                assert stop.value.reason == "cancelled" and opened.call_count == 1
+        finally:
+            browser.close()
+    assert not list(tmp_path.rglob("*.png")) and not list(tmp_path.rglob("*.boxes.json"))
+
+
+@pytest.mark.parametrize("size", [None, [800, 64]])
+def test_session_detection_scans_a_fixed_size_once_and_each_normal_width(tmp_path, size):
+    worker = SimpleNamespace(halt=threading.Event(), phase="")
+    route = {"name": "Home", "path": "/", **({"size": size} if size else {})}
+    widths = (375, 1280, 1440)
+    expected = [tuple(size)] if size else [(width, ui_improve.HEIGHT) for width in widths]
+    session = ui_verification.Shots(worker, Mock(), "https://prepared.test", tmp_path)
+    with patch.object(ui_improve, "WIDTHS", widths), patch.object(ui_improve, "detected", return_value=[FOUND]) as detected:
+        assert session.detect(route) == [FOUND] * len(expected)
+    assert detected.call_args_list == [call(tmp_path, "https://prepared.test/", x, y, halt=worker.halt) for x, y in expected]
 
 
 BUTTON = '<button data-testid="go">Search</button>'
@@ -307,6 +355,18 @@ def test_an_unpicked_predecessor_prepares_shared_state_without_shots(verificatio
     assert list(item["views"]) == ["Again"]
     assert [e[:3] for e in state.events] == [
         ("prepare", 1, "Orders"), ("shot", 1, "Again"), ("detect", 1, "Again")]
+
+
+def test_a_repair_without_a_commit_keeps_the_full_prompt_and_replaces_metadata(verification_run):
+    worker, run, state, _ = verification_run
+    run["candidates"]["items"][0].update(state="repair", repair_screens=["Again"], answers=[1],
+                                        folded=[{"action": 1, "opener": "label:Old"}],
+                                        problems=["repair-without-a-commit"])
+    state.reply.update(answers=[], folded=[])
+    item = ui_candidates.built(worker, run)["candidates"]["items"][0]
+    text = state.builds[0][0]
+    assert "Build candidate" in text and all(t in text for t in ("`Orders`", "`Again`", "repair-without-a-commit"))
+    assert item["answers"] == item["folded"] == []
 
 
 def test_local_repairs_skip_passing_shots_and_detection_until_a_fresh_full_pass(verification_run):
