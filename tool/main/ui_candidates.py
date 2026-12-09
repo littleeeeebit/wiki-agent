@@ -792,7 +792,7 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
         request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins],
                    "targets": ui_refine.targets_of(body.targets, run),
                    "screen": body.screen, "scope": body.scope, "deep": body.deep,
-                   **({"take": ui_refine.take_of(body.take, repo, run, cid)} if body.take else {})}
+                   **({"take": ui_refine.take_of(body.take, repo, run, cid, screen=body.screen, scope=body.scope)} if body.take else {})}
         item = {**item, "state": "revise", "from": item.get("commit"), "request": request, "problems": []}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
             **c, "items": [item if i["id"] == cid else i for i in c["items"]]})

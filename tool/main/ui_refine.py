@@ -135,9 +135,11 @@ DIFF = 20_000   # a candidate's change from the base, as far as a turn reads it
 class Take(BaseModel):
     source: int                                       # the candidate it comes from
     part: str = Field(min_length=1, max_length=300)   # what to take, in the person's words
+    screen: str = ""                                  # which picked screen; empty means all
 
 
-def take_of(take: Take, repo: Path, run: dict, cid: int) -> dict:
+def take_of(take: Take, repo: Path, run: dict, cid: int, target_screens: list[str] | None = None,
+            *, screen: str = "", scope: str = "current") -> dict:
     """One part of another built candidate, for this one's next round: the person's words for it, that candidate's
     summary, its change from the base and its PC and phone pictures."""
 
@@ -149,10 +151,29 @@ def take_of(take: Take, repo: Path, run: dict, cid: int) -> dict:
         raise HTTPException(400, "다 만들어진 다른 후보에서만 가져온다")
     if not take.part.strip():
         raise HTTPException(400, "가져올 부분을 적어라")
-    shots = [v["shots"][str(width)] for v in ui_candidates.views(other, ui_candidates.screens_of(run)).values()
-             for width in ui_improve.SEEN]
+    picked = ui_improve.picked(run)
+    if take.screen and take.screen not in picked:
+        raise HTTPException(400, "가져올 대상 화면이 고른 화면에 없다")
+    chosen = target_screens
+    if chosen is None and scope != "all":
+        take_screen = take.screen or screen
+        if take_screen and take_screen in picked:
+            chosen = [take_screen]
+    elif chosen is not None and not all(name in picked for name in chosen):
+        raise HTTPException(400, "가져올 대상 화면이 고른 화면에 없다")
+    all_screens = ui_candidates.screens_of(run)
+    all_views = ui_candidates.views(other, all_screens)
+    if chosen is not None:
+        wanted = set(chosen)
+        selected_views = [all_views[s["name"]] for s in all_screens if s["name"] in wanted and s["name"] in all_views]
+    else:
+        selected_views = list(all_views.values())
+    shots = [v["shots"][str(width)] for v in selected_views for width in ui_improve.SEEN
+             if str(width) in v.get("shots", {})][:ui_improve.MAX_IMAGES]
+    take_screen = chosen[0] if chosen and len(chosen) == 1 else (take.screen if scope != "all" else "")
     return {"source": other["id"], "part": take.part.strip(), "summary": other.get("summary", ""), "shots": shots,
-            "diff": source_text(repo, run, other)}
+            "diff": source_text(repo, run, other, screens=chosen),
+            **({"screen": take_screen} if take_screen else {})}
 
 
 def taken(request: dict) -> str:
@@ -160,7 +181,8 @@ def taken(request: dict) -> str:
 
     if not (t := request.get("take")):
         return ""
-    return (f"\n\nBring in from candidate {t['source']} only this part: {t['part']}. Keep the rest of this candidate "
+    where = f" on screen `{t['screen']}`" if t.get("screen") else ""
+    return (f"\n\nBring in from candidate {t['source']}{where} only this part: {t['part']}. Keep the rest of this candidate "
             f"as it is, and fit the part into it. That candidate, its pictures attached last: {t['summary']}\n\n"
             f"Its design/source:\n\n````\n{t['diff']}\n````")
 

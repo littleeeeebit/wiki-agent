@@ -16,9 +16,9 @@ type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: string; tier: Tier; what: string; label?: string; widths: number[] }
 // `take`: one part of another candidate brought into this one (`tool/main/ui_refine.py` `take_of`).
 type Request = { text: string; pins: Pin[]; targets?: Target[]; drawn?: string[]; back?: number
-  take?: { source: number; part: string } }
+  take?: { source: number; part: string; screen?: string }; screen?: string; scope?: 'current' | 'all' }
 /** A request in one line, for a round in the making or one looked back on. */
-export const asked = (r: Request) => [r.take && `후보 ${letter(r.take.source)}에서 가져오기 · ${r.take.part}`, r.text]
+export const asked = (r: Request) => [r.take && `후보 ${letter(r.take.source)}에서 가져오기${r.take.screen ? ` (${r.take.screen})` : ''} · ${r.take.part}`, r.text]
   .filter(Boolean).join(' — ') || '핀과 우클릭만'
 // A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
 // `views`: each picked screen as the candidate left it; one from before several screens has only the top `shots`.
