@@ -156,31 +156,17 @@ it, `lint` raises it.
 
 ## A contradiction is not necessarily a fault
 
-If two sources genuinely say different things, the wiki has to record that
-fact. A machine cannot tell drift from an intended split, so `lint` raises
-only what is undeclared and a person judges. The criteria and the
-`conflicts_with` format are in "a contradiction is not necessarily a fault" in
-`SCHEMA.md`.
-
-Unifying before telling them apart erases information.
+`lint` raises only undeclared slot differences; declaring `conflicts_with`
+(`intended` or `unresolved`) is held in
+[Schema](SCHEMA.md#a-contradiction-is-not-necessarily-a-fault).
 
 ## What is not built
 
-- There is no separate `log.md`. The original has one; here `git log` does
-  that job. What changed and why is in the commit message, and the
-  measurements from that moment are in a page's `sources`.
-- Diagnosis results are not accumulated into files. `lint` reads a state, it
-  is not a record. The same finding appearing over and over is a page to fix,
-  not a file to keep.
-- No calendar reminders. The trigger table above does that job.
+- No separate `log.md`: `git log` holds change history and page `sources`
+  hold the measurements.
+- No accumulated diagnosis files: `lint` reads live state; a recurring finding
+  means fixing the page, not archiving the report.
+- No calendar reminders: the event trigger table above owns cadence.
 
-## Grounds in the public copy
-
-The original's rules, skills, applicability and severities are kept; only the
-actual conversations, cases and measurements are withheld.
-`sources_withheld: true` marks a rule whose grounds are private. `lint`
-exempts the missing grounds only for existing rules carrying that mark, and it
-does not substitute for a new rule's grounds. Installing and signing in with
-your own CLI follows the [install guide](docs/chat-setup.md); managing the
-public copy follows the [update guide](docs/publishing.md); what was verified
-follows the [check record](docs/verification.md).
+Public-copy `sources_withheld: true` rules follow
+[Schema](SCHEMA.md#grounds-in-the-public-copy) and [publishing](docs/publishing.md).

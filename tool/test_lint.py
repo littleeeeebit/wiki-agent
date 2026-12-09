@@ -359,3 +359,73 @@ def test_a_missing_parser_is_reported_and_the_rest_still_runs(tmp_path, monkeypa
     monkeypatch.setattr(markdown_emphasis, "parser", lambda: None)
     reported = [msg for kind, msg in kinds_and_messages(tmp_path) if kind == "주석이 한국어다"]
     assert len(reported) == 1 and "markdown-it-py" in reported[0], reported
+
+
+DOC_PLANTED = [
+    ("허브 페이지 scope 가 폴더와 다르다",
+     lambda p, r: p["operator/a"].update(scope="craft"), "페이지 형식 오류"),
+    ("허브 페이지 severity 가 잘못되었다",
+     lambda p, r: p["operator/a"].update(severity="bogus"), "페이지 형식 오류"),
+    ("선언된 pretooluse 스크립트가 없다",
+     lambda p, r: (_clean_tool(r, "present.py", ""),
+                   p["operator/a"].update(extra_fm="enforce:\n  pretooluse: missing_hook.py\n")),
+     "훅 스크립트 누락"),
+    ("본문의 슬롯이 slots 에 없다",
+     lambda p, r: p["operator/a"].update(extra="\nRun {undeclared_cmd} here.\n"),
+     "미선언 슬롯"),
+    ("conflicts_with 대상 페이지가 없다",
+     lambda p, r: p["operator/a"].update(
+         extra_fm='conflicts_with:\n  - page: craft/missing\n    kind: intended\n    why: split\n'),
+     "모순 선언 오류"),
+    ("conflicts_with kind 가 잘못되었다",
+     lambda p, r: p["operator/a"].update(
+         extra_fm='conflicts_with:\n  - page: craft/b\n    kind: wrong\n    why: split\n'),
+     "모순 선언 오류"),
+    ("index.md 에 허브 페이지가 빠졌다",
+     lambda p, r: (r / "index.md").write_text("# Index\n\n[a](operator/a.md)\n", encoding="utf-8"),
+     "색인 누락"),
+    ("상대 Markdown 링크가 깨졌다",
+     lambda p, r: p["operator/a"].update(extra="\nSee [missing](docs/no-such-file.md).\n"),
+     "끊어진 문서 링크"),
+    (".cmd 파일에 비ASCII 문자가 있다",
+     lambda p, r: (_clean_tool(r, "x.py", ""),
+                   (r / "tool" / "app.cmd").write_bytes(b"@echo off\r\nrem \xed\x95\x9c\r\n:halt\r\n")),
+     "CMD 비ASCII"),
+    ("tool/app.cmd 에 :halt 가 없다",
+     lambda p, r: (_clean_tool(r, "x.py", ""),
+                   (r / "tool" / "app.cmd").write_bytes(b"@echo off\r\nexit /b 0\r\n")),
+     "CMD 종료 대기 누락"),
+    ("laya/__init__.py 가 있다",
+     lambda p, r: ((r / "laya").mkdir(exist_ok=True),
+                   (r / "laya" / "__init__.py").write_text("", encoding="utf-8")),
+     "Laya 패키지 금지"),
+    ("laya 가 tool 을 직접 import 한다",
+     lambda p, r: ((r / "laya").mkdir(exist_ok=True),
+                   (r / "laya" / "bad.py").write_text("from tool.wiki import WIKI\n", encoding="utf-8")),
+     "Laya 경계 위반"),
+    (".omm diagram.mmd 에 Mermaid 예약어 노드 ID 가 있다",
+     lambda p, r: ((r / ".omm" / "core").mkdir(parents=True, exist_ok=True),
+                   (r / ".omm" / "core" / "diagram.mmd").write_text("graph TD\n    end[End]\n", encoding="utf-8")),
+     "OMM Mermaid 키워드"),
+]
+
+
+@pytest.mark.parametrize("mutate, expect", [case[1:] for case in DOC_PLANTED],
+                         ids=[case[0] for case in DOC_PLANTED])
+def test_doc_lint_planted_defects_turn_red(tmp_path, mutate, expect):
+    pages = {name: dict(spec) for name, spec in CLEAN.items()}
+    mutate(pages, tmp_path)
+    (tmp_path / "raw").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "raw" / "c.jsonl").write_text("{}\n", encoding="utf-8")
+    for full, spec in pages.items():
+        folder, stem = full.split("/", 1)
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+        extra_fm = spec.get("extra_fm", "")
+        text = (
+            f"---\nscope: {spec.get('scope', folder)}\nseverity: {spec.get('severity', 'contract')}\n"
+            f"triggers: {spec.get('triggers', '[\"ㄱ\"]')}\nslots: []\n"
+            f"sources: {spec.get('sources', '[raw/c.jsonl]')}\nlinks: {spec.get('links', '[]')}\n"
+            f"{extra_fm}---\n\n# {stem}\n\n규칙. 한 줄.\n{spec.get('extra', '')}\n"
+        )
+        (tmp_path / folder / f"{stem}.md").write_text(text, encoding="utf-8")
+    assert expect in kinds(tmp_path)

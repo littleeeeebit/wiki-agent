@@ -59,7 +59,8 @@ def check(
     findings += pipeline_imports(wiki)
     findings += pipeline_surface(wiki)
     from shell_lint import check as shell_check
-    findings += shell_check(wiki)
+    from doc_lint import check as doc_check
+    findings += shell_check(wiki) + doc_check(wiki, loaded, names)
 
     # --- 1. Broken links
     inbound: dict[str, set[str]] = {name: set() for name in names}
@@ -205,8 +206,6 @@ def check(
             ))
 
     return loaded, declared, findings
-
-
 
 
 HANGUL = re.compile(r"[가-힣]")

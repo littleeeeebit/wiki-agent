@@ -81,6 +81,9 @@ def repeat_errors(meta: dict, body: str) -> list[str]:
     return []
 
 
+VALID_SEVERITIES = ("landmine", "contract", "preference")
+
+
 def metadata_errors(path: Path) -> list[str]:
     """A hook passes a failure; the health check surfaces the page it lost."""
     try:
@@ -91,6 +94,13 @@ def metadata_errors(path: Path) -> list[str]:
     if not isinstance(triggers, list):
         return ["triggers는 목록이어야 한다"]
     errors = repeat_errors(meta, body)
+    if path.parent.name in SCOPES:
+        if meta.get("scope") != path.parent.name:
+            errors.append(f"scope 는 `{path.parent.name}` 이어야 한다: {meta.get('scope')!r}")
+        if meta.get("severity") not in VALID_SEVERITIES:
+            errors.append(f"알 수 없는 severity: {meta.get('severity')!r}")
+    elif "severity" in meta and meta.get("severity") not in VALID_SEVERITIES:
+        errors.append(f"알 수 없는 severity: {meta.get('severity')!r}")
     for pattern in triggers:
         try:
             re.compile(str(pattern))
