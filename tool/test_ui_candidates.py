@@ -144,7 +144,7 @@ def test_mockup_revisions_are_localized_and_restore_and_drop_are_instant(mockup_
         tag="button", selector="[data-testid=save]", screen="Home", note="Send")]))
     revision = ui_improve.load(repo.name, run["id"])
     def turn(w, run, text, system, where, images=(), **options):
-        assert options == {"write": False, "tools": ""} and MOCK_HTML in text
+        assert options["write"] is False and options["tools"] == "" and options["effort"] == "low" and MOCK_HTML in text
         assert images == ()
         assert "Current screen `Other`" not in text
         return ('```ui-patch:Home\n[{"target":"Save</button>","replacement":"Send</button>"}]\n```\n'
@@ -189,7 +189,7 @@ def test_mockup_revisions_attach_numbered_pins_before_taken_screenshots(mockup_r
         assert bool(drawn) == bool(request["pins"])
         assert images == tuple(map(ui_improve.Path, [*drawn, *source]))
         assert all(path.is_file() for path in images)
-        assert "its pictures attached last" in text and options == {"write": False, "tools": ""}
+        assert "its pictures attached last" in text and options["write"] is False and options["tools"] == ""
         return mockup_reply(["Home", "Other"])
 
     with patch.object(ui_candidates, "drawn", wraps=ui_candidates.drawn) as drawn, \
@@ -232,11 +232,14 @@ def test_mockup_variants_switch_without_live_server_and_accept_carries_other_scr
     run = ui_improve.load(repo.name, run["id"])
     item = run["candidates"]["items"][0]
     def turn(w, run, text, system, where, images=(), **options):
-        assert options == {"write": False, "tools": ""}
-        k = re.search(r"Make variant (\d)", text)[1]
-        return mockup_reply(["Home"], MOCK_HTML.replace("Save</button>", f"Save {k}</button>"))
-    with patch.object(ui_candidates.refactor, "turn", side_effect=turn):
+        assert options["write"] is False and options["tools"] == ""
+        return "```ui-variants\n" + json.dumps([
+            {"k": k, "label": "Save", "summary": "Changed", "answers": [], "folded": [],
+             "patches": [{"target": "Save</button>", "replacement": f"Save {k}</button>"}]}
+            for k in range(1, 4)]) + "\n```"
+    with patch.object(ui_candidates.refactor, "turn", side_effect=turn) as called:
         _, item = ui_variants.varied(worker, run, item, repo)
+    assert called.call_count == 1
     assert len(item["variants"]["items"]) == 3 and item["variants"]["shown"] == 1
     ui_improve.update(repo.name, run["id"], state="done")
     with patch.object(ui_variants.refactor, "git", side_effect=AssertionError("No checkout")):
@@ -1018,7 +1021,8 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_asks_for_another
         got = web.post(url + "/1/revise", json={"pins": [pin]}).json()
         item = got["candidates"]["items"][0]
         assert item["state"] == "revise" and item["from"] == "c1" and launch.call_count == 3
-        assert item["request"] == {"text": "", "pins": [{**pin, "note": "bigger", "screen": ""}], "targets": []}
+        assert item["request"] == {"text": "", "pins": [{**pin, "note": "bigger", "screen": ""}], "targets": [],
+                                   "screen": "", "scope": "current", "deep": False}
 
 
 def test_the_depth_is_picked_after_the_diagnosis_once_and_a_stop_asks_it_again(tmp_path):

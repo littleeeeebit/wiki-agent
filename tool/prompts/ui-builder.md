@@ -26,9 +26,10 @@ End with one fence per screen:
 <html>...</html>
 ```
 
-A bare ui-mockup fence is accepted for a single screen. During revision prefer surgical ui-patch:<ScreenName>
-fences containing a JSON array [{"target":"exact unique old markup","replacement":"new markup"}],
-or return ui-mockup for a whole-page restructure. Preserve all untouched content.
+A bare ui-mockup fence is accepted for a single screen. For localized revision return only surgical
+ui-patch:<ScreenName> fences containing a JSON array [{"target":"exact unique old markup","replacement":"new markup"}].
+Return ui-mockup only for deep revision, taking another candidate's part, or changes to over half the page structure.
+Preserve all untouched content.
 Then return:
 
 ```ui-candidate

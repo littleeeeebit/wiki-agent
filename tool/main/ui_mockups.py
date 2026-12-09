@@ -38,20 +38,40 @@ def mockup_blocks(said: str, target_names: list[str], previous: dict[str, str] |
                 raise ValueError(f"Invalid ui-patch JSON for {name}: {exc}") from exc
             if not isinstance(patches, list) or not patches:
                 raise ValueError("ui-patch must be a non-empty JSON array")
-            html = previous[name]
-            for patch in patches:
-                if not isinstance(patch, dict) or not isinstance(patch.get("target"), str) or not patch["target"] \
-                        or not isinstance(patch.get("replacement"), str):
-                    raise ValueError("Each patch needs a non-empty target and a string replacement")
-                if html.count(patch["target"]) != 1:
-                    raise ValueError(f"Patch target must occur exactly once in {name}")
-                html = html.replace(patch["target"], patch["replacement"], 1)
+            html = apply_patch(previous[name], patches, name)
         if not re.search(r"<(?:html\b|!doctype\b|body\b)", html, re.I):
             raise ValueError(f"Missing HTML document for {name}")
         out[name] = html
     if set(out) != set(target_names):
         raise ValueError("Missing ui-mockup blocks: " + ", ".join(n for n in target_names if n not in out))
     return out
+
+
+def apply_patch(html: str, patches: list, name: str) -> str:
+    for patch in patches:
+        if not isinstance(patch, dict) or not isinstance(patch.get("target"), str) or not patch["target"] \
+                or not isinstance(patch.get("replacement"), str):
+            raise ValueError("Each patch needs a non-empty target and a string replacement")
+        target, replacement = patch["target"], patch["replacement"]
+        count = html.count(target)
+        if count == 1:
+            html = html.replace(target, replacement, 1)
+            continue
+        if count == 0 and target.strip():
+            lines = html.splitlines(keepends=True)
+            wanted = [line.rstrip() for line in target.splitlines()]
+            matches = [i for i in range(len(lines) - len(wanted) + 1)
+                       if [line.rstrip() for line in lines[i:i + len(wanted)]] == wanted]
+            if len(matches) == 1:
+                start = sum(map(len, lines[:matches[0]]))
+                end = start + sum(map(len, lines[matches[0]:matches[0] + len(wanted)]))
+                ending = lines[matches[0] + len(wanted) - 1]
+                if ending.endswith("\n") and not target.endswith(("\n", "\r")):
+                    end -= 2 if ending.endswith("\r\n") else 1
+                html = html[:start] + replacement + html[end:]
+                continue
+        raise ValueError(f"Patch target must occur exactly once in {name}")
+    return html
 
 
 def bare_checkout(repo: Path, path: Path, base: str) -> Path:
@@ -74,26 +94,33 @@ def source_text(repo: Path, run: dict, item: dict) -> str:
 def selected(screens: list[dict], item: dict) -> list[dict]:
     request = item.get("request") or {}
     points = [*request.get("pins", []), *request.get("targets", [])]
-    if points and not request.get("text", "").strip() and request.get("take") is None:
-        names = {p.get("screen") or screens[0]["name"] for p in points}
+    if request.get("scope") == "all" or request.get("take") is not None:
+        return screens
+    if points:
+        names = {p.get("screen") or request.get("screen") or screens[0]["name"] for p in points}
         return [s for s in screens if s["name"] in names]
+    if request.get("screen") in {s["name"] for s in screens}:
+        return [s for s in screens if s["name"] == request["screen"]]
     return screens
 
 
-PATCH = ("Return one `ui-mockup:<ScreenName>` fenced HTML document per requested screen, or prefer a localized "
-         "`ui-patch:<ScreenName>` JSON array of {\"target\": \"exact unique old HTML\", \"replacement\": "
+PATCH = ("Each patch is {\"target\": \"exact unique old HTML\", \"replacement\": "
          "\"new HTML\"}. Preserve everything outside the request. Do not edit repository files. "
          "Then return the `ui-candidate` metadata block.\n")
 
 
 def revised(text: str, screens: list[dict], item: dict) -> str:
     html = read_mockups(item)
+    request = (item.get("variants") if item.get("state") == "variants" else item.get("request")) or {}
+    instruction = ("Return either ui-patch or ui-mockup fences for the requested screens. " if request.get("deep") or request.get("take") else
+                   "Return ONLY localized ui-patch:<ScreenName> JSON arrays with minimal changed hunks; "
+                   "do not reprint full HTML unless over 50% of its structure changes. ")
     return text + "\n\n" + "\n\n".join(
-        f"Current screen `{s['name']}`:\n```html\n{html[s['name']]}\n```" for s in screens) + "\n\n" + PATCH
+        f"Current screen `{s['name']}`:\n```html\n{html[s['name']]}\n```" for s in screens) + "\n\n" + instruction + PATCH
 
 
 def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Path, images=(), tools="") -> dict:
-    from . import ui_candidates as c
+    from . import ui_candidates as c, ui_sessions
 
     names = [s["name"] for s in screens]
     previous = read_mockups(item) or None
@@ -112,25 +139,28 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
 
     # asked normally shapes one JSON fence; HTML and metadata must be validated together on the repair turn too.
     try:
+        opts = {}
+        if item.get("mockups"):
+            request = (item.get("variants") if item.get("state") == "variants" else item.get("request")) or {}
+            opts = {"effort": ui_sessions.refine_effort(run["role"], deep=request.get("deep", False),
+                    multi_screen=len(screens) > 1, take=bool(request.get("take"))), "isolated": ui_sessions.isolated_for(run["role"]), "git_check": False,
+                    "session_key": (w.repo.name, w.rid, item["id"])}
         return ui_improve.asked(w, run, f"build {item['id']}", task, "ui-candidate", shape, images,
-                                where=path, system=c.BUILDER, write=False, tools=tools, whole=True)
+                                where=path, system=c.BUILDER, write=False, tools=tools, whole=True, **opts)
     finally:
         if parent := getattr(w, "_parent", None):
             parent.absorb(w)
 
 
 def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None) -> dict:
-    from playwright.sync_api import sync_playwright
-    from . import ui_candidates as c
+    from . import ui_browser, ui_candidates as c
 
     all_screens = c.screens_of(run)
     screens = all_screens if screens is None else screens
     kept_file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"
     baseline = json.loads(kept_file.read_text(encoding="utf-8")) if kept_file.is_file() else {}
     each = dict(item.get("views") or {})
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        try:
+    def capture(browser):
             for screen in screens:
                 name = screen["name"]
                 index = next(n for n, s in enumerate(all_screens, 1) if s["name"] == name)
@@ -149,7 +179,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         page.route("https://**", lambda r: r.abort())
                         def load():
                             page.goto(html_file.resolve().as_uri(), wait_until="load", timeout=5000)
-                            page.wait_for_timeout(100)
+                            page.evaluate("() => Promise.race([document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))), new Promise(r => setTimeout(r, 1000))])")
                         load()
                         # Host-populated mockups already carry their state; only call a host function when present.
                         ready = screen.get("ready", "")
@@ -183,8 +213,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                     before = {str(k): before.get(str(k), before.get("1440", {})) for k in ui_improve.SEEN}
                     view["fates"] = ui_refine.fates(ui_actions.of(screen), item.get("folded") or [], before, records)
                 each[name] = view
-        finally:
-            browser.close()
+    ui_browser.run(capture)
     top = each[all_screens[0]["name"]]
     return {"mockups": item["mockups"], "views": each, "shots": top["shots"], "findings": top["findings"],
             "kept": top["kept"], "files": [], "structural": []}
@@ -232,14 +261,18 @@ def built(w, run: dict) -> dict:
 
     def build(item):
         child = w.child(run)
-        path = worktree_home(w.repo) / f"ui-mock-{w.rid}-{item['id']}"
+        path = (ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) if item.get("mockups")
+                else worktree_home(w.repo) / f"ui-mock-{w.rid}-{item['id']}")
         try:
             latest = ui_improve.load(w.repo.name, w.rid)
             if item["state"] == "built" and item.get("mockups"):
                 targets = [s for s in c.screens_of(latest) if s["name"] in (item.get("mockup_screens") or item["mockups"])]
                 save_round(child, latest, item, read_mockups(item), targets)
                 return
-            bare_checkout(w.repo, path, run["base"])
+            if item.get("mockups"):
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                bare_checkout(w.repo, path, run["base"])
             if item["state"] == "variants":
                 ui_variants.varied(child, latest, item, path)
                 return
@@ -272,7 +305,8 @@ def built(w, run: dict) -> dict:
             try:
                 w.note()
             finally:
-                ui_improve.dropped(w.repo, path)
+                if not item.get("mockups"):
+                    ui_improve.dropped(w.repo, path)
 
     queued = [i for i in pending if i["state"] == "queued"]
     if queued:

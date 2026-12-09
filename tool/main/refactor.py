@@ -10,6 +10,7 @@ never run again: their records keep their meaning, their pipeline is gone.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -307,7 +308,38 @@ def remove_worktree(repo: Path, path: Path) -> None:
 
 
 def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
-         tools: str = "Read,Glob,Grep") -> str:
+         tools: str = "Read,Glob,Grep", effort: str | None = None, isolated: bool = False,
+         git_check: bool = True, session_key: tuple | None = None) -> str:
+    if session_key is None:
+        return _turn(w, run, text, system, where, images, write, tools, effort, isolated, git_check)
+    from . import ui_sessions
+
+    role = run["role"]
+    effort = (role["effort"] if effort is None else effort) or ""
+    key = (*session_key, role["model"], effort, hashlib.sha256(system.encode()).hexdigest())
+    def factory():
+        return ChatSession(where, write=False, bypass=False, system=system, model=role["model"] or None,
+                           effort=effort or None, tools=tools, isolated=isolated)
+    for attempt in range(2):
+        slot, warm = ui_sessions.acquire(key, factory)
+        prompt, screens = ui_sessions.prompt(slot, text, warm)
+        ok = False
+        try:
+            result = _turn(w, run, prompt, system, where, images, write, tools, effort, isolated, git_check, slot["chat"])
+            ok = True
+            return result
+        except Exception as exc:
+            if not (warm and attempt == 0 and not w.halt.is_set() and
+                    (not slot["chat"].alive or isinstance(exc, Stop) and exc.reason == "host")):
+                raise
+        finally:
+            ui_sessions.release(key, slot, screens, ok)
+    raise Stop("host", "session disconnected")
+
+
+def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
+          tools: str = "Read,Glob,Grep", effort: str | None = None, isolated: bool = False,
+          git_check: bool = True, pooled_chat=None) -> str:
     """One read-only native turn in the worktree `where`, shown in the agent
     pane like any work turn; usage is recorded without a ceiling. It gets read
     tools only — no shell — and must leave HEAD and the tree as it found them.
@@ -328,11 +360,11 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
             raise Stop("git", seen.stdout.strip()[3:])
         return git(where, "rev-parse", "HEAD"), seen.stdout
 
-    before = state()
+    before = state() if git_check else None
     if w.halt.is_set():
         raise Stop("cancelled")
-    chat = ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
-                       effort=role["effort"] or None, tools=tools)
+    chat = pooled_chat or ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
+                                      effort=(role["effort"] if effort is None else effort) or None, tools=tools, isolated=isolated)
     chat.tools = tools   # a write session's own default carries the shell
     active = work.Run(chat)
     w.active = active
@@ -361,7 +393,8 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
             if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
                 failed = ev.text or "호스트 오류"
     finally:
-        chat.close()
+        if pooled_chat is None:
+            chat.close()
         work.remember(where, "assistant", final, error=failed, steps=work.steps(active.events), turn=active.turn,
                       cell=chat.id, started_at=active.started_at)
         active.finish()
@@ -373,7 +406,7 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
         w.budget.charge({"input_tokens": tokens["in"], "output_tokens": tokens["out"]})
     if failed or active.halt.is_set():
         raise Stop("cancelled" if w.halt.is_set() else "host", failed or "턴이 끊겼다")
-    if not write and state() != before:
+    if git_check and not write and state() != before:
         raise Stop("read_only_wrote", "읽기 전용 턴이 저장소를 바꿨다 — 그 상태 위에서는 이어가지 않는다")
     return "\n\n".join([*said, final])
 
