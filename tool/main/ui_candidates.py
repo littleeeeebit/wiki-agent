@@ -416,8 +416,8 @@ def drawn(w: ui_improve.Worker, screens: list[dict], item: dict, folder: Path) -
     pins = [(n, {**p, "screen": p.get("screen") or first}) for n, p in enumerate(item["request"]["pins"], 1)]
     pictures = list(dict.fromkeys((p["screen"], p["side"], p["width"]) for _, p in pins))
     before, after = {s["name"]: s["shots"] for s in screens}, {k: v["shots"] for k, v in views(item, screens).items()}
-    out = []
     def capture(browser):
+        out = []
         page = browser.new_page()
         try:
             for n_picture, (name, side, width) in enumerate(pictures):
@@ -438,8 +438,8 @@ def drawn(w: ui_improve.Worker, screens: list[dict], item: dict, folder: Path) -
                 out.append(str(picture))
         finally:
             page.close()
-    ui_browser.run(capture)
-    return out
+        return out
+    return ui_browser.run(capture)
 
 
 def committed(path: Path, item: dict) -> tuple[str, list[str]]:

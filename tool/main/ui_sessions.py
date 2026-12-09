@@ -6,12 +6,18 @@ import re
 import threading
 import time
 
+from agent import deepseek
+
 IDLE_TTL = 600.0
 MAX_SESSIONS = 4
 _lock = threading.Lock()
 _slots = {}
 _temporary = []
 _timer = None
+
+
+def isolated_for(role: dict) -> bool:
+    return deepseek.provider(role.get("model")) in ("claude", "deepseek")
 
 
 def refine_effort(role: dict, *, deep: bool = False, multi_screen: bool = False, take: bool = False) -> str:
@@ -66,7 +72,7 @@ def acquire(key, factory):
             if key not in _slots:
                 idle = [(v["used"], k) for k, v in _slots.items() if not v["busy"]]
                 if len(_slots) >= MAX_SESSIONS and idle:
-                    stale.append(_slots.pop(min(idle)[1])["chat"])
+                    stale.append(_slots.pop(min(idle, key=lambda item: item[0])[1])["chat"])
                 if len(_slots) < MAX_SESSIONS:
                     _slots[key] = slot
                     _schedule()

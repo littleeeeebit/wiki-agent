@@ -143,7 +143,7 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
         if item.get("mockups"):
             request = (item.get("variants") if item.get("state") == "variants" else item.get("request")) or {}
             opts = {"effort": ui_sessions.refine_effort(run["role"], deep=request.get("deep", False),
-                    multi_screen=len(screens) > 1, take=bool(request.get("take"))), "isolated": True, "git_check": False,
+                    multi_screen=len(screens) > 1, take=bool(request.get("take"))), "isolated": ui_sessions.isolated_for(run["role"]), "git_check": False,
                     "session_key": (w.repo.name, w.rid, item["id"])}
         return ui_improve.asked(w, run, f"build {item['id']}", task, "ui-candidate", shape, images,
                                 where=path, system=c.BUILDER, write=False, tools=tools, whole=True, **opts)
@@ -179,7 +179,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         page.route("https://**", lambda r: r.abort())
                         def load():
                             page.goto(html_file.resolve().as_uri(), wait_until="load", timeout=5000)
-                            page.evaluate("() => document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))")
+                            page.evaluate("() => Promise.race([document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))), new Promise(r => setTimeout(r, 1000))])")
                         load()
                         # Host-populated mockups already carry their state; only call a host function when present.
                         ready = screen.get("ready", "")

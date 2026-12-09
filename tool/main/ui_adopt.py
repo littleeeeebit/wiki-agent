@@ -24,7 +24,7 @@ from pydantic import BaseModel
 
 import improvement
 
-from . import refactor, release_repair, specs, ui_candidates, ui_improve, ui_live
+from . import refactor, release_repair, specs, ui_candidates, ui_improve, ui_live, ui_sessions
 from .query import current_repo
 
 LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for {named}. Its change is "
@@ -124,8 +124,6 @@ def adopt(rid: str, cid: int) -> dict:
     """The candidate as an ordinary task, started now; its branch goes, the task's holds its commits."""
 
     repo = current_repo()
-    from . import ui_sessions
-    ui_sessions.invalidate(repo.name, rid, cid)
     run, item = owned(repo, rid, cid)
     if item.get("variants"):
         raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 적용한다")
@@ -159,6 +157,7 @@ def adopt(rid: str, cid: int) -> dict:
     with ui_improve._files:
         run = ui_improve.load(repo.name, rid)
         run = ui_improve.update(repo.name, rid, candidates={**run["candidates"], "adopted": {"id": cid, "task": sid}})
+    ui_sessions.invalidate(repo.name, rid, cid)
     if fault:
         raise HTTPException(502, f"작업 `{sid}` 은 만들었지만 첫 턴을 시작하지 못했다: {fault}")
     return run
@@ -169,8 +168,6 @@ def restore(rid: str, cid: int, body: Back) -> dict:
     """Back to an earlier round of this base, as the candidate's next round."""
 
     repo = current_repo()
-    from . import ui_sessions
-    ui_sessions.invalidate(repo.name, rid, cid)
     owned(repo, rid, cid)
     with ui_improve._files:
         run, item = ui_candidates.finished(repo, rid, cid)
@@ -183,12 +180,16 @@ def restore(rid: str, cid: int, body: Back) -> dict:
             request = {"text": f"{body.round}회차로 돌아간다", "pins": [], "back": body.round}
             back = {**rounds[body.round], "n": len(rounds), "request": request}
             restored = {**item, **back, "rounds": [*rounds, back], "state": "done", "problems": []}
-            return ui_improve.update(repo.name, rid, candidates={**run["candidates"], "items": [
+            result = ui_improve.update(repo.name, rid, candidates={**run["candidates"], "items": [
                 restored if i["id"] == cid else i for i in run["candidates"]["items"]]})
-        item = {**item, "state": "restore", "from": item["commit"], "problems": [],
-                "request": {"text": f"{body.round}회차로 돌아간다", "pins": [], "back": body.round}}
-        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
-            **run["candidates"], "items": [item if i["id"] == cid else i for i in run["candidates"]["items"]]})
+        else:
+            item = {**item, "state": "restore", "from": item["commit"], "problems": [],
+                    "request": {"text": f"{body.round}회차로 돌아간다", "pins": [], "back": body.round}}
+            run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
+                **run["candidates"], "items": [item if i["id"] == cid else i for i in run["candidates"]["items"]]})
+    ui_sessions.invalidate(repo.name, rid, cid)
+    if not item.get("commit"):
+        return result
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
 
@@ -198,17 +199,17 @@ def drop(rid: str, cid: int) -> dict:
     """A candidate set aside: its branch goes; its record and pictures stay."""
 
     repo = current_repo()
-    from . import ui_sessions
-    ui_sessions.invalidate(repo.name, rid, cid)
     ui_live.stop(rid, cid)   # its worktree holds the branch
     with ui_improve._files:
         run, item = ui_candidates.finished(repo, rid, cid)
         if item.get("branch"):
             specs.sh(["git", "branch", "-D", item["branch"]], repo, 30)
         c = run["candidates"]
-        return ui_improve.update(repo.name, rid, candidates={   # a dropped pick goes back to comparing
+        result = ui_improve.update(repo.name, rid, candidates={   # a dropped pick goes back to comparing
             **c, "focus": None if c.get("focus") == cid else c.get("focus"),
             "items": [{**i, "state": "dropped"} if i["id"] == cid else i for i in c["items"]]})
+    ui_sessions.invalidate(repo.name, rid, cid)
+    return result
 
 
 @ui_improve.router.post("/api/ui/runs/{rid}/rebuild")

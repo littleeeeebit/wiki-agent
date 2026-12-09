@@ -473,7 +473,7 @@ def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: 
         return shape(said if whole else refactor.fenced(tag, said))
     except ValueError as exc:
         if whole:
-            again = text + f"\n\nYour previous output was invalid: {exc}. Return all HTML/patch fences and metadata.\n" + (said[:2000] if len(said) > 4000 else said)
+            again = text + f"\n\nYour previous output was invalid: {exc}. Return all HTML/patch fences and metadata.\n" + (said[:1000] + "\n...\n" + said[-1000:] if len(said) > 4000 else said)
         else:
             again = refactor_survey.REPAIR.format(tag=tag, reason=exc, block=refactor.block(tag, said))
     w.phase = f"{phase}:repair"

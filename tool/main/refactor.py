@@ -315,6 +315,7 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
     from . import ui_sessions
 
     role = run["role"]
+    effort = (role["effort"] if effort is None else effort) or ""
     key = (*session_key, role["model"], effort, hashlib.sha256(system.encode()).hexdigest())
     def factory():
         return ChatSession(where, write=False, bypass=False, system=system, model=role["model"] or None,
