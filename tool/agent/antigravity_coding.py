@@ -207,6 +207,8 @@ def git_view(repo, tree, metadata, env, remaining):
             pack.seek(0)
             invoke([*where, "index-pack", "--stdin"], stdin=pack)
     invoke([*where, "update-index", "-z", "--index-info"], data=index)
+    empty_config = metadata / "wiki-empty.gitconfig"
+    empty_config.write_bytes(b"")
     try:
         target = os.path.relpath(metadata, tree).replace("\\", "/")
     except ValueError:
@@ -218,7 +220,7 @@ def git_view(repo, tree, metadata, env, remaining):
     env.update(
         GIT_OPTIONAL_LOCKS="0",
         GIT_CONFIG_NOSYSTEM="1",
-        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_GLOBAL=str(empty_config),
         GIT_CONFIG_COUNT="1",
         GIT_CONFIG_KEY_0="safe.directory",
         GIT_CONFIG_VALUE_0="*",

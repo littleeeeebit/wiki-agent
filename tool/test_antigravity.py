@@ -75,8 +75,6 @@ def web_transport(monkeypatch):
     return state
 
 
-
-
 def event(repo, tool, args=None):
     return {"cwd": str(repo), "workspacePaths": [str(repo)],
             "toolCall": {"name": tool, "args": args or {}}}
@@ -996,7 +994,6 @@ def test_coding_container_preserves_repo_name_mocks_shell_git_isolation_and_chai
     from agent import antigravity_commands as commands
 
     repo = tmp_path / "named-project"
-    repo.mkdir()
     shutil.copytree(Path(__file__).resolve().parent / "common", repo / "common")
     def git(*args):
         return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout.strip()
@@ -1011,7 +1008,7 @@ def test_coding_container_preserves_repo_name_mocks_shell_git_isolation_and_chai
     git("add", "a.txt")
     git("commit", "-qm", "init")
     (repo / "probe.py").write_text(
-        "import asyncio, socket, subprocess, tempfile, time\n"
+        "import asyncio, os, socket, subprocess, tempfile, time\n"
         "from pathlib import Path\n"
         "from unittest.mock import patch\n"
         "import common.shell as shell\n"
@@ -1024,27 +1021,31 @@ def test_coding_container_preserves_repo_name_mocks_shell_git_isolation_and_chai
         "    raise AssertionError('socket must remain blocked in LPAC')\n"
         "except OSError as exc:\n"
         "    assert getattr(exc, 'winerror', None) == 10013\n"
-        "t0 = time.monotonic()\n"
-        "detected = shell.detect()\n"
-        "assert time.monotonic() - t0 < 5 and shell._detected is not None\n"
-        "assert shell.chosen().major >= 7 and detected == shell.detect()\n"
-        "st = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True)\n"
-        "assert st.returncode == 0, st.stderr or st.stdout\n"
-        "with tempfile.TemporaryDirectory() as td:\n"
-        "    sub, plain = Path(td) / 'sub', Path(td) / 'plain'; sub.mkdir(); plain.mkdir()\n"
-        "    gi = subprocess.run(['git', 'init', '-q', str(sub)], capture_output=True, text=True)\n"
-        "    assert gi.returncode == 0, gi.stderr or gi.stdout\n"
-        "    assert subprocess.run(['git', '-C', str(plain), 'ls-files'], capture_output=True).returncode != 0\n",
+        "t0 = time.monotonic(); detected = shell.detect()\n"
+        "assert time.monotonic() - t0 < 5 and shell._detected is not None and shell.chosen().major >= 7 and detected == shell.detect()\n"
+        "assert 'GIT_DIR' not in os.environ and 'GIT_WORK_TREE' not in os.environ\n"
+        "assert Path('.git').read_bytes() == b'gitdir: ../../git\\n'\n"
+        "try:\n"
+        "    with open(os.devnull, 'r+b'): nul_ok = True\n"
+        "except PermissionError:\n"
+        "    nul_ok = False\n"
+        "if nul_ok:\n"
+        "    st = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True)\n"
+        "    assert st.returncode == 0, st.stderr or st.stdout\n"
+        "    with tempfile.TemporaryDirectory() as td:\n"
+        "        sub, plain = Path(td) / 'sub', Path(td) / 'plain'; sub.mkdir(); plain.mkdir()\n"
+        "        gi = subprocess.run(['git', 'init', '-q', str(sub)], capture_output=True, text=True)\n"
+        "        assert gi.returncode == 0, gi.stderr or gi.stdout\n"
+        "        assert subprocess.run(['git', '-C', str(plain), 'ls-files'], capture_output=True).returncode != 0\n"
+        "print('NUL_OK=' + str(nul_ok))\n",
         encoding="utf-8",
     )
     code, out = run("python probe.py")
     assert code == 0, out
-    (repo / "a.txt").write_text("two\n", encoding="utf-8")
-    (repo / "b.txt").write_text("three\n", encoding="utf-8")
-    code, out = run('git add a.txt && git commit -m "Commit A"')
-    assert code == 0 and "Commit A" in out, out
-    code, out = run('git add b.txt; git commit -m "Commit B"')
-    assert code == 0 and "Commit B" in out, out
+    for name, text, sep, msg in (("a.txt", "two\n", "&&", "Commit A"), ("b.txt", "three\n", ";", "Commit B")):
+        (repo / name).write_text(text, encoding="utf-8")
+        code, out = run(f'git add {name} {sep} git commit -m "{msg}"')
+        assert code == 0 and msg in out, out
     assert git("log", "-2", "--format=%s").splitlines() == [b"Commit B", b"Commit A"]
     with pytest.raises(ValueError, match="git add / git commit"):
         run("git add a.txt; git status")
@@ -1071,21 +1072,20 @@ def test_coding_git_broker_parses_newlines_quotes_and_blocks_toctou_or_partial_c
     git("add", "a.txt")
     git("commit", "-qm", "init")
     git("branch", "other")
-    (tmp_path / "a.txt").write_text("2\n", encoding="utf-8")
-    (tmp_path / "b.txt").write_text("3\n", encoding="utf-8")
+    for name, body in (("a.txt", "2\n"), ("b.txt", "3\n")):
+        (tmp_path / name).write_text(body, encoding="utf-8")
+    def run(cmd, permit=lambda a=None: a() if a else None):
+        return commands.run({"write": True, "repo": str(tmp_path)}, cmd, tmp_path, 30, extra_env=None, permit=permit)
     with pytest.raises(ValueError):
-        commands.run({"write": True, "repo": str(tmp_path)}, "git add b.txt && git commit --amend", tmp_path, 30,
-                     extra_env=None, permit=lambda a=None: a() if a else None)
+        run("git add b.txt && git commit --amend")
     assert git("diff", "--cached", "--name-only") == b""
-    assert commands.run({"write": True, "repo": str(tmp_path)}, 'git add a.txt\ngit commit -m "multiline"',
-                        tmp_path, 30, extra_env=None, permit=lambda a=None: a() if a else None)[0] == 0
+    assert run('git add a.txt\ngit commit -m "multiline"')[0] == 0
     assert git("log", "-1", "--format=%s") == b"multiline"
     real_view = coding.git_view
     monkeypatch.setattr(coding, "git_view", lambda *a: (real_view(*a), git("switch", "-q", "other"))[0])
     (tmp_path / "b.txt").write_text("4\n", encoding="utf-8")
     with pytest.raises(ValueError, match="브랜치"):
-        commands.run({"write": True, "repo": str(tmp_path)}, 'git add b.txt && git commit -m "wrong"',
-                     tmp_path, 30, extra_env=None, permit=lambda a=None: a() if a else None)
+        run('git add b.txt && git commit -m "wrong"')
     assert git("log", "-1", "--format=%s") == b"init"
     monkeypatch.undo()
     git("switch", "-q", "task-a")
@@ -1095,8 +1095,7 @@ def test_coding_git_broker_parses_newlines_quotes_and_blocks_toctou_or_partial_c
             if git("diff", "--cached", "--name-only") == b"b.txt":
                 git("switch", "-q", "other")
     with pytest.raises(ValueError, match="브랜치"):
-        commands.run({"write": True, "repo": str(tmp_path)}, 'git add b.txt && git commit -m "wrong"',
-                     tmp_path, 30, extra_env=None, permit=switch_mid_chain)
+        run('git add b.txt && git commit -m "wrong"', permit=switch_mid_chain)
     assert git("log", "-1", "--format=%s") == b"init"
 
 
