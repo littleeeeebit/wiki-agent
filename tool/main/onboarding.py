@@ -18,26 +18,14 @@ from pydantic import BaseModel, Field
 
 from agent import antigravity_cli, cli_command
 from common import errorlog, process, settings, shell
-from common.paths import DATA, PACKAGED, RESOURCES, release
+from common.paths import DATA, PACKAGED, RESOURCES, onboarding_file, release
 import desktop_migrate
 import setup_chat
 
 from . import channels, runtime
 
 def _onboarding_file(data: Path = DATA) -> Path:
-    marker = data / "maintenance.json"
-    if not PACKAGED and not os.environ.get("WIKI_DATA_HOME") and marker.is_file():
-        try:
-            info = json.loads(marker.read_text(encoding="utf-8"))
-            if isinstance(info, dict):
-                main = info.get("main")
-                if isinstance(main, str) and main.strip():
-                    target = Path(main)
-                    if target.is_dir():
-                        return target / "onboarding.json"
-        except (OSError, ValueError, TypeError):
-            pass
-    return data / "onboarding.json"
+    return onboarding_file(data, packaged=PACKAGED)
 
 
 router = APIRouter(prefix="/api/onboarding")
@@ -61,21 +49,32 @@ def local(request: Request) -> None:
 
 def saved() -> dict:
     try:
-        return json.loads(FILE.read_text(encoding="utf-8"))
+        data = json.loads(FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except FileNotFoundError:
         return {}
 
 
 def selected() -> list[str]:
     state = saved()
-    return state.get("agents") or [state.get("agent", "codex")]
+    agents = state.get("agents")
+    if isinstance(agents, list):
+        clean = [item for item in agents if isinstance(item, str) and item]
+        if clean:
+            return clean
+    agent = state.get("agent", "codex")
+    return [agent] if isinstance(agent, str) and agent else ["codex"]
+
+
+def selected_safe() -> list[str]:
+    try:
+        return selected()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ["codex"]
 
 
 def agy_selected() -> bool:
-    try:
-        return "agy" in selected()
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
+    return "agy" in selected_safe()
 
 
 def authenticated(provider: str) -> bool:

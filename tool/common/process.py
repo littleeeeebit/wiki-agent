@@ -72,11 +72,12 @@ def hide_child_consoles() -> None:
     `background_options` covers one call; this covers the ones nobody passed it to. A test worker with no console
     of its own flashed a window on the owner's screen for every `powershell` and `git` it started. A window
     program still shows its window: the flag only hides consoles. Called once, by the server, the search daemon
-    and the tests, before they start anything.
+    and the tests, before they start anything. Inside the AppContainer (`WIKI_COMMAND_ROOT` set), children already
+    inherit a hidden desktop with `CREATE_NO_WINDOW` and pipe handles; double-injecting it breaks `git init`.
     """
 
     global _create
-    if os.name != "nt" or _create is not None:
+    if os.name != "nt" or _create is not None or os.environ.get("WIKI_COMMAND_ROOT"):
         return
     import _winapi   # the call `Popen` (and asyncio's, and multiprocessing's) makes once its arguments are bound
     _create = _winapi.CreateProcess

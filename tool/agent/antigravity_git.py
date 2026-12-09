@@ -4,7 +4,6 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -17,29 +16,72 @@ def _is_git_write(segment):
     return len(segment) >= 2 and segment[0].lower() in ("git", "git.exe") and segment[1] in ("add", "commit")
 
 
+def _tokenize(command):
+    tokens = []
+    n = len(command)
+    i = 0
+    while i < n:
+        ch = command[i]
+        if ch in " \t":
+            i += 1
+            continue
+        if ch in "\r\n":
+            while i < n and command[i] in "\r\n":
+                i += 1
+            tokens.append(("op", "\n"))
+            continue
+        if ch in ";&|><":
+            j = i + 1
+            while j < n and command[j] in ";&|><":
+                j += 1
+            tokens.append(("op", command[i:j]))
+            i = j
+            continue
+        buf = []
+        while i < n:
+            c = command[i]
+            if c in " \t\r\n;&|><":
+                break
+            if c in ("'", '"'):
+                quote = c
+                i += 1
+                start = i
+                while i < n and command[i] != quote:
+                    i += 1
+                if i >= n:
+                    raise ValueError("unterminated quote")
+                buf.append(command[start:i])
+                i += 1
+            else:
+                buf.append(c)
+                i += 1
+        tokens.append(("word", "".join(buf)))
+    return tokens
+
+
 def operation(command):
     """Only standalone or chained add/commit invocations enter the broker. Mixing other commands fails fast."""
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
-        lexer.whitespace_split, lexer.commenters, lexer.escape = True, "", ""
-        args = list(lexer)
+        tokens = _tokenize(command)
     except ValueError:
         return None
     segments, current, invalid, expect_next = [], [], False, False
-    for arg in args:
-        if arg and all(ch in ";&|" for ch in arg):
-            if arg not in (";", "&&") or (arg == "&&" and not current):
+    for kind, value in tokens:
+        if kind == "op":
+            if value == "\n" and expect_next and not current:
+                continue
+            if value not in (";", "\n", "&&") or (value == "&&" and not current):
                 invalid = True
             if current:
                 segments.append(current)
                 current = []
-            expect_next = arg == "&&"
+            expect_next = value == "&&"
             continue
         expect_next = False
-        current.append(arg)
+        current.append(value)
     if current:
         segments.append(current)
-    elif args and expect_next:
+    elif tokens and expect_next:
         invalid = True
     if not any(_is_git_write(segment) for segment in segments):
         return None
@@ -93,31 +135,13 @@ def index_lock(index):
             lock.unlink()
 
 
-def apply(args, repo, cwd, tree, metadata, before, baseline, permit):
-    ref, old, index, original = baseline
-    if head(repo) != (ref, old) or signature(index) != original:
-        raise ValueError("준비하는 동안 Git 브랜치 또는 인덱스가 변경되었습니다")
-    if args[0] == "commit":
-        if len(args) != 3 or args[1] not in ("-m", "--message") or not args[2].strip():
-            raise ValueError("커밋은 파일을 먼저 스테이징한 뒤 git commit -m 메시지로 실행하세요")
-        message = args[2]
-        with index_lock(index), tempfile.TemporaryDirectory(dir=metadata.parent) as scratch:
-            if signature(index) != original or head(repo) != (ref, old):
-                raise ValueError("Git 브랜치 또는 인덱스가 변경되었습니다")
-            if original is None:
-                return 1, "nothing to commit"
-            staged = Path(scratch) / "index"
-            shutil.copyfile(index, staged)
-            oid = invoke(repo, ["write-tree"], env={"GIT_INDEX_FILE": str(staged)}).stdout.strip()
-            if old and oid == invoke(repo, ["rev-parse", "HEAD^{tree}"]).stdout.strip():
-                return 1, "nothing to commit"
-            parents = ["-p", old.decode()] if old else []
-            commit = invoke(repo, ["commit-tree", "--no-gpg-sign", oid.decode(), *parents, "-F", "-"],
-                            data=message.encode("utf-8")).stdout.strip().decode()
-            prior = old.decode() if old else "0" * len(commit)
-            permit(lambda: invoke(repo, ["update-ref", "-m", "commit: " + message.splitlines()[0], ref, commit, prior]))
-            return 0, f"[{ref.removeprefix('refs/heads/')} {commit[:12]}] {message.splitlines()[0]}"
+def _parse_commit(args):
+    if len(args) != 3 or args[1] not in ("-m", "--message") or not args[2].strip():
+        raise ValueError("커밋은 파일을 먼저 스테이징한 뒤 git commit -m 메시지로 실행하세요")
+    return args[2]
 
+
+def _parse_add(args, repo, cwd):
     flags, paths = set(), []
     literal = False
     for arg in args[1:]:
@@ -134,6 +158,34 @@ def apply(args, repo, cwd, tree, metadata, before, baseline, permit):
             paths.append(target.relative_to(repo))
     if not paths and not flags:
         raise ValueError("스테이징할 파일이나 -A를 지정하세요")
+    return flags, paths
+
+
+def _apply_step(kind, parsed, repo, tree, metadata, before, baseline, permit):
+    ref, old, index, original = baseline
+    if head(repo) != (ref, old) or signature(index) != original:
+        raise ValueError("준비하는 동안 Git 브랜치 또는 인덱스가 변경되었습니다")
+    if kind == "commit":
+        message = parsed
+        with index_lock(index), tempfile.TemporaryDirectory(dir=metadata.parent) as scratch:
+            if signature(index) != original or head(repo) != (ref, old):
+                raise ValueError("Git 브랜치 또는 인덱스가 변경되었습니다")
+            if original is None:
+                return 1, "nothing to commit", baseline
+            staged = Path(scratch) / "index"
+            shutil.copyfile(index, staged)
+            oid = invoke(repo, ["write-tree"], env={"GIT_INDEX_FILE": str(staged)}).stdout.strip()
+            if old and oid == invoke(repo, ["rev-parse", "HEAD^{tree}"]).stdout.strip():
+                return 1, "nothing to commit", baseline
+            parents = ["-p", old.decode()] if old else []
+            commit = invoke(repo, ["commit-tree", "--no-gpg-sign", oid.decode(), *parents, "-F", "-"],
+                            data=message.encode("utf-8")).stdout.strip().decode()
+            prior = old.decode() if old else "0" * len(commit)
+            permit(lambda: invoke(repo, ["update-ref", "-m", "commit: " + message.splitlines()[0], ref, commit, prior]))
+            summary = f"[{ref.removeprefix('refs/heads/')} {commit[:12]}] {message.splitlines()[0]}"
+            return 0, summary, (ref, commit.encode(), index, original)
+
+    flags, paths = parsed
     env = {"GIT_DIR": str(metadata), "GIT_WORK_TREE": str(tree), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     def rows():
         listed = invoke(tree, ["ls-files", "--stage", "-z"], env=env).stdout
@@ -145,13 +197,13 @@ def apply(args, repo, cwd, tree, metadata, before, baseline, permit):
     files = sorted(p.as_posix() for p in visible if before.get(p, b"") is not None and
                    (not paths or any(p.is_relative_to(target) for target in paths)))
     if not files:
-        return 1, "no eligible paths to stage"
+        return 1, "no eligible paths to stage", baseline
     selected = b"\0".join(p.encode() for p in files) + b"\0"
     invoke(tree, ["add", "--pathspec-from-file=-", "--pathspec-file-nul"], data=selected, env=env)
     updated = rows()
     files = [p for p in files if previous.get(p) != updated.get(p)]
     if not files:
-        return 0, ""
+        return 0, "", baseline
     objects = sorted({updated[p].split(b" ", 2)[1] for p in files if p in updated})
     if objects:
         with tempfile.TemporaryFile(dir=metadata.parent) as pack:
@@ -167,6 +219,23 @@ def apply(args, repo, cwd, tree, metadata, before, baseline, permit):
         if original is not None:
             shutil.copyfile(index, next_index)
         invoke(repo, ["update-index", "-z", "--index-info"], env={"GIT_INDEX_FILE": str(next_index)}, data=changes)
+        updated_signature = signature(next_index)
         shutil.copyfile(next_index, lock)
         permit(lambda: lock.replace(index))
-    return 0, ""
+    return 0, "", (ref, old, index, updated_signature)
+
+
+def apply(operations, repo, cwd, tree, metadata, before, baseline, permit):
+    steps = [operations] if operations and isinstance(operations[0], str) else operations
+    parsed = [
+        ("commit", _parse_commit(step)) if step[0] == "commit" else ("add", _parse_add(step, repo, cwd))
+        for step in steps
+    ]
+    outputs = []
+    for kind, step_spec in parsed:
+        code, out, baseline = _apply_step(kind, step_spec, repo, tree, metadata, before, baseline, permit)
+        if out:
+            outputs.append(out)
+        if code:
+            return code, "\n".join(outputs)
+    return 0, "\n".join(outputs)

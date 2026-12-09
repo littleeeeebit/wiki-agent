@@ -134,7 +134,7 @@ def all_provider_usage() -> dict:
         chats += list(loop._cells.values())
         chats += [run.chat for run in loop._review_runs.values()]
     providers = []
-    selected = set(onboarding.selected())
+    selected = set(onboarding.selected_safe())
     active = {deepseek.of(chat) for chat in chats}
     names = [p for p in ("claude", "codex", "agy") if p in selected or p in active]
     for provider in names:

@@ -162,25 +162,40 @@ def test_move_carries_a_draft_spec_without_branch_or_worktree(tmp_path):
     maintenance_app.write(main / "raw/specs/wiki-agent/draft-1.json", draft)
     with pytest.raises(ValueError, match="이미 있습니다"):
         maintenance_app.move("draft-1", main)
+    dest.unlink()
+    stale_log = clone.parent / "wiki-agent-worktrees" / "draft-1"
+    stale_log.mkdir(parents=True)
+    with pytest.raises(ValueError, match="이미 있습니다"):
+        maintenance_app.move("draft-1", main)
 
 
 def test_maintenance_clone_resolves_onboarding_file_to_main_checkout(tmp_path, monkeypatch):
+    from agent import antigravity_cli
+    from common import paths
     from main import onboarding
 
     main_dir = tmp_path / "wiki-agent"
     clone_dir = tmp_path / "wiki-agent-maint/wiki-agent"
     main_dir.mkdir(parents=True)
     clone_dir.mkdir(parents=True)
-    (main_dir / "onboarding.json").write_text(json.dumps({"agents": ["codex", "agy"]}), encoding="utf-8")
-    (clone_dir / "maintenance.json").write_text(json.dumps({"main": str(main_dir)}), encoding="utf-8")
+    (main_dir / "onboarding.json").write_text(
+        json.dumps({"agents": ["codex", "agy"], "agy_path": r"C:\tools\agy.exe"}), encoding="utf-8")
+    (clone_dir / "maintenance.json").write_text(json.dumps({"main": "../../wiki-agent"}), encoding="utf-8")
     monkeypatch.setattr(onboarding, "PACKAGED", False)
+    monkeypatch.setattr(paths, "PACKAGED", False)
     monkeypatch.delenv("WIKI_DATA_HOME", raising=False)
 
     resolved = onboarding._onboarding_file(clone_dir)
-    assert resolved == main_dir / "onboarding.json"
+    assert resolved == (clone_dir / "../../wiki-agent/onboarding.json")
+    assert resolved.resolve() == (main_dir / "onboarding.json").resolve()
     monkeypatch.setattr(onboarding, "FILE", resolved)
     assert onboarding.selected() == ["codex", "agy"]
     assert onboarding.agy_selected() is True
+
+    monkeypatch.setattr(antigravity_cli, "DATA", clone_dir)
+    assert antigravity_cli.configured_path() == r"C:\tools\agy.exe"
+    (main_dir / "onboarding.json").write_text("{corrupt", encoding="utf-8")
+    assert antigravity_cli.configured_path() is None
 
     # Fallbacks: missing marker, packaged mode, WIKI_DATA_HOME override, malformed marker, missing main dir.
     (clone_dir / "maintenance.json").write_text("{bad", encoding="utf-8")

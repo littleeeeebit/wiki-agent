@@ -260,6 +260,11 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                 permit()
                 next_check = time.monotonic() + 0.25
         validate_git_marker(repo)
+        baseline = None
+        if operations:
+            real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+            index = Path(real_index.stdout.decode().strip())
+            baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index))
         before = workspace.inventory(win, repo, destination=tree, permit=heartbeat)
         relative = cwd.relative_to(repo)
         if workspace.private(relative):
@@ -279,18 +284,8 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                 win.check(win.k.CreateDirectoryW(str(metadata), c.byref(attributes)))
             git_pointer = git_view(repo, tree, metadata, env, remaining)
             if operations:
-                real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
-                index = Path(real_index.stdout.decode().strip())
-                outputs = []
-                for step in operations:
-                    baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index))
-                    permit()
-                    code, out = antigravity_git.apply(step, repo, cwd, tree, metadata, before, baseline, permit)
-                    if out:
-                        outputs.append(out)
-                    if code:
-                        return code, "\n".join(outputs)
-                return 0, "\n".join(outputs)
+                permit()
+                return antigravity_git.apply(operations, repo, cwd, tree, metadata, before, baseline, permit)
         _, held_tools, tools, python = toolchain(win, reader, tree, repo, command, pins)
         # Explicit per-role inputs go only to the confined child, after all host-side Git preparation.
         reserved = set(k.upper() for k in env) | {"PSMODULEPATH", "PYTHONHOME", "PYTHONPATH", "WIKI_COMMAND_ROOT",
@@ -335,6 +330,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                 info = dot_git.lstat()
                 if (not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
                         and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                        and info.st_size == len(git_pointer)
                         and dot_git.read_bytes() == git_pointer):
                     dot_git.unlink()
             except OSError:

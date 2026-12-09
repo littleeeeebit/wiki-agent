@@ -111,19 +111,17 @@ def move(sid: str, main: Path) -> Path:
         raise ValueError(f"메인 앱에 그런 작업이 없습니다: {sid}")
     with server_owner(main / "raw"), server_owner(clone / "raw"):
         spec = json.loads((specs / f"{sid}.json").read_text(encoding="utf-8"))
+        tree = worktree_home(clone) / sid
+        log = clone / "raw/work" / tree.parent.name / f"{sid}.jsonl"
+        dest = clone / "raw/specs" / name / f"{sid}.json"
+        if dest.exists() or tree.exists() or log.exists():
+            raise ValueError(f"유지보수 앱에 이미 있습니다: {sid}")
         if spec.get("state") == "정리됨" and not spec.get("worktree") and not spec.get("branch"):
-            dest = clone / "raw/specs" / name / f"{sid}.json"
-            if dest.exists():
-                raise ValueError(f"유지보수 앱에 이미 있습니다: {sid}")
             print(f"1/2: 미시작 명세 {sid} 를 유지보수 앱으로 옮깁니다.", flush=True)
             write(dest, spec)
             _finish_move(main, clone, name, sid, spec, step="2/2")
             return dest
         branch = spec.get("branch") or sid
-        tree = worktree_home(clone) / sid
-        log = clone / "raw/work" / tree.parent.name / f"{sid}.jsonl"
-        if (clone / "raw/specs" / name / f"{sid}.json").exists() or tree.exists() or log.exists():
-            raise ValueError(f"유지보수 앱에 이미 있습니다: {sid}")
         if git(main, "branch", "--show-current") == branch:
             raise ValueError(f"메인 체크아웃이 {branch} 에 있습니다. main 으로 돌린 뒤 옮기세요")
         git(clone, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
