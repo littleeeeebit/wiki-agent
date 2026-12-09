@@ -13,18 +13,41 @@ from common.process import background_options
 from .read_tools import private
 
 
+def _is_git_write(segment):
+    return len(segment) >= 2 and segment[0].lower() in ("git", "git.exe") and segment[1] in ("add", "commit")
+
+
 def operation(command):
-    """Only standalone add/commit invocations enter the broker. All other commands stay in LPAC."""
+    """Only standalone or chained add/commit invocations enter the broker. Mixing other commands fails fast."""
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
         lexer.whitespace_split, lexer.commenters, lexer.escape = True, "", ""
         args = list(lexer)
     except ValueError:
         return None
-    if (len(args) < 2 or args[0].lower() not in ("git", "git.exe") or args[1] not in ("add", "commit")
-            or any(arg in ("&", "&&", ";", "||", "|") for arg in args)):
+    segments, current, invalid, expect_next = [], [], False, False
+    for arg in args:
+        if arg and all(ch in ";&|" for ch in arg):
+            if arg not in (";", "&&") or (arg == "&&" and not current):
+                invalid = True
+            if current:
+                segments.append(current)
+                current = []
+            expect_next = arg == "&&"
+            continue
+        expect_next = False
+        current.append(arg)
+    if current:
+        segments.append(current)
+    elif args and expect_next:
+        invalid = True
+    if not any(_is_git_write(segment) for segment in segments):
         return None
-    return args[1:]
+    if invalid or not all(_is_git_write(segment) for segment in segments):
+        raise ValueError(
+            "git add / git commit 명령은 단독으로 실행하거나 git add / git commit 끼리만 ; 또는 && 로 연결해 실행하세요"
+        )
+    return [segment[1:] for segment in segments]
 
 
 def invoke(repo, args, *, data=None, env=None, stdin=None, stdout=None, check=True):

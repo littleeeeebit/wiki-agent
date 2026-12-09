@@ -24,8 +24,24 @@ import setup_chat
 
 from . import channels, runtime
 
+def _onboarding_file(data: Path = DATA) -> Path:
+    marker = data / "maintenance.json"
+    if not PACKAGED and not os.environ.get("WIKI_DATA_HOME") and marker.is_file():
+        try:
+            info = json.loads(marker.read_text(encoding="utf-8"))
+            if isinstance(info, dict):
+                main = info.get("main")
+                if isinstance(main, str) and main.strip():
+                    target = Path(main)
+                    if target.is_dir():
+                        return target / "onboarding.json"
+        except (OSError, ValueError, TypeError):
+            pass
+    return data / "onboarding.json"
+
+
 router = APIRouter(prefix="/api/onboarding")
-FILE = DATA / "onboarding.json"
+FILE = _onboarding_file()
 PACKAGES = {"git": "Git.Git", "pwsh": "Microsoft.PowerShell", "gh": "GitHub.cli",
             "claude": "Anthropic.ClaudeCode", "fd": "sharkdp.fd", "jq": "jqlang.jq"}
 KEYS = {"GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}

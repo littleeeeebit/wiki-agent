@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -174,7 +175,7 @@ def validate_git_marker(repo):
 def git_view(repo, tree, metadata, env, remaining):
     """Expose repository history and the real staging state without a writable link to the owner's Git directory."""
     if not (repo / ".git").exists():
-        return
+        return None
     validate_git_marker(repo)
     git = shutil.which("git")
     if not git:
@@ -189,6 +190,7 @@ def git_view(repo, tree, metadata, env, remaining):
     invoke(["clone", "--bare", "--no-local", "--no-hardlinks", "--", str(repo), str(metadata)])
     where = ["--git-dir", str(metadata), "--work-tree", str(tree)]
     invoke([*where, "config", "--unset-all", "remote.origin.url"])
+    invoke([*where, "config", "core.bare", "false"])
     index = invoke(["-C", str(repo), "ls-files", "--stage", "-z"])
     staged = set()
     for entry in index.split(b"\0"):
@@ -205,8 +207,20 @@ def git_view(repo, tree, metadata, env, remaining):
             pack.seek(0)
             invoke([*where, "index-pack", "--stdin"], stdin=pack)
     invoke([*where, "update-index", "-z", "--index-info"], data=index)
-    env.update(GIT_DIR=str(metadata), GIT_WORK_TREE=str(tree), GIT_OPTIONAL_LOCKS="0",
-               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    pointer = f"gitdir: {metadata.as_posix()}\n".encode("utf-8")
+    (tree / ".git").write_bytes(pointer)
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return pointer
+
+
+def _checkout_name(repo: Path) -> str:
+    name = repo.name
+    if (name and name not in (".", "..") and "/" not in name and "\\" not in name
+            and Path(name).parts == (name,) and not os.path.isreserved(name)):
+        return name
+    return "checkout"
 
 
 def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn):
@@ -214,6 +228,9 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         raise ValueError("일반 사용자 권한으로 코딩 명령을 실행하세요")
     permit()
     repo = repo.resolve(strict=True)
+    operations = antigravity_git.operation(command)
+    if operations and not (repo / ".git").exists():
+        raise ValueError("Git 저장소에서 실행하세요")
     deadline = time.monotonic() + timeout
     def remaining():
         left = deadline - time.monotonic()
@@ -231,10 +248,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         envelope = base / "work"
         with win.security(launch_sid=sid, access=0x80) as attributes:
             win.check(win.k.CreateDirectoryW(str(envelope), c.byref(attributes)))
-        tree, temp = envelope / "checkout", base / "temp"
-        operation = antigravity_git.operation(command)
-        if operation and not (repo / ".git").exists():
-            raise ValueError("Git 저장소에서 실행하세요")
+        tree, temp = envelope / _checkout_name(repo), base / "temp"
         for target in (tree, temp):
             with win.security(launch_sid=sid, access=0x1301bf, low=True, descendants=True) as attributes:
                 win.check(win.k.CreateDirectoryW(str(target), c.byref(attributes)))
@@ -258,18 +272,25 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         env = {k: v for k, v in os.environ.items() if k.upper() in
                {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"}}
         env.update({k: str(temp) for k in ("TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA")})
+        git_pointer = None
         if (repo / ".git").exists():
             metadata = base / "git"
             with win.security(launch_sid=sid, access=0x1200a9, descendants=True) as attributes:
                 win.check(win.k.CreateDirectoryW(str(metadata), c.byref(attributes)))
-            if operation:
+            git_pointer = git_view(repo, tree, metadata, env, remaining)
+            if operations:
                 real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
                 index = Path(real_index.stdout.decode().strip())
-                baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index))
-            git_view(repo, tree, metadata, env, remaining)
-            if operation:
-                permit()
-                return antigravity_git.apply(operation, repo, cwd, tree, metadata, before, baseline, permit)
+                outputs = []
+                for step in operations:
+                    baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index))
+                    permit()
+                    code, out = antigravity_git.apply(step, repo, cwd, tree, metadata, before, baseline, permit)
+                    if out:
+                        outputs.append(out)
+                    if code:
+                        return code, "\n".join(outputs)
+                return 0, "\n".join(outputs)
         _, held_tools, tools, python = toolchain(win, reader, tree, repo, command, pins)
         # Explicit per-role inputs go only to the confined child, after all host-side Git preparation.
         reserved = set(k.upper() for k in env) | {"PSMODULEPATH", "PYTHONHOME", "PYTHONPATH", "WIKI_COMMAND_ROOT",
@@ -279,8 +300,13 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                 env[key] = str(value)
         env.update(PSModulePath=str(tools / "Modules"), DOTNET_EnableDiagnostics="0",
                    PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+        # LPAC blocks Windows PowerShell 5.1 (which hangs shell.detect()), so expose container pwsh without PS 5.1.
+        env["PATH"] = os.pathsep.join([
+            *([str(tools / "python/Scripts"), str(tools / "python")] if python else []),
+            str(tools),
+            *(p for p in env.get("PATH", "").split(os.pathsep) if p and "windowspowershell" not in p.lower()),
+        ])
         if python:
-            env["PATH"] = os.pathsep.join((str(tools / "python/Scripts"), str(tools / "python"), env.get("PATH", "")))
             env["PYTHONHOME"] = str(tools / "python")
             env["WIKI_PYTHON_SOURCE"] = str(python)
             env["WIKI_PYTHON_EXECUTABLE"] = str(tools / "python/python.exe")
@@ -303,6 +329,16 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         permit()
         if code == 124:
             return code, output + "\n(시간 제한으로 코딩 파일 변경을 반영하지 않았습니다)"
+        if git_pointer is not None:
+            dot_git = tree / ".git"
+            try:
+                info = dot_git.lstat()
+                if (not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                        and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                        and dot_git.read_bytes() == git_pointer):
+                    dot_git.unlink()
+            except OSError:
+                pass
         after = workspace.inventory(win, tree, permit=heartbeat, output=True, git_repo=repo, previous=before)
         workspace.publish(win, repo, tree, before, after, permit)
         return code, output

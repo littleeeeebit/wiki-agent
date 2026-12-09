@@ -914,10 +914,12 @@ def test_coding_git_view_tracks_worktree_head_and_staged_content(tmp_path):
     git("-C", linked, "add", "change.txt")
     (shadow / "change.txt").write_bytes(b"working")
     env = dict(os.environ)
-    git_view(linked, shadow, metadata, env, lambda: 30)
-    assert git("rev-parse", "HEAD", env=env) == git("-C", linked, "rev-parse", "HEAD")
-    assert git("show", ":change.txt", env=env) == b"staged"
-    assert git("status", "--porcelain", env=env) == b"AM change.txt"
+    pointer = git_view(linked, shadow, metadata, env, lambda: 30)
+    assert pointer is not None and (shadow / ".git").read_bytes() == pointer
+    assert "GIT_DIR" not in env and "GIT_WORK_TREE" not in env
+    assert git("-C", shadow, "rev-parse", "HEAD", env=env) == git("-C", linked, "rev-parse", "HEAD")
+    assert git("-C", shadow, "show", ":change.txt", env=env) == b"staged"
+    assert git("-C", shadow, "status", "--porcelain", env=env) == b"AM change.txt"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and Git")
@@ -986,6 +988,65 @@ def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
     assert git("log", "-1", "--format=%s") == b"Update note"
     assert git("show", "HEAD:note.txt") == b"version two"
     assert git("ls-files", "test_example.py") == b""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and Git broker")
+def test_coding_container_preserves_repo_name_mocks_shell_git_isolation_and_chained_commits(tmp_path):
+    from agent import antigravity_commands as commands
+
+    repo = tmp_path / "named-project"
+    repo.mkdir()
+    shutil.copytree(Path(__file__).resolve().parent / "common", repo / "common")
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout.strip()
+    def run(command):
+        return commands.run({"write": True, "repo": str(repo)}, command, repo, 60,
+                            extra_env=None, permit=lambda a=None: a() if a else None)
+
+    git("init", "-q", "-b", "assigned")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@localhost")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    git("add", "a.txt")
+    git("commit", "-qm", "init")
+    (repo / "probe.py").write_text(
+        "import asyncio, socket, subprocess, tempfile, time\n"
+        "from pathlib import Path\n"
+        "from unittest.mock import patch\n"
+        "import common.shell as shell\n"
+        "assert Path.cwd().name == 'named-project'\n"
+        "with patch.object(Path, 'cwd', return_value=Path('patched')):\n"
+        "    assert Path.cwd().name == 'patched'\n"
+        "try:\n"
+        "    socket.socket()\n"
+        "    raise AssertionError('socket must remain blocked in LPAC')\n"
+        "except OSError as exc:\n"
+        "    assert getattr(exc, 'winerror', None) == 10013\n"
+        "t0 = time.monotonic()\n"
+        "detected = shell.detect()\n"
+        "assert time.monotonic() - t0 < 5 and shell._detected is not None\n"
+        "assert shell.chosen().major >= 7 and detected == shell.detect()\n"
+        "assert subprocess.run(['git', 'status', '--porcelain'], check=True, capture_output=True).returncode == 0\n"
+        "with tempfile.TemporaryDirectory() as td:\n"
+        "    sub, plain = Path(td) / 'sub', Path(td) / 'plain'\n"
+        "    sub.mkdir(); plain.mkdir()\n"
+        "    assert subprocess.run(['git', 'init', '-q', str(sub)], capture_output=True).returncode == 0\n"
+        "    assert subprocess.run(['git', '-C', str(plain), 'ls-files'], capture_output=True).returncode != 0\n",
+        encoding="utf-8",
+    )
+    code, out = run("python probe.py")
+    assert code == 0, out
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    (repo / "b.txt").write_text("three\n", encoding="utf-8")
+    code, out = run('git add a.txt && git commit -m "Commit A"')
+    assert code == 0 and "Commit A" in out, out
+    code, out = run('git add b.txt; git commit -m "Commit B"')
+    assert code == 0 and "Commit B" in out, out
+    assert git("log", "-2", "--format=%s").splitlines() == [b"Commit B", b"Commit A"]
+    with pytest.raises(ValueError, match="git add / git commit"):
+        run("git add a.txt; git status")
+    with pytest.raises(ValueError, match="protected|보호"):
+        run("Set-Content .git 'tampered'")
 
 
 def test_coding_accepts_embedded_python(tmp_path, monkeypatch):
