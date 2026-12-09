@@ -41,6 +41,7 @@ from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as 
                oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_smoke, oneshot_spec, release,
                runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
+from . import oneshot_watch as watch_
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
@@ -282,8 +283,11 @@ def measure(repo: str, mode: str | None = None) -> None:
                                   env)
             finally:
                 listen = ear_.listened(raw, plan, hide)
+                watched = watch_.watched(raw, plan, hide)
+                missing_watch = watch_.undeclared(raw, plan, bool(ran) and record.get("from") != plan["episodes"][0]["id"])
                 left = kept_from(raw, out, hide,   # every exit, a stop or a failed read included, keeps no secret
-                                 listen if listen and "output" in listen else None)
+                                 listen if listen and "output" in listen else None,
+                                 **({"watch": watched} if watched and "output" in watched else {}))
                 if data:
                     record["logs"] = oneshot_logs.measured(data, logs, hide, repo, record, out)
         halt.seen = seen   # this attempt's (`halt` is fresh per start): every later stop of it says it (`halted`)
@@ -319,6 +323,13 @@ def measure(repo: str, mode: str | None = None) -> None:
             except ear_.Deaf as exc:   # Gemini's, never the build's: the owner's stop, unless they spoke meanwhile
                 if not getattr(halt, "told", False):
                     return unjudged(str(exc))
+        if watched and "output" in watched and not cut and not code and not halt.is_set() \
+                and not {"error", "input_error"} & found.keys():
+            try:
+                record |= {"eye": eye} if (eye := watch_.see(out / "watch", now, plan, store, halt, hide)) else {}
+            except watch_.Blind as exc:
+                if not getattr(halt, "told", False):
+                    return unjudged(str(exc))
         record["tail"] = (text or "").strip()[-3000:]
         if halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set():   # the ear's wait too
             unjudged(TOLD, stop=False)
@@ -343,18 +354,23 @@ def measure(repo: str, mode: str | None = None) -> None:
         partial = bool(ran) and record.get("from") != plan["episodes"][0]["id"]
         unheard = plan["clips"] and not record["clips"] and not partial   # clips may come from an episode not run
         unpaired = ear_.hears(plan) and "ear" not in record and not partial   # so may the ear's output
+        unwatched = watch_.watches(plan) and "eye" not in record and not partial
+        missing_watch = missing_watch or watch_.undeclared(out, plan, partial)
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
         if "input_error" in found:
             record["status"] = "input"
             keep_given(record, out)
         elif found.get("error") or code or not all(m["ok"] for m in judged) or unheard or unpaired \
-                or ear_.failing(record) or record.get("episode"):
+                or ear_.failing(record) or watch_.failing(record) or unwatched or missing_watch or record.get("episode"):
             record["status"] = "failed"
-            if not found.get("error") and unheard:
-                record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
-            elif not found.get("error") and not code and unpaired:
-                record["error"] = (listen or {}).get("error") or ear_.NO_OUTPUT
+            if not found.get("error") and not code and not record.get("episode"):
+                if unwatched or missing_watch:
+                    record["error"] = (watched or {}).get("error") or (watch_.NO_OUTPUT if unwatched else missing_watch)
+                elif unheard:
+                    record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
+                elif unpaired:
+                    record["error"] = (listen or {}).get("error") or ear_.NO_OUTPUT
         else:
             record["status"] = "owner" if how == "owner" else "episodes" if partial else "passed"
         return lambda: decided(repo, store, record, since, hide)
@@ -486,7 +502,8 @@ def fixing(spec: dict) -> str:
                      "the input asks for, it is the owner telling you what they mean: read it against the requirements "
                      "and the contract below before you change anything.\n\n" if typed else "")
                   if bad else f"{failure(last)}.\n\n")
-               + ear_.text(oneshot_spec.store(spec["repo"]).folder / "measure", last)   # what was heard leads
+               + watch_.text(oneshot_spec.store(spec["repo"]).folder / "measure", last)
+               + ear_.text(oneshot_spec.store(spec["repo"]).folder / "measure", last)
                + (f"It ran the episodes {', '.join(f'`{e}`' for e in ran)} and stopped in `{last['episode']}`; the "
                   "episodes after it did not run. The next measurement starts again from that episode, and once "
                   "every episode from there passes, a whole pass from the first follows.\n\n"
@@ -503,6 +520,7 @@ def fixing(spec: dict) -> str:
     elif (last.get("owner") or {}).get("approve") is False:
         why = (f"The owner listened to the real measurement of HEAD `{last['head']}` and refused it. They wrote, in "
                f"their own words:\n\n> {last['owner']['note']}\n\n"
+               + watch_.text(oneshot_spec.store(spec["repo"]).folder / "measure", last)
                + ear_.text(oneshot_spec.store(spec["repo"]).folder / "measure", last) + "The metrics as measured:\n\n```json\n"
                f"{json.dumps(last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n")
     else:

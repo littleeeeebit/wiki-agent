@@ -75,7 +75,7 @@ def rewrite_prompt(spec: dict, said: list, kind, *, review: bool, answered_revie
         "\n\nWhile the product was being built, the owner said this, in their own words. An entry with `answering` "
         "answers the build agent's or design review's questions: each with its chapter, its options as the owner saw them, and the "
         f"answer chosen.\n\n{said_json}\n\nHow wiki-agent measures the product, its "
-        "ear that listens to the product's sound included, is wiki-agent's own and never part of the "
+        "ear that listens to the product's sound and the eye (`watch`) that judges its video included, is wiki-agent's own and never part of the "
         "product: words about it change no requirement, module or test here; the build turn takes them "
         "into its measurement plan.\n\nChange the design where these words change it: a requirement, "
         "a component, a choice such as the model a part runs, and every item built on what changed. Here, "

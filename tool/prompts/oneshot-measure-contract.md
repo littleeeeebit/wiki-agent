@@ -241,6 +241,33 @@ script drives, so the window shows what the script does.
      `{"silent": "<Korean: why there is no sound>"}` instead; the owner
      sees that reason.
 
+9. `watch`, for every product that makes or transforms video. wiki-agent's
+   independent eye watches the output against requirements, reference and intent;
+   it is measurement infrastructure owned by wiki-agent, never part of the product.
+   Declare `{"what": "<Korean: video being judged>", "output": "watch/ad.mp4",
+   "reference": "watch/source.jpg", "context": "watch/storyboard.json",
+   "criteria": ["<extra check>"]}`. `what` is required, non-empty, at most 500
+   characters; `output` is required. Optional `criteria` has at most 12 non-empty
+   entries of at most 300 characters each.
+   - With `clips: true`, leave the whole video at `{out}/watch/ad.mp4` (or `.webm`,
+     at most 512 MB). Every declared asset is a plain file directly under `watch/`,
+     never a symbolic link, junction or hard link.
+   - Optional `reference` is the original subject/product image (`.png`, `.jpg`,
+     `.jpeg`, `.webp`, at most 20 MB). Optional `context` is the intended narrative
+     or storyboard (`.json`, `.txt`, `.md`, UTF-8, at most 1 MB). Leave declared
+     files at their `{out}/` paths. Do not add a model evaluator to the script.
+   - The independent `evaluator` role defaults to Gemini native video in windows
+     of at most 30 seconds; Claude, Codex and Antigravity use timestamped frames
+     and motion telemetry. The eye judges narrative arc, visual variety, motion,
+     subject fidelity and impact. Evidence-backed major findings (`seen` plus
+     `expected`, within scope) fail automatic measurement and lead the repair,
+     with timestamps and the production stage. Scores alone do not fail it.
+   - A product producing no video may declare `{"no_video": "<Korean reason>"}`.
+     Older audio-only plans can omit `watch`; `.mp4`/`.webm` clips without an
+     active `watch` fail a whole measurement, including when `no_video` is set.
+   - Missing keys, ffmpeg, refusals, timeouts and malformed evaluator answers stop
+     for the owner without counting against the product's measurement failures.
+
 ## The guides the owner follows
 
 The owner is not a developer. They follow each input's `guide` and each

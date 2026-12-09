@@ -80,7 +80,10 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
               {' '}통과하지 못한 항목은 이 단계 안에서 빌드 에이전트가 고치고, 서버가 다시 잰다. 모두 통과하면 주인 실측을 한 번 부른다.
               {m.plan.listen && ('silent' in m.plan.listen
                 ? ` 결과물에 소리가 없어 귀가 듣지 않는다 — ${m.plan.listen.silent}`
-                : ' 결과물의 소리는 서버의 귀가 처음부터 끝까지 듣고, 귀가 들은 큰 문제도 실패로 센다.')}</p>
+                : ' 결과물의 소리는 서버의 귀가 처음부터 끝까지 듣고, 귀가 들은 큰 문제도 실패로 센다.')}
+              {m.plan.watch && ('no_video' in m.plan.watch
+                ? ` 결과물에 영상이 없어 눈이 보지 않는다 — ${m.plan.watch.no_video}`
+                : ` 서버의 눈이 ${m.plan.watch.what} 영상을 보고, 시각적 근거가 있는 큰 문제도 실패로 센다.`)}</p>
           )}
           <p className="text-muted-foreground">진짜 서비스로 실제 입력 전체를 잰다. 에피소드 {m.plan.episodes.length}개를 차례로 돌고,
             실패한 에피소드에서 멈춘다. 고친 뒤에는 그 에피소드부터 다시 재고, 끝까지 통과하면 처음부터 한 번 더 잰다.
@@ -278,6 +281,27 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
           {run.episode && <> · <span className="font-mono">{run.episode}</span>에서 멈췄다</>}</p>
       )}
       {run.notes && <p className="whitespace-pre-wrap">{run.notes}</p>}
+      {run.eye && <div className="flex min-w-0 flex-col gap-2" aria-label="영상 평가 결과">
+        <p className="flex flex-wrap items-center gap-2">눈 · {run.eye.model}
+          <span className="rounded bg-secondary px-2 py-0.5 text-[12px]">
+            {run.eye.backend === 'native_video' ? '네이티브 영상' : '프레임 시퀀스'}</span>
+          <span>{run.eye.windows}개 구간 · 큰 문제 {run.eye.majors}개 · 작은 문제 {run.eye.minor}개</span>
+        </p>
+        {run.eye.scores && <dl className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
+          {Object.entries(run.eye.scores).map(([key, score]) => <div key={key} className="flex gap-1">
+            <dt>{({ narrative_arc: '서사 흐름', visual_variety: '화면 다양성', motion_quality: '움직임', product_fidelity: '대상 충실도', ad_impact: '전달력' } as Record<string, string>)[key] ?? key}</dt>
+            <dd>{score}/5</dd></div>)}
+        </dl>}
+        {run.eye.major.length > 0 && <details>
+          <summary className="cursor-pointer">눈이 본 큰 문제 {run.eye.majors}개{run.eye.majors > run.eye.major.length ? ` 중 ${run.eye.major.length}개` : ''}</summary>
+          <ul className="mt-2 flex flex-col gap-3 break-words">
+            {run.eye.major.map((f, i) => <li key={i}>
+              <p>{f.start}–{f.end}초 · {f.stage ?? f.kind} — {f.watched}</p>
+              <p className="text-muted-foreground">본 것: {f.seen}<br />기대: {f.expected}</p>
+            </li>)}
+          </ul>
+        </details>}
+      </div>}
       {!!run.clips?.length && (
         <div className="flex flex-col gap-2">
           <p>만든 소리와 화면을 직접 들어 본다:</p>

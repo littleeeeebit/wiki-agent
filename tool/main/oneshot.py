@@ -69,7 +69,8 @@ _workers: dict[str, threading.Thread] = {}
 ROLES: dict = {}   # a role whose model is not `next`'s, as its module registers it: `{role: () -> {model, effort}}`
 # Which of the models the owner picks at the start, and may change on a stopped run (plan 21), a role's turns run on.
 GROUPS = {"intake": "spec", "profile": "spec", "spec": "spec", "design": "spec", "split": "spec", "frontend": "spec",
-          "build": "build", "review": "review", "critic": "critic", "research": "research"}
+          "build": "build", "review": "review", "critic": "critic", "research": "research", "watch": "evaluator"}
+ROLES["watch"] = lambda: {"model": "gemini:gemini-4-hydrogen", "effort": "medium"}
 
 
 # -- Run records ------------------------------------------------------------------
@@ -247,6 +248,8 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     arrives (`Journal`). `halt` set (the server stopping sets it too) ends the turn's process and raises `Failed`."""
 
     cfg = dict(role_config(role, store))   # a copy: an old run's is the window's live `next` setting
+    if role == "watch" and not str(cfg["model"]).startswith("codex:"):
+        tools = ""   # Codex images require its read-only app-server; isolated exec cannot attach them
     where = where or store.folder
     where.mkdir(parents=True, exist_ok=True)
     model = str(cfg["model"] or "")
@@ -1090,6 +1093,7 @@ class Models(BaseModel):
     build: Role = Role()    # the work session's turns in the worktree, and the Review Loop's repairs after the PR
     review: Role = Role()   # the review before the PR, and the Review Loop's reviewer after it
     critic: Role = Role()   # the turns that judge screenshots and windows; empty: `oneshot_critique.critic`
+    evaluator: Role = Role()  # the eye's independent native-video or frame-sequence evaluator
     research: Role = Role()  # the deep search; empty: its settings (`oneshot_research.researcher`), set on a lost provider
 
 

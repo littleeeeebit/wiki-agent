@@ -235,6 +235,10 @@ def tail(log: Path, hide: dict, size: int = 1500) -> str:
 
 
 LISTEN = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4"}
+WATCH_VIDEO = {".mp4": "video/mp4", ".webm": "video/webm"}
+WATCH_IMAGE = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+WATCH_CONTEXT = {".json", ".txt", ".md"}
+MAX_VIDEO, MAX_REFERENCE, MAX_CONTEXT = 512 * 1024 * 1024, 20 * 1024 * 1024, 1024 * 1024
 # The whole output the ear hears (plan 23): an hour of 48 kHz stereo 16-bit WAV is 660 MB.
 MAX_OUTPUT, MAX_SPEAKERS, MAX_READ, MAX_BESIDE = 2 * 1024 ** 3, 40, 40_000, 1024 * 1024
 SPEAKERS, READ = "speakers.json", "text.txt"   # beside the output in `{out}/listen/`, each optional
@@ -271,7 +275,36 @@ def listen_of(raw: Path, listen: dict, hide: dict[str, str]) -> dict:
     return {"output": p.name, "speakers": said, "text": text}
 
 
-def kept_from(raw: Path, out: Path, hide: dict[str, str], listen: dict | None = None) -> str:
+def watch_of(raw: Path, watch: dict, hide: dict[str, str]) -> dict:
+    """Only the declared, bounded plain assets, with context and metadata masked before they leave raw."""
+
+    if not plain(raw, stat.S_IFDIR) or not plain(raw / "watch", stat.S_IFDIR):
+        return {"error": "눈이 볼 영상 출력이 없다 — `watch.output`"}
+    out = {}
+    for key, suffixes, cap in (("output", WATCH_VIDEO, MAX_VIDEO), ("reference", WATCH_IMAGE, MAX_REFERENCE),
+                               ("context", WATCH_CONTEXT, MAX_CONTEXT)):
+        if key not in watch:
+            continue
+        name = watch[key]
+        if not isinstance(name, str) or Path(name).parent.as_posix() != "watch" \
+                or Path(name).suffix.lower() not in suffixes or masked(name, hide) != name:
+            return {"error": f"`watch.{key}` 경로가 올바르지 않다"}
+        p = raw / name
+        if not plain(p) or not 0 < p.stat().st_size <= cap:
+            return {"error": "눈이 볼 영상 출력이 없다 — `watch.output`" if key == "output"
+                    else f"`watch.{key}` 파일이 없거나 크기 제한을 넘는다"}
+        out[key] = p.name
+        if key == "context":
+            try:
+                text = p.read_text(encoding="utf-8")
+                out["intent"] = cleaned(strict(text), hide) if p.suffix.lower() == ".json" else masked(text, hide)
+            except (ValueError, RecursionError):
+                return {"error": "`watch.context` 를 UTF-8 글 또는 JSON으로 읽지 못했다"}
+    return out
+
+
+def kept_from(raw: Path, out: Path, hide: dict[str, str], listen: dict | None = None,
+              watch: dict | None = None) -> str:
     """What a measurement keeps, copied from the folder the script wrote (`raw`) into a new one (`out`): the
     report, decoded strictly, each field masked, written once (one that is not UTF-8 JSON is not kept); the
     backend's log, masked as text in each spelling JSON escaping gives too; the clips `clips_of` accepts; and the
@@ -307,6 +340,22 @@ def kept_from(raw: Path, out: Path, hide: dict[str, str], listen: dict | None = 
                 staged(out / "listen" / listen["output"], lambda part: shutil.copyfile(
                     raw / "listen" / listen["output"], part, follow_symlinks=False))
                 written(out / "listen" / "heard.json", json.dumps(listen, ensure_ascii=False, indent=1))
+            if watch and watch.get("output"):
+                # Recheck at the copy boundary too, as for the clips; never keep an arbitrary script manifest.
+                assets = {k: "watch/" + watch[k] for k in ("output", "reference", "context") if watch.get(k)}
+                safe = watch_of(raw, assets, hide)
+                if "error" in safe:
+                    raise OSError(safe["error"])
+                (out / "watch").mkdir()
+                for key in ("output", "reference"):
+                    if safe.get(key):
+                        staged(out / "watch" / safe[key], lambda part, key=key: shutil.copyfile(
+                            raw / "watch" / safe[key], part, follow_symlinks=False))
+                if safe.get("context"):
+                    intent = safe["intent"]
+                    written(out / "watch" / safe["context"], json.dumps(intent, ensure_ascii=False)
+                            if Path(safe["context"]).suffix.lower() == ".json" else intent)
+                written(out / "watch" / "watched.json", json.dumps(cleaned(safe, hide), ensure_ascii=False, indent=1))
     except Exception as exc:   # a failed disk read or write, or anything unforeseen: `raw` is removed all the same
         why = f"실측 결과를 보관하지 못했다 ({type(exc).__name__}) — 디스크를 확인하고 [실측 시작]을 누른다"
     return removed(raw) or why

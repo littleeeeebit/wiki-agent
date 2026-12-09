@@ -36,8 +36,8 @@ export type Talk ={ role: 'owner' | 'agent'; text: string; choices?: ChoiceQuest
  *  before them has none, and one from before plan 21 has no `critic`. */
 export type Role = { model: string; effort: string }
 /** `research`, the deep search, is set only on a lost provider's card; empty, it is its settings' model. */
-export type Models = Record<'spec' | 'build' | 'review' | 'critic', Role> & { research?: Role }
-export const ROLE = { spec: '명세', build: '구현', review: '리뷰', critic: '화면 비평' } as const
+export type Models = Record<'spec' | 'build' | 'review' | 'critic' | 'evaluator', Role> & { research?: Role }
+export const ROLE = { spec: '명세', build: '구현', review: '리뷰', critic: '화면 비평', evaluator: '루프 평가' } as const
 /** A `provider` stop (plan 21c, `oneshot_switch.lost`): the provider gone, the run's roles on it, the provider
  *  still logged in (`other`, null when none is) and, for each of those roles, a model of it. */
 export type Lost = { provider: string; roles: string[]; other: string | null; suggested: Record<string, Role> }
@@ -46,6 +46,7 @@ export const NO_ROLE: Role = { model: '', effort: '' }
  *  the critic, the deep search's settings for the deep search. */
 const DEFAULT_NAME: Partial<Record<keyof Models, string>> = {
   review: '리뷰 설정 따름', critic: 'opus · high (기본)', research: '딥서칭 설정 따름',
+  evaluator: 'gemini-4-hydrogen (기본 · 네이티브 영상)',
 }
 export const modelName = (role: keyof Models, m: Role = NO_ROLE) =>
   `${m.model || DEFAULT_NAME[role] || 'Claude 기본'}${m.effort ? ` · ${m.effort}` : ''}`
@@ -147,6 +148,9 @@ export type MeasureRun = {
   metrics?: (Metric & { value: number | boolean | null; ok: boolean })[]; notes?: string; error?: string
   input_error?: { input: string; why: string }; clips?: string[]; tail?: string
   owner?: { approve: boolean; note: string; ts: number }; comment_error?: string
+  eye?: { model: string; backend: 'native_video' | 'frame_sequence'; windows: number; scores?: Record<string, number>
+    major: { start: number; end: number; kind: string; stage?: string; seen: string; expected: string; watched: string }[]
+    majors: number; minor: number; usd?: number }
 }
 /** The measurement stage (`oneshot_measure.shown`): the plan the build agent committed, or why it does not hold. */
 export type MeasureView = {
@@ -154,6 +158,7 @@ export type MeasureView = {
           inputs: MeasureInput[]; during: Step[]; metrics: Metric[]; clips: boolean
           /** Plan 23: what the server's ear hears, or why the output makes no sound. */
           listen?: { what: string } | { silent: string }
+          watch?: { what: string } | { no_video: string }
           episodes: { id: string; what: string; metrics: string[]; minutes: number }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
   /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */
