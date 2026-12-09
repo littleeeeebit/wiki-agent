@@ -176,7 +176,7 @@ class ChatSession(AntigravitySession):
         self.repo = Path(repo)
         self.read_roots = tuple(Path(p).resolve(strict=True) for p in read_roots)
         root = self.repo.resolve()
-        if any(p == root or p in root.parents or root in p.parents for p in self.read_roots):
+        if any(p == root or p in root.parents for p in self.read_roots):
             raise ValueError("읽기 전용 참조 폴더는 작업 폴더와 겹칠 수 없다")
         self.evidence: dict[str, str] = {}   # untracked files `repo_read` may also open, by pinned SHA-256
         # Every tool result as the host received it, whole: a caller grading what the host read passes a list.
@@ -824,7 +824,7 @@ class ChatSession(AntigravitySession):
             tool = params.get("tool", "")
             try:
                 output, success = read_tools.call(self.repo, tool, params.get("arguments"), self.evidence,
-                                                  read_roots=self.read_roots), True
+                                                  **({"read_roots": self.read_roots} if self.read_roots else {})), True
             except (OSError, ValueError, subprocess.SubprocessError):
                 # Exception text can contain private paths or file bytes.
                 output, success = "읽기 실패: 추적된 소스나 고정 해시가 맞는 선언된 로컬 증거인지, 검색 인수를 확인해라.", False

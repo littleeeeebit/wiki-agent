@@ -512,8 +512,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
 
     from . import ui_adopt
 
-    adopted = ui_adopt.adopted_dir(spec)
-    read_roots = (adopted,) if adopted else ()
+    read_roots = (adopted,) if (adopted := ui_adopt.adopted_dir(spec)) else ()
     key = (spec["repo"], spec["pr"]["number"])
     verify_dir = folder(*key) / "verification" / spec["pr"]["head"] if verification.cloud(spec) else None
     tools_profile = CLOUD_PROFILE if verify_dir is not None else READ_PROFILE
@@ -565,7 +564,8 @@ def cell(spec: dict, path: Path) -> ChatSession:
     except OSError:
         pass
     chat = ChatSession(path, tools=CLOUD_TOOLS if verify_dir is not None else REVIEW_TOOLS,
-                       system=context + "\n" + PROMPT, model=model, effort=effort, read_roots=read_roots,
+                       system=context + "\n" + PROMPT, model=model, effort=effort,
+                       **({"read_roots": read_roots} if read_roots else {}),
                        **({"verification": verify_dir, "env": env} if verify_dir is not None else {}))
     try:
         saved = json.loads((folder(*key) / "session.json").read_text(encoding="utf-8"))

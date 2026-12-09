@@ -651,7 +651,9 @@ def read_response(request: dict, data: dict) -> dict:
             roots = tuple(Path(p) for p in data.get("read_roots", ()))
             artifacts = Path(data["verification"]) if data["verification"] else None
             if params["name"] == "repo_read_image":
-                mime, image = read_tools.image(root, params.get("arguments"), read_roots=roots, artifacts=artifacts)
+                mime, image = read_tools.image(root, params.get("arguments"), data["evidence"],
+                                               workspace=data["write"] or not (root / ".git").exists(),
+                                               artifacts=artifacts, read_roots=roots)
                 name = Path(params["arguments"]["path"]).name
                 result = {"content": [{"type": "text", "text": f"Image: {name} ({mime}, {len(image)} bytes)"},
                                       {"type": "image", "data": base64.b64encode(image).decode("ascii"), "mimeType": mime}],
@@ -665,6 +667,9 @@ def read_response(request: dict, data: dict) -> dict:
             return {"jsonrpc": "2.0", "id": request["id"],
                     "error": {"code": -32601, "message": "Unsupported executor method"}}
         return {"jsonrpc": "2.0", "id": request["id"], "result": result}
+    except read_tools.BinaryFileError:
+        return {"jsonrpc": "2.0", "id": request["id"],
+                "error": {"code": -32602, "message": "바이너리 파일은 repo_read로 읽을 수 없다 — 이미지는 repo_read_image를 사용하라"}}
     except Exception:
         return {"jsonrpc": "2.0", "id": request["id"],
                 "error": {"code": -32602, "message": "관리 세션 읽기 정책 또는 도구 인수를 확인할 수 없다"}}

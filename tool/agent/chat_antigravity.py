@@ -81,7 +81,7 @@ class AntigravitySession:
         return tool_note.strip()
 
     def _agy_instructions(self, server: str = "") -> str:
-        return "\n\n".join((self._agy_boundary(server), self.system, self.asking)).strip()
+        return "\n\n".join(p for p in (self._agy_boundary(server), self.system, self.asking) if p).strip()
 
     @contextmanager
     def _antigravity_worker(self, *, images=False, check_wiring: bool = True, instructions: str = "",
@@ -95,12 +95,13 @@ class AntigravitySession:
         if deepseek.provider(self.model) != "agy":
             raise ValueError("Gemini 모델을 선택하세요")
         effective_resume = self._resume if resume_id is None else (resume_id or None)
+        launch_instructions = "" if instructions == "__managed__" else instructions
         with ExitStack() as stack:
-            if check_wiring and not instructions and resume_id is None and on_close is None:
+            if check_wiring and not launch_instructions and resume_id is None and on_close is None:
                 inputs = stack.enter_context(launch_inputs(self.repo))
             else:
                 inputs = stack.enter_context(launch_inputs(
-                    self.repo, check_wiring=check_wiring, instructions=instructions,
+                    self.repo, check_wiring=check_wiring, instructions=launch_instructions,
                     resume_id=effective_resume, on_close=on_close))
             leases, token, sid, job_name, job, binary, runtime, env, profile, guard = inputs
             with self._halting:
@@ -124,9 +125,11 @@ class AntigravitySession:
             hook_file.write_text(json.dumps(wiring), encoding="utf-8")
             global_hook_file.write_text(json.dumps(wiring), encoding="utf-8")
             agents_doc = runtime / "AGENTS.md"
-            if instructions:
-                final_instructions = self._agy_instructions(policy.server) if instructions == "__managed__" else instructions
+            if instructions == "__managed__":
+                final_instructions = self._agy_instructions(policy.server)
                 agents_doc.write_text(self._agy_boundary(policy.server), encoding="utf-8")
+            else:
+                final_instructions = instructions
             objects = leases.traversal_inputs([binary, runtime], token)
             pinned_readonly = [binary, guard.parent, guard, hook_file.parent, hook_file, global_hook_file]
             if agents_doc.is_file():

@@ -46,6 +46,11 @@ class Change:
         if (private(rel) or any(p in ("..", ".") or ntpath.isreserved(p) or p.casefold() in {".agents", ".gemini"}
                                 for p in rel.parts) or self.path.resolve() != self.path):
             raise ValueError("보호되거나 다른 위치로 연결된 파일입니다")
+        read_roots = tuple(Path(p).resolve() for p in data.get("read_roots", ()))
+        resolved = self.path.resolve()
+        if any(self.path == r or self.path.is_relative_to(r) or resolved == r or resolved.is_relative_to(r)
+               for r in read_roots):
+            raise ValueError("읽기 전용 참조 폴더는 수정할 수 없습니다")
         self.name, self.args = name, args
         with self._state() as (stamp, original, _):
             self.stamp = stamp

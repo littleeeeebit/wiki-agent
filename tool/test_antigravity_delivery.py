@@ -1,3 +1,4 @@
+from pathlib import Path
 import io
 import json
 
@@ -15,6 +16,86 @@ def test_managed_boundary_stays_compact_and_precedes_large_instructions(tmp_path
         assert chat._agy_instructions("wiki_reads_abc").startswith(boundary + "\n\n")
     finally:
         chat.close()
+    plain = ChatSession(tmp_path, tools="Read", model="agy:gemini-example", system="")
+    try:
+        plain.system = ""
+        assert plain._agy_instructions("wiki_reads_abc") == plain._agy_boundary("wiki_reads_abc")
+    finally:
+        plain.close()
+
+
+def test_antigravity_worker_writes_compact_boundary_without_managed_sentinel(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from agent import antigravity_acp, antigravity_worker
+
+    recorded = {}
+
+    @contextmanager
+    def fake_launch_inputs(repo, *, check_wiring=True, instructions="", resume_id=None, on_close=None):
+        recorded["launch_instructions"] = instructions
+        runtime = tmp_path / "runtime"
+        profile = tmp_path / "profile" / ".gemini" / "antigravity-cli" / "settings.json"
+        (runtime / ".agents").mkdir(parents=True, exist_ok=True)
+        (profile.parent.parent / "config").mkdir(parents=True, exist_ok=True)
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        (runtime / ".agents" / "hooks.json").write_text("{}", encoding="utf-8")
+        (profile.parent.parent / "config" / "hooks.json").write_text("{}", encoding="utf-8")
+        (profile.parent.parent / "config" / "mcp_config.json").write_text("{}", encoding="utf-8")
+        (runtime / ".agents" / "mcp_config.json").write_text("{}", encoding="utf-8")
+        profile.write_text(json.dumps(antigravity_worker.PRIVATE_SETTINGS), encoding="utf-8")
+        guard = runtime / "guard.exe"
+        guard.write_bytes(b"")
+        binary = tmp_path / "agy.exe"
+        binary.write_bytes(b"")
+        class Win:
+            @contextmanager
+            def handle(self, *args, **kwargs):
+                yield None
+        class Leases:
+            win = Win()
+            def traversal_inputs(self, *args):
+                return []
+            def acquire(self, *args, **kwargs):
+                return "lease"
+            def release(self, *args, **kwargs):
+                pass
+        yield Leases(), "tok", "sid", "job_name", "job", binary, runtime, {}, profile, guard
+
+    @contextmanager
+    def fake_worker_session(*args, **kwargs):
+        yield (io.BytesIO(), io.BytesIO(), io.BytesIO())
+
+    class FakeSession:
+        def __init__(self, streams):
+            pass
+        def open(self, runtime, endpoint, model, *, resume=None, images=False, instructions=""):
+            recorded["open_instructions"] = instructions
+            recorded["agents_md"] = (Path(runtime) / "AGENTS.md").read_text(encoding="utf-8")
+
+    monkeypatch.setattr(antigravity_worker, "launch_inputs", fake_launch_inputs)
+    monkeypatch.setattr(antigravity_worker, "guard_wiring", lambda argv: {"ok": argv[0]})
+    monkeypatch.setattr(antigravity_worker, "worker_session", fake_worker_session)
+    monkeypatch.setattr(antigravity_acp, "Session", FakeSession)
+
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text("{}", encoding="utf-8")
+    chat = ChatSession(tmp_path, tools="Read", model="agy:gemini-example", system="FULL_SYSTEM")
+    monkeypatch.setattr(chat, "_bind_antigravity", lambda runtime, check_wiring=True: type("P", (), {
+        "server": "srv", "env": {}, "bound": True, "path": policy_file,
+        "listed": type("E", (), {"wait": lambda self, t: True})(),
+        "listen": lambda self: {"url": "http://127.0.0.1:1234"},
+        "close": lambda self: None,
+    })())
+    try:
+        with chat._antigravity_worker(check_wiring=False, instructions="__managed__"):
+            pass
+    finally:
+        chat.close()
+    assert recorded["launch_instructions"] == ""
+    assert "__managed__" not in recorded["agents_md"]
+    assert "[Managed Execution Boundary]" in recorded["agents_md"]
+    assert "FULL_SYSTEM" not in recorded["agents_md"]
+    assert "FULL_SYSTEM" in recorded["open_instructions"]
 
 
 @pytest.mark.parametrize("supported", [True, False])

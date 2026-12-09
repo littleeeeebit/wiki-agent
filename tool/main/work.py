@@ -541,8 +541,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
 
     spec = specs.owner(path)
-    adopted = ui_adopt.adopted_dir(spec)
-    read_roots = (adopted,) if adopted else ()
+    read_roots = (adopted,) if (adopted := ui_adopt.adopted_dir(spec)) else ()
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec)
     env = {**release_repair.unshared(spec).get("env", {}), **secrets, **({SECRETS_HELD: "1"} if hide else {}),
@@ -568,7 +567,8 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
             chat = None
         if chat is None:
             chat = ChatSession(path, model=model, effort=effort, write=True, system=prompt,
-                               bypass=bypass, read_roots=read_roots, **({"env": env} if env else {}))
+                               bypass=bypass, **({"read_roots": read_roots} if read_roots else {}),
+                               **({"env": env} if env else {}))
             chat._spec_system, chat._spec_env = prompt, env
             chat.settled = SETTLING.search
             if (digest := oneshot_needs.rotated(spec, secrets, recall(path, 0))) is not None:   # ends the old one

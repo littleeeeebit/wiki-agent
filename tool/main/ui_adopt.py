@@ -40,12 +40,12 @@ def adopted_dir(spec: dict | None) -> Path | None:
         return None
     source = spec["source"]
     repo, run = spec.get("repo"), source.get("run")
-    if source.get("focus") != "ui" or any(not isinstance(v, str) or not v or ".." in v
+    if source.get("focus") != "ui" or any(not isinstance(v, str) or not v or ".." in v or v == "."
                                            or "/" in v or "\\" in v or ":" in v for v in (repo, run)):
         return None
     try:
         base = ui_improve.RUNS.resolve(strict=True)
-        candidate = ui_improve.folder_of(repo, run) / "adopted"
+        candidate = base / repo / run / "adopted"
         parts = [base / repo, base / repo / run, candidate]
         if any(p.is_symlink() or is_junction(p) for p in parts):
             return None
