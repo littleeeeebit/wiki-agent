@@ -14,6 +14,18 @@ def git(cwd, *args):
                           encoding="utf-8", errors="replace").stdout.strip()
 
 
+def init_main(tmp_path, rel="README.md", body="x"):
+    main = tmp_path / "wiki-agent"
+    target = main / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    git(main, "init", "-q", "-b", "main")
+    target.write_text(body, encoding="utf-8")
+    git(main, "add", ".")
+    git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
+    git(main, "remote", "add", "origin", "https://example.invalid/wiki-agent.git")
+    return main
+
+
 def test_setup_clones_the_running_commit_beside_main(tmp_path):
     main = tmp_path / "wiki-agent"
     main.mkdir()
@@ -119,13 +131,7 @@ def test_move_refuses_a_branch_with_unpushed_commits(tmp_path):
 
 
 def test_a_failed_build_leaves_nothing_to_block_the_retry(tmp_path, monkeypatch):
-    main = tmp_path / "wiki-agent"
-    (main / "web").mkdir(parents=True)
-    git(main, "init", "-q", "-b", "main")
-    (main / "web/package.json").write_text("{}", encoding="utf-8")
-    git(main, "add", ".")
-    git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
-    git(main, "remote", "add", "origin", "https://example.invalid/wiki-agent.git")
+    main = init_main(tmp_path, rel="web/package.json", body="{}")
     monkeypatch.setattr(maintenance_app, "cli_command", lambda name: [sys.executable, "-c", "raise SystemExit(1)"])
 
     with pytest.raises(subprocess.CalledProcessError):
@@ -133,3 +139,72 @@ def test_a_failed_build_leaves_nothing_to_block_the_retry(tmp_path, monkeypatch)
 
     assert not maintenance_app.home(main).exists(), "a half-made clone would refuse the retry"
     assert (maintenance_app.setup(main, build=False) / "maintenance.json").is_file()
+
+
+def test_move_carries_a_draft_spec_without_branch_or_worktree(tmp_path):
+    main = init_main(tmp_path)
+    clone = maintenance_app.setup(main, build=False)
+    draft = {"id": "draft-1", "repo": "wiki-agent", "state": "정리됨", "worktree": None, "pr": None,
+             "history": [{"ts": 1.0, "state": "정리됨"}]}
+    maintenance_app.write(main / "raw/specs/wiki-agent/draft-1.json", draft)
+    (main / "raw/actions/wiki-agent").mkdir(parents=True)
+    (main / "raw/actions/wiki-agent/draft-1.jsonl").write_text('{"kind":"note"}\n', encoding="utf-8")
+
+    dest = maintenance_app.move("draft-1", main)
+
+    assert dest == clone / "raw/specs/wiki-agent/draft-1.json"
+    assert json.loads(dest.read_text(encoding="utf-8")) == draft
+    assert not (clone.parent / "wiki-agent-worktrees/draft-1").exists()
+    assert (clone / "raw/actions/wiki-agent/draft-1.jsonl").read_text(encoding="utf-8") == '{"kind":"note"}\n'
+    assert not (main / "raw/specs/wiki-agent/draft-1.json").exists()
+    [kept] = (main / "raw/specs/wiki-agent/dropped").glob("draft-1.*.json")
+    assert json.loads(kept.read_text(encoding="utf-8"))["moved_to"] == str(clone)
+    maintenance_app.write(main / "raw/specs/wiki-agent/draft-1.json", draft)
+    with pytest.raises(ValueError, match="이미 있습니다"):
+        maintenance_app.move("draft-1", main)
+    dest.unlink()
+    stale_log = clone.parent / "wiki-agent-worktrees" / "draft-1"
+    stale_log.mkdir(parents=True)
+    with pytest.raises(ValueError, match="이미 있습니다"):
+        maintenance_app.move("draft-1", main)
+
+
+def test_maintenance_clone_resolves_onboarding_file_to_main_checkout(tmp_path, monkeypatch):
+    from agent import antigravity_cli
+    from common import paths
+    from main import onboarding
+
+    main_dir = tmp_path / "wiki-agent"
+    clone_dir = tmp_path / "wiki-agent-maint/wiki-agent"
+    main_dir.mkdir(parents=True)
+    clone_dir.mkdir(parents=True)
+    (main_dir / "onboarding.json").write_text(
+        json.dumps({"agents": ["codex", "agy"], "agy_path": r"C:\tools\agy.exe"}), encoding="utf-8")
+    (clone_dir / "maintenance.json").write_text(json.dumps({"main": "../../wiki-agent"}), encoding="utf-8")
+    monkeypatch.setattr(onboarding, "PACKAGED", False)
+    monkeypatch.setattr(paths, "PACKAGED", False)
+    monkeypatch.delenv("WIKI_DATA_HOME", raising=False)
+
+    resolved = onboarding._onboarding_file(clone_dir)
+    assert resolved == (clone_dir / "../../wiki-agent/onboarding.json")
+    assert resolved.resolve() == (main_dir / "onboarding.json").resolve()
+    monkeypatch.setattr(onboarding, "FILE", resolved)
+    assert onboarding.selected() == ["codex", "agy"]
+    assert onboarding.agy_selected() is True
+
+    monkeypatch.setattr(antigravity_cli, "DATA", clone_dir)
+    assert antigravity_cli.configured_path() == r"C:\tools\agy.exe"
+    (main_dir / "onboarding.json").write_text("{corrupt", encoding="utf-8")
+    assert antigravity_cli.configured_path() is None
+
+    # Fallbacks: missing marker, packaged mode, WIKI_DATA_HOME override, malformed marker, missing main dir.
+    (clone_dir / "maintenance.json").write_text("{bad", encoding="utf-8")
+    assert onboarding._onboarding_file(clone_dir) == clone_dir / "onboarding.json"
+    (clone_dir / "maintenance.json").write_text(json.dumps({"main": str(tmp_path / "missing")}), encoding="utf-8")
+    assert onboarding._onboarding_file(clone_dir) == clone_dir / "onboarding.json"
+    (clone_dir / "maintenance.json").write_text(json.dumps({"main": str(main_dir)}), encoding="utf-8")
+    monkeypatch.setenv("WIKI_DATA_HOME", str(tmp_path / "custom-data"))
+    assert onboarding._onboarding_file(clone_dir) == clone_dir / "onboarding.json"
+    monkeypatch.delenv("WIKI_DATA_HOME", raising=False)
+    monkeypatch.setattr(onboarding, "PACKAGED", True)
+    assert onboarding._onboarding_file(clone_dir) == clone_dir / "onboarding.json"

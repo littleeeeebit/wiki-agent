@@ -302,6 +302,52 @@ def test_all_provider_limits_include_query_and_review_sessions(tmp_path, monkeyp
     assert data[1]["quota"][0]["window_minutes"] == 10080
 
 
+def test_all_provider_usage_skips_unselected_idle_providers(tmp_path, monkeypatch):
+    from main import loop, onboarding, query
+
+    monkeypatch.setattr(work, "_sessions", {})
+    monkeypatch.setattr(query, "_sessions", {})
+    monkeypatch.setattr(loop, "_cells", {})
+    monkeypatch.setattr(loop, "_review_runs", {})
+    monkeypatch.setattr(onboarding, "selected", lambda: ["codex", "agy"])
+    polled = []
+    monkeypatch.setattr(work, "provider_usage", lambda p: polled.append(p) or {
+        "provider": p, "live": False, "quota": [], "usage": {}, "connection_ms": None, "error": ""})
+
+    idle = work.all_provider_usage()["providers"]
+    assert [row["provider"] for row in idle] == ["codex", "agy"]
+    assert polled == ["codex", "agy"]
+
+    polled.clear()
+    claude = ChatSession(tmp_path)
+    claude._quota_at = time.monotonic()
+    monkeypatch.setattr(query, "_sessions", {("project", "next"): claude})
+    with_active = work.all_provider_usage()["providers"]
+    assert [row["provider"] for row in with_active] == ["claude", "codex", "agy"]
+    assert polled == ["codex", "agy"]
+
+
+def test_all_provider_usage_survives_corrupt_or_malformed_onboarding(tmp_path, monkeypatch):
+    from main import loop, onboarding, query
+
+    monkeypatch.setattr(work, "_sessions", {})
+    monkeypatch.setattr(query, "_sessions", {})
+    monkeypatch.setattr(loop, "_cells", {})
+    monkeypatch.setattr(loop, "_review_runs", {})
+    file = tmp_path / "onboarding.json"
+    monkeypatch.setattr(onboarding, "FILE", file)
+    polled = []
+    monkeypatch.setattr(work, "provider_usage", lambda p: polled.append(p) or {
+        "provider": p, "live": False, "quota": [], "usage": {}, "connection_ms": None, "error": ""})
+
+    for content in ("{corrupt", json.dumps({"agents": "codex"})):
+        polled.clear()
+        file.write_text(content, encoding="utf-8")
+        result = work.all_provider_usage()["providers"]
+        assert [row["provider"] for row in result] == ["codex"]
+        assert polled == ["codex"]
+
+
 def test_question_and_finished_run_publish_global_notices(tmp_path, monkeypatch):
     monkeypatch.setattr(work, "feed", work.Feed())
     run = work.Run(ChatSession(tmp_path))

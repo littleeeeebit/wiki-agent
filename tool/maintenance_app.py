@@ -85,6 +85,18 @@ def setup(main: Path, build: bool = True) -> Path:
     return dest
 
 
+def _finish_move(main: Path, clone: Path, name: str, sid: str, spec: dict, *, step: str) -> None:
+    actions = main / "raw/actions" / name / f"{sid}.jsonl"
+    if actions.is_file():
+        (clone / "raw/actions" / name).mkdir(parents=True, exist_ok=True)
+        shutil.copy2(actions, clone / "raw/actions" / name / actions.name)
+    print(f"{step}: 메인 앱의 명세는 지우지 않고 dropped/ 로 옮겨 둡니다.", flush=True)
+    specs = main / "raw/specs" / name
+    write(specs / "dropped" / f"{sid}.{time.time_ns()}.json", {**spec, "moved_to": str(clone)})
+    (specs / f"{sid}.json").unlink()
+    print(f"완료. 유지보수 앱에서 {sid} 를 이어서 하세요.", flush=True)
+
+
 def move(sid: str, main: Path) -> Path:
     """Move task `sid` of the main app into the clone: its branch into a linked worktree there, its spec, work
     log and action log into the clone's records, and the main copy set aside (`raw/specs/NAME/dropped/`, as
@@ -99,11 +111,17 @@ def move(sid: str, main: Path) -> Path:
         raise ValueError(f"메인 앱에 그런 작업이 없습니다: {sid}")
     with server_owner(main / "raw"), server_owner(clone / "raw"):
         spec = json.loads((specs / f"{sid}.json").read_text(encoding="utf-8"))
-        branch = spec.get("branch") or sid
         tree = worktree_home(clone) / sid
         log = clone / "raw/work" / tree.parent.name / f"{sid}.jsonl"
-        if (clone / "raw/specs" / name / f"{sid}.json").exists() or tree.exists() or log.exists():
+        dest = clone / "raw/specs" / name / f"{sid}.json"
+        if dest.exists() or tree.exists() or log.exists():
             raise ValueError(f"유지보수 앱에 이미 있습니다: {sid}")
+        if spec.get("state") == "정리됨" and not spec.get("worktree") and not spec.get("branch"):
+            print(f"1/2: 미시작 명세 {sid} 를 유지보수 앱으로 옮깁니다.", flush=True)
+            write(dest, spec)
+            _finish_move(main, clone, name, sid, spec, step="2/2")
+            return dest
+        branch = spec.get("branch") or sid
         if git(main, "branch", "--show-current") == branch:
             raise ValueError(f"메인 체크아웃이 {branch} 에 있습니다. main 으로 돌린 뒤 옮기세요")
         git(clone, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
@@ -124,14 +142,7 @@ def move(sid: str, main: Path) -> Path:
                                               ensure_ascii=False) + "\n"
                                    for row in map(json.loads, rows.read_text(encoding="utf-8").splitlines())),
                            encoding="utf-8", newline="\n")
-        actions = main / "raw/actions" / name / f"{sid}.jsonl"
-        if actions.is_file():
-            (clone / "raw/actions" / name).mkdir(parents=True, exist_ok=True)
-            shutil.copy2(actions, clone / "raw/actions" / name / actions.name)
-        print("3/3: 메인 앱의 명세는 지우지 않고 dropped/ 로 옮겨 둡니다.", flush=True)
-        write(specs / "dropped" / f"{sid}.{time.time_ns()}.json", {**spec, "moved_to": str(clone)})
-        (specs / f"{sid}.json").unlink()
-    print(f"완료. 유지보수 앱에서 {sid} 를 이어서 하세요.", flush=True)
+        _finish_move(main, clone, name, sid, spec, step="3/3")
     return tree
 
 

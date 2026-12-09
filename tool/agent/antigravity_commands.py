@@ -26,7 +26,8 @@ MAX_TIMEOUT = 300
 SPEC = {
     "name": "repo_command",
     "description": ("Run PowerShell in the assigned working directory. Use relative checkout paths in coding commands. "
-                    "Use standalone git add and git commit -m commands to stage and commit on the actual task branch. "
+                    "Use standalone or ;/&&-chained git add and git commit -m commands to stage and commit on the actual "
+                    "task branch without mixing other commands. "
                     "Other shell commands see read-only Git metadata and publish ordinary working-tree changes together."),
     "inputSchema": {
         "type": "object",
