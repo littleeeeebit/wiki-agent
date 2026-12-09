@@ -25,6 +25,10 @@ def test_scope_keeps_legacy_and_pinned_requests():
     three = [{"name": "Settings"}, {"name": "Watch"}, {"name": "Library"}]
     assert ui_mockups.selected(three, {"request": {
         "pins": [{"screen": "Settings"}], "targets": [{"screen": "Watch"}], "scope": "current"}}) == three[:2]
+    assert ui_mockups.selected(screens, {"request": {"screen": "Missing", "pins": [{"screen": ""}]}}) == screens[:1]
+    assert ui_mockups.selected(screens, {"request": {"pins": [{"screen": "Missing"}]}}) == screens
+    assert ui_mockups.selected(screens, {"request": {
+        "take": {"source": 2, "part": "x", "screen": "Home"}, "pins": [{"screen": ""}], "screen": "Missing"}}) == screens[:1]
 
 
 def test_patch_whitespace_and_ambiguity():

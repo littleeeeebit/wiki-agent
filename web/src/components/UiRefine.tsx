@@ -34,7 +34,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
   const rounds = item.rounds ?? []
   const [picked, setPicked] = useState<number | null>(null)   // a round's number; none is the latest
   const [at, setAt] = useState(0)   // which picked screen the pictures, pins and live frame are on
-  const scope = `${item.id}-${picked}`
+  const scope = `${item.id}-${picked}-${rounds.length}`
   const [draftScope, setDraftScope] = useState(scope)
   const [tabScope, setTabScope] = useState(at)
   if (draftScope !== scope) {
@@ -173,7 +173,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
             </dl>
             <details className={cn(card, 'py-2')}>
               <summary className="cursor-pointer text-muted-foreground">검사 발견 · 바뀐 파일 · 커밋</summary>
-              {shown.request && <p className="mt-2">요청 — {asked(shown.request)}</p>}
+              {shown.request && <p className="mt-2">요청 — {asked(shown.request, t, many)}</p>}
               {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
               {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}
               {!!shown.files?.length && <p className="mt-1 font-mono text-[11.5px] text-faint">{shown.files.join(' · ')}</p>}
@@ -189,12 +189,12 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
           act={(tail, body) => act(tail, tail === 'variants' ? { ...(body as object), screen: screen.name } : body)} />}
         {hasMockup && item.state === 'variants' ? null : !done ? <>
           <div className="font-heading text-[13.5px] font-semibold">{next}회차 만드는 중</div>
-          {item.request && <div className="rounded-md bg-secondary p-2.5">{asked(item.request)}
+          {item.request && <div className="rounded-md bg-secondary p-2.5">{asked(item.request, t, many)}
             {(item.request.pins.length > 0 || !!item.request.targets?.length) && <div className="mt-1 text-muted-foreground">
               핀 {item.request.pins.length} · 대상 {item.request.targets?.length ?? 0}</div>}</div>}
           <Making item={item} since={run.live?.since} />
           {item.state === 'repair' && !!item.problems?.length && <ProblemNote problems={item.problems} className="text-wait" />}
-        </> : pinning && !variantBusy ? <RevisionForm key={`${item.id}-${picked}`} pins={pins} setPins={setPins} working={working} next={next} many={many}
+        </> : pinning && !variantBusy ? <RevisionForm key={scope} pins={pins} setPins={setPins} working={working} next={next} many={many}
           extra={targets.length > 0} targetCount={targets.length} touchedScreens={touchedNames.length} summary={summary}
           onClear={() => { setPins([]); setTargets([]) }} onScreen={jumpScreen} t={t}
           rows={<TargetRows targets={targets} setTargets={setTargets} working={working} many={many} t={t} onScreen={jumpScreen} />}
@@ -208,11 +208,15 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
           {!hasMockup && !live && <Btn className="w-full justify-center" disabled={working} onClick={() => onLive(true)}>실시간 화면에서 고치기</Btn>}
           {round === null && !variantBusy && <TakePart others={others} next={next} working={working} t={t}
             many={many} screenName={t(screen.name)}
-            take={(source, part, takeScope) => act('revise', many && takeScope === 'all'
-              ? { take: { source, part }, scope: 'all' }
-              : many
-                ? { take: { source, part, screen: screen.name }, screen: screen.name, scope: 'current' }
-                : { take: { source, part }, screen: screen.name, scope: 'current' })} />}
+            take={async (source, part, takeScope) => {
+              const ok = await act('revise', many && takeScope === 'all'
+                ? { take: { source, part }, scope: 'all' }
+                : many
+                  ? { take: { source, part, screen: screen.name }, screen: screen.name, scope: 'current' }
+                  : { take: { source, part }, screen: screen.name, scope: 'current' })
+              if (ok) { setPins([]); setTargets([]) }
+              return ok
+            }} />}
           <Btn className="w-full justify-center" disabled={working || variantBusy} onClick={() => act('adopt')}>이대로 적용 →</Btn>
           <Btn tone="danger" className="w-full justify-center" disabled={working}
             onClick={() => hold(`후보 ${letter(item.id)} 버림`, () => act('drop'))}>이 후보 버리기</Btn>
@@ -239,25 +243,37 @@ function TakePart({ others, next, working, t, many, screenName, take }: {
   const [from, setFrom] = useState<number | null>(null)
   const [part, setPart] = useState('')
   const [scope, setScope] = useState<'current' | 'all'>('current')
+  const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
   if (!others.length) return null
+  const busy = working || sending
   const source = others.find((i) => i.id === from) ?? others[0]
-  if (from === null) return <Btn className="w-full justify-center" disabled={working} onClick={() => setFrom(others[0].id)}>
+  if (from === null) return <Btn className="w-full justify-center" disabled={busy} onClick={() => setFrom(others[0].id)}>
     {others.length === 1 ? `후보 ${letter(others[0].id)}에서 가져오기` : '다른 후보에서 가져오기'}</Btn>
-  return <form className="space-y-2 rounded-md border border-border p-2.5" onSubmit={(e) => {
+  return <form className="space-y-2 rounded-md border border-border p-2.5" onSubmit={async (e) => {
     e.preventDefault()
-    void take(source.id, part.trim(), scope).then((ok) => { if (ok) { setFrom(null); setPart(''); setScope('current') } })   // a refusal keeps the words
+    if (sendingRef.current || working || !part.trim()) return
+    sendingRef.current = true
+    setSending(true)
+    try {
+      const ok = await take(source.id, part.trim(), scope)
+      if (ok) { setFrom(null); setPart(''); setScope('current') }   // a refusal keeps the words
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
   }}>
-    {others.length > 1 && <Seg label="가져올 후보" value={source.id} onChange={setFrom}
+    {others.length > 1 && <Seg label="가져올 후보" value={source.id} onChange={(v) => { if (!busy) setFrom(v) }}
       options={others.map((i) => [i.id, `후보 ${letter(i.id)}`])} />}
-    {many && <label className="block">대상 화면 <select value={scope} disabled={working} onChange={(e) => setScope(e.target.value as 'current' | 'all')}>
+    {many && <label className="block">대상 화면 <select value={scope} disabled={busy} onChange={(e) => setScope(e.target.value as 'current' | 'all')}>
       <option value="current">이 화면만 ({screenName})</option>
       <option value="all">모든 화면 함께</option>
     </select></label>}
-    <input aria-label={`후보 ${letter(source.id)}에서 가져올 부분`} autoFocus maxLength={300} value={part}
+    <input aria-label={`후보 ${letter(source.id)}에서 가져올 부분`} autoFocus maxLength={300} value={part} disabled={busy}
       placeholder={`후보 ${letter(source.id)} · ${t(named(source))}의 어느 부분`} onChange={(e) => setPart(e.target.value)}
       className="w-full rounded-md border border-input bg-background px-2 py-1" />
     <div className="flex justify-end gap-2">
-      <Btn tone="ghost" onClick={() => { setFrom(null); setPart(''); setScope('current') }}>취소</Btn>
-      <Btn type="submit" tone="primary" disabled={working || !part.trim()}>{next}회차로 가져오기</Btn></div>
+      <Btn tone="ghost" disabled={busy} onClick={() => { setFrom(null); setPart(''); setScope('current') }}>취소</Btn>
+      <Btn type="submit" tone="primary" disabled={busy || !part.trim()}>{next}회차로 가져오기</Btn></div>
   </form>
 }

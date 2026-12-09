@@ -197,7 +197,7 @@ export function TargetRows({ targets, setTargets, working, many = false, t, onSc
   }, [targets.length])
   return <ol className="space-y-1">{targets.map((x, n) => <li key={n} className="flex items-center gap-2">
     <span className="shrink-0 rounded bg-destructive px-1.5 py-0.5 text-[11px] font-semibold text-white"
-      title={`${x.screen ? `${x.screen} · ` : ''}<${x.tag}> ${x.text.slice(0, 40)}`}>{x.whole ? `목록 · ${x.whole}개` : '요소'}</span>
+      title={`${x.screen ? `${t ? t(x.screen) : x.screen} · ` : ''}<${x.tag}> ${x.text.slice(0, 40)}`}>{x.whole ? `목록 · ${x.whole}개` : '요소'}</span>
     {many && x.screen && <button type="button" onClick={() => onScreen?.(x.screen!)}
       title={`${t ? t(x.screen) : x.screen} 화면으로 이동`}
       className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-foreground hover:border-primary/60 hover:bg-primary/10">

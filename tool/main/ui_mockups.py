@@ -100,20 +100,21 @@ def source_text(repo: Path, run: dict, item: dict, screens: list[str] | None = N
 
 def selected(screens: list[dict], item: dict) -> list[dict]:
     request = item.get("request") or {}
-    if request.get("scope") == "all":
+    if request.get("scope") == "all" or not screens:
         return screens
     valid = {s["name"] for s in screens}
+    default_screen = request.get("screen") if request.get("screen") in valid else screens[0]["name"]
     points = [*request.get("pins", []), *request.get("targets", [])]
     take = request.get("take")
     if take is not None:
         take_screen = take.get("screen") or request.get("screen") or ""
         if take_screen not in valid:
             return screens
-        names = {p.get("screen") or request.get("screen") or screens[0]["name"] for p in points} | {take_screen}
-        return [s for s in screens if s["name"] in names]
+        names = {p.get("screen") or default_screen for p in points} | {take_screen}
+        return [s for s in screens if s["name"] in names] or screens
     if points:
-        names = {p.get("screen") or request.get("screen") or screens[0]["name"] for p in points}
-        return [s for s in screens if s["name"] in names]
+        names = {p.get("screen") or default_screen for p in points}
+        return [s for s in screens if s["name"] in names] or screens
     if request.get("screen") in valid:
         return [s for s in screens if s["name"] == request["screen"]]
     return screens
