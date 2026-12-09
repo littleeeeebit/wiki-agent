@@ -4,6 +4,7 @@ import fnmatch
 import hashlib
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 from common import is_junction
@@ -15,6 +16,9 @@ PROFILE = "repo-read-v2"
 # the source tree. Lines are wrapped at WRAP so every one is readable whole.
 DIFF = "wiki-review/pr.diff"
 WRAP = 2_000
+IMAGE_SPEC = {"name": "repo_read_image", "description": "Inspect an image inside the granted read scope.",
+              "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}},
+                              "required": ["path"], "additionalProperties": False}}
 SPECS = []
 for name, description, properties, required in (
     ("repo_read", "Read a tracked UTF-8 source file, with numbered lines. No shell or private files.",
@@ -84,8 +88,62 @@ def numbered(content: list[str], args: dict) -> str:
     return result if len(result) <= 60_000 else result[:60_000] + "\n(출력 제한: limit을 줄여 다시 읽어라)"
 
 
+def scoped_bytes(path: Path, scopes: tuple[Path, ...], limit: int) -> bytes:
+    if ".." in path.parts:
+        raise ValueError("상위 경로는 읽을 수 없다")
+    path = path.absolute()
+    for scope in scopes:
+        scope = scope.resolve(strict=True)
+        if scope not in path.parents:
+            continue
+        relative = path.relative_to(scope)
+        if private(relative):
+            break
+        parts = [scope.joinpath(*relative.parts[:i]) for i in range(1, len(relative.parts) + 1)]
+        if any(p.is_symlink() or is_junction(p) for p in parts) or path.resolve(strict=True) != path:
+            break
+        with path.open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                break
+            if os.name == "nt":
+                import ctypes
+                import msvcrt
+                get_path = ctypes.windll.kernel32.GetFinalPathNameByHandleW
+                get_path.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong]
+                get_path.restype = ctypes.c_ulong
+                buf = ctypes.create_unicode_buffer(32768)
+                size = get_path(msvcrt.get_osfhandle(stream.fileno()), buf, len(buf), 0)
+                if not 0 < size < len(buf) or Path(buf.value.removeprefix("\\\\?\\")) != path:
+                    break
+            data = stream.read(limit + 1)
+        if len(data) <= limit:
+            return data
+        break
+    raise ValueError("읽기 범위 밖이거나 안전하지 않은 파일이다")
+
+
+def image(repo: Path, args: dict, *, read_roots=(), artifacts: Path | None = None) -> tuple[str, bytes]:
+    if not isinstance(args, dict) or set(args) != {"path"} or not isinstance(args["path"], str) or not 0 < len(args["path"]) <= 4096:
+        raise ValueError("이미지 경로가 잘못됐다")
+    path = Path(args["path"])
+    if not path.is_absolute():
+        path = repo / path
+    data = scoped_bytes(path, (repo.resolve(), *read_roots, *((artifacts,) if artifacts else ())), 5_000_000)
+    suffix = path.suffix.lower()
+    if suffix == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif suffix in (".jpg", ".jpeg") and data.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif suffix == ".webp" and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        mime = "image/webp"
+    else:
+        raise ValueError("지원하지 않는 이미지 형식이다")
+    return mime, data
+
+
 def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = None, *,
-         workspace=False, artifacts: Path | None = None) -> str:
+         workspace=False, artifacts: Path | None = None, read_roots=()) -> str:
     """Only fixed git inventory and bounded file reads; no model command is executed.
     `evidence` maps the untracked local files a prerequisite review declared to their
     pinned SHA-256: `repo_read` opens exactly those too, while their bytes match."""
@@ -109,6 +167,14 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
         except (OSError, subprocess.SubprocessError) as error:
             raise ValueError("이번 회차의 PR diff 가 없다") from error
         return numbered(content, args)
+    if tool == "repo_read":
+        target = Path(args["path"])
+        target = (target if target.is_absolute() else root / target).absolute()
+        if any(scope in target.parents for scope in read_roots):
+            data = scoped_bytes(target, tuple(read_roots), 2_000_000)
+            if b"\0" in data:
+                raise ValueError("텍스트 파일만 읽을 수 있다")
+            return numbered(data.decode("utf-8").splitlines(), args)
     def local_files(directory):
         for base, folders, names in os.walk(directory):
             here = Path(base)

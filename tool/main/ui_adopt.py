@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 import improvement
+from common import is_junction
 
 from . import refactor, release_repair, specs, ui_candidates, ui_improve, ui_live, ui_sessions
 from .query import current_repo
@@ -32,6 +33,26 @@ LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for {named}. Its c
         "the gate or the review finds without undoing the design, and open the pull request")
 # Held from a screen's in-flight check until its task exists, so two adoptions never both pass the check.
 _screens = threading.Lock()
+
+
+def adopted_dir(spec: dict | None) -> Path | None:
+    if not isinstance(spec, dict) or not isinstance(spec.get("source"), dict):
+        return None
+    source = spec["source"]
+    repo, run = spec.get("repo"), source.get("run")
+    if source.get("focus") != "ui" or any(not isinstance(v, str) or not v or ".." in v
+                                           or "/" in v or "\\" in v or ":" in v for v in (repo, run)):
+        return None
+    try:
+        base = ui_improve.RUNS.resolve(strict=True)
+        candidate = ui_improve.folder_of(repo, run) / "adopted"
+        parts = [base / repo, base / repo / run, candidate]
+        if any(p.is_symlink() or is_junction(p) for p in parts):
+            return None
+        resolved = candidate.resolve(strict=True)
+        return resolved if base in resolved.parents and resolved.is_dir() else None
+    except (OSError, ValueError):
+        return None
 REVERT = ("Revert the `[화면 개선]` change for {named}, merged as `{commit}` from task "
           "`{task}`. The revert commit is already on this branch. Check it with the gate and open the pull request")
 
@@ -84,13 +105,15 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
                           "Read the finalized HTML files and screenshots: " + ", ".join(artifacts) + ". "
                           "Preserve real data, state, API wiring, routes, data-testid attributes, test-queried "
                           "selectors, terms and consent text/links. Keep required actions visible and hide actions "
-                          "reachable through interactive openers. Run the repository gate and open the pull request.\n"
-                          + contract)
+                          "reachable through interactive openers. Follow the approved action contract in decisions. "
+                          "Run the repository gate and open the pull request.")
     block["out"] = ["Backend data models and API contracts, unless a pure UI markup/style change requires minor prop wiring",
                          "Hardcoding static mockup sample strings in place of live state/API data, or committing files from raw/ui/runs into git",
                          "Another open-ended redesign: match the approved HTML mockup faithfully"]
     if contract.strip():
-        block["decisions"].append({"what": contract, "why": "Approved action contract; preserve live wiring and queried selectors"})
+        block["decisions"].extend({"what": line, "why": "Approved action contract; preserve live wiring and queried selectors"
+                                   if index == 0 else ""}
+                                  for index, line in enumerate(line for line in contract.splitlines() if line.strip()))
     return lambda gate: specs.fields(repo, block, gate, strict=False)
 
 
