@@ -207,11 +207,22 @@ def git_view(repo, tree, metadata, env, remaining):
             pack.seek(0)
             invoke([*where, "index-pack", "--stdin"], stdin=pack)
     invoke([*where, "update-index", "-z", "--index-info"], data=index)
-    pointer = f"gitdir: {metadata.as_posix()}\n".encode("utf-8")
+    try:
+        target = os.path.relpath(metadata, tree).replace("\\", "/")
+    except ValueError:
+        target = metadata.as_posix()
+    pointer = f"gitdir: {target}\n".encode("utf-8")
     (tree / ".git").write_bytes(pointer)
     env.pop("GIT_DIR", None)
     env.pop("GIT_WORK_TREE", None)
-    env.update(GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    env.update(
+        GIT_OPTIONAL_LOCKS="0",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_COUNT="1",
+        GIT_CONFIG_KEY_0="safe.directory",
+        GIT_CONFIG_VALUE_0="*",
+    )
     return pointer
 
 
@@ -244,10 +255,12 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         base = Path(name)
         if base.is_relative_to(repo):
             raise ValueError("임시 실행 폴더와 코딩 체크아웃이 겹칩니다")
-        # Test collectors stat the checkout's parent. Grant attributes on this empty envelope only.
-        envelope = base / "work"
-        with win.security(launch_sid=sid, access=0x80) as attributes:
-            win.check(win.k.CreateDirectoryW(str(envelope), c.byref(attributes)))
+        # Test collectors stat the checkout's parent. Grant attributes on these empty parent boxes only.
+        box = base / "box"
+        envelope = box / "work"
+        for directory in (box, envelope):
+            with win.security(launch_sid=sid, access=0x80) as attributes:
+                win.check(win.k.CreateDirectoryW(str(directory), c.byref(attributes)))
         tree, temp = envelope / _checkout_name(repo), base / "temp"
         for target in (tree, temp):
             with win.security(launch_sid=sid, access=0x1301bf, low=True, descendants=True) as attributes:
@@ -279,7 +292,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         env.update({k: str(temp) for k in ("TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA")})
         git_pointer = None
         if (repo / ".git").exists():
-            metadata = base / "git"
+            metadata = box / "git"
             with win.security(launch_sid=sid, access=0x1200a9, descendants=True) as attributes:
                 win.check(win.k.CreateDirectoryW(str(metadata), c.byref(attributes)))
             git_pointer = git_view(repo, tree, metadata, env, remaining)

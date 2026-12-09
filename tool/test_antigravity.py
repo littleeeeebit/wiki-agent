@@ -915,11 +915,12 @@ def test_coding_git_view_tracks_worktree_head_and_staged_content(tmp_path):
     (shadow / "change.txt").write_bytes(b"working")
     env = dict(os.environ)
     pointer = git_view(linked, shadow, metadata, env, lambda: 30)
-    assert pointer is not None and (shadow / ".git").read_bytes() == pointer
-    assert "GIT_DIR" not in env and "GIT_WORK_TREE" not in env
+    assert pointer == b"gitdir: ../metadata\n" and (shadow / ".git").read_bytes() == pointer
+    assert "GIT_DIR" not in env and "GIT_WORK_TREE" not in env and env.get("GIT_CONFIG_KEY_0") == "safe.directory"
     assert git("-C", shadow, "rev-parse", "HEAD", env=env) == git("-C", linked, "rev-parse", "HEAD")
     assert git("-C", shadow, "show", ":change.txt", env=env) == b"staged"
-    assert git("-C", shadow, "status", "--porcelain", env=env) == b"AM change.txt"
+    (shadow / "sub").mkdir()
+    assert git("-C", shadow / "sub", "status", "--porcelain", env=env) == b"AM change.txt"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and Git")
@@ -1027,11 +1028,12 @@ def test_coding_container_preserves_repo_name_mocks_shell_git_isolation_and_chai
         "detected = shell.detect()\n"
         "assert time.monotonic() - t0 < 5 and shell._detected is not None\n"
         "assert shell.chosen().major >= 7 and detected == shell.detect()\n"
-        "assert subprocess.run(['git', 'status', '--porcelain'], check=True, capture_output=True).returncode == 0\n"
+        "st = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True)\n"
+        "assert st.returncode == 0, st.stderr or st.stdout\n"
         "with tempfile.TemporaryDirectory() as td:\n"
-        "    sub, plain = Path(td) / 'sub', Path(td) / 'plain'\n"
-        "    sub.mkdir(); plain.mkdir()\n"
-        "    assert subprocess.run(['git', 'init', '-q', str(sub)]).returncode == 0\n"
+        "    sub, plain = Path(td) / 'sub', Path(td) / 'plain'; sub.mkdir(); plain.mkdir()\n"
+        "    gi = subprocess.run(['git', 'init', '-q', str(sub)], capture_output=True, text=True)\n"
+        "    assert gi.returncode == 0, gi.stderr or gi.stdout\n"
         "    assert subprocess.run(['git', '-C', str(plain), 'ls-files'], capture_output=True).returncode != 0\n",
         encoding="utf-8",
     )
