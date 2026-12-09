@@ -786,13 +786,13 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
             raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 고친다")
         if not body.text.strip() and not body.pins and not body.targets and not body.take:
             raise HTTPException(400, "요청 글을 적거나, 그림에 핀을 찍거나, 요소를 우클릭해라")
-        if any(p.width not in ui_improve.WIDTHS or p.screen and p.screen not in ui_improve.picked(run)
-               for p in body.pins):
-            raise HTTPException(400, "핀은 찍은 폭의 그림 위에 있어야 한다")
+        picked = ui_improve.picked(run)
+        if body.screen and body.screen not in picked or any(p.width not in ui_improve.WIDTHS or p.screen and p.screen not in picked for p in body.pins):
+            raise HTTPException(400, "핀과 대상 화면은 고른 화면의 찍은 폭 위에 있어야 한다")
         request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins],
                    "targets": ui_refine.targets_of(body.targets, run),
                    "screen": body.screen, "scope": body.scope, "deep": body.deep,
-                   **({"take": ui_refine.take_of(body.take, repo, run, cid)} if body.take else {})}
+                   **({"take": ui_refine.take_of(body.take, repo, run, cid, screen=body.screen, scope=body.scope)} if body.take else {})}
         item = {**item, "state": "revise", "from": item.get("commit"), "request": request, "problems": []}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
             **c, "items": [item if i["id"] == cid else i for i in c["items"]]})

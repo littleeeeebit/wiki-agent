@@ -68,6 +68,20 @@ def test_mockup_parser_requires_complete_screens_and_unique_patch_targets():
             parse(bad, names, previous)
 
 
+def test_mockup_parser_partial_allows_subset_and_rejects_empty():
+    parse = ui_candidates.mockup_blocks
+    old = '<!doctype html><html><body><button id="save">Save</button></body></html>'
+    patch_text = '```ui-patch:Home\n[{"target":"Save</button>","replacement":"Send</button>"}]\n```'
+    got = parse(patch_text, ["Home", "Other"], {"Home": old, "Other": old}, partial=True)
+    assert list(got) == ["Home"] and "Send</button>" in got["Home"]
+    with pytest.raises(ValueError, match="Missing ui-mockup blocks: Home, Other"):
+        parse("", ["Home", "Other"], {"Home": old, "Other": old}, partial=True)
+    with pytest.raises(ValueError, match="Unknown or repeated"):
+        parse(f"```ui-mockup:Missing\n{old}\n```", ["Home", "Other"], {"Home": old, "Other": old}, partial=True)
+    with pytest.raises(ValueError, match="Missing ui-mockup blocks: Other"):
+        parse(patch_text, ["Home", "Other"], {"Home": old, "Other": old}, partial=False)
+
+
 @pytest.fixture
 def mockup_run(tmp_path, monkeypatch):
     from main import ui_mockups, ui_adopt, ui_variants
@@ -163,6 +177,204 @@ def test_mockup_revisions_are_localized_and_restore_and_drop_are_instant(mockup_
     ui_improve.launch.assert_not_called()
     with patch.object(ui_adopt.specs, "sh", side_effect=AssertionError("No git branch")):
         assert ui_adopt.drop(run["id"], 1)["candidates"]["items"][0]["state"] == "dropped"
+
+
+def test_mockup_partial_revision_preserves_untouched_screens_html_and_shots(mockup_run):
+    from main import ui_mockups
+
+    repo, run, worker = mockup_run
+    item = {**run["candidates"]["items"][0], "summary": "initial", "label": "l", "answers": [], "folded": []}
+    _, item = ui_mockups.save_round(worker, run, item, {"Home": MOCK_HTML, "Other": MOCK_HTML})
+    untouched = item["views"]["Other"]["shots"]
+    ui_improve.update(repo.name, run["id"], state="done")
+    ui_candidates.revise(run["id"], 1, ui_candidates.Revision(text="Rename Save on Home", scope="all"))
+    revision = ui_improve.load(repo.name, run["id"])
+    ui_improve.update(repo.name, run["id"], candidates={**revision["candidates"], "items": revision["candidates"]["items"][:1]})
+
+    def turn(w, run, text, system, where, images=(), **options):
+        assert "Current screen `Home`" in text and "Current screen `Other`" in text
+        return ('```ui-patch:Home\n[{"target":"Save</button>","replacement":"Send</button>"}]\n```\n'
+                '```ui-candidate\n{"label":"Send","summary":"Send button","answers":[],"folded":[]}\n```')
+
+    with patch.object(ui_candidates.refactor, "turn", side_effect=turn):
+        saved = ui_candidates.built(worker, ui_improve.load(repo.name, run["id"]))
+    item = saved["candidates"]["items"][0]
+    assert item["state"] == "done" and len(item["rounds"]) == 2
+    assert item["views"]["Other"]["shots"] == untouched
+    assert ui_mockups.read_mockups(item)["Other"] == MOCK_HTML
+    assert "Send</button>" in ui_mockups.read_mockups(item)["Home"]
+
+
+def test_partial_revision_preserves_other_screen_folded_supports_built_resume_and_restore(mockup_run):
+    from main import ui_adopt, ui_mockups
+
+    repo, run, worker = mockup_run
+    home_html = ('<!doctype html><html><body><details><summary data-testid="h-open">Menu</summary>'
+                 '<button data-testid="h-act">H</button></details></body></html>')
+    other_html = ('<!doctype html><html><body><details><summary data-testid="o-open">Menu</summary>'
+                  '<button data-testid="o-act">O</button></details></body></html>')
+    run["screens"][0]["composition"] = {"wrong": False, "why": "ok", "actions": [
+        {"id": 1, "do": "H act", "keys": ["testid:h-act"]}]}
+    run["screens"][1]["composition"] = {"wrong": False, "why": "ok", "actions": [
+        {"id": 2, "do": "O act", "keys": ["testid:o-act"]}]}
+    run["candidates"]["marks"] = {"1": "hide", "2": "hide"}
+    ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
+    ui_improve.improvement.atomic(ui_improve.folder_of(repo.name, run["id"]) / "kept.json", {
+        "Home": {str(w): {"elements": [[["testid:h-act"], False]]} for w in ui_improve.WIDTHS},
+        "Other": {str(w): {"elements": [[["testid:o-act"], False]]} for w in ui_improve.WIDTHS}})
+    initial_folded = [{"action": 1, "opener": "testid:h-open"}, {"action": 2, "opener": "testid:o-open"}]
+    item = {**run["candidates"]["items"][0], "summary": "initial", "label": "l", "answers": [], "folded": initial_folded}
+    run, item = ui_mockups.save_round(worker, run, item, {"Home": home_html, "Other": other_html})
+    untouched = item["views"]["Other"]["shots"]
+    ui_improve.update(repo.name, run["id"], state="done")
+    ui_candidates.revise(run["id"], 1, ui_candidates.Revision(text="Update Home opener", scope="all"))
+    revision = ui_improve.load(repo.name, run["id"])
+    ui_improve.update(repo.name, run["id"], candidates={**revision["candidates"], "items": revision["candidates"]["items"][:1]})
+
+    def turn(w, run, text, system, where, images=(), **options):
+        return ('```ui-patch:Home\n[{"target":"data-testid=\\"h-open\\"","replacement":"data-testid=\\"h-open2\\""}]\n```\n'
+                '```ui-candidate\n{"label":"Opener","summary":"Renamed Home opener","answers":[],"folded":[{"action":1,"opener":"testid:h-open2"}]}\n```')
+
+    with patch.object(ui_candidates.refactor, "turn", side_effect=turn):
+        saved = ui_candidates.built(worker, ui_improve.load(repo.name, run["id"]))
+    item = saved["candidates"]["items"][0]
+    assert item["state"] == "done" and item["views"]["Other"]["shots"] == untouched
+    assert sorted(item["folded"], key=lambda f: f["action"]) == [
+        {"action": 1, "opener": "testid:h-open2"}, {"action": 2, "opener": "testid:o-open"}]
+
+    # Resume from `state == "built"` with partial `mockup_screens`
+    item = {**item, "state": "built", "mockup_screens": ["Home"]}
+    ui_improve.update(repo.name, run["id"], state="running", phase="build",
+                      candidates={**saved["candidates"], "items": [item]})
+    resumed = ui_candidates.built(worker, ui_improve.load(repo.name, run["id"]))["candidates"]["items"][0]
+    assert resumed["state"] == "done" and len(resumed["rounds"]) == 3
+    assert resumed["views"]["Other"]["shots"] == untouched
+    assert "h-open2" in ui_mockups.read_mockups(resumed)["Home"]
+
+    # Restore back to round 0
+    ui_improve.update(repo.name, run["id"], state="done")
+    restored = ui_adopt.restore(run["id"], 1, ui_adopt.Back(round=0))["candidates"]["items"][0]
+    assert restored["rounds"][-1]["n"] == 3 and restored["folded"] == initial_folded
+    assert ui_mockups.read_mockups(restored)["Home"] == home_html
+
+
+def test_take_with_screen_selects_only_that_screen_and_extracts_only_its_source_and_shots(mockup_run):
+    from main import ui_mockups
+
+    repo, run, worker = mockup_run
+    first = {**run["candidates"]["items"][0], "summary": "cand 1", "label": "l", "answers": [], "folded": []}
+    second = {**run["candidates"]["items"][1], "summary": "cand 2", "label": "l2", "answers": [], "folded": []}
+    _, first = ui_mockups.save_round(worker, run, first, {"Home": MOCK_HTML, "Other": MOCK_HTML})
+    _, second = ui_mockups.save_round(worker, run, second, {
+        "Home": MOCK_HTML.replace("Orders", "Home B"), "Other": MOCK_HTML.replace("Orders", "Other B")})
+    ui_improve.update(repo.name, run["id"], state="done", candidates={**run["candidates"], "items": [first, second]})
+    with pytest.raises(ui_candidates.HTTPException) as bad:
+        ui_candidates.revise(run["id"], 1, ui_candidates.Revision(
+            take=ui_refine.Take(source=2, part="header", screen="Missing"), screen="Missing"))
+    assert bad.value.status_code == 400
+    with pytest.raises(ui_candidates.HTTPException) as bad_fallback:
+        ui_refine.take_of(ui_refine.Take(source=2, part="header"), repo, ui_improve.load(repo.name, run["id"]), 1,
+                          screen="Missing", scope="current")
+    assert bad_fallback.value.status_code == 400
+    got = ui_candidates.revise(run["id"], 1, ui_candidates.Revision(
+        take=ui_refine.Take(source=2, part="header", screen="Home"), screen="Home", scope="current"))
+    item = got["candidates"]["items"][0]
+    take = item["request"]["take"]
+    assert take["screen"] == "Home"
+    assert take["shots"] == [second["views"]["Home"]["shots"][str(w)] for w in ui_improve.SEEN]
+    assert "Home B" in take["diff"] and "Other B" not in take["diff"]
+    assert ui_mockups.selected(got["screens"], item) == [got["screens"][0]]
+    assert "on screen `Home`" in ui_refine.taken(item["request"])
+
+
+def _multi_screen_run(tmp_path, monkeypatch, names, rid, count):
+    from main import ui_mockups
+
+    repo = _repo(tmp_path)
+    head = ui_candidates.refactor.git(repo, "rev-parse", "HEAD")
+    screens = [{"name": name, "path": f"/{name.lower()}", "findings": [],
+                "shots": {str(w): str(tmp_path / f"{name}-{w}.png") for w in ui_improve.SEEN}} for name in names]
+    items = [{"id": n, "preset": "layout", "state": "done", "repairs": 0} for n in range(1, count + 1)]
+    run = {"id": rid, "base": head, "created": 0, "phase": "build", "state": "done", "role": dict(ui_improve.ROLE),
+           "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}, "screens": screens,
+           "candidates": {"screens": [s["name"] for s in screens], "depth": "recompose", "identity": "app", "items": items}}
+    monkeypatch.setattr(ui_improve, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(ui_mockups, "current_repo", lambda: repo)
+    monkeypatch.setattr(ui_candidates, "current_repo", lambda: repo)
+    monkeypatch.setattr(ui_improve, "launch", Mock())
+    ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
+    ui_improve.improvement.atomic(ui_improve.folder_of(repo.name, run["id"]) / "kept.json", {
+        s["name"]: {str(w): {} for w in ui_improve.WIDTHS} for s in screens})
+    return repo, run, ui_improve.Worker(repo, run), screens, items
+
+
+def test_take_mixed_with_pins_targets_and_scope_all(tmp_path, monkeypatch):
+    from main import ui_mockups
+
+    repo, run, worker, screens, items = _multi_screen_run(tmp_path, monkeypatch, ("Home", "Other", "Third"), "take-mix-001", 2)
+    run, first = ui_mockups.save_round(worker, run, {**items[0], "summary": "c1", "label": "l", "answers": []},
+                                       {s["name"]: MOCK_HTML for s in screens})
+    run, second = ui_mockups.save_round(worker, run, {**items[1], "summary": "c2", "label": "l2", "answers": []},
+                                        {s["name"]: MOCK_HTML.replace("Orders", f"{s['name']} B") for s in screens})
+    ui_improve.update(repo.name, run["id"], state="done", candidates={**run["candidates"], "items": [first, second]})
+
+    # Mixed: take on Home + pin/target on Other -> selected() returns [Home, Other], take carries only Home
+    mixed = ui_candidates.revise(run["id"], 1, ui_candidates.Revision(
+        pins=[ui_candidates.Pin(side="after", width=1920, x=0.1, y=0.2, screen="Other", note="Adjust Other")],
+        targets=[ui_refine.Target(tag="button", selector="button", screen="Other", note="Fix btn")],
+        take=ui_refine.Take(source=2, part="header", screen="Home"), screen="Home", scope="current"))
+    mixed_item = mixed["candidates"]["items"][0]
+    assert mixed_item["request"]["take"]["screen"] == "Home"
+    assert mixed_item["request"]["take"]["shots"] == [second["views"]["Home"]["shots"][str(w)] for w in ui_improve.SEEN]
+    assert "Home B" in mixed_item["request"]["take"]["diff"] and "Other B" not in mixed_item["request"]["take"]["diff"]
+    assert [s["name"] for s in ui_mockups.selected(mixed["screens"], mixed_item)] == ["Home", "Other"]
+
+    # Scope "all" with take -> take omits screen, includes all 3 screens' shots & diff, selected() returns all 3
+    ui_improve.update(repo.name, run["id"], state="done", candidates={**mixed["candidates"], "items": [first, second]})
+    all_req = ui_candidates.revise(run["id"], 1, ui_candidates.Revision(
+        take=ui_refine.Take(source=2, part="theme"), screen="Home", scope="all"))
+    all_item = all_req["candidates"]["items"][0]
+    assert "screen" not in all_item["request"]["take"]
+    assert all_item["request"]["take"]["shots"] == [
+        second["views"][s["name"]]["shots"][str(w)] for s in screens for w in ui_improve.SEEN]
+    assert all(f"{s['name']} B" in all_item["request"]["take"]["diff"] for s in screens)
+    assert [s["name"] for s in ui_mockups.selected(all_req["screens"], all_item)] == ["Home", "Other", "Third"]
+
+
+def test_multi_screen_batch_revision_updates_only_pinned_and_targeted_screens(tmp_path, monkeypatch):
+    from main import ui_mockups
+
+    repo, run, worker, screens, items = _multi_screen_run(tmp_path, monkeypatch, ("Settings", "Watch", "Library"), "batch-001", 1)
+    item = {**items[0], "summary": "initial", "label": "l", "answers": [], "folded": []}
+    run, item = ui_mockups.save_round(worker, run, item, {
+        s["name"]: MOCK_HTML.replace("Orders", s["name"]) for s in screens})
+    library_shots = item["views"]["Library"]["shots"]
+    settings_shots = item["views"]["Settings"]["shots"]
+    watch_shots = item["views"]["Watch"]["shots"]
+    ui_improve.update(repo.name, run["id"], state="done")
+    ui_candidates.revise(run["id"], 1, ui_candidates.Revision(
+        text="Batch refine",
+        pins=[ui_candidates.Pin(side="after", width=1920, x=0.2, y=0.3, screen="Settings", note="Bigger title")],
+        targets=[ui_refine.Target(tag="button", selector="[data-testid=save]", screen="Watch", note="Save Watch")],
+        screen="Watch", scope="current"))
+
+    def turn(w, run, text, system, where, images=(), **options):
+        assert "Current screen `Settings`" in text and "Current screen `Watch`" in text
+        assert "Current screen `Library`" not in text
+        return ('```ui-patch:Settings\n[{"target":"<h1>Settings</h1>","replacement":"<h1>Settings Updated</h1>"}]\n```\n'
+                '```ui-patch:Watch\n[{"target":"Save</button>","replacement":"Save Watch</button>"}]\n```\n'
+                '```ui-candidate\n{"label":"Batch","summary":"Updated Settings and Watch","answers":[],"folded":[]}\n```')
+
+    with patch.object(ui_candidates.refactor, "turn", side_effect=turn):
+        saved = ui_candidates.built(worker, ui_improve.load(repo.name, run["id"]))
+    item = saved["candidates"]["items"][0]
+    mockups = ui_mockups.read_mockups(item)
+    assert "Settings Updated" in mockups["Settings"]
+    assert "Save Watch</button>" in mockups["Watch"]
+    assert "<h1>Library</h1>" in mockups["Library"]
+    assert item["views"]["Library"]["shots"] == library_shots
+    assert item["views"]["Settings"]["shots"] != settings_shots
+    assert item["views"]["Watch"]["shots"] != watch_shots
 
 
 @pytest.mark.parametrize("kind", ["new_pins", "drawn_pins", "take_only"])
@@ -1018,6 +1230,7 @@ def test_candidates_start_on_a_finished_diagnosis_once_and_more_asks_for_another
         assert web.post(url + "/1/revise", json={"pins": [{**pin, "width": 999}]}).status_code == 400
         assert web.post(url + "/1/revise", json={"pins": [{**pin, "x": 1.5}]}).status_code == 422
         assert web.post(url + "/1/revise", json={"pins": [{**pin, "screen": "Nope"}]}).status_code == 400
+        assert web.post(url + "/1/revise", json={"text": "x", "screen": "Nope"}).status_code == 400
         got = web.post(url + "/1/revise", json={"pins": [pin]}).json()
         item = got["candidates"]["items"][0]
         assert item["state"] == "revise" and item["from"] == "c1" and launch.call_count == 3

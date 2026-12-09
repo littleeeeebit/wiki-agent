@@ -22,7 +22,8 @@ LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree.
                   "composition and return ui-candidate metadata. Write in English.\n\n" + ui_improve.GUIDES)
 
 
-def mockup_blocks(said: str, target_names: list[str], previous: dict[str, str] | None = None) -> dict[str, str]:
+def mockup_blocks(said: str, target_names: list[str], previous: dict[str, str] | None = None,
+                  *, partial: bool = False) -> dict[str, str]:
     out = {}
     for kind, raw_name, body in re.findall(r"```(ui-mockup|ui-patch)(?::([^\r\n]*))?\s*\r?\n(.*?)```", said, re.S):
         name = raw_name.strip() or (target_names[0] if len(target_names) == 1 else "")
@@ -42,7 +43,10 @@ def mockup_blocks(said: str, target_names: list[str], previous: dict[str, str] |
         if not re.search(r"<(?:html\b|!doctype\b|body\b)", html, re.I):
             raise ValueError(f"Missing HTML document for {name}")
         out[name] = html
-    if set(out) != set(target_names):
+    if partial:
+        if not out:
+            raise ValueError("Missing ui-mockup blocks: " + ", ".join(target_names))
+    elif set(out) != set(target_names):
         raise ValueError("Missing ui-mockup blocks: " + ", ".join(n for n in target_names if n not in out))
     return out
 
@@ -85,21 +89,33 @@ def read_mockups(item: dict) -> dict[str, str]:
     return {name: Path(path).read_text(encoding="utf-8") for name, path in paths.items()}
 
 
-def source_text(repo: Path, run: dict, item: dict) -> str:
+def source_text(repo: Path, run: dict, item: dict, screens: list[str] | None = None) -> str:
     if html := read_mockups(item):
+        if screens is not None:
+            wanted = set(screens)
+            html = {name: text for name, text in html.items() if name in wanted}
         return "\n\n".join(f"Screen {name}:\n```html\n{text[:ui_refine.DIFF]}\n```" for name, text in html.items())
     return refactor.git(repo, "diff", run["base"], item["commit"])[:ui_refine.DIFF] if item.get("commit") else ""
 
 
 def selected(screens: list[dict], item: dict) -> list[dict]:
     request = item.get("request") or {}
-    points = [*request.get("pins", []), *request.get("targets", [])]
-    if request.get("scope") == "all" or request.get("take") is not None:
+    if request.get("scope") == "all" or not screens:
         return screens
+    valid = {s["name"] for s in screens}
+    default_screen = request.get("screen") if request.get("screen") in valid else screens[0]["name"]
+    points = [*request.get("pins", []), *request.get("targets", [])]
+    take = request.get("take")
+    if take is not None:
+        take_screen = take.get("screen") or request.get("screen") or ""
+        if take_screen not in valid:
+            return screens
+        names = {p.get("screen") or default_screen for p in points} | {take_screen}
+        return [s for s in screens if s["name"] in names] or screens
     if points:
-        names = {p.get("screen") or request.get("screen") or screens[0]["name"] for p in points}
-        return [s for s in screens if s["name"] in names]
-    if request.get("screen") in {s["name"] for s in screens}:
+        names = {p.get("screen") or default_screen for p in points}
+        return [s for s in screens if s["name"] in names] or screens
+    if request.get("screen") in valid:
         return [s for s in screens if s["name"] == request["screen"]]
     return screens
 
@@ -115,6 +131,8 @@ def revised(text: str, screens: list[dict], item: dict) -> str:
     instruction = ("Return either ui-patch or ui-mockup fences for the requested screens. " if request.get("deep") or request.get("take") else
                    "Return ONLY localized ui-patch:<ScreenName> JSON arrays with minimal changed hunks; "
                    "do not reprint full HTML unless over 50% of its structure changes. ")
+    if len(screens) > 1:
+        instruction += "Return fences only for screens that actually change, and omit unchanged screens. "
     return text + "\n\n" + "\n\n".join(
         f"Current screen `{s['name']}`:\n```html\n{html[s['name']]}\n```" for s in screens) + "\n\n" + instruction + PATCH
 
@@ -129,7 +147,7 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
         ids = {str(a["id"]) for screen in screens for a in ui_actions.of(screen)}
         marks = {key: mark for key, mark in marks.items() if key in ids}
     def shape(said):
-        html = mockup_blocks(said, names, previous)
+        html = mockup_blocks(said, names, previous, partial=previous is not None)
         try:
             value = json.loads(refactor.block("ui-candidate", said))
         except refactor.Stop as exc:
@@ -287,19 +305,22 @@ def built(w, run: dict) -> dict:
                     folder.mkdir(parents=True, exist_ok=True)
                     latest, item = c.put(child, latest, item, request={**request, "drawn": c.drawn(child, screens, item, folder)})
                     request = item["request"]
-                images = tuple(map(Path, [*(request.get("drawn") or ()), *((request.get("take") or {}).get("shots") or ())]))
+                images = tuple(map(Path, [*(request.get("drawn") or ()), *((request.get("take") or {}).get("shots") or ())]))[:ui_improve.MAX_IMAGES]
                 task, tools = c.revise_text(latest, targets, item, kept), ""
             else:
                 earlier = c.before(latest, item)
                 task = c.build_text(latest, targets, item, kept, earlier)
                 images, tools = c.shown(targets, item, earlier), "Read,Glob,Grep"
             value = generated(child, latest, item, targets, task, path, images, tools)
-            html = {**read_mockups(item), **value.pop("html")}
-            if len(targets) < len(screens):
-                ids = {a["id"] for screen in targets for a in ui_actions.of(screen)}
-                value["folded"] = [f for f in item.get("folded") or [] if f["action"] not in ids] + value.get("folded", [])
+            changed_html = value.pop("html")
+            changed_targets = [s for s in targets if s["name"] in changed_html]
+            html = {**read_mockups(item), **changed_html}
+            if len(changed_targets) < len(screens):
+                ids = {a["id"] for screen in changed_targets for a in ui_actions.of(screen)}
+                value["folded"] = [f for f in item.get("folded") or [] if f["action"] not in ids] + [
+                    f for f in value.get("folded", []) if f["action"] in ids]
                 value["answers"] = sorted(set(item.get("answers") or []) | set(value["answers"]))
-            save_round(child, latest, {**item, **value}, html, targets)
+            save_round(child, latest, {**item, **value}, html, changed_targets)
         finally:
             w.collect(child)
             try:
