@@ -354,7 +354,7 @@ class ChatSession(AntigravitySession):
         """Sources through the server's read tools only: no shell, connectors or
         edits. Research (`searching`) keeps Codex's own web search on as well."""
         return (self.app and not self.write and self.verification is None
-                and set(self.tools.split(",")) in (SOURCE_TOOLS, SOURCE_TOOLS | WEB_TOOLS))
+                and (not self.tools or set(self.tools.split(",")) in (SOURCE_TOOLS, SOURCE_TOOLS | WEB_TOOLS)))
 
     @property
     def searching(self) -> bool:
@@ -451,7 +451,7 @@ class ChatSession(AntigravitySession):
             elif self.searching:
                 cmd += ["-c", 'web_search="live"']
             self.model_name = self.model.removeprefix("codex:")
-            skills = skill_config(self.repo, self._env)
+            skills = skill_config(self.repo, self._env) if self.tools else ""
             if skills:
                 cmd += ["-c", skills]
             cmd += ["-c", 'service_tier="fast"' if self.fast else 'service_tier="default"']
@@ -604,13 +604,13 @@ class ChatSession(AntigravitySession):
                 raise ValueError("리뷰 셀에서 차단할 MCP 서버 이름을 확인할 수 없다")
             params["config"] = {f"mcp_servers.{name}.enabled": False
                                 for name in config.get("mcp_servers", {})}
-            if self.source_only:
+            if self.source_only and self.tools:
                 params["developerInstructions"] = self.system + (
                     "\nUse repo_read, repo_glob and repo_grep for source inspection, and pr_diff for the whole "
                     "PR diff when the instruction shortened a file's. Shell, connectors and "
                     "permission requests are unavailable. The server supplies the diff and executes checks; "
                     "never request escalated permissions or claim unexecuted tests passed.")
-            else:
+            elif self.verification is not None:
                 params["config"].update({"sandbox_workspace_write.writable_roots": [str(self.verification)],
                                          "sandbox_workspace_write.network_access": True})
         result = None
@@ -623,7 +623,7 @@ class ChatSession(AntigravitySession):
                     raise
                 self._lost = self._resume
         if result is None:
-            if self.source_only:
+            if self.source_only and self.tools:
                 params["dynamicTools"] = read_tools.SPECS
             result = self._call("thread/start", params)
         self.session_id = result["thread"]["id"]
@@ -812,7 +812,7 @@ class ChatSession(AntigravitySession):
             self._send(reply(False))
             return Event("tool", "검증 범위를 벗어난 권한 요청은 허용하지 않는다.",
                          {"tool": method, "answer": "deny", "by": "verification"})
-        if method == "item/tool/call" and self.source_only:
+        if method == "item/tool/call" and self.source_only and self.tools:
             tool = params.get("tool", "")
             try:
                 output, success = read_tools.call(self.repo, tool, params.get("arguments"), self.evidence), True

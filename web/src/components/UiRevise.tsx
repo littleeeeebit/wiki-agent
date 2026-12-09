@@ -35,15 +35,22 @@ export function PinBoard({ src, alt, side, width, screen, pins, onPin, onMenu }:
 
 /** The next round's request: the right-clicked elements' rows, each pin's note, the whole request, and the button
  * that sends them. */
-export function RevisionForm({ pins, setPins, working, onSend, rows, extra = false, next }: {
-  pins: Pin[]; setPins: (pins: Pin[]) => void; working: boolean; onSend: (text: string) => void
+export function RevisionForm({ pins, setPins, working, onSend, rows, extra = false, next, many }: {
+  pins: Pin[]; setPins: (pins: Pin[]) => void; working: boolean; onSend: (text: string, scope: 'current' | 'all', deep: boolean) => void
   rows?: ReactNode; extra?: boolean   // the right-clicked elements' rows, and whether there are any
   next: number   // the round this request makes
+  many: boolean
 }) {
   const [text, setText] = useState('')
+  const [scope, setScope] = useState<'current' | 'all'>('current')
+  const [deep, setDeep] = useState(false)
   return <div className="space-y-3">
     <div className="font-heading text-[13.5px] font-semibold">{next}회차 요청</div>
     {rows}
+    {many && <label className="block">범위 <select value={scope} disabled={working} onChange={(e) => setScope(e.target.value as 'current' | 'all')}>
+      <option value="current">이 화면만</option><option value="all">모든 화면 함께</option></select></label>}
+    <label className="block">깊이 <select value={String(deep)} disabled={working} onChange={(e) => setDeep(e.target.value === 'true')}>
+      <option value="false">빠른 다듬기</option><option value="true">깊게 다시 짜기</option></select></label>
     {pins.length > 0 && <ol className="space-y-1">{pins.map((p, n) => <li key={n} className="flex items-center gap-2">
       <span title={`${p.screen ? `${p.screen} · ` : ''}${p.side === 'before' ? '전' : '후'} · ${p.width}px`}
         className="flex size-6 shrink-0 items-center justify-center rounded-full border-2 border-white bg-destructive text-[11.5px] font-bold text-white">{n + 1}</span>
@@ -56,6 +63,6 @@ export function RevisionForm({ pins, setPins, working, onSend, rows, extra = fal
       <textarea value={text} rows={3} disabled={working} onChange={(e) => setText(e.target.value)}
         className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 text-foreground" /></label>
     <div className="flex justify-end"><Btn tone="primary" disabled={working || (!text.trim() && !pins.length && !extra)}
-      onClick={() => { onSend(text); setText('') }}>{next}회차 만들기</Btn></div>
+      onClick={() => { onSend(text, scope, deep); setText('') }}>{next}회차 만들기</Btn></div>
   </div>
 }

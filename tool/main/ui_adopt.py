@@ -124,6 +124,8 @@ def adopt(rid: str, cid: int) -> dict:
     """The candidate as an ordinary task, started now; its branch goes, the task's holds its commits."""
 
     repo = current_repo()
+    from . import ui_sessions
+    ui_sessions.invalidate(repo.name, rid, cid)
     run, item = owned(repo, rid, cid)
     if item.get("variants"):
         raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 적용한다")
@@ -167,6 +169,8 @@ def restore(rid: str, cid: int, body: Back) -> dict:
     """Back to an earlier round of this base, as the candidate's next round."""
 
     repo = current_repo()
+    from . import ui_sessions
+    ui_sessions.invalidate(repo.name, rid, cid)
     owned(repo, rid, cid)
     with ui_improve._files:
         run, item = ui_candidates.finished(repo, rid, cid)
@@ -194,6 +198,8 @@ def drop(rid: str, cid: int) -> dict:
     """A candidate set aside: its branch goes; its record and pictures stay."""
 
     repo = current_repo()
+    from . import ui_sessions
+    ui_sessions.invalidate(repo.name, rid, cid)
     ui_live.stop(rid, cid)   # its worktree holds the branch
     with ui_improve._files:
         run, item = ui_candidates.finished(repo, rid, cid)

@@ -173,9 +173,9 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
               핀 {item.request.pins.length} · 대상 {item.request.targets?.length ?? 0}</div>}</div>}
           <Making item={item} since={run.live?.since} />
           {item.state === 'repair' && !!item.problems?.length && <ProblemNote problems={item.problems} className="text-wait" />}
-        </> : pinning && !variantBusy ? <RevisionForm key={`${item.id}-${at}-${picked}`} pins={pins} setPins={setPins} working={working} next={next}
+        </> : pinning && !variantBusy ? <RevisionForm key={`${item.id}-${at}-${picked}`} pins={pins} setPins={setPins} working={working} next={next} many={many}
           extra={targets.length > 0} rows={<TargetRows targets={targets} setTargets={setTargets} working={working} />}
-          onSend={(text) => { act('revise', { text, pins, targets }); setPins([]); setTargets([]) }} />
+          onSend={(text, scope, deep) => { act('revise', { text, pins, targets, screen: screen.name, scope, deep }); setPins([]); setTargets([]) }} />
           : <p className="text-muted-foreground">{round ? `${round.n}회차를 보는 중` : `후보 ${letter(item.id)} · ${t(named(item))}`}</p>}
         {open && done && <div className="space-y-2 border-t border-border pt-4">
           {!hasMockup && !live && <Btn className="w-full justify-center" disabled={working} onClick={() => onLive(true)}>실시간 화면에서 고치기</Btn>}

@@ -270,7 +270,8 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
                                                               else "(only the pins)"))
             + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
             + ui_refine.targeted(request) + ui_refine.taken(request)
-            + "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens_of(run) if item.get("mockups") else screens)
+            + ("" if item.get("mockups") and not request.get("take") and not request.get("deep") else
+               "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens_of(run) if item.get("mockups") else screens))
             + "\n\n" + held_each(kept, run, screens) + "\n\nChange the source in this worktree to do what they asked. "
             + BLOCK)
     if item.get("mockups"):
@@ -409,17 +410,16 @@ def drawn(w: ui_improve.Worker, screens: list[dict], item: dict, folder: Path) -
     """Each picture the person pinned, with its pins drawn on it as numbered dots, in `folder`. A pin names its
     screen; one from before several screens were picked is on the first."""
 
-    from playwright.sync_api import sync_playwright
+    from . import ui_browser
 
     first = screens[0]["name"]
     pins = [(n, {**p, "screen": p.get("screen") or first}) for n, p in enumerate(item["request"]["pins"], 1)]
     pictures = list(dict.fromkeys((p["screen"], p["side"], p["width"]) for _, p in pins))
     before, after = {s["name"]: s["shots"] for s in screens}, {k: v["shots"] for k, v in views(item, screens).items()}
     out = []
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
+    def capture(browser):
+        page = browser.new_page()
         try:
-            page = browser.new_page()
             for n_picture, (name, side, width) in enumerate(pictures):
                 w.phase = f"pins {name} {side} {width}"
                 src = Path((before if side == "before" else after)[name][str(width)])
@@ -437,7 +437,8 @@ def drawn(w: ui_improve.Worker, screens: list[dict], item: dict, folder: Path) -
                 page.locator("div").screenshot(path=str(picture))
                 out.append(str(picture))
         finally:
-            browser.close()
+            page.close()
+    ui_browser.run(capture)
     return out
 
 
@@ -643,6 +644,9 @@ class Revision(BaseModel):
     pins: list[Pin] = []
     targets: list[ui_refine.Target] = []   # elements right-clicked on the after picture or the live frame
     take: ui_refine.Take | None = None   # one part of another candidate, brought into this one
+    screen: str = ""
+    scope: Literal["current", "all"] = "current"
+    deep: bool = False
 
 
 def stale(repo: Path, run: dict, item: dict) -> None:
@@ -787,6 +791,7 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
             raise HTTPException(400, "핀은 찍은 폭의 그림 위에 있어야 한다")
         request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins],
                    "targets": ui_refine.targets_of(body.targets, run),
+                   "screen": body.screen, "scope": body.scope, "deep": body.deep,
                    **({"take": ui_refine.take_of(body.take, repo, run, cid)} if body.take else {})}
         item = {**item, "state": "revise", "from": item.get("commit"), "request": request, "problems": []}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={

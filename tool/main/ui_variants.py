@@ -11,8 +11,10 @@ kept record like any other. The others are given up.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -88,6 +90,37 @@ def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dic
     return ui_candidates.put(w, run, item, state="done", variants={**v, "items": made, "shown": 1})
 
 
+def parse_batched_variants(said: str, original: str, screen: dict, run: dict) -> list[dict]:
+    from . import ui_mockups
+
+    try:
+        values = json.loads(refactor.block("ui-variants", said))
+    except (refactor.Stop, ValueError):
+        return []
+    if not isinstance(values, list):
+        return []
+    marks = run["candidates"].get("marks")
+    if marks is not None:
+        ids = {str(a["id"]) for a in ui_actions.of(screen)}
+        marks = {key: value for key, value in marks.items() if key in ids}
+    out, seen = [], {original}
+    for value in values:
+        try:
+            k = value["k"]
+            if type(k) is not int or k not in range(1, COUNT + 1) or any(v["k"] == k for v in out):
+                continue
+            patches = value.get("patches")
+            html = ui_mockups.apply_patch(original, patches, screen["name"]) if isinstance(patches, list) and patches else value["html"]
+            if not isinstance(html, str) or html in seen or not re.search(r"<(?:html\b|!doctype\b|body\b)", html, re.I):
+                continue
+            meta = ui_candidates.candidate_shape(value, ui_candidates.counted(ui_candidates.screens_of(run)), marks)
+            out.append({"k": k, "html": html, **meta})
+            seen.add(html)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
 def mockup_variants(w, run: dict, item: dict, path: Path) -> tuple[dict, dict]:
     from . import ui_mockups
 
@@ -97,22 +130,53 @@ def mockup_variants(w, run: dict, item: dict, path: Path) -> tuple[dict, dict]:
     original, made = current[screen["name"]], list(v["items"])
     folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / "variants"
     folder.mkdir(parents=True, exist_ok=True)
-    for k in range(len(made) + 1, COUNT + 1):
-        task = ui_mockups.revised(variant_text(run, screen, item, {}, k, made).replace(
-            "in the source of this worktree", "in the HTML mockup"), [screen], item)
-        earlier = [Path(m["mockup"]).read_text(encoding="utf-8") for m in made]
-        for _ in range(2):
-            value = ui_mockups.generated(w, run, item, [screen], task, path)
-            html = value.pop("html")[screen["name"]]
-            if html != original and html not in earlier:
-                break
-            task += "\nThe HTML was identical to the original or another variant. Make a distinct change.\n"
-        else:
-            raise refactor.Stop("variant", f"변형 {k}이 달라지지 않았다 — [재개] 하면 다시 만든다")
+    def save(value):
+        nonlocal run, item
+        k, html = value.pop("k"), value.pop("html")
         file = folder / f"{k}.html"
         file.write_text(html, encoding="utf-8")
         made.append({"k": k, "mockup": str(file), "mockups": {**item["mockups"], screen["name"]: str(file)}, **value})
+        made.sort(key=lambda x: x["k"])
         run, item = ui_candidates.put(w, run, item, variants={**v, "items": made})
+
+    if not made:
+        from . import ui_sessions
+        task = variant_text(run, screen, item, {}, 1, []).replace("in the source of this worktree", "in the HTML mockup")
+        task += ("\nReturn one ui-variants JSON fence containing three distinct items, k 1, 2 and 3: "
+                 "restrained, balanced and bold. Each has label, summary, answers, folded and patches "
+                 "(an array of target and replacement), or html only if necessary.\n")
+        task += f"\nCurrent screen `{screen['name']}`:\n```html\n{original}\n```"
+        effort = ui_sessions.refine_effort(run["role"], deep=v.get("deep", False))
+        said = refactor.turn(w, run, task, ui_candidates.BUILDER, path, write=False, tools="", effort=effort,
+                             isolated=True, git_check=False, session_key=(w.repo.name, w.rid, item["id"]))
+        for value in parse_batched_variants(said, original, screen, run):
+            save(value)
+
+    def generate(k):
+        child = w.child(run)
+        task = ui_mockups.revised(variant_text(run, screen, item, {}, k, made).replace(
+            "in the source of this worktree", "in the HTML mockup"), [screen], item) + (
+                f"\nUse style direction {k}: " + ("restrained", "balanced", "bold")[k - 1])
+        earlier = [Path(m["mockup"]).read_text(encoding="utf-8") for m in made]
+        try:
+            for _ in range(2):
+                value = ui_mockups.generated(child, run, item, [screen], task, path)
+                html = value.pop("html")[screen["name"]]
+                if html != original and html not in earlier:
+                    return {"k": k, "html": html, **value}
+                task += "\nThe HTML was identical to the original or another variant. Make a distinct change.\n"
+            raise refactor.Stop("variant", f"변형 {k}이 달라지지 않았다 — [재개] 하면 다시 만든다")
+        finally:
+            w.collect(child)
+
+    missing = [k for k in range(1, COUNT + 1) if not any(m["k"] == k for m in made)]
+    with ThreadPoolExecutor(max_workers=COUNT) as pool:
+        futures = [pool.submit(generate, k) for k in missing]
+        for future in as_completed(futures):
+            value = future.result()
+            if value["html"] in [Path(m["mockup"]).read_text(encoding="utf-8") for m in made]:
+                value = generate(value["k"])
+            save(value)
     return ui_candidates.put(w, run, item, state="done", variants={**v, "items": made, "shown": 1})
 
 
@@ -136,6 +200,7 @@ class Ask(BaseModel):
     move: str
     text: str = Field(default="", max_length=600)
     screen: str = ""   # the picked screen the element is on; empty is the first
+    deep: bool = False
 
 
 def picked(repo: Path, rid: str, cid: int) -> tuple[dict, dict, Path]:
@@ -171,7 +236,7 @@ def ask(rid: str, cid: int, body: Ask) -> dict:
         if body.screen and body.screen not in ui_improve.picked(run):
             raise HTTPException(400, "고른 화면 위의 요소만 바꾼다")
         variants = {"element": body.element.model_dump(), "move": body.move, "text": body.text.strip(), "items": [],
-                    "shown": None, "screen": body.screen or ui_candidates.screens_of(run)[0]["name"]}
+                    "shown": None, "screen": body.screen or ui_candidates.screens_of(run)[0]["name"], "deep": body.deep}
         item = {**item, "state": "variants", "variants": variants, "problems": []}
         c = run["candidates"]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={

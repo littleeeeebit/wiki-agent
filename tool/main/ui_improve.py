@@ -452,8 +452,9 @@ def dropped(repo: Path, path: Path) -> None:
 def removed(repo: Path, rid: str) -> None:
     """The run's worktrees, the base commit's and any candidate's; a candidate's branch stays."""
 
-    from . import ui_live   # it reads this module's records
+    from . import ui_live, ui_sessions   # it reads this module's records
 
+    ui_sessions.invalidate(repo.name, rid)
     ui_live.stop(rid)
     for path in [place(repo, rid), *worktree_home(repo).glob(f"ui-cand-{rid}-*"),
                  *worktree_home(repo).glob(f"ui-mock-{rid}-*")]:
@@ -472,10 +473,13 @@ def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: 
         return shape(said if whole else refactor.fenced(tag, said))
     except ValueError as exc:
         if whole:
-            again = text + f"\n\nYour previous output was invalid: {exc}. Return all HTML/patch fences and metadata.\n" + said
+            again = text + f"\n\nYour previous output was invalid: {exc}. Return all HTML/patch fences and metadata.\n" + (said[:2000] if len(said) > 4000 else said)
         else:
             again = refactor_survey.REPAIR.format(tag=tag, reason=exc, block=refactor.block(tag, said))
     w.phase = f"{phase}:repair"
+    if "effort" in write:
+        from .ui_sessions import refine_effort
+        write["effort"] = refine_effort(run["role"])
     said = refactor.turn(w, run, again, system, path, images, **write)
     return shape(said if whole else refactor.fenced(tag, said))
 
@@ -626,7 +630,14 @@ def launch(repo: Path, run: dict) -> None:
 
 
 def close_all(wait: bool = True) -> list[threading.Thread]:
-    return refactor.closed(_workers, wait)
+    from . import ui_browser, ui_sessions
+
+    workers = refactor.closed(_workers, wait)
+    ui_sessions.close_all()
+    browser = ui_browser.close(wait)
+    if not wait and browser:
+        workers.append(browser)
+    return workers
 
 
 def recover() -> None:
@@ -748,12 +759,15 @@ def cancel(rid: str) -> dict:
     """Stops a running run where it is, or ends one waiting on its profile; the worktree goes either way."""
 
     repo = current_repo()
+    from . import ui_sessions
     run = mine(repo, rid)
     with _lock:
         w = _workers.get((repo.name, rid))
     if w:
         w.cancel()   # its worker removes the worktree once the turn or the app has let go of it
+        ui_sessions.invalidate(repo.name, rid)
         return run
+    ui_sessions.invalidate(repo.name, rid)
     if run["state"] == "waiting":
         update(repo.name, rid, state="stopped",
                stopped={"reason": "cancelled", "ts": time.time(), "detail": ASKED.get(run["phase"], "프로필 확인") + " 전에 멈췄다"})
