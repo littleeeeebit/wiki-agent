@@ -176,7 +176,7 @@ def test_installed_worker_excludes_inherited_connectors(tmp_path, monkeypatch, e
         def observed(policy, request, peer, port):
             response = execute(policy, request, peer, port)
             if request.get("method") == "tools/list":
-                assert {tool["name"] for tool in response["result"]["tools"]} == {"repo_read", "pr_diff"}
+                assert {tool["name"] for tool in response["result"]["tools"]} == {"repo_read", "repo_read_image", "pr_diff"}
                 listed.set()
                 if executor_fails:
                     raise ValueError("Fixture executor unavailable")

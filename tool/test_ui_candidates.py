@@ -537,13 +537,18 @@ def test_unmarked_mockup_adoption_validates_the_complete_kept_contract(mockup_ru
         assert block["goal"].startswith("Port the approved") and len(block["out"]) == 3
         assert all(d["what"].strip() for d in block["decisions"])
         if baseline == "present":
-            assert "save-order" in block["goal"] and "/terms" in block["decisions"][-1]["what"]
+            decisions = "\n".join(d["what"] for d in block["decisions"])
+            assert "save-order" in decisions and "/terms" in decisions
+            assert "save-order" not in block["goal"] and "action contract in decisions" in block["goal"]
+            original = ui_candidates.held_each({"Home": {"buttons": [["save-order", True]],
+                                                          "links": [["/terms", True]]}}, run, ui_candidates.screens_of(run))
+            assert " ".join(original.split()) == " ".join(" ".join(d["what"] for d in block["decisions"][2:]).split())
         return fields(repo, block, gate, **options)
     with patch.object(ui_adopt.specs, "fields", side_effect=validated) as validator:
         result = ui_adopt.landing_mockup(repo, run, run["candidates"]["items"][0], ["approved.html"])("gate")
     assert validator.call_count == 1 and validator.call_args.kwargs == {"strict": False}
     assert all(d["what"].strip() for d in result["decisions"])
-    assert len(result["decisions"]) == (3 if baseline == "present" else 2)
+    assert len(result["decisions"]) > 2 if baseline == "present" else len(result["decisions"]) == 2
 
 
 def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mockup_run, monkeypatch):

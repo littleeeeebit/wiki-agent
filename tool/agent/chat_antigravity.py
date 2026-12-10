@@ -34,13 +34,13 @@ class AntigravitySession:
         policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence,
                                     bypass=self.bypass, web=self._web, runtime=runtime,
                                     command_env=self._coding_env if self.write and not self.verification else self._env,
-                                    results=self.results,
+                                    results=self.results, read_roots=self.read_roots,
                                     report=lambda event: self._events.put({"type": "__agy_tool__",
                                                                          "grant": policy.server, "event": event}))
         self._agy_policy = policy
         return self._agy_policy
 
-    def _agy_instructions(self, server: str = "") -> str:
+    def _agy_boundary(self, server: str = "") -> str:
         tools = set(self.tools.split(",")) if self.tools else set()
         mcp_names = [name for name, req in antigravity.READ_GRANTS.items() if req in tools]
         mcp_names += [name for name, (req, _) in antigravity.WEB_GRANTS.items() if req in tools]
@@ -75,7 +75,13 @@ class AntigravitySession:
                 "No tools are granted for this turn. Answer directly from the prompt and any attached images "
                 "without calling any tools."
             )
-        return (self.system + self.asking + tool_note).strip()
+        if self.read_roots and "Read" in tools:
+            tool_note += ("\nRead-only reference folders: " + ", ".join(str(p) for p in self.read_roots)
+                          + ". Use repo_read for text and repo_read_image for screenshots in these folders.")
+        return tool_note.strip()
+
+    def _agy_instructions(self, server: str = "") -> str:
+        return "\n\n".join(p for p in (self._agy_boundary(server), self.system, self.asking) if p).strip()
 
     @contextmanager
     def _antigravity_worker(self, *, images=False, check_wiring: bool = True, instructions: str = "",
@@ -89,12 +95,13 @@ class AntigravitySession:
         if deepseek.provider(self.model) != "agy":
             raise ValueError("Gemini 모델을 선택하세요")
         effective_resume = self._resume if resume_id is None else (resume_id or None)
+        launch_instructions = "" if instructions == "__managed__" else instructions
         with ExitStack() as stack:
-            if check_wiring and not instructions and resume_id is None and on_close is None:
+            if check_wiring and not launch_instructions and resume_id is None and on_close is None:
                 inputs = stack.enter_context(launch_inputs(self.repo))
             else:
                 inputs = stack.enter_context(launch_inputs(
-                    self.repo, check_wiring=check_wiring, instructions=instructions,
+                    self.repo, check_wiring=check_wiring, instructions=launch_instructions,
                     resume_id=effective_resume, on_close=on_close))
             leases, token, sid, job_name, job, binary, runtime, env, profile, guard = inputs
             with self._halting:
@@ -118,9 +125,11 @@ class AntigravitySession:
             hook_file.write_text(json.dumps(wiring), encoding="utf-8")
             global_hook_file.write_text(json.dumps(wiring), encoding="utf-8")
             agents_doc = runtime / "AGENTS.md"
-            if instructions:
-                final_instructions = self._agy_instructions(policy.server) if instructions == "__managed__" else instructions
-                agents_doc.write_text(final_instructions, encoding="utf-8")
+            if instructions == "__managed__":
+                final_instructions = self._agy_instructions(policy.server)
+                agents_doc.write_text(self._agy_boundary(policy.server), encoding="utf-8")
+            else:
+                final_instructions = instructions
             objects = leases.traversal_inputs([binary, runtime], token)
             pinned_readonly = [binary, guard.parent, guard, hook_file.parent, hook_file, global_hook_file]
             if agents_doc.is_file():
@@ -145,7 +154,8 @@ class AntigravitySession:
             streams = stack.enter_context(worker_session(leases.win, token, sid, job, binary, runtime, env, policy,
                                                         stop, guard_argv, guard_image))
             session = Session(streams)
-            session.open(runtime, endpoint, self.model.removeprefix("agy:"), resume=effective_resume, images=images)
+            session.open(runtime, endpoint, self.model.removeprefix("agy:"), resume=effective_resume, images=images,
+                         instructions=final_instructions if instructions else "")
             if not policy.bound:
                 raise RuntimeError("Gemini 워커가 세션 권한에 연결되지 않았습니다")
             if self.tools:

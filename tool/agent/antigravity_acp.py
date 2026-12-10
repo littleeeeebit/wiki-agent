@@ -26,6 +26,7 @@ class Session:
         self.available = set()
         self.options = None
         self.images = False
+        self._pending_instructions = ""
 
         def read():
             try:
@@ -99,7 +100,7 @@ class Session:
             return reply["result"]
         raise TimeoutError(f"Gemini ACP {method} 응답 시간이 초과됐습니다")
 
-    def open(self, cwd, endpoint, selected, *, resume=None, images=False):
+    def open(self, cwd, endpoint, selected, *, resume=None, images=False, instructions=""):
         init = self._call("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, time.monotonic() + 20)
         if type(init.get("protocolVersion")) is not int or init["protocolVersion"] != 1:
             raise ValueError("Gemini ACP 프로토콜 버전이 다릅니다")
@@ -108,6 +109,14 @@ class Session:
         if images and not self.images:
             raise ValueError("선택한 Gemini 세션이 필요한 이미지 입력을 지원하지 않습니다")
         params = {"cwd": str(cwd), "mcpServers": [endpoint]}
+        if instructions:
+            meta = capabilities.get("_meta")
+            vendor = meta.get("antigravity") if isinstance(meta, dict) else None
+            system_prompt = vendor.get("systemPrompt") if isinstance(vendor, dict) else None
+            if isinstance(system_prompt, dict) and system_prompt.get("append") is True:
+                params["_meta"] = {"antigravity": {"systemPrompt": {"append": instructions}}}
+            else:
+                self._pending_instructions = instructions
         if resume:
             if capabilities.get("loadSession") is not True:
                 raise ValueError("Gemini ACP 세션이 이전 대화 재개를 지원하지 않습니다")
@@ -174,6 +183,8 @@ class Session:
                     raise ValueError(f"지원하지 않는 이미지 형식입니다: {path.suffix}")
                 blocks.append({"type": "image", "mimeType": mime,
                                "data": base64.b64encode(path.read_bytes()).decode("ascii")})
+        if self._pending_instructions:
+            text = self._pending_instructions + "\n\n" + text
         blocks.append({"type": "text", "text": text})
         self.number += 1
         rid = self.number
@@ -216,6 +227,7 @@ class Session:
             result = reply.get("result")
             if not isinstance(result, dict):
                 raise RuntimeError("Gemini ACP session/prompt 응답 형식이 올바르지 않습니다")
+            self._pending_instructions = ""
             return result
 
     def close(self):

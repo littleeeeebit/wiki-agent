@@ -236,11 +236,15 @@ def _checkout_name(repo: Path) -> str:
     return "checkout"
 
 
-def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn):
+def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=()):
     if not win.unelevated():
         raise ValueError("일반 사용자 권한으로 코딩 명령을 실행하세요")
     permit()
     repo = repo.resolve(strict=True)
+    resolved_roots = tuple(Path(p).resolve(strict=True) for p in read_roots)
+    if any(r == repo or r in repo.parents for r in resolved_roots):
+        raise ValueError("읽기 전용 참조 폴더는 작업 폴더와 겹칠 수 없습니다")
+    protected_rel = tuple(r.relative_to(repo) for r in resolved_roots if repo in r.parents)
     operations = antigravity_git.operation(command)
     if operations and not (repo / ".git").exists():
         raise ValueError("Git 저장소에서 실행하세요")
@@ -280,9 +284,9 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
             index = Path(real_index.stdout.decode().strip())
             baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index))
-        before = workspace.inventory(win, repo, destination=tree, permit=heartbeat)
+        before = workspace.inventory(win, repo, destination=tree, permit=heartbeat, exclude_roots=protected_rel)
         relative = cwd.relative_to(repo)
-        if workspace.private(relative):
+        if workspace.private(relative) or any(relative == ex or ex in relative.parents for ex in protected_rel):
             raise ValueError("보호된 폴더를 작업 디렉터리로 사용할 수 없습니다")
         for folder in [*reversed(relative.parents), relative]:
             if folder.parts and folder not in before:
@@ -350,6 +354,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                     dot_git.unlink()
             except OSError:
                 pass
-        after = workspace.inventory(win, tree, permit=heartbeat, output=True, git_repo=repo, previous=before)
-        workspace.publish(win, repo, tree, before, after, permit)
+        after = workspace.inventory(win, tree, permit=heartbeat, output=True, git_repo=repo, previous=before,
+                                    exclude_roots=protected_rel)
+        workspace.publish(win, repo, tree, before, after, permit, exclude_roots=protected_rel)
         return code, output

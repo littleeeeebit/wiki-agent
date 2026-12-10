@@ -510,6 +510,9 @@ def cell(spec: dict, path: Path) -> ChatSession:
     A spec's reviewer overrides settings. Ordinary review uses read tools;
     Cloud verification additionally gets execution and artifact tools."""
 
+    from . import ui_adopt
+
+    read_roots = (adopted,) if (adopted := ui_adopt.adopted_dir(spec)) else ()
     key = (spec["repo"], spec["pr"]["number"])
     verify_dir = folder(*key) / "verification" / spec["pr"]["head"] if verification.cloud(spec) else None
     tools_profile = CLOUD_PROFILE if verify_dir is not None else READ_PROFILE
@@ -541,6 +544,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
         chat = _cells.get(key)
     if (chat is not None and deepseek.of(chat) == deepseek.provider(model)
             and getattr(chat, "verification", None) == verify_dir
+            and getattr(chat, "read_roots", ()) == read_roots
             and all(chat._env.get(k) == v for k, v in env.items())):
         chat.reconfigure(model, effort)
         return chat
@@ -561,6 +565,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
         pass
     chat = ChatSession(path, tools=CLOUD_TOOLS if verify_dir is not None else REVIEW_TOOLS,
                        system=context + "\n" + PROMPT, model=model, effort=effort,
+                       **({"read_roots": read_roots} if read_roots else {}),
                        **({"verification": verify_dir, "env": env} if verify_dir is not None else {}))
     try:
         saved = json.loads((folder(*key) / "session.json").read_text(encoding="utf-8"))

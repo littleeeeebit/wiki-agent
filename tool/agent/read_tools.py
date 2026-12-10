@@ -4,6 +4,7 @@ import fnmatch
 import hashlib
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 from common import is_junction
@@ -15,9 +16,13 @@ PROFILE = "repo-read-v2"
 # the source tree. Lines are wrapped at WRAP so every one is readable whole.
 DIFF = "wiki-review/pr.diff"
 WRAP = 2_000
+IMAGE_BYTES = 2_500_000
+IMAGE_SPEC = {"name": "repo_read_image", "description": "Inspect an image inside the granted read scope.",
+              "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}},
+                              "required": ["path"], "additionalProperties": False}}
 SPECS = []
 for name, description, properties, required in (
-    ("repo_read", "Read a tracked UTF-8 source file, with numbered lines. No shell or private files.",
+    ("repo_read", "Read a UTF-8 text file in the repo or granted read-only reference folders, with numbered lines (not binary/image files). No shell or private files.",
      {"path": {"type": "string"}, "offset": {"type": "integer", "minimum": 1},
       "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, ["path"]),
     ("repo_glob", "List tracked source paths matching a glob; * matches across directories.",
@@ -84,31 +89,55 @@ def numbered(content: list[str], args: dict) -> str:
     return result if len(result) <= 60_000 else result[:60_000] + "\n(출력 제한: limit을 줄여 다시 읽어라)"
 
 
-def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = None, *,
-         workspace=False, artifacts: Path | None = None) -> str:
-    """Only fixed git inventory and bounded file reads; no model command is executed.
-    `evidence` maps the untracked local files a prerequisite review declared to their
-    pinned SHA-256: `repo_read` opens exactly those too, while their bytes match."""
-    spec = next((s for s in SPECS if s["name"] == tool), None)
-    if spec is None or not isinstance(args, dict):
-        raise ValueError("지원하지 않는 읽기 도구다")
-    schema = spec["inputSchema"]
-    if set(args) - schema["properties"].keys() or any(k not in args for k in schema["required"]):
-        raise ValueError("읽기 도구 인수가 잘못됐다")
-    for key, value in args.items():
-        if schema["properties"][key]["type"] == "string":
-            if not isinstance(value, str) or not value or len(value) > 4096:
-                raise ValueError("검색어와 경로는 비어 있지 않은 문자열이어야 한다")
-        elif type(value) is not int or not 1 <= value <= (500 if key == "limit" else 10_000_000):
-            raise ValueError("줄 범위가 잘못됐다")
-    root = repo.resolve()
-    if tool == "pr_diff":
-        try:
-            # Bytes, so a carriage return inside a line does not move the line numbers given.
-            content = diff_file(root).read_bytes().decode("utf-8").removesuffix("\n").split("\n")
-        except (OSError, subprocess.SubprocessError) as error:
-            raise ValueError("이번 회차의 PR diff 가 없다") from error
-        return numbered(content, args)
+def scoped_bytes(path: Path, scopes: tuple[Path, ...], limit: int) -> bytes:
+    if ".." in path.parts:
+        raise ValueError("상위 경로는 읽을 수 없다")
+    path = path.absolute()
+    for scope in scopes:
+        scope = scope.resolve(strict=True)
+        if scope not in path.parents:
+            continue
+        relative = path.relative_to(scope)
+        if private(relative):
+            break
+        parts = [scope.joinpath(*relative.parts[:i]) for i in range(1, len(relative.parts) + 1)]
+        if any(p.is_symlink() or is_junction(p) for p in parts) or path.resolve(strict=True) != path:
+            break
+        with path.open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                break
+            if os.name == "nt":
+                import ctypes
+                import msvcrt
+                get_path = ctypes.windll.kernel32.GetFinalPathNameByHandleW
+                get_path.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong]
+                get_path.restype = ctypes.c_ulong
+                buf = ctypes.create_unicode_buffer(32768)
+                size = get_path(msvcrt.get_osfhandle(stream.fileno()), buf, len(buf), 0)
+                if not 0 < size < len(buf) or Path(buf.value.removeprefix("\\\\?\\")) != path:
+                    break
+            data = stream.read(limit + 1)
+        if len(data) <= limit:
+            return data
+        break
+    raise ValueError("읽기 범위 밖이거나 안전하지 않은 파일이다")
+
+
+class BinaryFileError(ValueError):
+    """Raised when a text-only read tool targets binary or non-UTF-8 content."""
+
+
+def _decode_utf8_lines(data: bytes) -> list[str]:
+    if b"\0" in data:
+        raise BinaryFileError("바이너리 파일은 repo_read로 읽을 수 없다 — 이미지는 repo_read_image를 사용하라")
+    try:
+        return data.decode("utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise BinaryFileError("바이너리 파일은 repo_read로 읽을 수 없다 — 이미지는 repo_read_image를 사용하라") from exc
+
+
+def _inventory(root: Path, evidence: dict[str, str], workspace: bool, artifacts: Path | None = None) -> dict[str, Path]:
     def local_files(directory):
         for base, folders, names in os.walk(directory):
             here = Path(base)
@@ -126,8 +155,6 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
         inventory = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
                                     "-C", str(root), "ls-files", "-z", *include],
                                    capture_output=True, timeout=10, check=True).stdout.decode("utf-8").split("\0")
-    evidence = evidence or {}
-    # Declared evidence is never read as ordinary source, even if it became tracked mid-round.
     declared = {(root / name).absolute() for name in evidence}
     paths = {name: root / name for name in inventory
              if name and not private(Path(name)) and (root / name).absolute() not in declared}
@@ -136,6 +163,89 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
         for file in local_files(artifacts):
             if file.absolute() not in declared and not (file.is_relative_to(root) and private(file.relative_to(root))):
                 paths[file.relative_to(root).as_posix() if file.is_relative_to(root) else file.as_posix()] = file
+    return paths
+
+
+def image(repo: Path, args: dict, evidence: dict[str, str] | None = None, *,
+          workspace: bool = False, artifacts: Path | None = None, read_roots=()) -> tuple[str, bytes]:
+    if not isinstance(args, dict) or set(args) != {"path"} or not isinstance(args["path"], str) or not 0 < len(args["path"]) <= 4096:
+        raise ValueError("이미지 경로가 잘못됐다")
+    raw = Path(args["path"])
+    if ".." in raw.parts:
+        raise ValueError("상위 경로는 읽을 수 없다")
+    root = repo.resolve()
+    resolved_roots = tuple(Path(p).resolve(strict=True) for p in read_roots)
+    resolved_artifacts = artifacts.resolve(strict=True) if artifacts else None
+    target = (raw if raw.is_absolute() else root / raw).absolute()
+    if ".." in target.parts:
+        raise ValueError("상위 경로는 읽을 수 없다")
+    extra_scopes = (*resolved_roots, *((resolved_artifacts,) if resolved_artifacts else ()))
+    if any(scope in target.parents for scope in extra_scopes):
+        data = scoped_bytes(target, extra_scopes, IMAGE_BYTES)
+    elif root in target.parents:
+        evidence = evidence or {}
+        paths = _inventory(root, evidence, workspace)
+        if any(p.absolute() == target for p in paths.values()):
+            data = scoped_bytes(target, (root,), IMAGE_BYTES)
+        elif not workspace:
+            pinned = next((sha for name, sha in evidence.items() if (root / name).absolute() == target), None)
+            if pinned is None:
+                raise ValueError("추적된 이미지 파일만 읽을 수 있다")
+            data = scoped_bytes(target, (root,), IMAGE_BYTES)
+            if hashlib.sha256(data).hexdigest() != pinned:
+                raise ValueError("로컬 증거가 고정한 SHA-256 과 다르다")
+        else:
+            raise ValueError("읽기 범위 밖이거나 안전하지 않은 파일이다")
+    else:
+        raise ValueError("읽기 범위 밖이거나 안전하지 않은 파일이다")
+    suffix = target.suffix.lower()
+    if suffix == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif suffix in (".jpg", ".jpeg") and data.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif suffix == ".webp" and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        mime = "image/webp"
+    else:
+        raise ValueError("지원하지 않는 이미지 형식이다")
+    return mime, data
+
+
+def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = None, *,
+         workspace=False, artifacts: Path | None = None, read_roots=()) -> str:
+    """Only fixed git inventory and bounded file reads; no model command is executed.
+    `evidence` maps the untracked local files a prerequisite review declared to their
+    pinned SHA-256: `repo_read` opens exactly those too, while their bytes match."""
+    spec = next((s for s in SPECS if s["name"] == tool), None)
+    if spec is None or not isinstance(args, dict):
+        raise ValueError("지원하지 않는 읽기 도구다")
+    schema = spec["inputSchema"]
+    if set(args) - schema["properties"].keys() or any(k not in args for k in schema["required"]):
+        raise ValueError("읽기 도구 인수가 잘못됐다")
+    for key, value in args.items():
+        if schema["properties"][key]["type"] == "string":
+            if not isinstance(value, str) or not value or len(value) > 4096:
+                raise ValueError("검색어와 경로는 비어 있지 않은 문자열이어야 한다")
+        elif type(value) is not int or not 1 <= value <= (500 if key == "limit" else 10_000_000):
+            raise ValueError("줄 범위가 잘못됐다")
+    root = repo.resolve()
+    resolved_roots = tuple(Path(p).resolve(strict=True) for p in read_roots)
+    if tool == "pr_diff":
+        try:
+            # Bytes, so a carriage return inside a line does not move the line numbers given.
+            content = diff_file(root).read_bytes().decode("utf-8").removesuffix("\n").split("\n")
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError("이번 회차의 PR diff 가 없다") from error
+        return numbered(content, args)
+    if tool == "repo_read":
+        target = Path(args["path"])
+        target = (target if target.is_absolute() else root / target).absolute()
+        if any(scope in target.parents for scope in resolved_roots):
+            data = scoped_bytes(target, resolved_roots, 2_000_000)
+            return numbered(_decode_utf8_lines(data), args)
+    evidence = evidence or {}
+    paths = _inventory(root, evidence, workspace, artifacts)
+    if artifacts:
+        artifacts = artifacts.resolve(strict=True)
 
     def lines(path: Path, pinned: str | None = None) -> list[str]:
         resolved = path.resolve()
@@ -148,11 +258,11 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
             if (workspace or artifacts) and os.fstat(stream.fileno()).st_nlink != 1:
                 raise ValueError("여러 경로가 공유하는 파일은 읽을 수 없다")
             data = stream.read(2_000_001)
-        if len(data) > 2_000_000 or b"\0" in data:
+        if len(data) > 2_000_000:
             raise ValueError("2 MB 이하 텍스트 파일만 읽을 수 있다")
         if pinned is not None and hashlib.sha256(data).hexdigest() != pinned:
             raise ValueError("로컬 증거가 고정한 SHA-256 과 다르다")
-        return data.decode("utf-8").splitlines()
+        return _decode_utf8_lines(data)
 
     if tool == "repo_read":
         target = Path(args["path"])
