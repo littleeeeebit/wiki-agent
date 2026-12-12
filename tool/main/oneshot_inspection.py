@@ -30,22 +30,59 @@ def words(row, keys):
     return isinstance(row, dict) and all(isinstance(row.get(k), str) and row[k].strip() for k in keys)
 
 
-def blind_input(value):
-    if isinstance(value, list):
-        return all(map(blind_input, value))
-    if isinstance(value, dict):
-        return not {"campaign_brief", "story_plan_en", "allowed_facts", "expected", "source_manifest",
-                    "excluded_claims", "inspection_records"} & value.keys() and all(
-            map(blind_input, value.values()))
-    return True
+def public_display(display, ids, plan):
+    def rows(key, identity, values):
+        items = display.get(key)
+        return isinstance(items, list) and all(
+            words(item, (identity, "summary")) and set(item) == {identity, "summary"}
+            and re.search("[가-힣]", item["summary"]) for item in items
+        ) and [item[identity] for item in items] == values
+
+    links = plan.get("links", [])
+    return words(display, ["message"]) and set(display) == {"message", "source_version", "beats", "cuts", "links"} \
+        and re.search("[가-힣]", display["message"]) and isinstance(links, list) \
+        and all(words(link, ["link_id"]) for link in links) \
+        and (type(display["source_version"]) in (str, int) and re.fullmatch(r"[\w.:-]+", str(display["source_version"]))) \
+        and rows("beats", "phase", ["introduction", "development", "turn", "conclusion"]) \
+        and rows("cuts", "cut_id", ids) and rows("links", "link_id", [link["link_id"] for link in links])
+
+
+def reconstruction(value):
+    return all(isinstance(value.get(k), str) for k in (*BRIEF, "direction")) \
+        and isinstance(value.get("causes"), list) and all(isinstance(c, str) for c in value["causes"]) \
+        and isinstance(value.get("events"), list) and all(
+            isinstance(e, dict) and all(isinstance(e.get(k), str) for k in ("cut_id", "event")) for e in value["events"])
+
+
+def checksum(value):
+    return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
+def operations(request):
+    sources = request["sources"]
+    intervals = request.get("intervals")
+    if not all(words(item, ["prompt"]) for item in sources) or not isinstance(intervals, list) or not intervals \
+            or not all(isinstance(pair, list) and len(pair) == 2 and all(type(n) in (float, int) for n in pair)
+                       and 0 <= pair[0] < pair[1] for pair in intervals):
+        raise ValueError("수정 검수에는 원본 동작 프롬프트와 편집 구간이 필요합니다")
+    return {
+        "replan": checksum(request["expected"]["story_plan_en"]),
+        "regenerate_keyframe": request["keyframe"]["sha256"],
+        "revise_motion": {"prompts": [item["prompt"] for item in sources],
+                          "sources": [item["sha256"] for item in sources]},
+        "revise_edit": {"intervals": intervals, "text_free": request["text_free"]["sha256"],
+                        "final": request["final"]["sha256"]},
+    }
 
 
 def sheets(path, folder, halt):
     """Every decoded frame, including the partial final sheet. No timestamp-to-index estimates."""
     count = watch.ran([watch.binary("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_frames",
                        "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(path)], halt)
-    if not count or not count.strip().isdigit() or not 1 <= int(count) <= 720:
+    if not count or not count.strip().isdigit():
         raise watch.Blind("검수 영상에서 1~720프레임을 확인할 수 없습니다")
+    if not 1 <= int(count) <= 720:
+        raise ValueError("검수 영상은 1~720프레임이어야 합니다")
     folder.mkdir()
     if watch.ran([watch.binary("ffmpeg"), "-nostdin", "-v", "error", "-xerror", "-i", str(path),
                   "-map", "0:v:0", "-an", "-vf", "scale=320:320:force_original_aspect_ratio=decrease,tile=6x6",
@@ -98,24 +135,26 @@ def coverage(points, count):
     return start == count
 
 
-def inspect(request, files, folder, store, halt, hide, rows):
+def inspect(request, files, folder, store, halt, hide, rows, seals):
     display, expected = request["display_ko"], request["expected"]
     blind = review(store, halt, hide, """Reconstruct only from this Korean display. Keep names and claims verbatim.
 Return brand_name, product_name, key_benefit, direction, causes (array) and events (ordered array of
 {cut_id,event}). Use empty strings or arrays for anything you cannot recover. Input: """ + encode(display),
-                   lambda v: all(isinstance(v.get(k), str) for k in (*BRIEF, "direction"))
-                   and isinstance(v.get("causes"), list) and isinstance(v.get("events"), list)
-                   and all(words(e, ("cut_id", "event")) for e in v["events"]))
+                   reconstruction)
     answer = {k: blind[k] for k in (*BRIEF, "events", "direction", "causes")}
     sealed = folder / "sealed.json"
-    written(sealed, encode(answer))
+    data = encode(answer)
+    written(sealed, data)
+    seals[sealed] = data.encode()
     row = {"stage": "reconstruction", "input": display, "reviewer": blind["reviewer"], "usd": blind["usd"],
-           "sealed_response": f"sealed-{request['round_id']}.json", "sha256": digest(sealed), "sealed_at": time.time()}
+           "sealed_response": f"sealed-{request['round_id']}.json", "sha256": hashlib.sha256(seals[sealed]).hexdigest(), "sealed_at": time.time()}
     rows.append(row)
-    actual = strict(sealed.read_text(encoding="utf-8"))
+    actual = strict(data)
     comparison = {k: actual[k] == expected["campaign_brief"][k] for k in BRIEF}
     comparison["cut_order"] = [e["cut_id"] for e in actual["events"]] == expected["cut_ids"]
-    row.update(comparison=comparison, compared_at=time.time())
+    for key in ("events", "causes", "direction"):
+        comparison[key] = actual[key] == expected[key]
+    row.update(comparison=comparison, expected=expected, compared_at=time.time())
     reference, source_hash = files["reference"][0]
     context = encode(expected)
     feasibility = review(store, halt, hide, "Judge whether the proposed ad can be realized from this photo. "
@@ -125,13 +164,17 @@ Return brand_name, product_name, key_benefit, direction, causes (array) and even
     for stage in ("sources", "text_free", "final"):
         group = {"stage": stage, "sha256": [], "observations": [], "reviewers": [], "usd": 0}
         rows.append(group)
-        for path, sha in files[stage]:
+        for index, (path, sha) in enumerate(files[stage]):
             images, count = sheets(path, path.parent / f"{stage}-{len(group['sha256'])}", halt)
             prompt = (f"Inspect {stage}. First image is the reference. Remaining images contain every frame in "
                       f"6x6 row-major order, zero-based 0..{count-1}, then padding. Compare motion, edits, "
                       "identity and cause/effect to the plan. Return observations as [{frame_index,through,seen,"
                       "expected,defect:boolean}]. Cover every frame exactly once with adjacent inclusive ranges "
                       "from frame_index to through. Split when the observation changes. ")
+            identity = {}
+            if stage == "sources":
+                identity = {"cut_id": request["sources"][index]["cut_id"]}
+                prompt += "Inspect only this cut: " + encode(identity) + ". "
             if stage == "final":
                 prompt += ("Also give text for " + ", ".join(FINAL) + " and arrays verified_facts (exact entries "
                            "from allowed_facts supported by frames), used_claims (actual claims). ")
@@ -148,7 +191,7 @@ Return brand_name, product_name, key_benefit, direction, causes (array) and even
             group["usd"] += result["usd"]
             for point in result["observations"]:
                 end = point.pop("through", point["frame_index"])
-                group["observations"].extend({**point, "frame_index": i, "sha256": sha}
+                group["observations"].extend({**point, **identity, "frame_index": i, "sha256": sha}
                                              for i in range(point["frame_index"], end + 1))
             if stage == "final":
                 group.update({k: result[k] for k in (*FINAL, "verified_facts", "used_claims")}, last_frame=count - 1)
@@ -168,12 +211,17 @@ class Inspection:
         episode.update(inspection_folder=self.archive.name, inspections=[])
         self.receipts = {}
         self.targets = {}
+        self.seals = {}
+        self.repair_dir = None
         self.error = None
 
     def asset(self, item, folder, image=False):
         if not words(item, ("path", "sha256")) or not re.fullmatch(r"[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+", item["path"]):
             raise ValueError("검수 파일명과 SHA-256이 필요합니다")
-        path = self.output / item["path"]
+        base = self.repair_dir or self.output
+        if not plain(base, stat.S_IFDIR):
+            raise ValueError("검수 폴더가 바뀌었습니다")
+        path = base / item["path"]
         formats, limit = (WATCH_IMAGE, MAX_REFERENCE) if image else (WATCH_VIDEO, MAX_VIDEO)
         if path.suffix.lower() not in formats or not plain(path) or not 0 < path.stat().st_size <= limit:
             raise ValueError("검수 파일의 형식이나 크기, 링크 여부를 확인하세요")
@@ -204,12 +252,23 @@ class Inspection:
                 or request.get("round_id") != str(number):
             raise ValueError("검수 요청의 빌드·실행·시나리오·회차가 일치하지 않습니다")
         display, expected, sources = (request.get(k) for k in ("display_ko", "expected", "sources"))
-        if not isinstance(display, dict) or not display or not blind_input(display) or not isinstance(expected, dict) \
+        if not isinstance(expected, dict) \
                 or not words(expected.get("campaign_brief"), BRIEF) or not isinstance(expected.get("cut_ids"), list) \
                 or not expected["cut_ids"] or not all(isinstance(k, str) and k.strip() for k in expected["cut_ids"]) \
                 or not isinstance(expected.get("story_plan_en"), dict) or not expected["story_plan_en"] \
                 or not isinstance(expected.get("allowed_facts"), list) or not expected["allowed_facts"] \
-                or not isinstance(sources, list) or not 1 <= len(sources) <= 12:
+                or not isinstance(sources, list) or not 1 <= len(sources) <= 12 \
+                or not public_display(display, expected["cut_ids"], expected["story_plan_en"]):
+            raise ValueError("한국어 표시본·기획·원본 컷 검수 입력이 잘못됐습니다")
+        ids = expected["cut_ids"]
+        if len(set(ids)) != len(ids) or not all(words(item, ["cut_id"]) for item in sources) \
+                or [item["cut_id"] for item in sources] != ids:
+            result["required_cuts"] = cleaned(ids, self.hide)
+            raise ValueError("기획 순서대로 각 컷의 원본 영상이 하나씩 필요합니다")
+        if not words(expected, ["direction"]) or not isinstance(expected.get("causes"), list) \
+                or not expected["causes"] or not all(isinstance(c, str) and c.strip() for c in expected["causes"]) \
+                or not isinstance(expected.get("events"), list) or not all(words(e, ["cut_id", "event"]) for e in expected["events"]) \
+                or [e["cut_id"] for e in expected["events"]] != ids:
             raise ValueError("한국어 표시본·기획·원본 컷 검수 입력이 잘못됐습니다")
         if cleaned(request, self.hide) != request:
             raise ValueError("검수 요청에 비밀 값이 포함됐습니다")
@@ -220,6 +279,7 @@ class Inspection:
             self.brief = expected["campaign_brief"]
         elif not isinstance(actions, list) or len(actions) != 4 or not all(
                 words(a, ("action", "operation_id", "diagnosis")) and a.get("diagnosis_sha256") == self.previous
+                and a["diagnosis"] in self.diagnoses and a.get("status") == "completed"
                 for a in actions) or {a["action"]: a["operation_id"] for a in actions} != self.repair_ids \
                 or expected["campaign_brief"] != self.brief:
             raise ValueError("첫 회차 진단과 연결된 네 수정 동작 및 같은 광고 대상이 필요합니다")
@@ -230,10 +290,36 @@ class Inspection:
             files = {k: [self.asset(item, folder, k == "reference") for item in items]
                      for k, items in (("reference", [request.get("reference")]), ("sources", sources),
                                       ("text_free", [request.get("text_free")]), ("final", [request.get("final")]))}
-            if number > 1 and (self.final == request["final"]["sha256"] or self.reference != request["reference"]["sha256"]):
-                raise ValueError("수정 회차에는 같은 사진과 새 완성본이 필요합니다")
+            if self.rounds == 2:
+                self.asset(request.get("keyframe"), folder, True)
+                current = operations(request)
+                if number == 1:
+                    self.before = current
+                    result["operation_inputs"] = current
+                else:
+                    self.check_repairs(request, current)
             self.reference, self.final = request["reference"]["sha256"], request["final"]["sha256"]
-            inspect(request, files, self.archive / str(number), self.store, self.halt, self.hide, result["stage_comparisons"])
+            inspect(request, files, self.archive / str(number), self.store, self.halt, self.hide,
+                    result["stage_comparisons"], self.seals)
+
+    def check_repairs(self, request, current):
+        for action in request["repair_actions"]:
+            key = action["action"]
+            if action.get("before") != self.before[key] or action.get("after") != current[key] \
+                    or self.before[key] == current[key]:
+                raise ValueError("수정 동작의 전후 기록이 검수 자료와 일치하지 않습니다")
+        motion, edit = current["revise_motion"], current["revise_edit"]
+        prior = self.before["revise_motion"]
+        changed = False
+        for prompt, sha in zip(motion["prompts"], motion["sources"]):
+            if sha in self.staged and sha not in prior["sources"]:
+                raise ValueError("진단 전에 만든 원본 영상을 제출했습니다")
+            if prompt not in prior["prompts"] and sha not in self.staged:
+                changed = True
+        if self.reference != request["reference"]["sha256"] or not changed \
+                or edit["intervals"] == self.before["revise_edit"]["intervals"] \
+                or any(sha in self.staged for sha in (current["regenerate_keyframe"], edit["text_free"], edit["final"])):
+            raise ValueError("같은 사진으로 키프레임·원본 동작·편집 구간·영상을 수정하세요")
 
     def publish(self, name, data):
         if not plain(self.output, stat.S_IFDIR) or os.path.lexists(self.output / name):
@@ -243,6 +329,25 @@ class Inspection:
         os.replace(f.name, self.output / name)
         self.receipts[self.output / name] = hashlib.sha256(data).hexdigest()
         return self.receipts[self.output / name]
+
+    def numbered(self):
+        return {p for p in self.output.iterdir() if re.fullmatch(r"(inspect|inspection|sealed)-\d+\.json", p.name, re.I)}
+
+    def issue_repairs(self, result):
+        rows = result["stage_comparisons"]
+        self.diagnoses = {rows[1]["reason"]}
+        self.diagnoses.update(p["seen"] for row in rows[2:] for p in row["observations"] if p["defect"])
+        self.staged = set(self.targets.values())
+        if not plain(self.output, stat.S_IFDIR):
+            raise ValueError("검수 폴더가 바뀌었습니다")
+        for path in self.output.iterdir():
+            if path not in self.targets and path.suffix.lower() in (*WATCH_VIDEO, *WATCH_IMAGE) \
+                    and plain(path) and path.stat().st_size <= MAX_VIDEO:
+                self.staged.add(digest(path))
+        self.repair_ids = {action: secrets.token_hex(16) for action in REPAIRS}
+        self.repair_dir = self.output / ("repair-" + secrets.token_hex(16))
+        self.repair_dir.mkdir()
+        result.update(repair_ids=self.repair_ids, repair_dir=self.repair_dir.name)
 
     def poll(self):
         if self.error:
@@ -255,24 +360,32 @@ class Inspection:
         folder = self.archive / str(number)
         folder.mkdir()
         try:
-            if number > self.rounds or os.path.lexists(self.output / f"inspect-{number+1}.json"):
+            if number > self.rounds or self.numbered() != self.receipts.keys() | {path}:
                 raise ValueError("검수 응답을 받기 전에 다음 회차를 요청했거나 회차 수를 초과했습니다")
             self.process(path, number, result)
+            sealed = folder / "sealed.json"
+            if not plain(sealed) or digest(sealed) != result["stage_comparisons"][0]["sha256"]:
+                if plain(folder, stat.S_IFDIR):
+                    written(sealed, self.seals[sealed].decode())
+                raise ValueError("봉인한 검수 결과가 바뀌었습니다")
             if number < self.rounds:
-                # M10 can only start these operations with IDs issued after the first diagnosis.
-                self.repair_ids = {action: secrets.token_hex(16) for action in REPAIRS}
-                result["repair_ids"] = self.repair_ids
+                self.issue_repairs(result)
         except (ValueError, OSError, RecursionError, watch.Blind) as exc:
             self.error = exc
             result["error"] = masked(str(exc), self.hide)[:600] or "검수 요청 실패"
-        written(folder / "response.json", encode(result))
-        summary = {"round_id": str(number), "sha256": digest(folder / "response.json")}
+        response = encode(result)
+        written(folder / "response.json", response)
+        summary = {"round_id": str(number), "sha256": hashlib.sha256(response.encode()).hexdigest()}
         self.episode["inspections"].append(summary)
         if self.error:
             summary["error"] = result["error"]
-        if plain(folder / "sealed.json"):
-            self.publish(f"sealed-{number}.json", (folder / "sealed.json").read_bytes())
-        self.previous = self.publish(f"inspection-{number}.json", (folder / "response.json").read_bytes())
+        if (seal := self.seals.get(folder / "sealed.json")) and not os.path.lexists(self.output / f"sealed-{number}.json"):
+            self.publish(f"sealed-{number}.json", seal)
+        if not os.path.lexists(self.output / f"inspection-{number}.json"):
+            self.previous = self.publish(f"inspection-{number}.json", response.encode())
+        elif not self.error:
+            self.error = ValueError("기존 검수 응답이 있습니다")
+            summary["error"] = str(self.error)
         return True
 
     def finish(self, watch_plan):
@@ -285,7 +398,7 @@ class Inspection:
         if not plain(self.output, stat.S_IFDIR) or not plain(self.output / "report.json") \
                 or not plain(self.output / "watch", stat.S_IFDIR):
             return "검수 수신 기록이나 영상이 없습니다"
-        if os.path.lexists(self.output / f"inspect-{self.rounds+1}.json"):
+        if self.numbered() != self.receipts.keys():
             return "허용된 검수 회차 수를 초과했습니다"
         try:
             report = strict((self.output / "report.json").read_text(encoding="utf-8"))
@@ -293,8 +406,26 @@ class Inspection:
             return "검수 수신 기록을 읽을 수 없습니다"
         if not isinstance(report, dict) or report.get("inspection_sha256") != self.previous:
             return "마지막 회차의 검수 결과를 수신하지 않았습니다"
-        self.targets.update({self.output / watch_plan["output"]: self.final,
-                             self.output / watch_plan["reference"]: self.reference})
+        report_path = self.output / "report.json"
+        if report_path not in self.targets:
+            self.targets[report_path] = digest(report_path)
+        if self.repair_dir and not plain(self.repair_dir, stat.S_IFDIR):
+            return "수정 검수 폴더가 바뀌었습니다"
         if any(not plain(p) or digest(p) != sha for p, sha in (self.targets | self.receipts).items()):
             return "검수한 파일이나 응답이 바뀌었습니다"
+        return self.retained(self.output, watch_plan)
+
+    def retained(self, root, watch_plan):
+        if not all(plain(p, stat.S_IFDIR) for p in (root, root / "watch", self.archive)):
+            return "검수 폴더가 바뀌었습니다"
+        for summary in self.episode["inspections"]:
+            folder = self.archive / summary["round_id"]
+            seal, response = folder / "sealed.json", folder / "response.json"
+            if not plain(folder, stat.S_IFDIR) or not plain(seal) or not plain(response) \
+                    or digest(seal) != hashlib.sha256(self.seals[seal]).hexdigest() or digest(response) != summary["sha256"]:
+                return "보관한 검수 결과가 바뀌었습니다"
+        for key, sha in (("output", self.final), ("reference", self.reference)):
+            path = root / watch_plan[key]
+            if not plain(path) or digest(path) != sha:
+                return "검수한 영상이나 사진이 바뀌었습니다"
         return ""

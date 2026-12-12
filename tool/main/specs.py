@@ -1256,9 +1256,7 @@ def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *,
         scratch = Path(env.get("TEMP") or tempfile.gettempdir()) / "wiki-agent-gate"
         scratch.mkdir(exist_ok=True)
         env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(scratch)
-    direct = {k: v for k, v in dict(argv=argv, idle=idle, hide=hide, log=log, stalled=stalled).items() if v is not None}
-    if service:
-        direct["service"] = service
+    direct = {k: v for k, v in dict(argv=argv, idle=idle, hide=hide, log=log, stalled=stalled, service=service).items() if v is not None}
     return runtime.gate(cmd, cwd, halt, env, GATE_SECONDS if timeout is None else timeout, owned_jobs, kill, **direct)
 
 

@@ -47,7 +47,7 @@ from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fres
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
-                                   checked, planned, step_problem)
+                                   MAX_TEXT, checked, planned, report_of, step_problem)
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, next_mode, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
 from .oneshot_publish import commented
 from .oneshot_measure_stop import HALTS, Halted, disk_failed, halted
@@ -56,7 +56,6 @@ from .query import _lock as work_lock, hold
 router = APIRouter()
 router.post("/api/oneshot/spec/{repo}/measure/episode/decide")(evaluation.decide)
 router.get("/api/oneshot/spec/{repo}/measure/episode/{key}/{kind}")(evaluation.evidence)
-MAX_TEXT = 2_000   # an input's typed value, and the owner's note
 CREDENTIAL = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION", re.I)
 
 # -- What the owner gives the measurement ----------------------------------------------------------------
@@ -163,38 +162,6 @@ def waiting(record: dict | None) -> bool:
 
 
 # -- One measurement ---------------------------------------------------------------------------------------
-
-def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = None) -> dict:
-    """`report.json` the script wrote, read against the plan: each metric's value and whether it passed, the input
-    the script says was wrong, and its notes, none of them showing a secret."""
-
-    try:
-        if not plain(out, stat.S_IFDIR) or not plain(out / "report.json"):   # never read through a link
-            raise FileNotFoundError("없거나, 링크이거나, 일반 파일이 아니다")
-        value = strict((out / "report.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError, RecursionError) as exc:
-        return {"error": f"실측 명령이 `{{out}}/report.json` 을 쓰지 않았거나 JSON 이 아니다 — {masked(str(exc), hide)}"}
-    except OSError as exc:   # the disk, not the build: the owner's stop, never a counted failure
-        return {"io": f"실측 보고서를 읽지 못했다 ({type(exc).__name__}) — 디스크를 확인하고 [실측 시작]을 누른다"}
-    if not isinstance(value, dict):
-        return {"error": "`report.json` 은 metrics 를 담은 객체다"}
-    if "input_error" in value:   # in any shape: one that is not an input's is a failed report
-        return input_report(value["input_error"], plan, hide, MAX_TEXT, env)
-    got = value.get("metrics")
-    if not isinstance(got, dict):
-        return {"error": "`report.json` 에 metrics 객체가 필요합니다"}
-    rows = []
-    for m in plan["metrics"]:
-        v = got.get(m["id"])
-        # A truth value only against a truth value and a number only against a number: Python's `False == 0`
-        # would pass a metric the script could not observe and wrote as `false`.
-        number = isinstance(v, (int, float)) and isinstance(v, bool) == isinstance(m["pass"]["value"], bool) \
-            and (not isinstance(v, bool) or m["pass"]["op"] == "==") \
-            and label_of(v, hide) is None   # a value that is a secret is never shown as a measurement
-        ok = bool(number and OPS[m["pass"]["op"]](v, m["pass"]["value"]))
-        rows.append({**m, "value": v if number else None, "ok": ok})
-    return {"metrics": rows, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT]}
-
 
 def measure(repo: str, mode: str | None = None) -> None:
     """One measurement of the built HEAD: `auto` by the server, `owner` on the owner's screen, the one the record

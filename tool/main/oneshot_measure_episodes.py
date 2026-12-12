@@ -76,7 +76,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     written). Returns `(code, output, cut, episode ids run)` of the last episode run."""
 
     from . import oneshot_ear as ear, oneshot_episode_evaluation as evaluation, oneshot_watch as watch
-    from .oneshot_measure import report_of   # it imports this module
+    from .oneshot_measure_plan import report_of
 
     episodes = sequence(o, plan, how)
     record |= {"from": episodes[0]["id"], "episodes": []}
@@ -107,13 +107,14 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         record["episodes"].append(episode)
         ok, said, cut, code = False, "", None, None
 
+        inspection = None
+
         def run_product():
-            nonlocal code, said, cut, ok
+            nonlocal code, said, cut, ok, inspection
             def monitor():
                 return oneshot_state.Watch(members, halt.data, tree=how == "auto") if members else None
 
             stalled = monitor()
-            inspection = None
             if e.get("evaluation", {}).get("inspection"):
                 from .oneshot_inspection import Inspection
                 inspection = Inspection(output, episode, record, oneshot_spec.store(repo), halt, hide)
@@ -153,6 +154,8 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                     episode["contract_results"] = [{"case": list(row[:3]), "outcome": row[3]} for row in results
                                                    if tuple(row[:3]) in pins]
                     why = oneshot_contract.green(pins, results)
+                    if inspection and not why:
+                        why = inspection.finish(assets["watch"])
                 except (ValueError, OSError) as exc:
                     why = masked(str(exc), hide) or "실측 후 계약 검사 실패"
                 if why:
@@ -187,6 +190,9 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                 if why := kept_from(output, kept, hide, listen=audio, watch=video):
                     raise OSError(why)
                 episode["folder"] = kept.name
+                if ok and inspection and (why := inspection.retained(kept, assets["watch"])):
+                    ok, cut = False, why
+                    episode.update(ok=False, contracts_passed=False, error=why)
         if ok and "evaluation" in e and not halt.is_set():
             episode["ok"] = False
             cut = missing or ("시나리오 출력이 없습니다" if "folder" not in episode else "")

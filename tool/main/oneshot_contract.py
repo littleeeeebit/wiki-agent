@@ -122,11 +122,11 @@ def missing_evidence(o: dict, record: dict) -> str:
     return ""
 
 
-AD_SCENARIOS = {"packaged_food", "game", "prepared_food", "franchise", "cosmetics"}
+AD_SCENARIOS = ["packaged_food", "game", "prepared_food", "franchise", "cosmetics"]
 
 
 def ad_inspections(o: dict) -> bool:
-    return AD_SCENARIOS <= {t["after_measure"]["episode"] for t in (o.get("design") or {}).get("tests", [])
+    return set(AD_SCENARIOS) <= {t["after_measure"]["episode"] for t in (o.get("design") or {}).get("tests", [])
                             if t.get("after_measure") and "M10" in t.get("depends_on", [])}
 
 
