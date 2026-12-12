@@ -27,7 +27,7 @@ from pathlib import Path
 from common import masked, process
 
 from . import oneshot, oneshot_media
-from .oneshot_kept import LISTEN, listen_of, spelled, written
+from .oneshot_kept import LISTEN, cleaned, listen_of, spelled, written
 
 WINDOW = 30   # seconds of sound in one request: the trial's size (2026-12-03)
 FETCH_SECONDS, CUT_SECONDS = 60 * 60, 20 * 60
@@ -118,7 +118,7 @@ def ask(key: str, parts: list) -> dict:
     raise Deaf("Gemini 가 답하지 않았다")
 
 
-def window(key: str, folder: Path, w: dict, prompt: str) -> dict:
+def window(key: str, folder: Path, w: dict, prompt: str, hide=None) -> dict:
     """One window heard: its scores, and each finding on the input's timeline, `evidence` when it quotes both."""
 
     parts = [{"text": prompt}]
@@ -142,7 +142,7 @@ def window(key: str, folder: Path, w: dict, prompt: str) -> dict:
     except (KeyError, IndexError, TypeError, AttributeError, ValueError):
         raise Deaf(f"귀가 {clock(w['start'])} 창에 판정을 내지 않았다"
                    f"{' (' + str(r['promptFeedback'].get('blockReason')) + ')' if r.get('promptFeedback') else ''}") from None
-    return {**verdict(answer, w), "usd": usd}
+    return {**verdict(answer, w, hide), "usd": usd}
 
 
 def verdict(answer: dict, w: dict, hide=None) -> dict:
@@ -154,7 +154,7 @@ def verdict(answer: dict, w: dict, hide=None) -> dict:
         except (TypeError, ValueError):
             a = b = 0.0
         kind = f.get("kind") if f.get("kind") in KINDS else "naturalness"
-        said = {k: masked(str(f.get(k) or "").strip(), hide)[:300] for k in ("original", "output", "heard")}
+        said = {k: masked(str(f.get(k) or ""), hide).strip()[:300] for k in ("original", "output", "heard")}
         start, end = w["start"] + a, w["start"] + b
         if "duration" not in w:
             start, end = round(start, 1), round(end, 1)
@@ -162,7 +162,7 @@ def verdict(answer: dict, w: dict, hide=None) -> dict:
                       "severity": "major" if f.get("severity") == "major" and kind != "scope" else "minor",
                       **said, "evidence": bool(said["original"] and said["output"])})
     scores = answer["scores"] if isinstance(answer.get("scores"), dict) else {}
-    return {"start": w["start"], "scores": scores, "findings": found}
+    return {"start": w["start"], "scores": cleaned(scores, hide or {}), "findings": found}
 
 
 def astra_verdict(answer, w: dict, duration: float, hide: dict) -> dict:
@@ -211,7 +211,7 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_
                 prompt += f"\nUse offsets within this OUTPUT window only, from 0 to {duration} seconds."
                 return oneshot_media.turn(astra_store, masked(prompt, hide), "oneshot-listen",
                                           lambda v: astra_verdict(v, w, duration, hide), halt, hide, audio=audio)
-            return window(key, folder, w, prompt)
+            return window(key, folder, w, prompt, hide)
         except BaseException:
             failed.set()   # before this thread takes another window: none is asked after a failure
             raise
@@ -385,7 +385,8 @@ def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt, original: P
                 w["original"] = f"windows/{o.name}"
     if source and any("original" not in w for w in windows) and plan.get("episode_listening"):
         raise Deaf("독립 원본이 출력의 모든 듣기 구간을 덮지 못했습니다")
-    output.unlink()
+    if not plan.get("preview_audio"):
+        output.unlink()
     written(folder / "pairs.json", json.dumps({"windows": windows}, ensure_ascii=False, indent=1))
     return True
 
@@ -435,7 +436,8 @@ def text(measures: Path, record: dict) -> str:
     ones, from `ear.json`; empty for a measurement the ear did not hear."""
 
     if heard := [e for e in record.get("episodes", []) if e.get("ear") and e.get("folder")]:
-        return "".join(f"Episode {e['id']} ({e['input']}, {e['start_s']} s)\n" + text(measures, e) for e in heard)
+        return "".join(f"Episode {e['id']}" + (f" ({e['input']}, {e['start_s']} s)" if "start_s" in e else "")
+                       + "\n" + text(measures, e) for e in heard)
     if not (ear := record.get("ear")):
         return ""
     folder = measures / record["folder"] / "listen"

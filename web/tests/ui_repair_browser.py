@@ -85,7 +85,7 @@ def mockup_preview(page, run, candidates, load, requests, pictures):
     fraction = (point["y"] + point["scroll"]) / point["height"]
     page.get_by_role("menuitem", name="여기에 핀 찍기", exact=True).click()
     expect(page.get_by_label("핀 1 메모")).to_be_visible()
-    modes.get_by_role('tab', name='후 그림 (핀)', exact=True).click()
+    modes.get_by_role('tab', name='후 그림 (핀 1)', exact=True).click()
     board = page.locator('button.cursor-crosshair')
     dot = board.locator(':scope > span[aria-hidden="true"]')
     expect(dot).to_have_count(1)
@@ -318,6 +318,22 @@ def main():
                 aside.locator("summary").click()
                 expect(aside.locator("pre")).to_have_text(log)
 
+        pictures["preview.png"] = page.screenshot()
+        card = {"name": "Library", "pictures": {"1920": "preview.png"}, "parts": {"1920": {}}, "findings": []}
+        run.update(state="running", phase="preview", live={"phase": "preview Library"},
+                   previews={"screens": [card], "fault": ""})
+        load()
+        group = page.get_by_role("group", name="고칠 화면", exact=True)
+        expect(group.locator("img")).to_be_visible()
+        expect(group.get_by_text("✓ 자동 검사 통과")).to_have_count(0)
+        group.get_by_role("checkbox").uncheck()
+        card.update(fault="Timed out", parts={"1920": {"done": True}, "375": {"fault": "Timed out"}})
+        run.update(state="waiting", phase="confirm")
+        expect(page.get_by_role("button", name="실패한 화면 크기만 다시 검사")).to_be_visible(timeout=10000)
+        expect(group.get_by_role("checkbox")).not_to_be_checked()
+        expect(group.get_by_text("✓ 자동 검사 통과")).to_have_count(0)
+        expect(group.get_by_text("375px · 촬영 실패", exact=False)).to_be_visible()
+        run.pop("live")
         fault = "Ready failed: " + "x" * 500 + "\n" + "\n".join(problems)
         assert len(fault) > 2000
         routes = [{"name": name, "path": f"/{name.lower()}"} for name in ("Library", "Settings", "Queue")]

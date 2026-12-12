@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Track } from '@/components/OneshotTrack'
-import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type SpecView, type Step } from '@/lib/oneshot'
+import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type ScenarioApproval, type SpecView, type Step } from '@/lib/oneshot'
 
 type Act = (fn: () => Promise<SpecView>) => Promise<boolean>
 const PAD = 'flex flex-col gap-4 px-10 py-6 max-[1500px]:px-7 max-[560px]:px-4'
@@ -79,16 +79,28 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
             <p>{m.plan.app ? '서버가 이 PC 에서 PC 프로그램을 띄워 사람이 필요 없는 항목을 혼자 잰다. 프로그램 창이 wiki-agent 가 도는 PC 화면에 뜨고 소리가 난다.'
               : '서버가 이 PC 에서 백엔드를 띄워 사람이 필요 없는 항목을 혼자 잰다.'}
               {' '}통과하지 못한 항목은 이 단계 안에서 빌드 에이전트가 고치고, 서버가 다시 잰다. 모두 통과하면 주인 실측을 한 번 부른다.
-              {m.plan.listen && ('silent' in m.plan.listen
+              {m.plan.listen && !m.plan.episodes.some(e => e.evaluation) && ('silent' in m.plan.listen
                 ? ` 결과물에 소리가 없어 귀가 듣지 않는다 — ${m.plan.listen.silent}`
                 : ' 결과물의 소리는 서버의 귀가 처음부터 끝까지 듣고, 귀가 들은 큰 문제도 실패로 센다.')}
-              {m.plan.watch && ('no_video' in m.plan.watch
+              {m.plan.watch && !m.plan.episodes.some(e => e.evaluation) && ('no_video' in m.plan.watch
                 ? ` 결과물에 영상이 없어 눈이 보지 않는다 — ${m.plan.watch.no_video}`
                 : ` 서버의 눈이 ${m.plan.watch.what} 영상을 보고, 시각적 근거가 있는 큰 문제도 실패로 센다.`)}</p>
           )}
           <p className="text-muted-foreground">진짜 서비스로 실제 입력 전체를 잰다. 에피소드 {m.plan.episodes.length}개를 차례로 돌고,
-            실패한 에피소드에서 멈춘다. 고친 뒤에는 그 에피소드부터 다시 재고, 끝까지 통과하면 처음부터 한 번 더 잰다.
-            {m.episode_from && <> 다음 실측은 <span className="font-mono">{m.episode_from}</span>부터 시작한다.</>}</p>
+            실패한 에피소드에서 멈춘다. 수정 후에는 지정된 범위를 다시 재고, 일부만 확인한 경우 전체를 다시 검증한다.
+            {m.episode_from && <> 마지막 실패 지점은 <span className="font-mono">{m.episode_from}</span>입니다.</>}</p>
+          {m.plan.episodes.some(e => e.evaluation) && <details>
+            <summary className="cursor-pointer">시나리오별 평가 방법</summary>
+            <ul className="mt-2 flex flex-col gap-2">{m.plan.episodes.map(({ id, what, evaluation: rule }) => {
+              if (!rule) return null
+              const retry = rule.retry
+              return <li key={id}><strong>{id}</strong> · {what}
+                <p>{({ metrics: '수치', text: '글', image: '이미지', ui: '화면', video: '영상', audio: '음성', video_audio: '영상과 음성' } as Record<string, string>)[rule.target]} · {rule.gate === 'owner' ? '직접 승인' : rule.gate === 'ai_owner' ? 'AI 평가 후 직접 승인' : rule.gate === 'ai' ? 'AI 평가' : '자동 검사'}
+                  {rule.min_score && ` · 항목별 ${rule.min_score}점 이상`} · 재실측 {retry === 'all' ? '전체' : Array.isArray(retry) ? `${retry.join(', ')} 및 실패 지점부터` : '실패 지점부터'}</p>
+                {rule.criteria.length > 0 && <p className="text-muted-foreground">{rule.criteria.join(' · ')}</p>}
+              </li>
+            })}</ul>
+          </details>}
           <Metrics run={current} plan={m.plan.metrics} />
           <div className="flex flex-wrap items-center gap-3">
             <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting}
@@ -112,6 +124,40 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   )
 }
 
+const videoLabels: Record<string, string> = {
+  narrative_arc: '서사 흐름', visual_variety: '화면 다양성', motion_quality: '움직임', product_fidelity: '대상 충실도', ad_impact: '전달력',
+}
+
+function ApproveScenario({ repo, pending, act, busy }: { repo: string; pending: ScenarioApproval; act: Act; busy: boolean }) {
+  const [note, setNote] = useState('')
+  const submit = (approve: boolean) => void act(() => api.scenarioDecide(repo, pending.key, approve, note))
+  return <section className="flex flex-col gap-3" aria-label="시나리오 승인">
+    <h3 className="font-semibold">다음 단계로 넘어가기 전에 결과를 확인해 주세요.</h3>
+    <ul>
+      {pending.criteria.map((c, i) => <li key={i}>{c} {pending.scores[`c${i + 1}`] != null && `· ${pending.scores[`c${i + 1}`]}점`}</li>)}
+      {Object.entries(videoLabels).map(([key, label]) => pending.scores[key] != null &&
+        <li key={key}>{label} · {pending.scores[key]}점</li>)}
+    </ul>
+    {pending.files.map(kind => {
+      const src = api.scenarioFile(repo, pending.key, kind)
+      if (kind === 'listen') return <audio key={kind} controls src={src} aria-label="평가할 소리" />
+      if (kind === 'reference' || pending.target === 'image' || pending.target === 'ui')
+        return <img key={kind} src={src} className="max-h-[55vh] object-contain" alt={kind === 'reference' ? '참조 이미지' : '평가할 화면'} />
+      if (pending.target === 'text') return <iframe key={kind} title="평가할 글" sandbox="" className="h-72 bg-white" src={src} />
+      return <video key={kind} controls src={src} className="max-h-[55vh]" aria-label="평가할 영상" />
+    })}
+    <ul>{pending.metrics.map(m => <li key={m.id}>{m.what} · {String(m.value)} {m.unit}</li>)}</ul>
+    <label>검수 메모 (거절 시 필수)
+      <textarea maxLength={2000} value={note} onChange={e => setNote(e.target.value)} rows={2}
+        className="mt-1 w-full rounded-md border border-border bg-background p-2" />
+    </label>
+    <div className="flex gap-2">
+      <Btn tone="wait" disabled={busy} onClick={() => submit(true)}>승인하고 계속</Btn>
+      <Btn disabled={busy || !note.trim()} onClick={() => submit(false)}>거절하고 수정 요청</Btn>
+    </div>
+  </section>
+}
+
 /** The running measurement, shown with the track: which one, since when and for how long, what it measures and
  *  what follows, so a measurement with no window still reads as running. The owner's `during` steps stay in view. */
 function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; busy: boolean; act: Act }) {
@@ -119,7 +165,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const plan = m?.plan
   const during = plan?.during ?? []
   const run = m?.running
-  const owner = (run?.mode ?? m?.next) === 'owner'   // the server's own measurement asks nothing of the owner
+  const owner = (run?.mode ?? m?.next) === 'owner'
   const now = useNow(run ? 1000 : 0)
   if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'build'
     ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
@@ -140,18 +186,19 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
         <p className="tabular-nums">
           {clock(run.ts)}에 시작 · {span(gone)} 지났다
           {episode && <> · 에피소드 <span className="font-mono">{episode.id}</span> — {episode.what}</>}
-          {run.ended ? ' · 재기는 끝났고 프로그램을 닫고 결과를 모으는 중' : run.cut ? ''
+          {run.approval ? ' · 승인 대기 중' : run.ended ? ' · 재기는 끝났고 프로그램을 닫고 결과를 모으는 중' : run.cut ? ''
             : run.gpu != null ? ` · GPU 대기 중 — ${typeof run.gpu === 'number' ? `앞에 ${run.gpu}개` : run.gpu}`
             : ' · 프로그램을 띄우는 중'}
-          {episode && run.cut && !run.ended && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}
+          {episode && run.cut && !run.ended && !run.approval && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}
         </p>
       ) : <p>PR #1 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
+      {run?.approval ? <ApproveScenario key={run.approval.key} pending={run.approval} repo={repo} act={act} busy={busy} /> :
       <p>{!owner ? (plan?.app
         ? 'PC 프로그램 창이 이 화면에 떠서 돈다. 소리는 설정의 「실측 프로그램 소리 끄기」를 따른다. 서버가 혼자 재는 중이라 할 일은 없다.'
         : '서버가 백엔드를 띄워 혼자 잰다. 할 일은 없다.')
         : run?.ended ? '재기는 끝났다. 더 할 일은 없다. 결과가 뜨기를 기다린다.'
           : !run?.cut ? '아직 할 일은 없다. 실측이 시작되면 이 줄이 바뀐다.'
-            : plan?.app ? '화면에 뜬 프로그램을 보고 소리를 듣는다.' : '아래 단계를 한다.'}</p>
+            : plan?.app ? '화면에 뜬 프로그램을 보고 소리를 듣는다.' : '아래 단계를 한다.'}</p>}
       {owner && !run?.ended && during.length > 0 && <>   {/* now only once the script runs, which opens what they need */}
         <p>{run?.cut ? '지금 할 일:' : '프로그램이 뜨고 실측이 시작되면 할 일:'}</p><Steps steps={during} /></>}
       {measured.length > 0 && (
@@ -284,15 +331,21 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
       {run.notes && <p className="whitespace-pre-wrap">{run.notes}</p>}
       {run.ear && <p aria-label="소리 평가 결과">귀 · {run.ear.model} · {run.ear.windows}개 구간
         {' '}· 큰 문제 {run.ear.majors}개 · 작은 문제 {run.ear.minor}개</p>}
+      {run.episodes?.map(e => (e.eye || e.owner || e.ear) && <details key={e.id}>
+        <summary className="cursor-pointer">{e.id} 평가 결과 {e.owner && (e.owner.approve ? '· 직접 승인' : '· 거절')}</summary>
+        {e.owner?.note && <p>{e.owner.note}</p>}
+        {e.ear && <p>소리에서 확인한 큰 문제 {e.ear.majors}개</p>}
+        {e.eye && Object.entries(e.eye.scores).map(([k, v]) => <p key={k}>{e.eye?.rubric?.[k] ?? k} · {v}점</p>)}
+      </details>)}
       {run.eye && <div className="flex min-w-0 flex-col gap-2" aria-label="영상 평가 결과">
-        <p className="flex flex-wrap items-center gap-2">눈 · {run.eye.model}
+        <p className="flex flex-wrap items-center gap-2">평가 모델 · {run.eye.model}
           <span className="rounded bg-secondary px-2 py-0.5 text-[12px]">
-            {run.eye.backend === 'native_video' ? '네이티브 영상' : run.eye.backend === 'frames_audio' ? '프레임과 소리' : '프레임 시퀀스'}</span>
+            {run.eye.episode && `${run.eye.episode} · `}{({ native_video: '네이티브 영상', frame_sequence: '프레임 시퀀스', frames_audio: '프레임과 소리', ui: '화면', image: '이미지', text: '글' })[run.eye.backend]}</span>
           <span>{run.eye.windows}개 구간 · 큰 문제 {run.eye.majors}개 · 작은 문제 {run.eye.minor}개</span>
         </p>
         {run.eye.scores && <dl className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
           {Object.entries(run.eye.scores).map(([key, score]) => <div key={key} className="flex gap-1">
-            <dt>{({ narrative_arc: '서사 흐름', visual_variety: '화면 다양성', motion_quality: '움직임', product_fidelity: '대상 충실도', ad_impact: '전달력' } as Record<string, string>)[key] ?? key}</dt>
+            <dt>{run.eye?.rubric?.[key] ?? videoLabels[key] ?? key}</dt>
             <dd>{score}/5</dd></div>)}
         </dl>}
         {run.eye.major.length > 0 && <details>
