@@ -570,14 +570,14 @@ class Policy:
             if self._results is not None:
                 self._results.append(text)
             if self._report:
-                self._report(Event("tool", "웹 작업 완료", {"tool": tool}))
+                self._report(Event("tool", "웹 작업 완료", {"tool": tool, "web_success": True}))
             return {"jsonrpc": "2.0", "id": request["id"], "result": {
                 "content": [{"type": "text", "text": text}], "isError": False}}
         except Exception as exc:
             reason = getattr(exc, "reason", "failed")
             reason = reason if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,48}", reason) else "failed"
             if self._report:
-                self._report(Event("tool", f"웹 작업 실패: {reason}", {"tool": tool, "error": True}))
+                self._report(Event("tool", f"웹 작업 실패: {reason}", {"tool": tool, "error": True, "web_success": False}))
             return {"jsonrpc": "2.0", "id": request["id"],
                     "error": {"code": -32000, "message": f"웹 작업 실패: {reason}"}}
 

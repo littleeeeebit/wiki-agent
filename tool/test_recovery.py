@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.chat_events import Event
+from agent.chat_session import ChatSession
 from main import loop, recovery, specs, work
 from test_loop import (CLEANED, GATE, Reviewer, allow, commit, denied, fixed, git, meta, pr_spec, template,  # noqa: F401
                        waited, world)
@@ -303,6 +304,111 @@ def test_two_cycles_then_the_person_decides(world):
     assert got is None and after["stopped"]["reason"] == recovery.WHY and "2번" in after["stopped"]["detail"]
     assert after["recovery"]["F1"]["phase"] == "exhausted" and after["recovery"]["F1"]["cycles_started"] == 2
     assert not Host.made, "no third cycle"
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "exec"])
+@pytest.mark.parametrize("outcome", ["failed", "unfinished", "completed"])
+def test_format_retry_repeats_the_full_request_and_needs_its_own_web_evidence(world, provider, outcome):
+    lp, spec = correcting(world, "retry-context", {})
+    spec["author"] = {"model": "sonnet", "effort": ""}
+    session = ChatSession(Path(spec["worktree"]), model="sonnet" if provider == "claude" else "codex:astra",
+                          isolated=provider == "exec")
+    send = session._events.put
+    if provider == "claude":
+        send({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "search",
+                                                           "name": "WebSearch", "input": {"query": "paths"}}]}})
+        send({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "other",
+                                                      "content": "unrelated"}]}})
+        if outcome != "unfinished":
+            send({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "search",
+                                                          "is_error": outcome == "failed", "content": outcome}]}})
+    else:
+        for phase in ["started"] if outcome == "unfinished" else ["started", "completed"]:
+            item = {"id": "search", "type": "webSearch" if session.app else "web_search", "query": "paths"}
+            if phase == "completed" and outcome == "failed":
+                item["status"] = "failed"
+            send({"method": "item/" + phase, "params": {"item": item}} if session.app else
+                 {"type": "item." + phase, "item": item})
+    send({"type": "__closed__"})
+    events = [event for event in session._drain() if event.kind == "tool"]
+    Host.replies = ["no block", (researched(), events, {"in": 1, "out": 1})]
+    got, stopped = prepared(lp, spec)
+    first, retry = Host.made
+    assert first.closed and retry.closed and first.id != retry.id
+    assert retry.heard[0].startswith(first.heard[0]) and "Your answer could not be read" in retry.heard[0]
+    assert "Round 4" in retry.heard[0] and spec["goal"] in retry.heard[0]
+    assert stopped["recovery"]["F1"]["spent"]["calls"] == 2
+    page = Path(spec["worktree"]) / recovery.page_of(spec, "F1", 1)
+    if outcome == "completed":
+        assert got and page.is_file()
+    else:
+        assert not got and stopped["recovery"]["F1"]["phase"] == "web_unavailable" and not page.exists()
+        if outcome == "failed":
+            assert "모두 실패" in stopped["stopped"]["detail"]
+
+
+def test_quota_stops_once_then_only_the_researcher_switches_on_resume(world):
+    lp, spec = correcting(world, "research-switch", {})
+    author = {"model": "agy:gemini-test", "effort": ""}
+    worker = {"model": "opus", "effort": "medium"}
+    spec = specs.update("proj", lp.sid, author=author, cell=worker, reviewer=worker)
+
+    def exhausted(self, text, halt):
+        yield Event("tool", "web", {"tool": "WebSearch"}, self.id)
+        yield Event("done", "Individual quota reached.", {"quota_exhausted": True, "error": True,
+                                                         "tokens": {"in": 10, "out": 2}}, self.id)
+
+    with patch.object(Host, "say", exhausted):
+        got, stopped = prepared(lp, spec)
+    issue = stopped["recovery"]["F1"]
+    assert not got and issue["phase"] == "quota" and issue["spent"]["calls"] == 1
+    assert len(Host.made) == 1 and issue["active"]["researcher"] == author
+    assert "할당량" in stopped["stopped"]["detail"] and not issue["active"]["inflight"]
+
+    web = client()
+    url = f"/api/specs/{lp.sid}/resume"
+    choice = {"model": "codex:astra", "effort": "high"}
+    models = [{"id": choice["model"], "efforts": [{"id": "high"}]}]
+    with patch.object(loop.channels, "codex_models", return_value=models), patch.object(loop, "kick"):
+        assert web.post(url, json={"research_model": {**choice, "effort": "invalid"}}).status_code == 400
+        assert specs.load("proj", lp.sid)["recovery"] == stopped["recovery"]
+        answer = web.post(url, json={"research_model": choice, "cell": {"model": "haiku"}})
+        assert answer.status_code == 200, answer.text
+    card = specs.load("proj", lp.sid)
+    assert card["cell"] == card["reviewer"] == worker and card["author"] == author
+    assert card["research_model"] == choice
+    loop.store(research_models={"proj": {"model": "sonnet", "effort": ""}})
+    Host.replies = ["invalid block", researched()]
+    got, after = prepared(lp, card)
+    issue = got[0]
+    assert issue["cycles_started"] == 1 and issue["spent"]["calls"] == 3 and issue["spent"]["tokens"] > 12
+    assert issue["active"]["researcher_source"] == "task" and issue["active"]["researcher"] == choice
+    assert [chat.model for chat in Host.made] == ["agy:gemini-test", "codex:astra", "codex:astra"]
+    assert (Path(after["worktree"]) / issue["active"]["page"]).is_file()
+
+
+def test_project_researcher_and_task_reset_leave_other_models_and_projects_alone(world):
+    lp, spec = correcting(world, "project-research", {})
+    spec = specs.update("proj", lp.sid, author={"model": "haiku"}, research_model={"model": "opus"})
+    web = client()
+    settings = "/api/loop/settings"
+    other = {"model": "opus", "effort": ""}
+    loop.store(research_models={"elsewhere": other}, review_models={"proj": other})
+    choice = {"model": "sonnet", "effort": "high"}
+    body = {"repo": "proj", "research_model": choice, "rounds": 1, "concurrent": 1}
+    saved = web.post(settings, json=body).json()
+    assert saved["research_models"] == {"proj": choice, "elsewhere": other}
+    assert saved["review_models"] == {"proj": other}
+    Host.replies = [cut_turn, cut_turn, researched()]
+    _, stopped = prepared(lp, spec)
+    with patch.object(loop, "kick"):
+        reply = web.post(f"/api/specs/{lp.sid}/resume", json={"research_model": {"model": ""}})
+        assert reply.status_code == 200, reply.text
+    _, stopped = prepared(lp, specs.load("proj", lp.sid))
+    assert stopped["recovery"]["F1"]["active"]["researcher_source"] == "project"
+    assert web.post(settings, json={**body, "research_model": {"model": ""}}).status_code == 200
+    got, _ = prepared(lp, specs.update("proj", lp.sid, **recovery.resumed(stopped, None, ""), state="고치는 중 R4"))
+    assert got and [chat.model for chat in Host.made] == ["opus", "sonnet", "haiku"]
 
 
 def test_a_cut_turn_s_spend_is_unknown_until_the_person_accepts_it(world):

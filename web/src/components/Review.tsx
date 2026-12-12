@@ -17,16 +17,38 @@ import { GateOr } from '@/components/TaskRail'
  *  stopped, and the buttons that act on it. Which spec and PR it is, the
  *  pane's header says. */
 type Props = { spec: Spec | null; onChanged: () => void; on: boolean; progressOn?: boolean; options: Options | null;
-  settings: LoopSettings | null; onSettings: (s: LoopSettings) => Promise<void>; onPeek: api.OpenCitation
-  /** The work model the agent pane has chosen: [계속] fills a spec that names none. */
+  settings: LoopSettings | null; modelSave?: string | null; onSettings: (s: LoopSettings) => Promise<void>; onPeek: api.OpenCitation
+  /** The work model the agent pane has chosen for a worker resume. */
   choice?: Choice
   /** The selected task's repository, another project's included: the reviewer is picked for it alone. */
   repo: string }
 
+const INHERIT = { model: '', effort: '' }
+
+function ResearchPicker({ options, value, inherit, busy, onChange }: {
+  options: Options | null; value?: Choice | null; inherit: string; busy: boolean; onChange: (value: Choice) => void
+}) {
+  const choices = options && { ...options, models: [
+    { id: '', label: inherit, note: '', efforts: [{ id: '', label: '자동', note: '' }] },
+    ...options.models.filter((m) => m.id),
+  ] }
+  return <Toolbar options={choices} value={value ?? INHERIT} busy={busy} onChange={onChange} />
+}
+
+function modelName(value: Choice) {
+  return [value.model.replace(/^(?:codex|agy):/, '') || '기본 모델', value.effort].filter(Boolean).join(' · ')
+}
+
+function alternative(options: Options | null, current: string) {
+  const candidates = options?.models.filter(({ id }) =>
+    (id.startsWith('codex:') && !current.startsWith('codex:') && !options.codex_error) ||
+    (id.startsWith('agy:') && !current.startsWith('agy:') && !options.agy_error)) ?? []
+  return candidates.find((m) => m.id.includes('astra')) ?? candidates.find((m) => m.is_default) ?? candidates[0]
+}
+
 export function Review(props: Props) {
-  const { spec, options, settings, onSettings, repo } = props
-  const [saving, setSaving] = useState(false)
-  const [fault, setFault] = useState('')
+  const { spec, options, settings, onSettings, repo, modelSave: fault } = props
+  const saving = fault === null
   const defaultModel = options?.models.find((m) => m.id.startsWith('codex:') && m.is_default)
   const reviewOptions = options ? { ...options, models: [
     { id: '', label: 'Codex 기본', note: '', efforts: defaultModel?.efforts ?? [] },
@@ -43,27 +65,30 @@ export function Review(props: Props) {
   // The round refuses a saved effort its model no longer takes (`cell`); said here before it does.
   const offered = reviewOptions?.models.find((m) => m.id === model)?.efforts
   const stale = !missing && !named && !!offered?.length && !offered.some((e) => e.id === effort)
+  async function save(changes: Partial<LoopSettings>) {
+    if (!settings || !repo) return
+    await onSettings({ ...settings, ...changes, repo })
+  }
   return <section aria-label="리뷰 세션" className="flex h-full min-h-0 flex-col">
     <header className="flex min-h-11 flex-wrap items-center justify-end gap-1.5 border-b border-border px-5 py-1">
       <span className="mr-auto font-heading text-[11px] font-semibold text-faint">리뷰 모델{named && (spec?.refactor?.roles ? ' · 리팩터링에서 지정' : spec?.oneshot?.models ? ' · 원샷에서 지정' : ' · 계획에서 지정')}</span>
       <Toolbar options={reviewOptions} value={{ model, effort }} busy={saving || !settings || !!named || !repo}
-        onChange={async (choice) => {
-          if (!settings || !repo) return
-          setSaving(true)
-          setFault('')
-          try { await onSettings({ ...settings, review_model: choice.model, review_effort: choice.effort, repo }) }
-          catch (err) { setFault(String(err instanceof Error ? err.message : err)) }
-          finally { setSaving(false) }
-        }} />
+        onChange={(choice) => save({ review_model: choice.model, review_effort: choice.effort })} />
       {missing && <p role="alert" className="w-full text-[12.5px] text-destructive">저장된 모델을 사용할 수 없다. 사용 가능한 리뷰 모델을 다시 골라라.</p>}
       {stale && <p role="alert" className="w-full text-[12.5px] text-destructive">저장된 추론 강도를 이 모델이 더 이상 받지 않는다. 다시 골라라.</p>}
+      {repo && <div role="group" aria-label="프로젝트 재조사 모델" className="flex w-full flex-wrap items-center justify-end gap-1.5">
+        <span className="mr-auto font-heading text-[11px] font-semibold text-faint">재조사 모델 · 프로젝트</span>
+        <ResearchPicker options={options} value={settings?.research_models?.[repo]} inherit="명세 작성 모델 따르기"
+          busy={saving || !settings} onChange={(research_model) => save({ research_model })} />
+      </div>}
       {fault && <p role="alert" className="w-full text-[12.5px] text-destructive">{fault}</p>}
     </header>
     <div className="min-h-0 flex-1"><ReviewBody {...props} /></div>
   </section>
 }
 
-function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Props) {
+function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, modelSave }: Props) {
+  const [research, setResearch] = useState<Choice>()
   const [working, setWorking] = useState('')
   const [fault, setFault] = useState('')
   const [note, setNote] = useState('')
@@ -83,7 +108,10 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
     setWorking(what)
     try {
       await fn()
-      if (generation.current === ticket) setNote('')
+      if (generation.current === ticket) {
+        setNote('')
+        setResearch(undefined)
+      }
     } catch (err) {
       if (generation.current === ticket) setFault(String(err instanceof Error ? err.message : err))
     } finally {
@@ -108,6 +136,11 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
   const recovering = reason === RECOVERY ? Object.values(spec.recovery ?? {}).find((r) => STOPPED.includes(r.phase)) : undefined
   const needsLimits = !!recovering && ['limits', 'budget', 'deadline'].includes(recovering.phase)
   const needsRuling = recovering?.phase === 'exhausted'
+  const canSwitch = recovering && !needsRuling && recovering.active?.status !== 'researched'
+  const project = settings?.research_models?.[spec.repo]
+  const waitingForProject = modelSave === null && canSwitch && !(research ?? spec.research_model)?.model
+  const suggested = recovering?.active?.researcher && ['quota', 'host', 'web_unavailable'].includes(recovering.phase)
+    ? alternative(options, recovering.active.researcher.model) : undefined
   const cloud = spec.implementation_environment === 'claude-cloud'
   const analysis = spec.local_verification?.needs_research || ['reanalysis', 'unstable'].includes(spec.local_verification?.state ?? '')
   const rounds = spec.rounds ?? []
@@ -145,7 +178,8 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
       {spec.state === '멈춤' && spec.stopped && (
         <div className="mt-3 rounded-md border border-destructive/30 bg-destructive/5 p-3">
           <div className="text-destructive">멈춤 — {spec.stopped.reason}</div>
-          {spec.stopped.detail && <Detail text={spec.stopped.detail} on={on} />}
+          {spec.stopped.detail && <Detail text={recovering?.phase === 'web_unavailable'
+            ? spec.stopped.detail.replace(' — 웹 도구가 없는 호스트다', '') : spec.stopped.detail} on={on} />}
           {reason === '검토하지 않은 base 에 머지됨' ? (
             <div className="mt-2 space-y-1.5">
               <div className="flex gap-1.5">
@@ -160,6 +194,16 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
             <div className="mt-2 space-y-1.5">
               {spec.refactor?.mode === 'preserve' && spec.refactor_frozen && <Refreeze spec={spec} onDone={onChanged} />}
               {needsLimits && <LimitsInput value={limits} onChange={setLimits} spent={recovering!.spent} />}
+              {canSwitch && <fieldset className="space-y-1.5">
+                <legend className="mb-1 font-medium">이 작업의 재조사 모델</legend>
+                <ResearchPicker options={options} value={research ?? spec.research_model} busy={!!working}
+                  inherit={project ? `프로젝트 기본 · ${modelName(project)}` : '프로젝트 기본 · 명세 작성 모델'}
+                  onChange={setResearch} />
+                {suggested && <Btn disabled={!!working} onClick={() => setResearch({ model: suggested.id, effort: '' })}>
+                  다른 제공자 추천 · {suggested.label}
+                </Btn>}
+                <p className="text-faint">계속하면 이 작업의 다음 재조사에도 적용됩니다. 작업 에이전트와 리뷰어는 유지됩니다.</p>
+              </fieldset>}
               {(reason === '반론' || analysis || needsRuling) && (
                 <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2}
                   aria-label={analysis ? '재분석 근거' : needsRuling ? '반복 발견에 정한 것' : '발견에 대한 판단'}
@@ -168,11 +212,11 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
                     : '그 발견에 정한 것 — 다음 라운드 지시에 들어간다'}
                   className="w-full rounded-md border border-border bg-background px-2 py-1 text-[13.5px]" />
               )}
-              <Btn tone="primary" disabled={!!working || ((reason === '반론' || analysis || needsRuling) && !note.trim())
+              <Btn tone="primary" disabled={!!working || waitingForProject || ((reason === '반론' || analysis || needsRuling) && !note.trim())
                   || (needsLimits && !limitsOk(limits))}
                 onClick={() => act('resume', () => api.resumeSpec(spec, note.trim(),
-                  needsLimits ? parsedLimits(limits) : undefined, choice))}>
-                {working === 'resume' ? '…' : reason === '라운드 상한' ? '계속 (+4 라운드)' : cloud ? '로컬 검증 재개' : reason === '외부 수정 대기' ? '수정된 PR 로 다음 라운드' : '계속'}
+                  needsLimits ? parsedLimits(limits) : undefined, canSwitch ? undefined : choice, canSwitch ? research : undefined))}>
+                {working === 'resume' ? '…' : canSwitch && research ? '모델 변경 후 계속' : reason === '라운드 상한' ? '계속 (+4 라운드)' : cloud ? '로컬 검증 재개' : reason === '외부 수정 대기' ? '수정된 PR 로 다음 라운드' : '계속'}
               </Btn>
             </div>
           )}
@@ -579,7 +623,10 @@ function VerificationPanel({ spec }: { spec: Spec }) {
 
 const RECOVERY = '반복 발견 재조사'
 /** The recovery phases a `[계속]` acts on; the others run or wait for the next round. */
-const STOPPED = ['limits', 'budget', 'deadline', 'unknown', 'exhausted', 'host', 'web_unavailable', 'format', 'page']
+const STOPPED = ['limits', 'budget', 'deadline', 'unknown', 'exhausted', 'quota', 'host', 'web_unavailable', 'format', 'page']
+const RESEARCH_SOURCE: Record<string, string> = {
+  task: '작업 지정', project: '프로젝트 지정', spec_author: '명세 작성 모델', planner: '계획 모델', project_settings: '명세 모델 설정',
+}
 // `recurrence` since 2026-11-03; the other kinds stay readable on specs recorded before it.
 const KIND: Record<string, string> = {
   recurrence: '같은 발견이 4번째', repeat: '고쳤다고 한 뒤 같은 발견', oscillation: '사라졌다 다시 나온 발견', backstop: '7라운드 이후 거절',
@@ -587,7 +634,7 @@ const KIND: Record<string, string> = {
 const PHASE: Record<string, string> = {
   required: '리서치 필요', limits: '한도 입력 대기', researching: '리서치 중', fixing: '리서치 반영 수정 중', fixed: '다음 라운드 대기',
   exhausted: '두 번 뒤에도 반복 — 결정 대기', ruled: '사람이 정함', budget: '한도 소진', deadline: '시간 한도', unknown: '사용량 모름',
-  host: '리서치 턴 실패', web_unavailable: '웹 도구 없음', format: '답 형식 오류', page: '페이지 기록 실패',
+  quota: '모델 할당량 초과', host: '리서치 턴 실패', web_unavailable: '웹 조사 미완료', format: '답 형식 오류', page: '페이지 기록 실패',
 }
 type LimitsDraft = { seconds: string; calls: string; tokens: string }
 
@@ -621,6 +668,10 @@ function RecoveryPanel({ recovery }: { recovery: Record<string, api.Recovery> })
           <span className="font-mono text-[11.5px]">{r.issue_id}</span> · {PHASE[r.phase] ?? r.phase} · 사이클 {r.cycles_started}/2
           {r.trigger && <span className="text-faint"> · {KIND[r.trigger.kind] ?? r.trigger.kind} (라운드 {r.trigger.rounds.join(', ')})</span>}
         </div>
+        {r.active?.researcher && <div className="text-muted-foreground">
+          재조사 모델 · {modelName(r.active.researcher)}
+          {r.active.researcher_source && ` (${RESEARCH_SOURCE[r.active.researcher_source] ?? r.active.researcher_source})`}
+        </div>}
         {r.trigger?.evidence?.map((e) => <div key={e} className="text-muted-foreground">{e}</div>)}
         {pages.map((p) => <div key={p.page} className="font-mono text-[11.5px] text-faint">{p.page}{p.note}</div>)}
         {r.limits && <div className="text-faint">한도 {r.limits.seconds}초 · {r.limits.calls}호출 · {r.limits.tokens}토큰 —
