@@ -209,6 +209,7 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_
                     return None
                 if not math.isfinite(duration) or duration <= 0:
                     raise Deaf("출력 음성 구간의 길이가 올바르지 않다")
+                duration = min(duration, w["duration"])
                 prompt += f"\nUse offsets within this OUTPUT window only, from 0 to {duration:.3f} seconds."
                 return oneshot_media.turn(astra_store, masked(prompt, hide), "oneshot-listen",
                                           lambda v: astra_verdict(v, w, duration, hide), halt, hide, audio=audio)
@@ -327,12 +328,18 @@ def seconds(source: Path, halt) -> float | None:
     if not (ffprobe := shutil.which("ffprobe")):
         raise Deaf("ffprobe 가 없어 귀가 출력의 길이를 재지 못한다 — ffmpeg 를 설치하고 PATH 에 둔다")
     what = "귀가 출력의 길이를 읽지 못했다 — 출력이 소리 파일인지 확인한다"
-    if (said := ran([ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(source)],
-                    halt, 120, what)) is None:
+    # MP3 container duration includes encoder padding, sometimes crossing the next window boundary.
+    mp3 = source.suffix.lower() == ".mp3"
+    fields = "stream=sample_rate:frame=nb_samples" if mp3 else "format=duration"
+    if (said := ran([ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", fields,
+                    "-of", "csv=p=0", str(source)], halt, CUT_SECONDS if mp3 else 120, what)) is None:
         return None
     try:
+        if mp3:
+            *samples, rate = map(int, said.splitlines())
+            return sum(samples) / rate
         return float(said.strip())
-    except ValueError:
+    except (ValueError, ZeroDivisionError):
         raise Deaf(what) from None
 
 
@@ -356,19 +363,27 @@ def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt, original: P
 
     listen, cuts = plan["listen"], folder / "windows"
     output = folder / json.loads((folder / "heard.json").read_text(encoding="utf-8"))["output"]
+    length = seconds(output, halt)
+    if length is None:
+        return False
+    if not math.isfinite(length) or length <= 0:
+        raise Deaf("출력 음성의 길이가 올바르지 않다")
     if not cut(output, cuts / "d", 0, halt):
         return False
-    outs = sorted(cuts.glob("d-*.mp3"))
     start = 0.0
     if source := listen.get("source"):
         name = next(x["env"] for x in plan["inputs"] if x["id"] == source["input"])
         # The original only over the output's own span: its last window then ends where the output's does.
         if (original := original or fetched(env.get(name) or "", cache, halt)) is None \
-                or (length := seconds(output, halt)) is None \
                 or not cut(original, cuts / "o", source["start"], halt, length):
             return False
         start = source["start"]
-    windows = [{"start": start + WINDOW * i, "output": f"windows/{d.name}",
+    # MP3 encoder padding can create a final packet beyond playback. The video evaluator reads these files too.
+    for part in cuts.glob("[do]-*.mp3"):
+        if int(part.stem[2:]) * WINDOW >= length:
+            part.unlink()
+    outs = sorted(cuts.glob("d-*.mp3"), key=lambda p: int(p.stem[2:]))
+    windows = [{"start": start + WINDOW * i, "duration": min(WINDOW, length - WINDOW * i), "output": f"windows/{d.name}",
                 **({"original": f"windows/{o.name}"} if (o := cuts / f"o-{i:03d}.mp3").exists() else {})}
                for i, d in enumerate(outs)]
     if not windows:

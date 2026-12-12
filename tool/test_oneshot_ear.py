@@ -207,6 +207,28 @@ def test_astra_retries_a_finding_past_the_end_of_a_short_window(tmp_path):
     assert [(f["start"], f["end"]) for f in result["major"]] == [(64, 64.5)]
 
 
+@pytest.mark.parametrize("ext, length, expected", [
+    ("wav", 29.97, [29.97]), ("wav", 30, [30]), ("wav", 31, [30, 1]),
+    ("mp3", 29.97, [29.97]), ("mp3", 30, [30]), ("mp3", 30.01, [30, 0.01]),
+])
+def test_astra_only_evaluates_windows_with_playable_output(tmp_path, ext, length, expected):
+    from test_oneshot_watch import store_at
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe are unavailable")
+    store, _ = store_at(tmp_path, {"build": {"model": oneshot.ASTRA, "effort": ""}})
+    output = tmp_path / f"out.{ext}"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=duration={length}", str(output)], check=True)
+    (tmp_path / "heard.json").write_text(json.dumps({"output": output.name}), encoding="utf-8")
+    reply = fenced("oneshot-listen", {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4), "findings": []})
+    with patch.object(oneshot, "ask", return_value=(reply, {}, True)) as ask:
+        result = oneshot_ear.hear(tmp_path, {}, {"listen": {"what": "tone"}}, {}, tmp_path,
+                                  threading.Event(), {}, store=store)
+    assert result["windows"] == ask.call_count == len(expected)
+    assert len(list((tmp_path / "windows").glob("d-*.mp3"))) == len(expected)
+    pairs = json.loads((tmp_path / "pairs.json").read_text(encoding="utf-8"))
+    assert [w["duration"] for w in pairs["windows"]] == pytest.approx(expected)
+
+
 def test_astra_refusal_stops_listening_without_falling_back(tmp_path):
     from test_oneshot_watch import store_at
     store, state = store_at(tmp_path, {"evaluator": {"model": oneshot.ASTRA, "effort": ""}})
@@ -324,7 +346,7 @@ def test_a_plan_with_clips_must_say_what_the_ear_hears(listening):
 def windows_in(folder, n):
     (folder / "listen").mkdir()
     (folder / "listen" / "a.mp3").write_bytes(b"ID3")
-    pairs = {"windows": [{"start": 30 * i, "original": "a.mp3", "output": "a.mp3"} for i in range(n)]}
+    pairs = {"windows": [{"start": 30 * i, "duration": 30, "original": "a.mp3", "output": "a.mp3"} for i in range(n)]}
     (folder / "listen" / "pairs.json").write_text(json.dumps(pairs), encoding="utf-8")
     (folder / "listen" / "heard.json").write_text(json.dumps({"output": "a.mp3", "speakers": [], "text": ""}),
                                                   encoding="utf-8")
