@@ -21,9 +21,10 @@ import improvement
 from common import process, worktree_home
 from common.paths import RAW
 
-from . import oneshot_look, refactor, refactor_api, refactor_survey, specs
+from . import oneshot_look, refactor, refactor_api, refactor_survey, specs, ui_scan
 from . import runtime as runtime
 from .query import ROOT, _lock, current_repo
+from .ui_scan import settled as settled
 from .ui_verification import Shots as Shots
 from .ui_worker import Worker as Worker
 
@@ -208,14 +209,6 @@ def lost(before: dict, after: dict) -> list[str]:
     return out
 
 
-def settled(page) -> None:
-    try:
-        page.wait_for_load_state("networkidle", timeout=oneshot_look.PAGE_MS)
-    except Exception:   # a page that keeps polling is shot as it stands  # noqa: BLE001
-        pass
-    page.wait_for_timeout(oneshot_look.SETTLE_MS)
-
-
 def readied(page, route: dict, errors=(), start: int = 0) -> None:
     """The route's `ready` script run in `page`, within `READY_MS` as every other wait of a shot is. It is started,
     not awaited in the page: a script that never yields would hold `evaluate` itself, and with it the page, the app
@@ -256,7 +249,8 @@ def viewport(route: dict, width: int) -> tuple[int, int]:
     return tuple(route["size"]) if route.get("size") else (width, PHONE_HEIGHT if width < 768 else HEIGHT)
 
 
-def shoot(browser, url: str, route: dict, width: int, picture: Path | None, reach=None) -> tuple[dict, list[str], bool]:
+@contextlib.contextmanager
+def captured(browser, url: str, route: dict, width: int, picture: Path | None, reach=None):
     """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
     errors, whether it overflows sideways. A script that throws stops the run: the screen would be shot as
     something else. `reach(page, load)` (`ui_actions.reacher`) adds the record's `reached`, after the shot."""
@@ -282,16 +276,16 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path | None, reac
             opened = page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
             if opened is not None and opened.status >= 400:   # the screen itself: `goto` does not throw on a 404
                 errors.append(f"화면 주소가 응답하지 않았다 ({opened.status}) {opened.url[:200]}")
-            settled(page)
             if route.get("ready"):
                 readied(page, route, errors, start)
-                settled(page)
+            settled(page)
 
         load()
         if picture is not None:
             page.screenshot(path=str(picture), full_page=not route.get("size"))   # a host's window does not scroll
         kept = page.evaluate(KEPT)
         wide = page.evaluate("document.documentElement.scrollWidth") > width
+        yield kept, errors, wide
         if seen and picture is not None:
             from . import ui_refine
 
@@ -300,20 +294,22 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path | None, reac
             kept["reached"] = reach(page, load)
     finally:
         page.close()
+
+
+def shoot(browser, url: str, route: dict, width: int, picture: Path | None, reach=None) -> tuple[dict, list[str], bool]:
+    with captured(browser, url, route, width, picture, reach) as result:
+        kept, errors, wide = result
     return kept, list(dict.fromkeys(errors)), wide
 
 
-def detected(where: Path, url: str, width: int, height: int = HEIGHT,
+def detected(where: Path, port: int, width: int,
              halt: threading.Event | None = None) -> list[dict]:
     """`impeccable detect` on the rendered page at `width`, run from the base worktree so the project's own
     DESIGN.md and detector ignores apply. Exit 2 means findings; anything else but 0 is a scan that failed."""
 
     if halt is not None and halt.is_set():
         raise refactor.Stop("cancelled")
-    npx = shutil.which("npx")
-    if not npx:
-        raise refactor.Stop("detect", "Node 의 `npx` 가 없어 Impeccable 검사를 돌리지 못했다 — Node 18.19 이상을 깔아라")
-    argv = [npx, "--yes", IMPECCABLE, "detect", "--json", "--viewport", f"{width}x{height}", url]
+    argv = [*ui_scan.engine(IMPECCABLE), "detect", "--json", "--cdp", str(port)]
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, \
          tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
         proc = subprocess.Popen(argv, cwd=where, env={**os.environ, "DO_NOT_TRACK": "1"}, stdin=subprocess.DEVNULL,
@@ -334,7 +330,7 @@ def detected(where: Path, url: str, width: int, height: int = HEIGHT,
                     raise refactor.Stop("cancelled")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise refactor.Stop("detect", f"Impeccable 검사가 {DETECT_SECONDS}초 안에 끝나지 않았다 — {url}")
+                    raise refactor.Stop("detect", f"Impeccable 검사가 {DETECT_SECONDS}초 안에 끝나지 않았다 — {width}px")
                 try:
                     proc.wait(timeout=min(0.1, remaining))
                     break
@@ -358,14 +354,14 @@ def detected(where: Path, url: str, width: int, height: int = HEIGHT,
                     proc.kill()
             proc.wait()
     try:
-        found = json.loads(done.stdout or "[]") if done.returncode in (0, 2) else None
+        found = json.loads(done.stdout) if done.returncode in (0, 2) else None
     except ValueError:
         found = None
-    if not isinstance(found, list):
+    if not isinstance(found, list) or (done.returncode == 2 and not found) or not all(isinstance(f, dict) for f in found):
         raise refactor.Stop("detect", f"Impeccable 검사가 실패했다 ({done.returncode}) — {(done.stderr or done.stdout)[-400:]}")
     return [{"source": "detect", "tier": tier(f.get("antipattern", ""), f.get("severity", "")),
              "rule": f.get("antipattern", ""), "name": f.get("name", ""), "what": f.get("description", ""),
-             "where": f.get("snippet", ""), "widths": [width]} for f in found if isinstance(f, dict)]
+             "where": f.get("snippet", ""), "widths": [width]} for f in found]
 
 
 # -- The phases ----------------------------------------------------------------
@@ -535,6 +531,20 @@ def based(w: Worker, run: dict) -> dict:
 
 
 def profiled(w: Worker, run: dict) -> dict:
+    # A command is executable. Never borrow it from another checkout with the same basename or a different base.
+    if not run.get("rediscover"):
+        for old in listing(w.repo.name):
+            if (old["id"] == w.rid or old.get("origin") != str(w.repo.resolve())
+                    or old.get("preview_base") != run["base"]):
+                continue
+            previews = old.get("previews") or {}
+            if previews.get("fault") or not any(s.get("pictures") for s in previews.get("screens", [])):
+                continue
+            try:
+                profile = profile_shape(old.get("proposed"))
+            except ValueError:
+                continue
+            return w.note(proposed=profile, reused_profile=old["id"], phase="preview")
     value = asked(w, run, "profile", PROFILE_PROMPT, "ui-profile", profile_shape)
     return w.note(proposed=value, phase="preview")
 
@@ -556,9 +566,9 @@ def launched(w: Worker, path: Path, profile: dict):
 
     try:
         with tempfile.TemporaryDirectory() as data, sync_playwright() as p:
-            browser = p.chromium.launch(headless=False)
+            browser = ui_scan.browser(p.chromium)
             try:
-                with oneshot_look.served(path, profile["command"], Path(data), w.halt.is_set) as url:
+                with ui_scan.served(w, path, profile["command"], Path(data)) as url:
                     if profile.get("seed"):   # every launch starts on an empty data folder
                         oneshot_look.seeded(path, url, profile["seed"])
                     yield browser, url
@@ -568,6 +578,13 @@ def launched(w: Worker, path: Path, profile: dict):
         cancelled = w.halt.is_set()
         raise refactor.Stop("cancelled" if cancelled else "app", str(exc),
                             "" if cancelled else getattr(exc, "kind", "")) from exc
+
+
+def page_findings(errors, wide, width):
+    problems = list(dict.fromkeys(errors))
+    if wide:
+        problems.append("가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)")
+    return [{"source": "page", "tier": "floor", "what": e, "widths": [width]} for e in problems]
 
 
 def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=None, *,
@@ -583,16 +600,12 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=
             shots[str(width)], kept[str(width)] = shots[str(WIDTHS[0])], kept[str(WIDTHS[0])]
             continue
         w.phase = f"shoot {route['path']} {width}"
-        record, errors, wide = shoot(browser, url, route, width, picture(width), reach)
+        with captured(browser, url, route, width, picture(width), reach) as (record, errors, wide):
+            if scan:
+                w.phase = f"detect {route['name']} {width}"
+                found.extend(detected(path, ui_scan.port(browser), viewport(route, width)[0], halt=w.halt))
         shots[str(width)], kept[str(width)] = str(picture(width)), record
-        found += [{"source": "page", "tier": "floor", "what": e, "widths": [width]} for e in errors]
-        if wide:
-            found.append({"source": "page", "tier": "floor", "widths": [width],
-                          "what": "가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)"})
-        if scan:
-            w.phase = f"detect {route['path']} {width}"
-            # ponytail: the detector loads the path itself, so it judges a `ready` screen before its script runs
-            found += detected(path, url + route["path"], *viewport(route, width), halt=w.halt)
+        found += page_findings(errors, wide, width)
     return shots, merged(found), kept
 
 
@@ -654,6 +667,7 @@ def recover() -> None:
 
 class Start(BaseModel):
     request_id: str
+    rediscover: bool = False
     role: refactor_api.Role | None = None   # every turn of the run; none is `ROLE`, as before the card chose one
 
 
@@ -711,6 +725,7 @@ def start(body: Start) -> dict:
         if any(r["state"] in ("running", "waiting") for r in listing(repo.name)):
             raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
         run = {"id": body.request_id, "repo": repo.name, "created": time.time(), "updated": time.time(),
+               "rediscover": body.rediscover,
                "state": "stopped", "phase": "base", "at": {"base": time.time()}, "role": role,
                "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}}
         improvement.atomic(file_of(repo.name, run["id"]), run)

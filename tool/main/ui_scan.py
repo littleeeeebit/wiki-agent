@@ -1,0 +1,141 @@
+"""Local Chromium targets and the pinned Impeccable engine used by real-app scans."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+from contextlib import contextmanager
+from functools import lru_cache
+from pathlib import Path
+
+from common import is_junction
+
+from . import oneshot_look, refactor
+
+
+# Only elide a standalone, fail-checked Vite build. All other shell commands run verbatim.
+BUILD = re.compile(r"^(?P<env>\$env:WIKI_DATA_HOME=\$env:APP_DATA_DIR;\s*)?"
+                   r"npm(?:\.cmd)? --prefix web run build;\s*if\s*\(\$LASTEXITCODE\)\s*\{\s*exit 1\s*\};\s*")
+
+
+def build_stamp(path: Path, command: str) -> str:
+    """Fingerprint a successful build in this detached checkout, including the actual files served."""
+    web = path / "web"
+    dist = web / "dist"
+    if not BUILD.match(command) or not (dist / "index.html").is_file():
+        return ""
+    try:
+        scripts = json.loads((web / "package.json").read_text(encoding="utf-8"))["scripts"]
+        if scripts.get("build") not in ("tsc -b && vite build", "vite build") or {"prebuild", "postbuild"} & scripts.keys():
+            return ""
+        digest = hashlib.sha256(str((path, command)).encode())
+        for key, value in sorted(os.environ.items()):
+            if key.startswith("VITE_") or key in ("NODE_ENV", "NODE_OPTIONS"):
+                digest.update(json.dumps([key, value]).encode())
+        files = [*web.glob("*"), web / "node_modules/.package-lock.json"]
+        for folder in (web / "src", web / "public", dist):
+            files.extend(folder.rglob("*"))
+        for file in sorted(files):
+            if file.is_symlink() or is_junction(file):
+                return ""
+            if file.is_file():
+                digest.update(str(file.relative_to(path)).encode() + b"\0")
+                with file.open("rb") as stream:
+                    digest.update(hashlib.file_digest(stream, "sha256").digest())
+        return digest.hexdigest()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+
+
+@contextmanager
+def served(w, path: Path, command: str, data: Path):
+    build = BUILD.match(command)
+    if build and path != w.home.place(w.repo, w.rid):
+        build = None
+    if build and (stamp := build_stamp(path, command)) and (
+            w.home.load(w.repo.name, w.rid) or {}).get("web_build") == stamp:
+        command = (build["env"] or "") + command[build.end():]
+        build = None
+    with oneshot_look.served(path, command, data, w.halt.is_set) as url:
+        if build:
+            w.note(web_build=build_stamp(path, command))
+        yield url
+
+
+def settled(page) -> None:
+    # Bound the wait in the driver. The app's event feed may never close.
+    page.evaluate("""() => {
+      window.__uiPainted = false;
+      const images = [...document.images].filter(i => i.loading !== 'lazy' || i.getBoundingClientRect().top < innerHeight);
+      Promise.allSettled([document.fonts.ready, ...images.map(i => i.decode())]).then(() => {
+        let previous, stable = 0;
+        function frame() {
+          const b = document.body;
+          const size = [b.scrollWidth, b.scrollHeight, b.getBoundingClientRect().height, b.childElementCount].join();
+          stable = previous === size ? stable + 1 : 0;
+          previous = size;
+          if (stable >= 2) window.__uiPainted = true;
+          else requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      });
+    }""")
+    page.wait_for_function("() => window.__uiPainted", timeout=oneshot_look.PAGE_MS)
+
+
+def browser(chromium):
+    # Chromium owns the ephemeral loopback listener and its temporary profile.
+    return chromium.launch(headless=False, args=["--enable-automation", "--remote-debugging-address=127.0.0.1",
+                                                 "--remote-debugging-port=0"])
+
+
+def port(browser) -> int:
+    session = browser.new_browser_cdp_session()
+    try:
+        args = session.send("Browser.getBrowserCommandLine")["arguments"]
+        profile = Path(next(a.split("=", 1)[1] for a in args if a.startswith("--user-data-dir=")))
+        pages = [t for t in session.send("Target.getTargets")["targetInfos"] if t["type"] == "page"]
+        if len(pages) != 1:
+            raise refactor.Stop("detect", "브라우저에서 검사할 탭을 하나로 특정할 수 없다")
+        return int((profile / "DevToolsActivePort").read_text(encoding="utf-8").splitlines()[0])
+    finally:
+        session.detach()
+
+
+def parallel() -> bool:
+    """A second isolated browser only when there is room for both widths."""
+    try:
+        import psutil
+
+        return (os.cpu_count() or 1) >= 4 and psutil.virtual_memory().available >= 4 * 1024**3 and (
+            psutil.cpu_percent(interval=0.1) < 70)
+    except (ImportError, OSError):
+        return False
+
+
+# impeccable@4.13.1, engine 0.1.35, skill/scripts/engine-checksums.txt.
+WINDOWS_X64 = "e1c43dcb3affab0c6a06e37ecdba4a81f10f05b904ae918164636542901e1bd8"
+
+
+@lru_cache(maxsize=4)
+def verified(path: Path, mtime: int, size: int) -> bool:
+    with path.open("rb") as binary:
+        return hashlib.file_digest(binary, "sha256").hexdigest() == WINDOWS_X64
+
+
+def engine(package: str) -> list[str]:
+    """Skip npm on a verified Windows cache hit. The regular launcher handles a cold cache and other platforms."""
+    if os.name == "nt" and package == "impeccable@4.13.1" and not os.getenv("IMPECCABLE_BIN"):
+        cache = os.getenv("npm_config_cache") or Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local")) / "npm-cache"
+        for exe in Path(cache).glob("_npx/*/node_modules/@impeccable/cli-windows-x64/bin/impeccable.exe"):
+            try:
+                stat = exe.stat()
+                if verified(exe, stat.st_mtime_ns, stat.st_size):
+                    return [str(exe)]
+            except OSError:
+                continue
+    npx = shutil.which("npx")
+    if not npx:
+        raise refactor.Stop("detect", "Node 의 `npx` 가 없어 Impeccable 검사를 돌리지 못했다 — Node 18.19 이상을 깔아라")
+    return [npx, "--yes", package]

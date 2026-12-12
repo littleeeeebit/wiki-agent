@@ -95,16 +95,16 @@ def test_detect_reads_findings_from_exit_2_and_stops_on_a_scan_that_failed(tmp_p
             [sys.executable, "-c", "import sys; print(sys.argv[1]); sys.stderr.write('boom'); sys.exit(int(sys.argv[2]))",
              out, str(code)], **kwargs))
 
-    with patch.object(ui_improve.shutil, "which", return_value="npx"):
+    with patch.object(ui_improve.ui_scan, "engine", return_value=["npx", "--yes", ui_improve.IMPECCABLE]):
         with ran(2, json.dumps(found)) as run:
-            got = ui_improve.detected(tmp_path, "http://127.0.0.1:1/", 375)
+            got = ui_improve.detected(tmp_path, 12345, 375)
         argv, env = run.call_args.args[0], run.call_args.kwargs["env"]
-        assert ui_improve.IMPECCABLE in argv and argv[argv.index("--viewport") + 1] == "375x1080"
+        assert argv[-4:] == ["detect", "--json", "--cdp", "12345"]
         assert env["DO_NOT_TRACK"] == "1"
         assert got == [{"source": "detect", "tier": "reflex", "rule": "gradient-text", "name": "Gradient text",
                         "what": "d", "where": "s", "widths": [375]}]
         with ran(1, ""), pytest.raises(refactor.Stop):   # a page it could not scan is never a clean page
-            ui_improve.detected(tmp_path, "http://127.0.0.1:1/", 375)
+            ui_improve.detected(tmp_path, 12345, 375)
 
 
 @pytest.mark.parametrize("cancel", [True, False])
@@ -131,7 +131,7 @@ def test_detect_ends_its_process_tree_and_reaps_the_child_on_cancel_or_timeout(t
          patch.object(ui_improve.process, "resumed"), \
          patch.object(ui_improve.process, "terminated") as terminated, \
          pytest.raises(refactor.Stop) as stopped:
-        ui_improve.detected(tmp_path, "http://unused", 375, halt=halt)
+        ui_improve.detected(tmp_path, 12345, 375, halt=halt)
     assert stopped.value.reason == ("cancelled" if cancel else "detect")
     terminated.assert_called_once_with(job)
     assert child.kill.call_count == int(fallback)
@@ -161,7 +161,7 @@ def test_detect_cleans_up_when_containment_fails_or_a_stop_arrives_at_a_boundary
          patch.object(ui_improve.process, "resumed") as resumed, \
          patch.object(ui_improve.process, "terminated") as terminated, \
          pytest.raises(refactor.Stop) as stopped:
-        ui_improve.detected(tmp_path, "http://unused", 375, halt=halt)
+        ui_improve.detected(tmp_path, 12345, 375, halt=halt)
     assert stopped.value.reason == ("detect" if stage == "uncontained" else "cancelled")
     assert resumed.call_count == int(stage == "waited")
     terminated.assert_called_once_with(None if stage == "uncontained" else job)
@@ -173,7 +173,7 @@ def test_detect_starts_nothing_after_a_stop(tmp_path):
     halt = threading.Event()
     halt.set()
     with patch.object(ui_improve.subprocess, "Popen") as popen, pytest.raises(refactor.Stop) as stopped:
-        ui_improve.detected(tmp_path, "http://unused", 375, halt=halt)
+        ui_improve.detected(tmp_path, 12345, 375, halt=halt)
     assert stopped.value.reason == "cancelled"
     popen.assert_not_called()
 
@@ -388,7 +388,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
                 {"name": "Orders", "path": "/"}, band, {"name": "Broken", "path": "/", "ready": "throw new Error('nope')"}]}))
         # The detector at PC and phone width, once for a host-sized screen: one finding with the widths it showed at.
         side = {"source": "detect", "tier": "reflex", "rule": "r", "name": "n", "what": "w", "where": ""}
-        with patch.object(ui_improve, "detected", side_effect=lambda where, url, width, height, halt: [
+        with patch.object(ui_improve, "detected", side_effect=lambda where, port, width, halt: [
                 {**side, "widths": [width]}]):
             run = ui_steps.previewed(w, run)
         assert run["phase"] == "confirm" and run["state"] == "waiting" and run["previews"]["fault"] == ""
@@ -543,11 +543,13 @@ def test_each_proposed_screen_is_shot_at_pc_and_phone_and_one_its_host_sizes_onc
     def launched(*_):
         yield object(), "http://unused"
 
+    @contextlib.contextmanager
     def shoot(_browser, _url, route, width, _picture):
-        return {}, [f"{route['name']} warns"] if width == ui_improve.SEEN[1] else [], False
+        yield {}, [f"{route['name']} warns"] if width == ui_improve.SEEN[1] else [], False
 
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "checkout", return_value=repo), \
-         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "shoot", shoot), \
+         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "captured", shoot), \
+         patch.object(ui_improve.ui_scan, "port", return_value=12345), \
          patch.object(ui_improve, "detected", return_value=[]), patch.object(ui_improve, "removed"):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         refactor.drive(w)
@@ -659,14 +661,15 @@ def test_a_stop_during_the_last_preview_stops_the_run_rather_than_waiting_at_the
     def launched(*_):
         yield object(), "http://unused"
 
+    @contextlib.contextmanager
     def shoot(*_):
         if restart:
             runtime.stopping.set()
         w.cancel()   # the person's stop arrives while the only screen is shot
-        return {}, [], False
+        yield {}, [], False
 
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "checkout", return_value=repo), \
-         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "shoot", shoot), \
+         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "captured", shoot), \
          patch.object(ui_improve, "removed") as removed:
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         refactor.drive(w)
