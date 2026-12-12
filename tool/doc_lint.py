@@ -13,15 +13,6 @@ import markdown_emphasis
 from wiki import SLOT, front_matter
 
 KEBAB_DIR = re.compile(r"[a-z][a-z0-9-]*")
-# Keep shape delimiters but hide the words and punctuation in labels.
-MERMAID_LABEL = re.compile(r"\|[^|]*\||\[[^]]*\]|\([^)]*\)|\{[^}]*\}")
-# Match the short edge first so it cannot consume the label of a later edge.
-DOTTED_EDGE = re.compile(r"-\.(?:-|[^;]*?\.-)")
-EDGE = r"(?:--+[>ox]|---+|==+>|===+|-\.+->?|~{3,}|&)"
-MERMAID_NODE = re.compile(
-    rf"(?:^|;|(?P<edge>{EDGE}))\s*(?P<node>graph|flowchart|subgraph|end)\s*"
-    rf"(?=[\[({{>]|:::|@{{|{EDGE}|;|$)", re.I,
-)
 OMM_FILES = frozenset({
     "meta.yaml", "config.yaml", "diagram.mmd", "description.md", "context.md",
     "constraint.md", "concern.md", "todo.md", "note.md", "analysis.json", "generated.json",
@@ -175,6 +166,164 @@ def laya_isolation(wiki: Path) -> list[tuple[str, str]]:
     return found
 
 
+_RESERVED = {"graph", "flowchart", "subgraph", "end"}
+_HEADER = re.compile(r"(?:graph|flowchart)(?:[ \t]+(?:TD|TB|BT|RL|LR))?[ \t]*(?=;|\n|%%|$)", re.I)
+_DIRECTIVE = re.compile(r"(?:direction|classDef|class|style|linkStyle|click|accTitle|accDescr)(?=[ \t:{])", re.I)
+_SUBGRAPH = re.compile(r"subgraph[ \t]+", re.I)
+_END = re.compile(r"end[ \t]*(?=;|\n|%%|$)", re.I)
+_ID = re.compile(r'(?:[^\s;\[\](){}<>"|&@=~%:-]|:(?!::)|-(?![-.]))+')
+_EDGE = re.compile(r"(?:[\w-]+@)?[<ox]?(?P<stroke>--|==|-\.|~{3,})")
+_END_STROKE = {
+    "--": re.compile(r"--+[>ox]|---+"),
+    "==": re.compile(r"==+>|===+"),
+    "-.": re.compile(r"\.+->?"),
+}
+_CLOSE = {"[": "]", "(": ")", "{": "}", ">": "]", "|": "|"}
+_SPACE = re.compile(r"[ \t]*")
+_BOUNDARY = re.compile(r";|\n|%%|$")
+
+
+def _quoted_end(text: str, pos: int) -> int | None:
+    """Markdown strings may span lines and contain literal double quotes."""
+    closing = '`"' if text.startswith('"`', pos) else '"'
+    end = text.find(closing, pos + len(closing))
+    while end >= 0 and text[end - 1] == "\\":
+        end = text.find(closing, end + 1)
+    return None if end < 0 else end + len(closing)
+
+
+def _label_end(text: str, pos: int) -> int | None:
+    """Skip a balanced shape, metadata object or pipe label."""
+    opening = text[pos]
+    closing = _CLOSE[opening]
+    depth = 1
+    pos += 1
+    while pos < len(text):
+        char = text[pos]
+        if char == '"':
+            pos = _quoted_end(text, pos)
+            if pos is None:
+                return None
+            continue
+        if char == closing:
+            depth -= 1
+            if not depth:
+                return pos + 1
+        elif char == opening and opening != ">":
+            depth += 1
+        elif char == "\n" and opening != "{":
+            return None
+        pos += 1
+    return None
+
+
+def _edge_end(text: str, edge: re.Match) -> int | None:
+    """Only the matching stroke can close an inline label."""
+    stroke = edge["stroke"]
+    pos = edge.end()
+    if stroke in _END_STROKE:
+        close = _END_STROKE[stroke]
+        # The two strokes overlap on an uninterrupted link.
+        start = pos - 1 if stroke == "-." else edge.start("stroke")
+        if bare := close.match(text, start):
+            pos = bare.end()
+        else:
+            while not _BOUNDARY.match(text, pos):
+                if tail := close.match(text, pos):
+                    pos = tail.end()
+                    break
+                if text[pos] == '"':
+                    pos = _quoted_end(text, pos)
+                    if pos is None:
+                        return None
+                else:
+                    pos += 1
+            else:
+                return None
+    pos = _SPACE.match(text, pos).end()
+    return _label_end(text, pos) if text.startswith("|", pos) else pos
+
+
+def _chain(text: str, pos: int, nodes: list[tuple[int, str]]) -> int:
+    """Read vertex groups separated by links. An ampersand extends the current group."""
+    expect_node = True
+    while pos < len(text):
+        if expect_node:
+            node = _ID.match(text, pos)
+            if not node:
+                break
+            if node[0].lower() in _RESERVED:
+                nodes.append((pos, node[0]))
+            end = node.end()
+            expect_node = False
+        elif text.startswith(":::", pos):
+            name = _ID.match(text, pos + 3)
+            end = name.end() if name else None
+        elif text.startswith("@{", pos) or text[pos] in "[({>":
+            end = _label_end(text, pos + 1 if text[pos] == "@" else pos)
+        elif text.startswith("&", pos):
+            end = pos + 1
+            expect_node = True
+        elif edge := _EDGE.match(text, pos):
+            end = _edge_end(text, edge)
+            expect_node = True
+        else:
+            break
+        if end is None:
+            return pos
+        pos = _SPACE.match(text, end).end()
+    return pos
+
+
+def _directive_end(text: str, pos: int) -> int:
+    """A title or description may itself contain statement separators."""
+    while not _BOUNDARY.match(text, pos):
+        if text[pos] == '"':
+            end = _quoted_end(text, pos)
+        elif text[pos] in "[{":
+            end = _label_end(text, pos)
+        else:
+            pos += 1
+            continue
+        if end is None:
+            break
+        pos = end
+    return pos
+
+
+def _mermaid_keywords(text: str):
+    """Report only vertex IDs. Resume at the next statement after malformed input."""
+    nodes = []
+    first = True
+    depth = pos = 0
+    while pos < len(text):
+        pos = _SPACE.match(text, pos).end()
+        if not _BOUNDARY.match(text, pos):
+            title = _SUBGRAPH.match(text, pos)
+            if (first and _HEADER.match(text, pos)) or _DIRECTIVE.match(text, pos):
+                pos = _directive_end(text, pos)
+            elif depth and _END.match(text, pos):
+                depth -= 1
+            elif (title and not _BOUNDARY.match(text, title.end())
+                  and not _EDGE.match(text, title.end()) and not text.startswith("&", title.end())):
+                depth += 1
+                pos = _directive_end(text, title.end())
+            else:
+                pos = _chain(text, pos, nodes)
+            first = False
+        boundary = _BOUNDARY.search(text, pos)
+        pos = boundary.end()
+        if boundary[0] == "%%":
+            newline = text.find("\n", pos)
+            pos = len(text) if newline < 0 else newline + 1
+
+    line, previous = 1, 0
+    for offset, name in nodes:
+        line += text.count("\n", previous, offset)
+        yield line, name
+        previous = offset
+
+
 def omm_structure(wiki: Path) -> list[tuple[str, str]]:
     """`.omm/` directories use lowercase kebab-case, recognized document names and safe Mermaid IDs."""
     omm = wiki / ".omm"
@@ -192,20 +341,12 @@ def omm_structure(wiki: Path) -> list[tuple[str, str]]:
             found.append(("OMM 파일 이름", f"`.omm/{rel}` 은 허용된 OMM 파일명이 아니다"))
         if path.name == "diagram.mmd":
             try:
-                lines = path.read_text(encoding="utf-8").splitlines()
+                diagram = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as error:
                 found.append(("파일 읽기 실패", f"`.omm/{rel}`: {type(error).__name__}"))
                 continue
-            for lineno, line in enumerate(lines, 1):
-                # Quoted labels can contain closing brackets and comment markers.
-                code = re.sub(r'"[^"]*"', '""', line).partition("%%")[0]
-                code = MERMAID_LABEL.sub(lambda m: " " if m[0].startswith("|") else m[0][0], code)
-                code = DOTTED_EDGE.sub("-.-", code)
-                for match in MERMAID_NODE.finditer(code):
-                    if not match["edge"] and code[match.end():match.end() + 1] in ("", ";"):
-                        continue  # A standalone end closes a subgraph.
-                    node = match["node"]
-                    found.append(("OMM Mermaid 키워드", f"`.omm/{rel}:{lineno}` 의 노드 ID `{node}` 는 예약어다"))
+            for lineno, node in _mermaid_keywords(diagram):
+                found.append(("OMM Mermaid 키워드", f"`.omm/{rel}:{lineno}` 의 노드 ID `{node}` 는 예약어다"))
     return found
 
 

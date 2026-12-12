@@ -4,7 +4,7 @@ Draft research before the fix of review round 7 of PR #566, written 2026-12-12. 
 
 ## Problem
 
-Finding F7 (recurring across review rounds 1, 2, 6, and 7) tracks the invariant claimed in docs/research/agent-text-audit.md and tool/prompts/architecture-scan.md:23-24 that tool/doc_lint.py mechanically rejects reserved Mermaid flowchart keywords (`graph`, `flowchart`, `subgraph`, `end`) wherever they appear as node IDs in `.omm/**/diagram.mmd`, while never flagging those words inside node labels, edge labels, comments, class names, or valid `subgraph ... end` blocks. At commit 91b173f, `tool/doc_lint.py` still fails to detect reserved bare node IDs immediately before inline-labeled solid and thick edges (`source --> graph -- reads data --> target`, `source --> graph == reads data ==> target`), and symmetrically suffers false positives when `& <keyword>` appears inside an unstripped inline solid or thick edge label (e.g. `source -- status & graph --> target`).
+Finding F7 (recurring across review rounds 1, 2, 6, and 7) tracks the invariant claimed in docs/research/agent-text-audit.md and tool/prompts/architecture-scan.md:23-24 that tool/doc_lint.py mechanically rejects reserved Mermaid flowchart keywords (`graph`, `flowchart`, `subgraph`, `end`) wherever they appear as node IDs in `.omm/**/diagram.mmd`, while never flagging those words inside node labels, edge labels, comments, class names, or valid `subgraph ... end` blocks. At commit 91b173f, `tool/doc_lint.py` still fails to detect reserved bare node IDs immediately before inline-labeled solid and thick edges (`source --> graph -- reads data --> target`, `source --> graph == reads data ==> target`), and symmetrically suffers false positives when `status & <keyword>` appears inside an unstripped inline solid or thick edge label (e.g. `source -- status & graph --> target`).
 
 Trigger: recurrence, rounds 1, 2, 6, 7.
 
@@ -131,7 +131,7 @@ for lineno, line in enumerate(lines, 1):
             continue  # A standalone end closes a subgraph.
 - Applicability: Direct source of F7: shows why `source --> graph -- reads data --> target` and `source --> graph == reads data ==> target` miss the lookahead (`-- ` and `== ` are not in `EDGE`), why `source -- status & graph --> target` triggers a false positive (`&` is in `EDGE` and `-->` satisfies the lookahead), why `MERMAID_LABEL` cannot mask `>...]`, and why line 205 skips all standalone reserved words rather than only matching `end` closers.
 - Counterevidence: Line 205's skip prevents false positives on bare `flowchart` headers and subgraph `end` closers, so a replacement must track diagram headers and `subgraph` depth explicitly to preserve zero false positives.
-- Validation: Confirmed by reproducing both Round 7's false negatives and the `& <keyword>` solid/thick false positives against lines 16-24 and 199-208 before fixing, and watching them turn green after the scanner rewrite.
+- Validation: Confirmed by reproducing both Round 7's false negatives and the `status & <keyword>` solid/thick false positives against lines 16-24 and 199-208 before fixing, and watching them turn green after the scanner rewrite.
 
 ### S9 — tool/test_lint.py
 
@@ -146,9 +146,9 @@ for lineno, line in enumerate(lines, 1):
 ('source -. "graph[Label]" .-> result:::end', []),
 ("source ~~~ end[Result]", ["end"]),
 ("source --> graph:::highlight", ["graph"]),
-- Applicability: Establishes the exact regression contract (27 existing cases) that must stay green—including `result:::end` being valid, `subgraph group[Group] ... end` being valid, and `& graph` inside an edge label not triggering a false positive—while showing that no test yet covers inline-labeled solid/thick edges, bidirectional edges, edge IDs, or multi-line labels.
+- Applicability: Establishes the exact regression contract (27 existing cases) that must stay green—including `result:::end` being valid, `subgraph group[Group] ... end` being valid, and `status & graph` inside an edge label not triggering a false positive—while showing that no test yet covers inline-labeled solid/thick edges, bidirectional edges, edge IDs, or multi-line labels.
 - Counterevidence: Tests prepend `graph TD\n` to every case (`diagram.mmd` line 563), so bare-header or first-line edge cases need dedicated fixtures.
-- Validation: All 27 existing parametrized cases plus the new solid/thick/bidirectional/edge-id/multiline/asymmetric cases pass in `pytest tool/test_lint.py`.
+- Validation: All 27 existing parametrized cases plus the new solid/thick/bidirectional/edge-id/multiline/asymmetric cases pass in `tool/test_lint.py`.
 
 ### S10 — tool/prompts/architecture-scan.md
 
@@ -195,11 +195,25 @@ F7 keeps recurring because `tool/doc_lint.py` uses stateless line-by-line regex 
 
 ## Experiment
 
-Replace the regex pre-pass and `MERMAID_NODE` in `tool/doc_lint.py` with the modal scanner + vertex-edge chain parser (with newline/semicolon recovery on unclosed inline edge text so malformed lines never swallow later lines), then run `pytest tool/test_lint.py` with: (1) all 27 existing cases in `test_mermaid_keywords_only_in_node_positions`; (2) Round 7's exact failing cases `source --> graph -- reads data --> target` and `source --> graph == reads data ==> target` (expecting `["graph"]`); (3) false-positive guards for inline solid/thick labels containing `& <keyword>` and quoted arrows (`source -- status & graph --> target`, `source == status & graph ==> target`, `source -- "a --> end" --> target`, `source>step --> graph] --> target`, all expecting `[]`); (4) bidirectional arrows, undirected labeled edges, circle/cross labeled edges, edge IDs, and multi-line markdown node labels (`source <--> end`, `graph <-- text --> target`, `graph <== text ==> target`, `graph <-. text .-> target`, `source o--o end`, `graph -- note --- end`, `graph -- note --o end`, `graph e1@--> end`, multi-line `a("`line1\nend[not a node]`") --> b`); (5) standalone `end` inside vs outside `subgraph`, plus `graph TD\n  graph`; and (6) `python tool/lint.py --check` confirming zero false positives across all 15 tracked `.omm/**/diagram.mmd` files.
+Replace the regex pre-pass and `MERMAID_NODE` in `tool/doc_lint.py` with the modal scanner + vertex-edge chain parser (with newline/semicolon recovery on unclosed inline edge text so malformed lines never swallow later lines), then run the pytest suite in `tool/test_lint.py` with: (1) all 27 existing cases in `test_mermaid_keywords_only_in_node_positions`; (2) Round 7's exact failing cases `source --> graph -- reads data --> target` and `source --> graph == reads data ==> target` (expecting `["graph"]`); (3) false-positive guards for inline solid/thick labels containing `status & <keyword>` and quoted arrows (`source -- status & graph --> target`, `source == status & graph ==> target`, `source -- "a --> end" --> target`, `source>step --> graph] --> target`, all expecting `[]`); (4) bidirectional arrows, undirected labeled edges, circle/cross labeled edges, edge IDs, and multi-line markdown node labels (`source <--> end`, `graph <-- text --> target`, `graph <== text ==> target`, `graph <-. text .-> target`, `source o--o end`, `graph -- note --- end`, `graph -- note --o end`, `graph e1@--> end`, multi-line `a("`line1\nend[not a node]`") --> b`); (5) standalone `end` inside vs outside `subgraph`, plus `graph TD\n  graph`; and (6) `python tool/lint.py --check` confirming zero false positives across all 15 tracked `.omm/**/diagram.mmd` files.
 
 ## Result
 
-pending — the fix records what it observed here, with the tests and the commit.
+Draft observations on Windows 11 with Python 3.13.9. Against commit
+`fe9c6d6b`, the first expanded selection had 18 failures and 45 passes.
+It reproduced both missed endpoints and both incorrect findings inside
+solid and thick labels. Three additional cases exposed separators in
+subgraph titles, tooltips and multiline descriptions during the experiment.
+
+The repair commit “Check Mermaid node IDs while walking flowchart chains”
+contains scanner blob `25866e75df19` and test blob `3b68a73a25e5`.
+`test_mermaid_keywords_only_in_node_positions` passed 69 cases, including
+the original 27. `test_mermaid_only_the_initial_header_is_exempt_and_locations_survive_multiline_labels`
+also passed. All 186 tests in `tool/test_lint.py` passed. Repository lint
+reported no findings across the 15 tracked diagrams. A separate local
+check matched the expected IDs for 864 combinations of keyword, stroke,
+label, prefix and endpoint position. These observations cover the tested
+flowchart forms. They do not establish full Mermaid grammar compatibility.
 
 ## Unresolved limits
 

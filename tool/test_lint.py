@@ -553,6 +553,48 @@ def test_tracked_launchers_and_laya_modules_at_any_depth(tmp_path):
     ("first --x graph[Result]", ["graph"]),
     ('source["input ~~~ graph:::style"] ~~~ result:::end', []),
     ("start -->|graph:::style| evidence-graph:::highlight", []),
+    ("source --> graph -- reads data --> target", ["graph"]),
+    ("source --> graph == reads data ==> target", ["graph"]),
+    ("source -- status & graph --> target", []),
+    ("source == status & graph ==> target", []),
+    ('source -- "a --> end" --> target', []),
+    ("source>step --> graph] --> target", []),
+    ("source <--> end", ["end"]),
+    ("source <==> flowchart", ["flowchart"]),
+    ("source <-.-> subgraph", ["subgraph"]),
+    ("graph <-- text --> target", ["graph"]),
+    ("graph <== text ==> target", ["graph"]),
+    ("graph <-. text .-> target", ["graph"]),
+    ("source o--o end", ["end"]),
+    ("source x--x graph", ["graph"]),
+    ("graph -- note --- end", ["graph", "end"]),
+    ("graph == note === end", ["graph", "end"]),
+    ("graph -- note --o end", ["graph", "end"]),
+    ("graph -- note --x end", ["graph", "end"]),
+    ("graph e1@--> end", ["graph", "end"]),
+    ("source graph@== message ==> target", []),
+    ('a("`line1\nend[not a node]`") --> b', []),
+    ('a["x"]-- "y" -->end', ["end"]),
+    ('a@{ label: "end; graph", shape: rect }:::graph & end ==> b & flowchart', ["end", "flowchart"]),
+    ('a -- "step; graph" --> b:::end & c == text ==> graph; classDef end fill:red', ["graph"]),
+    ('a -->|"a | end; graph"| b %% graph --> end', []),
+    ("subgraph Outer\nsubgraph Inner\nend; end; end", ["end"]),
+    ("end", ["end"]),
+    ("  graph", ["graph"]),
+    ("flowchart; subgraph", ["flowchart", "subgraph"]),
+    ("source -- unfinished\nend[Next]", ["end"]),
+    ("source == unfinished; graph[Next]", ["graph"]),
+    ("source -. unfinished\nflowchart[Next]", ["flowchart"]),
+    ('source["unfinished\nend[Next]', ["end"]),
+    ("source -->|unfinished\nend[Next]", ["end"]),
+    ('subgraph group["Phase; graph --> end"]\nend\nend', ["end"]),
+    ('click item "https://example.test" "Help; graph --> end"; end', ["end"]),
+    ('accDescr {\nend[Example]\n}\nstyle item fill:red; flowchart', ["flowchart"]),
+    ("class item graph; linkStyle default stroke:red; direction LR; classDef end fill:red", []),
+    ('source -- "`first\nend[example]`" --> subgraph', ["subgraph"]),
+    ('source@{label: "a } --> end", metadata: {label: "graph"}}:::end --> Graph', ["Graph"]),
+    ('source([Step]):::first:::second & graph -- text --> end & result', ["graph", "end"]),
+    ('source[unfinished\nend[Next]', ["end"]),
 ])
 def test_mermaid_keywords_only_in_node_positions(tmp_path, line, expected):
     """Reserved IDs at either endpoint are errors, including when the edge carries a label."""
@@ -565,6 +607,19 @@ def test_mermaid_keywords_only_in_node_positions(tmp_path, line, expected):
     assert len(findings) == len(expected)
     for (_, message), keyword in zip(findings, expected):
         assert f"`{keyword}`" in message
+
+
+def test_mermaid_only_the_initial_header_is_exempt_and_locations_survive_multiline_labels(tmp_path):
+    from doc_lint import omm_structure
+
+    folder = tmp_path / ".omm"
+    folder.mkdir()
+    (folder / "diagram.mmd").write_text(
+        '%% comment\nflowchart\nnode["`first\nend[example]`"] --> graph\nflowchart\n', encoding="utf-8")
+    findings = omm_structure(tmp_path)
+    assert len(findings) == 2
+    for (_, message), location in zip(findings, ("diagram.mmd:4", "diagram.mmd:5")):
+        assert location in message
 
 
 @pytest.mark.parametrize("label,valid", [
