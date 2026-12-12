@@ -2692,6 +2692,7 @@ def settle(sid: str, body: Settle) -> dict:
 
 
 class Resume(BaseModel):
+    born: float | None = None
     note: str = ""
     limits: dict | None = None   # a recovery stop's research limits: seconds, calls, tokens
     cell: specs.Start | None = None
@@ -2819,6 +2820,8 @@ def adopted(repo: Path, branch: str, oid: str, detached: bool = False, task: dic
 @router.post("/api/specs/{sid}/resume")
 def resume(sid: str, body: Resume) -> dict:
     repo, spec = mine(sid)
+    if body.born is not None and body.born != born(spec):
+        raise HTTPException(410, "명세가 바뀌었다. 다시 선택하세요")
     if spec["state"] != "멈춤":
         raise HTTPException(409, "멈춘 명세만 잇는다")
     return proceed(repo, spec, body.note.strip(), body.limits, body.cell)

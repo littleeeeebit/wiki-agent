@@ -170,7 +170,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice }: Pr
               )}
               <Btn tone="primary" disabled={!!working || ((reason === '반론' || analysis || needsRuling) && !note.trim())
                   || (needsLimits && !limitsOk(limits))}
-                onClick={() => act('resume', () => api.resumeSpec(spec.id, note.trim(), spec.repo,
+                onClick={() => act('resume', () => api.resumeSpec(spec, note.trim(),
                   needsLimits ? parsedLimits(limits) : undefined, choice))}>
                 {working === 'resume' ? '…' : reason === '라운드 상한' ? '계속 (+4 라운드)' : cloud ? '로컬 검증 재개' : reason === '외부 수정 대기' ? '수정된 PR 로 다음 라운드' : '계속'}
               </Btn>

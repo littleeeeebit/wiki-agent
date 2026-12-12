@@ -417,14 +417,14 @@ def main():
             page.get_by_text("멈춤 — 게이트", exact=True).first.wait_for()
             page.get_by_role("tab", name="에이전트", exact=True).click()
             expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("opus")
-            assert resumes[0]["cell"]["model"] == "codex:fixture-fast"
+            assert resumes[0]["born"] == 1 and resumes[0]["cell"]["model"] == "codex:fixture-fast"
             agent.get_by_role("combobox").first.click()
             page.get_by_role("option", name="기본", exact=True).click()
             expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("Claude 기본")
             page.get_by_role("tab", name="리뷰", exact=True).click()
             with page.expect_response("**/api/specs/existing-task/resume"):
                 page.get_by_role("button", name="계속", exact=True).click()
-            assert resumes[1]["cell"]["model"] == ""
+            assert resumes[1]["born"] == 2 and resumes[1]["cell"]["model"] == ""
             page.unroute("**/api/specs/existing-task/resume")
             page.unroute("**/api/specs/*/start")
             page.unroute("**/api/specs/*/checkout")

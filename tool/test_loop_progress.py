@@ -645,6 +645,11 @@ def test_requests_and_callbacks_that_read_a_deleted_task_leave_its_replacement(t
     from fastapi import HTTPException
 
     old, new = {"id": "t1", "history": [{"ts": 1.0}], "pr": {"number": 7}}, {"id": "t1", "history": [{"ts": 2.0}]}
+    # The request can reach the server after the ID has already been reused.
+    with patch.object(loop, "mine", return_value=(tmp_path, {**new, "state": "멈춤"})), patch.object(loop, "proceed") as proceed:
+        with pytest.raises(HTTPException) as gone:
+            loop.resume("t1", loop.Resume(born=specs.born(old), cell=specs.Start(model="agy:old")))
+        assert gone.value.status_code == 410 and not proceed.called
     with patch.object(specs, "load", return_value=new), patch.object(specs, "save") as save, \
             patch.object(specs, "update") as update, patch.object(loop, "kick") as kicked:
         for why in (loop.Why.DISPUTE, loop.Why.CAP, loop.Why.RECOVERY):

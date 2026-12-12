@@ -1649,7 +1649,7 @@ def test_quota_pauses_once_and_resume_switches_the_pending_repair_worker(world):
     assert Worker.made[0].model == spec["cell"]["model"]
     chosen = {"model": "codex:gpt-6.3-astra", "effort": "high", "fast": True}
     Worker.replies = [ASK]   # Pause on the new worker's first turn, before a second review.
-    client().post(f"/api/specs/{spec['id']}/resume", json={"cell": chosen}).raise_for_status()
+    client().post(f"/api/specs/{spec['id']}/resume", json={"born": specs.born(stopped), "cell": chosen}).raise_for_status()
     waited(lambda: not loop._loops)
     resumed = specs.load("proj", spec["id"])
     assert resumed["stopped"]["reason"] == loop.Why.ASKED.value and resumed["cell"] == chosen
