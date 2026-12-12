@@ -21,37 +21,7 @@ and reason. Anything else, call one more tool — a response ending "next I will
 next item in the queue. Before stopping to wait for approval, finish
 everything that does not need it.
 
-There are only three places where ending the turn is right.
-
-| When ending is fine | Why |
-| --- | --- |
-| A decision only the user can make is left | Either choice sends the work somewhere different — [[ask-with-arrow-key-options]] |
-| Everything asked for is finished | There is no tool left to call |
-| It is blocked | Write down what blocked it, by name and reason |
-
-Anything else, call one more tool. A response ending "next I will …" is itself
-the signal of a violation: being able to write that sentence means the next
-tool call is already known, and if it is known it can be made.
-
-What goes wrong. The user becomes the continue button. They step away
-believing it runs on its own, nothing is running, and they are also the one
-who discovers that. It is the same shape of the automation being worth nothing
-as [[pick-up-async-results]].
-
-## "Share the result" does not mean "stop"
-
-Both rules hold at once. Running without reporting is a violation, and
-reporting and stopping is a violation. There is one answer: report and carry on.
-
-## Right after a merge or a sent round is the dangerous spot
-
-The question there is not "is this worth reporting" but "is there a next item
-in the queue". If there is, write the report and call the next tool in the
-same response.
-
-## Do not confuse this with what needs approval
-
-Pushing, opening a PR and merging all need to be asked for. That falls under
-the first row above, so it does not conflict with this rule. Even then, finish
-everything that does not need approval before writing "waiting for approval"
-and stopping.
+What goes wrong. The user becomes the continue button while nothing is
+actually running — the same automation failure as [[pick-up-async-results]].
+Ask user-owned choices with [[ask-with-arrow-key-options]]; finish everything
+not gated by approval before pausing.

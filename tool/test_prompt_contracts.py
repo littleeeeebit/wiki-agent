@@ -1,0 +1,239 @@
+"""Contract tests pinning DESIGN.md CSS tokens, review-shadow schema, and tool/prompts/ parser & placeholder contracts."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+from main import review_contract
+
+ROOT = Path(__file__).resolve().parents[1]
+PROMPTS = ROOT / "tool" / "prompts"
+
+
+def _css_vars(block: str) -> dict[str, str]:
+    return dict(re.findall(r"(--[\w-]+)\s*:\s*([^;]+?)\s*(?:;|/\*)", block))
+
+
+def _check_design_tokens(design_text: str, css_text: str) -> None:
+    end = design_text.find("\n---", 3)
+    assert design_text.startswith("---") and end > 0
+    meta = yaml.safe_load(design_text[3:end])
+    root_vars = _css_vars(re.search(r":root\s*\{(.*?)\n\}", css_text, re.S).group(1))
+    dark_vars = _css_vars(re.search(r"\.dark\s*\{(.*?)\n\}", css_text, re.S).group(1))
+    theme_vars = _css_vars(re.search(r"@theme\s+inline\s*\{(.*?)\n\}", css_text, re.S).group(1))
+
+    mapping = {
+        "ground": "--background",
+        "ink": "--foreground",
+        "panel": "--card",
+        "chip": "--secondary",
+        "rule": "--accent",
+        "edge": "--border",
+        "ink-soft": "--muted-foreground",
+        "ink-faint": "--faint",
+        "ok": "--primary",
+        "wait": "--wait",
+        "warn": "--destructive",
+        "add": "--added",
+        "del": "--destructive",
+        "st-draft": "--st-draft",
+        "st-work": "--st-work",
+        "st-review": "--st-review",
+        "st-ready": "--st-ready",
+        "st-queued": "--st-queued",
+        "st-stop": "--st-stop",
+        "progress": "--progress",
+        "map-doc": "--map-doc",
+        "map-page": "--map-page",
+        "map-module": "--map-module",
+        "map-decision": "--map-decision",
+    }
+    colors = meta["colors"]
+    dark = colors["dark"]
+    for token, css_name in mapping.items():
+        assert colors[token] == root_vars.get(css_name), f"light {token} ({css_name}) diverged"
+        assert dark[token] == dark_vars.get(css_name), f"dark {token} ({css_name}) diverged"
+    assert colors["map-ladder"] == [root_vars.get(f"--map-l{i}") for i in range(1, 6)]
+    assert dark["map-ladder"] == [dark_vars.get(f"--map-l{i}") for i in range(1, 6)]
+    assert meta["rounded"]["radius"] == root_vars.get("--radius")
+    for font_key in ("sans", "heading", "mono"):
+        assert meta["typography"][font_key] == theme_vars.get(f"--font-{font_key}")
+
+
+def test_design_md_tokens_match_web_css():
+    _check_design_tokens(
+        (ROOT / "DESIGN.md").read_text(encoding="utf-8"),
+        (ROOT / "web/src/index.css").read_text(encoding="utf-8"),
+    )
+
+
+def test_design_token_check_catches_drift():
+    design = (ROOT / "DESIGN.md").read_text(encoding="utf-8")
+    css = (ROOT / "web/src/index.css").read_text(encoding="utf-8")
+    mutated = re.sub(r"--wait:[^;]+;", "--wait: invalid;", css, count=1)
+    with pytest.raises(AssertionError, match="light wait"):
+        _check_design_tokens(design, mutated)
+
+
+def test_prompt_audit_reconciles_the_pr_and_upstream_with_the_inventory():
+    """The historical comparison must account for each Markdown template once."""
+    audit = (ROOT / "docs/research/agent-text-audit.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| `tool/prompts/([^`]+)` \| ([\d,]+) \| ([\d,]+) \|", audit, re.M)
+    sizes = {name: (int(before.replace(",", "")), int(after.replace(",", "")))
+             for name, before, after in rows}
+    assert len(sizes) == len(rows) == 77
+    before_total, after_total = map(sum, zip(*sizes.values()))
+    delta = after_total - before_total
+    assert f"| `tool/prompts/` | {len(rows)} | {before_total:,} | {after_total:,} | {delta:+,} |" in audit
+    before, after = sizes.pop("review-shadow.json")
+    assert before == after
+    deltas = {name: after - before for name, (before, after) in sizes.items()}
+    assert sizes["oneshot-ad-inspection.md"][0] == 0
+    from_main = ("ui-builder.md", "oneshot-measure-contract.md", "oneshot-ad-inspection.md")
+    upstream = [deltas.pop(name) for name in from_main]
+    pr = [delta for delta in deltas.values() if delta]
+    assert f"| This PR | {len(pr)} | {sum(pr):,} |" in audit
+    assert f"| Upstream | {len(upstream)} | {sum(upstream):+,} |" in audit
+    assert f"| Unchanged | {len(deltas) - len(pr)} | 0 |" in audit
+    assert f"| Baseline to merged branch | {len(sizes)} | {sum(pr) + sum(upstream):+,} |" in audit
+
+
+def test_review_shadow_json_matches_expected_facets():
+    data = json.loads((PROMPTS / "review-shadow.json").read_text(encoding="utf-8"))
+    assert {"question", "flow", "defer", "facets", "flows"} <= set(data)
+    expected_facets = {f"criteria:{key}" for key in review_contract.CRITERIA}
+    expected_facets.update(f"evidence:{key}" for key in review_contract.EVIDENCE)
+    assert set(data["facets"]) == expected_facets
+    for facet, options in data["facets"].items():
+        assert isinstance(options, list) and len(options) == 2 and all(isinstance(o, str) and o for o in options), facet
+    assert isinstance(data["flows"], list) and len(data["flows"]) == 2
+    assert "{name}" in data["question"] and "{axis}" in data["question"]
+    assert "{name}" in data["flow"]
+    assert all("{flow}" in item for item in data["flows"])
+    data["question"].format(name="offline", axis="evidence")
+    data["flow"].format(name="sample")
+    for item in data["flows"]:
+        item.format(flow="sample")
+
+
+PROMPT_FENCES = {
+    "codex-choices.md": ["choices"],
+    "escalation.md": ["guidance", "spec-update"],
+    "next-task.md": ["candidates", "choices", "spec"],
+    "oneshot-build-front-android.md": ["oneshot-device"],
+    "oneshot-build-front-desktop.md": ["oneshot-desktop"],
+    "oneshot-build-front-kinds.md": ["oneshot-device"],
+    "oneshot-critic.md": ["oneshot-critique"],
+    "oneshot-intent.md": ["oneshot-intent"],
+    "oneshot-measure-contract.md": ["oneshot-answers"],
+    "oneshot-owner-judge.md": ["oneshot-owner-judge"],
+    "oneshot-profile.md": ["oneshot-profile"],
+    "oneshot-rebut.md": ["oneshot-verdict"],
+    "oneshot-research.md": ["oneshot-word"],
+    "oneshot-review-android.md": ["oneshot-review"],
+    "oneshot-review-desktop.md": ["oneshot-review"],
+    "oneshot-review-kinds.md": ["oneshot-review"],
+    "oneshot-review.md": ["oneshot-review"],
+    "oneshot-spec-android.md": ["choices", "oneshot-spec"],
+    "oneshot-spec-desktop.md": ["choices", "oneshot-spec"],
+    "oneshot-spec-kinds.md": ["choices", "oneshot-spec"],
+    "oneshot-spec.md": ["choices", "oneshot-spec"],
+    "oneshot-split-android.md": ["oneshot-features"],
+    "oneshot-split-desktop.md": ["oneshot-features"],
+    "oneshot-split-kinds.md": ["oneshot-features"],
+    "oneshot-split.md": ["oneshot-features"],
+    "oneshot-tests-android.md": ["oneshot-runner"],
+    "oneshot-tests-desktop.md": ["oneshot-runner"],
+    "oneshot-tests-kinds.md": ["oneshot-runner"],
+    "oneshot-tests.md": ["oneshot-runner"],
+    "pr-write.md": ["pr-summary"],
+    "review-round.md": ["finding-meta", "p2-keep"],
+    "ui-builder.md": ["ui-candidate", "ui-mockup:<ScreenName>"],
+    "work-spec.md": ["done-report", "escalation", "test-cleanup"],
+}
+
+
+@pytest.mark.parametrize("name,expected", PROMPT_FENCES.items(), ids=PROMPT_FENCES.keys())
+def test_prompt_output_block_fences_remain_intact(name: str, expected: list[str]):
+    text = (PROMPTS / name).read_text(encoding="utf-8")
+    _check_fences(text, name, expected)
+
+
+def _check_fences(text, name, expected):
+    markers = list(re.finditer(r"^ {0,3}```(.*)$", text, re.M))
+    assert len(markers) % 2 == 0, name
+    paired = set()
+    for start, end in zip(markers[::2], markers[1::2]):
+        label = start.group(1)
+        assert not end.group(1), (name, label, end.group(1))
+        assert text[start.end():end.start()].strip(), (name, label)
+        paired.add(label)
+    assert set(expected) <= paired, (name, set(expected) - paired)
+
+
+@pytest.mark.parametrize("missing", [("escalation",), ("test-cleanup",), ("done-report",),
+                                     ("escalation", "test-cleanup")])
+def test_each_example_needs_its_own_closing_fence(missing):
+    name = "work-spec.md"
+    lines = (PROMPTS / name).read_text(encoding="utf-8").splitlines()
+    for marker in missing:
+        start = next(i for i, line in enumerate(lines) if line.strip() == "```" + marker)
+        del lines[next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "```")]
+    with pytest.raises(AssertionError):
+        _check_fences("\n".join(lines), name, PROMPT_FENCES[name])
+
+
+def test_critical_protocol_markers_and_placeholders_intact():
+    assert "```answer-draft " in (PROMPTS / "answer-draft.md").read_text(encoding="utf-8")
+    assert "ui-patch:<ScreenName>" in (PROMPTS / "ui-builder.md").read_text(encoding="utf-8")
+    review_round = (PROMPTS / "review-round.md").read_text(encoding="utf-8")
+    for token in ("Round <n> · PR #<number>", "새 발견 없음", "머지 허용", "머지 불가"):
+        assert token in review_round
+
+    work_spec = (PROMPTS / "work-spec.md").read_text(encoding="utf-8")
+    for token in ("spec-update", "prerequisite_review"):
+        assert token in work_spec
+
+    pr_write = (PROMPTS / "pr-write.md").read_text(encoding="utf-8")
+    for key in ("title", "context", "changes", "behavior", "why", "verify"):
+        assert f"`{key}`" in pr_write
+
+    placeholder_templates = {
+        "oneshot-build.md": {"tests_head", "gate", "contract", "needs"},
+        "oneshot-build-android.md": {"tests_head", "gate", "contract", "needs", "toolchain"},
+        "oneshot-build-desktop.md": {"tests_head", "gate", "contract", "needs", "tools"},
+        "oneshot-build-kinds.md": {"tests_head", "gate", "contract", "needs", "tools"},
+        "oneshot-build-front.md": {"contract", "design", "gate", "profile", "tests_head", "viewports"},
+        "oneshot-build-front-android.md": {
+            "contract", "design", "device", "fixture", "gate", "owed", "permissions", "profile",
+            "scenarios", "suffix", "tests_head", "toolchain"},
+        "oneshot-build-front-desktop.md": {
+            "contract", "data", "design", "desktop_owed", "gate", "profile", "tests_head", "tools", "window"},
+        "oneshot-build-front-kinds.md": {
+            "checked_blocks", "contract", "design", "desktop_block", "desktop_conventions", "desktop_freeze",
+            "desktop_look", "device", "end_blocks", "fixture", "gate", "kinds", "owed", "permissions",
+            "profile", "scenarios", "suffix", "tests_head", "toolchain", "tools", "viewports", "window"},
+        "oneshot-readme.md": {"android", "gate", "os", "workflow"},
+        "oneshot-readme-release.md": {"package"},
+        "oneshot-readme-release-desktop.md": {"head", "installer", "source", "version", "where"},
+        "oneshot-measure-contract.md": {"data", "in", "out"},
+        "oneshot-tests.md": {"tests", "profile", "report", "needs"},
+        "oneshot-tests-android.md": {"tests", "profile", "report", "needs", "toolchain"},
+        "oneshot-tests-desktop.md": {"tests", "profile", "report", "needs", "tools"},
+        "oneshot-tests-kinds.md": {"tests", "profile", "report", "needs", "tools"},
+        "oneshot-resources.md": {"machine", "roots", "agent"},
+        "oneshot-review-rounds.md": {"kinds"},
+    }
+    for name, expected_keys in placeholder_templates.items():
+        text = (PROMPTS / name).read_text(encoding="utf-8")
+        found = set(re.findall(r"(?<!\{)\{([a-z_][a-z0-9_]*)\}(?!\})", text))
+        assert found == expected_keys, f"{name}: expected {expected_keys}, got {found}"
+        if name.startswith("oneshot-tests"):
+            runner = json.loads(text.split("```oneshot-runner\n", 1)[1].split("```", 1)[0])
+            extra = {"lint", "apk"} if name == "oneshot-tests-android.md" else set()
+            assert set(runner) == {"command", "contract", "config", "root"} | extra
+            assert "{report}" in runner["command"]

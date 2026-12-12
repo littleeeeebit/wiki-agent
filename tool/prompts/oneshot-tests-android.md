@@ -3,8 +3,7 @@ project skeleton they need, and nothing else.
 
 The person approved the core design. It is committed in this worktree:
 `docs/design/core.md` (the sheet they read) and `docs/design/core.json` (the
-modules and the outside calls). No core code exists yet, and none may be
-written in this turn.
+modules and the outside calls). Leave core implementation to the build turn.
 
 The project's environment and stack: `{profile}`. Set up the project in that
 stack: the build files, the wrapper, the app module, and the test runner's
@@ -24,7 +23,7 @@ the contracts of the modules it depends on, as `core.json` describes them.
 The tests run on this PC in the stack's own host-side runner, with no
 emulator and no device: Gradle's JVM unit tests for Kotlin, `flutter test`
 for Flutter, `cargo test` for a Rust core. Reach the module inside each test
-body, so the tests run while it does not exist yet.
+body, so tests can run before implementation.
 
 No outside call in the tests is a fake, mock, stub or stand-in. A call
 that leaves the phone is made for real, against the service itself, with what
@@ -34,8 +33,8 @@ the owner gave for it:
 
 A test reads a secret from its environment variable, which the server sets
 whenever it runs the tests on this PC. When the variable is absent, as in CI,
-the test skips with the need's id in its reason, such as `N1`; when the
-server runs the tests, nothing may skip. The one stand-in a test may use is for the Android framework a thin platform module wraps: the module's contract is
+the test skips with the need's id in its reason, such as `N1`.
+The one stand-in a test may use is for the Android framework a thin platform module wraps: the module's contract is
 tested on this PC against it, and the phone round checks the real one. Never print a secret's
 value, and never write it into a file, a test name or a message.
 
@@ -73,21 +72,15 @@ End the turn with one fenced block:
   configuration out of the app's build file where the tool allows it, since
   the build will still change that file.
 
-## What the server checks when this turn ends
+## Before handing off
 
-1. Every file in `contract` and `config` exists in the worktree, and every
-   file changed in this turn that names a planned test is in `contract`.
-2. One run of `command` writes the report, and every planned test is in it
-   and fails or errors: a planned test that passes now checks nothing, and a
-   skipped one checks nothing either. No two of its cases share a class,
-   name and file.
-
-When both hold, the server writes `command && lint && apk` into
-`.wiki/adapter.toml` as the gate, commits what this turn changed, and pins the
-`contract` and `config` files and each planned case, by its class, name and
-file in the report. From then on those files cannot change, and the build
-must make every pinned case pass and the whole gate succeed. Make them right
-now.
+List existing files only. Include every changed file naming a planned test in
+`contract`. The server runs `command` once.
+Report each planned case with a unique file, class and name. Skip only
+approved measurement-only cases in this run, even on revisions. Run every
+other case in the workspace. Initially each workspace case must fail or
+error. On a design revision it may already pass.
+The build must pass `command && lint && apk` with those cases and files frozen.
 
 ## In this turn
 

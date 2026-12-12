@@ -59,7 +59,9 @@ def check(
     findings += pipeline_imports(wiki)
     findings += pipeline_surface(wiki)
     from shell_lint import check as shell_check
-    findings += shell_check(wiki)
+    from doc_lint import check as doc_check
+    declared, doc_findings = doc_check(wiki, loaded, names)
+    findings += shell_check(wiki) + doc_findings
 
     # --- 1. Broken links
     inbound: dict[str, set[str]] = {name: set() for name in names}
@@ -108,14 +110,7 @@ def check(
                         f"`{name}` 가 `{ref}` 를 가리키는데 `{repo.name}` 에 없다",
                     ))
 
-    # --- 4. Contradictions, and only the ones nobody declared
-    declared: set[frozenset[str]] = set()
-    for name, (meta, _body, _path) in loaded.items():
-        for entry in meta.get("conflicts_with") or []:
-            other = entry.get("page") if isinstance(entry, dict) else str(entry)
-            if other:
-                declared.add(frozenset({name, other}))
-
+    # --- 4. Slot differences across adapters are independent of page splits.
     slot_values: dict[str, dict[str, str]] = {}
     if adapters.is_dir():
         for path in sorted(adapters.glob("*.toml")):
@@ -205,8 +200,6 @@ def check(
             ))
 
     return loaded, declared, findings
-
-
 
 
 HANGUL = re.compile(r"[가-힣]")
@@ -452,11 +445,17 @@ def missing_hook_guards(wiki: Path, loaded: dict) -> list[tuple[str, str]]:
     """Check the entry-point guard on shared event hooks and page-declared ones."""
     names = {"inject.py", "session_state.py", "sync.py", "declared_continuation.py", "codex_pretool.py",
              "host_boundary.py", "guard.py"}
-    for meta, _body, _path in loaded.values():
+    found = []
+    tool = (wiki / "tool").resolve()
+    for page, (meta, _body, _path) in loaded.items():
         enforce = meta.get("enforce") or {}
         if isinstance(enforce, dict) and enforce.get("pretooluse"):
-            names.add(str(enforce["pretooluse"]))
-    found = []
+            name = str(enforce["pretooluse"])
+            path = (tool / name).resolve()
+            if not path.is_relative_to(tool) or not path.is_file():
+                found.append(("훅 스크립트 누락", f"`{page}` 이 선언한 `tool/{name}` 가 없다"))
+                continue
+            names.add(name)
     for name in sorted(names):
         path = wiki / "tool" / name
         if not path.exists():

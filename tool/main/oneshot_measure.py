@@ -1,11 +1,8 @@
 """oneshot step 12: the backend runs against the real services, between its build and its review.
 
-`docs/plans/oneshot/12-review-converges-on-measurement.md` is the design. The build agent commits
-`.wiki/measure.json` (`PLAN`):
-- how to start the backend headless (`serve`), or, in a run that builds a PC app, the program itself (`app`, plan 13);
-- the script that measures it against the real services (`measure`);
-- what the owner gives it (`inputs`), each with the steps that get it, window by window, and does while it runs
-  (`during`); each metric with its threshold.
+The build agent commits `.wiki/measure.json` with instructions to launch the backend or desktop app,
+run the measurement script, gather the owner's inputs and check each metric against its threshold.
+See `docs/plans/oneshot/12-review-converges-on-measurement.md` for the design.
 
 The server checks the plan (`oneshot_measure_plan`) and opens pull request #1 as a draft (`published`). It starts
 the backend in a job of its own, runs the script with the owner's inputs, and keeps the report and the clips. It

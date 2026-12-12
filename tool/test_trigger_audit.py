@@ -1,6 +1,7 @@
 """Whether `usage` counts each response once and each person's turn once."""
 
 import json
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -9,6 +10,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import trajectory  # noqa: E402
 import trigger_audit  # noqa: E402
+
+
+def test_reference_limits_project_measurements_to_the_matching_census(tmp_path, monkeypatch):
+    from shell_lint import catalogued
+
+    reference = Path(__file__).resolve().parents[1] / "docs/reference.md"
+    examples = [line for line in reference.read_text(encoding="utf-8").splitlines()
+                if line.startswith("python tool/trigger_audit.py raw/census-")]
+    monkeypatch.chdir(tmp_path)
+    Path("raw").mkdir()
+    projects = ("alpha", "beta")
+    files = {name: Path(f"raw/census-{name}.jsonl") for name in projects}
+    for name, path in files.items():
+        path.write_text(json.dumps({"text": name}), encoding="utf-8")
+    for project in projects:
+        selected = {}
+        for line in examples:
+            _, _, pattern, *options = shlex.split(line.replace("<name>", project))
+            scope = Path(options[1]).name if options else None
+            if options:
+                assert options[0] == "--project" and scope == project
+            assert scope not in selected
+            selected[scope] = trigger_audit.census_paths([pattern])
+        assert selected == {project: [files[project]], None: list(files.values())}
+    assert all(catalogued(line) for line in examples)
 
 
 def write(rows: list[dict]) -> Path:
