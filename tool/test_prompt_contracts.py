@@ -102,6 +102,28 @@ def test_prompt_audit_reconciles_the_pr_and_upstream_with_the_inventory():
     assert f"| Baseline to merged branch | {len(sizes)} | {sum(pr) + sum(upstream):+,} |" in audit
 
 
+def test_architecture_audit_accounts_for_the_maintenance_refresh():
+    """Check the historical inventory against the changes from 40d53543 to ca4e1a3c."""
+    audit = (ROOT / "docs/research/agent-text-audit.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| `([^`]+)` \| ([\d,]+) \| ([\d,]+) \| \S", audit.split("## Root ")[1], re.M)
+    sizes = {path: (int(before.replace(",", "")), int(after.replace(",", "")))
+             for path, before, after in rows}
+    assert len(sizes) == len(rows) == 361
+    omm = {path: pair for path, pair in sizes.items() if path.startswith(".omm/")}
+    assert len(omm) == 227
+    assert {path: pair for path, pair in omm.items() if pair[0] != pair[1]} == {
+        ".omm/analysis.json": (3992, 4036),
+        ".omm/overall-architecture/hosts/process/description.md": (325, 586),
+        ".omm/overall-architecture/repository/health/constraint.md": (0, 255),
+        ".omm/overall-architecture/repository/health/description.md": (0, 974),
+        ".omm/overall-architecture/repository/health/meta.yaml": (0, 180),
+        ".omm/overall-architecture/repository/meta.yaml": (173, 181),
+    }
+    for label, entries in (("`.omm/`", omm), ("Total", sizes)):
+        before, after = map(sum, zip(*entries.values()))
+        assert f"| {label} | {len(entries)} | {before:,} | {after:,} | {after - before:+,} |" in audit
+
+
 def test_review_shadow_json_matches_expected_facets():
     data = json.loads((PROMPTS / "review-shadow.json").read_text(encoding="utf-8"))
     assert {"question", "flow", "defer", "facets", "flows"} <= set(data)

@@ -8,9 +8,9 @@ before/after byte counts after dead-prose deletion.
 
 ## Scope and exclusions
 
-- In scope (358 tracked files): root `*.md` (6), `operator/` (14), `craft/`
+- In scope (361 tracked files): root `*.md` (6), `operator/` (14), `craft/`
   (17), `skills/` (5), top-level `docs/*.md` (15), `tool/prompts/` (77), and
-  `.omm/` (224 files: 112 `.md`, 96 `.yaml`, 15 `.mmd`, 1 `.json`).
+  `.omm/` (227 files: 114 `.md`, 97 `.yaml`, 15 `.mmd`, 1 `.json`).
 - Absent files confirmed: `git ls-files` contains zero occurrences of
   `AGENTS.md`, `CLAUDE.md`, or `.cursorrules` anywhere in the repository.
 - Out of scope: untracked/local `.wiki/*` rules and `.wiki/decisions/`,
@@ -30,14 +30,15 @@ before/after byte counts after dead-prose deletion.
 | `skills/` | 5 | 19,164 | 17,518 | -1,646 |
 | `docs/*.md` | 15 | 262,477 | 236,213 | -26,264 |
 | `tool/prompts/` | 77 | 333,024 | 338,505 | +5,481 |
-| `.omm/` | 224 | 89,055 | 89,055 | 0 |
-| Total | 358 | 887,426 | 813,345 | -74,081 |
+| `.omm/` | 227 | 89,055 | 90,777 | +1,722 |
+| Total | 361 | 887,426 | 815,067 | -72,359 |
 
 ## Comparison with `40d53543`
 
-Match each inventory path to its Git blob size at the baseline and count
-UTF-8 bytes after editing. A zero before size marks a new file. The scope totals include the Korean README, the
-shadow rubric and architecture metadata. The audit itself is excluded.
+The inventory compares Git blob sizes at `40d53543` and `ca4e1a3c`, after
+merge maintenance refreshed the architecture. A zero in the Before column
+marks a new file. The totals include the Korean README, the shadow rubric
+and architecture metadata. The audit itself is excluded.
 
 - All 31 hub pages retained their parsed front matter, including triggers,
   slots, links, repeat settings and enforcement declarations. Thirty rule
@@ -312,7 +313,7 @@ and the four runner examples, including Android's `lint` and `apk`.
 | `tool/prompts/ui-guide-phone.md` | 959 | 959 | Irreducible 375x812 phone UI layout guidance. |
 | `tool/prompts/work-spec.md` | 8,540 | 8,540 | Write-session rules + `escalation` / `spec-update` / `test-cleanup` / `done-report` block contracts. |
 
-## `.omm/` (224 files: 112 `.md`, 96 `.yaml`, 15 `.mmd`, 1 `.json`)
+## `.omm/` (227 files: 114 `.md`, 97 `.yaml`, 15 `.mmd`, 1 `.json`)
 
 The App structure tab reads these files through `tool/main/architecture.py`.
 Descriptions, context, diagrams and metadata record the implementation.
@@ -320,7 +321,12 @@ Preserve the judgment in maintainer notes, constraints, concerns and tasks
 when refreshing generated fields. `doc_lint.omm_structure` checks directory
 segments, filenames and reserved IDs at the start of Mermaid node declarations.
 
-### `.omm/` Markdown files (112 files)
+The refresh added 1,409 bytes for the three repository health files and
+261 bytes for the process description. The analysis index and repository
+metadata grew by 52 bytes together. The process metadata changed at the
+same byte size.
+
+### `.omm/` Markdown files (114 files)
 
 | File | Before | After | Classification |
 | --- | ---: | ---: | --- |
@@ -353,7 +359,7 @@ segments, filenames and reserved IDs at the start of Mermaid node declarations.
 | `.omm/overall-architecture/hosts/approvals/description.md` | 373 | 373 | Maintained OMM architecture summary |
 | `.omm/overall-architecture/hosts/description.md` | 348 | 348 | Maintained OMM architecture summary |
 | `.omm/overall-architecture/hosts/process/constraint.md` | 249 | 249 | Maintained OMM architecture constraint |
-| `.omm/overall-architecture/hosts/process/description.md` | 325 | 325 | Maintained OMM architecture summary |
+| `.omm/overall-architecture/hosts/process/description.md` | 325 | 586 | Implementation summary of process startup and session recovery. Tests cover immediate quota polling on startup and provider changes and the subsequent refresh intervals. |
 | `.omm/overall-architecture/hosts/protocol/description.md` | 1,075 | 1,075 | Maintained OMM architecture summary |
 | `.omm/overall-architecture/hosts/read-tools/description.md` | 331 | 331 | Maintained OMM architecture summary |
 | `.omm/overall-architecture/knowledge/controller/description.md` | 396 | 396 | Maintained OMM architecture summary |
@@ -375,6 +381,8 @@ segments, filenames and reserved IDs at the start of Mermaid node declarations.
 | `.omm/overall-architecture/repository/constraint.md` | 232 | 232 | Maintained OMM architecture constraint |
 | `.omm/overall-architecture/repository/context.md` | 263 | 263 | Maintained OMM architecture summary |
 | `.omm/overall-architecture/repository/description.md` | 580 | 580 | Maintained OMM architecture summary |
+| `.omm/overall-architecture/repository/health/constraint.md` | 0 | 255 | The checks enforce document and tracked source scope. Maintainers judge runtime relationships beyond the saved architecture files. |
+| `.omm/overall-architecture/repository/health/description.md` | 0 | 974 | Implementation summary of repository diagnostics and their consumers. Lint tests cover page splits, independent slot comparisons, file checks and error reporting. |
 | `.omm/overall-architecture/repository/note.md` | 258 | 258 | Maintained OMM architecture note |
 | `.omm/overall-architecture/server/architecture/analyzer/description.md` | 286 | 286 | Maintained OMM architecture summary |
 | `.omm/overall-architecture/server/architecture/concern.md` | 190 | 190 | Maintained OMM architecture summary |
@@ -437,15 +445,14 @@ segments, filenames and reserved IDs at the start of Mermaid node declarations.
 | `.omm/state-transitions/stopped/oneshot-reference-rejection/screen/description.md` | 179 | 179 | Maintained OMM architecture summary |
 | `.omm/state-transitions/work/description.md` | 305 | 305 | Maintained OMM architecture summary |
 
-### `.omm/` metadata, diagram, and config companions (112 files)
+### `.omm/` metadata, diagram, and config companions (113 files)
 
-All 112 non-Markdown `.omm/` files (`96` `.yaml`, `15` `.mmd`, `1` `.json`) are
-structural metadata/diagrams whose filename, path format, and Mermaid node IDs
-are enforced by `doc_lint.omm_structure` (unchanged byte counts):
+The 113 companions comprise 97 YAML files, 15 Mermaid diagrams and one JSON
+index. `doc_lint.omm_structure` checks filenames, paths and reserved node IDs.
 
 | File | Before | After | Classification |
 | --- | ---: | ---: | --- |
-| `.omm/analysis.json` | 3,992 | 3,992 | Maintained OMM analysis index |
+| `.omm/analysis.json` | 3,992 | 4,036 | Generated architecture index now includes the repository health node. |
 | `.omm/config.yaml` | 15 | 15 | OMM configuration |
 | `.omm/data-flow/claims/meta.yaml` | 169 | 169 | OMM node metadata |
 | `.omm/data-flow/diagram.mmd` | 1,043 | 1,043 | OMM Mermaid diagram |
@@ -476,7 +483,7 @@ are enforced by `doc_lint.omm_structure` (unchanged byte counts):
 | `.omm/overall-architecture/hosts/approvals/meta.yaml` | 179 | 179 | OMM node metadata |
 | `.omm/overall-architecture/hosts/diagram.mmd` | 762 | 762 | OMM Mermaid diagram |
 | `.omm/overall-architecture/hosts/meta.yaml` | 1,079 | 1,079 | OMM node metadata |
-| `.omm/overall-architecture/hosts/process/meta.yaml` | 177 | 177 | OMM node metadata |
+| `.omm/overall-architecture/hosts/process/meta.yaml` | 177 | 177 | Generated metadata records the new process description timestamp and update count. |
 | `.omm/overall-architecture/hosts/protocol/meta.yaml` | 178 | 178 | OMM node metadata |
 | `.omm/overall-architecture/hosts/read-tools/meta.yaml` | 180 | 180 | OMM node metadata |
 | `.omm/overall-architecture/knowledge/controller/meta.yaml` | 184 | 184 | OMM node metadata |
@@ -495,7 +502,8 @@ are enforced by `doc_lint.omm_structure` (unchanged byte counts):
 | `.omm/overall-architecture/knowledge/retrieval/sources/meta.yaml` | 195 | 195 | OMM node metadata |
 | `.omm/overall-architecture/knowledge/retrieval/store/meta.yaml` | 193 | 193 | OMM node metadata |
 | `.omm/overall-architecture/meta.yaml` | 1,592 | 1,592 | OMM node metadata |
-| `.omm/overall-architecture/repository/meta.yaml` | 173 | 173 | OMM node metadata |
+| `.omm/overall-architecture/repository/health/meta.yaml` | 0 | 180 | Generated metadata identifies health as a child of the repository node. |
+| `.omm/overall-architecture/repository/meta.yaml` | 173 | 181 | Generated metadata lists the new health child. |
 | `.omm/overall-architecture/server/architecture/analyzer/meta.yaml` | 196 | 196 | OMM node metadata |
 | `.omm/overall-architecture/server/architecture/diagram.mmd` | 590 | 590 | OMM Mermaid diagram |
 | `.omm/overall-architecture/server/architecture/meta.yaml` | 894 | 894 | OMM node metadata |
