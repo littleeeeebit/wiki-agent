@@ -180,7 +180,9 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
         return {"error": "`report.json` 은 metrics 를 담은 객체다"}
     if "input_error" in value:   # in any shape: one that is not an input's is a failed report
         return input_report(value["input_error"], plan, hide, MAX_TEXT, env)
-    got = value.get("metrics") if isinstance(value.get("metrics"), dict) else {}
+    got = value.get("metrics")
+    if not isinstance(got, dict):
+        return {"error": "`report.json` 에 metrics 객체가 필요합니다"}
     rows = []
     for m in plan["metrics"]:
         v = got.get(m["id"])
@@ -361,7 +363,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                 record["retry"] = rule.get("retry", "current")
         # A run from a later episode, the earlier ones passed before: the whole pass from the first still follows.
         partial = bool(record.get("partial")) or bool(ran) and record.get("from") != plan["episodes"][0]["id"]
-        unheard = plan["clips"] and not record["clips"] and not partial   # clips may come from an episode not run
+        static = all(e.get("evaluation", {}).get("target") in ("image", "ui", "text") for e in plan["episodes"])
+        unheard = plan["clips"] and not static and not record["clips"] and not partial
         unpaired = ear_.hears(plan) and not plan["listen"].get("episodes") and "ear" not in record and not partial
         unwatched = watch_.watches(plan) and not plan["watch"].get("episodes") and "eye" not in record and not partial
         missing_watch = missing_watch or watch_.undeclared(out, plan, partial)
@@ -380,6 +383,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                     record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
                 elif unpaired:
                     record["error"] = (listen or {}).get("error") or ear_.NO_OUTPUT
+        elif ran != [e["id"] for e in oneshot_measure_episodes.sequence(o, plan, how)]:
+            record.update(status="failed", error="선택한 실측 에피소드를 모두 완료하지 못했습니다")
         else:
             record["status"] = "owner" if how == "owner" else "episodes" if partial else "passed"
         return lambda: decided(repo, store, record, since, hide)

@@ -139,6 +139,12 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                     ok, cut = False, why
                 episode.update(ok=ok, contracts=[list(k) for k in pins], contracts_passed=ok,
                                **({"contract_error": why} if why else {}))
+            # Both the listening service and the normal path discard raw clips after these checks.
+            if ok and episodic:
+                video_plan = plan if "evaluation" not in e or e["evaluation"]["target"] in ("video", "video_audio") else {}
+                if why := watch.undeclared(output, video_plan, bool(record.get("partial"))):
+                    ok, cut = False, why
+                    episode.update(ok=False, error=cut)
             return ok
 
         try:

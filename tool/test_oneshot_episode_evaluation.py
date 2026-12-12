@@ -4,6 +4,7 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,7 +12,7 @@ import pytest
 from fastapi import HTTPException
 
 import translate
-from main import oneshot_episode_evaluation as review, oneshot_measure as measure, oneshot_measure_episodes as runner, oneshot_spec
+from main import oneshot_episode_evaluation as review, oneshot_measure as measure, oneshot_measure_episodes as runner, oneshot_review, oneshot_spec
 from main.oneshot_measure_plan import evaluations
 from main.oneshot_review import measured_text
 from test_main import no_machine_settings  # noqa: F401
@@ -53,6 +54,69 @@ def running(tmp_path, monkeypatch):
     monkeypatch.setattr(oneshot_spec, "view", lambda spec: {})
     monkeypatch.setattr(oneshot_spec, "store", lambda repo: store_at(tmp_path)[0])
     return halt
+
+
+@pytest.mark.parametrize("case", ["image", "ui", "video_overflow", "missing_metrics", "fold_failed", "person_skipped", "legacy"])
+@pytest.mark.parametrize("mode", ["auto", "owner"])
+def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_path, monkeypatch, running):
+    static = case in ("image", "ui")
+    person = case in ("missing_metrics", "fold_failed", "person_skipped")
+    rules = [{"target": case if static else "metrics"}]
+    if person:
+        rules.append({"target": "text", "gate": "owner"})
+    plan = scenarios(*rules, listen={"silent": "silent"})
+    plan.pop("watch")
+    plan.update(inputs=[], clips=not person)
+    plan["metrics"][0]["person"] = person
+    if case == "legacy" or person:
+        del plan["episodes"][0]["evaluation"]
+    spec = {"oneshot": {"built_head": "abc", "pr1": {"head": "abc"}}}
+    store = Mock(folder=tmp_path)
+    decided = Mock()
+    approval = Mock(return_value="")
+
+    def gate(command, tree, halt, env, **kwargs):
+        out = Path(command.removeprefix("run "))
+        name = env[runner.product.EPISODE]
+        report = {"metrics": {name: True}}
+        if person and name == "first" and case != "fold_failed":
+            report = {} if case == "missing_metrics" else {"metrics": {}}
+        (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        if static or name == "second":
+            (out / "watch").mkdir()
+            (out / ("watch/output.png" if static else "watch/output.txt")).write_bytes(b"sample")
+        if case == "video_overflow":
+            (out / "clips").mkdir()
+            for i in range(12):
+                (out / "clips" / f"{i}.wav").write_bytes(b"sample")
+            (out / "clips/z.mp4").write_bytes(b"video")
+        return 0, "", None
+
+    monkeypatch.setattr(oneshot_review, "holding", lambda repo, label, body, **kw: body(store, spec, tmp_path)())
+    monkeypatch.setattr(oneshot_spec, "spec_of", lambda repo: spec)
+    monkeypatch.setattr(measure, "planned", lambda *args: plan)
+    monkeypatch.setattr(measure, "env_of", lambda *args: ({}, {}))
+    monkeypatch.setattr(measure, "decided", decided)
+    monkeypatch.setattr(measure.oneshot_owner_data, "measured", Mock(return_value=Mock(close=lambda: {"state": "clean"})))
+    monkeypatch.setattr(measure.disk_guard, "DiskWatch", Mock(return_value=Mock(close=lambda: {})))
+    monkeypatch.setattr(measure.gpu_queue, "launched", lambda *args, **kw: nullcontext())
+    monkeypatch.setattr(runner.product, "started", lambda *args, **kw: nullcontext())
+    monkeypatch.setattr(runner.specs, "gate", gate)
+    monkeypatch.setattr(runner.oneshot_build, "run_as", lambda command, *args: command)
+    monkeypatch.setattr(runner.oneshot_build, "literal", lambda path: path)
+    monkeypatch.setattr(review.watch, "see", lambda *args: {"scores": {"c1": 5}, "majors": 0})
+    monkeypatch.setattr(review, "approval", approval)
+    if case == "fold_failed":
+        monkeypatch.setattr(runner, "folded", lambda *args: False)
+    measure.measure("example", mode)
+    record = decided.call_args.args[2]
+    passed = static or case == "person_skipped" and mode == "auto"
+    assert record["status"] == (("passed" if mode == "auto" else "owner") if passed else "failed")
+    assert approval.call_count == int(person and passed)
+    if case == "video_overflow":
+        assert "watch" in record["error"] and len(record["clips"]) == 12
+    if case == "missing_metrics":
+        assert record["episode"] == "first" and "metrics" in record["error"]
 
 
 def test_metrics_then_custom_review_stops_at_first_low_score(tmp_path, monkeypatch, running):

@@ -124,12 +124,20 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   )
 }
 
+const videoLabels: Record<string, string> = {
+  narrative_arc: '서사 흐름', visual_variety: '화면 다양성', motion_quality: '움직임', product_fidelity: '대상 충실도', ad_impact: '전달력',
+}
+
 function ApproveScenario({ repo, pending, act, busy }: { repo: string; pending: ScenarioApproval; act: Act; busy: boolean }) {
   const [note, setNote] = useState('')
   const submit = (approve: boolean) => void act(() => api.scenarioDecide(repo, pending.key, approve, note))
   return <section className="flex flex-col gap-3" aria-label="시나리오 승인">
     <h3 className="font-semibold">다음 단계로 넘어가기 전에 결과를 확인해 주세요.</h3>
-    <ul>{pending.criteria.map((c, i) => <li key={i}>{c} {pending.scores[`c${i + 1}`] != null && `· ${pending.scores[`c${i + 1}`]}점`}</li>)}</ul>
+    <ul>
+      {pending.criteria.map((c, i) => <li key={i}>{c} {pending.scores[`c${i + 1}`] != null && `· ${pending.scores[`c${i + 1}`]}점`}</li>)}
+      {Object.entries(videoLabels).map(([key, label]) => pending.scores[key] != null &&
+        <li key={key}>{label} · {pending.scores[key]}점</li>)}
+    </ul>
     {pending.files.map(kind => {
       const src = api.scenarioFile(repo, pending.key, kind)
       if (kind === 'listen') return <audio key={kind} controls src={src} aria-label="평가할 소리" />
@@ -335,7 +343,7 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
         </p>
         {run.eye.scores && <dl className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
           {Object.entries(run.eye.scores).map(([key, score]) => <div key={key} className="flex gap-1">
-            <dt>{run.eye?.rubric?.[key] ?? ({ narrative_arc: '서사 흐름', visual_variety: '화면 다양성', motion_quality: '움직임', product_fidelity: '대상 충실도', ad_impact: '전달력' } as Record<string, string>)[key] ?? key}</dt>
+            <dt>{run.eye?.rubric?.[key] ?? videoLabels[key] ?? key}</dt>
             <dd>{score}/5</dd></div>)}
         </dl>}
         {run.eye.major.length > 0 && <details>
