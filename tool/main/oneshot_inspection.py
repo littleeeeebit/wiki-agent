@@ -17,6 +17,8 @@ from .oneshot_kept import (MAX_CONTEXT, MAX_REFERENCE, MAX_VIDEO, WATCH_IMAGE, W
                            plain, spelled, strict, written)
 from .oneshot_live_source import digest
 
+PHASES = ["introduction", "development", "turn", "conclusion"]
+MAX_STAGED_ENTRIES = 4096
 BRIEF = ("brand_name", "product_name", "key_benefit")
 FINAL = ("identity", "benefit_event", "action", "framing", "gaze", "copy", "ending")
 REPAIRS = {"replan", "regenerate_keyframe", "revise_motion", "revise_edit"}
@@ -30,6 +32,52 @@ def words(row, keys):
     return isinstance(row, dict) and all(isinstance(row.get(k), str) and row[k].strip() for k in keys)
 
 
+def strings(items):
+    return isinstance(items, list) and all(isinstance(item, str) and item.strip() for item in items)
+
+
+def facts(items):
+    return isinstance(items, list) and all(
+        words(item, ["fact"]) if isinstance(item, dict) else isinstance(item, str) and item.strip() for item in items)
+
+
+def planned_cuts(expected, sources, result):
+    plan, duration = expected.get("story_plan_en"), expected.get("target_duration_sec")
+    beats = plan.get("beats") if isinstance(plan, dict) else None
+    if type(duration) not in (int, float) or not 1 <= duration <= 30 or not isinstance(beats, list) \
+            or not all(isinstance(b, dict) for b in beats) or [b.get("phase") for b in beats] != PHASES:
+        raise ValueError("광고 길이와 원본 기획의 네 단계를 확인하세요")
+    ids, shared = [], set()
+    for beat in beats:
+        group = beat.get("cut_ids")
+        if not group or not strings(group) or len(set(group)) != len(group):
+            raise ValueError("기획 단계마다 중복 없는 컷 목록이 필요합니다")
+        if duration <= 6 and ids and group[0] == ids[-1] and group[0] not in shared:
+            shared.add(group[0])
+            group = group[1:]
+        ids.extend(group)
+    if len(set(ids)) != len(ids) or len(ids) > 12:
+        raise ValueError("기획의 컷 중복 또는 개수를 확인하세요")
+    cuts = plan.get("cuts", [])
+    if not isinstance(cuts, list) or not all(words(c, ["cut_id"]) for c in cuts):
+        raise ValueError("기획의 컷 식별자를 확인하세요")
+    explicit = [c["cut_id"] for c in cuts]
+    sources = sources if isinstance(sources, list) else []
+    submitted = [c["cut_id"] for c in sources if words(c, ["cut_id"])]
+    if expected.get("cut_ids") != ids or ("cuts" in plan and explicit != ids) \
+            or submitted != ids or len(sources) != len(ids):
+        result["required_cuts"] = list(dict.fromkeys(ids + explicit))
+        present = set(submitted)
+        result["missing_cuts"] = [cid for cid in result["required_cuts"] if cid not in present]
+        raise ValueError("기획 순서대로 각 컷의 원본 영상이 하나씩 필요합니다")
+    links = plan.get("links")
+    if not isinstance(links, list) or not all(words(link, ["link_id", "from_cut_id", "to_cut_id"]) for link in links) \
+            or len({link["link_id"] for link in links}) != len(links) \
+            or [(link["from_cut_id"], link["to_cut_id"]) for link in links] != list(zip(ids, ids[1:])):
+        raise ValueError("기획의 컷 연결 순서를 확인하세요")
+    return ids
+
+
 def public_display(display, ids, plan):
     def rows(key, identity, values):
         items = display.get(key)
@@ -38,13 +86,11 @@ def public_display(display, ids, plan):
             and re.search("[가-힣]", item["summary"]) for item in items
         ) and [item[identity] for item in items] == values
 
-    links = plan.get("links", [])
     return words(display, ["message"]) and set(display) == {"message", "source_version", "beats", "cuts", "links"} \
-        and re.search("[가-힣]", display["message"]) and isinstance(links, list) \
-        and all(words(link, ["link_id"]) for link in links) \
+        and re.search("[가-힣]", display["message"]) \
         and (type(display["source_version"]) in (str, int) and re.fullmatch(r"[\w.:-]+", str(display["source_version"]))) \
-        and rows("beats", "phase", ["introduction", "development", "turn", "conclusion"]) \
-        and rows("cuts", "cut_id", ids) and rows("links", "link_id", [link["link_id"] for link in links])
+        and rows("beats", "phase", PHASES) \
+        and rows("cuts", "cut_id", ids) and rows("links", "link_id", [link["link_id"] for link in plan["links"]])
 
 
 def reconstruction(value):
@@ -79,7 +125,9 @@ def sheets(path, folder, halt):
     """Every decoded frame, including the partial final sheet. No timestamp-to-index estimates."""
     count = watch.ran([watch.binary("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_frames",
                        "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(path)], halt)
-    if not count or not count.strip().isdigit():
+    if count is not None and not count.strip():
+        raise ValueError("검수 파일에 영상 스트림이 없습니다")
+    if count is None or not count.strip().isdigit():
         raise watch.Blind("검수 영상에서 1~720프레임을 확인할 수 없습니다")
     if not 1 <= int(count) <= 720:
         raise ValueError("검수 영상은 1~720프레임이어야 합니다")
@@ -177,12 +225,13 @@ Return brand_name, product_name, key_benefit, direction, causes (array) and even
                 prompt += "Inspect only this cut: " + encode(identity) + ". "
             if stage == "final":
                 prompt += ("Also give text for " + ", ".join(FINAL) + " and arrays verified_facts (exact entries "
-                           "from allowed_facts supported by frames), used_claims (actual claims). ")
+                           "from allowed_facts supported by frames, preserving objects), used_claims (actual claim "
+                           "strings, even if excluded). ")
 
             def valid(v):
                 return coverage(v.get("observations"), count) and (
-                    stage != "final" or words(v, FINAL) and all(isinstance(v.get(k), list)
-                                                               for k in ("verified_facts", "used_claims")))
+                    stage != "final" or words(v, FINAL) and facts(v.get("verified_facts"))
+                    and strings(v.get("used_claims")))
 
             result = review(store, halt, hide, prompt + "Plan: " + context, valid, [reference, *images])
             group["sha256"].append(sha)
@@ -194,7 +243,14 @@ Return brand_name, product_name, key_benefit, direction, causes (array) and even
                 group["observations"].extend({**point, **identity, "frame_index": i, "sha256": sha}
                                              for i in range(point["frame_index"], end + 1))
             if stage == "final":
-                group.update({k: result[k] for k in (*FINAL, "verified_facts", "used_claims")}, last_frame=count - 1)
+                excluded = expected["excluded_claims"]
+                group.update({k: result[k] for k in (*FINAL, "used_claims")}, last_frame=count - 1,
+                             verified_facts=[], unsupported_facts=[],
+                             excluded_used_claims=[c for c in result["used_claims"] if c in excluded])
+                for item in result["verified_facts"]:
+                    claim = item["fact"] if isinstance(item, dict) else item
+                    verified = item in expected["allowed_facts"] and claim not in excluded
+                    group["verified_facts" if verified else "unsupported_facts"].append(item)
 
 
 class Inspection:
@@ -252,26 +308,19 @@ class Inspection:
                 or request.get("round_id") != str(number):
             raise ValueError("검수 요청의 빌드·실행·시나리오·회차가 일치하지 않습니다")
         display, expected, sources = (request.get(k) for k in ("display_ko", "expected", "sources"))
-        if not isinstance(expected, dict) \
-                or not words(expected.get("campaign_brief"), BRIEF) or not isinstance(expected.get("cut_ids"), list) \
-                or not expected["cut_ids"] or not all(isinstance(k, str) and k.strip() for k in expected["cut_ids"]) \
-                or not isinstance(expected.get("story_plan_en"), dict) or not expected["story_plan_en"] \
-                or not isinstance(expected.get("allowed_facts"), list) or not expected["allowed_facts"] \
-                or not isinstance(sources, list) or not 1 <= len(sources) <= 12 \
-                or not public_display(display, expected["cut_ids"], expected["story_plan_en"]):
-            raise ValueError("한국어 표시본·기획·원본 컷 검수 입력이 잘못됐습니다")
-        ids = expected["cut_ids"]
-        if len(set(ids)) != len(ids) or not all(words(item, ["cut_id"]) for item in sources) \
-                or [item["cut_id"] for item in sources] != ids:
-            result["required_cuts"] = cleaned(ids, self.hide)
-            raise ValueError("기획 순서대로 각 컷의 원본 영상이 하나씩 필요합니다")
-        if not words(expected, ["direction"]) or not isinstance(expected.get("causes"), list) \
-                or not expected["causes"] or not all(isinstance(c, str) and c.strip() for c in expected["causes"]) \
+        if cleaned(request, self.hide) != request:
+            raise ValueError("검수 요청에 비밀 값이 포함됐습니다")
+        if not isinstance(expected, dict) or not words(expected.get("campaign_brief"), BRIEF) \
+                or not expected.get("allowed_facts") or not facts(expected["allowed_facts"]) \
+                or not strings(expected.get("excluded_claims")):
+            raise ValueError("광고 기획의 허용 사실과 제외할 주장을 확인하세요")
+        ids = planned_cuts(expected, sources, result)
+        if not public_display(display, ids, expected["story_plan_en"]):
+            raise ValueError("한국어 표시본을 확인하세요")
+        if not words(expected, ["direction"]) or not expected.get("causes") or not strings(expected["causes"]) \
                 or not isinstance(expected.get("events"), list) or not all(words(e, ["cut_id", "event"]) for e in expected["events"]) \
                 or [e["cut_id"] for e in expected["events"]] != ids:
             raise ValueError("한국어 표시본·기획·원본 컷 검수 입력이 잘못됐습니다")
-        if cleaned(request, self.hide) != request:
-            raise ValueError("검수 요청에 비밀 값이 포함됐습니다")
         actions = request.get("repair_actions", [])
         if number == 1:
             if actions != []:
@@ -338,12 +387,27 @@ class Inspection:
         self.diagnoses = {rows[1]["reason"]}
         self.diagnoses.update(p["seen"] for row in rows[2:] for p in row["observations"] if p["defect"])
         self.staged = set(self.targets.values())
-        if not plain(self.output, stat.S_IFDIR):
-            raise ValueError("검수 폴더가 바뀌었습니다")
-        for path in self.output.iterdir():
-            if path not in self.targets and path.suffix.lower() in (*WATCH_VIDEO, *WATCH_IMAGE) \
-                    and plain(path) and path.stat().st_size <= MAX_VIDEO:
-                self.staged.add(digest(path))
+        pending = [self.output]
+        remaining, budget = MAX_STAGED_ENTRIES, 16 * MAX_VIDEO
+        while pending:
+            folder = pending.pop()
+            if not plain(folder, stat.S_IFDIR):
+                raise ValueError("검수 폴더가 바뀌었습니다")
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if self.halt.is_set():
+                        raise watch.Blind("회차 검수가 중단됐습니다")
+                    remaining -= 1
+                    if remaining < 0:
+                        raise ValueError("검수 폴더의 항목이 너무 많습니다")
+                    path = Path(entry.path)
+                    if plain(path, stat.S_IFDIR):
+                        pending.append(path)
+                    elif path not in self.targets and plain(path) and 0 < (size := path.stat().st_size) <= MAX_VIDEO:
+                        budget -= size
+                        if budget < 0:
+                            raise ValueError("검수 폴더의 추가 파일 용량이 너무 큽니다")
+                        self.staged.add(digest(path))
         self.repair_ids = {action: secrets.token_hex(16) for action in REPAIRS}
         self.repair_dir = self.output / ("repair-" + secrets.token_hex(16))
         self.repair_dir.mkdir()

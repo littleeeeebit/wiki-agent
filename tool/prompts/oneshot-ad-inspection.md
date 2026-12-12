@@ -18,8 +18,16 @@ commit and executable hash in its build_identity along with the contract version
      summary and one ID field. Use phase for beats (introduction, development,
      turn, conclusion), cut_id for cuts and link_id for links, in plan order.
      Keep message in Korean. Never attach hints or hidden answers.
-   - Put campaign_brief, ordered unique cut_ids, story_plan_en, allowed_facts
-     and excluded_claims in `expected`. Include the intended events (ordered
+   - Put campaign_brief, target_duration_sec, ordered unique cut_ids from
+     board.cuts and the original story_plan_en in `expected`. Keep the four
+     beats in phase order with cut_ids on each. At six seconds or less two
+     adjacent beats may share a boundary cut once. Count it once in cut_ids.
+     Each link needs a unique link_id and the consecutive from_cut_id and
+     to_cut_id in order. Keep board.cuts separate. If the plan itself also
+     contains cuts, their cut_id sequence must agree.
+   - Copy the manifest's nonempty allowed_facts (strings or objects with a
+     nonempty fact string) and excluded_claims (strings, [] if none) into
+     `expected`. Include the intended events (ordered
      array of {cut_id,event}), causes (array of strings) and direction (string)
      there for comparison after sealing. Use nonempty strings.
    - `reference`, `text_free`, and `final` are each
@@ -37,13 +45,17 @@ commit and executable hash in its build_identity along with the contract version
    Pass its stage_comparisons and the unchanged sealed-N.json bytes to M10
    in this same run. Compare the sealed reconstruction with the original
    including events, causes and direction. Preserve mismatches, infeasibility,
-   frame observations and defects. Never synthesize missing reviews.
+   frame observations and defects. Keep unsupported_facts separate from
+   verified_facts. Preserve all used_claims and any excluded_used_claims
+   even when they contradict the manifest. Never synthesize missing reviews.
 3. Only packaged_food runs round 2. After receiving round 1, use its diagnosis
    for replan, regenerate_keyframe, revise_motion and revise_edit. Start each
    with repair_ids[action]. Write all round-2 media including the same photo
    into the server-created {out}/{repair_dir} from the response. Use basenames
    in the descriptors. Keep the JSON handshake at {out}. Never stage repairs
-   before diagnosis. Keep the run and brief unchanged.
+   before diagnosis anywhere under {out}, including watch and clips. The
+   server scans up to 4,096 entries and 8 GiB of additional candidate files
+   and refuses overflow. Keep the run and brief unchanged.
 
    Submit the four completed operation records as repair_actions. Each has
    action, operation_id, status "completed", diagnosis (quote the feasibility

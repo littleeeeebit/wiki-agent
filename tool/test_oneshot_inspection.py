@@ -54,16 +54,20 @@ def request(out, context, n=1, previous=None):
         path.write_bytes((key if key == "ref" else path.name).encode())
         return {"path": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
-    plan = {"message": f"Cold {n}", "links": []}
-    display = {"message": "시원하다", "source_version": str(n), "links": [],
-               "cuts": [{"cut_id": "a", "summary": "물을 붓는다"}],
-               "beats": [{"phase": phase, "summary": "시원하다"}
-                         for phase in ("introduction", "development", "turn", "conclusion")]}
+    ids = list("abcde")
+    phases = ["introduction", "development", "turn", "conclusion"]
+    plan = {"message": f"Cold {n}",
+            "beats": [{"phase": phase, "cut_ids": list(group)} for phase, group in zip(phases, ["a", "bc", "d", "e"])],
+            "links": [{"link_id": a + b, "from_cut_id": a, "to_cut_id": b} for a, b in zip(ids, ids[1:])]}
+    display = {"message": "시원하다", "source_version": str(n),
+               "links": [{"link_id": link["link_id"], "summary": "이어진다"} for link in plan["links"]],
+               "cuts": [{"cut_id": cid, "summary": "물을 붓는다"} for cid in ids],
+               "beats": [{"phase": phase, "summary": "시원하다"} for phase in phases]}
     return {**context, "round_id": str(n), "display_ko": display,
-            "expected": {"campaign_brief": BRIEF, "cut_ids": ["a"], "allowed_facts": ["hidden"],
-                         "events": [{"cut_id": "a", "event": "pour"}], "causes": ["gravity"],
-                         "direction": "down", "story_plan_en": plan},
-            "sources": [dict(file("source"), cut_id="a", prompt=f"pour {n}")], "reference": file("ref", "jpg"),
+            "expected": {"campaign_brief": BRIEF, "cut_ids": ids, "allowed_facts": ["hidden"], "excluded_claims": [],
+                         "events": [{"cut_id": cid, "event": "pour"} for cid in ids], "causes": ["gravity"],
+                         "target_duration_sec": 15, "direction": "down", "story_plan_en": plan},
+            "sources": [dict(file(cid), cut_id=cid, prompt=f"pour {cid} {n}") for cid in ids], "reference": file("ref", "jpg"),
             "keyframe": file("key", "jpg"), "intervals": [[0, n]], "text_free": file("plain"), "final": file("ad"),
             "repair_actions": [{"action": a, "operation_id": a, "diagnosis": "missing ice", "diagnosis_sha256": previous}
                                for a in sorted(service.REPAIRS)] if previous else []}
@@ -73,7 +77,8 @@ def repaired(out, ctx, previous, result):
     req = request(out / result["repair_dir"], ctx, 2, previous)
     plan = json.dumps(req["expected"]["story_plan_en"], sort_keys=True, ensure_ascii=False)
     after = {"replan": hashlib.sha256(plan.encode()).hexdigest(), "regenerate_keyframe": req["keyframe"]["sha256"],
-             "revise_motion": {"prompts": ["pour 2"], "sources": [req["sources"][0]["sha256"]]},
+             "revise_motion": {"prompts": [s["prompt"] for s in req["sources"]],
+                               "sources": [s["sha256"] for s in req["sources"]]},
              "revise_edit": {"intervals": req["intervals"], "text_free": req["text_free"]["sha256"],
                              "final": req["final"]["sha256"]}}
     for action in req["repair_actions"]:
@@ -86,14 +91,15 @@ def repaired(out, ctx, previous, result):
 def answer(store, prompt, name, check, halt, hide, images):
     if "Reconstruct" in prompt:
         assert not images and "hidden" not in prompt and "시원하다" in prompt and "Brand" not in prompt
-        value = {**BRIEF, "events": [{"cut_id": "a", "event": "pour"}], "direction": "down", "causes": ["gravity"]}
+        value = {**BRIEF, "events": [{"cut_id": cid, "event": "pour"} for cid in "abcde"],
+                 "direction": "down", "causes": ["gravity"]}
     elif "feasible" in prompt:
         assert len(images) == 1
         value = {"feasible": False, "reason": "missing ice"}
     else:
         assert len(images) == 2
         if "Inspect sources" in prompt:
-            assert 'Inspect only this cut: {"cut_id": "a"}' in prompt
+            assert "Inspect only this cut: " + json.dumps({"cut_id": images[1].stem[0]}) in prompt
         value = {"observations": [{"frame_index": 0, "through": 2, "seen": "water", "expected": "ice", "defect": True}],
                  "verified_facts": ["hidden"], "used_claims": [], **dict.fromkeys(service.FINAL, "visible")}
     return {**check(value), "usd": 0}
@@ -156,9 +162,14 @@ for i in range(1, 3 if eid == 'packaged_food' else 2):
     tmp.replace(out / f'inspect-{i}.json')
     response = out / f'inspection-{i}.json'
     end = time.monotonic() + 30
-    while not response.exists() and time.monotonic() < end:
-        time.sleep(.02)
-    data = response.read_bytes()
+    while True:
+        try:
+            data = response.read_bytes()
+            break
+        except (FileNotFoundError, PermissionError):  # Windows can expose the rename before releasing the handle.
+            if time.monotonic() >= end:
+                raise
+            time.sleep(.02)
     result = json.loads(data)
     assert 'error' not in result, result
     assert all(result[k] == v for k,v in ctx.items())
@@ -166,7 +177,7 @@ for i in range(1, 3 if eid == 'packaged_food' else 2):
     assert blind['reviewer'] != feasibility['reviewer'] and not feasibility['feasible']
     assert blind['sealed_at'] <= blind['compared_at'] and all(blind['comparison'].values())
     assert hashlib.sha256((out / blind['sealed_response']).read_bytes()).hexdigest() == blind['sha256']
-    assert sources["observations"][0]["cut_id"] == "a"
+    assert [p["cut_id"] for p in sources["observations"][::3]] == list("abcde")
     assert final['last_frame'] == 2 and final['observations'][0]['defect']
     assert [p['frame_index'] for p in final['observations']] == [0, 1, 2]
     assert final['sha256'] == [req['final']['sha256']]
@@ -247,9 +258,7 @@ def test_missing_or_wrong_review_never_passes(tmp_path, evaluator, monkeypatch, 
     if bad == "answer_key":
         data["display_ko"]["answer_key"] = BRIEF
     if bad == "missing_cut":
-        data["display_ko"]["cuts"].append({"cut_id": "b", "summary": "얼음"})
-        data["expected"]["cut_ids"].append("b")
-        data["expected"]["events"].append({"cut_id": "b", "event": "freeze"})
+        data["sources"].pop()
     if bad == "archive":
         def swap(store, prompt, *args, **kwargs):
             if "feasible" in prompt:
@@ -291,14 +300,16 @@ def test_missing_or_wrong_review_never_passes(tmp_path, evaluator, monkeypatch, 
     assert host.finish(WATCH)
 
 
-@pytest.mark.parametrize("bad", ["precomputed", "unchanged", "diagnosis", "before", "after", "status", "operation_id"])
+@pytest.mark.parametrize("bad", [".", "watch", "clips", "clips/sub", "unchanged", "diagnosis", "before", "after", "status", "operation_id"])
 def test_repairs_need_fresh_assets_and_completed_operations(tmp_path, evaluator, bad):
     out = tmp_path / "ad.raw"
     out.mkdir()
     host = service.Inspection(out, {"id": "packaged_food"}, {"head": "head"}, None, threading.Event(), {})
     first = request(out, host.context)
-    if bad == "precomputed":
-        request(out, host.context, 2)
+    staged = bad in (".", "watch", "clips", "clips/sub")
+    if staged:
+        (out / bad).mkdir(parents=True, exist_ok=True)
+        request(out / bad, host.context, 2)
     (out / "inspect-1.json").write_bytes(json.dumps(first).encode())
     assert host.poll() and not host.error
     result = json.loads((out / "inspection-1.json").read_bytes())
@@ -309,11 +320,119 @@ def test_repairs_need_fresh_assets_and_completed_operations(tmp_path, evaluator,
         target["sha256"] = first["text_free"]["sha256"]
         edit = next(a for a in second["repair_actions"] if a["action"] == "revise_edit")
         edit["after"]["text_free"] = target["sha256"]
-    elif bad != "precomputed":
+    elif not staged:
         second["repair_actions"][0][bad] = "unrelated"
     (out / "inspect-2.json").write_bytes(json.dumps(second).encode())
     assert host.poll() and host.error and host.finish(WATCH)
     assert not json.loads((out / "inspection-2.json").read_bytes())["stage_comparisons"]
+
+
+@pytest.mark.parametrize("bad", ["beats", "cuts", "links", "missing", "overlap", "excluded", "facts"])
+def test_stale_plan_or_invalid_manifest_never_reaches_review(tmp_path, evaluator, bad):
+    out = tmp_path / "ad.raw"
+    out.mkdir()
+    host = service.Inspection(out, {"id": "game"}, {"head": "head"}, None, threading.Event(), {})
+    data = request(out, host.context)
+    expected = data["expected"]
+    plan = expected["story_plan_en"]
+    if bad == "beats":
+        plan["beats"][-1]["cut_ids"].append("f")
+    elif bad == "cuts":
+        plan["cuts"] = [{"cut_id": cid} for cid in "abcdef"]
+    elif bad == "links":
+        plan["links"][0]["to_cut_id"] = "c"
+    elif bad == "overlap":
+        plan["beats"][1]["cut_ids"].insert(0, "a")
+    elif bad == "missing":
+        del expected["excluded_claims"]
+    elif bad == "excluded":
+        expected["excluded_claims"] = [None]
+    else:
+        expected["allowed_facts"] = [{"fact": ""}]
+    (out / "inspect-1.json").write_bytes(json.dumps(data).encode())
+    assert host.poll() and host.error
+    result = json.loads((out / "inspection-1.json").read_bytes())
+    assert not result["stage_comparisons"]
+    if bad in ("beats", "cuts"):
+        assert result["required_cuts"] == list("abcdef") and result["missing_cuts"] == ["f"]
+
+
+def test_short_plan_can_share_an_adjacent_boundary_only_once(tmp_path):
+    expected = request(tmp_path, {})["expected"]
+    expected.update(target_duration_sec=6, cut_ids=list("abc"))
+    plan = expected["story_plan_en"]
+    plan["links"] = plan["links"][:2]
+    cuts = plan["cuts"] = [{"cut_id": cid} for cid in "abc"]
+    for beat, cid in zip(plan["beats"], "abbc"):
+        beat["cut_ids"] = [cid]
+    assert service.planned_cuts(expected, cuts, {}) == list("abc")
+    plan["beats"][-1]["cut_ids"] = ["b", "c"]
+    with pytest.raises(ValueError):
+        service.planned_cuts(expected, cuts, {})
+
+
+def test_unsupported_verification_and_actual_claims_survive(tmp_path, evaluator, monkeypatch):
+    out = tmp_path / "ad.raw"
+    out.mkdir()
+    host = service.Inspection(out, {"id": "game"}, {"head": "head"}, None, threading.Event(), {})
+    data = request(out, host.context)
+    fact = {"fact": "open can"}
+    data["expected"].update(allowed_facts=[fact, "Cold"], excluded_claims=["hidden"])
+
+    def review(store, prompt, name, check, *args, **kwargs):
+        if "Inspect final" in prompt:
+            def claims(value):
+                return check(dict(value, verified_facts=["hidden", fact, "unknown"], used_claims=["hidden", "Cold"]))
+            return answer(store, prompt, name, claims, *args, **kwargs)
+        return answer(store, prompt, name, check, *args, **kwargs)
+
+    monkeypatch.setattr(service.oneshot_media, "turn", review)
+    (out / "inspect-1.json").write_bytes(json.dumps(data).encode())
+    assert host.poll() and not host.error
+    final = json.loads((out / "inspection-1.json").read_bytes())["stage_comparisons"][-1]
+    assert final["verified_facts"] == [fact] and final["unsupported_facts"] == ["hidden", "unknown"]
+    assert final["used_claims"] == ["hidden", "Cold"] and final["excluded_used_claims"] == ["hidden"]
+
+
+def test_scan_refuses_overflow_and_skips_links(tmp_path, evaluator, monkeypatch):
+    out = tmp_path / "ad.raw"
+    out.mkdir()
+    host = service.Inspection(out, {"id": "packaged_food"}, {"head": "head"}, None, threading.Event(), {})
+    first = request(out, host.context)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"linked")
+    os.link(outside, out / "linked.mp4")
+    folder = tmp_path / "external"
+    folder.mkdir()
+    (folder / "other.mp4").write_bytes(b"external")
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(folder), str(out / "watch"))
+    else:
+        (out / "watch").symlink_to(folder, target_is_directory=True)
+    (out / "inspect-1.json").write_bytes(json.dumps(first).encode())
+    assert host.poll() and not host.error
+    assert service.digest(outside) not in host.staged
+    assert service.digest(folder / "other.mp4") not in host.staged
+    monkeypatch.setattr(service, "MAX_STAGED_ENTRIES", 1)
+    with pytest.raises(ValueError, match="항목"):
+        host.issue_repairs(json.loads((out / "inspection-1.json").read_bytes()))
+
+
+def test_cancelled_probe_is_unjudged(tmp_path, monkeypatch):
+    monkeypatch.setattr(service.watch, "binary", lambda name: name)
+    monkeypatch.setattr(service.watch, "ran", lambda *args: None)
+    with pytest.raises(service.watch.Blind):
+        service.sheets(tmp_path / "ad.mp4", tmp_path / "frames", threading.Event())
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg required")
+def test_audio_only_mp4_is_product_evidence_failure(tmp_path):
+    video = tmp_path / "audio.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "0.1",
+                    "-c:a", "aac", "-threads", "1", str(video)], check=True)
+    with pytest.raises(ValueError, match="영상 스트림"):
+        service.sheets(video, tmp_path / "frames", threading.Event())
 
 
 @pytest.mark.parametrize("count", ["0", "721"])
