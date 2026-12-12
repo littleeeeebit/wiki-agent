@@ -102,6 +102,11 @@ def check_task_models(page, base, spec):
     def resume(route):
         resumes.append(route.request.post_data_json)
         cards[2].update(born=2, cell={"model": "opus", "effort": ""}, stopped={"reason": "게이트", "detail": ""})
+        if len(resumes) == 2:
+            cards[2].update(stopped={"reason": "반복 발견 재조사", "detail": "F7"}, recovery={"F7": {
+                "issue_id": "F7", "phase": "quota", "cycles_started": 2, "attempts": [],
+                "active": {"cycle": 2, "round": 8, "status": "researching", "researcher_source": "spec_author",
+                           "researcher": {"model": "agy:gemini-test", "effort": ""}}}})
         route.fulfill(json=cards[2])
 
     page.route("**/api/specs/existing-task/resume", resume)
@@ -120,6 +125,28 @@ def check_task_models(page, base, spec):
     with page.expect_response("**/api/specs/existing-task/resume"):
         page.get_by_role("button", name="계속", exact=True).click()
     assert resumes[1]["born"] == 2 and resumes[1]["cell"]["model"] == ""
+    # A quota stop on the researcher leaves the worker and reviewer alone.
+    saved = []
+
+    def project_model(route):
+        body = route.request.post_data_json
+        saved.append(body)
+        route.fulfill(json={"rounds": 3, "concurrent": 1, "research_models": {"fixture": body["research_model"]}})
+
+    page.route("**/api/loop/settings", project_model)
+    project = page.get_by_role("group", name="프로젝트 재조사 모델")
+    project.get_by_role("combobox").first.click()
+    page.get_by_role("option", name="sonnet", exact=True).click()
+    expect(project.get_by_role("combobox").first).to_contain_text("sonnet")
+    assert saved[-1]["repo"] == "fixture" and saved[-1]["research_model"]["model"] == "sonnet"
+    task = page.get_by_role("group", name="이 작업의 재조사 모델")
+    expect(task.get_by_role("combobox").first).to_contain_text("프로젝트 기본 · sonnet")
+    task.get_by_role("button", name="다른 제공자 추천 · codex:fixture-fast").click()
+    assert len(resumes) == 2
+    with page.expect_response("**/api/specs/existing-task/resume"):
+        page.get_by_role("button", name="모델 변경 후 계속").click()
+    assert resumes[2]["research_model"]["model"] == "codex:fixture-fast" and "cell" not in resumes[2]
+    page.unroute("**/api/loop/settings")
     page.unroute("**/api/specs/existing-task/resume")
     page.unroute("**/api/specs/*/start")
     page.unroute("**/api/specs/*/checkout")

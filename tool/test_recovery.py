@@ -305,6 +305,84 @@ def test_two_cycles_then_the_person_decides(world):
     assert not Host.made, "no third cycle"
 
 
+def test_format_retry_repeats_the_full_request_and_needs_its_own_web_evidence(world):
+    lp, spec = correcting(world, "retry-context", {})
+    spec["author"] = {"model": "sonnet", "effort": ""}
+    Host.replies = ["no block", (researched(), {"error": True}, {"in": 1, "out": 1})]
+    got, stopped = prepared(lp, spec)
+    first, retry = Host.made
+    assert first.closed and retry.closed and first.id != retry.id
+    assert retry.heard[0].startswith(first.heard[0]) and "Your answer could not be read" in retry.heard[0]
+    assert "Round 4" in retry.heard[0] and spec["goal"] in retry.heard[0]
+    assert not got and "모두 실패" in stopped["stopped"]["detail"]
+    assert stopped["recovery"]["F1"]["spent"]["calls"] == 2
+    assert not (Path(spec["worktree"]) / recovery.page_of(spec, "F1", 1)).exists()
+
+
+def test_quota_stops_once_then_only_the_researcher_switches_on_resume(world):
+    lp, spec = correcting(world, "research-switch", {})
+    author = {"model": "agy:gemini-test", "effort": ""}
+    worker = {"model": "opus", "effort": "medium"}
+    spec = specs.update("proj", lp.sid, author=author, cell=worker, reviewer=worker)
+
+    def exhausted(self, text, halt):
+        yield Event("tool", "web", {"tool": "WebSearch"}, self.id)
+        yield Event("done", "Individual quota reached.", {"quota_exhausted": True, "error": True,
+                                                         "tokens": {"in": 10, "out": 2}}, self.id)
+
+    with patch.object(Host, "say", exhausted):
+        got, stopped = prepared(lp, spec)
+    issue = stopped["recovery"]["F1"]
+    assert not got and issue["phase"] == "quota" and issue["spent"]["calls"] == 1
+    assert len(Host.made) == 1 and issue["active"]["researcher"] == author
+    assert "할당량" in stopped["stopped"]["detail"] and not issue["active"]["inflight"]
+
+    web = client()
+    url = f"/api/specs/{lp.sid}/resume"
+    choice = {"model": "codex:astra", "effort": "high"}
+    models = [{"id": choice["model"], "efforts": [{"id": "high"}]}]
+    with patch.object(loop.channels, "codex_models", return_value=models), patch.object(loop, "kick"):
+        assert web.post(url, json={"research_model": {**choice, "effort": "invalid"}}).status_code == 400
+        assert specs.load("proj", lp.sid)["recovery"] == stopped["recovery"]
+        answer = web.post(url, json={"research_model": choice, "cell": {"model": "haiku"}})
+        assert answer.status_code == 200, answer.text
+    card = specs.load("proj", lp.sid)
+    assert card["cell"] == card["reviewer"] == worker and card["author"] == author
+    assert card["research_model"] == choice
+    loop.store(research_models={"proj": {"model": "sonnet", "effort": ""}})
+    Host.replies = ["invalid block", researched()]
+    got, after = prepared(lp, card)
+    issue = got[0]
+    assert issue["cycles_started"] == 1 and issue["spent"]["calls"] == 3 and issue["spent"]["tokens"] > 12
+    assert issue["active"]["researcher_source"] == "task" and issue["active"]["researcher"] == choice
+    assert [chat.model for chat in Host.made] == ["agy:gemini-test", "codex:astra", "codex:astra"]
+    assert (Path(after["worktree"]) / issue["active"]["page"]).is_file()
+
+
+def test_project_researcher_and_task_reset_leave_other_models_and_projects_alone(world):
+    lp, spec = correcting(world, "project-research", {})
+    spec = specs.update("proj", lp.sid, author={"model": "haiku"}, research_model={"model": "opus"})
+    web = client()
+    settings = "/api/loop/settings"
+    other = {"model": "opus", "effort": ""}
+    loop.store(research_models={"elsewhere": other}, review_models={"proj": other})
+    choice = {"model": "sonnet", "effort": "high"}
+    body = {"repo": "proj", "research_model": choice, "rounds": 1, "concurrent": 1}
+    saved = web.post(settings, json=body).json()
+    assert saved["research_models"] == {"proj": choice, "elsewhere": other}
+    assert saved["review_models"] == {"proj": other}
+    Host.replies = [cut_turn, cut_turn, researched()]
+    _, stopped = prepared(lp, spec)
+    with patch.object(loop, "kick"):
+        reply = web.post(f"/api/specs/{lp.sid}/resume", json={"research_model": {"model": ""}})
+        assert reply.status_code == 200, reply.text
+    _, stopped = prepared(lp, specs.load("proj", lp.sid))
+    assert stopped["recovery"]["F1"]["active"]["researcher_source"] == "project"
+    assert web.post(settings, json={**body, "research_model": {"model": ""}}).status_code == 200
+    got, _ = prepared(lp, specs.update("proj", lp.sid, **recovery.resumed(stopped, None, ""), state="고치는 중 R4"))
+    assert got and [chat.model for chat in Host.made] == ["opus", "sonnet", "haiku"]
+
+
 def test_a_cut_turn_s_spend_is_unknown_until_the_person_accepts_it(world):
     active = {"cycle": 1, "round": 4, "head": rnd(4)["head"], "status": "researching", "inflight": True}
     lp, spec = correcting(world, "cut", {"F1": {**recovery.fresh("F1"), "cycles_started": 1, "limits": LIMITS,

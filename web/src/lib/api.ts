@@ -567,6 +567,7 @@ export type Validation = {
 export const PROFILE_LABEL: Record<ReviewProfile, string> = { plan: '계획', code: '코드', mixed: '계획+코드' }
 
 export type ResearchLimits = { seconds: number; calls: number; tokens: number }
+export type ResearchModel = { model: string; effort: string }
 export type Recovery = {
   issue_id: string
   /** required · limits · researching · fixing · fixed · exhausted · ruled, or why research stopped. */
@@ -575,7 +576,7 @@ export type Recovery = {
   cycles_started: number
   limits: ResearchLimits | null
   spent: { seconds: number; calls: number; tokens: number; unknown: boolean; accepted?: boolean }
-  active: { cycle: number; round: number; status: string; page?: string } | null
+  active: { cycle: number; round: number; status: string; page?: string; researcher?: ResearchModel; researcher_source?: string } | null
   /** `fixed`, or `abandoned` when a later round started a new cycle before its fix went out. */
   attempts: { cycle: number; round: number; status: 'fixed' | 'abandoned'; page?: string; hypothesis?: string;
     outcome: { round: number; result: 'repeated' | 'cleared' } | null }[]
@@ -587,6 +588,7 @@ export type Spec = TaskIdentity & {
   cleanup_complete?: boolean
   /** The work model its turns last ran on. */
   cell?: { model: string; effort: string; fast?: boolean }
+  research_model?: ResearchModel | null
   rev: number
   workspace_mode?: 'branch'
   branch?: string
@@ -701,7 +703,7 @@ export const PLAN_PHASE: Record<PlanPhase, string> = {
 }
 export const PLAN_STOP: Record<string, string> = {
   cancelled: '취소', restart: '서버 재시작', deadline: '시간 한도', calls: '호출 한도', tokens: '토큰 한도',
-  budget_unknown: '사용량을 모름', web_unavailable: '웹 검색 없음', format: '답 형식', invalid: '검사 실패',
+  budget_unknown: '사용량을 모름', web_unavailable: '웹 조사 미완료', format: '답 형식', invalid: '검사 실패',
   root_exists: '폴더가 이미 있음', worktree_moved: '작업트리가 움직임', publish_failed: '올리기 실패',
   host: '호스트 오류', broken: '내부 오류',
 }
@@ -753,7 +755,8 @@ export type LoopRow = TaskIdentity & {
 
 /** `review_models`: a repository's own reviewer, by its name. `repo`, sent only: the repository a pick is saved for. */
 export type LoopSettings = { rounds: number; concurrent: number; review_model: string; review_effort: string; auto_merge?: boolean
-  review_models?: Record<string, { model: string; effort: string }>; repo?: string }
+  review_models?: Record<string, { model: string; effort: string }>; repo?: string
+  research_models?: Record<string, ResearchModel | null>; research_model?: ResearchModel }
 
 export const getPrs = () =>
   get('/api/prs').then((r) => json<{ project: string; rows: Pr[]; error?: string }>(r, 'PR 목록'))
@@ -770,8 +773,8 @@ export const mergeSpec = (id: string, head: string, owner?: string) =>
   post(`/api/specs/${id}/merge`, { head }, 'POST', owner).then((r) => json<Spec>(r, '머지'))
 export const settleSpec = (id: string, choice: 'accept' | 'reopen', owner?: string) =>
   post(`/api/specs/${id}/settle`, { choice }, 'POST', owner).then((r) => json<Spec>(r, '끝내기'))
-export const resumeSpec = (spec: Spec, note = '', limits?: ResearchLimits, cell?: Spec['cell']) =>
-  post(`/api/specs/${spec.id}/resume`, { born: spec.born, note, limits, cell }, 'POST', spec.repo)
+export const resumeSpec = (spec: Spec, note = '', limits?: ResearchLimits, cell?: Spec['cell'], research_model?: ResearchModel) =>
+  post(`/api/specs/${spec.id}/resume`, { born: spec.born, note, limits, cell, research_model }, 'POST', spec.repo)
     .then((r) => json<Spec>(r, '계속'))
 export const haltSpec = (id: string, owner?: string) => post(`/api/specs/${id}/halt`, undefined, 'POST', owner).then((r) => json<Spec>(r, '멈춤'))
 export const reviewSpec = (id: string, owner: string) => post(`/api/specs/${id}/review`, undefined, 'POST', owner).then((r) => json<Spec>(r, '다음 리뷰 라운드'))
