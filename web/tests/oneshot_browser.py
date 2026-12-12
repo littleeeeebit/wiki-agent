@@ -559,7 +559,7 @@ def main():
         group = {role: form.get_by_role("group", name=f"{role} 모델") for role in ("명세", "구현", "리뷰", "루프 평가")}
         expect(group["리뷰"].get_by_role("combobox", name="모델")).to_contain_text("GPT-6.1-Sol")
         expect(group["명세"].get_by_role("combobox", name="모델")).to_contain_text("Claude 기본")
-        expect(group["루프 평가"].get_by_role("combobox", name="모델")).to_contain_text("gemini-4-hydrogen (기본 · 네이티브 영상)")
+        expect(group["루프 평가"].get_by_role("combobox", name="모델")).to_contain_text("자동 · Astra 6.3 또는 Gemini")
         # A person's press: the list opens on the press and lies over the trigger before the release,
         # so the click lands on what holds both — never read as a click on the backdrop.
         box = group["명세"].get_by_role("combobox", name="모델").bounding_box()
@@ -595,7 +595,7 @@ def main():
         new_row.click()
         models = page.locator(".oneshot-shell main > header dd")
         expect(models).to_have_text(["opus · high", "Claude 기본", "codex:gpt-6.1-sol · high", "opus · high (기본)",
-                                     "gemini-4-hydrogen (기본 · 네이티브 영상)"])
+                                     "자동 · Astra 6.3 또는 Gemini"])
         expect(page.get_by_role("list", name="원샷 단계 1/20").locator("[aria-current=step]")).to_contain_text("하고 싶은 것")
         assert page.url.endswith("#oneshot/run%3A0123456789abcdef"), page.url
         assert posted[-1][2]["models"] == {"spec": {"model": "opus", "effort": "high"}, "build": {"model": "", "effort": ""},

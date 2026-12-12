@@ -32,6 +32,7 @@ from agent import read_tools
 from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_front, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
+from .oneshot_kept import measured_text
 from .oneshot_contract import evidence_return, owing as owing
 
 SEVERITIES = ("P0", "P1", "P2")
@@ -133,23 +134,6 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             f"`{spec['start_head']}` to HEAD: {how}.\n" + measured_text(o, head) + earlier_text(o.get("reviews") or [])
             + answers_text(o) + rulings_text(o) + "\n" + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o)))
             + rules_text(rules or {}))
-
-
-def measured_text(o: dict, head: str) -> str:
-    """The real measurement of this HEAD the owner approved (`oneshot_measure`), as the review reads it."""
-
-    m = next((m for m in reversed(o.get("measures") or [])
-              if m.get("head") == head and (m.get("owner") or {}).get("approve")), None)
-    if not m:
-        return ""
-    shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": m["owner"].get("note", ""),
-             **({"ear": m["ear"]} if m.get("ear") else {}), **({"eye": m["eye"]} if m.get("eye") else {})}
-    return ("\nThe owner ran this HEAD against the real services and approved the measurement: each metric with "
-            "its threshold and whether it passed, the measuring script's notes, what the owner wrote after "
-            "listening to the clips" + (", and what the ear (a model hearing the output beside the real original) "
-                                        "heard" if m.get("ear") else "")
-            + (", and what the eye watched against the video requirements, reference and intent" if m.get("eye") else "")
-            + f".\n\n```json\n{json.dumps(shown, ensure_ascii=False)}\n```\n")
 
 
 def answers_text(o: dict) -> str:

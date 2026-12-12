@@ -39,6 +39,16 @@ def first_episode(o: dict, plan: dict, how: str) -> int:
     return ids.index(o["episode_from"]) if how == "auto" and o.get("episode_from") in ids else 0
 
 
+def sequence(o, plan, how):
+    episodes = plan["episodes"]
+    first = first_episode(o, plan, how)
+    retry = episodes[first].get("evaluation", {}).get("retry", "current")
+    if retry == "all":
+        return episodes
+    related = [e for e in episodes[:first] if e["id"] in retry] if isinstance(retry, list) else []
+    return related + episodes[first:]
+
+
 def folded(raw: Path, merged: dict, episode: str) -> bool:
     """The episode's `report.json` of metrics folded into `merged` and removed, so the next episode writes its own;
     `False`, the file left as it is, when it is not such a report (an input error, or no JSON object)."""
@@ -65,11 +75,13 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     does not pass; `{out}/report.json` is then every metric measured so far (or that episode's input error, as
     written). Returns `(code, output, cut, episode ids run)` of the last episode run."""
 
-    from .oneshot_measure import report_of   # it imports this module
+    from . import oneshot_ear as ear, oneshot_episode_evaluation as evaluation, oneshot_watch as watch
+    from .oneshot_measure_plan import report_of
 
-    episodes = plan["episodes"]
-    first = first_episode(o, plan, how)
-    record |= {"from": episodes[first]["id"], "episodes": []}
+    episodes = sequence(o, plan, how)
+    record |= {"from": episodes[0]["id"], "episodes": []}
+    if len(episodes) != len(plan["episodes"]):
+        record["partial"] = True
     code, texts, cut, ran, merged = None, [], None, [], {"metrics": {}, "notes": []}
     # What the program does is watched in every round (`oneshot_state`); the whole-tree stop only in the server's
     # own, which waits for no person. ponytail: a backend run (no PC program) is watched by its script's output only.
@@ -77,9 +89,11 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     bindings = oneshot_contract.deferred(o)
     if bindings:
         record["tests_head"] = o["tests_head"]
-    for e in episodes[first:]:
-        # Version two gives each producer a fresh output directory, including on a retry of the same HEAD.
-        episodic = "listen" in e
+    for e in episodes:
+        # An episode must never inherit another episode's video, even on a retry of the same HEAD.
+        assets = evaluation.media(plan, e)
+        metrics, missing = [], ""
+        episodic = "listen" in e or "evaluation" in e
         output = Path(tempfile.mkdtemp(dir=raw.parent, prefix=f"{raw.stem}-{e['id']}-", suffix=".raw")) if episodic else raw
         command = oneshot_build.run_as(plan["measure"]["command"].replace(
             "{out}", oneshot_build.literal(output.as_posix())), o, tree)
@@ -87,20 +101,42 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         # No bound on how long it works (owner, 2026-12-01): only `minutes` with no output at all is a hang, and
         # a failed or stopped task, or nothing at all happening, is a stop (`oneshot_state.Watch`).
         launch_env = {**env, product.EPISODE: e["id"]}
-        if episodic:
+        if "listen" in e:
             launch_env.update(ONESHOT_LISTEN_RUN=output.name, ONESHOT_LISTEN_HEAD=o["built_head"])
         episode = {"id": e["id"], "ok": False}
         record["episodes"].append(episode)
         ok, said, cut, code = False, "", None, None
 
+        inspection = None
+
         def run_product():
-            nonlocal code, said, cut, ok
+            nonlocal code, said, cut, ok, inspection
+            def monitor():
+                return oneshot_state.Watch(members, halt.data, tree=how == "auto") if members else None
+
+            stalled = monitor()
+            if e.get("evaluation", {}).get("inspection"):
+                from .oneshot_inspection import Inspection
+                inspection = Inspection(output, episode, record, oneshot_spec.store(repo), halt, hide)
+                launch_env["ONESHOT_INSPECTION"] = json.dumps(inspection.context)
+
+            def service():
+                nonlocal stalled
+                if inspection.poll():
+                    stalled = monitor()   # the app was waiting for the evaluator, not idle
+                    return True
+                return False
+
             code, said, cut = specs.gate(command, tree, halt, env=launch_env, timeout=math.inf,
                                          idle=e["minutes"] * 60, hide=hide, log=raw / SCRIPT_LOG.format(e["id"]),
-                                         stalled=oneshot_state.Watch(members, halt.data, tree=how == "auto")
-                                         if members else None)
+                                         stalled=(lambda pid: stalled(pid)) if members else None,
+                                         **({"service": service} if inspection else {}))
             found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
+            if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
+                if why := inspection.finish(assets["watch"]):
+                    cut = episode["error"] = why
             judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
+            metrics.extend(judged)
             ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes"}) and all(m["ok"] for m in judged)
             episode["ok"] = ok
             if episodic and plain(output / "report.json"):
@@ -118,18 +154,26 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                     episode["contract_results"] = [{"case": list(row[:3]), "outcome": row[3]} for row in results
                                                    if tuple(row[:3]) in pins]
                     why = oneshot_contract.green(pins, results)
+                    if inspection and not why:
+                        why = inspection.finish(assets["watch"])
                 except (ValueError, OSError) as exc:
                     why = masked(str(exc), hide) or "실측 후 계약 검사 실패"
                 if why:
                     ok, cut = False, why
                 episode.update(ok=ok, contracts=[list(k) for k in pins], contracts_passed=ok,
                                **({"contract_error": why} if why else {}))
+            # Both the listening service and the normal path discard raw clips after these checks.
+            if ok and episodic:
+                video_plan = plan if "evaluation" not in e or e["evaluation"]["target"] in ("video", "video_audio") else {}
+                if why := watch.undeclared(output, video_plan, bool(record.get("partial"))):
+                    ok, cut = False, why
+                    episode.update(ok=False, error=cut)
             return ok
 
         try:
-            if episodic:
+            if "listen" in e:
                 from .oneshot_episode_listen import listen_episode
-                why = listen_episode(repo, output, plan, e, episode, launch_env, halt, hide, record, tree,
+                why = listen_episode(repo, output, plan, {**e, **assets}, episode, launch_env, halt, hide, record, tree,
                                      run_product, run_checks)
                 if why:
                     ok, cut = False, masked(why, hide)
@@ -140,12 +184,27 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         finally:
             if episodic and output.exists():
                 kept = output.with_suffix("")
-                if why := kept_from(output, kept, hide):
+                video = watch.watched(output, assets, hide)
+                audio = ear.listened(output, assets, hide)
+                missing = (video or {}).get("error") or (audio or {}).get("error")
+                if why := kept_from(output, kept, hide, listen=audio, watch=video):
                     raise OSError(why)
                 episode["folder"] = kept.name
+                if ok and inspection and (why := inspection.retained(kept, assets["watch"])):
+                    ok, cut = False, why
+                    episode.update(ok=False, contracts_passed=False, error=why)
+        if ok and "evaluation" in e and not halt.is_set():
+            episode["ok"] = False
+            cut = missing or ("시나리오 출력이 없습니다" if "folder" not in episode else "")
+            if not cut:
+                cut = evaluation.evaluate(repo, e, episode, record, output.with_suffix(""), assets,
+                                          metrics, env, halt, hide)
+            ok = episode["ok"] = not cut and not halt.is_set()
+            if cut:
+                episode["error"] = cut
         texts.append(f"[{e['id']}]\n{(said or '').strip()}")
         ran.append(e["id"])
-        if not folded(raw, merged, e["id"]) or not ok:
+        if not folded(raw, merged, e["id"]) or not ok or halt.is_set():
             break
     if not (raw / "report.json").exists():   # what was measured, as one report to keep
         (raw / "report.json").write_text(json.dumps({"metrics": merged["metrics"], "notes": "\n".join(

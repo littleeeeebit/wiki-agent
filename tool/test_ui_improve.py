@@ -95,16 +95,16 @@ def test_detect_reads_findings_from_exit_2_and_stops_on_a_scan_that_failed(tmp_p
             [sys.executable, "-c", "import sys; print(sys.argv[1]); sys.stderr.write('boom'); sys.exit(int(sys.argv[2]))",
              out, str(code)], **kwargs))
 
-    with patch.object(ui_improve.shutil, "which", return_value="npx"):
+    with patch.object(ui_improve.ui_scan, "engine", return_value=["npx", "--yes", ui_improve.IMPECCABLE]):
         with ran(2, json.dumps(found)) as run:
-            got = ui_improve.detected(tmp_path, "http://127.0.0.1:1/", 375)
+            got = ui_improve.detected(tmp_path, 12345, 375)
         argv, env = run.call_args.args[0], run.call_args.kwargs["env"]
-        assert ui_improve.IMPECCABLE in argv and argv[argv.index("--viewport") + 1] == "375x1080"
+        assert argv[-4:] == ["detect", "--json", "--cdp", "12345"]
         assert env["DO_NOT_TRACK"] == "1"
         assert got == [{"source": "detect", "tier": "reflex", "rule": "gradient-text", "name": "Gradient text",
                         "what": "d", "where": "s", "widths": [375]}]
         with ran(1, ""), pytest.raises(refactor.Stop):   # a page it could not scan is never a clean page
-            ui_improve.detected(tmp_path, "http://127.0.0.1:1/", 375)
+            ui_improve.detected(tmp_path, 12345, 375)
 
 
 @pytest.mark.parametrize("cancel", [True, False])
@@ -131,7 +131,7 @@ def test_detect_ends_its_process_tree_and_reaps_the_child_on_cancel_or_timeout(t
          patch.object(ui_improve.process, "resumed"), \
          patch.object(ui_improve.process, "terminated") as terminated, \
          pytest.raises(refactor.Stop) as stopped:
-        ui_improve.detected(tmp_path, "http://unused", 375, halt=halt)
+        ui_improve.detected(tmp_path, 12345, 375, halt=halt)
     assert stopped.value.reason == ("cancelled" if cancel else "detect")
     terminated.assert_called_once_with(job)
     assert child.kill.call_count == int(fallback)
@@ -161,7 +161,7 @@ def test_detect_cleans_up_when_containment_fails_or_a_stop_arrives_at_a_boundary
          patch.object(ui_improve.process, "resumed") as resumed, \
          patch.object(ui_improve.process, "terminated") as terminated, \
          pytest.raises(refactor.Stop) as stopped:
-        ui_improve.detected(tmp_path, "http://unused", 375, halt=halt)
+        ui_improve.detected(tmp_path, 12345, 375, halt=halt)
     assert stopped.value.reason == ("detect" if stage == "uncontained" else "cancelled")
     assert resumed.call_count == int(stage == "waited")
     terminated.assert_called_once_with(None if stage == "uncontained" else job)
@@ -173,7 +173,7 @@ def test_detect_starts_nothing_after_a_stop(tmp_path):
     halt = threading.Event()
     halt.set()
     with patch.object(ui_improve.subprocess, "Popen") as popen, pytest.raises(refactor.Stop) as stopped:
-        ui_improve.detected(tmp_path, "http://unused", 375, halt=halt)
+        ui_improve.detected(tmp_path, 12345, 375, halt=halt)
     assert stopped.value.reason == "cancelled"
     popen.assert_not_called()
 
@@ -251,10 +251,11 @@ def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_p
                     f"; const i = new Image(); i.src = '{away}'; document.body.append(i);"
                     " await new Promise((r) => { i.onerror = r })")}, 375, tmp_path / "refused.png")
             assert refused == [f"그림을 불러오지 못했다 (net::ERR_CONNECTION_REFUSED) {away}"]
-            # The screen's own address answering 404 is said, though the browser still draws the error page.
-            _, missing, _ = ui_improve.shoot(browser, url, {"name": "Gone", "path": "/no-such.html"}, 375,
-                                             tmp_path / "missing.png")
-            assert missing == [f"화면 주소가 응답하지 않았다 (404) {url}/no-such.html"]
+            with pytest.raises(refactor.Stop) as stop:
+                ui_improve.shoot(browser, url, {"name": "Gone", "path": "/no-such.html?user=private"}, 375,
+                                 tmp_path / "missing.png")
+            assert stop.value.detail == f"화면 주소가 응답하지 않았다 (404) {url}/no-such.html"
+            assert not (tmp_path / "missing.png").exists()
             with pytest.raises(ui_improve.refactor.Stop) as stop:
                 ui_improve.shoot(browser, url, {**route, "ready": "window.nothing()"}, 375, tmp_path / "x.png")
             assert stop.value.reason == "ready" and "`Explain` 의 준비 단계가 실패했다" in stop.value.detail
@@ -388,7 +389,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
                 {"name": "Orders", "path": "/"}, band, {"name": "Broken", "path": "/", "ready": "throw new Error('nope')"}]}))
         # The detector at PC and phone width, once for a host-sized screen: one finding with the widths it showed at.
         side = {"source": "detect", "tier": "reflex", "rule": "r", "name": "n", "what": "w", "where": ""}
-        with patch.object(ui_improve, "detected", side_effect=lambda where, url, width, height, halt: [
+        with patch.object(ui_improve, "detected", side_effect=lambda where, port, width, halt: [
                 {**side, "widths": [width]}]):
             run = ui_steps.previewed(w, run)
         assert run["phase"] == "confirm" and run["state"] == "waiting" and run["previews"]["fault"] == ""
@@ -485,6 +486,32 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         for bad in ({**profile, "routes": []}, {**profile, "screens": ["Nope"]}, {**profile, "screens": []},
                     {**profile, "screens": ["Home", "Home"]}):
             assert web.put("/api/ui/runs/run-0001/profile", json=bad).status_code == 400
+        endpoint = "/api/ui/runs/run-0001/profile"
+        assert web.put(endpoint, json=profile).status_code == 409
+        folder = ui_improve.folder_of(repo.name, "run-0001") / "previews"
+        folder.mkdir(parents=True)
+        cards = []
+        for n, route in enumerate(routes, 1):
+            parts = {}
+            for width in ui_improve.SEEN:
+                image = folder / f"{n}-{width}.png"
+                image.write_bytes(b"photo")
+                parts[str(width)] = {"picture": str(image), "done": True}
+            cards.append({"name": route["name"], "parts": parts})
+        cards[-1]["fault"] = "failed"
+        cards[0]["parts"]["375"]["errors"] = ["화면 주소가 응답하지 않았다 (404) /gone"]
+        ui_improve.update(repo.name, "run-0001", proposed=ui_improve.profile_shape(profile),
+                          base="abc", preview_base="abc", previews={"screens": cards})
+        assert web.put(endpoint, json=profile).status_code == 409
+        old = web.get("/api/ui/runs").json()["runs"][0]["previews"]["screens"][0]
+        assert "404" in old["fault"] and not old["parts"]["375"].get("done")
+        cards[0]["parts"]["375"]["errors"] = ["그림을 불러오지 못했다 (404) /optional.png"]
+        ui_improve.update(repo.name, "run-0001", previews={"screens": cards})
+        for change in ({"screens": ["Help"]}, {"command": "other"}, {"routes": routes[::-1]}):
+            assert web.put(endpoint, json={**profile, **change}).status_code == 409
+        (folder / "1-375.png").unlink()
+        assert web.put(endpoint, json=profile).status_code == 409
+        (folder / "1-375.png").write_bytes(b"photo")
         done = web.put("/api/ui/runs/run-0001/profile", json={**profile, "depth": "polish"}).json()   # a page from before
         assert done["phase"] == "shoot" and done["profile"]["routes"] == routes and launch.call_count == 2
         # Several screens, in the order picked: each candidate changes them together. The depth is asked after the
@@ -543,11 +570,13 @@ def test_each_proposed_screen_is_shot_at_pc_and_phone_and_one_its_host_sizes_onc
     def launched(*_):
         yield object(), "http://unused"
 
-    def shoot(_browser, _url, route, width, _picture):
-        return {}, [f"{route['name']} warns"] if width == ui_improve.SEEN[1] else [], False
+    @contextlib.contextmanager
+    def shoot(_browser, _url, route, width, _picture, *, halt):
+        yield {}, [f"{route['name']} warns"] if width == ui_improve.SEEN[1] else [], False
 
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "checkout", return_value=repo), \
-         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "shoot", shoot), \
+         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "captured", shoot), \
+         patch.object(ui_improve.ui_scan, "port", return_value=12345), \
          patch.object(ui_improve, "detected", return_value=[]), patch.object(ui_improve, "removed"):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         refactor.drive(w)
@@ -659,14 +688,15 @@ def test_a_stop_during_the_last_preview_stops_the_run_rather_than_waiting_at_the
     def launched(*_):
         yield object(), "http://unused"
 
-    def shoot(*_):
+    @contextlib.contextmanager
+    def shoot(*_, halt):
         if restart:
             runtime.stopping.set()
         w.cancel()   # the person's stop arrives while the only screen is shot
-        return {}, [], False
+        yield {}, [], False
 
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "checkout", return_value=repo), \
-         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "shoot", shoot), \
+         patch.object(ui_improve, "launched", launched), patch.object(ui_improve, "captured", shoot), \
          patch.object(ui_improve, "removed") as removed:
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         refactor.drive(w)

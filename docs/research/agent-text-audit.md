@@ -8,8 +8,8 @@ before/after byte counts after dead-prose deletion.
 
 ## Scope and exclusions
 
-- In scope (357 tracked files): root `*.md` (6), `operator/` (14), `craft/`
-  (17), `skills/` (5), top-level `docs/*.md` (15), `tool/prompts/` (76), and
+- In scope (358 tracked files): root `*.md` (6), `operator/` (14), `craft/`
+  (17), `skills/` (5), top-level `docs/*.md` (15), `tool/prompts/` (77), and
   `.omm/` (224 files: 112 `.md`, 96 `.yaml`, 15 `.mmd`, 1 `.json`).
 - Absent files confirmed: `git ls-files` contains zero occurrences of
   `AGENTS.md`, `CLAUDE.md`, or `.cursorrules` anywhere in the repository.
@@ -29,22 +29,22 @@ before/after byte counts after dead-prose deletion.
 | `craft/` | 17 | 70,506 | 37,706 | -32,800 |
 | `skills/` | 5 | 19,164 | 17,518 | -1,646 |
 | `docs/*.md` | 15 | 262,477 | 236,213 | -26,264 |
-| `tool/prompts/` | 76 | 333,024 | 329,662 | -3,362 |
+| `tool/prompts/` | 77 | 333,024 | 338,505 | +5,481 |
 | `.omm/` | 224 | 89,055 | 89,055 | 0 |
-| Total | 357 | 887,426 | 804,502 | -82,924 |
+| Total | 358 | 887,426 | 813,345 | -74,081 |
 
 ## Comparison with `40d53543`
 
 Match each inventory path to its Git blob size at the baseline and count
-UTF-8 bytes after editing. The scope totals include the Korean README, the
+UTF-8 bytes after editing. A zero before size marks a new file. The scope totals include the Korean README, the
 shadow rubric and architecture metadata. The audit itself is excluded.
 
 - All 31 hub pages retained their parsed front matter, including triggers,
   slots, links, repeat settings and enforcement declarations. Thirty rule
   paragraphs are byte-identical. The idle-compaction rule dropped a repeated
   explanation of how to change the window.
-- All 75 Markdown prompts retained their sets of substitution keys and
-  fenced examples. Renaming the completion fence, a front-end substitution
+- Against main at `ec05f5b7`, all 76 Markdown prompts retained their sets of
+  substitution keys and fenced examples. Renaming the completion fence, a front-end substitution
   key or a runner field now fails the prompt contracts.
 - The baseline linter missed all 20 original planted document defects.
   The three conflict cases now also check that invalid entries cannot
@@ -206,20 +206,19 @@ the checks introduced by this audit.
 | `docs/windows-release.md` | 10,471 | 10,471 | Windows NSIS/Tauri desktop release build inputs and acceptance procedure. |
 | `docs/windows-update-test-feed.md` | 8,878 | 8,878 | Owner-run Windows update test feed hosting procedure. |
 
-## `tool/prompts/` (76 files)
+## `tool/prompts/` (77 files)
 
-The inventory compares the merged branch with `40d53543`. Nine Markdown
-templates changed. Main added the instruction to omit unchanged screens
-in `ui-builder.md` between `40d53543` and `6dc67ae8`. The PR savings below
-use `6dc67ae8` as the starting point. The unchanged JSON shadow rubric
-counts toward the scope totals but sits outside the Markdown counts.
+The inventory compares the merged branch with `40d53543`. By `ec05f5b7`,
+main had added the ad inspection prompt and expanded the measurement and
+UI builder prompts. This PR shortened eight other templates. The unchanged
+JSON shadow rubric counts toward the scope totals only.
 
 | Source | Markdown templates | Delta (B) |
 | --- | ---: | ---: |
 | This PR | 8 | -3,537 |
-| Upstream | 1 | +175 |
-| Unchanged | 66 | 0 |
-| Baseline to merged branch | 75 | -3,362 |
+| Upstream | 3 | +9,018 |
+| Unchanged | 65 | 0 |
+| Baseline to merged branch | 76 | +5,481 |
 
 Across web, Android, desktop and mixed builds, the four core build prompts
 dropped server check order, retry details and repeated secret handling
@@ -248,6 +247,7 @@ and the four runner examples, including Android's `lint` and `apk`.
 | `tool/prompts/graph-extract.md` | 2,184 | 2,184 | Knowledge-graph extraction JSON schema (`knowledge.behavior()` graph_extraction hash). |
 | `tool/prompts/jev-fallback.md` | 1,121 | 1,121 | Jev uncertain-question JSON schema (`knowledge.behavior()` fallback hash). |
 | `tool/prompts/next-task.md` | 8,716 | 8,716 | `candidates` / `choices` / `spec` block contracts + `precedence` / scope judgment. |
+| `tool/prompts/oneshot-ad-inspection.md` | 0 | 6,107 | The server checks scenario order, inspection records, media hashes and repair evidence. Judging the ad and choosing how to revise it require judgment. |
 | `tool/prompts/oneshot-brief.md` | 5,888 | 5,888 | R1/R2/R3 Korean owner brief JSON schema + plain-language rules. |
 | `tool/prompts/oneshot-build-android.md` | 3,340 | 2,879 | Android core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `toolchain`). |
 | `tool/prompts/oneshot-build-desktop.md` | 3,018 | 2,570 | Desktop core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `tools`). |
@@ -268,7 +268,7 @@ and the four runner examples, including Android's `lint` and `apk`.
 | `tool/prompts/oneshot-frontend-kinds.md` | 7,701 | 7,701 | Multi-kind screen design JSON contract. |
 | `tool/prompts/oneshot-frontend.md` | 3,048 | 3,048 | Web screen design JSON contract. |
 | `tool/prompts/oneshot-intent.md` | 2,528 | 2,528 | Intent restatement + `oneshot-intent` block contract. |
-| `tool/prompts/oneshot-measure-contract.md` | 26,077 | 26,077 | Live measurement `.wiki/measure.json`, `oneshot-state.json`, `oneshot-answers`, and owner guide contracts. |
+| `tool/prompts/oneshot-measure-contract.md` | 26,077 | 28,813 | The server checks measurement plans, reports, episode evidence and approval gates. Choosing scenarios, scoring criteria and guidance for the owner requires judgment. |
 | `tool/prompts/oneshot-owner-judge.md` | 1,749 | 1,749 | Visual capture judge + `oneshot-owner-judge` block contract. |
 | `tool/prompts/oneshot-profile.md` | 2,222 | 2,222 | Environment profile proposal + `oneshot-profile` block contract (`window`/`device`). |
 | `tool/prompts/oneshot-readme-release-desktop.md` | 1,728 | 1,728 | Desktop README release section + `toml` block + 5 placeholders. |

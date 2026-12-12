@@ -48,8 +48,6 @@ VERSION = 1
 # Read, search and fetch; no `Bash`, which writes, and no edit tool.
 PLANNER_TOOLS = "Read,Glob,Grep,WebSearch,WebFetch"
 REVISER_TOOLS = "Read,Glob,Grep"
-# How each host names a web search or fetch in its tool events.
-WEB = {"WebSearch", "WebFetch", "webSearch", "web_search"}
 # The phases a worker runs; a restart turns each into `stopped`.
 RUNNING = ("collect", "research", "outline", "stages", "validate", "publish")
 MAX_STAGES = 10
@@ -562,22 +560,34 @@ def opened(path: Path, chat: ChatSession) -> work.Run:
     return run
 
 
+def web_problem(failed: bool) -> str:
+    return ("웹 검색·가져오기 요청이 모두 실패했습니다" if failed else
+            "이 턴에서 웹 검색·가져오기 기록을 확인하지 못했습니다")
+
+
 def consume(path: Path, run: work.Run, text: str) -> tuple[str, str, dict, int, int]:
     """Stream and record one turn, returning (final, failed, meta, tools, web).
     Omit its CLI session id from history so future worktree sessions cannot resume it."""
     work.remember(path, "user", text, provider=deepseek.of(run.chat))
     final, failed, meta, tools, web = "", "", {}, 0, 0
+    web_failed = False
     try:
         for ev in run.chat.say(text, run.halt):
             if ev.kind == "tool":
                 tools += 1
-                web += (ev.meta or {}).get("tool") in WEB and not (ev.meta or {}).get("error")
+                info = ev.meta or {}
+                if "web_success" in info:
+                    if info["web_success"] is True and not info.get("error"):
+                        web += 1
+                    else:
+                        web_failed = True
             elif ev.kind == "done":
                 final, meta = ev.text, dict(ev.meta)
                 if meta.pop("error", False):
                     failed = final or "완료된 답이 없다"
             elif ev.kind == "error":
                 failed = ev.text
+                meta.update({k: v for k, v in (ev.meta or {}).items() if k in ("tokens", "quota_exhausted")})
             if run.deadline_error and ev.kind in ("error", "done"):
                 final, failed = "", run.deadline_error
                 ev.kind, ev.text = "error", failed
@@ -596,6 +606,8 @@ def consume(path: Path, run: work.Run, text: str) -> tuple[str, str, dict, int, 
                           **{k: v for k, v in meta.items() if k not in ("session_id", "answer")})   # `answer` is in `final`
         except OSError as exc:  # a lost transcript row must not take the turn's usage with it
             note(run, f"대화 기록을 남기지 못했다 — {exc}")
+    if web_failed and not web:
+        meta["web_failed"] = True
     return final, failed, meta, tools, web
 
 
@@ -621,6 +633,7 @@ class Worker:
                              tokens=None if self.unlimited else max(0, limits["tokens"] - self.base["tokens"]), cancel=self.halt)
         self.started = time.monotonic()
         self.tools, self.web, self.unknown = 0, 0, False
+        self.web_failed = False
         self.reason = "cancelled"   # what a halt is recorded as: a person's cancel, or the server going down
 
     def cancel(self, reason: str = "cancelled") -> None:
@@ -698,6 +711,7 @@ class Worker:
             self.run = None
         self.tools += tools
         self.web += web
+        self.web_failed |= bool(meta.get("web_failed"))
         tokens = meta.get("tokens") or {}
         if type(tokens.get("in")) is int and type(tokens.get("out")) is int:
             self.budget.charge({"input_tokens": tokens["in"], "output_tokens": tokens["out"]})
@@ -796,6 +810,7 @@ def research(worker: Worker, spec: dict, path: Path) -> None:
                          "now; the research waits for the answers." if may_ask else "")
                       + " Otherwise end with a `plan-sources` block."])
     worker.web = 0
+    worker.web_failed = False
 
     def read(final: str):
         blocks = found(final)
@@ -817,7 +832,7 @@ def research(worker: Worker, spec: dict, path: Path) -> None:
         return None
     if not worker.web:
         # A source list without a search behind it is a local lookup, not web research.
-        return worker.stop("web_unavailable", "이 턴에 웹 검색·가져오기가 한 번도 돌지 않았다 — 웹 도구가 없는 호스트다")
+        return worker.stop("web_unavailable", web_problem(worker.web_failed))
     planned(worker.repo, worker.sid, phase="outline", source_manifest=value, web={"observed": worker.web})
 
 

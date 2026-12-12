@@ -637,7 +637,7 @@ def test_granted_researcher_discovers_and_fetches_nonpaper_content(tmp_path, htt
         assert web_transport.seen == [("api.mwmbl.org", "/search/?s=Windows+handles+%26+children"),
                                       ("docs.example", "/handles")]
         events = [chat._events.get_nowait()["event"] for _ in range(2)]
-        assert [ev.meta for ev in events] == [{"tool": "WebSearch"}, {"tool": "WebFetch"}]
+        assert [ev.meta for ev in events] == [{"tool": name, "web_success": True} for name in ("WebSearch", "WebFetch")]
         assert set(tmp_path.rglob("*")) == before
     finally:
         chat.close()
@@ -686,7 +686,7 @@ def test_web_service_failure_reports_no_completed_research(tmp_path, http_client
         response = ask(config, "tools/call", {"name": "web_search", "arguments": {"query": "public query"}})
         assert reason in response["body"]["error"]["message"]
         assert len(web_transport.seen) == 1
-        assert [event.meta for event in events] == [{"tool": "WebSearch", "error": True}]
+        assert [event.meta for event in events] == [{"tool": "WebSearch", "error": True, "web_success": False}]
 
 
 def test_web_redirect_to_private_address_is_refused_before_connecting(tmp_path, http_client, web_transport):

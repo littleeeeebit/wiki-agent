@@ -85,18 +85,21 @@ def test_prompt_audit_reconciles_the_pr_and_upstream_with_the_inventory():
     rows = re.findall(r"^\| `tool/prompts/([^`]+)` \| ([\d,]+) \| ([\d,]+) \|", audit, re.M)
     sizes = {name: (int(before.replace(",", "")), int(after.replace(",", "")))
              for name, before, after in rows}
-    assert len(sizes) == len(rows) == 76
+    assert len(sizes) == len(rows) == 77
     before_total, after_total = map(sum, zip(*sizes.values()))
-    assert f"| `tool/prompts/` | {len(rows)} | {before_total:,} | {after_total:,} | {after_total - before_total:,} |" in audit
+    delta = after_total - before_total
+    assert f"| `tool/prompts/` | {len(rows)} | {before_total:,} | {after_total:,} | {delta:+,} |" in audit
     before, after = sizes.pop("review-shadow.json")
     assert before == after
     deltas = {name: after - before for name, (before, after) in sizes.items()}
-    upstream = deltas.pop("ui-builder.md")
+    assert sizes["oneshot-ad-inspection.md"][0] == 0
+    from_main = ("ui-builder.md", "oneshot-measure-contract.md", "oneshot-ad-inspection.md")
+    upstream = [deltas.pop(name) for name in from_main]
     pr = [delta for delta in deltas.values() if delta]
     assert f"| This PR | {len(pr)} | {sum(pr):,} |" in audit
-    assert f"| Upstream | 1 | {upstream:+,} |" in audit
+    assert f"| Upstream | {len(upstream)} | {sum(upstream):+,} |" in audit
     assert f"| Unchanged | {len(deltas) - len(pr)} | 0 |" in audit
-    assert f"| Baseline to merged branch | {len(sizes)} | {sum(pr) + upstream:,} |" in audit
+    assert f"| Baseline to merged branch | {len(sizes)} | {sum(pr) + sum(upstream):+,} |" in audit
 
 
 def test_review_shadow_json_matches_expected_facets():

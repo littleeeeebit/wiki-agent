@@ -81,9 +81,8 @@ def critique_text(screens: list[dict], shown: list[tuple[str, int, Path]], contr
 
 
 def critiqued(w: ui_improve.Worker, run: dict) -> dict:
-    screens = run["screens"]
+    screens, kept = ui_improve.critique_evidence(w, run)
     shown = [(s["name"], width, Path(s["shots"][str(width)])) for s in screens for width in SEEN][:ui_improve.MAX_IMAGES]
-    kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
     controls = {s["name"]: ui_actions.keyed(kept.get(s["name"], {})) for s in screens}
     composition, found = ui_improve.asked(
         w, run, "critique", critique_text(screens, shown, controls), "ui-critique",

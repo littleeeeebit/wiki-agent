@@ -349,6 +349,23 @@ def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(a
     assert o()["episode_from"] == "food" and sent[-1][:2] == ("budget", "build")
 
 
+def test_bound_ad_plan_keeps_the_repair_first_and_all_following_scenarios_in_order(at_measure):
+    tree, _ = at_measure
+    plan, s = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8")), spec()
+    ads = ["packaged_food", "game", "prepared_food", "franchise", "cosmetics"]
+    s["oneshot"]["design"]["tests"] = [{"test_name": k, "depends_on": ["M10"], "after_measure": {
+        "episode": k, "classname": "contract", "file": "test.py"}} for k in ads]
+    plan["watch"] = {"what": "ad", "output": "watch/ad.mp4", "reference": "watch/photo.jpg"}
+    for k in ads:
+        plan["metrics"].append({**plan["metrics"][0], "id": k})
+        plan["episodes"].append({"id": k, "what": k, "minutes": 1, "metrics": [k],
+                                 "evaluation": {"target": "video", "inspection": "ad"}})
+    assert measure.checked(plan, s, tree)["episodes"][-1]["id"] == "cosmetics"
+    plan["episodes"].reverse()
+    with pytest.raises(ValueError, match="M10"):
+        measure.checked(plan, s, tree)
+
+
 def test_every_metric_sits_in_exactly_one_episode_whose_minutes_only_guard_a_hang(at_measure):
     tree, _ = at_measure
     plan, s = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8")), spec()

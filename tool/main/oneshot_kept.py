@@ -92,7 +92,7 @@ LAUNCHER = frozenset({
     "EUID", "GROUPS", "SHELLOPTS", "BASHOPTS", "BASH", "HISTCMD", "HISTFILE", "HISTSIZE", "MAILCHECK", "DIRSTACK",
     "FUNCNAME", "PIPESTATUS", "COLUMNS", "LINES", "POSIXLY_CORRECT", "BASHPID",
     "ONESHOT_LISTEN_RUN", "ONESHOT_LISTEN_HEAD", "ONESHOT_LISTEN_CONTEXT", "ONESHOT_LISTEN_CONTEXT_FILE", "ONESHOT_AGENT_DIR",
-    "ONESHOT_LISTEN_PYTHON", "ONESHOT_LISTEN_CONSUMER_MODULE",
+    "ONESHOT_LISTEN_PYTHON", "ONESHOT_LISTEN_CONSUMER_MODULE", "ONESHOT_INSPECTION",
     "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_EPISODE", "ONESHOT_MEASURE"})
 
 
@@ -280,8 +280,11 @@ def watch_of(raw: Path, watch: dict, hide: dict[str, str]) -> dict:
 
     if not plain(raw, stat.S_IFDIR) or not plain(raw / "watch", stat.S_IFDIR):
         return {"error": "눈이 볼 영상 출력이 없다 — `watch.output`"}
-    out = {}
-    for key, suffixes, cap in (("output", WATCH_VIDEO, MAX_VIDEO), ("reference", WATCH_IMAGE, MAX_REFERENCE),
+    target = watch.get("target", "video")
+    formats, limit = (WATCH_IMAGE, MAX_REFERENCE) if target in ("image", "ui") else (
+        ({".txt"}, MAX_CONTEXT) if target == "text" else (WATCH_VIDEO, MAX_VIDEO))
+    out = {"target": target} if target != "video" else {}
+    for key, suffixes, cap in (("output", formats, limit), ("reference", WATCH_IMAGE, MAX_REFERENCE),
                                ("context", WATCH_CONTEXT, MAX_CONTEXT)):
         if key not in watch:
             continue
@@ -294,6 +297,13 @@ def watch_of(raw: Path, watch: dict, hide: dict[str, str]) -> dict:
             return {"error": "눈이 볼 영상 출력이 없다 — `watch.output`" if key == "output"
                     else f"`watch.{key}` 파일이 없거나 크기 제한을 넘는다"}
         out[key] = p.name
+        if key == "output" and target == "text":
+            try:
+                out["text"] = masked(p.read_text(encoding="utf-8"), hide)
+            except UnicodeError:
+                return {"error": "평가할 글을 UTF-8로 읽지 못했습니다"}
+            if not out["text"].strip():
+                return {"error": "평가할 글이 비어 있습니다"}
         if key == "context":
             try:
                 text = p.read_text(encoding="utf-8")
@@ -343,12 +353,16 @@ def kept_from(raw: Path, out: Path, hide: dict[str, str], listen: dict | None = 
             if watch and watch.get("output"):
                 # Recheck at the copy boundary too, as for the clips; never keep an arbitrary script manifest.
                 assets = {k: "watch/" + watch[k] for k in ("output", "reference", "context") if watch.get(k)}
+                if "target" in watch:
+                    assets["target"] = watch["target"]
                 safe = watch_of(raw, assets, hide)
                 if "error" in safe:
                     raise OSError(safe["error"])
                 (out / "watch").mkdir()
                 for key in ("output", "reference"):
-                    if safe.get(key):
+                    if key == "output" and "text" in safe:
+                        written(out / "watch" / safe[key], safe.pop("text"))
+                    elif safe.get(key):
                         staged(out / "watch" / safe[key], lambda part, key=key: shutil.copyfile(
                             raw / "watch" / safe[key], part, follow_symlinks=False))
                 if safe.get("context"):
@@ -445,9 +459,11 @@ def shown(spec: dict) -> dict:
     r = RUNNING.get(spec["repo"]) or {}
     live = (o.get("working") == "measure" and r.get("halt") is not None and r.get("halt") is HALTS.get(spec["repo"])
             and r.get("head") == o["built_head"] and r.get("n") == len(runs) + 1)
+    pending = r.get("approval")
     return {"measure": {"plan": plan and {**plan, "inputs": inputs}, "error": error, "runs": runs,
                         "pr": o.get("pr1"), "head": o["built_head"], "next": next_mode(o),
                         "running": {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
+                                    **({"approval": pending} if pending else {}),
                                     **({"gpu": r["gpu"]} if r.get("gpu") is not None else {}),
                                     **({"episode": r["episode"]} if r.get("episode") else {})} if live else None,
                         "episode_from": o.get("episode_from")}}
@@ -509,3 +525,30 @@ def answer_kept(folder: Path, name: str, final: str, streamed: str,
     except OSError:
         pass   # the stop still says why; only a copy is missing
     return (f" (답: {', '.join(f'`{p}`' for p in saved.values())})" if saved else ""), saved
+
+
+def measured_text(o: dict, head: str) -> str:
+    """The real measurement of this HEAD the owner approved (`oneshot_measure`), as the review reads it."""
+
+    m = next((m for m in reversed(o.get("measures") or [])
+              if m.get("head") == head and (m.get("owner") or {}).get("approve")), None)
+    if not m:
+        return ""
+    shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": m["owner"].get("note", ""),
+             **({"ear": m["ear"]} if m.get("ear") else {}), **({"eye": m["eye"]} if m.get("eye") else {})}
+    scenarios = []
+    for e in m.get("episodes") or []:
+        if e.keys() & {"eye", "ear", "owner"}:
+            row = {k: e[k] for k in ("id", "ok", "owner") if k in e}
+            for key in ("eye", "ear"):
+                if key in e:
+                    row[key] = {k: e[key][k] for k in ("majors", "minor", "scores", "rubric") if k in e[key]}
+            scenarios.append(row)
+    if scenarios:
+        shown["episodes"] = scenarios
+    return ("\nThe owner ran this HEAD against the real services and approved the measurement: each metric with "
+            "its threshold and whether it passed, the measuring script's notes, what the owner wrote after "
+            "listening to the clips" + (", and what the ear (a model hearing the output beside the real original) "
+                                        "heard" if m.get("ear") else "")
+            + (", and what the eye watched against the video requirements, reference and intent" if m.get("eye") else "")
+            + f".\n\n```json\n{json.dumps(shown, ensure_ascii=False)}\n```\n")

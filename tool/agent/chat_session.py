@@ -962,25 +962,24 @@ class ChatSession(AntigravitySession):
 
     # -- One turn -----------------------------------------------------------
 
-    def say(self, text: str, halt: threading.Event | None = None, images: tuple = ()):
-        """Send one utterance and stream the events. One turn runs at a time.
-
-        `halt` is this turn's stop. `stop()` can only kill a process that
-        exists; one asked for while the process is still starting is caught
-        here, once it has started and before anything is sent to it. A turn the
-        provider refuses as full waits, then goes again or continues, until `halt` or `end` (`chat_busy`).
-        `images` are files sent beside the text, the same ones on every retry; Claude and Codex's app-server take them.
-        """
+    def say(self, text: str, halt: threading.Event | None = None, images: tuple = (), *, audio: tuple = ()):
+        """Stream one turn at a time. Check `halt` after startup because `stop()` needs a running process.
+        On a busy provider, `chat_busy` retries or continues with the same attachments until `halt` or `end`.
+        Only the Codex app-server accepts `audio`."""
 
         def mark(event: Event) -> Event:
             event.session_id, event.parent_id = self.id, self.parent_id
             return event
         ended = self._ended = threading.Event()   # this say's own: the next one cannot clear it
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
-        yield from chat_busy.patiently(lambda again: self._say(text, halt, again and not self.isolated, images), over, mark)
+        yield from chat_busy.patiently(
+            lambda again: self._say(text, halt, again and not self.isolated, images, audio), over, mark)
 
 
-    def _say(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = ()):
+    def _say(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), audio: tuple = ()):
+        if audio and not self.app:
+            yield Event("error", "오디오는 Codex app-server 세션에서만 보낼 수 있다.", {"unsent": True})
+            return
         if images and self.is_codex and not self.app:   # a turn's images are never dropped: `exec` carries none
             yield Event("error", "이 세션은 그림을 받지 못한다 — 그림이 든 턴은 Claude 나 Codex app-server 세션으로만 보낸다.")
             return
@@ -1001,13 +1000,13 @@ class ChatSession(AntigravitySession):
             if self.is_agy:
                 yield from self._say_agy(text, halt, again, images, timeout=TURN_TIMEOUT)
             else:
-                yield from self._say_cli(text, again, images)
+                yield from self._say_cli(text, again, images, audio)
         finally:
             with self._halting:
                 self._halt = None
             self._turn.release()
 
-    def _say_cli(self, text, again, images):
+    def _say_cli(self, text, again, images, audio):
         completed = False
         try:
             if again and self._lost:   # a fresh thread holds neither the task nor its steering: never guessed back
@@ -1021,9 +1020,10 @@ class ChatSession(AntigravitySession):
             # holds a start event is not drained.
             self._turn_id = ""
             if self.app:
-                pictures = [{"type": "localImage", "path": str(Path(p).resolve())} for p in images]   # as Claude's: first
+                media = [{"type": "localImage", "path": str(Path(p).resolve())} for p in images]
+                media.extend({"type": "localAudio", "path": str(Path(p).resolve())} for p in audio)
                 start = self._request("turn/start", {
-                    "threadId": self.session_id, "input": [*pictures, {"type": "text", "text": text}],
+                    "threadId": self.session_id, "input": [*media, {"type": "text", "text": text}],
                     "serviceTier": "priority" if self.fast else "default",
                     **({"approvalPolicy": "never", "sandboxPolicy": {
                         "type": "workspaceWrite", "writableRoots": [str(self.repo.resolve()), str(self.verification)],
@@ -1079,6 +1079,7 @@ class ChatSession(AntigravitySession):
         notified = set()
         followups = 0
         foreground_result_seen = False
+        web_calls = set()
         replay_human, held, expired = None, None, False   # held: an answer kept back for follow-ups
         # The CLI continues past a response its safeguards stopped and ends the
         # turn with an ordinary result, so the refusal is only seen here.
@@ -1128,6 +1129,15 @@ class ChatSession(AntigravitySession):
                 self.close()
                 yield Event("error", f"프로세스가 닫혔다. {err}".strip())
                 return
+
+            if (self.app and ev.get("method") == "item/completed") or (
+                    self.is_codex and not self.app and kind == "item.completed"):
+                item = ((ev.get("params") or {}) if self.app else ev).get("item") or {}
+                if item.get("type") in ("webSearch", "web_search"):
+                    ok = item.get("status", "completed") == "completed" and not item.get("error")
+                    yield Event("tool", "웹 작업 완료" if ok else "웹 작업 실패",
+                                {"tool": "tool_result", "web_success": ok, "error": not ok})
+                    continue
 
             if self.app:
                 method, params = ev.get("method"), ev.get("params") or {}
@@ -1373,7 +1383,8 @@ class ChatSession(AntigravitySession):
                     yield Event("progress", progress)
                 for block in blocks:
                     if block.get("type") == "tool_use":
-                        # `tool` names it: whether a web search ran is read from here (`planning`). A file edit carries its `diff`.
+                        if block.get("name") in WEB_TOOLS and block.get("id"):
+                            web_calls.add(block["id"])
                         yield Event("tool", _tool_brief(block), _tool_meta(block))
 
             elif kind == "system" and ev.get("subtype") == "hook_response":
@@ -1403,8 +1414,13 @@ class ChatSession(AntigravitySession):
                             content = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
                         if self.results is not None:
                             self.results.append(str(content))
-                        yield Event("tool", str(content)[:4000],
-                                    {"tool": "tool_result", "tool_use_id": block.get("tool_use_id"), **_result_meta(ev)})
+                        call = block.get("tool_use_id")
+                        meta = {"tool": "tool_result", "tool_use_id": call, **_result_meta(ev)}
+                        if call in web_calls:
+                            web_calls.remove(call)
+                            meta["error"] = bool(block.get("is_error"))
+                            meta["web_success"] = not meta["error"]
+                        yield Event("tool", str(content)[:4000], meta)
 
             elif kind == "result":
                 # The pieces belong to this result alone: the settle check, a held answer and `done` read it whole.

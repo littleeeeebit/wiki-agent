@@ -39,18 +39,20 @@ from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as 
                runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_watch as watch_
+from . import oneshot_episode_evaluation as evaluation
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
-                                   checked, planned, step_problem)
+                                   MAX_TEXT, checked, planned, report_of, step_problem)
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, next_mode, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
 from .oneshot_publish import commented
 from .oneshot_measure_stop import HALTS, Halted, disk_failed, halted
 from .query import _lock as work_lock, hold
 
 router = APIRouter()
-MAX_TEXT = 2_000   # an input's typed value, and the owner's note
+router.post("/api/oneshot/spec/{repo}/measure/episode/decide")(evaluation.decide)
+router.get("/api/oneshot/spec/{repo}/measure/episode/{key}/{kind}")(evaluation.evidence)
 CREDENTIAL = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION", re.I)
 
 # -- What the owner gives the measurement ----------------------------------------------------------------
@@ -158,36 +160,6 @@ def waiting(record: dict | None) -> bool:
 
 # -- One measurement ---------------------------------------------------------------------------------------
 
-def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = None) -> dict:
-    """`report.json` the script wrote, read against the plan: each metric's value and whether it passed, the input
-    the script says was wrong, and its notes, none of them showing a secret."""
-
-    try:
-        if not plain(out, stat.S_IFDIR) or not plain(out / "report.json"):   # never read through a link
-            raise FileNotFoundError("없거나, 링크이거나, 일반 파일이 아니다")
-        value = strict((out / "report.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError, RecursionError) as exc:
-        return {"error": f"실측 명령이 `{{out}}/report.json` 을 쓰지 않았거나 JSON 이 아니다 — {masked(str(exc), hide)}"}
-    except OSError as exc:   # the disk, not the build: the owner's stop, never a counted failure
-        return {"io": f"실측 보고서를 읽지 못했다 ({type(exc).__name__}) — 디스크를 확인하고 [실측 시작]을 누른다"}
-    if not isinstance(value, dict):
-        return {"error": "`report.json` 은 metrics 를 담은 객체다"}
-    if "input_error" in value:   # in any shape: one that is not an input's is a failed report
-        return input_report(value["input_error"], plan, hide, MAX_TEXT, env)
-    got = value.get("metrics") if isinstance(value.get("metrics"), dict) else {}
-    rows = []
-    for m in plan["metrics"]:
-        v = got.get(m["id"])
-        # A truth value only against a truth value and a number only against a number: Python's `False == 0`
-        # would pass a metric the script could not observe and wrote as `false`.
-        number = isinstance(v, (int, float)) and isinstance(v, bool) == isinstance(m["pass"]["value"], bool) \
-            and (not isinstance(v, bool) or m["pass"]["op"] == "==") \
-            and label_of(v, hide) is None   # a value that is a secret is never shown as a measurement
-        ok = bool(number and OPS[m["pass"]["op"]](v, m["pass"]["value"]))
-        rows.append({**m, "value": v if number else None, "ok": ok})
-    return {"metrics": rows, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT]}
-
-
 def measure(repo: str, mode: str | None = None) -> None:
     """One measurement of the built HEAD: `auto` by the server, `owner` on the owner's screen, the one the record
     calls for when the worker reads it (`next_mode`). `mode` forces one, for a test; the server never passes it."""
@@ -279,9 +251,9 @@ def measure(repo: str, mode: str | None = None) -> None:
                 found = report_of(raw, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in measured]}, hide,
                                   env)
             finally:
-                listen = ear_.listened(raw, plan, hide)
-                watched = watch_.watched(raw, plan, hide)
-                missing_watch = watch_.undeclared(raw, plan, bool(ran) and record.get("from") != plan["episodes"][0]["id"])
+                listen = None if plan.get("listen", {}).get("episodes") else ear_.listened(raw, plan, hide)
+                watched = None if plan.get("watch", {}).get("episodes") else watch_.watched(raw, plan, hide)
+                missing_watch = watch_.undeclared(raw, plan, bool(record.get("partial")))
                 left = kept_from(raw, out, hide,   # every exit, a stop or a failed read included, keeps no secret
                                  listen if listen and "output" in listen else None,
                                  **({"watch": watched} if watched and "output" in watched else {}))
@@ -307,6 +279,8 @@ def measure(repo: str, mode: str | None = None) -> None:
             errorlog.record("measure-told-teardown", failed, repo=repo)
             unjudged(TOLD, stop=False)
             return lambda: decided(repo, store, record, since, hide)
+        if isinstance(failed, (watch_.Blind, ear_.Deaf)) and not disk_failed(halt):
+            return unjudged(str(failed))
         if failed and not disk_failed(halt):   # a disk cancellation is judged as a build failure below
             return unjudged(f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}")
         if found.get("io") and not disk_failed(halt):   # a disk cancellation may leave an incomplete report
@@ -316,8 +290,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                 and not {"error", "input_error"} & found.keys():
             try:   # wiki-agent fetches the original itself, never the product (owner, 2026-12-03)
                 record |= {"ear": e} if (e := ear_.hear(out / "listen", now, plan, env, store.folder / "listen-cache",
-                                                         halt, hide)) else {}
-            except ear_.Deaf as exc:   # Gemini's, never the build's: the owner's stop, unless they spoke meanwhile
+                                                         halt, hide, store=store)) else {}
+            except ear_.Deaf as exc:
                 if not getattr(halt, "told", False):
                     return unjudged(str(exc))
         if watched and "output" in watched and not cut and not code and not halt.is_set() \
@@ -334,7 +308,8 @@ def measure(repo: str, mode: str | None = None) -> None:
         if halt.is_set() and not disk_failed(halt):
             return unjudged(masked("사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
                                    else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
-        found = found if not cut else {"error": cut}
+        if cut:
+            found = {**{k: found[k] for k in ("metrics", "notes") if k in found}, "error": cut}
         if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
             found = {k: v for k, v in found.items() if k != "input_error"} \
                 | {"error": "; ".join(filter(None, [found.get("error"), seen])), "watch": seen}
@@ -346,12 +321,17 @@ def measure(repo: str, mode: str | None = None) -> None:
                     shutil.copyfile(kept / "clips" / name, out / "clips" / f"{episode['id']}-{name}")
         record |= found | {"clips": clips_of(out, hide), "code": code}
         if bad := [e["id"] for e in record.get("episodes") or [] if not e["ok"]]:
-            record["episode"] = bad[0]   # where it stopped: the next measurement starts there
+            record["episode"] = bad[0]
+            rule = next(e.get("evaluation") for e in plan["episodes"] if e["id"] == bad[0])
+            if rule:
+                record["retry"] = rule.get("retry", "current")
         # A run from a later episode, the earlier ones passed before: the whole pass from the first still follows.
-        partial = bool(ran) and record.get("from") != plan["episodes"][0]["id"]
-        unheard = plan["clips"] and not record["clips"] and not partial   # clips may come from an episode not run
-        unpaired = ear_.hears(plan) and "ear" not in record and not partial   # so may the ear's output
-        unwatched = watch_.watches(plan) and "eye" not in record and not partial
+        partial = bool(record.get("partial")) or bool(ran) and record.get("from") != plan["episodes"][0]["id"]
+        targets = {e.get("evaluation", {}).get("target") for e in plan["episodes"]} - {"metrics"}
+        static = bool(targets) and targets <= {"image", "ui", "text"}
+        unheard = plan["clips"] and not static and not record["clips"] and not partial
+        unpaired = ear_.hears(plan) and not plan["listen"].get("episodes") and "ear" not in record and not partial
+        unwatched = watch_.watches(plan) and not plan["watch"].get("episodes") and "eye" not in record and not partial
         missing_watch = missing_watch or watch_.undeclared(out, plan, partial)
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
@@ -368,6 +348,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                     record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
                 elif unpaired:
                     record["error"] = (listen or {}).get("error") or ear_.NO_OUTPUT
+        elif ran != [e["id"] for e in oneshot_measure_episodes.sequence(o, plan, how)]:
+            record.update(status="failed", error="선택한 실측 에피소드를 모두 완료하지 못했습니다")
         else:
             record["status"] = "owner" if how == "owner" else "episodes" if partial else "passed"
         return lambda: decided(repo, store, record, since, hide)
@@ -436,7 +418,8 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         oneshot_spec.saved(repo, oneshot={"measures": runs})
         store.stop("measure", masked(record["error"], hide))
         return None
-    at = {"episode_from": record["episode"]} if record.get("mode") == "auto" and record.get("episode") else {}
+    checkpoint = record.get("mode") == "auto" or "retry" in record
+    at = {"episode_from": record["episode"]} if checkpoint and record.get("episode") else {}
     if record["status"] == "input":   # never counted: the program is not shown wrong until the owner keeps the value
         oneshot_spec.saved(repo, oneshot={"measures": runs, **at})
         store.stop("measure-input", masked(record["input_error"]["asked"], hide))
@@ -501,9 +484,9 @@ def fixing(spec: dict) -> str:
                   if bad else f"{failure(last)}.\n\n")
                + watch_.text(oneshot_spec.store(spec["repo"]).folder / "measure", last)
                + ear_.text(oneshot_spec.store(spec["repo"]).folder / "measure", last)
-               + (f"It ran the episodes {', '.join(f'`{e}`' for e in ran)} and stopped in `{last['episode']}`; the "
-                  "episodes after it did not run. The next measurement starts again from that episode, and once "
-                  "every episode from there passes, a whole pass from the first follows.\n\n"
+               + (f"It ran the episodes {', '.join(f'`{e}`' for e in ran)} and stopped in `{last['episode']}`. "
+                  f"The server follows the episode's retry policy ({last.get('retry', 'current')}) on the fixed build. A partial pass requires "
+                  "a whole pass from the first episode.\n\n"
                   if (ran := [e["id"] for e in last.get("episodes") or []]) and last.get("episode") else "")
                + ("Only the metrics that failed are below; those that need a person were not judged in this "
                   "measurement.\n\n" if auto else "")

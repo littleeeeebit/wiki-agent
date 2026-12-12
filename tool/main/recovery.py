@@ -6,8 +6,8 @@ in a pull request requires research before the next correction turn. The
 barrier is `loop.corrected`: it asks `prepared` before any correction goes
 out, and nothing sends an ordinary fix while an issue's research is owed.
 
-The research is one bounded read-only turn with web tools, on the spec author's
-model, within the settings' limits (`SETTINGS`: 10 minutes, 40 calls, 200k
+Research uses bounded read-only sessions with web tools, by default on the spec
+author's model, within the settings' limits (`SETTINGS`: 10 minutes, 40 calls, 200k
 tokens unless changed). Its page is written and committed in the task's
 worktree before the fix, as a draft; the fix records the observed result on
 it, so the review reads both in one pull request. A repeat after a researched
@@ -374,18 +374,22 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
                     calls=max(0, limits["calls"] - spent["calls"]), candidates=0,
                     tokens=max(0, limits["tokens"] - spent["tokens"]), cancel=lp.halt)
     active = s["active"]
-    if chosen := handoff.author_of(spec):
+    if chosen := spec.get("research_model"):
+        source = "task"
+    elif chosen := loop.settings()["research_models"].get(spec["repo"]):
+        source = "project"
+    elif chosen := handoff.author_of(spec):
         source = "spec_author"
     elif chosen := ((spec.get("planning") or {}).get("roles") or {}).get("planner"):
         source = "planner"
-    elif chosen := active.get("researcher"):
+    elif active.get("researcher_source") not in ("task", "project") and (chosen := active.get("researcher")):
         source = active["researcher_source"]
     else:
         chosen, source = handoff.configured(spec), "project_settings"
     if not chosen:
-        halt(lp, {key: s}, "host", "재조사를 맡을 명세 작성 모델을 찾지 못했다. 명세 모델 설정을 확인한 뒤 [계속] 한다")
+        halt(lp, {key: s}, "host", "기본 재조사 모델을 찾지 못했습니다. 재조사 모델을 선택한 뒤 계속하세요.")
         return False
-    text = asked(spec, key, s)
+    original = text = asked(spec, key, s)
     found = None
     for attempt in range(2):
         try:
@@ -438,11 +442,14 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
         if cut:
             halt(lp, {key: s}, "host", "리서치 턴을 멈췄다 — [계속] 하면 같은 사이클의 리서치를 다시 돈다")
             return False
+        if meta.get("quota_exhausted"):
+            halt(lp, {key: s}, "quota", f"리서치 모델 할당량 초과 · {chosen.get('model') or '기본 모델'} — {failed or final}")
+            return False
         if failed:
             halt(lp, {key: s}, "host", f"리서치 턴이 실패했다 — {failed}")
             return False
         if not web:
-            halt(lp, {key: s}, "web_unavailable", "이 턴에 웹 검색·가져오기가 한 번도 돌지 않았다 — 웹 도구가 없는 호스트다")
+            halt(lp, {key: s}, "web_unavailable", planning.web_problem(bool(meta.get("web_failed"))))
             return False
         try:
             found = read(final, path)
@@ -453,7 +460,8 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
                 return False
             if not spendable(lp, key, s):
                 return False   # no second turn on a spend not known, or already over
-            text = (f"Your answer could not be read: {exc}\n\nAnswer again, ending with exactly the "
+            text = (f"{original}\n\nYour answer could not be read: {exc}\n\n"
+                    "Run the web research again in this new session and end with exactly the "
                     "`recovery-research` block.")
     rel = page_of(spec, key, s["active"]["cycle"])
     release = loop.wait_hold(lp, path)
@@ -525,7 +533,7 @@ def finished(spec: dict, researched: list[dict], path: Path) -> dict:
     return state
 
 
-STOPS = ("limits", "budget", "deadline", "unknown", "exhausted", "host", "web_unavailable", "format", "page")
+STOPS = ("limits", "budget", "deadline", "unknown", "exhausted", "quota", "host", "web_unavailable", "format", "page")
 
 
 def resumed(spec: dict, limits: dict | None, note: str) -> dict:

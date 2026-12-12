@@ -193,11 +193,18 @@ write lands inside its artifact root.
   plan reviser can record a result on its page.
 - A stop with `반복 발견 재조사` takes new `limits` on `[계속]`
   (`POST /api/specs/{id}/resume`). That stop covers spent limits, a deadline,
-  an unknown spend (`unknown` replaces `budget_unknown`), missing web tools, a
+  an unknown spend (`unknown` replaces `budget_unknown`), a provider quota stop,
+  no observed successful web action, a
   malformed answer after one retry, a page that could not be committed, and two
   exhausted cycles, which resume only with a note that becomes a ruling.
-- The research turn is a separate read-only `ChatSession` on the spec author's
-  model and effort, resolved through `handoff.author_of`, including oneshot
+- Each research turn uses a separate read-only `ChatSession`. The review tab
+  saves a project choice in `research_models[repo]`. A stopped research task
+  can set its own `research_model` on resume, ahead of the project choice.
+  An empty model restores inheritance. A quota stop can suggest another provider.
+  Only resuming sends a request. Switching keeps the cycle, spend, author, worker
+  and reviewer. A format retry repeats the full prompt and needs fresh web evidence.
+- With neither override the default is the spec author's model and effort,
+  resolved through `handoff.author_of`, including oneshot
   spec-model switches. Planning tasks use their planner when no author is recorded.
   Older ordinary tasks use the project's specification model settings and retain
   that selection on retry. An unavailable route stops before dispatch. Each attempt

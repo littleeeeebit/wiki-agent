@@ -49,7 +49,7 @@ const HINT: Record<Group, string> = {
   spec: '요구 대화, 백엔드·화면 설계', build: '코드를 쓰는 작업 세션, PR 뒤의 수정',
   review: 'PR 전 리뷰, PR 뒤 리뷰 루프', critic: '스크린샷과 창을 보고 판정한다',
   research: '막힌 원인을 밖에서 찾는 딥서칭',
-  evaluator: 'Gemini API는 네이티브 영상 · Claude/Codex/AGY는 추출한 프레임 시퀀스로 평가한다',
+  evaluator: '자동 선택 시 명세나 구현이 Astra 6.3이면 소리와 화면을 함께 평가하고, 그 외에는 Gemini를 쓴다',
 }
 const NAME: Record<Group, string> = { ...ROLE, research: '딥서칭' }
 const ROLES = Object.keys(ROLE) as Group[]
@@ -84,11 +84,13 @@ export function ModelPicker({ value, busy, legend, research = false, onChange }:
       ...options.models.filter((m) => m.id),
     ] },
     evaluator: { ...(options ?? { projects: [], efforts: [], codex_error: '', codex_pending: false }), models: [
-      { id: '', label: 'gemini-4-hydrogen (기본 · 네이티브 영상)', note: 'GEMINI_API_KEY로 영상을 직접 본다', efforts: GEMINI_EFFORTS },
+      { id: '', label: '자동 · Astra 6.3 또는 Gemini', note: '명세와 구현 모델에 따라 결정한다', efforts: GEMINI_EFFORTS },
       { id: 'gemini:gemini-4-hydrogen', label: 'Gemini · gemini-4-hydrogen', note: '네이티브 영상', efforts: GEMINI_EFFORTS },
       ...((value.evaluator?.model.startsWith('gemini:') && value.evaluator.model !== 'gemini:gemini-4-hydrogen')
         ? [{ id: value.evaluator.model, label: value.evaluator.model, note: '네이티브 영상', efforts: GEMINI_EFFORTS }] : []),
-      ...(options?.models.filter((m) => m.id) ?? []).map((m) => ({ ...m, note: '프레임 시퀀스로 평가한다' })),
+      ...(options?.models.filter((m) => m.id) ?? []).map((m) => ({
+        ...m, note: m.id === 'codex:gpt-6.3-astra' ? '소리와 영상 프레임을 함께 평가한다' : '영상은 프레임으로, 소리는 Gemini로 평가한다',
+      })),
     ] },
   }
   return (
