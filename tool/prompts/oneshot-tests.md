@@ -2,8 +2,7 @@ This turn writes the contract tests of a new backend, and nothing else.
 
 The person approved the backend design. It is committed in this worktree:
 `docs/design/backend.md` (the sheet they read) and `docs/design/api.yaml`
-(the OpenAPI document). No backend code exists yet, and none may be written in
-this turn.
+(the OpenAPI document). Leave backend implementation to the build turn.
 
 The project's environment and stack: `{profile}`. Write the tests in the test
 tool that stack uses, and set up what the tool needs to run them: the package
@@ -15,8 +14,7 @@ One test for each planned test below, named exactly its `test_name`, at the
 top level of its file or class: not nested inside a suite or `describe` whose
 name the report would put in front of it. Each test checks its `then` through
 the endpoints it depends on, as `api.yaml` describes them. Reach the
-application inside each test body, so the tests run while it does not exist
-yet.
+application inside each test body, so tests can run before implementation.
 
 Nothing in the tests is a fake, mock, stub or stand-in of anything. A call
 that leaves the server is made for real, against the service itself, with what
@@ -26,8 +24,8 @@ the owner gave for it:
 
 A test reads a secret from its environment variable, which the server sets
 whenever it runs the tests on this PC. When the variable is absent, as in CI,
-the test skips with the need's id in its reason, such as `N1`; when the
-server runs the tests, nothing may skip. A check that needs a browser belongs to the screen stages, not here. Never print a secret's
+the test skips with the need's id in its reason, such as `N1`.
+A check that needs a browser belongs to the screen stages, not here. Never print a secret's
 value, and never write it into a file, a test name or a message.
 
 ```json
@@ -66,9 +64,11 @@ End the turn with one fenced block:
 ## Before handing off
 
 List existing files only. Include every changed file naming a planned test in
-`contract`. In one run of `command`,
-each planned test must fail or error in the report with a unique file, class
-and name. Fix skips and premature passes now.
+`contract`. The server runs `command` once.
+Report each planned case with a unique file, class and name. Skip only
+approved measurement-only cases in this run, even on revisions. Run every
+other case in the workspace. Initially each workspace case must fail or
+error. On a design revision it may already pass.
 The build must pass `command` with those cases and files frozen.
 
 ## In this turn

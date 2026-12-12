@@ -137,8 +137,31 @@ PROMPT_FENCES = {
 @pytest.mark.parametrize("name,expected", PROMPT_FENCES.items(), ids=PROMPT_FENCES.keys())
 def test_prompt_output_block_fences_remain_intact(name: str, expected: list[str]):
     text = (PROMPTS / name).read_text(encoding="utf-8")
-    for fence in expected:
-        assert re.search(rf"^ {{0,3}}```{re.escape(fence)}\n.+?^ {{0,3}}```$", text, re.M | re.S), (name, fence)
+    _check_fences(text, name, expected)
+
+
+def _check_fences(text, name, expected):
+    markers = list(re.finditer(r"^ {0,3}```(.*)$", text, re.M))
+    assert len(markers) % 2 == 0, name
+    paired = set()
+    for start, end in zip(markers[::2], markers[1::2]):
+        label = start.group(1)
+        assert not end.group(1), (name, label, end.group(1))
+        assert text[start.end():end.start()].strip(), (name, label)
+        paired.add(label)
+    assert set(expected) <= paired, (name, set(expected) - paired)
+
+
+@pytest.mark.parametrize("missing", [("escalation",), ("test-cleanup",), ("done-report",),
+                                     ("escalation", "test-cleanup")])
+def test_each_example_needs_its_own_closing_fence(missing):
+    name = "work-spec.md"
+    lines = (PROMPTS / name).read_text(encoding="utf-8").splitlines()
+    for marker in missing:
+        start = next(i for i, line in enumerate(lines) if line.strip() == "```" + marker)
+        del lines[next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "```")]
+    with pytest.raises(AssertionError):
+        _check_fences("\n".join(lines), name, PROMPT_FENCES[name])
 
 
 def test_critical_protocol_markers_and_placeholders_intact():

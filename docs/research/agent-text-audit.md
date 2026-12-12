@@ -29,9 +29,9 @@ before/after byte counts after dead-prose deletion.
 | `craft/` | 17 | 70,506 | 37,706 | -32,800 |
 | `skills/` | 5 | 19,164 | 17,518 | -1,646 |
 | `docs/*.md` | 15 | 262,477 | 236,087 | -26,390 |
-| `tool/prompts/` | 76 | 333,024 | 329,385 | -3,639 |
+| `tool/prompts/` | 76 | 333,024 | 329,487 | -3,537 |
 | `.omm/` | 224 | 89,055 | 89,055 | 0 |
-| Total | 357 | 887,426 | 804,099 | -83,327 |
+| Total | 357 | 887,426 | 804,201 | -83,225 |
 
 ## Comparison with `40d53543`
 
@@ -49,11 +49,26 @@ shadow rubric and architecture metadata. The audit itself is excluded.
 - Running the 20 planted document cases against the baseline linter exposed
   all 20 gaps. The clean Markdown fixture also covers code labels, fragments,
   titles, literal examples and external URLs.
-- With two adapters and two unlinked pages sharing a trigger, `lint --check`
-  exited 1 without a declaration and 0 for either `intended` or `unresolved`.
-  All three runs printed the slot difference. See
-  `test_a_declared_conflict_is_not_a_missing_link` in `tool/test_lint.py`
-  and `test_gate_ignores_only_slot_differences` in `tool/test_wiki_health.py`.
+- In `test_page_splits_only_suppress_the_missing_link` in `tool/test_lint.py`,
+  `operator/a` and `craft/b` share the trigger `shared` but have no direct
+  link. Both link to `craft/c`, which uses `other` and links back to both.
+  These inbound links keep all three pages out of the orphan report.
+  Adapters `alpha` and `beta` set the same slot to their respective names.
+  Without a declaration, `lint --check` prints the missing link and exits 1.
+  With `operator/a` declaring `craft/b` as `intended` or `unresolved`,
+  it lists the split, omits the missing link and exits 0. All three cases
+  retain the cross-adapter slot finding.
+- The rendered messages for web, Android, desktop and mixed projects put
+  the server gate after the completion report, including when only the
+  server has a required secret. The ordinary runner skips approved
+  measurement cases. Other cases must fail or error before implementation
+  and can already pass after a design change. See
+  `test_gate_only_checks_follow_the_build_report` and
+  `test_runner_instructions_match_workspace_and_deferred_results` in
+  `tool/test_oneshot_needs.py`. The desktop prompt names host programs
+  while the server resolves their paths, covered by
+  `test_the_pc_app_s4_prompts_name_its_tools_and_a_run_without_one_gets_none`
+  in `tool/test_oneshot_desktop.py`.
 
 These comparisons cover deterministic contracts. Measuring how often a
 model follows each instruction belongs to the separate ablation experiment.
@@ -67,12 +82,12 @@ model follows each instruction belongs to the separate ablation experiment.
 | Body `{slot}` placeholders declared in `slots` | `tool/doc_lint.py` (`undeclared_slots`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | `conflicts_with` resolves target and validates `kind`/`why` | `tool/doc_lint.py` (`invalid_conflicts`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | `index.md` covers all `operator/`, `craft/`, `skills/` entries | `tool/doc_lint.py` (`document_links`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
-| Relative Markdown links resolve across root, `docs/*.md`, rules, skills | `tool/doc_lint.py` (`document_links`) | `tool/test_lint.py::test_index_and_doc_links_follow_markdown` and planted defects |
-| `.cmd` files stay pure ASCII and `tool/app.cmd` retains `:halt` | `tool/doc_lint.py` (`cmd_ascii_only`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
-| `laya/` has no `__init__.py` and never imports `tool` directly | `tool/doc_lint.py` (`laya_isolation`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
-| `.omm/` paths kebab-case, valid filenames, no Mermaid keyword IDs | `tool/doc_lint.py` (`omm_structure`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
+| Relative Markdown links in body text across root, `docs/*.md`, rules, skills | `tool/doc_lint.py` (`document_links`) | `test_index_and_doc_links_follow_markdown`, `test_only_body_links_count_for_hub_pages_skills_and_docs`, `test_bad_document_does_not_hide_other_findings` |
+| Tracked `.cmd` files at every depth stay pure ASCII and `tool/app.cmd` retains `:halt` | `tool/doc_lint.py` (`cmd_ascii_only`) | `test_doc_lint_planted_defects_turn_red`, `test_tracked_launchers_and_laya_modules_at_any_depth` |
+| No `laya/__init__.py` or absolute `tool` imports in tracked Python files under `laya/` | `tool/doc_lint.py` (`laya_isolation`) | `test_doc_lint_planted_defects_turn_red`, `test_tracked_launchers_and_laya_modules_at_any_depth` |
+| `.omm/` paths kebab-case, valid filenames, no `graph`, `flowchart`, `subgraph` or `end` as node IDs | `tool/doc_lint.py` (`omm_structure`) | `test_doc_lint_planted_defects_turn_red`, `test_mermaid_keywords_only_in_node_positions` |
 | `DESIGN.md` tokens match `web/src/index.css` | `tool/test_prompt_contracts.py` | `test_design_md_tokens_match_web_css`, `test_design_token_check_catches_drift` |
-| `review-shadow.json` facets, prompt fences, and placeholders intact | `tool/test_prompt_contracts.py` | `test_review_shadow_json_matches_expected_facets`, `test_prompt_output_block_fences_remain_intact`, `test_critical_protocol_markers_and_placeholders_intact` |
+| `review-shadow.json` facets, prompt fences, and placeholders intact | `tool/test_prompt_contracts.py` | `test_review_shadow_json_matches_expected_facets`, `test_prompt_output_block_fences_remain_intact`, `test_each_example_needs_its_own_closing_fence`, `test_critical_protocol_markers_and_placeholders_intact` |
 
 ## Classification definitions
 
@@ -219,14 +234,14 @@ and the four runner examples, including Android's `lint` and `apk`.
 | `tool/prompts/jev-fallback.md` | 1,121 | 1,121 | Jev uncertain-question JSON schema (`knowledge.behavior()` fallback hash). |
 | `tool/prompts/next-task.md` | 8,716 | 8,716 | `candidates` / `choices` / `spec` block contracts + `precedence` / scope judgment. |
 | `tool/prompts/oneshot-brief.md` | 5,888 | 5,888 | R1/R2/R3 Korean owner brief JSON schema + plain-language rules. |
-| `tool/prompts/oneshot-build-android.md` | 3,340 | 2,906 | Android core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `toolchain`). |
-| `tool/prompts/oneshot-build-desktop.md` | 3,018 | 2,568 | Desktop core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `tools`). |
+| `tool/prompts/oneshot-build-android.md` | 3,340 | 2,879 | Android core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `toolchain`). |
+| `tool/prompts/oneshot-build-desktop.md` | 3,018 | 2,570 | Desktop core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `tools`). |
 | `tool/prompts/oneshot-build-front-android.md` | 6,964 | 6,964 | Android UI build + `oneshot-device` block contract + 12 placeholders. |
 | `tool/prompts/oneshot-build-front-desktop.md` | 12,255 | 12,255 | Desktop UI build + `oneshot-desktop` block contract + 9 placeholders. |
 | `tool/prompts/oneshot-build-front-kinds.md` | 10,294 | 10,294 | Multi-kind UI build + `oneshot-device` block contract + 22 placeholders. |
 | `tool/prompts/oneshot-build-front.md` | 3,795 | 3,795 | Web UI build contract + 6 placeholders. |
-| `tool/prompts/oneshot-build-kinds.md` | 3,446 | 3,026 | Multi-kind core build contract + 5 placeholders. |
-| `tool/prompts/oneshot-build.md` | 2,430 | 2,010 | Web backend build contract + 4 placeholders. |
+| `tool/prompts/oneshot-build-kinds.md` | 3,446 | 2,999 | Multi-kind core build contract + 5 placeholders. |
+| `tool/prompts/oneshot-build.md` | 2,430 | 1,983 | Web backend build contract + 4 placeholders. |
 | `tool/prompts/oneshot-critic.md` | 2,791 | 2,791 | Design critic rubric + `oneshot-critique` block contract. |
 | `tool/prompts/oneshot-design-android.md` | 5,425 | 5,425 | Android design JSON contract (`oneshot-outside`, `needs`). |
 | `tool/prompts/oneshot-design-desktop.md` | 5,648 | 5,648 | Desktop design JSON contract (`oneshot-modules`, `oneshot-outside`). |
@@ -260,10 +275,10 @@ and the four runner examples, including Android's `lint` and `apk`.
 | `tool/prompts/oneshot-split-desktop.md` | 2,133 | 2,133 | Desktop feature board + `oneshot-features` block contract. |
 | `tool/prompts/oneshot-split-kinds.md` | 2,470 | 2,470 | Multi-kind feature board + `oneshot-features` block contract. |
 | `tool/prompts/oneshot-split.md` | 1,656 | 1,656 | Web feature board + `oneshot-features` block contract. |
-| `tool/prompts/oneshot-tests-android.md` | 4,999 | 4,526 | Android contract tests + `oneshot-runner` block + 5 placeholders. |
-| `tool/prompts/oneshot-tests-desktop.md` | 4,597 | 4,096 | Desktop contract tests + `oneshot-runner` block + 5 placeholders. |
-| `tool/prompts/oneshot-tests-kinds.md` | 5,040 | 4,567 | Multi-kind contract tests + `oneshot-runner` block + 5 placeholders. |
-| `tool/prompts/oneshot-tests.md` | 4,279 | 3,811 | Web contract tests + `oneshot-runner` block + 4 placeholders. |
+| `tool/prompts/oneshot-tests-android.md` | 4,999 | 4,602 | Android contract tests + `oneshot-runner` block + 5 placeholders. |
+| `tool/prompts/oneshot-tests-desktop.md` | 4,597 | 4,117 | Desktop contract tests + `oneshot-runner` block + 5 placeholders. |
+| `tool/prompts/oneshot-tests-kinds.md` | 5,040 | 4,575 | Multi-kind contract tests + `oneshot-runner` block + 5 placeholders. |
+| `tool/prompts/oneshot-tests.md` | 4,279 | 3,887 | Web contract tests + `oneshot-runner` block + 4 placeholders. |
 | `tool/prompts/plan-planner.md` | 3,139 | 3,139 | Planner A workflow + `plan-questions` / `plan-sources` / `plan-outline` / `plan-file` block contracts. |
 | `tool/prompts/plan-reviser.md` | 732 | 732 | Plan reviser contract + `plan-file` block. |
 | `tool/prompts/pr-write.md` | 10,885 | 10,885 | `pr-summary` JSON contract + Korean prose rules + few-shot examples. |

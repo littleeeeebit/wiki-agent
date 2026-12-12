@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import ast
 import re
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import markdown_emphasis
-from wiki import SLOT, resolve
+from wiki import SLOT, front_matter, resolve
 
 KEBAB_DIR = re.compile(r"[a-z][a-z0-9-]*")
-MERMAID_NODE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*[\[\(\{]")
-MERMAID_KEYWORDS = frozenset({"graph", "flowchart", "subgraph", "end"})
+# Keep shape delimiters but hide the words and punctuation in labels.
+MERMAID_LABEL = re.compile(r"\|[^|]*\||\[[^]]*\]|\([^)]*\)|\{[^}]*\}")
+EDGE = r"(?:--+>|---+[ox]?|==+>|===+|-\.+->?|&)"
+MERMAID_NODE = re.compile(
+    rf"(?:^|;|(?P<edge>{EDGE}))\s*(?P<node>graph|flowchart|subgraph|end)\s*"
+    rf"(?=[\[({{]|{EDGE}|;|$)", re.I,
+)
 OMM_FILES = frozenset({
     "meta.yaml", "config.yaml", "diagram.mmd", "description.md", "context.md",
     "constraint.md", "concern.md", "todo.md", "note.md", "analysis.json", "generated.json",
@@ -63,46 +69,67 @@ def document_links(wiki: Path, loaded: dict) -> list[tuple[str, str]]:
     if parser is None:
         return []  # lint already reports the missing parser
     index = wiki / "index.md"
-    pages = {path for _, _, path in loaded.values()}
+    bodies = {path: body for _, body, path in loaded.values()}
+    pages = set(bodies)
     skills = set((wiki / "skills").rglob("SKILL.md"))
     listed = set()
+    index_read = False
     found = []
     for path in sorted(pages | skills | set(wiki.glob("*.md")) | set((wiki / "docs").glob("*.md"))):
-        for block in parser.parse(path.read_text(encoding="utf-8")):
-            for token in block.children or ():
-                if token.type != "link_open":
-                    continue
-                href = token.attrGet("href")
-                url = urlsplit(href)
-                if url.scheme or url.netloc or not url.path or url.path.startswith("/"):
-                    continue
-                target = (path.parent / unquote(url.path)).resolve()
-                if path == index:
-                    listed.add(target)
-                if not target.exists():
-                    source = path.relative_to(wiki).as_posix()
-                    found.append(("끊어진 문서 링크", f"`{source}` → `{href}` 가 없다"))
-    if index.is_file():
+        source = path.relative_to(wiki).as_posix()
+        try:
+            if path in bodies:
+                body = bodies[path]
+            else:
+                text = path.read_text(encoding="utf-8")
+                meta, body = front_matter(text)
+                if not meta:  # Two horizontal rules can also enclose ordinary prose.
+                    body = text
+            for block in parser.parse(body):
+                for token in block.children or ():
+                    if token.type != "link_open":
+                        continue
+                    href = token.attrGet("href")
+                    url = urlsplit(href)
+                    if url.scheme or url.netloc or not url.path or url.path.startswith("/"):
+                        continue
+                    target = (path.parent / unquote(url.path)).resolve()
+                    if path == index:
+                        listed.add(target)
+                    if not target.exists():
+                        found.append(("끊어진 문서 링크", f"`{source}` → `{href}` 가 없다"))
+            if path == index:
+                index_read = True
+        except Exception as error:
+            found.append(("문서 링크 검사 실패", f"`{source}`: {type(error).__name__}"))
+    if index_read:
         for path in sorted(pages | skills):
             if path.resolve() not in listed:
                 found.append(("색인 누락", f"`index.md` 에 `{path.relative_to(wiki).as_posix()}` 가 빠졌다"))
     return found
 
 
+def _sources(wiki: Path, pattern: str) -> list[Path]:
+    """Use the index in a checkout. Standalone wiki fixtures have no index."""
+    if not (wiki / ".git").exists():
+        return sorted(path for path in wiki.glob(pattern) if path.is_file())
+    done = subprocess.run(["git", "-C", str(wiki), "ls-files", "-z", "--", ":(icase,glob)" + pattern],
+                          capture_output=True, check=True)
+    paths = (wiki / name for name in done.stdout.decode("utf-8").split("\0") if name)
+    return [path for path in paths if path.is_file()]
+
+
 def cmd_ascii_only(wiki: Path) -> list[tuple[str, str]]:
     """`.cmd` files must stay pure ASCII, and `tool/app.cmd` must keep its `:halt` handler."""
-    tool = wiki / "tool"
-    if not tool.is_dir():
-        return []
     found = []
-    for path in sorted(tool.glob("*.cmd")):
+    for path in _sources(wiki, "**/*.cmd"):
         rel = path.relative_to(wiki).as_posix()
         raw = path.read_bytes()
         for lineno, line in enumerate(raw.splitlines(), 1):
             if any(b > 127 for b in line):
                 found.append(("CMD 비ASCII", f"`{rel}:{lineno}` 에 ASCII 밖 바이트가 있다"))
                 break
-        if path.name == "app.cmd":
+        if rel == "tool/app.cmd":
             text = raw.decode("ascii", errors="replace")
             if not re.search(r"^:halt\b", text, re.M):
                 found.append(("CMD 종료 대기 누락", f"`{rel}` 에 `:halt` 가 없다"))
@@ -117,7 +144,7 @@ def laya_isolation(wiki: Path) -> list[tuple[str, str]]:
     found = []
     if (laya / "__init__.py").exists():
         found.append(("Laya 패키지 금지", "`laya/__init__.py` 를 두지 마라"))
-    for path in sorted(laya.glob("*.py")):
+    for path in _sources(wiki, "laya/**/*.py"):
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except (OSError, SyntaxError, UnicodeDecodeError):
@@ -128,7 +155,7 @@ def laya_isolation(wiki: Path) -> list[tuple[str, str]]:
                 for alias in node.names:
                     if alias.name == "tool" or alias.name.startswith("tool."):
                         found.append(("Laya 경계 위반", f"`{rel}:{node.lineno}` 가 `{alias.name}` 를 직접 import 한다"))
-            elif isinstance(node, ast.ImportFrom):
+            elif isinstance(node, ast.ImportFrom) and not node.level:
                 module = node.module or ""
                 if module == "tool" or module.startswith("tool."):
                     found.append(("Laya 경계 위반", f"`{rel}:{node.lineno}` 가 `{module}` 를 직접 import 한다"))
@@ -152,9 +179,14 @@ def omm_structure(wiki: Path) -> list[tuple[str, str]]:
             found.append(("OMM 파일 이름", f"`.omm/{rel}` 은 허용된 OMM 파일명이 아니다"))
         if path.name == "diagram.mmd":
             for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                match = MERMAID_NODE.match(line)
-                if match and match.group(1).lower() in MERMAID_KEYWORDS:
-                    found.append(("OMM Mermaid 키워드", f"`.omm/{rel}:{lineno}` 의 노드 ID `{match.group(1)}` 는 예약어다"))
+                # Quoted labels can contain closing brackets and comment markers.
+                code = re.sub(r'"[^"]*"', '""', line).partition("%%")[0]
+                code = MERMAID_LABEL.sub(lambda m: " " if m[0].startswith("|") else m[0][0], code)
+                for match in MERMAID_NODE.finditer(code):
+                    if not match["edge"] and code[match.end():match.end() + 1] in ("", ";"):
+                        continue  # A standalone end closes a subgraph.
+                    node = match["node"]
+                    found.append(("OMM Mermaid 키워드", f"`.omm/{rel}:{lineno}` 의 노드 ID `{node}` 는 예약어다"))
     return found
 
 

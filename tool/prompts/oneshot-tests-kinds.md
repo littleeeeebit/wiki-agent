@@ -6,9 +6,8 @@ program), and one repository holds them all. The person approved the core
 design. It is committed in this worktree: `docs/design/core.md` (the sheet
 they read) and `docs/design/core.json` (the modules, the outside calls and,
 when a web app is among the kinds, its server's endpoints, also in
-`docs/design/api.yaml`). No core code exists yet, and none may be written in
-this turn. No kind's screens or packaging belong to this turn either; each
-kind's own build comes later.
+`docs/design/api.yaml`). Leave core implementation, screens and packaging to later
+build turns.
 
 The project's environment and stack: `{profile}`. Set up the project in that
 stack: the workspace or build files for the shared core and the test runner's
@@ -25,7 +24,7 @@ the contracts of the modules (or endpoints) it depends on, as `core.json`
 describes them. The tests run on this PC in the stack's `tests` runner, with
 no emulator, no device and no Windows session of their own: `cargo test` for a
 Rust core, Gradle's JVM tests for Kotlin Multiplatform, and so on. Reach the
-module inside each test body, so the tests run while it does not exist yet. A
+module inside each test body, so tests can run before implementation. A
 platform module is tested through the contract the rest of the core relies
 on.
 
@@ -37,8 +36,8 @@ the owner gave for it:
 
 A test reads a secret from its environment variable, which the server sets
 whenever it runs the tests on this PC. When the variable is absent, as in CI,
-the test skips with the need's id in its reason, such as `N1`; when the
-server runs the tests, nothing may skip. The one stand-in a test may use is for the platform a kind's thin platform module wraps: the module's contract is
+the test skips with the need's id in its reason, such as `N1`.
+The one stand-in a test may use is for the platform a kind's thin platform module wraps: the module's contract is
 tested on this PC against it, and that kind's own device or screen stage checks the real one. Never print a secret's
 value, and never write it into a file, a test name or a message.
 
@@ -75,9 +74,11 @@ End the turn with one fenced block:
 ## Before handing off
 
 List existing files only. Include every changed file naming a planned test in
-`contract`. In one run of `command`,
-each planned test must fail or error in the report with a unique file, class
-and name. Fix skips and premature passes now.
+`contract`. The server runs `command` once.
+Report each planned case with a unique file, class and name. Skip only
+approved measurement-only cases in this run, even on revisions. Run every
+other case in the workspace. Initially each workspace case must fail or
+error. On a design revision it may already pass.
 The build must pass `command` with those cases and files frozen.
 
 ## In this turn

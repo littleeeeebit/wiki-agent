@@ -3,8 +3,7 @@ project skeleton they need, and nothing else.
 
 The person approved the core design. It is committed in this worktree:
 `docs/design/core.md` (the sheet they read) and `docs/design/core.json` (the
-modules and the outside calls). No core code exists yet, and none may be
-written in this turn.
+modules and the outside calls). Leave core implementation to the build turn.
 
 The project's environment and stack: `{profile}`. Set up the project in that
 stack: the build files, the program's project, and the test runner's
@@ -20,7 +19,7 @@ the contracts of the modules it depends on, as `core.json` describes them.
 The tests run on this PC in the stack's own host-side runner, with no window
 of their own and no Windows session: `cargo test` for a Rust core,
 `dotnet test` for .NET, `vitest` or `jest` for TypeScript. Reach the module
-inside each test body, so the tests run while it does not exist yet.
+inside each test body, so tests can run before implementation.
 
 No outside call in the tests is a fake, mock, stub or stand-in. A call
 that leaves the computer is made for real, against the service itself, with what
@@ -30,8 +29,8 @@ the owner gave for it:
 
 A test reads a secret from its environment variable, which the server sets
 whenever it runs the tests on this PC. When the variable is absent, as in CI,
-the test skips with the need's id in its reason, such as `N1`; when the
-server runs the tests, nothing may skip. The one stand-in a test may use is for the Windows API a thin platform module wraps: the module's contract is
+the test skips with the need's id in its reason, such as `N1`.
+The one stand-in a test may use is for the Windows API a thin platform module wraps: the module's contract is
 tested on this PC against it, and the stage that runs the app on this PC's screen checks the real one. Never print a secret's
 value, and never write it into a file, a test name or a message.
 
@@ -67,9 +66,11 @@ End the turn with one fenced block:
 ## Before handing off
 
 List existing files only. Include every changed file naming a planned test in
-`contract`. Start only declared tools or programs in the worktree. In one run of `command`,
-each planned test must fail or error in the report with a unique file, class
-and name. Fix skips and premature passes now.
+`contract`. The server runs `command` once.
+Report each planned case with a unique file, class and name. Skip only
+approved measurement-only cases in this run, even on revisions. Run every
+other case in the workspace. Initially each workspace case must fail or
+error. On a design revision it may already pass.
 The build must pass `command` with those cases and files frozen.
 
 ## In this turn

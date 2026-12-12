@@ -9,11 +9,13 @@ at all, not even by adding a skip, a mark or a statement after the tests:
 
 New tests go in new files.
 
-## Before reporting completion
+## Completion
 
-Pass `{gate}` on a clean, committed HEAD.
-Every pinned case must run and pass under its original file, class and name.
-No skips or substitutes. Every `done` item must pass and appear in the `done-report`.
+Report every `done` item with passing evidence. After your `done-report`
+the server runs `{gate}` on a clean, committed HEAD.
+Each pinned case must appear once under its original file, class and name.
+The gate requires approved measurement-only cases to skip until their
+episode and all other cases to pass.
 
 ## In this turn
 
@@ -22,10 +24,9 @@ No skips or substitutes. Every `done` item must pass and appear in the `done-rep
 
 {needs}
 
-  Your shell and the server's gate both have each secret's environment
-  variable, so a test that needs one runs and must pass when you run it too —
-  except a secret the list marks as the gate's alone: it is not in your shell,
-  so its test is left to the gate, which runs it live.
+  Use the supplied environment variables for local checks. Leave tests
+  requiring gate-only secrets to the server. Report that limitation without
+  claiming a local pass.
   Never print a secret's value, and never write it into a file, a commit or
   your answer. Refer to it only by need ID.
 - Commit everything and leave nothing uncommitted, then end with the

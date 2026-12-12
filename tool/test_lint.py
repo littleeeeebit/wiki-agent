@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -216,8 +217,6 @@ def test_a_planted_defect_turns_its_check_red(tmp_path, mutate, expect):
 
 
 def test_a_tracked_run_output_under_eval_is_caught_and_a_fixture_is_not(tmp_path):
-    import subprocess
-
     from lint import tracked_run_outputs
 
     for name in ("eval/jev/gates.json", "eval/jev/file-filter/2026-11-01.json",
@@ -446,3 +445,109 @@ def test_index_and_doc_links_follow_markdown(tmp_path):
         "~~~\n[missing](missing.md)\n~~~\n"
         "[external](https://example.org) [here](#heading)\n", encoding="utf-8")
     assert kinds_and_messages(tmp_path) == []
+
+
+@pytest.mark.parametrize("failure", ["decode", "parse"])
+def test_bad_document_does_not_hide_other_findings(tmp_path, monkeypatch, failure):
+    build(tmp_path, CLEAN)
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "sample.md").write_bytes(b"\xff" if failure == "decode" else b"sample")
+    (docs / "second.md").write_text("[missing](missing.md)", encoding="utf-8")
+    if failure == "parse":
+        parser = markdown_emphasis.parser()
+        parse = parser.parse
+
+        def parse_one(text, *args, **kwargs):
+            if text == "sample":
+                raise ValueError("sample")
+            return parse(text, *args, **kwargs)
+
+        monkeypatch.setattr(parser, "parse", parse_one)
+    findings = kinds_and_messages(tmp_path)
+    if failure == "decode":
+        assert any("docs/sample.md" in msg and kind == "PowerShell 목록" for kind, msg in findings)
+    assert any("docs/sample.md" in msg and kind == "문서 링크 검사 실패" for kind, msg in findings)
+    assert any("docs/second.md" in msg and kind == "끊어진 문서 링크" for kind, msg in findings)
+
+
+def test_only_body_links_count_for_hub_pages_skills_and_docs(tmp_path):
+    build(tmp_path, {**CLEAN, "operator/a": {"triggers": "['[sample](old.md)']", "links": "[b]"}})
+    for name in ("docs/sample.md", "skills/sample/SKILL.md", "sample.md"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---\ntitle: '[sample](old.md)'\n---\n[real](gone.md)", encoding="utf-8")
+    findings = kinds_and_messages(tmp_path)
+    assert len(findings) == 3 and all("gone.md" in msg for _, msg in findings), findings
+
+
+def test_unreadable_index_does_not_invent_missing_entries(tmp_path):
+    build(tmp_path, CLEAN)
+    (tmp_path / "index.md").write_bytes(b"\xff")
+    findings = kinds_and_messages(tmp_path)
+    assert any("index.md" in msg and kind == "문서 링크 검사 실패" for kind, msg in findings)
+    assert not any(kind == "색인 누락" for kind, _ in findings)
+
+
+def test_tracked_launchers_and_laya_modules_at_any_depth(tmp_path):
+    build(tmp_path, CLEAN)
+    paths = {"sample.cmd": "rem café", "tool/launch/app.cmd": "rem café",
+             "laya/helpers/sample.py": "from tool.wiki import WIKI", "laya/helpers/nested/other.py": "import tool"}
+    for name, content in {**paths, "laya/helpers/local.py": "from .tool import local"}.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-f", "."], check=True)
+    (tmp_path / ".gitignore").write_text("generated.cmd\n", encoding="utf-8")
+    (tmp_path / "generated.cmd").write_text("rem café", encoding="utf-8")
+    findings = kinds_and_messages(tmp_path)
+    assert len(findings) == len(paths), findings
+    for name in paths:
+        expected = "CMD 비ASCII" if name.endswith(".cmd") else "Laya 경계 위반"
+        assert any(kind == expected and name in msg for kind, msg in findings)
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("source --> end[Result]", ["end"]),
+    ("first[A] --> second[B] -->|next| graph(C)", ["graph"]),
+    ("first[A]; flowchart{B} --> subgraph[C]", ["flowchart", "subgraph"]),
+    ("source-->end[Result]", ["end"]),
+    ('source["end[Result]"] -->|graph(test)| evidence-graph[End]', []),
+    ("subgraph group[Group]\nfirst[graph] --> last(end)\nend", []),
+    ("%% end[Example]", []),
+    ("start[Step; end(result)] -->|note; graph(test)| finish[Finish]", []),
+    ('start["a --> end(result)"] --> graph[Next]', ["graph"]),
+    ('start["Input [1]"] --> end["Result"]', ["end"]),
+    ("first -->|label| end", ["end"]),
+    ("start -.-> flowchart --> next", ["flowchart"]),
+])
+def test_mermaid_keywords_only_in_node_positions(tmp_path, line, expected):
+    from doc_lint import omm_structure
+
+    folder = tmp_path / ".omm"
+    folder.mkdir()
+    (folder / "diagram.mmd").write_text("graph TD\n" + line, encoding="utf-8")
+    findings = omm_structure(tmp_path)
+    assert len(findings) == len(expected)
+    for (_, message), keyword in zip(findings, expected):
+        assert f"`{keyword}`" in message
+
+
+@pytest.mark.parametrize("split,code", [(None, 1), ("intended", 0), ("unresolved", 0)])
+def test_page_splits_only_suppress_the_missing_link(tmp_path, split, code):
+    declaration = f"conflicts_with:\n  - page: craft/b\n    kind: {split}\n    why: distinct tasks\n" if split else ""
+    build(tmp_path, {
+        "operator/a": {"triggers": "[shared]", "links": "[c]", "extra_fm": declaration},
+        "craft/b": {"triggers": "[shared]", "links": "[c]"},
+        "craft/c": {"triggers": "[other]", "links": "[a, b]"},
+    })
+    (tmp_path / "adapters").mkdir()
+    for name in ("alpha", "beta"):
+        (tmp_path / f"adapters/{name}.toml").write_text(f'[slots]\nvalue="{name}"', encoding="utf-8")
+    result = subprocess.run([sys.executable, str(HERE / "lint.py"), "--wiki", str(tmp_path), "--check"],
+                            capture_output=True, text=True, encoding="utf-8")
+    assert result.returncode == code, (result.stdout, result.stderr)
+    assert "모순(슬롯)" in result.stdout and "고아 페이지" not in result.stdout
+    assert ("빠진 연결" in result.stdout) == (split is None)
+    assert ("선언된 갈림" in result.stdout) == (split is not None)
