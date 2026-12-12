@@ -524,7 +524,7 @@ def test_completed_progress_is_separate_from_the_final_answer(tree, provider):
     assert events[-1].kind == "done" and events[-1].text == "ran"
 
 
-def _busy_session(answers, monkeypatch):
+def _busy_session(answers, monkeypatch, *, expected_media=((), ())):
     """A session whose turns answer `answers` in order, one list of events per turn."""
 
     from agent.chat_events import Event
@@ -532,7 +532,8 @@ def _busy_session(answers, monkeypatch):
     chat = ChatSession(Path.cwd())
     chat.id, sent = "s", []
 
-    def turn(text, halt=None, again=False, images=()):
+    def turn(text, halt=None, again=False, images=(), audio=()):
+        assert (images, audio) == expected_media
         sent.append(chat_busy.CONTINUE if again else text)   # as `_say` with its thread resumed
         yield from (Event(*answer) for answer in answers[len(sent) - 1])
 
@@ -545,8 +546,9 @@ def test_a_turn_refused_at_capacity_is_sent_again_until_it_is_taken(monkeypatch)
     """rfg_rag #70's review loop stopped on this error after one immediate retry."""
 
     full = [("error", "Selected model is at capacity. Please try a different model.")]
-    chat, sent = _busy_session([full, full, full, [("done", "reviewed")]], monkeypatch)
-    events = list(chat.say("review", threading.Event()))
+    images, audio = (Path("frame.png"),), (Path("clip.wav"),)
+    chat, sent = _busy_session([full, full, full, [("done", "reviewed")]], monkeypatch, expected_media=(images, audio))
+    events = list(chat.say("review", threading.Event(), images=images, audio=audio))
     assert sent == ["review"] * 4
     # A `tool` step: `context` on record would cut the conversation's resume.
     assert [e.kind for e in events] == ["tool", "tool", "tool", "done"]
@@ -786,7 +788,7 @@ def test_cancelling_the_run_ends_its_plain_explanation_waiting_on_capacity(monke
     from agent.chat_events import Event
     sent: list = []
 
-    def full(self, text, halt=None, again=False, images=()):
+    def full(self, text, halt=None, again=False, images=(), audio=()):
         sent.append(text)
         yield Event("error", "Selected model is at capacity.")
 
@@ -844,7 +846,7 @@ sys.stdin.read()
 '''
 
 
-def test_a_codex_app_turn_carries_its_images_before_the_text(tree):
+def test_a_codex_app_turn_carries_its_images_and_audio_before_the_text(tree):
     # The isolated `exec` session's refusal is `test_session_images.py`'s.
     shot = tree / "s1.png"
     shot.write_bytes(b"\x89PNG")
@@ -854,8 +856,9 @@ def test_a_codex_app_turn_carries_its_images_before_the_text(tree):
                                               str(tree.parent / "elsewhere.txt")], **kw)
     with patch.object(chat_session.subprocess, "Popen", spawn), \
          patch.object(chat_session, "cli_command", side_effect=lambda name: [name]):
-        seen = list(app.say("look", images=(shot,)))
+        seen = list(app.say("look", images=(shot,), audio=(tree / "clip.mp3",)))
     app.close()
     assert seen[-1].kind == "done" and seen[-1].text == "seen"
     assert json.loads((tree.parent / "elsewhere.txt").read_text(encoding="utf-8")) == [
-        {"type": "localImage", "path": str(shot.resolve())}, {"type": "text", "text": "look"}]
+        {"type": "localImage", "path": str(shot.resolve())},
+        {"type": "localAudio", "path": str((tree / "clip.mp3").resolve())}, {"type": "text", "text": "look"}]

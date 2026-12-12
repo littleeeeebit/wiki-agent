@@ -200,13 +200,31 @@ def test_approval_only_for_current_evidence_and_stops_cleanly(answer, running, t
                                                         "episodes": [episode]}]}, "x")
 
 
+def test_astra_scenario_prepares_separate_audio_before_video(tmp_path, running, monkeypatch):
+    plan = scenarios({"target": "video_audio"}, watch={"what": "scene", "output": "watch/ad.mp4"},
+                     listen={"what": "speech", "output": "listen/sound.wav"})
+    e, episode = plan["episodes"][0], {}
+    selected = store_at(tmp_path, {"build": {"model": review.oneshot.ASTRA}})[0]
+    monkeypatch.setattr(oneshot_spec, "store", lambda repo: selected)
+    hear = Mock(return_value={"majors": 0})
+    monkeypatch.setattr(review.ear, "hear", hear)
+
+    def see(*args):
+        assert "ear" in episode
+        return {"majors": 0}
+
+    monkeypatch.setattr(review.watch, "see", see)
+    assert not review.evaluate("example", e, episode, {}, tmp_path, review.media(plan, e), [], {}, running, {})
+    assert hear.call_count == 1 and hear.call_args.kwargs["store"] is selected
+
+
 def test_combined_audio_and_video_require_both_verdicts(tmp_path, running, monkeypatch):
     plan = scenarios({"target": "video_audio"}, watch={"what": "scene", "output": "watch/ad.mp4"},
                      listen={"what": "speech", "output": "listen/sound.wav"})
     e, episode = plan["episodes"][0], {}
     assert plan["listen"]["episodes"] == plan["watch"]["episodes"] == ["first"]
     monkeypatch.setattr(review.watch, "see", lambda *args: {"majors": 0})
-    monkeypatch.setattr(review.ear, "hear", lambda *args: {})
+    monkeypatch.setattr(review.ear, "hear", lambda *args, store: {})
     with pytest.raises(review.ear.Deaf):
         review.evaluate("example", e, episode, {}, tmp_path, review.media(plan, e), [], {}, running, {})
     assert "eye" in episode
@@ -222,7 +240,7 @@ def test_audio_source_and_owner_playback(tmp_path, running, monkeypatch, gate):
     sound = tmp_path / "sound.wav"
     sound.write_bytes(b"speech")
 
-    def cut(source, dest, start, halt, *args):
+    def cut(source, dest, start, halt, *args, pcm=False):
         dest.parent.mkdir(exist_ok=True)
         dest.with_name(dest.name + "-000.mp3").write_bytes(b"window")
         return True
@@ -239,7 +257,7 @@ def test_audio_source_and_owner_playback(tmp_path, running, monkeypatch, gate):
 def test_owner_only_never_calls_model(tmp_path, running, monkeypatch):
     plan = scenarios({"target": "audio", "gate": "owner"}, listen={"what": "speech", "output": "listen/sound.wav"})
     e = plan["episodes"][0]
-    monkeypatch.setattr(review.ear, "hear", lambda *args: pytest.fail("unexpected AI evaluation"))
+    monkeypatch.setattr(review.ear, "hear", lambda *args, store: pytest.fail("unexpected AI evaluation"))
     monkeypatch.setattr(review, "approval", lambda *args: "declined")
     assert review.evaluate("example", e, {}, {}, tmp_path, review.media(plan, e), [], {}, running, {}) == "declined"
 

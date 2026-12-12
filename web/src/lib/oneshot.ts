@@ -46,7 +46,7 @@ export const NO_ROLE: Role = { model: '', effort: '' }
  *  the critic, the deep search's settings for the deep search. */
 const DEFAULT_NAME: Partial<Record<keyof Models, string>> = {
   review: '리뷰 설정 따름', critic: 'opus · high (기본)', research: '딥서칭 설정 따름',
-  evaluator: 'gemini-4-hydrogen (기본 · 네이티브 영상)',
+  evaluator: '자동 · Astra 6.3 또는 Gemini',
 }
 export const modelName = (role: keyof Models, m: Role = NO_ROLE) =>
   `${m.model || DEFAULT_NAME[role] || 'Claude 기본'}${m.effort ? ` · ${m.effort}` : ''}`
@@ -153,7 +153,8 @@ export type MeasureRun = {
   metrics?: (Metric & { value: number | boolean | null; ok: boolean })[]; notes?: string; error?: string
   input_error?: { input: string; why: string }; clips?: string[]; tail?: string
   owner?: { approve: boolean; note: string; ts: number }; comment_error?: string
-  eye?: { model: string; backend: 'native_video' | 'frame_sequence' | 'image' | 'ui' | 'text'; windows: number; scores?: Record<string, number>
+  ear?: { model: string; windows: number; majors: number; minor: number }
+  eye?: { model: string; backend: 'native_video' | 'frame_sequence' | 'frames_audio' | 'image' | 'ui' | 'text'; windows: number; scores?: Record<string, number>
     episode?: string; rubric?: Record<string, string>
     major: { start: number; end: number; kind: string; stage?: string; seen: string; expected: string; watched: string }[]
     majors: number; minor: number; usd?: number }

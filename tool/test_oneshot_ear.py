@@ -12,19 +12,20 @@ import subprocess
 import sys
 import threading
 import wave
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 
 import translate
-from main import oneshot_ear, oneshot_live_source, oneshot_spec
+from main import oneshot, oneshot_ear, oneshot_live_source, oneshot_spec
 from main import oneshot_measure as measure
 from main.oneshot_kept import listen_of
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
 from test_oneshot_measure import SCRIPT, at_measure, given  # noqa: F401 — `at_measure` is a fixture
-from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
+from test_oneshot_spec import fenced, world  # noqa: F401 — `world` is a fixture
 
 LISTEN = SCRIPT + '''
 (out / "listen").mkdir()
@@ -50,8 +51,8 @@ def answered(*findings):
     return ask, asked
 
 
-@pytest.mark.parametrize("fault", ["", "origin", "output"])
-def test_episode_listening_uses_each_output_and_its_own_original(listening, fault):  # noqa: F811
+@pytest.mark.parametrize("fault, astra", [("", False), ("origin", False), ("output", False), ("", True)])
+def test_episode_listening_uses_each_output_and_its_own_original(listening, fault, astra):  # noqa: F811
     tree, _, fetches = listening
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
     plan["listen"] = {"version": 2, "what": "더빙", "output": "listen/dub.mp3"}
@@ -94,9 +95,9 @@ if eid == "live":
         measure.give("budget", f"M{i+3}", measure.Value(value=f"https://example.test/{eid}",
                      head=o()["built_head"], env=f"BUDGET_ORIGINAL_{i}", kind="text"))
     cuts = []
-    def cut(source, prefix, start, halt, length=None):
+    def cut(source, prefix, start, halt, length=None, *, pcm=False):
         cuts.append((source.read_bytes(), start))
-        return windows(1, 1)(source, prefix, start, halt, length)
+        return windows(1, 1)(source, prefix, start, halt, length, pcm=pcm)
     class Capture:
         def __init__(self, url, folder, halt):
             self.broadcast = "live-broadcast"
@@ -109,7 +110,11 @@ if eid == "live":
     def duration(path, halt):
         return 35 if path.name == "dub.mp3" else 100
 
-    with patch.object(oneshot_ear, "ask", answered()[0]), patch.object(oneshot_ear, "cut", cut), \
+    if astra:
+        oneshot_spec.saved("budget", oneshot={"models": {"build": {"model": oneshot.ASTRA, "effort": ""}}})
+    reply = fenced("oneshot-listen", {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4), "findings": []})
+    with (patch.object(oneshot, "ask", return_value=(reply, {}, True)) if astra else nullcontext()), \
+            patch.object(oneshot_ear, "ask", answered()[0]), patch.object(oneshot_ear, "cut", cut), \
             patch.object(oneshot_ear, "seconds", duration), patch.object(oneshot_live_source, "Recording", Capture), \
             patch.object(oneshot_live_source, "align", return_value=(37, {"coverage_s": [0, 35]})):
         measure.measure("budget")
@@ -122,15 +127,22 @@ if eid == "live":
     assert cuts[::2] == [(eid.encode(), 0) for eid in used]
     assert [start for _, start in cuts[1::2]] == [1, 2, 37][:len(used)]
     assert len({e["folder"] for e in last["episodes"] if e.get("ear")}) == len(used)
+    assert {e["ear"]["model"] for e in last["episodes"] if e.get("ear")} == {
+        oneshot.ASTRA if astra else oneshot_ear.MODEL}
 
 
 def windows(n_output, n_original):
     """ffmpeg's stand-in: the output cuts into `n_output` windows, the original into `n_original`."""
 
-    def cut(source, prefix, start, halt, length=None):
+    def cut(source, prefix, start, halt, length=None, *, pcm=False):
         prefix.parent.mkdir(exist_ok=True)
         for i in range(n_output if prefix.name == "d" else n_original):
-            prefix.with_name(f"{prefix.name}-{i:03d}.mp3").write_bytes(b"ID3" + prefix.name.encode())
+            if pcm:
+                with wave.open(str(prefix.with_name(f"{prefix.name}-{i:03d}.wav")), "wb") as clip:
+                    clip.setparams((1, 2, 8000, 0, "NONE", ""))
+                    clip.writeframes(bytes(16000 * (30 if i == 0 else 5)))
+            else:
+                prefix.with_name(f"{prefix.name}-{i:03d}.mp3").write_bytes(b"ID3" + prefix.name.encode())
         return True
     return cut
 
@@ -159,6 +171,106 @@ def listening(at_measure, tmp_path):  # noqa: F811 — the imported fixture, by 
             patch.object(oneshot_ear, "fetched", fetched), patch.object(oneshot_ear, "cut", windows(2, 2)), \
             patch.object(oneshot_ear, "seconds", lambda source, halt: 35.0):
         yield tree, sent, fetches
+
+
+def test_astra_hears_both_sides_of_each_window_without_a_gemini_key(listening):
+    oneshot_spec.saved("budget", oneshot={"models": {"spec": {"model": oneshot.ASTRA, "effort": "high"}}})
+    heard = []
+
+    def ask(local, role, system, text, where, images, **kwargs):
+        assert role == "watch" and oneshot.role_config(role, local)["model"] == oneshot.ASTRA
+        assert "ORIGINAL" in text and "OUTPUT" in text and not images
+        heard.append([p.name for p in kwargs["audio"]])
+        answer = {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4), "findings": [{**LOST, "severity": "minor"}]}
+        return fenced("oneshot-listen", answer), {}, True
+
+    with patch.object(oneshot, "ask", ask), patch.object(translate, "setting", return_value=None), \
+            patch.object(oneshot_ear, "ask", side_effect=AssertionError("Gemini fallback")):
+        measure.measure("budget")
+    run = o()["measures"][-1]
+    assert run["status"] == "passed" and run["ear"]["model"] == oneshot.ASTRA and run["ear"]["minor"] == 2
+    assert heard == [["o-000.wav", "d-000.wav"], ["o-001.wav", "d-001.wav"]]
+
+
+def test_astra_retries_a_finding_past_the_end_of_a_short_window(tmp_path):
+    from test_oneshot_watch import store_at
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe are unavailable")
+    store, _ = store_at(tmp_path, {"build": {"model": oneshot.ASTRA, "effort": ""}})
+    output = tmp_path / "out.wav"
+    original = tmp_path / "original.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=2", str(output)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=66", str(original)], check=True)
+    (tmp_path / "heard.json").write_text('{"output":"out.wav"}', encoding="utf-8")
+    plan = {"listen": PLAN, "inputs": [{"id": "M1", "env": "INPUT"}]}
+    replies = [(fenced("oneshot-listen", {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4),
+                                          "findings": [{**LOST, "start": a, "end": b}]}), {}, True)
+               for a, b in [(24, 25), (1, 1.5)]]
+    with patch.object(oneshot, "ask", side_effect=replies) as ask:
+        result = oneshot_ear.hear(tmp_path, {}, plan, {}, tmp_path, threading.Event(), {}, original, store=store)
+    assert ask.call_count == 2
+    assert [(f["start"], f["end"]) for f in result["major"]] == [(64, 64.5)]
+
+
+@pytest.mark.parametrize("ext, length, expected", [
+    ("wav", 29.97, [29.97]), ("wav", 30, [30]), ("wav", 31, [30, 1]),
+    ("mp3", 29.97, [29.97]), ("mp3", 30, [30]), ("mp3", 30.01, [30, 0.01]),
+])
+def test_astra_only_evaluates_windows_with_playable_output(tmp_path, ext, length, expected):
+    from test_oneshot_watch import store_at
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe are unavailable")
+    store, _ = store_at(tmp_path, {"build": {"model": oneshot.ASTRA, "effort": ""}})
+    output = tmp_path / f"out.{ext}"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=duration={length}", str(output)], check=True)
+    (tmp_path / "heard.json").write_text(json.dumps({"output": output.name}), encoding="utf-8")
+    reply = fenced("oneshot-listen", {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4), "findings": []})
+    with patch.object(oneshot, "ask", return_value=(reply, {}, True)) as ask:
+        result = oneshot_ear.hear(tmp_path, {}, {"listen": {"what": "tone"}}, {}, tmp_path,
+                                  threading.Event(), {}, store=store)
+    assert result["windows"] == ask.call_count == len(expected)
+    assert len(list((tmp_path / "windows").glob("d-*.wav"))) == len(expected)
+    pairs = json.loads((tmp_path / "pairs.json").read_text(encoding="utf-8"))
+    assert [w["duration"] for w in pairs["windows"]] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("frames", [720000, 718895])
+def test_astra_preserves_the_end_cue_and_accepts_the_advertised_limit(tmp_path, frames):
+    from test_oneshot_watch import store_at
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg is unavailable")
+    store, _ = store_at(tmp_path, {"spec": {"model": oneshot.ASTRA, "effort": ""}})
+    cue = b"\x00\x20\x00\xe0" * 480
+    with wave.open(str(tmp_path / "out.wav"), "wb") as clip:
+        clip.setparams((1, 2, 24000, 0, "NONE", ""))
+        clip.writeframes(bytes(2 * frames - len(cue)) + cue)
+    (tmp_path / "heard.json").write_text('{"output":"out.wav"}', encoding="utf-8")
+
+    def respond(local, role, system, text, *args, audio, **kwargs):
+        with wave.open(str(audio[-1])) as clip:
+            assert clip.getnframes() == frames and clip.readframes(frames).endswith(cue)
+        end = float(text.split("from 0 to ")[1].split()[0])
+        assert end == frames / 24000
+        finding = {**LOST, "start": 29, "end": end, "severity": "minor"}
+        return fenced("oneshot-listen", {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4),
+                                         "findings": [finding]}), {}, True
+
+    with patch.object(oneshot, "ask", side_effect=respond) as ask:
+        result = oneshot_ear.hear(tmp_path, {}, {"listen": {"what": "cue"}}, {}, tmp_path,
+                                  threading.Event(), {}, store=store)
+    assert result["minor"] == ask.call_count == 1
+
+
+def test_astra_refusal_stops_listening_without_falling_back(tmp_path):
+    from test_oneshot_watch import store_at
+    store, state = store_at(tmp_path, {"evaluator": {"model": oneshot.ASTRA, "effort": ""}})
+    folder = windows_in(tmp_path, 2)
+    with patch.object(oneshot_ear, "prepared", return_value=True), \
+            patch.object(translate, "setting", side_effect=AssertionError("Gemini key")), \
+            patch.object(oneshot, "ask", side_effect=RuntimeError("unavailable-secret")) as ask, \
+            pytest.raises(oneshot_ear.Deaf, match=r"unavailable-\[KEY\]"):
+        oneshot_ear.hear(folder, {}, {"listen": PLAN}, {}, tmp_path, threading.Event(), {"secret": "[KEY]"}, store=store)
+    assert ask.call_count == 1 and not state.get("stopped") and not (folder / "ear.json").exists()
 
 
 def test_a_major_quoted_finding_fails_the_servers_measurement_and_leads_the_repair(listening):
@@ -265,7 +377,7 @@ def test_a_plan_with_clips_must_say_what_the_ear_hears(listening):
 def windows_in(folder, n):
     (folder / "listen").mkdir()
     (folder / "listen" / "a.mp3").write_bytes(b"ID3")
-    pairs = {"windows": [{"start": 30 * i, "original": "a.mp3", "output": "a.mp3"} for i in range(n)]}
+    pairs = {"windows": [{"start": 30 * i, "duration": 30, "original": "a.mp3", "output": "a.mp3"} for i in range(n)]}
     (folder / "listen" / "pairs.json").write_text(json.dumps(pairs), encoding="utf-8")
     (folder / "listen" / "heard.json").write_text(json.dumps({"output": "a.mp3", "speakers": [], "text": ""}),
                                                   encoding="utf-8")
@@ -278,7 +390,7 @@ def test_audio_masks_findings_before_storage_and_repair(tmp_path, monkeypatch):
     folder = windows_in(episode, 1)
     secret = "fake-private-value"
     monkeypatch.setattr(translate, "setting", lambda *args: "unit-key")
-    monkeypatch.setattr(oneshot_ear, "prepared", lambda *args: True)
+    monkeypatch.setattr(oneshot_ear, "prepared", lambda *args, pcm: True)
     monkeypatch.setattr(oneshot_ear, "ask", answered({**LOST, "output": secret, "heard": "x" * 295 + secret})[0])
     ear = oneshot_ear.hear(folder, {}, {"listen": PLAN}, {}, tmp_path, threading.Event(), {secret: "[K]"})
     assert ear["majors"] == 1 and ear["major"][0]["heard"].endswith("[K]")
@@ -365,7 +477,7 @@ def test_a_childs_error_keeps_its_whole_text_for_the_mask(tmp_path):
     failing = [sys.executable, "-c", f"import sys; sys.stderr.write({secret!r} + 'x' * 400); sys.exit(3)"]
     with pytest.raises(oneshot_ear.Deaf, match=secret):   # masked by `hear` before any cut
         oneshot_ear.ran(failing, threading.Event(), 60, "자식이 실패했다")
-    with patch.object(oneshot_ear, "prepared", lambda *a: oneshot_ear.ran(failing, threading.Event(), 60, "w")), \
+    with patch.object(oneshot_ear, "prepared", lambda *a, **kwargs: oneshot_ear.ran(failing, threading.Event(), 60, "w")), \
             patch.object(translate, "setting", lambda name: "k"), pytest.raises(oneshot_ear.Deaf) as caught:
         oneshot_ear.hear(tmp_path, {}, {}, {}, tmp_path, threading.Event(), {secret: "[KEY]"})
     assert secret not in str(caught.value) and "[KEY]" in str(caught.value)

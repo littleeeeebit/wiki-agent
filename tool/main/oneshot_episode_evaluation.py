@@ -102,6 +102,21 @@ def evaluate(repo, e, episode, record, kept, assets, metrics, env, halt, hide):
     rule = e["evaluation"]
     if rule["gate"] != "owner" and assets:
         spec, store = oneshot_spec.spec_of(repo), oneshot_spec.store(repo)
+
+        def listen():
+            heard = ear.hear(kept / "listen", spec, assets, env, store.folder / "listen-cache", halt, hide, store=store)
+            if halt.is_set():
+                return ""
+            if not heard:
+                raise ear.Deaf("음성 평가 결과를 받지 못했습니다")
+            episode["ear"] = watch.hidden(heard, hide)
+
+        # Astra needs the separate soundtrack windows before evaluating a silent video.
+        if "listen" in assets and "watch" in assets and "ear" not in episode \
+                and oneshot.role_config("watch", store)["model"] == oneshot.ASTRA:
+            listen()
+            if halt.is_set():
+                return ""
         if "watch" in assets:
             eye = watch.see(kept / "watch", spec, assets, store, halt, hide)
             if halt.is_set():
@@ -117,12 +132,9 @@ def evaluate(repo, e, episode, record, kept, assets, metrics, env, halt, hide):
                 if low:
                     return f"평가 기준 {minimum}점 미달 — " + ", ".join(low)
         if "listen" in assets and "ear" not in episode:
-            heard = ear.hear(kept / "listen", spec, assets, env, store.folder / "listen-cache", halt, hide)
+            listen()
             if halt.is_set():
                 return ""
-            if not heard:
-                raise ear.Deaf("음성 평가 결과를 받지 못했습니다")
-            episode["ear"] = watch.hidden(heard, hide)
         if (episode.get("ear") or {}).get("majors"):
             return ear.reason(episode["ear"])
     if rule["gate"] in ("owner", "ai_owner") and not halt.is_set():

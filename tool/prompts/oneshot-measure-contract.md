@@ -252,6 +252,9 @@ script drives, so the window shows what the script does.
    "criteria": ["<extra check>"]}`. `what` is required, non-empty, at most 500
    characters; `output` is required. Optional `criteria` has at most 12 non-empty
    entries of at most 300 characters each.
+   - Preserve the soundtrack when there is one. If sound is supplied separately,
+     start the `listen` output and the `watch` video at the same playback time
+     so the evaluator can compare visible actions with audible events.
    - For independent silent video scenarios, split each complete video into its
      own episode and list their IDs in `watch.episodes` in the same plan, for
      example `["packaged_food", "game"]`. Publish fresh video, reference and
