@@ -30,13 +30,16 @@ class Shots:
         ui_improve.shoot(self.browser, self.url, route, ui_improve.WIDTHS[0], None)
 
     def detect(self, route: dict) -> list[dict]:
-        from . import ui_improve
+        from . import refactor, ui_improve, ui_scan
 
         found = []
         for width in ui_improve.WIDTHS[:1] if route.get("size") else ui_improve.WIDTHS:
+            if self.w.halt.is_set():
+                raise refactor.Stop("cancelled")
             self.w.phase = f"detect {route['path']} {width}"
-            found += ui_improve.detected(self.path, self.url + route["path"], *ui_improve.viewport(route, width),
-                                         halt=self.w.halt)
+            with ui_improve.captured(self.browser, self.url, route, width, None):
+                found += ui_improve.detected(self.path, ui_scan.port(self.browser),
+                                             ui_improve.viewport(route, width)[0], halt=self.w.halt)
         return found
 
 

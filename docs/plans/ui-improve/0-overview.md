@@ -3,6 +3,31 @@
 What was decided with the owner is under "Decided with the owner"; the text
 follows those decisions.
 
+## Live diagnosis (2026-12-12)
+
+The preview and the eight-width diagnosis run the route's preparation in
+Playwright and keep that tab open for `impeccable detect --cdp`. A localhost
+DevTools port belongs to one temporary Chromium profile. An ambiguous tab
+fails the check. The diagnostic waits for fonts, image decoding and stable
+layout frames. A live event stream such as `/api/loops/events` can stay open.
+The route's `ready` script must wait for the actual control or data it needs.
+
+The preview saves the picture and the scan outcome separately per width.
+The person can inspect and select pictures as they arrive. A failed width
+shows its reason and can be retried with the same proposal. Resuming skips
+successful widths whose images still exist. Editing the proposal invalidates
+the preview. A missing scan still stops the full diagnosis before critique.
+The two preview widths can use separate Chromium instances when at least
+four logical CPUs and 4 GiB of free memory are available and CPU use is below
+70 percent. Playwright stays on its owner thread. Only detector processes
+run in parallel, with at most two per preview.
+
+The same project path and Git commit can reuse a previously tested proposal.
+The start card offers fresh discovery. Every preview still renders the app.
+The base worktree can reuse an intact `web/dist` for a recognized, fail-checked
+Vite build on a subsequent launch. Other commands run unchanged. The Windows
+engine can run directly from the npm cache after its pinned SHA-256 matches.
+
 ## HTML mockup architecture (2026-12-08)
 
 The owner compares designs and refines one before commissioning implementation.
@@ -83,7 +108,7 @@ Decided on 2026-12-03 and 2026-12-07. The mockups of each stage are the artifact
 | Depth | `polish` (다듬기), `recompose` (다시 짜기, the default) and `fresh` (처음부터), chosen per task; a depth never blends into another. The depth sets what is held. `polish` holds the screen's look (its palette, type scale and components) and changes only what the findings name; a polish that finds the composition wrong recommends a deeper run instead of making one. `recompose` holds only the colour palette: the composition, the type and the spacing may all change. `fresh` holds only the purpose line. A run recorded at `restyle` reads as `recompose`, one at `full` as `fresh` |
 | Purpose line | The identity turn writes, for each picked screen, one line of who comes there and what for. At `polish` it adds the look it holds, at `recompose` the palette; at `fresh` nothing else. Colours, sizes and faces are held only where the depth holds them |
 | What a candidate may change | Typography, spacing and whitespace; colour, contrast and surfaces; information hierarchy and layout; copy and the empty, error and loading states the screen already has logic for. Terms and consent text are never reworded |
-| Diagnosis evidence | `impeccable detect --json` against each running route, its version pinned, telemetry off (`DO_NOT_TRACK=1`); the screenshots come from the existing harness |
+| Diagnosis evidence | `impeccable detect --cdp <port> --json` on the prepared tab, its version pinned, telemetry off (`DO_NOT_TRACK=1`). The screenshots come from the existing harness |
 | Critic | The existing read-only critique turn (`oneshot_critique`): screenshots travel in the turn, the builder's reasoning does not. For each screen it first says whether the composition is wrong (what the screen leads with, and what it carries that its purpose does not need), then the findings. It runs before the depth is picked, so it judges every screen the same way and its fixes are not bound to the app's own faces and components; the depth decides how much of them a builder takes |
 | Kept check | Held by actions, implemented here. The diagnosis lists what a person can do on each screen (save a key, sign out, open a video), each tied to the elements that do it, found by a test id, a name, an href, an aria label or its text, never by its place among its kind. The identity turn marks each `keep`, `may hide` or `may drop`, and the person confirms the marks before candidates are built. A candidate fails only for an action marked `keep` that is no longer on the page, or one marked `may hide` that cannot be reached: a builder that folds an action names the control that opens it, and the check clicks that control and looks for the action there. Test ids and the elements the project's scripts or tests query are kept whatever the mark, and terms and consent links always stay. Wording may change. A failing candidate goes back to its builder with what it lost, as often as it takes. The API stays held by the project's own gate and tests; a test file a builder touched is put back before the commit |
 | Builder | A turn with read and edit tools and no shell, in the candidate's own worktree; the server commits what it leaves, starts the app, shoots and checks. Candidates are built one at a time |
@@ -134,8 +159,8 @@ pictures, each enlarged on a click; a screen whose script or page fails shows
 the error instead (a picture, stylesheet, script or font that fails to load
 names its address; the browser's own address-less echo of it is left out), and an
 app that does not start shows that for the list, so the command can be fixed
-there. `impeccable detect` loads the bare path,
-so for such a screen it judges the page before its script. The app runs from a detached worktree of the base commit with a
+there. Impeccable scans the prepared page through its local DevTools port.
+The app runs from a detached worktree of the base commit with a
 copy of the checkout's installed `node_modules`, so whatever the app writes
 there, a dev server's cache included, stays out of the checkout. Beside each tracked `Cargo.lock`, the worktree's
 `target` is handed on between worktrees: renamed in from this app's `raw/ui/cargo/` as the worktree is made and
