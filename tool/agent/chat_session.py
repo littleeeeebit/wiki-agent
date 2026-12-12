@@ -84,6 +84,7 @@ CODEX_ASKS = "\n\n" + (Path(__file__).resolve().parents[1] / "prompts" / "codex-
 
 BOOT_TIMEOUT = 120.0   # the first turn is slow: hooks, and loading
 TURN_TIMEOUT = 600.0
+_NEVER_POLLED = float("-inf")  # Older than any monotonic timestamp, including zero.
 FOLLOWUP_GRACE = 30.0   # an answer's wait for a follow-up with no task left running; one owed starts at once
 
 # What `app-server` answers `thread/resume` for a thread it cannot find
@@ -289,8 +290,7 @@ class ChatSession(AntigravitySession):
         self._boot_at = 0.0
         self.usage: dict = {}
         self.quota: list[dict] = []
-        self._quota_at = 0.0
-        self._quota_poll_at = 0.0
+        self._quota_at = self._quota_poll_at = _NEVER_POLLED
         self._quota_error = ""
         self._quota_lock = threading.Lock()
         self._compacting = False
@@ -849,21 +849,18 @@ class ChatSession(AntigravitySession):
         return None
 
     def reconfigure(self, model: str | None, effort: str | None, fast: bool | None = None) -> None:
-        """Change the model or the effort without losing the conversation.
+        """Apply startup settings on the next utterance.
 
-        Both are fixed at start-up, so the process has to start again — and
-        simply restarting it loses everything said so far. It reconnects with
-        `--resume`, carrying the current session id. The restart happens on
-        the next utterance: there is no reason to spin up a channel nobody is
-        going to ask anything.
+        The same provider resumes the conversation with the current session id.
+        A new provider starts fresh and polls its own limits on the next status request.
         """
 
         fast = self.fast if fast is None else fast
         if (model or None) == self.model and (effort or None) == self.effort and fast == self.fast:
             return
         if deepseek.provider(model) != deepseek.provider(self.model):
-            # Another provider's transcript and limits: neither carries, and the next status polls at once.
-            self.session_id, self.quota, self._quota_at, self._quota_poll_at, self._quota_error = None, [], 0.0, 0.0, ""
+            self.session_id, self.quota, self._quota_error = None, [], ""
+            self._quota_at = self._quota_poll_at = _NEVER_POLLED
             self.usage, self._resume, self._lost = {}, None, None
         self.model = model or None
         self.effort = effort or None
