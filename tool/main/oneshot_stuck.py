@@ -187,6 +187,21 @@ def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
                 queue_review(oneshot_spec.spec_of(repo), key, automatic=True)
 
 
+def maintenance_handoff(spec: dict) -> str:
+    from . import oneshot_codecopsd, update
+    from .oneshot_profile import turn_stage
+
+    o = spec["oneshot"]
+    stop = o["stopped"]
+    if stop["reason"] != "maintenance":
+        return ""
+    if oneshot_codecopsd.requested(spec):
+        return stop["detail"] + "\n\n" + oneshot_codecopsd.verify(spec)
+    if update.STARTED and update.STARTED == stop.get("server"):
+        raise HTTPException(409, "이 서버에서 필요한 기능이 확인되지 않았습니다. 유지보수 변경을 적용한 뒤 재개하세요.")
+    return stop.get("detail", "") if turn_stage(o) == "build" else ""
+
+
 def approved_measurement_restart(spec: dict) -> bool:
     """Only the accepted maintenance change for this failed measurement can discard its resume point."""
     o = spec["oneshot"]
