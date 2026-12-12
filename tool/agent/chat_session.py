@@ -1082,6 +1082,7 @@ class ChatSession(AntigravitySession):
         notified = set()
         followups = 0
         foreground_result_seen = False
+        web_calls = set()
         replay_human, held, expired = None, None, False   # held: an answer kept back for follow-ups
         # The CLI continues past a response its safeguards stopped and ends the
         # turn with an ordinary result, so the refusal is only seen here.
@@ -1131,6 +1132,15 @@ class ChatSession(AntigravitySession):
                 self.close()
                 yield Event("error", f"프로세스가 닫혔다. {err}".strip())
                 return
+
+            if (self.app and ev.get("method") == "item/completed") or (
+                    self.is_codex and not self.app and kind == "item.completed"):
+                item = ((ev.get("params") or {}) if self.app else ev).get("item") or {}
+                if item.get("type") in ("webSearch", "web_search"):
+                    ok = item.get("status", "completed") == "completed" and not item.get("error")
+                    yield Event("tool", "웹 작업 완료" if ok else "웹 작업 실패",
+                                {"tool": "tool_result", "web_success": ok, "error": not ok})
+                    continue
 
             if self.app:
                 method, params = ev.get("method"), ev.get("params") or {}
@@ -1376,7 +1386,8 @@ class ChatSession(AntigravitySession):
                     yield Event("progress", progress)
                 for block in blocks:
                     if block.get("type") == "tool_use":
-                        # `tool` names it: whether a web search ran is read from here (`planning`). A file edit carries its `diff`.
+                        if block.get("name") in WEB_TOOLS and block.get("id"):
+                            web_calls.add(block["id"])
                         yield Event("tool", _tool_brief(block), _tool_meta(block))
 
             elif kind == "system" and ev.get("subtype") == "hook_response":
@@ -1406,8 +1417,13 @@ class ChatSession(AntigravitySession):
                             content = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
                         if self.results is not None:
                             self.results.append(str(content))
-                        yield Event("tool", str(content)[:4000],
-                                    {"tool": "tool_result", "tool_use_id": block.get("tool_use_id"), **_result_meta(ev)})
+                        call = block.get("tool_use_id")
+                        meta = {"tool": "tool_result", "tool_use_id": call, **_result_meta(ev)}
+                        if call in web_calls:
+                            web_calls.remove(call)
+                            meta["error"] = bool(block.get("is_error"))
+                            meta["web_success"] = not meta["error"]
+                        yield Event("tool", str(content)[:4000], meta)
 
             elif kind == "result":
                 # The pieces belong to this result alone: the settle check, a held answer and `done` read it whole.

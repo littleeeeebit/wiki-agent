@@ -48,8 +48,6 @@ VERSION = 1
 # Read, search and fetch; no `Bash`, which writes, and no edit tool.
 PLANNER_TOOLS = "Read,Glob,Grep,WebSearch,WebFetch"
 REVISER_TOOLS = "Read,Glob,Grep"
-# How each host names a web search or fetch in its tool events.
-WEB = {"WebSearch", "WebFetch", "webSearch", "web_search"}
 # The phases a worker runs; a restart turns each into `stopped`.
 RUNNING = ("collect", "research", "outline", "stages", "validate", "publish")
 MAX_STAGES = 10
@@ -577,11 +575,12 @@ def consume(path: Path, run: work.Run, text: str) -> tuple[str, str, dict, int, 
         for ev in run.chat.say(text, run.halt):
             if ev.kind == "tool":
                 tools += 1
-                if (ev.meta or {}).get("tool") in WEB:
-                    if ev.meta.get("error"):
-                        web_failed = True
-                    else:
+                info = ev.meta or {}
+                if "web_success" in info:
+                    if info["web_success"] is True and not info.get("error"):
                         web += 1
+                    else:
+                        web_failed = True
             elif ev.kind == "done":
                 final, meta = ev.text, dict(ev.meta)
                 if meta.pop("error", False):

@@ -88,11 +88,11 @@ export function Review(props: Props) {
       </div>}
       {fault && <p role="alert" className="w-full text-[12.5px] text-destructive">{fault}</p>}
     </header>
-    <div className="min-h-0 flex-1"><ReviewBody {...props} /></div>
+    <div className="min-h-0 flex-1"><ReviewBody {...props} saving={saving} /></div>
   </section>
 }
 
-function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options }: Props) {
+function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, saving }: Props & { saving: boolean }) {
   const [research, setResearch] = useState<Choice>()
   const [working, setWorking] = useState('')
   const [fault, setFault] = useState('')
@@ -143,6 +143,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
   const needsRuling = recovering?.phase === 'exhausted'
   const canSwitch = recovering && !needsRuling && recovering.active?.status !== 'researched'
   const project = settings?.research_models?.[spec.repo]
+  const waitingForProject = saving && canSwitch && !(research ?? spec.research_model)?.model
   const suggested = recovering?.active?.researcher && ['quota', 'host', 'web_unavailable'].includes(recovering.phase)
     ? alternative(options, recovering.active.researcher.model) : undefined
   const cloud = spec.implementation_environment === 'claude-cloud'
@@ -216,7 +217,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
                     : '그 발견에 정한 것 — 다음 라운드 지시에 들어간다'}
                   className="w-full rounded-md border border-border bg-background px-2 py-1 text-[13.5px]" />
               )}
-              <Btn tone="primary" disabled={!!working || ((reason === '반론' || analysis || needsRuling) && !note.trim())
+              <Btn tone="primary" disabled={!!working || waitingForProject || ((reason === '반론' || analysis || needsRuling) && !note.trim())
                   || (needsLimits && !limitsOk(limits))}
                 onClick={() => act('resume', () => api.resumeSpec(spec, note.trim(),
                   needsLimits ? parsedLimits(limits) : undefined, canSwitch ? undefined : choice, canSwitch ? research : undefined))}>

@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.chat_events import Event
+from agent.chat_session import ChatSession
 from main import loop, recovery, specs, work
 from test_loop import (CLEANED, GATE, Reviewer, allow, commit, denied, fixed, git, meta, pr_spec, template,  # noqa: F401
                        waited, world)
@@ -305,18 +306,45 @@ def test_two_cycles_then_the_person_decides(world):
     assert not Host.made, "no third cycle"
 
 
-def test_format_retry_repeats_the_full_request_and_needs_its_own_web_evidence(world):
+@pytest.mark.parametrize("provider", ["claude", "codex", "exec"])
+@pytest.mark.parametrize("outcome", ["failed", "unfinished", "completed"])
+def test_format_retry_repeats_the_full_request_and_needs_its_own_web_evidence(world, provider, outcome):
     lp, spec = correcting(world, "retry-context", {})
     spec["author"] = {"model": "sonnet", "effort": ""}
-    Host.replies = ["no block", (researched(), {"error": True}, {"in": 1, "out": 1})]
+    session = ChatSession(Path(spec["worktree"]), model="sonnet" if provider == "claude" else "codex:astra",
+                          isolated=provider == "exec")
+    send = session._events.put
+    if provider == "claude":
+        send({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "search",
+                                                           "name": "WebSearch", "input": {"query": "paths"}}]}})
+        send({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "other",
+                                                      "content": "unrelated"}]}})
+        if outcome != "unfinished":
+            send({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "search",
+                                                          "is_error": outcome == "failed", "content": outcome}]}})
+    else:
+        for phase in ["started"] if outcome == "unfinished" else ["started", "completed"]:
+            item = {"id": "search", "type": "webSearch" if session.app else "web_search", "query": "paths"}
+            if phase == "completed" and outcome == "failed":
+                item["status"] = "failed"
+            send({"method": "item/" + phase, "params": {"item": item}} if session.app else
+                 {"type": "item." + phase, "item": item})
+    send({"type": "__closed__"})
+    events = [event for event in session._drain() if event.kind == "tool"]
+    Host.replies = ["no block", (researched(), events, {"in": 1, "out": 1})]
     got, stopped = prepared(lp, spec)
     first, retry = Host.made
     assert first.closed and retry.closed and first.id != retry.id
     assert retry.heard[0].startswith(first.heard[0]) and "Your answer could not be read" in retry.heard[0]
     assert "Round 4" in retry.heard[0] and spec["goal"] in retry.heard[0]
-    assert not got and "모두 실패" in stopped["stopped"]["detail"]
     assert stopped["recovery"]["F1"]["spent"]["calls"] == 2
-    assert not (Path(spec["worktree"]) / recovery.page_of(spec, "F1", 1)).exists()
+    page = Path(spec["worktree"]) / recovery.page_of(spec, "F1", 1)
+    if outcome == "completed":
+        assert got and page.is_file()
+    else:
+        assert not got and stopped["recovery"]["F1"]["phase"] == "web_unavailable" and not page.exists()
+        if outcome == "failed":
+            assert "모두 실패" in stopped["stopped"]["detail"]
 
 
 def test_quota_stops_once_then_only_the_researcher_switches_on_resume(world):

@@ -126,19 +126,21 @@ def check_task_models(page, base, spec):
         page.get_by_role("button", name="계속", exact=True).click()
     assert resumes[1]["born"] == 2 and resumes[1]["cell"]["model"] == ""
     # A quota stop on the researcher leaves the worker and reviewer alone.
-    saved = []
-
-    def project_model(route):
-        body = route.request.post_data_json
-        saved.append(body)
-        route.fulfill(json={"rounds": 3, "concurrent": 1, "research_models": {"fixture": body["research_model"]}})
-
-    page.route("**/api/loop/settings", project_model)
+    pending = []
+    page.route("**/api/loop/settings", lambda route: pending.append(route))
     project = page.get_by_role("group", name="프로젝트 재조사 모델")
     project.get_by_role("combobox").first.click()
-    page.get_by_role("option", name="sonnet", exact=True).click()
+    with page.expect_request("**/api/loop/settings"):
+        page.get_by_role("option", name="sonnet", exact=True).click()
+    inherit = page.get_by_role("button", name="계속", exact=True)
+    expect(inherit).to_be_disabled(timeout=1500)
+    inherit.evaluate("button => button.click()")
+    route, = pending
+    body = route.request.post_data_json
+    assert body["repo"] == "fixture" and body["research_model"]["model"] == "sonnet"
+    route.fulfill(json={"rounds": 3, "concurrent": 1, "research_models": {"fixture": body["research_model"]}})
     expect(project.get_by_role("combobox").first).to_contain_text("sonnet")
-    assert saved[-1]["repo"] == "fixture" and saved[-1]["research_model"]["model"] == "sonnet"
+    expect(inherit).to_be_enabled()
     task = page.get_by_role("group", name="이 작업의 재조사 모델")
     expect(task.get_by_role("combobox").first).to_contain_text("프로젝트 기본 · sonnet")
     task.get_by_role("button", name="다른 제공자 추천 · codex:fixture-fast").click()
