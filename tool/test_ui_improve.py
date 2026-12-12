@@ -485,6 +485,26 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         for bad in ({**profile, "routes": []}, {**profile, "screens": ["Nope"]}, {**profile, "screens": []},
                     {**profile, "screens": ["Home", "Home"]}):
             assert web.put("/api/ui/runs/run-0001/profile", json=bad).status_code == 400
+        endpoint = "/api/ui/runs/run-0001/profile"
+        assert web.put(endpoint, json=profile).status_code == 409
+        folder = ui_improve.folder_of(repo.name, "run-0001") / "previews"
+        folder.mkdir(parents=True)
+        cards = []
+        for n, route in enumerate(routes, 1):
+            parts = {}
+            for width in ui_improve.SEEN:
+                image = folder / f"{n}-{width}.png"
+                image.write_bytes(b"photo")
+                parts[str(width)] = {"picture": str(image), "done": True}
+            cards.append({"name": route["name"], "parts": parts})
+        cards[-1]["fault"] = "failed"
+        ui_improve.update(repo.name, "run-0001", proposed=ui_improve.profile_shape(profile),
+                          base="abc", preview_base="abc", previews={"screens": cards})
+        for change in ({"screens": ["Help"]}, {"command": "other"}, {"routes": routes[::-1]}):
+            assert web.put(endpoint, json={**profile, **change}).status_code == 409
+        (folder / "1-375.png").unlink()
+        assert web.put(endpoint, json=profile).status_code == 409
+        (folder / "1-375.png").write_bytes(b"photo")
         done = web.put("/api/ui/runs/run-0001/profile", json={**profile, "depth": "polish"}).json()   # a page from before
         assert done["phase"] == "shoot" and done["profile"]["routes"] == routes and launch.call_count == 2
         # Several screens, in the order picked: each candidate changes them together. The depth is asked after the

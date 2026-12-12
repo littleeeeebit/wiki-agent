@@ -11,12 +11,28 @@ DevTools port belongs to one temporary Chromium profile. An ambiguous tab
 fails the check. The diagnostic waits for fonts, image decoding and stable
 layout frames. A live event stream such as `/api/loops/events` can stay open.
 The route's `ready` script must wait for the actual control or data it needs.
+The driver allows 15 seconds, extended to 45 only with same-origin fetch or
+XHR requests still pending. An open event stream earns no extension. A failed
+request together with a visible alert can end the wait early. Diagnostics
+include the method, path and status, omitting the URL query and response body.
+
+Preview, diagnosis and live candidates set `WIKI_ROOT` to their own checkout
+and both wiki data and user homes to the temporary app directory. This keeps
+the graph generator and map API on the same file. For wiki-agent itself,
+the temporary work logs contain example completed, failed, stopped and
+interrupted executions. No history is copied from the owner's data.
 
 The preview saves the picture and the scan outcome separately per width.
 The person can inspect and select pictures as they arrive. A failed width
 shows its reason and can be retried with the same proposal. Resuming skips
 successful widths whose images still exist. Editing the proposal invalidates
-the preview. A missing scan still stops the full diagnosis before critique.
+the preview. Confirmation requires completed previews with pictures and scans
+for every selected width. Unselected failures do not block confirmation.
+The full diagnosis records each capture and then its scan. On resume it
+reuses a completed width only if the checkout, base, profile, selection,
+viewport settings and detector still match and both the PNG and the saved
+findings and kept record pass their hash checks. Older PNGs without these
+records are measured again. Critique waits for all selected widths.
 The two preview widths can use separate Chromium instances when at least
 four logical CPUs and 4 GiB of free memory are available and CPU use is below
 70 percent. Playwright stays on its owner thread. Only detector processes

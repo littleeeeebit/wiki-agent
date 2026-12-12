@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import os
 import threading
 from urllib.request import urlopen
 from unittest.mock import Mock, patch
@@ -166,6 +167,65 @@ def test_relaunch_skips_only_the_proven_build(survey, monkeypatch, tmp_path):
                 assert server.call_args.args[1] == expected
 
 
+def test_self_preview_scopes_the_graph_and_populates_only_temporary_suite_logs(tmp_path, monkeypatch):
+    from main import suite
+
+    repo, data = tmp_path / "checkout", tmp_path / "data"
+    (repo / "tool/main").mkdir(parents=True)
+    (repo / "tool/main/suite.py").touch()
+    (repo / "tool/graph.py").touch()
+    monkeypatch.setenv("WIKI_ROOT", "original")
+    with patch.object(ui.oneshot_look, "served") as serve:
+        ui_scan.application(repo, "start", data, lambda: False)
+    env = serve.call_args.args[-1]
+    assert os.environ["WIKI_ROOT"] == "original" and env["WIKI_ROOT"] == str(repo.resolve())
+    assert env["WIKI_DATA_HOME"] == env["WIKI_USER_HOME"] == str(data.resolve())
+    root = data / "raw/work"
+    rows = [r for f in (root / repo.name).glob("*.jsonl")
+            for r in suite.transcript("work", f.stem, suite.records(f, root))]
+    assert {r["status"] for r in rows} == {"completed", "failed", "stopped", "interrupted"}
+    assert not (repo / "raw").exists()
+
+
+def test_diagnosis_resume_reuses_only_complete_unchanged_pairs(survey, monkeypatch):
+    w, record = survey
+    monkeypatch.setattr(ui, "checkout", lambda *_: w.repo)
+    monkeypatch.setattr(ui, "launched", lambda *_: contextlib.nullcontext((Mock(), "http://local")))
+    monkeypatch.setattr(ui_scan, "port", lambda _: 1)
+    monkeypatch.setattr(ui, "WIDTHS", (320, 1280))
+    calls = []
+
+    @contextlib.contextmanager
+    def capture(browser, url, route, width, picture, reach):
+        calls.append((route["name"], width))
+        picture.write_bytes(b"png")
+        yield {"text": [route["name"]]}, [], width == 320
+
+    monkeypatch.setattr(ui, "captured", capture)
+    run = w.note(profile=record["proposed"], phase="shoot")
+    with patch.object(ui, "detected", side_effect=[[], [], [], refactor.Stop("detect", "timeout")]):
+        with pytest.raises(refactor.Stop):
+            ui.shot(w, run)
+    run = ui.load(w.repo.name, w.rid)
+    assert run["phase"] == "shoot" and run["diagnosis"]["Dialog"]["1280"]["fault"] == "timeout"
+    assert run["diagnosis"]["Home"]["320"]["done"]
+    monkeypatch.setattr(ui, "detected", lambda *a, **kw: [])
+    calls.clear()
+    result = ui.shot(w, run)
+    assert calls == [("Dialog", 1280)]
+    assert result["phase"] == "critique" and result["screens"][0]["findings"][0]["widths"] == [320]
+    folder = ui.folder_of(w.repo.name, w.rid)
+    assert json.loads((folder / "kept.json").read_text(encoding="utf-8"))["Home"]["320"]["text"] == ["Home"]
+    (folder / "shots/1-320.png").unlink()
+    (folder / "shots/2-320.json").write_bytes(b"bad")
+    calls.clear()
+    ui.shot(w, result)
+    assert calls == [("Home", 320), ("Dialog", 320)]
+    calls.clear()
+    ui.shot(w, {**result, "base": "changed"})
+    assert len(calls) == 4
+
+
 def test_scan_sees_the_prepared_tab_while_the_feed_remains_open(survey, monkeypatch, tmp_path):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -208,5 +268,42 @@ def test_scan_sees_the_prepared_tab_while_the_feed_remains_open(survey, monkeypa
             assert not browser.contexts
         finally:
             release.set()
+            browser.close()
+            server.shutdown()
+
+
+def test_ready_waits_for_data_and_reports_an_alert_without_query_values(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from playwright.sync_api import sync_playwright
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/slow":
+                threading.Event().wait(1.5)
+            self.send_response(404 if self.path.startswith("/api/") else 200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<main>Loaded</main>")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, sync_playwright() as p:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = p.chromium.launch()
+        url = f"http://127.0.0.1:{server.server_port}"
+        route = {"name": "Map", "path": "/"}
+        try:
+            monkeypatch.setattr(ui, "READY_MS", 1000)
+            script = "await fetch('/api/optional'); await fetch('/slow')"
+            _, errors, _ = ui.shoot(browser, url, {**route, "ready": script}, 375, None)
+            assert not errors
+            monkeypatch.setattr(ui, "READY_MS", 5000)
+            script = """await fetch('/api/graph?token=private');
+                document.body.innerHTML = '<p role="alert">Graph unavailable password=private</p>';
+                await new Promise(() => {})"""
+            with pytest.raises(refactor.Stop) as stop:
+                ui.shoot(browser, url, {**route, "ready": script}, 375, None)
+            detail = stop.value.detail
+            assert "GET /api/graph (404)" in detail.splitlines()[0] and "Graph unavailable" in detail
+            assert "private" not in detail and "끝나지 않았다" not in detail
+        finally:
             browser.close()
             server.shutdown()

@@ -333,6 +333,22 @@ def main():
         expect(group.get_by_role("checkbox")).not_to_be_checked()
         expect(group.get_by_text("✓ 자동 검사 통과")).to_have_count(0)
         expect(group.get_by_text("375px · 촬영 실패", exact=False)).to_be_visible()
+        group.get_by_role("checkbox").check()
+        confirm = page.get_by_role("button", name="선택한 1개 진단 →")
+        expect(confirm).to_be_disabled()
+        card.update(fault="", pictures={"1920": "preview.png", "375": "preview.png"},
+                    parts={"1920": {"done": True}, "375": {"done": True}})
+        load()
+        expect(confirm).to_be_enabled()
+        page.get_by_text("실행 명령과 화면 목록 고치기").click()
+        page.locator("#repair-fixture-command").fill("changed")
+        expect(confirm).to_be_disabled()
+        run.update(state="stopped", phase="shoot", diagnosis={"Library": {
+            "320": {"done": True}, "375": {"fault": "GET /api/graph (404)"}}})
+        load()
+        expect(page.get_by_text("375px · 촬영 실패 — GET /api/graph (404)")).to_be_visible()
+        expect(page.get_by_role("button", name="재개", exact=True)).to_be_visible()
+        run.pop("diagnosis")
         run.pop("live")
         fault = "Ready failed: " + "x" * 500 + "\n" + "\n".join(problems)
         assert len(fault) > 2000
