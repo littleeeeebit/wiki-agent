@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from playwright.sync_api import expect, sync_playwright
 import uvicorn
 from browser_fixture import start
+from task_models import check_task_models
 
 from mobile_browser import ROOT, app, fixture, mobile
 from main import architecture, loop, work
@@ -311,100 +312,7 @@ def main():
                 page.get_by_role("option", name="codex:fixture-fast", exact=True).click()
                 assert agent.get_by_label("선택한 작업 모델", exact=True).inner_text() == "codex:fixture-fast"
                 assert agent.get_by_role("textbox").is_disabled()
-            # Whatever empty agent pane the model is picked in — a spec card not started, or a
-            # selection whose task is gone (the hidden primary checkout a started card lands on) —
-            # it is what any card's start sends; reopening a task keeps the task's own model.
-            started = []
-            draft = {**spec, "id": "draft-task", "state": "정리됨", "worktree": None, "report": []}
-            survey_roles ={"survey": {"model": "opus", "effort": ""}, "worker": {"model": "sonnet", "effort": ""}, "reviewer": {"model": "opus", "effort": ""}}
-            cards = [draft, {**draft, "id": "draft-refactor", "refactor": {"mode": "preserve", "survey": "abcd1234", "roles": survey_roles}},   # starts on its fixed worker
-                     {**spec, "id": "existing-task", "state": "PR #9", "pr": {"number": 9}, "worktree": None,
-                      "branch": "existing-task", "cell": {"model": "sonnet", "effort": "", "fast": False},
-                      "gating": {"kind": "final", "since": time.time() - 200, "eta": {"total": 600, "low": 300, "high": 900}}}]
-            rows = [{"path": "fixture-task", "name": "fixture-task", "branch": "fixture", "dirty": False,
-                     "primary": True, "merged": False, "live": False, "busy": False}]
-            page.route("**/api/worktrees", lambda route: route.fulfill(json={"project": "fixture", "repo": "fixture", "rows": rows}))
-            page.route("**/api/specs", lambda route: route.fulfill(json={"project": "fixture", "specs": cards}))
-            page.route("**/api/log/next*", lambda route: route.fulfill(json=[
-                {"role": "assistant", "text": "Synthetic specification",
-                 "blocks": [{"name": "spec", "id": card["id"]} for card in cards]}]))
-            page.route("**/api/specs/*/start", lambda route: (
-                started.append((route.request.url.split("/")[-2], route.request.post_data_json)),
-                route.fulfill(json={"path": "fixture-task", "turn": "t"})))
-            def checkout(route):
-                # Reopening checks the PR's branch out: from here the task has a worktree row.
-                started.append((route.request.url.split("/")[-2], None))
-                cards[2]["worktree"] = "existing-wt"
-                rows.append({**rows[0], "path": "existing-wt", "name": "existing-wt", "branch": "existing-task", "primary": False})
-                route.fulfill(json={"path": "existing-wt"})
-            page.route("**/api/specs/*/checkout", checkout)
-            # The checkout's history ran on Codex; that is no pick for the next start. Its last
-            # question cannot be answered from a pane with no worktree.
-            asked = '```choices\n{"question": "Continue old task?", "options": [{"label": "Continue"}]}\n```'
-            page.route("**/api/work/log*", lambda route: route.fulfill(json={
-                "rows": [{"role": "assistant", "text": f"Old turn\n\n{asked}", "model": "codex:fixture-fast",
-                          "steps": [{"kind": "tool", "text": "Edit · a.py", "diff": " a\n-b\n+B"}]}],
-                "session_id": "fixture", "busy": False, "running": None, "rules": [], "queued": None}))
-            page.set_viewport_size({"width": 1440, "height": 900})
-            page.goto(base)
-            agent = page.get_by_label("에이전트 세션", exact=True)
-            first, last = (page.get_by_role("button", name="시작 ▸", exact=True).first,
-                           page.get_by_role("button", name="시작 ▸", exact=True).last)
-
-            def pick(model):
-                agent.get_by_text("명세에서 [시작]을", exact=False).wait_for()
-                agent.get_by_role("combobox").first.click()
-                page.get_by_role("option", name=model, exact=True).click()
-
-            def press(button):
-                button.click()
-                count = len(started)
-                for _ in range(50):
-                    if len(started) > count:
-                        break
-                    page.wait_for_timeout(100)
-
-            # Nothing picked yet: the empty pane shows what [시작] would send, not a past turn's
-            # model on the stale primary checkout, nor a selected PR's own model.
-            page.get_by_role("navigation", name="초점", exact=True).get_by_role("button", name="다음 작업", exact=True).click()
-            press(first)
-            agent.get_by_text("Old turn", exact=True).wait_for()
-            # A file edit shows what it takes out in red and what it puts in in green, as it streams.
-            edit = agent.get_by_label("Edit · a.py 변경", exact=True)
-            expect(edit.locator("div.text-del")).to_have_text("-b")
-            expect(edit.locator("div.text-add")).to_have_text("+B")
-            # A running final gate keeps its time left whole on the rail, and takes the state's place in the header.
-            gate = page.locator('nav[aria-label="작업"] .task-state.text-primary')
-            expect(gate).to_contain_text("남음 (")
-            assert gate.evaluate("e => e.scrollWidth <= e.clientWidth"), gate.inner_text()
-            agent.get_by_text("Continue old task?", exact=False).first.wait_for()
-            assert agent.get_by_label("선택한 작업 모델", exact=True).inner_text() == "Claude 기본"
-            assert agent.locator('[data-question-pending="true"]').count() == 0
-            page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="existing-task").click()
-            agent.get_by_text("명세에서 [시작]을", exact=False).wait_for()
-            expect(page.locator('section.task-pane header [role="status"]')).to_contain_text("최종 게이트")
-            assert agent.get_by_label("선택한 작업 모델", exact=True).inner_text() != "sonnet"
-            page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="draft-task").click()
-            pick("codex:fixture-fast")
-            page.get_by_role("navigation", name="초점", exact=True).get_by_role("button", name="다음 작업", exact=True).click()
-            press(last)
-            press(first)
-            pick("opus")
-            press(last)
-            # A started PR not checked out shows the same empty pane.
-            page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="existing-task").click()
-            pick("codex:fixture-standard")
-            press(last)
-            press(page.get_by_role("button", name="브랜치 열기", exact=True))
-            assert [(sid, body and body["model"]) for sid, body in started] == [
-                ("draft-task", ""), ("draft-refactor", "sonnet"), ("draft-task", "codex:fixture-fast"),
-                ("draft-refactor", "sonnet"), ("draft-refactor", "sonnet"), ("existing-task", None)], started
-            expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("sonnet")
-            page.unroute("**/api/specs/*/start")
-            page.unroute("**/api/specs/*/checkout")
-            page.unroute("**/api/work/log*")
-            page.unroute("**/api/log/next*")
-            page.unroute("**/api/worktrees")
+            check_task_models(page, base, spec)
             page.unroute("**/api/specs")
             page.set_viewport_size({"width": 1440, "height": 900})
             page.goto(base)

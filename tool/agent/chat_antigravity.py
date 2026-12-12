@@ -372,7 +372,9 @@ class AntigravitySession:
                             except OSError:
                                 pass
                         final = current
-                        completed = not refused and bool(final.strip())
+                        # ACP can end the turn normally with only a quota notice.
+                        quota = final.strip().startswith("⚠ Individual quota reached.")
+                        completed = not refused and not quota and bool(final.strip())
                         if completed and self.write and not self.isolated and (self.repo / ".git").exists():
                             hook_ev, _ = self._agy_hook("Stop", "sync.py",
                                                         ["--project", str(self.repo), "--quiet"], timeout=30)
@@ -384,6 +386,7 @@ class AntigravitySession:
                             "model": reported_model,
                             "error": not completed,
                             "refused": refused,
+                            **({"quota_exhausted": True} if quota else {}),
                             **({"cut": True} if cut else {}),
                             **({"tokens": used} if has_usage else {}),
                         })

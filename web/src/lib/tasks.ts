@@ -135,7 +135,7 @@ export function elsewhere(loops: LoopRow[], turns: TurnRow[], repo: string,
       const state = shownState(l.state, !!turn)
       return {
         key: `loop:${l.repo}/${l.id}`, turn: turn?.turn,
-        path: l.worktree!, repo: l.repo, spec: { repo: l.repo, id: l.id } as TurnRow['spec'],
+        path: l.worktree!, repo: l.repo, spec: { repo: l.repo, id: l.id, born: l.born },
         name: l.id, pr: l.pr, round: l.round, phase: phase(state), busy: !!turn,
         cell: turn?.cell ?? l.cell ?? undefined,
         waiting: (held && l.waiting) || asks > 0,

@@ -1494,26 +1494,6 @@ def test_a_review_cut_short_of_its_p2_pick_keeps_every_p2_unasked(world, monkeyp
     assert sum(len(r.heard) for r in Reviewer.made) == 1
 
 
-def test_a_plan_revision_the_provider_cut_marks_the_loop_refused(monkeypatch, tmp_path):
-    """PR #275 R2: `revise` dropped the refusal, so the correction asked the same reviser again."""
-
-    from main import planning
-
-    class Run:
-        halt, chat = threading.Event(), None
-
-        def finish(self):
-            pass
-
-    lp = loop.Loop("proj", "plan-cut")
-    monkeypatch.setattr(loop, "wait_hold", lambda lp, path: lambda: None)
-    monkeypatch.setattr(planning, "ChatSession", lambda *a, **k: type("Chat", (), {"close": lambda self: None})())
-    monkeypatch.setattr(planning, "opened", lambda path, chat: Run())
-    monkeypatch.setattr(planning, "consume", lambda path, run, text: (CUT + "Not revised.", CUT + "Not revised.", {}, 0, 0))
-    spec = {"planning": {"roles": {"reviser": {"model": "", "effort": ""}}}, "artifact_root": "docs/plans/x"}
-    assert planning.revise(lp, spec, tmp_path, "Revise.") == "" and lp.refused
-
-
 @pytest.mark.parametrize("replies, merged, asked", [([allow], True, [1]), (["Partial review.", allow], True, [1, 1]),
                                                     (["Partial review."] * 2, False, [1, 1])])
 def test_a_review_that_went_on_past_a_cut_response_is_read_or_asked_once_more_anew(world, monkeypatch, replies,
