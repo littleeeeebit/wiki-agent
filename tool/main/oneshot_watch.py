@@ -364,7 +364,7 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
                 return {}
             frames = folder / f"frames-{len(results):04d}"
             audio = None
-            separate = folder.parent / "listen" / "windows" / f"d-{len(results):03d}.mp3"
+            separate = folder.parent / "listen" / "windows" / f"d-{len(results):03d}.wav"
             if embedded or (chosen == oneshot.ASTRA and oneshot_ear.hears(plan) and plain(separate)):
                 audio = soundtrack(source if embedded else separate, w["start"] if embedded else 0, w, halt)
                 if audio is None:

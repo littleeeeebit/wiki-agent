@@ -104,7 +104,7 @@ def test_astra_reads_the_actual_soundtrack_with_the_frames_without_gemini(tmp_pa
     plan = {"watch": PLAN}
     if sound == "separate":
         plan["listen"] = {"what": "soundtrack"}
-        clip = tmp_path / "listen/windows/d-000.mp3"
+        clip = tmp_path / "listen/windows/d-000.wav"
         clip.parent.mkdir(parents=True)
         eye.ran([eye.binary("ffmpeg"), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=duration=10",
                  str(clip)], halt)

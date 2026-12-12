@@ -17,7 +17,10 @@ With automatic loop evaluation, selecting `codex:gpt-6.3-astra` for the build or
 specification routes both ordinary and per-episode listening to Astra. An explicit
 loop evaluator takes precedence. Only Astra replaces Gemini for listening.
 A fresh read-only Codex app-server turn receives the original (when available)
-and output as ordered `localAudio` attachments. A failed turn stops measurement
+and output as ordered `localAudio` attachments. Astra receives 24 kHz mono PCM
+WAV windows, up to 30 seconds each. The output sample count sets the time limit
+for each verdict so encoder padding cannot move a cue into another window.
+A failed turn stops measurement
 without sending the recording to Gemini. See [video and sound](25-the-agent-watches.md#video-and-sound).
 
 ## Why this step exists

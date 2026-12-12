@@ -95,9 +95,9 @@ if eid == "live":
         measure.give("budget", f"M{i+3}", measure.Value(value=f"https://example.test/{eid}",
                      head=o()["built_head"], env=f"BUDGET_ORIGINAL_{i}", kind="text"))
     cuts = []
-    def cut(source, prefix, start, halt, length=None):
+    def cut(source, prefix, start, halt, length=None, *, pcm=False):
         cuts.append((source.read_bytes(), start))
-        return windows(1, 1)(source, prefix, start, halt, length)
+        return windows(1, 1)(source, prefix, start, halt, length, pcm=pcm)
     class Capture:
         def __init__(self, url, folder, halt):
             self.broadcast = "live-broadcast"
@@ -134,10 +134,15 @@ if eid == "live":
 def windows(n_output, n_original):
     """ffmpeg's stand-in: the output cuts into `n_output` windows, the original into `n_original`."""
 
-    def cut(source, prefix, start, halt, length=None):
+    def cut(source, prefix, start, halt, length=None, *, pcm=False):
         prefix.parent.mkdir(exist_ok=True)
         for i in range(n_output if prefix.name == "d" else n_original):
-            prefix.with_name(f"{prefix.name}-{i:03d}.mp3").write_bytes(b"ID3" + prefix.name.encode())
+            if pcm:
+                with wave.open(str(prefix.with_name(f"{prefix.name}-{i:03d}.wav")), "wb") as clip:
+                    clip.setparams((1, 2, 8000, 0, "NONE", ""))
+                    clip.writeframes(bytes(16000 * (30 if i == 0 else 5)))
+            else:
+                prefix.with_name(f"{prefix.name}-{i:03d}.mp3").write_bytes(b"ID3" + prefix.name.encode())
         return True
     return cut
 
@@ -184,7 +189,7 @@ def test_astra_hears_both_sides_of_each_window_without_a_gemini_key(listening):
         measure.measure("budget")
     run = o()["measures"][-1]
     assert run["status"] == "passed" and run["ear"]["model"] == oneshot.ASTRA and run["ear"]["minor"] == 2
-    assert heard == [["o-000.mp3", "d-000.mp3"], ["o-001.mp3", "d-001.mp3"]]
+    assert heard == [["o-000.wav", "d-000.wav"], ["o-001.wav", "d-001.wav"]]
 
 
 def test_astra_retries_a_finding_past_the_end_of_a_short_window(tmp_path):
@@ -224,9 +229,36 @@ def test_astra_only_evaluates_windows_with_playable_output(tmp_path, ext, length
         result = oneshot_ear.hear(tmp_path, {}, {"listen": {"what": "tone"}}, {}, tmp_path,
                                   threading.Event(), {}, store=store)
     assert result["windows"] == ask.call_count == len(expected)
-    assert len(list((tmp_path / "windows").glob("d-*.mp3"))) == len(expected)
+    assert len(list((tmp_path / "windows").glob("d-*.wav"))) == len(expected)
     pairs = json.loads((tmp_path / "pairs.json").read_text(encoding="utf-8"))
     assert [w["duration"] for w in pairs["windows"]] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("frames", [720000, 718895])
+def test_astra_preserves_the_end_cue_and_accepts_the_advertised_limit(tmp_path, frames):
+    from test_oneshot_watch import store_at
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg is unavailable")
+    store, _ = store_at(tmp_path, {"spec": {"model": oneshot.ASTRA, "effort": ""}})
+    cue = b"\x00\x20\x00\xe0" * 480
+    with wave.open(str(tmp_path / "out.wav"), "wb") as clip:
+        clip.setparams((1, 2, 24000, 0, "NONE", ""))
+        clip.writeframes(bytes(2 * frames - len(cue)) + cue)
+    (tmp_path / "heard.json").write_text('{"output":"out.wav"}', encoding="utf-8")
+
+    def respond(local, role, system, text, *args, audio, **kwargs):
+        with wave.open(str(audio[-1])) as clip:
+            assert clip.getnframes() == frames and clip.readframes(frames).endswith(cue)
+        end = float(text.split("from 0 to ")[1].split()[0])
+        assert end == frames / 24000
+        finding = {**LOST, "start": 29, "end": end, "severity": "minor"}
+        return fenced("oneshot-listen", {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4),
+                                         "findings": [finding]}), {}, True
+
+    with patch.object(oneshot, "ask", side_effect=respond) as ask:
+        result = oneshot_ear.hear(tmp_path, {}, {"listen": {"what": "cue"}}, {}, tmp_path,
+                                  threading.Event(), {}, store=store)
+    assert result["minor"] == ask.call_count == 1
 
 
 def test_astra_refusal_stops_listening_without_falling_back(tmp_path):
@@ -234,7 +266,6 @@ def test_astra_refusal_stops_listening_without_falling_back(tmp_path):
     store, state = store_at(tmp_path, {"evaluator": {"model": oneshot.ASTRA, "effort": ""}})
     folder = windows_in(tmp_path, 2)
     with patch.object(oneshot_ear, "prepared", return_value=True), \
-            patch.object(oneshot_ear, "seconds", return_value=2), \
             patch.object(translate, "setting", side_effect=AssertionError("Gemini key")), \
             patch.object(oneshot, "ask", side_effect=RuntimeError("unavailable-secret")) as ask, \
             pytest.raises(oneshot_ear.Deaf, match=r"unavailable-\[KEY\]"):
@@ -427,7 +458,7 @@ def test_a_childs_error_keeps_its_whole_text_for_the_mask(tmp_path):
     failing = [sys.executable, "-c", f"import sys; sys.stderr.write({secret!r} + 'x' * 400); sys.exit(3)"]
     with pytest.raises(oneshot_ear.Deaf, match=secret):   # masked by `hear` before any cut
         oneshot_ear.ran(failing, threading.Event(), 60, "자식이 실패했다")
-    with patch.object(oneshot_ear, "prepared", lambda *a: oneshot_ear.ran(failing, threading.Event(), 60, "w")), \
+    with patch.object(oneshot_ear, "prepared", lambda *a, **kwargs: oneshot_ear.ran(failing, threading.Event(), 60, "w")), \
             patch.object(translate, "setting", lambda name: "k"), pytest.raises(oneshot_ear.Deaf) as caught:
         oneshot_ear.hear(tmp_path, {}, {}, {}, tmp_path, threading.Event(), {secret: "[KEY]"})
     assert secret not in str(caught.value) and "[KEY]" in str(caught.value)
