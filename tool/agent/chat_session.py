@@ -966,14 +966,9 @@ class ChatSession(AntigravitySession):
     # -- One turn -----------------------------------------------------------
 
     def say(self, text: str, halt: threading.Event | None = None, images: tuple = (), *, audio: tuple = ()):
-        """Send one utterance and stream the events. One turn runs at a time.
-
-        `halt` is this turn's stop. `stop()` can only kill a process that
-        exists; one asked for while the process is still starting is caught
-        here, once it has started and before anything is sent to it. A turn the
-        provider refuses as full waits, then goes again or continues, until `halt` or `end` (`chat_busy`).
-        Retries retain the attachments. Only the Codex app-server accepts `audio`.
-        """
+        """Stream one turn at a time. Check `halt` after startup because `stop()` needs a running process.
+        On a busy provider, `chat_busy` retries or continues with the same attachments until `halt` or `end`.
+        Only the Codex app-server accepts `audio`."""
 
         def mark(event: Event) -> Event:
             event.session_id, event.parent_id = self.id, self.parent_id

@@ -1,18 +1,12 @@
 """oneshot — from an empty folder and one sentence to a repository a spec can start from.
 
-`docs/plans/oneshot/2-bootstrap.md` is the design. A run lives in
-`raw/oneshot/<run>.json` until bootstrap writes its commit point, the
-`spec` pointer; from then on the spec's `oneshot` field owns it and the run
-record is never written again.
+See `docs/plans/oneshot/2-bootstrap.md`. Bootstrap writes the `spec` pointer to
+`raw/oneshot/<run>.json` as its last write there. The spec's `oneshot` field then owns the run.
 
-Stages here: `intake` (one model turn restates the owner's sentence),
-`environment` (one model turn proposes profile values the server's schema
-allows; the owner confirms one card), `bootstrap` (no model: nine
-sub-steps, each checking its effect before acting), then `spec`, where the
-next step of the plan begins. Every stage can stop with a reason and resume.
-
-What reaches the screen is read by a person and stays Korean; the prompts
-are English.
+Intake restates the request in one model turn. Environment proposes schema-valid profile
+values in another for the owner to confirm. Bootstrap checks each of nine steps before
+acting without a model and hands off to `spec`. Each stage can stop with a reason and resume.
+Screen text stays Korean and prompts stay English.
 """
 
 from __future__ import annotations
@@ -245,7 +239,7 @@ def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) ->
 def ask(store: Store, role: str, system: str, text: str, where: Path | None = None, images: tuple = (),
         tools: str = TOOLS, hide: dict[str, str] | None = None,
         halt: threading.Event | None = None, audio: tuple = ()) -> tuple[str, dict, bool]:
-    """One turn, read-only, in `where` (the store's own folder by default), `images` beside the text:
+    """One read-only turn in `where` (the store's folder by default) with optional images and audio.
     `(final, meta, codex)`. `tools=""` is a turn with no tools at all, on either provider. Patched in tests.
     `final` is the provider's last message alone. Everything the turn wrote, every message as streamed and joined
     where a tool call parted them, is `meta["streamed"]` (`turned` reads blocks from it, `whole`); it is on disk as it
