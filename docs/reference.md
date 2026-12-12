@@ -39,14 +39,16 @@ web/         the UI and wiki map; web/src-tauri/ is the desktop shell
 python tool/census.py --project ~/PycharmProjects/<name> --out raw/census-<name>.jsonl
 python tool/intersect.py raw/census-*.jsonl
 python tool/graph.py --project ~/PycharmProjects/<name>
-python tool/trigger_audit.py raw/census-*.jsonl --project ~/PycharmProjects/<name>
+python tool/trigger_audit.py raw/census-*.jsonl
+python tool/trigger_audit.py raw/census-<name>.jsonl --project ~/PycharmProjects/<name>
 ```
 
 - `census` extracts four classes: repeated instruction, correction, resume
   demand, and partial completion, plus unmatched samples to prevent marker
   bias.
-- `trigger_audit` measures shared rules alone unless `--project` is supplied
-  (without it, the `repo` knowledge axis is unmeasured, not `0`). Its
+- Use the wildcard for shared rules only. Project knowledge stays unmeasured
+  in that run. With `--project`, use the matching census file because
+  `trigger_audit` measures every input against the selected project. Its
   subcommands (`replay`, `latency`, `usage`, `ab`) measure byte cost, hook
   latency, and weighted tokens per utterance (`input: 1, cache_write: 2,
   cache_read: 0.1, output: 5`).

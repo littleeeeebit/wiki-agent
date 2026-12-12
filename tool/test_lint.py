@@ -18,7 +18,7 @@ PAGE = """---
 scope: {scope}
 severity: {severity}
 triggers: {triggers}
-slots: []
+slots: {slots}
 sources: {sources}
 links: {links}
 {extra_fm}---
@@ -45,6 +45,7 @@ def build(root: Path, pages: dict[str, dict]) -> None:
                 name=stem,
                 severity=spec.get("severity", "contract"),
                 triggers=spec.get("triggers", '["ㄱ"]'),
+                slots=spec.get("slots", "[]"),
                 sources=spec.get("sources", "[raw/c.jsonl]"),
                 links=spec.get("links", "[]"),
                 extra=spec.get("extra", ""),
@@ -107,10 +108,11 @@ def planted(root: Path, mutate) -> set[str]:
     return kinds(root)
 
 
-def test_the_clean_wiki_is_green(tmp_path):
+@pytest.mark.parametrize("fields", [{}, {"slots": "[sample_2]", "extra": "{sample_2}"}], ids=["empty", "declared"])
+def test_the_clean_wiki_is_green(tmp_path, fields):
     """Every red below means something only because this one is green."""
 
-    build(tmp_path, CLEAN)
+    build(tmp_path, {**CLEAN, "operator/a": {**CLEAN["operator/a"], **fields}})
     assert kinds(tmp_path) == set()
 
 
@@ -447,6 +449,43 @@ def test_index_and_doc_links_follow_markdown(tmp_path):
     assert kinds_and_messages(tmp_path) == []
 
 
+@pytest.mark.parametrize("declaration", [
+    "[{sample}]", "[[sample]]", "[sample, 1]", "['']", "['{sample}']", "sample", "{sample: value}", "null",
+])
+def test_malformed_slots_report_the_page_without_hiding_other_findings(tmp_path, declaration):
+    build(tmp_path, {
+        "operator/a": {**CLEAN["operator/a"], "slots": declaration},
+        "craft/b": {**CLEAN["craft/b"], "extra": "See [missing](missing.md)."},
+    })
+    findings = kinds_and_messages(tmp_path)
+    assert any(kind == "페이지 형식 오류" and "operator/a" in msg and "slots" in msg for kind, msg in findings)
+    assert any(kind == "끊어진 문서 링크" and "craft/b.md" in msg for kind, msg in findings)
+
+
+@pytest.mark.parametrize("path", [".omm/core/diagram.mmd", "tool/sample.cmd", "laya/sample.py"])
+def test_unreadable_source_keeps_independent_findings(tmp_path, monkeypatch, path):
+    build(tmp_path, {**CLEAN, "operator/a": {**CLEAN["operator/a"], "extra": "[doc](missing.md)"}})
+    bad = tmp_path / path
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(b"\xff")
+    if bad.suffix == ".cmd":
+        read_bytes = Path.read_bytes
+
+        def denied(file):
+            if file == bad:
+                raise PermissionError
+            return read_bytes(file)
+
+        monkeypatch.setattr(Path, "read_bytes", denied)
+    later = tmp_path / ".omm/other/diagram.mmd"
+    later.parent.mkdir(parents=True)
+    later.write_text("graph TD\nend[Result]", encoding="utf-8")
+    findings = kinds_and_messages(tmp_path)
+    assert any(path in msg and "Error" in msg for _, msg in findings)
+    assert any(kind == "끊어진 문서 링크" for kind, _ in findings)
+    assert any(kind == "OMM Mermaid 키워드" and "other/diagram.mmd" in msg for kind, msg in findings)
+
+
 @pytest.mark.parametrize("failure", ["decode", "parse"])
 def test_bad_document_does_not_hide_other_findings(tmp_path, monkeypatch, failure):
     build(tmp_path, CLEAN)
@@ -521,6 +560,15 @@ def test_tracked_launchers_and_laya_modules_at_any_depth(tmp_path):
     ('start["Input [1]"] --> end["Result"]', ["end"]),
     ("first -->|label| end", ["end"]),
     ("start -.-> flowchart --> next", ["flowchart"]),
+    ("source ~~~ end[Result]", ["end"]),
+    ("source --> graph:::highlight", ["graph"]),
+    ("flowchart:::primary ~~~~ subgraph:::secondary", ["flowchart", "subgraph"]),
+    ("source ~~~ graph@{ shape: rect }", ["graph"]),
+    ("source --> end>Result]", ["end"]),
+    ("source --o end[Result]", ["end"]),
+    ("first --x graph[Result]", ["graph"]),
+    ('source["input ~~~ graph:::style"] ~~~ result:::end', []),
+    ("start -->|graph:::style| evidence-graph:::highlight", []),
 ])
 def test_mermaid_keywords_only_in_node_positions(tmp_path, line, expected):
     from doc_lint import omm_structure
@@ -534,9 +582,16 @@ def test_mermaid_keywords_only_in_node_positions(tmp_path, line, expected):
         assert f"`{keyword}`" in message
 
 
-@pytest.mark.parametrize("split,code", [(None, 1), ("intended", 0), ("unresolved", 0)])
-def test_page_splits_only_suppress_the_missing_link(tmp_path, split, code):
-    declaration = f"conflicts_with:\n  - page: craft/b\n    kind: {split}\n    why: distinct tasks\n" if split else ""
+@pytest.mark.parametrize("split,target,code", [
+    (None, None, 1), ("intended", "craft/b", 0), ("unresolved", "craft/b", 0),
+    ("intended", "b", 1), ("unresolved", "b", 1), ("legacy", "b", 1), ("intended", "operator/a", 1),
+])
+def test_page_splits_only_suppress_the_missing_link(tmp_path, split, target, code):
+    declaration = ""
+    if split == "legacy":
+        declaration = f"conflicts_with: [{target}]\n"
+    elif split:
+        declaration = f"conflicts_with:\n  - page: {target}\n    kind: {split}\n    why: distinct tasks\n"
     build(tmp_path, {
         "operator/a": {"triggers": "[shared]", "links": "[c]", "extra_fm": declaration},
         "craft/b": {"triggers": "[shared]", "links": "[c]"},
@@ -549,5 +604,8 @@ def test_page_splits_only_suppress_the_missing_link(tmp_path, split, code):
                             capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == code, (result.stdout, result.stderr)
     assert "모순(슬롯)" in result.stdout and "고아 페이지" not in result.stdout
-    assert ("빠진 연결" in result.stdout) == (split is None)
-    assert ("선언된 갈림" in result.stdout) == (split is not None)
+    assert ("빠진 연결" in result.stdout) == (target != "craft/b")
+    invalid = target not in (None, "craft/b")
+    assert ("모순 선언 오류" in result.stdout) == invalid
+    if not invalid:
+        assert ("선언된 갈림" in result.stdout) == (split is not None)

@@ -10,15 +10,15 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import markdown_emphasis
-from wiki import SLOT, front_matter, resolve
+from wiki import SLOT, front_matter
 
 KEBAB_DIR = re.compile(r"[a-z][a-z0-9-]*")
 # Keep shape delimiters but hide the words and punctuation in labels.
 MERMAID_LABEL = re.compile(r"\|[^|]*\||\[[^]]*\]|\([^)]*\)|\{[^}]*\}")
-EDGE = r"(?:--+>|---+[ox]?|==+>|===+|-\.+->?|&)"
+EDGE = r"(?:--+[>ox]|---+|==+>|===+|-\.+->?|~{3,}|&)"
 MERMAID_NODE = re.compile(
     rf"(?:^|;|(?P<edge>{EDGE}))\s*(?P<node>graph|flowchart|subgraph|end)\s*"
-    rf"(?=[\[({{]|{EDGE}|;|$)", re.I,
+    rf"(?=[\[({{>]|:::|@{{|{EDGE}|;|$)", re.I,
 )
 OMM_FILES = frozenset({
     "meta.yaml", "config.yaml", "diagram.mmd", "description.md", "context.md",
@@ -30,7 +30,12 @@ def undeclared_slots(loaded: dict) -> list[tuple[str, str]]:
     """Every `{slot}` placeholder in hub page prose must appear in `slots`."""
     found = []
     for name, (meta, body, _path) in loaded.items():
-        declared = set(meta.get("slots") or [])
+        declared = meta.get("slots", [])
+        if not isinstance(declared, list) or any(
+            not isinstance(slot, str) or not SLOT.fullmatch("{" + slot + "}") for slot in declared
+        ):
+            found.append(("페이지 형식 오류", f"`{name}` 의 `slots` 는 중괄호 없는 슬롯 이름의 목록이어야 한다"))
+            continue
         # Injection expands slots even inside backticks and fences.
         for slot in sorted(set(SLOT.findall(body))):
             if slot not in declared:
@@ -43,12 +48,13 @@ def invalid_conflicts(loaded: dict, names: set[str]) -> list[tuple[str, str]]:
     found = []
     for name, (meta, _body, _path) in loaded.items():
         for entry in meta.get("conflicts_with") or []:
+            # Unlike wiki links, the split comparison uses literal, scoped page names.
+            target = entry.get("page") if isinstance(entry, dict) else entry
+            if not isinstance(target, str) or target not in names or target == name:
+                found.append(("모순 선언 오류", f"`{name}` 의 `conflicts_with` 대상 `{target}` 에 다른 페이지의 전체 이름이 필요하다"))
             if isinstance(entry, dict):
-                target = str(entry.get("page") or "")
                 kind = entry.get("kind")
                 why = str(entry.get("why") or "").strip()
-                if not target or resolve(target, names) is None:
-                    found.append(("모순 선언 오류", f"`{name}` 의 `conflicts_with` 대상 `{target}` 이 없다"))
                 if kind not in ("intended", "unresolved"):
                     found.append((
                         "모순 선언 오류",
@@ -56,10 +62,6 @@ def invalid_conflicts(loaded: dict, names: set[str]) -> list[tuple[str, str]]:
                     ))
                 if not why:
                     found.append(("모순 선언 오류", f"`{name}` 의 `conflicts_with` 에 `why` 가 비었다"))
-            else:
-                target = str(entry)
-                if not target or resolve(target, names) is None:
-                    found.append(("모순 선언 오류", f"`{name}` 의 `conflicts_with` 대상 `{target}` 이 없다"))
     return found
 
 
@@ -124,7 +126,11 @@ def cmd_ascii_only(wiki: Path) -> list[tuple[str, str]]:
     found = []
     for path in _sources(wiki, "**/*.cmd"):
         rel = path.relative_to(wiki).as_posix()
-        raw = path.read_bytes()
+        try:
+            raw = path.read_bytes()
+        except OSError as error:
+            found.append(("파일 읽기 실패", f"`{rel}`: {type(error).__name__}"))
+            continue
         for lineno, line in enumerate(raw.splitlines(), 1):
             if any(b > 127 for b in line):
                 found.append(("CMD 비ASCII", f"`{rel}:{lineno}` 에 ASCII 밖 바이트가 있다"))
@@ -147,7 +153,8 @@ def laya_isolation(wiki: Path) -> list[tuple[str, str]]:
     for path in _sources(wiki, "laya/**/*.py"):
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (OSError, SyntaxError, UnicodeDecodeError):
+        except (OSError, SyntaxError, UnicodeDecodeError) as error:
+            found.append(("Laya 검사 실패", f"`{path.relative_to(wiki).as_posix()}`: {type(error).__name__}"))
             continue
         rel = path.relative_to(wiki).as_posix()
         for node in ast.walk(tree):
@@ -178,7 +185,12 @@ def omm_structure(wiki: Path) -> list[tuple[str, str]]:
         if path.name not in OMM_FILES:
             found.append(("OMM 파일 이름", f"`.omm/{rel}` 은 허용된 OMM 파일명이 아니다"))
         if path.name == "diagram.mmd":
-            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError) as error:
+                found.append(("파일 읽기 실패", f"`.omm/{rel}`: {type(error).__name__}"))
+                continue
+            for lineno, line in enumerate(lines, 1):
                 # Quoted labels can contain closing brackets and comment markers.
                 code = re.sub(r'"[^"]*"', '""', line).partition("%%")[0]
                 code = MERMAID_LABEL.sub(lambda m: " " if m[0].startswith("|") else m[0][0], code)

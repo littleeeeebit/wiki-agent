@@ -28,10 +28,10 @@ before/after byte counts after dead-prose deletion.
 | `operator/` | 14 | 42,458 | 24,590 | -17,868 |
 | `craft/` | 17 | 70,506 | 37,706 | -32,800 |
 | `skills/` | 5 | 19,164 | 17,518 | -1,646 |
-| `docs/*.md` | 15 | 262,477 | 236,087 | -26,390 |
+| `docs/*.md` | 15 | 262,477 | 236,213 | -26,264 |
 | `tool/prompts/` | 76 | 333,024 | 329,487 | -3,537 |
 | `.omm/` | 224 | 89,055 | 89,055 | 0 |
-| Total | 357 | 887,426 | 804,201 | -83,225 |
+| Total | 357 | 887,426 | 804,327 | -83,099 |
 
 ## Comparison with `40d53543`
 
@@ -57,7 +57,8 @@ shadow rubric and architecture metadata. The audit itself is excluded.
   Without a declaration, `lint --check` prints the missing link and exits 1.
   With `operator/a` declaring `craft/b` as `intended` or `unresolved`,
   it lists the split, omits the missing link and exits 0. All three cases
-  retain the cross-adapter slot finding.
+  retain the cross-adapter slot finding. Short targets in either declaration
+  format and self-references fail validation and leave the missing link visible.
 - The rendered messages for web, Android, desktop and mixed projects put
   the server gate after the completion report, including when only the
   server has a required secret. The ordinary runner skips approved
@@ -79,10 +80,12 @@ model follows each instruction belongs to the separate ablation experiment.
 | --- | --- | --- |
 | Hub `scope` matches directory (`operator`/`craft`) and valid `severity` | `tool/wiki/wikilib.py` (`metadata_errors`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | Declared `enforce.pretooluse` script exists under `tool/` | `tool/lint.py` (`missing_hook_guards`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
-| Body `{slot}` placeholders declared in `slots` | `tool/doc_lint.py` (`undeclared_slots`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
-| `conflicts_with` resolves target and validates `kind`/`why` | `tool/doc_lint.py` (`invalid_conflicts`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
+| `slots` lists bare slot names and covers all `{slot}` placeholders | `tool/doc_lint.py` (`undeclared_slots`) | `test_doc_lint_planted_defects_turn_red`, `test_malformed_slots_report_the_page_without_hiding_other_findings` |
+| `conflicts_with` names another hub page by its full name and validates `kind` and `why` | `tool/doc_lint.py` (`invalid_conflicts`) | `test_doc_lint_planted_defects_turn_red`, `test_page_splits_only_suppress_the_missing_link` |
 | `index.md` covers all `operator/`, `craft/`, `skills/` entries | `tool/doc_lint.py` (`document_links`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | Relative Markdown links in body text across root, `docs/*.md`, rules, skills | `tool/doc_lint.py` (`document_links`) | `test_index_and_doc_links_follow_markdown`, `test_only_body_links_count_for_hub_pages_skills_and_docs`, `test_bad_document_does_not_hide_other_findings` |
+| An unreadable diagram, launcher or isolated module produces a finding without hiding later results | `tool/doc_lint.py` | `test_unreadable_source_keeps_independent_findings` |
+| Project and shared audit examples select the right census files | `tool/test_trigger_audit.py` | `test_reference_limits_project_measurements_to_the_matching_census` |
 | Tracked `.cmd` files at every depth stay pure ASCII and `tool/app.cmd` retains `:halt` | `tool/doc_lint.py` (`cmd_ascii_only`) | `test_doc_lint_planted_defects_turn_red`, `test_tracked_launchers_and_laya_modules_at_any_depth` |
 | No `laya/__init__.py` or absolute `tool` imports in tracked Python files under `laya/` | `tool/doc_lint.py` (`laya_isolation`) | `test_doc_lint_planted_defects_turn_red`, `test_tracked_launchers_and_laya_modules_at_any_depth` |
 | `.omm/` paths kebab-case, valid filenames, no `graph`, `flowchart`, `subgraph` or `end` as node IDs | `tool/doc_lint.py` (`omm_structure`) | `test_doc_lint_planted_defects_turn_red`, `test_mermaid_keywords_only_in_node_positions` |
@@ -195,7 +198,7 @@ the checks introduced by this audit.
 | `docs/public-release.md` | 10,926 | 10,926 | Signed public Windows/Android release procedure and signing ownership. |
 | `docs/publishing.md` | 2,806 | 2,806 | Private-original to public-copy export boundary and `sources_withheld` rules. |
 | `docs/quality.md` | 1,504 | 1,504 | Plain-explanation review rubric (5 irreducible judgment questions). |
-| `docs/reference.md` | 30,019 | 3,629 | Deleted 26.4 KB of duplicated setup prose, verbatim `Grounds in the public copy`, and line-by-line test restatements; kept unique `census`/`trigger_audit`/`graph`/`Langfuse` notes and authority links. |
+| `docs/reference.md` | 30,019 | 3,755 | Removed repeated setup and test descriptions. Kept tracing and graph guidance. The project audit reads one matching census and the shared audit reads all censuses. |
 | `docs/self-improvement.md` | 15,543 | 15,543 | `wiki-improvement/1` and `wiki-improvement-tasks/1` schema and adapter protocol reference. |
 | `docs/verification.md` | 6,382 | 6,382 | Historical public-copy verification snapshot (kept intact as historical record). |
 | `docs/windows-release.md` | 10,471 | 10,471 | Windows NSIS/Tauri desktop release build inputs and acceptance procedure. |
