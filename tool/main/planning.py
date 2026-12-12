@@ -1144,11 +1144,13 @@ def revise(lp, spec: dict, path: Path, text: str) -> str | None:
         if lp.halt.is_set():
             run.halt.set()
         root = spec["artifact_root"]
-        final, failed, _, _, _ = consume(path, run, f"{text}\n\nThe plan's documents are under `{root}/`.")
+        final, failed, meta, _, _ = consume(path, run, f"{text}\n\nThe plan's documents are under `{root}/`.")
         if lp.halt.is_set():
             return None
         if run.halt.is_set():   # stopped on its own (`/api/work/stop`): writes nothing, and the step stops the loop
             raise loop.Halted()
+        if meta.get("quota_exhausted"):
+            raise loop.QuotaReached(f"계획 수정 모델 — {failed}")
         if failed:   # writes nothing; one the provider cut stops the loop (`corrected`) rather than asking it again
             lp.refused = bool(work.REFUSED.search(failed))
             return ""

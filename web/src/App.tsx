@@ -43,7 +43,7 @@ const TONE: Record<string, string> = {
 }
 
 const NO_CHOICE: Choice = { model: '', effort: '' }
-const choiceOf = (s: { repo: string; id: string }) => `spec:${s.repo}/${s.id}`
+const choiceOf = (s: Pick<api.Spec, 'repo' | 'id' | 'born'>) => `spec:${s.repo}/${s.id}/${s.born}`
 
 function stored<T extends string>(key: string, fallback: T): T {
   try {
@@ -491,8 +491,7 @@ export default function App() {
   if (moved) setSelected(moved)
   const pickedId = task?.spec?.id ?? null
   useEffect(() => { picked.current = pickedId }, [pickedId])
-  // A task's work model is keyed by its spec's repository and id, the same
-  // from draft to worktree and under another project.
+  // A PR adopted again can reuse the same repository and id with a new birth time.
   const owning = task?.spec ?? other?.spec
   // A task's own, in either project's rail: its spec, or else its checkout (a standalone turn).
   const sender = owning ? `${owning.repo}/${owning.id}` : `path:${path}`
@@ -530,9 +529,9 @@ export default function App() {
     // A survey spec's Start picked its model; any other started task keeps the empty pane's pick.
     const picked = choice ?? choices[blank] ?? NO_CHOICE
     const { path } = await api.startSpec(id, picked)
-    setChoices((all) => ({ ...all, [choiceOf({ repo: target?.repo ?? repo, id })]: picked }))
+    if (target) setChoices((all) => ({ ...all, [choiceOf(target)]: picked }))
     opened(path)
-  }, [blank, choices, opened, repo, specs])
+  }, [blank, choices, opened, specs])
 
   // `[계획]`: the server made the plan's branch and runs its planner there;
   // selecting it attaches to the planner's turn like any other.
@@ -870,7 +869,7 @@ export default function App() {
               />
             )}
             {tab === 'review' && (
-              <Review key={spec ? `${spec.repo}/${spec.id}` : ''} spec={spec} repo={owning?.repo ?? ''} on={on} progressOn={full} options={options}
+              <Review key={spec ? choiceOf(spec) : ''} spec={spec} repo={owning?.repo ?? ''} on={on} progressOn={full} options={options}
                 choice={spec?.cell?.model ? choices[choiceOf(spec)] : choice}
                 settings={loopSettings} onSettings={async (s) => setLoopSettings(await api.setLoopSettings(s))}
                 onPeek={showPeek} onChanged={() => {

@@ -1512,6 +1512,17 @@ def test_a_plan_revision_the_provider_cut_marks_the_loop_refused(monkeypatch, tm
     monkeypatch.setattr(planning, "consume", lambda path, run, text: (CUT + "Not revised.", CUT + "Not revised.", {}, 0, 0))
     spec = {"planning": {"roles": {"reviser": {"model": "", "effort": ""}}}, "artifact_root": "docs/plans/x"}
     assert planning.revise(lp, spec, tmp_path, "Revise.") == "" and lp.refused
+    monkeypatch.setattr(planning, "consume", lambda *a: ("quota", "quota", {"quota_exhausted": True}, 0, 0))
+    with pytest.raises(loop.QuotaReached, match="quota"):
+        loop.told(lp, spec, tmp_path, "Revise.")
+
+
+def test_quota_during_p2_selection_pauses_instead_of_dropping_followups():
+    lp, chat = loop.Loop("proj", "p2"), object()
+    with patch.dict(loop._cells, {("proj", "7"): chat}), patch.object(loop, "ask", side_effect=loop.QuotaReached("quota")), \
+            patch.object(loop, "stepped", lambda spot: loop.pick(spot, chat, ["keep"])), patch.object(loop, "stop") as stop:
+        loop.step(lp)
+    stop.assert_called_once_with(lp, "proj", "p2", loop.Why.QUOTA, "quota")
 
 
 @pytest.mark.parametrize("replies, merged, asked", [([allow], True, [1]), (["Partial review.", allow], True, [1, 1]),

@@ -334,7 +334,8 @@ def main():
             def checkout(route):
                 # Reopening checks the PR's branch out: from here the task has a worktree row.
                 started.append((route.request.url.split("/")[-2], None))
-                cards[2]["worktree"] = "existing-wt"
+                cards[2].update(worktree="existing-wt", born=1, state="멈춤", gating=None,
+                                stopped={"reason": "모델 할당량 초과", "detail": ""})
                 rows.append({**rows[0], "path": "existing-wt", "name": "existing-wt", "branch": "existing-task", "primary": False})
                 route.fulfill(json={"path": "existing-wt"})
             page.route("**/api/specs/*/checkout", checkout)
@@ -400,6 +401,31 @@ def main():
                 ("draft-task", ""), ("draft-refactor", "sonnet"), ("draft-task", "codex:fixture-fast"),
                 ("draft-refactor", "sonnet"), ("draft-refactor", "sonnet"), ("existing-task", None)], started
             expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("sonnet")
+            # The same open PR can be adopted again under the same ID after deletion.
+            resumes = []
+
+            def resume(route):
+                resumes.append(route.request.post_data_json)
+                cards[2].update(born=2, cell={"model": "opus", "effort": ""}, stopped={"reason": "게이트", "detail": ""})
+                route.fulfill(json=cards[2])
+
+            page.route("**/api/specs/existing-task/resume", resume)
+            agent.get_by_role("combobox").first.click()
+            page.get_by_role("option", name="codex:fixture-fast", exact=True).click()
+            page.get_by_role("tab", name="리뷰", exact=True).click()
+            page.get_by_role("button", name="계속", exact=True).click()
+            page.get_by_text("멈춤 — 게이트", exact=True).first.wait_for()
+            page.get_by_role("tab", name="에이전트", exact=True).click()
+            expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("opus")
+            assert resumes[0]["cell"]["model"] == "codex:fixture-fast"
+            agent.get_by_role("combobox").first.click()
+            page.get_by_role("option", name="기본", exact=True).click()
+            expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("Claude 기본")
+            page.get_by_role("tab", name="리뷰", exact=True).click()
+            with page.expect_response("**/api/specs/existing-task/resume"):
+                page.get_by_role("button", name="계속", exact=True).click()
+            assert resumes[1]["cell"]["model"] == ""
+            page.unroute("**/api/specs/existing-task/resume")
             page.unroute("**/api/specs/*/start")
             page.unroute("**/api/specs/*/checkout")
             page.unroute("**/api/work/log*")

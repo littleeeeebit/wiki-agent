@@ -215,7 +215,7 @@ def test_a_running_turn_names_the_task_that_owns_its_worktree(repo):
     running = SimpleNamespace(model="codex:gpt-test", effort="high", fast=False)
     with patch.dict(work._runs, {str(repo): SimpleNamespace(done=False, chat=running, turn="turn-7")}):
         turns = web.get("/api/loops").json()["turns"]
-    assert [t["spec"] for t in turns] == [{"repo": repo.name, "id": sid}]
+    assert [t["spec"] for t in turns] == [{"repo": repo.name, "id": sid, "born": specs.born(specs.load(repo.name, sid))}]
     assert turns[0]["turn"] == "turn-7"   # the owner's pane alone steers it: a shared checkout's other tasks do not
     assert turns[0]["cell"] == {"model": "codex:gpt-test", "effort": "high", "fast": False}
     # A lookup whose Git call fails keeps the row without its spec; it never fails the whole list.
