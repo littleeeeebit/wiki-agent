@@ -58,7 +58,7 @@ def application(path: Path, command: str, data: Path, stopped):
         folder.mkdir(parents=True, exist_ok=True)
         # A non-CLI selection keeps even older checkouts from polling the owner's default Codex account.
         with (data / "onboarding.json").open("x", encoding="utf-8") as stream:
-            json.dump({"agents": ["example"]}, stream)
+            stream.write(json.dumps({"agents": ["example"]}))
         for name, result in [
             ("지도 검색", {"text": "검색 결과에서 선택한 문서로 이동합니다."}),
             ("모바일 화면에서 긴 작업 제목과 실행 시간 표시 확인", {"error": "화면 너비를 초과했습니다."}),
