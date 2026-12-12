@@ -363,7 +363,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                 record["retry"] = rule.get("retry", "current")
         # A run from a later episode, the earlier ones passed before: the whole pass from the first still follows.
         partial = bool(record.get("partial")) or bool(ran) and record.get("from") != plan["episodes"][0]["id"]
-        static = all(e.get("evaluation", {}).get("target") in ("image", "ui", "text") for e in plan["episodes"])
+        targets = {e.get("evaluation", {}).get("target") for e in plan["episodes"]} - {"metrics"}
+        static = bool(targets) and targets <= {"image", "ui", "text"}
         unheard = plan["clips"] and not static and not record["clips"] and not partial
         unpaired = ear_.hears(plan) and not plan["listen"].get("episodes") and "ear" not in record and not partial
         unwatched = watch_.watches(plan) and not plan["watch"].get("episodes") and "eye" not in record and not partial

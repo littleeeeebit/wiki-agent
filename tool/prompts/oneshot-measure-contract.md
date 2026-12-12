@@ -90,8 +90,9 @@ script drives, so the window shows what the script does.
    number only with a number. And,
    when `clips` is true, a few short converted samples under `{out}/clips/`
    (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.mp4`, `.webm`) for the owner to listen
-   to. If every episode targets `image`, `ui` or `text`, the required watch
-   files in step 10 replace these previews. It never waits for a person
+   to. Ignore episodes explicitly targeting `metrics` for this preview check.
+   If at least one episode remains and each targets `image`, `ui` or `text`,
+   the required watch files in step 10 replace these previews. It never waits for a person
    when `ONESHOT_MEASURE` is `auto`: it uses
    the sign-in `{data}` already holds, and a metric it cannot reach without a
    person it leaves out of the report. When an input itself is wrong, it writes

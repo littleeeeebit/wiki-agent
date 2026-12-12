@@ -56,12 +56,18 @@ def running(tmp_path, monkeypatch):
     return halt
 
 
-@pytest.mark.parametrize("case", ["image", "ui", "video_overflow", "missing_metrics", "fold_failed", "person_skipped", "legacy"])
+@pytest.mark.parametrize("case", ["image", "ui", "metrics_image", "metrics_ui", "metrics", "video_overflow",
+                                  "missing_metrics", "fold_failed", "person_skipped", "legacy"])
 @pytest.mark.parametrize("mode", ["auto", "owner"])
 def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_path, monkeypatch, running):
-    static = case in ("image", "ui")
+    target = case.removeprefix("metrics_")
+    static = target in ("image", "ui")
     person = case in ("missing_metrics", "fold_failed", "person_skipped")
-    rules = [{"target": case if static else "metrics"}]
+    rules = [{"target": target if static else "metrics"}]
+    if case.startswith("metrics_"):
+        rules.insert(0, {"target": "metrics"})
+    if case == "metrics_ui":
+        rules[-1]["gate"] = "owner"
     if person:
         rules.append({"target": "text", "gate": "owner"})
     plan = scenarios(*rules, listen={"silent": "silent"})
@@ -82,7 +88,7 @@ def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_p
         if person and name == "first" and case != "fold_failed":
             report = {} if case == "missing_metrics" else {"metrics": {}}
         (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
-        if static or name == "second":
+        if (static or person) and name == plan["episodes"][-1]["id"]:
             (out / "watch").mkdir()
             (out / ("watch/output.png" if static else "watch/output.txt")).write_bytes(b"sample")
         if case == "video_overflow":
@@ -112,7 +118,7 @@ def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_p
     record = decided.call_args.args[2]
     passed = static or case == "person_skipped" and mode == "auto"
     assert record["status"] == (("passed" if mode == "auto" else "owner") if passed else "failed")
-    assert approval.call_count == int(person and passed)
+    assert approval.call_count == int((person or case == "metrics_ui") and passed)
     if case == "video_overflow":
         assert "watch" in record["error"] and len(record["clips"]) == 12
     if case == "missing_metrics":
