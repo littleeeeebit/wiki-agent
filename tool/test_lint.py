@@ -609,6 +609,66 @@ def test_mermaid_keywords_only_in_node_positions(tmp_path, line, expected):
         assert f"`{keyword}`" in message
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("target", ["target", "end[Result]"])
+def test_mermaid_front_matter_keeps_only_real_vertex_findings(tmp_path, newline, target):
+    from doc_lint import omm_structure
+
+    folder = tmp_path / ".omm"
+    folder.mkdir()
+    diagram = f"---\ntitle: Example\n---\ngraph TD\n  source --> {target}\n"
+    (folder / "diagram.mmd").write_bytes(diagram.replace("\n", newline).encode("utf-8"))
+    findings = omm_structure(tmp_path)
+    if target == "target":
+        assert findings == []
+    else:
+        assert len(findings) == 1
+        kind, message = findings[0]
+        assert kind == "OMM Mermaid 키워드" and "diagram.mmd:5`" in message and "`end`" in message
+
+
+@pytest.mark.parametrize("prefix", [
+    "---\n\n---\n",
+    "---\nconfig:\n  flowchart:\n    curve: linear\n---\n",
+    "---\ntitle: |\n  ---\n  end[Example]\n  subgraph Group\n---\n",
+    "  ---  \n  title: Example\n  ---\t\n\n",
+])
+def test_mermaid_metadata_only_shifts_vertex_locations(prefix):
+    from doc_lint import _mermaid_keywords
+
+    diagram = ("%% comment\nflowchart LR\nsource --> graph -- reads data --> target\n"
+               "source --> graph == reads data ==> target\nflowchart\n")
+    original = list(_mermaid_keywords(diagram))
+    assert original == [(3, "graph"), (4, "graph"), (5, "flowchart")]
+    assert list(_mermaid_keywords(prefix + diagram)) == [
+        (line + prefix.count("\n"), name) for line, name in original
+    ]
+
+
+def test_mermaid_unclosed_front_matter_keeps_later_vertices():
+    from doc_lint import _mermaid_keywords
+
+    assert (4, "end") in list(_mermaid_keywords("---\ntitle: Example\ngraph TD\nsource --> end"))
+
+
+@pytest.mark.parametrize("prefix,body", [
+    ("", "---\ntitle: Unclosed\ngraph TD\n"),
+    ("", "  ---\ntitle: Example\n ---\ngraph TD\n"),
+    ("", "---\ntitle: Example ---\ngraph TD\n"),
+    ("", "graph TD\n---\nend\n---\n"),
+    ("", "---\n---\ngraph TD\n"),
+    ("", "---\ntitle: Example\n---"),
+    ("---\n\n---\n", "graph TD\n"),
+    ("---\n\n---\n---\n", "graph TD\n"),
+    ("---\ntitle: First\n---\n", "title: Second\n---\ngraph TD\n"),
+    ("  ---\n  title: Example\n  --- \n\n", "  graph TD\n"),
+])
+def test_mermaid_body_starts_after_only_a_complete_leading_block(prefix, body):
+    from doc_lint import _mermaid_body_start
+
+    assert _mermaid_body_start(prefix + body) == len(prefix)
+
+
 def test_mermaid_only_the_initial_header_is_exempt_and_locations_survive_multiline_labels(tmp_path):
     from doc_lint import omm_structure
 

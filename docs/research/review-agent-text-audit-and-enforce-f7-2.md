@@ -252,11 +252,31 @@ The remaining defect is a missing document preprocessing step at the entry to `_
 
 ## Experiment
 
-First add complete-document fixtures through `omm_structure(tmp_path)` in `tool/test_lint.py`, without the parameterized test's automatic header prefix. On 7341e21, reproduce the review's five-line document `---\ntitle: Example\n---\ngraph TD\n  source --> target\n` and record the unexpected line-4 `graph`. Change only the target to `end[Result]` and require exactly one finding for `end` at `diagram.mmd:5`. After introducing the prefix-offset helper, require both cases to pass. Then compare each existing full diagram D with a prefixed version P+D, asserting the same ordered keywords and line numbers shifted by exactly `P.count('\n')`. Include `flowchart LR`, comments between metadata and header, an empty block `---\n\n---\n`, nested config, a multiline YAML title containing an indented `---` and reserved-looking text, a later standalone `flowchart`, and the round 7 solid/thick chains. Include a CRLF file through the actual file-reading path. Test the helper separately with an unclosed opener, a mismatched closing indentation, an inline `---` substring and delimiters after the diagram starts. These must not discard the remaining document. Confirm that an unclosed opener cannot hide a later genuine reserved vertex. Compare the boundary fixtures with the pinned Mermaid 12.1.0 front matter tests, especially the multiple-delimiter cases. Run `python -m pytest -q tool/test_lint.py -k mermaid`, followed by `python -m pytest -q tool/test_lint.py`, `python tool/lint.py --check` and `python -m ruff check tool laya` during implementation. The hypothesis is refuted if beginning at the correct body offset still produces the header finding, changes the ordered endpoint findings, or loses original line locations. [C2, C5, C7, C8, C9]
+First add complete-document fixtures through `omm_structure(tmp_path)` in `tool/test_lint.py`, without the parameterized test's automatic header prefix. On 7341e21, reproduce the review's five-line document `---\ntitle: Example\n---\ngraph TD\n  source --> target\n` and record the unexpected line-4 `graph`. Change only the target to `end[Result]` and require exactly one finding for `end` at `diagram.mmd:5`. After introducing the prefix-offset helper, require both cases to pass. Then compare each existing full diagram D with a prefixed version P+D, asserting the same ordered keywords and line numbers shifted by exactly `P.count('\n')`. Include `flowchart LR`, comments between metadata and header, an empty block `---\n\n---\n`, nested config, a multiline YAML title containing an indented `---` and reserved-looking text, a later standalone `flowchart`, and the round 7 solid/thick chains. Include a CRLF file through the actual file-reading path. Test the helper separately with an unclosed opener, a mismatched closing indentation, an inline `---` substring and delimiters after the diagram starts. These must not discard the remaining document. Confirm that an unclosed opener cannot hide a later genuine reserved vertex. Compare the boundary fixtures with the pinned Mermaid 12.1.0 front matter tests, especially the multiple-delimiter cases. Run the `mermaid` selection in `tool/test_lint.py` first, then the full file and `python tool/lint.py --check`. The server owns the `python -m ruff check tool laya` round check. The hypothesis is refuted if beginning at the correct body offset still produces the header finding, changes the ordered endpoint findings, or loses original line locations. [C2, C5, C7, C8, C9]
 
 ## Result
 
-pending — the fix records what it observed here, with the tests and the commit.
+Draft observations on Windows 11 with Python 3.13.9. Commit `2ff44930`
+retained the scanner from `7341e219`. Eight added cases failed before the
+repair. With LF and CRLF the scanner flagged the header on line 4, even
+when the only reserved vertex appeared on line 5.
+
+The commit “Skip leading Mermaid front matter without shifting node diagnostics”
+contains scanner blob `54a156728e34` and test blob `c10f2783902e`.
+`test_mermaid_front_matter_keeps_only_real_vertex_findings` now reports
+nothing for the valid file and only the line 5 vertex for the other file.
+`test_mermaid_metadata_only_shifts_vertex_locations`,
+`test_mermaid_body_starts_after_only_a_complete_leading_block` and
+`test_mermaid_unclosed_front_matter_keeps_later_vertices` passed.
+The Mermaid selection passed all 90 cases.
+
+Five prefixes applied to 85 documents, including all 15 tracked diagrams,
+preserved keyword order in all 425 comparisons. Each finding moved by
+exactly the number of lines added. The installed Mermaid 12.1.0 matcher
+agreed on all 7,218 tested offsets, including repeated delimiters. In offline
+Chromium 149.0.7827.55 the same Mermaid version rendered the valid example
+as an SVG with two nodes and one edge. The scanner checks the extent of
+the prefix and leaves YAML interpretation to the renderer.
 
 ## Unresolved limits
 

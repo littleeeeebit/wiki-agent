@@ -291,11 +291,23 @@ def _directive_end(text: str, pos: int) -> int:
     return pos
 
 
+def _mermaid_body_start(text: str) -> int:
+    """Locate a leading Mermaid metadata block without removing its source lines."""
+    opening = re.match(r"([^\S\n]*)---(?:[^\S\n]*\n)+", text)
+    if not opening:
+        return 0
+    fence = re.compile(r"\n" + re.escape(opening[1]) + r"---(?:[^\S\n]*\n)+")
+    # Mermaid consumes opening blank lines greedily unless one must serve as the empty body.
+    closing = fence.search(text, opening.end()) or fence.search(text, text.index("\n") + 1)
+    return closing.end() if closing else 0
+
+
 def _mermaid_keywords(text: str):
     """Report only vertex IDs. Resume at the next statement after malformed input."""
     nodes = []
     first = True
-    depth = pos = 0
+    depth = 0
+    pos = _mermaid_body_start(text)
     while pos < len(text):
         pos = _SPACE.match(text, pos).end()
         if not _BOUNDARY.match(text, pos):
