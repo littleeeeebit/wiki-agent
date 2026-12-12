@@ -187,11 +187,32 @@ def test_astra_hears_both_sides_of_each_window_without_a_gemini_key(listening):
     assert heard == [["o-000.mp3", "d-000.mp3"], ["o-001.mp3", "d-001.mp3"]]
 
 
+def test_astra_retries_a_finding_past_the_end_of_a_short_window(tmp_path):
+    from test_oneshot_watch import store_at
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe are unavailable")
+    store, _ = store_at(tmp_path, {"build": {"model": oneshot.ASTRA, "effort": ""}})
+    output = tmp_path / "out.wav"
+    original = tmp_path / "original.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=2", str(output)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=66", str(original)], check=True)
+    (tmp_path / "heard.json").write_text('{"output":"out.wav"}', encoding="utf-8")
+    plan = {"listen": PLAN, "inputs": [{"id": "M1", "env": "INPUT"}]}
+    replies = [(fenced("oneshot-listen", {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4),
+                                          "findings": [{**LOST, "start": a, "end": b}]}), {}, True)
+               for a, b in [(24, 25), (1, 1.5)]]
+    with patch.object(oneshot, "ask", side_effect=replies) as ask:
+        result = oneshot_ear.hear(tmp_path, {}, plan, {}, tmp_path, threading.Event(), {}, original, store=store)
+    assert ask.call_count == 2
+    assert [(f["start"], f["end"]) for f in result["major"]] == [(64, 64.5)]
+
+
 def test_astra_refusal_stops_listening_without_falling_back(tmp_path):
     from test_oneshot_watch import store_at
     store, state = store_at(tmp_path, {"evaluator": {"model": oneshot.ASTRA, "effort": ""}})
     folder = windows_in(tmp_path, 2)
     with patch.object(oneshot_ear, "prepared", return_value=True), \
+            patch.object(oneshot_ear, "seconds", return_value=2), \
             patch.object(translate, "setting", side_effect=AssertionError("Gemini key")), \
             patch.object(oneshot, "ask", side_effect=RuntimeError("unavailable-secret")) as ask, \
             pytest.raises(oneshot_ear.Deaf, match=r"unavailable-\[KEY\]"):

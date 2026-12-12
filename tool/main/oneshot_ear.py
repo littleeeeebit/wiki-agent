@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -161,7 +162,7 @@ def verdict(answer: dict, w: dict, hide=None) -> dict:
     return {"start": w["start"], "scores": scores, "findings": found}
 
 
-def astra_verdict(answer, w: dict, hide: dict) -> dict:
+def astra_verdict(answer, w: dict, duration: float, hide: dict) -> dict:
     if not isinstance(answer, dict) or not isinstance(answer.get("scores"), dict) \
             or not all(type(answer["scores"].get(k)) is int and 1 <= answer["scores"][k] <= 5 for k in KINDS[:-1]) \
             or not isinstance(answer.get("findings"), list):
@@ -169,7 +170,7 @@ def astra_verdict(answer, w: dict, hide: dict) -> dict:
     for f in answer["findings"]:
         if not isinstance(f, dict) or f.get("kind") not in KINDS or f.get("severity") not in ("major", "minor") \
                 or any(type(f.get(k)) not in (float, int) for k in ("start", "end")) \
-                or not 0 <= f["start"] <= f["end"] <= WINDOW + 0.1 \
+                or not 0 <= f["start"] <= f["end"] <= duration \
                 or not all(isinstance(f.get(k), str) for k in ("original", "output", "heard")) or not f["heard"].strip():
             raise ValueError("소리 판정의 시간이나 근거가 올바르지 않다")
     return verdict({**answer, "scores": {k: answer["scores"][k] for k in KINDS[:-1]}}, w, hide)
@@ -203,8 +204,14 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_
             prompt = PROMPT.format(setup=setup, **context)
             if astra_store:
                 audio = tuple(folder / w[k] for k in ("original", "output") if w.get(k))
+                duration = seconds(folder / w["output"], halt)
+                if duration is None:
+                    return None
+                if not math.isfinite(duration) or duration <= 0:
+                    raise Deaf("출력 음성 구간의 길이가 올바르지 않다")
+                prompt += f"\nUse offsets within this OUTPUT window only, from 0 to {duration:.3f} seconds."
                 return oneshot_media.turn(astra_store, masked(prompt, hide), "oneshot-listen",
-                                          lambda v: astra_verdict(v, w, hide), halt, hide, audio=audio)
+                                          lambda v: astra_verdict(v, w, duration, hide), halt, hide, audio=audio)
             return window(key, folder, w, prompt)
         except BaseException:
             failed.set()   # before this thread takes another window: none is asked after a failure

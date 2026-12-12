@@ -106,7 +106,8 @@ def test_astra_reads_the_actual_soundtrack_with_the_frames_without_gemini(tmp_pa
         plan["listen"] = {"what": "soundtrack"}
         clip = tmp_path / "listen/windows/d-000.mp3"
         clip.parent.mkdir(parents=True)
-        eye.ran([eye.binary("ffmpeg"), "-nostdin", "-v", "error", *tone, str(clip)], halt)
+        eye.ran([eye.binary("ffmpeg"), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=duration=10",
+                 str(clip)], halt)
     calls = []
 
     def ask(local, role, system, text, where, images, **kwargs):
@@ -117,11 +118,10 @@ def test_astra_reads_the_actual_soundtrack_with_the_frames_without_gemini(tmp_pa
             assert not audio and "frame_sequence" in text
         else:
             assert len(audio) == 1 and len(images) == 3 and "0.25" in text and "frames_audio" in text
-            if sound == "embedded":
-                with wave.open(str(audio[0])) as wav:
-                    assert wav.getnframes() == 48000 and any(wav.readframes(48000))
-            else:
-                assert audio == (clip,)
+            with wave.open(str(audio[0])) as wav:
+                assert wav.getnframes() == 48000 and any(wav.readframes(48000))
+            if sound == "separate":
+                assert eye.oneshot_ear.seconds(clip, halt) == pytest.approx(10, abs=0.1)
         calls.append(role)
         return fenced("oneshot-watch", answer(FINDING)), {}, True
 

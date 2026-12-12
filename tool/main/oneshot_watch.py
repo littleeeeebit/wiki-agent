@@ -212,10 +212,10 @@ def audiovisual(w: dict, folder: Path, audio: Path, halt) -> dict | None:
         "sheet_start_seconds": [i * 1.5 for i in range(len(files))], "frame_interval_seconds": 0.25}}
 
 
-def soundtrack(source: Path, w: dict, halt) -> Path | None:
-    # Extract from the retained original. The normalized video windows deliberately discard audio.
+def soundtrack(source: Path, start: float, w: dict, halt) -> Path | None:
+    # Bound the joint attachment to the video span without changing the independent listening window.
     path = w["output"].with_suffix(".wav")
-    if ran([binary("ffmpeg"), "-nostdin", "-v", "error", "-ss", str(w["start"]), "-i", str(source),
+    if ran([binary("ffmpeg"), "-nostdin", "-v", "error", "-ss", str(start), "-i", str(source),
             "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0,apad", "-t", str(w["duration"]),
             "-ac", "1", "-ar", "24000", str(path)], halt) is None:
         return None
@@ -364,14 +364,11 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
                 return {}
             frames = folder / f"frames-{len(results):04d}"
             audio = None
-            if embedded:
-                audio = soundtrack(source, w, halt)
+            separate = folder.parent / "listen" / "windows" / f"d-{len(results):03d}.mp3"
+            if embedded or (chosen == oneshot.ASTRA and oneshot_ear.hears(plan) and plain(separate)):
+                audio = soundtrack(source if embedded else separate, w["start"] if embedded else 0, w, halt)
                 if audio is None:
                     return {}
-            elif chosen == oneshot.ASTRA and oneshot_ear.hears(plan):
-                separate = folder.parent / "listen" / "windows" / f"d-{len(results):03d}.mp3"
-                if plain(separate):
-                    audio = separate
             backend = "native_video" if native else "frames_audio" if audio else "frame_sequence"
             if audio:
                 prepared = audiovisual(w, frames, audio, halt)
