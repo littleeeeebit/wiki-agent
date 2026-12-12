@@ -864,8 +864,9 @@ Path("output/receipt.bin").write_bytes(bytes(range(256)))
     def permit(action=None):
         if action:
             action()
+    # The deadline includes cold Windows sandbox setup on shared CI runners.
     code, output = commands.run({"write": True, "repo": str(repo)}, f'python rights.py "{control}"',
-                                repo, 30, extra_env=None, permit=permit)
+                                repo, 120, extra_env=None, permit=permit)
     assert code == 0, output
     assert (repo / "output/receipt.bin").read_bytes() == bytes(range(256))
     assert control.read_text(encoding="utf-8") == "control"
