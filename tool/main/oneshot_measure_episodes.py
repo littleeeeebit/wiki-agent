@@ -109,11 +109,31 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
 
         def run_product():
             nonlocal code, said, cut, ok
+            def monitor():
+                return oneshot_state.Watch(members, halt.data, tree=how == "auto") if members else None
+
+            stalled = monitor()
+            inspection = None
+            if e.get("evaluation", {}).get("inspection"):
+                from .oneshot_inspection import Inspection
+                inspection = Inspection(output, episode, record, oneshot_spec.store(repo), halt, hide)
+                launch_env["ONESHOT_INSPECTION"] = json.dumps(inspection.context)
+
+            def service():
+                nonlocal stalled
+                if inspection.poll():
+                    stalled = monitor()   # the app was waiting for the evaluator, not idle
+                    return True
+                return False
+
             code, said, cut = specs.gate(command, tree, halt, env=launch_env, timeout=math.inf,
                                          idle=e["minutes"] * 60, hide=hide, log=raw / SCRIPT_LOG.format(e["id"]),
-                                         stalled=oneshot_state.Watch(members, halt.data, tree=how == "auto")
-                                         if members else None)
+                                         stalled=(lambda pid: stalled(pid)) if members else None,
+                                         **({"service": service} if inspection else {}))
             found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
+            if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
+                if why := inspection.finish(assets["watch"]):
+                    cut = episode["error"] = why
             judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
             metrics.extend(judged)
             ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes"}) and all(m["ok"] for m in judged)

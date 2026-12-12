@@ -122,16 +122,28 @@ def missing_evidence(o: dict, record: dict) -> str:
     return ""
 
 
+AD_SCENARIOS = {"packaged_food", "game", "prepared_food", "franchise", "cosmetics"}
+
+
+def ad_inspections(o: dict) -> bool:
+    return AD_SCENARIOS <= {t["after_measure"]["episode"] for t in (o.get("design") or {}).get("tests", [])
+                            if t.get("after_measure") and "M10" in t.get("depends_on", [])}
+
+
 def evidence_contract(o: dict) -> str:
     if not (bindings := deferred(o)):
         return ""
+    extra = ""
+    if ad_inspections(o):
+        from .query import ROOT
+        extra = "\n" + (ROOT / "tool/prompts/oneshot-ad-inspection.md").read_text(encoding="utf-8")
     return ("\nApproved measurement-only cases (classname, test name, file -> episode):\n"
             + "\n".join(f"{key} -> {episode}" for key, episode in bindings.items())
             + "\nIn the ordinary runner report each exact case as skipped; the workspace gate may succeed "
             "with these deferrals but must execute every other case. After a successful episode the server "
             "invokes the same pinned runner and {report} with ONESHOT_EVIDENCE_DIR, ONESHOT_EVIDENCE_HEAD "
             "and ONESHOT_EPISODE set. In that mode execute the designated assertions against this episode's "
-            "fresh evidence for this build, write their actual JUnit results, and fail on missing evidence.\n")
+            "fresh evidence for this build, write their actual JUnit results, and fail on missing evidence.\n" + extra)
 
 
 def named(name: str, case: str) -> bool:

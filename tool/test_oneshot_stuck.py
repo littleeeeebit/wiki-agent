@@ -188,7 +188,7 @@ def test_timing_is_resolved_from_pinned_case_then_saved_through_retell(world):  
 
 @pytest.mark.parametrize("scope", ["plan", "maintenance"])
 def test_measurement_proposals_go_to_the_responsible_stage(world, scope):  # noqa: F811
-    at("build", stopped={"reason": "block"})
+    at("build", stopped={"reason": "block"}, tests_head="b" * 40, gate="pytest", contract=["test_budget.py"])
     held(1000)
     spec = oneshot_spec.spec_of("budget")
     spec["escalations"][-1]["answer"]["value"].update(scope=scope, changes=[
@@ -203,6 +203,12 @@ def test_measurement_proposals_go_to_the_responsible_stage(world, scope):  # noq
         assert o()["stopped"]["reason"] == "maintenance" and not o().get("tell_pending")
         with pytest.raises(HTTPException, match="유지보수"):
             oneshot_spec.resume("budget")
+        from main import update
+        detail = o()["stopped"]["detail"]
+        with patch.object(update, "STARTED", "updated"), patch.object(oneshot_build, "send") as send:
+            oneshot_spec.resume("budget")
+        assert detail in send.call_args.args[2]
+        assert not o()["stopped"] and "maintenance_handoff" not in oneshot_spec.spec_of("budget")
 
 
 @pytest.mark.parametrize("scope,target", [("fixtures", "recovery_authorization"), ("plan", "episode-listening")])

@@ -305,10 +305,14 @@ def native_window(key: str, model: str, effort: str, prompt: str, w: dict, refer
         parts += [{"text": "REFERENCE:"}, inline(reference, WATCH_IMAGE[reference.suffix.lower()])]
     if "text" not in w:
         parts += [{"text": "OUTPUT:"}, inline(w["output"], WATCH_IMAGE.get(w["output"].suffix.lower(), "video/mp4"))]
+    return native_result(key, model, effort, parts, lambda value: verdict(value, w))
+
+
+def native_result(key, model, effort, parts, check):
     response = ask(key, model, effort, parts)
     try:
         answer = "".join(p.get("text", "") for p in response["candidates"][0]["content"]["parts"] if not p.get("thought"))
-        result = verdict(strict(answer), w)
+        result = check(strict(answer))
         usage, price = response.get("usageMetadata") or {}, PRICES.get(model, (0, 0))
         usd = (usage.get("promptTokenCount", 0) * price[0]
                + (usage.get("candidatesTokenCount", 0) + usage.get("thoughtsTokenCount", 0)) * price[1]) / 1e6
@@ -337,22 +341,28 @@ If you cannot hear the attachment, return an error instead of scores."""
         raise Blind(str(exc)) from None
 
 
-def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str]) -> dict:
-    """Evaluate kept assets; mask at both persistence exits, with all infrastructure errors isolated."""
+def evaluator(store):
     import translate
 
+    cfg = oneshot.role_config("watch", store)
+    chosen = cfg["model"] or f"gemini:{MODEL}"
+    native = chosen.startswith("gemini:")
+    model = chosen.removeprefix("gemini:") if native else chosen
+    if native and (not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", model)
+                   or cfg.get("effort", "") not in ("", "low", "medium", "high")):
+        raise Blind("눈의 Gemini 모델 또는 생각 수준이 올바르지 않다")
+    key = translate.setting("GEMINI_API_KEY") if native else None
+    if native and not key:
+        raise Blind("Gemini 키가 없어 눈이 보지 못한다 — `.env` 에 GEMINI_API_KEY 를 넣고 [실측 시작]을 누른다")
+    return cfg, chosen, model, key
+
+
+def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str]) -> dict:
+    """Evaluate kept assets; mask at both persistence exits, with all infrastructure errors isolated."""
     hide = spelled(hide)
     try:
-        cfg = oneshot.role_config("watch", store)
-        chosen = cfg["model"] or f"gemini:{MODEL}"
+        cfg, chosen, model, key = evaluator(store)
         native = chosen.startswith("gemini:")
-        model = chosen.removeprefix("gemini:") if native else chosen
-        if native and (not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", model)
-                       or cfg.get("effort", "") not in ("", "low", "medium", "high")):
-            raise Blind("눈의 Gemini 모델 또는 생각 수준이 올바르지 않다")
-        key = translate.setting("GEMINI_API_KEY") if native else None
-        if native and not key:
-            raise Blind("Gemini 키가 없어 눈이 보지 못한다 — `.env` 에 GEMINI_API_KEY 를 넣고 [실측 시작]을 누른다")
         # Context is the snapshot the server kept, even if its declared basename was eye.json or watched.json.
         if not plain(folder / "watched.json"):
             raise Blind("눈이 보관한 영상 메타데이터가 없다")

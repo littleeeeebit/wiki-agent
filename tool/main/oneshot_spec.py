@@ -825,6 +825,8 @@ def resume(repo: str) -> dict:
                 return view(spec_of(repo))
             # The cap stopped it on a refused HEAD: the findings go to the build, the refusals counted afresh.
             o = saved(repo, oneshot={"stage": "build", "refused": 0, "fix": "review"})["oneshot"]
+        stop = o.get("stopped") or {}
+        maintenance = stop.get("detail") if stage == "build" and stop.get("reason") == "maintenance" else None
         saved(repo, oneshot={"working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
-    oneshot_build.resume(repo)   # outside the lock, as after the approval
+    oneshot_build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
     return view(spec_of(repo))
