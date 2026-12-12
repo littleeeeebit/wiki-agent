@@ -6,13 +6,12 @@ import ast
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
-from wiki import SCOPES, resolve
+import markdown_emphasis
+from wiki import SLOT, resolve
 
-SLOT_REF = re.compile(r"\{([a-z][a-z0-9_]*)\}")
-MD_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\n]+)\)")
-INDEX_REF = re.compile(r"\(((?:operator|craft|skills)/[^)\n]+)\)")
-KEBAB_DIR = re.compile(r"[a-z0-9-]+")
+KEBAB_DIR = re.compile(r"[a-z][a-z0-9-]*")
 MERMAID_NODE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*[\[\(\{]")
 MERMAID_KEYWORDS = frozenset({"graph", "flowchart", "subgraph", "end"})
 OMM_FILES = frozenset({
@@ -21,33 +20,13 @@ OMM_FILES = frozenset({
 })
 
 
-def _strip_code(text: str) -> str:
-    """Drop fenced code blocks and inline code spans so literal examples do not trigger prose checks."""
-    text = re.sub(r"```[\s\S]*?```", "", text)
-    return re.sub(r"`[^`\n]+`", "", text)
-
-
-def pretooluse_exists(wiki: Path, loaded: dict) -> list[tuple[str, str]]:
-    """Every `enforce.pretooluse` script named on a hub page must exist under `tool/`."""
-    tool = wiki / "tool"
-    if not tool.is_dir():
-        return []
-    found = []
-    for name, (meta, _body, _path) in loaded.items():
-        enforce = meta.get("enforce")
-        if isinstance(enforce, dict) and enforce.get("pretooluse"):
-            script = str(enforce["pretooluse"])
-            if not (tool / script).is_file():
-                found.append(("훅 스크립트 누락", f"`{name}` 이 선언한 `tool/{script}` 가 없다"))
-    return found
-
-
 def undeclared_slots(loaded: dict) -> list[tuple[str, str]]:
     """Every `{slot}` placeholder in hub page prose must appear in `slots`."""
     found = []
     for name, (meta, body, _path) in loaded.items():
         declared = set(meta.get("slots") or [])
-        for slot in sorted(set(SLOT_REF.findall(_strip_code(body)))):
+        # Injection expands slots even inside backticks and fences.
+        for slot in sorted(set(SLOT.findall(body))):
             if slot not in declared:
                 found.append(("미선언 슬롯", f"`{name}` 본문의 `{{{slot}}}` 이 `slots` 에 없다"))
     return found
@@ -78,55 +57,35 @@ def invalid_conflicts(loaded: dict, names: set[str]) -> list[tuple[str, str]]:
     return found
 
 
-def index_drift(wiki: Path, loaded: dict) -> list[tuple[str, str]]:
-    """Keep `index.md` aligned with every tracked hub page and skill."""
-    index_path = wiki / "index.md"
-    if not index_path.is_file() or not loaded:
-        return []
-    listed = set(INDEX_REF.findall(_strip_code(index_path.read_text(encoding="utf-8"))))
-    actual = {f"{name}.md" for name in loaded}
-    skills = wiki / "skills"
-    if skills.is_dir():
-        actual |= {p.relative_to(wiki).as_posix() for p in sorted(skills.rglob("SKILL.md"))}
+def document_links(wiki: Path, loaded: dict) -> list[tuple[str, str]]:
+    """Check local links and compare the index with the same parsed destinations."""
+    parser = markdown_emphasis.parser()
+    if parser is None:
+        return []  # lint already reports the missing parser
+    index = wiki / "index.md"
+    pages = {path for _, _, path in loaded.values()}
+    skills = set((wiki / "skills").rglob("SKILL.md"))
+    listed = set()
     found = []
-    for missing in sorted(actual - listed):
-        found.append(("색인 누락", f"`index.md` 에 `{missing}` 가 빠졌다"))
-    for extra in sorted(listed - actual):
-        found.append(("색인 깨짐", f"`index.md` 가 가리키는 `{extra}` 가 없다"))
-    return found
-
-
-def broken_doc_links(wiki: Path) -> list[tuple[str, str]]:
-    """Verify relative Markdown links across root docs, `docs/*.md`, hub rules and skills."""
-    targets: list[Path] = []
-    for name in ("SCHEMA.md", "ENFORCEMENT.md", "MAINTENANCE.md", "DESIGN.md", "index.md", "README.md"):
-        candidate = wiki / name
-        if candidate.is_file():
-            targets.append(candidate)
-    docs = wiki / "docs"
-    if docs.is_dir():
-        targets.extend(sorted(docs.glob("*.md")))
-    for scope in SCOPES:
-        directory = wiki / scope
-        if directory.is_dir():
-            targets.extend(sorted(directory.glob("*.md")))
-    skills = wiki / "skills"
-    if skills.is_dir():
-        targets.extend(sorted(skills.rglob("SKILL.md")))
-
-    found = []
-    for path in targets:
-        text = _strip_code(path.read_text(encoding="utf-8"))
-        rel_source = path.relative_to(wiki).as_posix()
-        for raw_target in MD_LINK.findall(text):
-            target = raw_target.strip().strip("<>")
-            if target.startswith(("http://", "https://", "mailto:", "#")):
-                continue
-            rel = target.split("#", 1)[0]
-            if not rel:
-                continue
-            if not (path.parent / rel).exists():
-                found.append(("끊어진 문서 링크", f"`{rel_source}` → `{target}` 가 없다"))
+    for path in sorted(pages | skills | set(wiki.glob("*.md")) | set((wiki / "docs").glob("*.md"))):
+        for block in parser.parse(path.read_text(encoding="utf-8")):
+            for token in block.children or ():
+                if token.type != "link_open":
+                    continue
+                href = token.attrGet("href")
+                url = urlsplit(href)
+                if url.scheme or url.netloc or not url.path or url.path.startswith("/"):
+                    continue
+                target = (path.parent / unquote(url.path)).resolve()
+                if path == index:
+                    listed.add(target)
+                if not target.exists():
+                    source = path.relative_to(wiki).as_posix()
+                    found.append(("끊어진 문서 링크", f"`{source}` → `{href}` 가 없다"))
+    if index.is_file():
+        for path in sorted(pages | skills):
+            if path.resolve() not in listed:
+                found.append(("색인 누락", f"`index.md` 에 `{path.relative_to(wiki).as_posix()}` 가 빠졌다"))
     return found
 
 
@@ -201,11 +160,9 @@ def omm_structure(wiki: Path) -> list[tuple[str, str]]:
 
 def check(wiki: Path, loaded: dict, names: set[str]) -> list[tuple[str, str]]:
     return (
-        pretooluse_exists(wiki, loaded)
-        + undeclared_slots(loaded)
+        undeclared_slots(loaded)
         + invalid_conflicts(loaded, names)
-        + index_drift(wiki, loaded)
-        + broken_doc_links(wiki)
+        + document_links(wiki, loaded)
         + cmd_ascii_only(wiki)
         + laya_isolation(wiki)
         + omm_structure(wiki)

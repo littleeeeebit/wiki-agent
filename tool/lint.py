@@ -451,11 +451,17 @@ def missing_hook_guards(wiki: Path, loaded: dict) -> list[tuple[str, str]]:
     """Check the entry-point guard on shared event hooks and page-declared ones."""
     names = {"inject.py", "session_state.py", "sync.py", "declared_continuation.py", "codex_pretool.py",
              "host_boundary.py", "guard.py"}
-    for meta, _body, _path in loaded.values():
+    found = []
+    tool = (wiki / "tool").resolve()
+    for page, (meta, _body, _path) in loaded.items():
         enforce = meta.get("enforce") or {}
         if isinstance(enforce, dict) and enforce.get("pretooluse"):
-            names.add(str(enforce["pretooluse"]))
-    found = []
+            name = str(enforce["pretooluse"])
+            path = (tool / name).resolve()
+            if not path.is_relative_to(tool) or not path.is_file():
+                found.append(("훅 스크립트 누락", f"`{page}` 이 선언한 `tool/{name}` 가 없다"))
+                continue
+            names.add(name)
     for name in sorted(names):
         path = wiki / "tool" / name
         if not path.exists():

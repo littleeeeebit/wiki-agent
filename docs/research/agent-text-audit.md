@@ -24,25 +24,25 @@ before/after byte counts after dead-prose deletion.
 
 | Scope | Files | Before (B) | After (B) | Delta (B) |
 | --- | ---: | ---: | ---: | ---: |
-| Root `*.md` | 6 | 70,742 | 69,739 | -1,003 |
-| `operator/` | 14 | 42,458 | 25,330 | -17,128 |
-| `craft/` | 17 | 70,506 | 39,480 | -31,026 |
+| Root `*.md` | 6 | 70,742 | 69,386 | -1,356 |
+| `operator/` | 14 | 42,458 | 24,590 | -17,868 |
+| `craft/` | 17 | 70,506 | 37,706 | -32,800 |
 | `skills/` | 5 | 19,164 | 17,518 | -1,646 |
 | `docs/*.md` | 15 | 262,477 | 236,087 | -26,390 |
-| `tool/prompts/` | 76 | 333,024 | 333,024 | 0 |
+| `tool/prompts/` | 76 | 333,024 | 329,385 | -3,639 |
 | `.omm/` | 224 | 89,055 | 89,055 | 0 |
-| Total | 357 | 887,426 | 810,233 | -77,193 |
+| Total | 357 | 887,426 | 803,727 | -83,699 |
 
 ## Newly automated mechanical checks
 
 | Claim / Contract | Automated in | Regression tests |
 | --- | --- | --- |
 | Hub `scope` matches directory (`operator`/`craft`) and valid `severity` | `tool/wiki/wikilib.py` (`metadata_errors`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
-| Declared `enforce.pretooluse` script exists under `tool/` | `tool/doc_lint.py` (`pretooluse_exists`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
+| Declared `enforce.pretooluse` script exists under `tool/` | `tool/lint.py` (`missing_hook_guards`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | Body `{slot}` placeholders declared in `slots` | `tool/doc_lint.py` (`undeclared_slots`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | `conflicts_with` resolves target and validates `kind`/`why` | `tool/doc_lint.py` (`invalid_conflicts`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
-| `index.md` covers all `operator/`, `craft/`, `skills/` entries | `tool/doc_lint.py` (`index_drift`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
-| Relative Markdown links resolve across root, `docs/*.md`, rules, skills | `tool/doc_lint.py` (`broken_doc_links`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
+| `index.md` covers all `operator/`, `craft/`, `skills/` entries | `tool/doc_lint.py` (`document_links`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
+| Relative Markdown links resolve across root, `docs/*.md`, rules, skills | `tool/doc_lint.py` (`document_links`) | `tool/test_lint.py::test_index_and_doc_links_follow_markdown` and planted defects |
 | `.cmd` files stay pure ASCII and `tool/app.cmd` retains `:halt` | `tool/doc_lint.py` (`cmd_ascii_only`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | `laya/` has no `__init__.py` and never imports `tool` directly | `tool/doc_lint.py` (`laya_isolation`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | `.omm/` paths kebab-case, valid filenames, no Mermaid keyword IDs | `tool/doc_lint.py` (`omm_structure`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
@@ -68,7 +68,7 @@ before/after byte counts after dead-prose deletion.
 | `MAINTENANCE.md` | 9,506 | 8,713 | Event cadence and escalation triggers are irreducible judgment calls; removed verbatim duplicate `Grounds in the public copy` and `conflicts_with` prose already in `SCHEMA.md`. |
 | `README.md` | 8,999 | 8,999 | Human-facing Korean overview and install entry point (not shrunk). |
 | `SCHEMA.md` | 11,038 | 11,038 | Wiki scope/shape contract; `scope`, `severity`, `slots`, `enforce.pretooluse`, and `conflicts_with` invariants are now mechanically enforced in `wikilib.py` and `doc_lint.py`. |
-| `index.md` | 4,222 | 4,098 | Listing completeness is now mechanically enforced (`doc_lint.index_drift`); added 10 missing pages/skills and deleted redundant census/graph prose. |
+| `index.md` | 4,222 | 4,098 | `doc_lint.document_links` checks listing completeness. Added 10 missing pages and skills and removed redundant census and graph prose. |
 
 ## `operator/` (14 files)
 
@@ -81,9 +81,9 @@ before/after byte counts after dead-prose deletion.
 | `operator/codex-review-loop.md` | 2,669 | 2,669 | Concise dispatch ownership, slot contract, and irreducible review-loop judgment. |
 | `operator/command-guide.md` | 2,221 | 2,221 | Concise tool-selection lookup table and `fd`/`jq` install behavior summary. |
 | `operator/compact-before-idle.md` | 3,383 | 1,685 | Irreducible 400K/1h-cache guidance kept; deleted retired `keep-alive` ping measurement table and historical arithmetic. |
-| `operator/decide-moved-background-commands.md` | 3,364 | 1,186 | Enforced by `background_left.py` + `gpu_job.py`; deleted internal 4 KB transcript-scanner restatements. |
+| `operator/decide-moved-background-commands.md` | 3,364 | 949 | Enforced by `background_left.py` + `gpu_job.py`; deleted internal 4 KB transcript-scanner restatements. |
 | `operator/edit-files-as-diffs.md` | 3,680 | 1,592 | Enforced by `enforce.deny` + `edit_as_diff.py`; deleted internal heredoc/AST/hook implementation prose. |
-| `operator/english-progress.md` | 5,373 | 2,033 | Enforced on descriptions by `english_progress.py` and on `tool/*.py` by `lint.korean_prose`; kept reader-language boundary; deleted redundant prose and historical #262 log. |
+| `operator/english-progress.md` | 5,373 | 1,530 | Enforced on descriptions by `english_progress.py` and on `tool/*.py` by `lint.korean_prose`; kept reader-language boundary; deleted redundant prose and historical #262 log. |
 | `operator/memory-stays-neutral.md` | 1,919 | 1,919 | Enforced on memory paths by `memory_words.py`; kept concise neutral-wording rule. |
 | `operator/name-the-build-on-screen.md` | 2,173 | 1,441 | Irreducible build-provenance contract (`launcher_worktree`, serving commit); deleted duplicate prose section. |
 | `operator/report-without-stopping.md` | 2,587 | 1,278 | Irreducible turn-continuation judgment; deleted repeated table/paragraphs restating `Rule.`. |
@@ -94,19 +94,19 @@ before/after byte counts after dead-prose deletion.
 | File | Before | After | Claim classification & action |
 | --- | ---: | ---: | --- |
 | `craft/client-lifecycle-in-one-scope.md` | 2,951 | 2,951 | Concise 4-question lifecycle design judgment (creation, sharing, closing, ownership). |
-| `craft/comments-carry-why.md` | 5,228 | 1,931 | Span breaks enforced by `lint.broken_wraps`; kept why-vs-history and test-comment inversion judgment; deleted redundant sections. |
+| `craft/comments-carry-why.md` | 5,228 | 1,333 | Span breaks enforced by `lint.broken_wraps`; kept why-vs-history and test-comment inversion judgment; deleted redundant sections. |
 | `craft/declared-continuation.md` | 2,090 | 1,097 | Enforced by `declared_continuation.py`; deleted Stop-hook regex table restating code. |
 | `craft/destructive-git-guards.md` | 2,440 | 2,440 | `reset --hard`/`clean -fdx` enforced by `enforce.deny`; `checkout --`/`restore` dirty precondition stays concise judgment. |
 | `craft/diagnose-from-what-ran.md` | 3,680 | 1,926 | Irreducible query-before-hypothesis discipline; condensed repetitive prose into concise read-only lookup table. |
 | `craft/do-the-whole-instruction.md` | 4,239 | 1,766 | Partially enforced by `declared_continuation.py`; kept three stopping boundaries; deleted code/prose duplication. |
-| `craft/emphasis-is-scarce.md` | 9,092 | 1,437 | Enforced by `markdown_emphasis.py` + `lint.loud_emphasis`; deleted 130 lines of CommonMark parser/AST/review history. |
+| `craft/emphasis-is-scarce.md` | 9,092 | 1,005 | Enforced by `markdown_emphasis.py` + `lint.loud_emphasis`; deleted 130 lines of CommonMark parser/AST/review history. |
 | `craft/error-names-the-symptom-site.md` | 2,193 | 2,193 | Concise irreducible debugging judgment (lookup target, fallback suspicion). |
 | `craft/gate-the-exit-not-the-callers.md` | 7,739 | 2,634 | Irreducible exit-boundary, type-separation, and digest-default engineering rules; deleted 6-round P0 narrative table. |
-| `craft/hooks-fail-open.md` | 6,576 | 2,089 | Enforced by `lint.fragile_tools`, `fragile_io`, `missing_hook_guards`, `wiring_drift`; deleted AST/test-self-check restatement prose. |
+| `craft/hooks-fail-open.md` | 6,576 | 1,479 | Enforced by `lint.fragile_tools`, `fragile_io`, `missing_hook_guards`, `wiring_drift`; deleted AST/test-self-check restatement prose. |
 | `craft/measure-after-the-last-change.md` | 4,445 | 1,762 | Irreducible pipeline-measurement judgment; condensed duplicate two-faces narrative. |
 | `craft/no-duplicate-large-weights.md` | 2,102 | 2,102 | Concise weight-loading/cleanup contract paired with disk/exit guards. |
 | `craft/pick-up-async-results.md` | 1,995 | 1,995 | Concise irreducible watch-before-send discipline. |
-| `craft/results-stay-off-git.md` | 1,966 | 1,966 | Enforced by `lint.tracked_run_outputs` and `.gitignore`. |
+| `craft/results-stay-off-git.md` | 1,966 | 1,832 | Enforced by `lint.tracked_run_outputs` and `.gitignore`. |
 | `craft/screen-follows-the-purpose.md` | 5,923 | 5,923 | Irreducible UI design order, skill routing table, and `DESIGN.md` placement rules. |
 | `craft/screen-ownership-before-wiring.md` | 3,204 | 3,204 | Irreducible account-ticket, generation-ownership, and state-reset rules. |
 | `craft/verify-narrow-then-wide.md` | 4,643 | 2,064 | Direct wide pytest enforced by `wide_tests.py`; kept final-owner/narrow-check judgment; deleted hook-implementation prose. |
@@ -143,7 +143,20 @@ before/after byte counts after dead-prose deletion.
 
 ## `tool/prompts/` (76 files)
 
-All 76 files in `tool/prompts/` were preserved unchanged in Stage 1 (`0` B delta) to keep every output-block parser contract, `.format()`/`.replace()` placeholder, test-pinned phrase, and `knowledge.behavior()` hash intact ahead of Stage 2 ablation; parser/schema/placeholder invariants are now mechanically pinned by `tool/test_prompt_contracts.py` alongside `tool/test_shell*.py`, `tool/test_review_contract.py`, `tool/test_form_choices.py`, and `tool/test_oneshot_desktop.py`.
+The baseline is Git commit `40d53543`. Eight templates changed across web,
+Android, desktop and mixed builds. The four core build prompts dropped
+server check order, retry details and repeated secret handling mechanics.
+The four test prompts dropped adapter write and commit mechanics. These
+are code restatements of `tool/main/oneshot_build.py`. Keep the obligations
+that guide the author, including case identity, the initial failure and the
+subsequent passing build. The remaining 67 Markdown templates and the
+shadow rubric are unchanged.
+
+In the table, block names, JSON shapes and substitution keys are mechanical
+contracts. The model still needs the examples to produce parseable output.
+Rubrics, evidence selection, explanations and workflow choices require
+judgment. `tool/test_prompt_contracts.py` checks markers, template keys
+and the four runner examples, including Android's `lint` and `apk`.
 
 | File | Before | After | Claim classification & action |
 | --- | ---: | ---: | --- |
@@ -161,14 +174,14 @@ All 76 files in `tool/prompts/` were preserved unchanged in Stage 1 (`0` B delta
 | `tool/prompts/jev-fallback.md` | 1,121 | 1,121 | Jev uncertain-question JSON schema (`knowledge.behavior()` fallback hash). |
 | `tool/prompts/next-task.md` | 8,716 | 8,716 | `candidates` / `choices` / `spec` block contracts + `precedence` / scope judgment. |
 | `tool/prompts/oneshot-brief.md` | 5,888 | 5,888 | R1/R2/R3 Korean owner brief JSON schema + plain-language rules. |
-| `tool/prompts/oneshot-build-android.md` | 3,340 | 3,340 | Android core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `toolchain`). |
-| `tool/prompts/oneshot-build-desktop.md` | 3,018 | 3,018 | Desktop core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `tools`). |
+| `tool/prompts/oneshot-build-android.md` | 3,340 | 2,906 | Android core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `toolchain`). |
+| `tool/prompts/oneshot-build-desktop.md` | 3,018 | 2,568 | Desktop core build contract + placeholders (`contract`, `gate`, `needs`, `tests_head`, `tools`). |
 | `tool/prompts/oneshot-build-front-android.md` | 6,964 | 6,964 | Android UI build + `oneshot-device` block contract + 12 placeholders. |
 | `tool/prompts/oneshot-build-front-desktop.md` | 12,255 | 12,255 | Desktop UI build + `oneshot-desktop` block contract + 9 placeholders. |
 | `tool/prompts/oneshot-build-front-kinds.md` | 10,294 | 10,294 | Multi-kind UI build + `oneshot-device` block contract + 22 placeholders. |
 | `tool/prompts/oneshot-build-front.md` | 3,795 | 3,795 | Web UI build contract + 6 placeholders. |
-| `tool/prompts/oneshot-build-kinds.md` | 3,446 | 3,446 | Multi-kind core build contract + 5 placeholders. |
-| `tool/prompts/oneshot-build.md` | 2,430 | 2,430 | Web backend build contract + 4 placeholders. |
+| `tool/prompts/oneshot-build-kinds.md` | 3,446 | 3,026 | Multi-kind core build contract + 5 placeholders. |
+| `tool/prompts/oneshot-build.md` | 2,430 | 2,010 | Web backend build contract + 4 placeholders. |
 | `tool/prompts/oneshot-critic.md` | 2,791 | 2,791 | Design critic rubric + `oneshot-critique` block contract. |
 | `tool/prompts/oneshot-design-android.md` | 5,425 | 5,425 | Android design JSON contract (`oneshot-outside`, `needs`). |
 | `tool/prompts/oneshot-design-desktop.md` | 5,648 | 5,648 | Desktop design JSON contract (`oneshot-modules`, `oneshot-outside`). |
@@ -202,10 +215,10 @@ All 76 files in `tool/prompts/` were preserved unchanged in Stage 1 (`0` B delta
 | `tool/prompts/oneshot-split-desktop.md` | 2,133 | 2,133 | Desktop feature board + `oneshot-features` block contract. |
 | `tool/prompts/oneshot-split-kinds.md` | 2,470 | 2,470 | Multi-kind feature board + `oneshot-features` block contract. |
 | `tool/prompts/oneshot-split.md` | 1,656 | 1,656 | Web feature board + `oneshot-features` block contract. |
-| `tool/prompts/oneshot-tests-android.md` | 4,999 | 4,999 | Android contract tests + `oneshot-runner` block + 5 placeholders. |
-| `tool/prompts/oneshot-tests-desktop.md` | 4,597 | 4,597 | Desktop contract tests + `oneshot-runner` block + 5 placeholders. |
-| `tool/prompts/oneshot-tests-kinds.md` | 5,040 | 5,040 | Multi-kind contract tests + `oneshot-runner` block + 5 placeholders. |
-| `tool/prompts/oneshot-tests.md` | 4,279 | 4,279 | Web contract tests + `oneshot-runner` block + 4 placeholders. |
+| `tool/prompts/oneshot-tests-android.md` | 4,999 | 4,526 | Android contract tests + `oneshot-runner` block + 5 placeholders. |
+| `tool/prompts/oneshot-tests-desktop.md` | 4,597 | 4,096 | Desktop contract tests + `oneshot-runner` block + 5 placeholders. |
+| `tool/prompts/oneshot-tests-kinds.md` | 5,040 | 4,567 | Multi-kind contract tests + `oneshot-runner` block + 5 placeholders. |
+| `tool/prompts/oneshot-tests.md` | 4,279 | 3,811 | Web contract tests + `oneshot-runner` block + 4 placeholders. |
 | `tool/prompts/plan-planner.md` | 3,139 | 3,139 | Planner A workflow + `plan-questions` / `plan-sources` / `plan-outline` / `plan-file` block contracts. |
 | `tool/prompts/plan-reviser.md` | 732 | 732 | Plan reviser contract + `plan-file` block. |
 | `tool/prompts/pr-write.md` | 10,885 | 10,885 | `pr-summary` JSON contract + Korean prose rules + few-shot examples. |

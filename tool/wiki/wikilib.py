@@ -99,8 +99,6 @@ def metadata_errors(path: Path) -> list[str]:
             errors.append(f"scope 는 `{path.parent.name}` 이어야 한다: {meta.get('scope')!r}")
         if meta.get("severity") not in VALID_SEVERITIES:
             errors.append(f"알 수 없는 severity: {meta.get('severity')!r}")
-    elif "severity" in meta and meta.get("severity") not in VALID_SEVERITIES:
-        errors.append(f"알 수 없는 severity: {meta.get('severity')!r}")
     for pattern in triggers:
         try:
             re.compile(str(pattern))

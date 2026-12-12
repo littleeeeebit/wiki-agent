@@ -22,8 +22,5 @@ When it is broken. Nobody reads the command, and it keeps the machine busy for
 as long as it runs. On 2026-11-25 a build turn's `du` over a uv cache moved to
 the background and kept the disk busy unread while the turn continued.
 
-Enforced by `tool/background_left.py` (PreToolUse): while any timeout-moved
-command or queued GPU job (`tool/gpu_job.py`) still holds its output open, only
-waiting (`Yield`, `Monitor`), reading (`TaskOutput`, `Read`), or stopping
-(`TaskStop`) calls are allowed. Commands explicitly started by the agent with
-`run_in_background` are left to the agent's judgment.
+Apply the same rule to a queued GPU job. Choose when to collect a command
+you deliberately started with `run_in_background`.

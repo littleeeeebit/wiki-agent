@@ -20,7 +20,7 @@ triggers: {triggers}
 slots: []
 sources: {sources}
 links: {links}
----
+{extra_fm}---
 
 # {name}
 
@@ -39,7 +39,8 @@ def build(root: Path, pages: dict[str, dict]) -> None:
         (root / scope).mkdir(parents=True, exist_ok=True)
         (root / scope / f"{stem}.md").write_text(
             PAGE.format(
-                scope=scope,
+                scope=spec.get("scope", scope),
+                extra_fm=spec.get("extra_fm", ""),
                 name=stem,
                 severity=spec.get("severity", "contract"),
                 triggers=spec.get("triggers", '["ㄱ"]'),
@@ -362,6 +363,28 @@ def test_a_missing_parser_is_reported_and_the_rest_still_runs(tmp_path, monkeypa
 
 
 DOC_PLANTED = [
+    ("inline slot",
+     lambda p, r: p["operator/a"].update(extra="Run `{gate_cmd}`."), "미선언 슬롯"),
+    ("hook outside tool",
+     lambda p, r: (_clean_tool(r, "present.py", ""),
+                   p["operator/a"].update(extra_fm="enforce:\n  pretooluse: ../craft/b.md\n")),
+     "훅 스크립트 누락"),
+    ("missing conflict reason",
+     lambda p, r: p["operator/a"].update(
+         extra_fm='conflicts_with:\n  - page: craft/b\n    kind: intended\n'),
+     "모순 선언 오류"),
+    ("index omits skill",
+     lambda p, r: ((r / "skills/sample").mkdir(parents=True),
+                   (r / "skills/sample/SKILL.md").touch(),
+                   (r / "index.md").write_text("[a](operator/a.md) [b](craft/b.md)", encoding="utf-8")),
+     "색인 누락"),
+    ("link with code label",
+     lambda p, r: p["operator/a"].update(extra="[`docs`](missing.md)"), "끊어진 문서 링크"),
+    ("invalid node path",
+     lambda p, r: ((r / ".omm/1invalid").mkdir(parents=True),
+                   (r / ".omm/1invalid/meta.yaml").touch()), "OMM 경로 형식"),
+    ("unknown architecture file",
+     lambda p, r: ((r / ".omm").mkdir(), (r / ".omm/typo.md").touch()), "OMM 파일 이름"),
     ("허브 페이지 scope 가 폴더와 다르다",
      lambda p, r: p["operator/a"].update(scope="craft"), "페이지 형식 오류"),
     ("허브 페이지 severity 가 잘못되었다",
@@ -413,19 +436,13 @@ DOC_PLANTED = [
 @pytest.mark.parametrize("mutate, expect", [case[1:] for case in DOC_PLANTED],
                          ids=[case[0] for case in DOC_PLANTED])
 def test_doc_lint_planted_defects_turn_red(tmp_path, mutate, expect):
-    pages = {name: dict(spec) for name, spec in CLEAN.items()}
-    mutate(pages, tmp_path)
-    (tmp_path / "raw").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "raw" / "c.jsonl").write_text("{}\n", encoding="utf-8")
-    for full, spec in pages.items():
-        folder, stem = full.split("/", 1)
-        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
-        extra_fm = spec.get("extra_fm", "")
-        text = (
-            f"---\nscope: {spec.get('scope', folder)}\nseverity: {spec.get('severity', 'contract')}\n"
-            f"triggers: {spec.get('triggers', '[\"ㄱ\"]')}\nslots: []\n"
-            f"sources: {spec.get('sources', '[raw/c.jsonl]')}\nlinks: {spec.get('links', '[]')}\n"
-            f"{extra_fm}---\n\n# {stem}\n\n규칙. 한 줄.\n{spec.get('extra', '')}\n"
-        )
-        (tmp_path / folder / f"{stem}.md").write_text(text, encoding="utf-8")
-    assert expect in kinds(tmp_path)
+    assert expect in planted(tmp_path, mutate)
+
+
+def test_index_and_doc_links_follow_markdown(tmp_path):
+    build(tmp_path, CLEAN)
+    (tmp_path / "index.md").write_text(
+        "[a](./operator/a.md#intro) [`b`](craft/b.md 'Title')\n"
+        "~~~\n[missing](missing.md)\n~~~\n"
+        "[external](https://example.org) [here](#heading)\n", encoding="utf-8")
+    assert kinds_and_messages(tmp_path) == []

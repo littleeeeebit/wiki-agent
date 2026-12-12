@@ -14,20 +14,12 @@ of this turn: build the core modules, and the platform modules' contracts
 with the Windows APIs behind them.
 
 {tools}
-## When this turn ends
+## Before reporting completion
 
-The server checks, in order:
-
-1. The `done-report` covers every item of the spec's `done`, each passing.
-2. Every pinned file is unchanged since `{tests_head}`.
-3. The gate `{gate}` passes on a clean, committed HEAD.
-4. In a run of the pinned test command, every case pinned at `{tests_head}`,
-   by its class and name, runs and passes. Skipped or absent counts as
-   failing, whatever the gate said, and a test of the same name elsewhere
-   does not stand in for it.
-
-The server runs each declared tool from the path it found for this stage.
-A refusal comes back with the reason, at most three times in all.
+Pass `{gate}` on a clean, committed HEAD.
+Every pinned case must run and pass under its original file, class and name.
+No skips or substitutes. Every `done` item must pass and appear in the `done-report`.
+Use the declared tool paths for this stage.
 
 ## In this turn
 
@@ -42,8 +34,7 @@ A refusal comes back with the reason, at most three times in all.
   except a secret the list marks as the gate's alone: it is not in your shell,
   so its test is left to the gate, which runs it live.
   Never print a secret's value, and never write it into a file, a commit or
-  your answer. The server refuses a turn whose answer, commits since the
-  design commit or uncommitted files hold one, naming only the need.
+  your answer. Refer to it only by need ID.
   The screen check starts the PC app with each secret's variable set, as the
   gate does, and the app reads it there. A screen whose text holds a secret is
   refused, so a secret never reaches the screen.

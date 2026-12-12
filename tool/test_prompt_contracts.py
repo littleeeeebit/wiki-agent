@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from main import review_contract
 
 ROOT = Path(__file__).resolve().parents[1]
 PROMPTS = ROOT / "tool" / "prompts"
@@ -73,7 +74,7 @@ def test_design_md_tokens_match_web_css():
 def test_design_token_check_catches_drift():
     design = (ROOT / "DESIGN.md").read_text(encoding="utf-8")
     css = (ROOT / "web/src/index.css").read_text(encoding="utf-8")
-    mutated = css.replace("--wait: #8f5410;", "--wait: #000000;", 1)
+    mutated = re.sub(r"--wait:[^;]+;", "--wait: invalid;", css, count=1)
     with pytest.raises(AssertionError, match="light wait"):
         _check_design_tokens(design, mutated)
 
@@ -81,12 +82,8 @@ def test_design_token_check_catches_drift():
 def test_review_shadow_json_matches_expected_facets():
     data = json.loads((PROMPTS / "review-shadow.json").read_text(encoding="utf-8"))
     assert {"question", "flow", "defer", "facets", "flows"} <= set(data)
-    expected_facets = {
-        "criteria:refactor", "criteria:documentation", "criteria:security",
-        "criteria:data", "criteria:async", "criteria:performance",
-        "evidence:offline", "evidence:api", "evidence:browser",
-        "evidence:desktop", "evidence:differential",
-    }
+    expected_facets = {f"criteria:{key}" for key in review_contract.CRITERIA}
+    expected_facets.update(f"evidence:{key}" for key in review_contract.EVIDENCE)
     assert set(data["facets"]) == expected_facets
     for facet, options in data["facets"].items():
         assert isinstance(options, list) and len(options) == 2 and all(isinstance(o, str) and o for o in options), facet
@@ -94,10 +91,13 @@ def test_review_shadow_json_matches_expected_facets():
     assert "{name}" in data["question"] and "{axis}" in data["question"]
     assert "{name}" in data["flow"]
     assert all("{flow}" in item for item in data["flows"])
+    data["question"].format(name="offline", axis="evidence")
+    data["flow"].format(name="sample")
+    for item in data["flows"]:
+        item.format(flow="sample")
 
 
 PROMPT_FENCES = {
-    "answer-draft.md": ["answer-draft"],
     "codex-choices.md": ["choices"],
     "escalation.md": ["guidance", "spec-update"],
     "next-task.md": ["candidates", "choices", "spec"],
@@ -129,7 +129,7 @@ PROMPT_FENCES = {
     "oneshot-tests.md": ["oneshot-runner"],
     "pr-write.md": ["pr-summary"],
     "review-round.md": ["finding-meta", "p2-keep"],
-    "ui-builder.md": ["ui-candidate", "ui-mockup:"],
+    "ui-builder.md": ["ui-candidate", "ui-mockup:<ScreenName>"],
     "work-spec.md": ["done-report", "escalation", "test-cleanup"],
 }
 
@@ -138,16 +138,18 @@ PROMPT_FENCES = {
 def test_prompt_output_block_fences_remain_intact(name: str, expected: list[str]):
     text = (PROMPTS / name).read_text(encoding="utf-8")
     for fence in expected:
-        assert f"```{fence}" in text or f"`{fence}`" in text, f"{name} missing block marker {fence}"
+        assert re.search(rf"^ {{0,3}}```{re.escape(fence)}\n.+?^ {{0,3}}```$", text, re.M | re.S), (name, fence)
 
 
 def test_critical_protocol_markers_and_placeholders_intact():
+    assert "```answer-draft " in (PROMPTS / "answer-draft.md").read_text(encoding="utf-8")
+    assert "ui-patch:<ScreenName>" in (PROMPTS / "ui-builder.md").read_text(encoding="utf-8")
     review_round = (PROMPTS / "review-round.md").read_text(encoding="utf-8")
     for token in ("Round <n> · PR #<number>", "새 발견 없음", "머지 허용", "머지 불가"):
         assert token in review_round
 
     work_spec = (PROMPTS / "work-spec.md").read_text(encoding="utf-8")
-    for token in ("spec-update", "done-report", "escalation", "test-cleanup", "prerequisite_review"):
+    for token in ("spec-update", "prerequisite_review"):
         assert token in work_spec
 
     pr_write = (PROMPTS / "pr-write.md").read_text(encoding="utf-8")
@@ -159,6 +161,20 @@ def test_critical_protocol_markers_and_placeholders_intact():
         "oneshot-build-android.md": {"tests_head", "gate", "contract", "needs", "toolchain"},
         "oneshot-build-desktop.md": {"tests_head", "gate", "contract", "needs", "tools"},
         "oneshot-build-kinds.md": {"tests_head", "gate", "contract", "needs", "tools"},
+        "oneshot-build-front.md": {"contract", "design", "gate", "profile", "tests_head", "viewports"},
+        "oneshot-build-front-android.md": {
+            "contract", "design", "device", "fixture", "gate", "owed", "permissions", "profile",
+            "scenarios", "suffix", "tests_head", "toolchain"},
+        "oneshot-build-front-desktop.md": {
+            "contract", "data", "design", "desktop_owed", "gate", "profile", "tests_head", "tools", "window"},
+        "oneshot-build-front-kinds.md": {
+            "checked_blocks", "contract", "design", "desktop_block", "desktop_conventions", "desktop_freeze",
+            "desktop_look", "device", "end_blocks", "fixture", "gate", "kinds", "owed", "permissions",
+            "profile", "scenarios", "suffix", "tests_head", "toolchain", "tools", "viewports", "window"},
+        "oneshot-readme.md": {"android", "gate", "os", "workflow"},
+        "oneshot-readme-release.md": {"package"},
+        "oneshot-readme-release-desktop.md": {"head", "installer", "source", "version", "where"},
+        "oneshot-measure-contract.md": {"data", "in", "out"},
         "oneshot-tests.md": {"tests", "profile", "report", "needs"},
         "oneshot-tests-android.md": {"tests", "profile", "report", "needs", "toolchain"},
         "oneshot-tests-desktop.md": {"tests", "profile", "report", "needs", "tools"},
@@ -170,3 +186,8 @@ def test_critical_protocol_markers_and_placeholders_intact():
         text = (PROMPTS / name).read_text(encoding="utf-8")
         found = set(re.findall(r"(?<!\{)\{([a-z_][a-z0-9_]*)\}(?!\})", text))
         assert found == expected_keys, f"{name}: expected {expected_keys}, got {found}"
+        if name.startswith("oneshot-tests"):
+            runner = json.loads(text.split("```oneshot-runner\n", 1)[1].split("```", 1)[0])
+            extra = {"lint", "apk"} if name == "oneshot-tests-android.md" else set()
+            assert set(runner) == {"command", "contract", "config", "root"} | extra
+            assert "{report}" in runner["command"]

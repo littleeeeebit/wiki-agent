@@ -28,16 +28,5 @@ than automation not running is
 **it not running while everyone believes it did** — the same failure as
 [[diagnose-from-what-ran]].
 
-## Key boundaries
-
-- Write only the exception type name to stderr (never localized text that could
-  itself hit `UnicodeEncodeError`) and exit 0; with `stdin` unpinned, a hook
-  silently fails to match triggers without even a traceback.
-- `subprocess.run(..., capture_output=True, text=True)` without
-  `encoding="utf-8", errors="replace"` kills the reader thread on cp949 and
-  surfaces later as `run.stdout` being `None`.
-- Enforced by `tool/lint.py` (`fragile_tools`, `fragile_io`,
-  `missing_hook_guards`, `wiring_drift`). `apply --check` confirms settings
-  wiring; real host event delivery and Codex `/hooks` trust must still be
-  confirmed separately (`trajectory.jsonl` and `hook_diagnostics.py` do not
-  prove an event fired).
+Check Codex `/hooks` trust separately. A trajectory or diagnostic record
+alone cannot prove that the host delivered an event.

@@ -31,13 +31,4 @@ are Korean there. Tool descriptions stay English, as the hook holds them.
 What goes wrong. Thinking in one language and writing in another costs the
 agent accuracy on every turn, and Korean docs are missed by English retrieval.
 
-## The reader boundary
-
-| Reader | Language | Examples |
-| --- | --- | --- |
-| Agent / mirrored UI | English | Tool descriptions, replies, comments, docstrings, test names, commit messages, `docs/`, wiki pages |
-| Person directly (unmirrored) | Korean | Hook refusals, `systemMessage`, UI labels, `pr-summary`, question options in Orca |
-
-Enforced by `tool/english_progress.py` on `Bash`/`Agent`/`Task` descriptions
-and `tool/lint.py::korean_prose` on `tool/*.py` comments and docstrings.
-Rides on every utterance for the same reason as [[ask-with-arrow-key-options]].
+Apply the same reader boundary to [[ask-with-arrow-key-options]].

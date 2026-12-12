@@ -17,20 +17,11 @@ for this project sets these variables first, as the server's runs do:
 
 {toolchain}
 
-## When this turn ends
+## Before reporting completion
 
-The server checks, in order:
-
-1. The `done-report` covers every item of the spec's `done`, each passing.
-2. Every pinned file is unchanged since `{tests_head}`.
-3. The gate `{gate}` passes on a clean, committed HEAD: the contract tests,
-   the lint and the debug APK build.
-4. In a run of the pinned test command, every case pinned at `{tests_head}`,
-   by its class and name, runs and passes. Skipped or absent counts as
-   failing, whatever the gate said, and a test of the same name elsewhere
-   does not stand in for it.
-
-A refusal comes back with the reason, at most three times in all.
+Pass `{gate}` (contract tests, lint and debug APK build) on a clean, committed HEAD.
+Every pinned case must run and pass under its original file, class and name.
+No skips or substitutes. Every `done` item must pass and appear in the `done-report`.
 
 ## In this turn
 
@@ -45,8 +36,7 @@ A refusal comes back with the reason, at most three times in all.
   except a secret the list marks as the gate's alone: it is not in your shell,
   so its test is left to the gate, which runs it live.
   Never print a secret's value, and never write it into a file, a commit or
-  your answer. The server refuses a turn whose answer, commits since the
-  design commit or uncommitted files hold one, naming only the need.
+  your answer. Refer to it only by need ID.
   On the emulator and the owner's phone the app gets each secret in a file,
   not a variable: `oneshot-secrets.json` under `Context.getFilesDir()`, a JSON
   object by each secret's variable name, written before the app starts and

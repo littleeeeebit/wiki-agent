@@ -21,14 +21,7 @@ When it is broken. Emphasis turns into noise. Bold claims that a phrase
 outranks the ones around it, and when that claim appears everywhere the reader
 stops seeing emphasis at all.
 
-Enforced mechanically by `tool/markdown_emphasis.py` (PreToolUse) and
-`lint.loud_emphasis` / `repo_lint` (file-level): two or more bolds in one
-paragraph, a bold run holding a line break, a bolded paragraph label, and over
-15% of prose lines (when a document has at least four bolds and eight prose
-lines). Outside fences, tables and front matter.
-
-What neither check judges is taste — whether a phrase deserves emphasis. Reach
-for headings, tables, backticks, or a rewritten sentence instead
+Try headings, tables, backticks, or a rewritten sentence first
 (`skills/write-markdown`). Emphasis in code comments belongs to
 [[comments-carry-why]], and visual hierarchy on screen to
 [[screen-follows-the-purpose]].

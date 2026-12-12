@@ -73,21 +73,13 @@ End the turn with one fenced block:
   configuration out of the app's build file where the tool allows it, since
   the build will still change that file.
 
-## What the server checks when this turn ends
+## Before handing off
 
-1. Every file in `contract` and `config` exists in the worktree, and every
-   file changed in this turn that names a planned test is in `contract`.
-2. One run of `command` writes the report, and every planned test is in it
-   and fails or errors: a planned test that passes now checks nothing, and a
-   skipped one checks nothing either. No two of its cases share a class,
-   name and file.
-
-When both hold, the server writes `command && lint && apk` into
-`.wiki/adapter.toml` as the gate, commits what this turn changed, and pins the
-`contract` and `config` files and each planned case, by its class, name and
-file in the report. From then on those files cannot change, and the build
-must make every pinned case pass and the whole gate succeed. Make them right
-now.
+List existing files only. Include every changed file naming a planned test in
+`contract`. In one run of `command`,
+each planned test must fail or error in the report with a unique file, class
+and name. Fix skips and premature passes now.
+The build must pass `command && lint && apk` with those cases and files frozen.
 
 ## In this turn
 

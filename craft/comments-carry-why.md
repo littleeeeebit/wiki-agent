@@ -25,16 +25,5 @@ end. A length limit exists to make reading easier; it is not a number to hit.
 What goes wrong. Removing why leads someone to undo the decision; keeping
 worklogs leaves stale comments after the code moves.
 
-## What stays and what goes
-
-| Keep | Remove or move |
-| --- | --- |
-| Design intent and counter-intuitive constraints | Sentences restating the code |
-| External system behaviour and `ponytail:` deferrals | Dates, PR numbers, branch names, worklogs |
-| In tests: what broke, how, and what this pins | Unconfirmed guesses ([[diagnose-from-what-ran]]) |
-
-Break lines at phrase boundaries (do not pad a line to wrap), use a blank
-comment line between points, and update comments in the same change as code
-([[do-the-whole-instruction]]). Span breaks (`broken_wraps`) are checked by
-`tool/lint.py`; whether a comment restates code stays judgment, just as
-emphasis taste sits beside mechanical checks in [[emphasis-is-scarce]].
+Keep deliberate `ponytail:` deferrals and separate points with a blank
+comment line. For emphasis see [[emphasis-is-scarce]].
