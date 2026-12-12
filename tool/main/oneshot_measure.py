@@ -319,8 +319,8 @@ def measure(repo: str, mode: str | None = None) -> None:
                 and not {"error", "input_error"} & found.keys():
             try:   # wiki-agent fetches the original itself, never the product (owner, 2026-12-03)
                 record |= {"ear": e} if (e := ear_.hear(out / "listen", now, plan, env, store.folder / "listen-cache",
-                                                         halt, hide)) else {}
-            except ear_.Deaf as exc:   # Gemini's, never the build's: the owner's stop, unless they spoke meanwhile
+                                                         halt, hide, store=store)) else {}
+            except ear_.Deaf as exc:
                 if not getattr(halt, "told", False):
                     return unjudged(str(exc))
         if watched and "output" in watched and not cut and not code and not halt.is_set() \

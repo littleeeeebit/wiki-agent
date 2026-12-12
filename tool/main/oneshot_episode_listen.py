@@ -30,11 +30,12 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
     source = binding["source"]
     input_env = next(x["env"] for x in plan["inputs"] if x["id"] == source["input"])
     spec = oneshot_spec.spec_of(repo)
-    cache = oneshot_spec.store(repo).folder / "listen-cache"
+    store = oneshot_spec.store(repo)
+    cache = store.folder / "listen-cache"
     head = record["head"]
     revision = hashlib.sha256(head.encode()).hexdigest()
     consumer_files = ("oneshot_listening.py", "oneshot_listening.mjs", "oneshot_episode_listen.py",
-                      "oneshot_live_source.py", "oneshot_ear.py")
+                      "oneshot_live_source.py", "oneshot_ear.py", "oneshot_media.py")
     consumer = hashlib.sha256("".join(live.digest(Path(__file__).with_name(name))
                                       for name in consumer_files).encode()).hexdigest()
     candidate = {"revision": revision, "build_id": (record.get("build") or {}).get("identity") or revision,
@@ -154,7 +155,7 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
             episode.update(folder=kept.name, input=source["input"], output=binding["output"])
             selected = {**binding, "source": {**source, "start": args["start_s"]}}
             verdict = ear.hear(kept / "listen", spec, {**plan, "listen": selected, "episode_listening": True},
-                               env, cache, halt, hide, original=original)
+                               env, cache, halt, hide, original=original, store=store)
             if not verdict:
                 raise ValueError("에피소드 듣기가 중단됐습니다")
             episode["ear"] = verdict

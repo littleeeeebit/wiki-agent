@@ -8,8 +8,6 @@ import math
 import re
 import shutil
 import stat
-import tempfile
-import threading
 import urllib.error
 import urllib.request
 from fractions import Fraction
@@ -17,10 +15,10 @@ from pathlib import Path
 
 from common import masked
 
-from . import oneshot, oneshot_ear
+from . import oneshot, oneshot_ear, oneshot_media
 from .oneshot_kept import (WATCH_IMAGE, WATCH_VIDEO, plain, spelled, strict, watch_of, written)
 
-WINDOW, MAX_FRAMES, MAX_WINDOW = 30, 20, 15 * 1024 * 1024
+WINDOW, MAX_FRAMES, MAX_WINDOW = oneshot_ear.WINDOW, 20, 15 * 1024 * 1024
 MODEL, SECONDS, SHOWN = "gemini-4-hydrogen", 300, 40
 PRICES = {MODEL: oneshot_ear.PRICE}
 SCORES = ("narrative_arc", "visual_variety", "motion_quality", "product_fidelity", "ad_impact")
@@ -200,6 +198,32 @@ def prepare_frames(w: dict, folder: Path, halt) -> dict | None:
             "timestamps": times, "luminance_mad": mads, "static_spans": spans}}
 
 
+def audiovisual(w: dict, folder: Path, audio: Path, halt) -> dict | None:
+    """Keep the same 20-image budget with six ordered samples per image for timing judgements."""
+    folder.mkdir()
+    if ran([binary("ffmpeg"), "-nostdin", "-v", "error", "-i", str(w["output"]), "-an",
+            "-vf", "fps=4:round=up,scale=512:512:force_original_aspect_ratio=decrease,tile=3x2",
+            "-frames:v", str(MAX_FRAMES), "-q:v", "3", str(folder / "sheet-%02d.jpg")], halt) is None:
+        return None
+    files = sorted(folder.glob("sheet-*.jpg"))
+    if not files or any(not plain(p) or not p.stat().st_size for p in files):
+        raise Blind("소리와 대조할 영상 프레임을 추출하지 못했다")
+    return {"files": files, "audio": (audio,), "telemetry": {
+        "sheet_start_seconds": [i * 1.5 for i in range(len(files))], "frame_interval_seconds": 0.25}}
+
+
+def soundtrack(source: Path, w: dict, halt) -> Path | None:
+    # Extract from the retained original. The normalized video windows deliberately discard audio.
+    path = w["output"].with_suffix(".wav")
+    if ran([binary("ffmpeg"), "-nostdin", "-v", "error", "-ss", str(w["start"]), "-i", str(source),
+            "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0,apad", "-t", str(w["duration"]),
+            "-ac", "1", "-ar", "24000", str(path)], halt) is None:
+        return None
+    if not plain(path) or path.stat().st_size <= 78:
+        raise Blind("영상의 소리 구간을 추출하지 못했다")
+    return path
+
+
 def verdict(value, w: dict) -> dict:
     if not isinstance(value, dict) or not isinstance(value.get("scores"), dict) \
             or any(type(value["scores"].get(k)) is not int or not 1 <= value["scores"][k] <= 5 for k in SCORES) \
@@ -281,40 +305,21 @@ def native_window(key: str, model: str, effort: str, prompt: str, w: dict, refer
 
 
 def frame_window(store, prompt: str, w: dict, prepared: dict, reference: Path | None, halt, hide: dict) -> dict | None:
-    # A refused evaluation must not write a provider/block stop into the product's build state.
-    with tempfile.TemporaryDirectory(prefix="oneshot-eye-", ignore_cleanup_errors=True) as directory:
-        state = {"models": store.get().get("models"), "spend": store.get().get("spend"), "stage": "watch"}
-        before_usd = (state["spend"] or {}).get("usd", 0)
-        local = oneshot.Store(f"watch:{store.key}", lambda: state, lambda **v: state.update(v) or state,
-                              "stage", Path(directory), lambda _: True)
-        images = ([reference] if reference else []) + prepared["files"]
-        deadline = threading.Event()
-        timer = threading.Timer(SECONDS, deadline.set)
-
-        class Stop:
-            def is_set(self):
-                return halt.is_set() or deadline.is_set()
-
-            def set(self):
-                deadline.set()
-
-        timer.start()
-        try:
-            result = oneshot.turned(local, "watch", "Evaluate only the attached visual evidence. No tools.",
-                                    prompt + "\nReturn the JSON inside a fenced `oneshot-watch` block.\nImages in order:\n"
-                                    + "\n".join(f"{i}: {p.name}" for i, p in enumerate(images, 1)),
-                                    "oneshot-watch", lambda v: verdict(v, w), images=tuple(images), hide=hide, halt=Stop())
-        finally:
-            timer.cancel()
-            if "spend" in state and state["spend"] is not None:
-                store.put(spend=state["spend"])
-        if halt.is_set():
-            return None
-        if result is None and (detail := (state.get("stopped") or {}).get("detail")):
-            raise Blind("눈의 프레임 평가가 멈췄다 — " + masked(str(detail), hide))
-        if deadline.is_set() or result is None or result is oneshot.CUT:
-            raise Blind("눈의 프레임 평가가 거절되었거나 시간 안에 유효한 판정을 내지 않았다")
-        return {**result, "usd": max(0.0, (state.get("spend") or {}).get("usd", 0) - before_usd)}
+    images = ([reference] if reference else []) + prepared["files"]
+    if prepared.get("audio"):
+        prompt += """
+The audio is OUTPUT for this window. Each sheet contains six frames in reading order (3 columns,
+2 rows). Use the sheet start times and 0.25s intervals, ignoring padding past the window end.
+Match audible events, speech, emotion and timing to visible actions and cuts. Report mismatches as
+artifact with both observations and times in seen. Separate possible causes from observations in watched.
+Do not infer movement between samples or claim sync errors finer than the sampling interval.
+If you cannot hear the attachment, return an error instead of scores."""
+    prompt += "\nImages in order:\n" + "\n".join(f"{i}: {p.name}" for i, p in enumerate(images, 1))
+    try:
+        return oneshot_media.turn(store, prompt, "oneshot-watch", lambda v: verdict(v, w), halt, hide,
+                                  images=tuple(images), audio=prepared.get("audio", ()))
+    except oneshot_media.Unavailable as exc:
+        raise Blind(str(exc)) from None
 
 
 def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str]) -> dict:
@@ -342,14 +347,36 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
             raise Blind(checked.get("error") or NO_OUTPUT)
         given = {**checked, "intent": hidden(given.get("intent", ""), hide)}
         reference = folder / given["reference"] if given.get("reference") else None
-        windows = prepare_video(folder / given["output"], folder / "windows", halt)
+        source = folder / given["output"]
+        windows = prepare_video(source, folder / "windows", halt)
         if windows is None:
             return {}
-        backend, results = "native_video" if native else "frame_sequence", []
+        results = []
+        embedded = False
+        if chosen == oneshot.ASTRA:
+            stream = ran([binary("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries",
+                          "stream=index", "-of", "csv=p=0", str(source)], halt)
+            if stream is None:
+                return {}
+            embedded = bool(stream.strip())
         for w in windows:
             if halt.is_set():
                 return {}
-            prepared = None if native else prepare_frames(w, folder / f"frames-{len(results):04d}", halt)
+            frames = folder / f"frames-{len(results):04d}"
+            audio = None
+            if embedded:
+                audio = soundtrack(source, w, halt)
+                if audio is None:
+                    return {}
+            elif chosen == oneshot.ASTRA and oneshot_ear.hears(plan):
+                separate = folder.parent / "listen" / "windows" / f"d-{len(results):03d}.mp3"
+                if plain(separate):
+                    audio = separate
+            backend = "native_video" if native else "frames_audio" if audio else "frame_sequence"
+            if audio:
+                prepared = audiovisual(w, frames, audio, halt)
+            else:
+                prepared = None if native else prepare_frames(w, frames, halt)
             if not native and prepared is None:
                 return {}
             prompt = PROMPT.format(start=w["start"], duration=w["duration"], what=plan["watch"]["what"],
@@ -359,12 +386,14 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
                                    telemetry=json.dumps({"mode": backend, "whole_duration": w["info"]["duration"],
                                                         **(prepared["telemetry"] if prepared else {})}))
             result = native_window(key, model, cfg.get("effort", ""), prompt, w, reference) if native else \
-                frame_window(store, prompt, w, prepared, reference, halt, hide)
+                frame_window(store, masked(prompt, hide), w, prepared, reference, halt, hide)
             if halt.is_set() or result is None:
                 return {}
-            results.append(result)
+            results.append({**result, "backend": backend})
         findings = [f for w in results for f in w["findings"]]
         big = [f for f in findings if major(f)]
+        if any(r["backend"] == "frames_audio" for r in results):
+            backend = "frames_audio"
         summary = {"model": chosen, "backend": backend, "windows": len(results),
                    "scores": {k: round(sum(w["scores"][k] for w in results) / len(results), 2) for k in SCORES},
                    "major": big[:SHOWN], "majors": len(big), "minor": len(findings) - len(big),

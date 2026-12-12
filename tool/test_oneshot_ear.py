@@ -12,19 +12,20 @@ import subprocess
 import sys
 import threading
 import wave
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 import translate
-from main import oneshot_ear, oneshot_live_source, oneshot_spec
+from main import oneshot, oneshot_ear, oneshot_live_source, oneshot_spec
 from main import oneshot_measure as measure
 from main.oneshot_kept import listen_of
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
 from test_oneshot_measure import SCRIPT, at_measure, given  # noqa: F401 — `at_measure` is a fixture
-from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
+from test_oneshot_spec import fenced, world  # noqa: F401 — `world` is a fixture
 
 LISTEN = SCRIPT + '''
 (out / "listen").mkdir()
@@ -50,8 +51,8 @@ def answered(*findings):
     return ask, asked
 
 
-@pytest.mark.parametrize("fault", ["", "origin", "output"])
-def test_episode_listening_uses_each_output_and_its_own_original(listening, fault):  # noqa: F811
+@pytest.mark.parametrize("fault, astra", [("", False), ("origin", False), ("output", False), ("", True)])
+def test_episode_listening_uses_each_output_and_its_own_original(listening, fault, astra):  # noqa: F811
     tree, _, fetches = listening
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
     plan["listen"] = {"version": 2, "what": "더빙", "output": "listen/dub.mp3"}
@@ -109,7 +110,11 @@ if eid == "live":
     def duration(path, halt):
         return 35 if path.name == "dub.mp3" else 100
 
-    with patch.object(oneshot_ear, "ask", answered()[0]), patch.object(oneshot_ear, "cut", cut), \
+    if astra:
+        oneshot_spec.saved("budget", oneshot={"models": {"build": {"model": oneshot.ASTRA, "effort": ""}}})
+    reply = fenced("oneshot-listen", {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4), "findings": []})
+    with (patch.object(oneshot, "ask", return_value=(reply, {}, True)) if astra else nullcontext()), \
+            patch.object(oneshot_ear, "ask", answered()[0]), patch.object(oneshot_ear, "cut", cut), \
             patch.object(oneshot_ear, "seconds", duration), patch.object(oneshot_live_source, "Recording", Capture), \
             patch.object(oneshot_live_source, "align", return_value=(37, {"coverage_s": [0, 35]})):
         measure.measure("budget")
@@ -122,6 +127,8 @@ if eid == "live":
     assert cuts[::2] == [(eid.encode(), 0) for eid in used]
     assert [start for _, start in cuts[1::2]] == [1, 2, 37][:len(used)]
     assert len({e["folder"] for e in last["episodes"] if e.get("ear")}) == len(used)
+    assert {e["ear"]["model"] for e in last["episodes"] if e.get("ear")} == {
+        oneshot.ASTRA if astra else oneshot_ear.MODEL}
 
 
 def windows(n_output, n_original):
@@ -159,6 +166,37 @@ def listening(at_measure, tmp_path):  # noqa: F811 — the imported fixture, by 
             patch.object(oneshot_ear, "fetched", fetched), patch.object(oneshot_ear, "cut", windows(2, 2)), \
             patch.object(oneshot_ear, "seconds", lambda source, halt: 35.0):
         yield tree, sent, fetches
+
+
+def test_astra_hears_both_sides_of_each_window_without_a_gemini_key(listening):
+    oneshot_spec.saved("budget", oneshot={"models": {"spec": {"model": oneshot.ASTRA, "effort": "high"}}})
+    heard = []
+
+    def ask(local, role, system, text, where, images, **kwargs):
+        assert role == "watch" and oneshot.role_config(role, local)["model"] == oneshot.ASTRA
+        assert "ORIGINAL" in text and "OUTPUT" in text and not images
+        heard.append([p.name for p in kwargs["audio"]])
+        answer = {"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 4), "findings": [{**LOST, "severity": "minor"}]}
+        return fenced("oneshot-listen", answer), {}, True
+
+    with patch.object(oneshot, "ask", ask), patch.object(translate, "setting", return_value=None), \
+            patch.object(oneshot_ear, "ask", side_effect=AssertionError("Gemini fallback")):
+        measure.measure("budget")
+    run = o()["measures"][-1]
+    assert run["status"] == "passed" and run["ear"]["model"] == oneshot.ASTRA and run["ear"]["minor"] == 2
+    assert heard == [["o-000.mp3", "d-000.mp3"], ["o-001.mp3", "d-001.mp3"]]
+
+
+def test_astra_refusal_stops_listening_without_falling_back(tmp_path):
+    from test_oneshot_watch import store_at
+    store, state = store_at(tmp_path, {"evaluator": {"model": oneshot.ASTRA, "effort": ""}})
+    folder = windows_in(tmp_path, 2)
+    with patch.object(oneshot_ear, "prepared", return_value=True), \
+            patch.object(translate, "setting", side_effect=AssertionError("Gemini key")), \
+            patch.object(oneshot, "ask", side_effect=RuntimeError("unavailable-secret")) as ask, \
+            pytest.raises(oneshot_ear.Deaf, match=r"unavailable-\[KEY\]"):
+        oneshot_ear.hear(folder, {}, {"listen": PLAN}, {}, tmp_path, threading.Event(), {"secret": "[KEY]"}, store=store)
+    assert ask.call_count == 1 and not state.get("stopped") and not (folder / "ear.json").exists()
 
 
 def test_a_major_quoted_finding_fails_the_servers_measurement_and_leads_the_repair(listening):

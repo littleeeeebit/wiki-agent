@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import threading
 import urllib.error
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,6 +76,59 @@ def frames(w, folder, halt):
     for p in files:
         p.write_bytes(b"jpeg")
     return {"files": files, "telemetry": {"timestamps": [0, 2.958], "static_spans": []}}
+
+
+@pytest.mark.parametrize("group", ["build", "spec"])
+def test_automatic_astra_yields_to_an_explicit_evaluator(tmp_path, group):
+    store, state = store_at(tmp_path, {group: {"model": oneshot.ASTRA, "effort": "high"},
+                                       "evaluator": {"model": "", "effort": "low"}})
+    assert oneshot.role_config("watch", store) == {"model": oneshot.ASTRA, "effort": "low"}
+    for model in ("gemini:gemini-4-hydrogen", "opus", oneshot.ASTRA):
+        state["models"]["evaluator"]["model"] = model
+        assert oneshot.role_config("watch", store)["model"] == model
+    state["models"] = {"build": {"model": "codex:gpt-6.2-astra"}}
+    assert oneshot.role_config("watch", store)["model"] == "gemini:gemini-4-hydrogen"
+
+
+@pytest.mark.parametrize("sound", ["embedded", "separate", "none"])
+def test_astra_reads_the_actual_soundtrack_with_the_frames_without_gemini(tmp_path, sound):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe are unavailable")
+    assets(tmp_path)
+    halt = threading.Event()
+    store, state = store_at(tmp_path, {"spec": {"model": oneshot.ASTRA, "effort": ""}})
+    tone = ["-f", "lavfi", "-i", "sine=frequency=880:duration=2"]
+    eye.ran([eye.binary("ffmpeg"), "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+             "testsrc2=size=160x90:rate=12:duration=2", *(tone if sound == "embedded" else []),
+             "-c:v", "libx264", str(tmp_path / PLAN["output"])], halt)
+    plan = {"watch": PLAN}
+    if sound == "separate":
+        plan["listen"] = {"what": "soundtrack"}
+        clip = tmp_path / "listen/windows/d-000.mp3"
+        clip.parent.mkdir(parents=True)
+        eye.ran([eye.binary("ffmpeg"), "-nostdin", "-v", "error", *tone, str(clip)], halt)
+    calls = []
+
+    def ask(local, role, system, text, where, images, **kwargs):
+        assert local is not store and oneshot.role_config(role, local)["model"] == oneshot.ASTRA
+        assert images[0].name == "source.jpg"
+        audio = kwargs.get("audio", ())
+        if sound == "none":
+            assert not audio and "frame_sequence" in text
+        else:
+            assert len(audio) == 1 and len(images) == 3 and "0.25" in text and "frames_audio" in text
+            if sound == "embedded":
+                with wave.open(str(audio[0])) as wav:
+                    assert wav.getnframes() == 48000 and any(wav.readframes(48000))
+            else:
+                assert audio == (clip,)
+        calls.append(role)
+        return fenced("oneshot-watch", answer(FINDING)), {}, True
+
+    with patch.object(translate, "setting", side_effect=AssertionError("Gemini key")), patch.object(oneshot, "ask", ask):
+        summary = eye.see(tmp_path / "watch", {}, plan, store, halt, {})
+    assert calls == ["watch"] and summary["majors"] == 1 and not state.get("stopped")
+    assert summary["backend"] == ("frame_sequence" if sound == "none" else "frames_audio")
 
 
 @pytest.mark.parametrize("change", [
@@ -685,7 +739,7 @@ def test_frame_refusal_surfaces_masked_stop_detail_and_allows_windows_cleanup_de
         return None
 
     with patch.object(oneshot, "turned", refused), \
-            patch.object(eye.tempfile, "TemporaryDirectory", wraps=eye.tempfile.TemporaryDirectory) as temporary, \
+            patch.object(eye.oneshot_media.tempfile, "TemporaryDirectory", wraps=eye.oneshot_media.tempfile.TemporaryDirectory) as temporary, \
             pytest.raises(eye.Blind, match=r"CLI account \[N1\] expired") as caught:
         eye.frame_window(store, "evaluate", WINDOW, {"files": []}, None, threading.Event(), {"secret-token": "[N1]"})
     assert temporary.call_args.kwargs["ignore_cleanup_errors"] is True

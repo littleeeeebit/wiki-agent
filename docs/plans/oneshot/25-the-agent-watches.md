@@ -29,6 +29,17 @@ and garbled label text. Because the video was silent (`listen.silent`), the ear
 did not run, and nothing in wiki-agent watched the video before handing it to
 the owner.
 
+## Video and sound
+
+As of 2026-12-12, the [loop evaluator selection](23-the-agent-listens.md#evaluator-selection-2026-12-12)
+also applies to video. Astra checks the retained video's soundtrack alongside
+ordered frames in one read-only turn per 30-second window (`frames_audio`).
+When the video has no soundtrack, the corresponding output window from
+`listen` can supply it. Both outputs must start at the same point in playback.
+The sheets sample four frames per second. Findings must respect that timing
+resolution. Silent windows use the existing `frame_sequence` path.
+The original-versus-output listening check still runs independently.
+
 ### Model video-input capability check (2026-12-08)
 
 | Provider / Path | Native MP4/WebM video input | Frame-sequence image input | Role in `oneshot_watch` |

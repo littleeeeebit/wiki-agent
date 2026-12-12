@@ -282,10 +282,12 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
           {run.episode && <> · <span className="font-mono">{run.episode}</span>에서 멈췄다</>}</p>
       )}
       {run.notes && <p className="whitespace-pre-wrap">{run.notes}</p>}
+      {run.ear && <p aria-label="소리 평가 결과">귀 · {run.ear.model} · {run.ear.windows}개 구간
+        {' '}· 큰 문제 {run.ear.majors}개 · 작은 문제 {run.ear.minor}개</p>}
       {run.eye && <div className="flex min-w-0 flex-col gap-2" aria-label="영상 평가 결과">
         <p className="flex flex-wrap items-center gap-2">눈 · {run.eye.model}
           <span className="rounded bg-secondary px-2 py-0.5 text-[12px]">
-            {run.eye.backend === 'native_video' ? '네이티브 영상' : '프레임 시퀀스'}</span>
+            {run.eye.backend === 'native_video' ? '네이티브 영상' : run.eye.backend === 'frames_audio' ? '프레임과 소리' : '프레임 시퀀스'}</span>
           <span>{run.eye.windows}개 구간 · 큰 문제 {run.eye.majors}개 · 작은 문제 {run.eye.minor}개</span>
         </p>
         {run.eye.scores && <dl className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]">

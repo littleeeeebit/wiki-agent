@@ -844,7 +844,7 @@ sys.stdin.read()
 '''
 
 
-def test_a_codex_app_turn_carries_its_images_before_the_text(tree):
+def test_a_codex_app_turn_carries_its_images_and_audio_before_the_text(tree):
     # The isolated `exec` session's refusal is `test_session_images.py`'s.
     shot = tree / "s1.png"
     shot.write_bytes(b"\x89PNG")
@@ -854,8 +854,9 @@ def test_a_codex_app_turn_carries_its_images_before_the_text(tree):
                                               str(tree.parent / "elsewhere.txt")], **kw)
     with patch.object(chat_session.subprocess, "Popen", spawn), \
          patch.object(chat_session, "cli_command", side_effect=lambda name: [name]):
-        seen = list(app.say("look", images=(shot,)))
+        seen = list(app.say("look", images=(shot,), audio=(tree / "clip.mp3",)))
     app.close()
     assert seen[-1].kind == "done" and seen[-1].text == "seen"
     assert json.loads((tree.parent / "elsewhere.txt").read_text(encoding="utf-8")) == [
-        {"type": "localImage", "path": str(shot.resolve())}, {"type": "text", "text": "look"}]
+        {"type": "localImage", "path": str(shot.resolve())},
+        {"type": "localAudio", "path": str((tree / "clip.mp3").resolve())}, {"type": "text", "text": "look"}]

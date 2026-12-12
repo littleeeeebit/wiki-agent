@@ -249,6 +249,9 @@ script drives, so the window shows what the script does.
    "criteria": ["<extra check>"]}`. `what` is required, non-empty, at most 500
    characters; `output` is required. Optional `criteria` has at most 12 non-empty
    entries of at most 300 characters each.
+   - Preserve the soundtrack when there is one. If sound is supplied separately,
+     start the `listen` output and the `watch` video at the same playback time
+     so the evaluator can compare visible actions with audible events.
    - With `clips: true`, leave the whole video at `{out}/watch/ad.mp4` (or `.webm`,
      at most 512 MB). Every declared asset is a plain file directly under `watch/`,
      never a symbolic link, junction or hard link.

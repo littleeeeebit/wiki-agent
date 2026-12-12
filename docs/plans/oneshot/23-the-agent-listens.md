@@ -11,11 +11,20 @@ the owner judges it, and the numbers the script measures (a language share,
 a level in dB) back that judgement up. A fault the ear hears goes back to the
 build with what was heard, quoted, and never waits for the owner.
 
+## Evaluator selection (2026-12-12)
+
+With automatic loop evaluation, selecting `codex:gpt-6.3-astra` for the build or
+specification routes both ordinary and per-episode listening to Astra. An explicit
+loop evaluator takes precedence. Only Astra replaces Gemini for listening.
+A fresh read-only Codex app-server turn receives the original (when available)
+and output as ordered `localAudio` attachments. A failed turn stops measurement
+without sending the recording to Gemini. See [video and sound](25-the-agent-watches.md#video-and-sound).
+
 ## Why this step exists
 
 The owner, 2026-12-03: the run is meant to improve itself by listening, yet
 every fault the agents found was a number ("this part is so many dB, so it is
-wrong"). Neither Claude nor Codex takes audio, so no agent in the loop could
+wrong"). Neither configured CLI took audio then, so no agent in the loop could
 hear anything. The owner listened to the clips; nothing else did.
 
 A trial on `vtuber-ko-dub` measurement m43 (`b56833ca`), the same day, tested
