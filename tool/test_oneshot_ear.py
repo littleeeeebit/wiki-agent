@@ -13,7 +13,7 @@ import sys
 import threading
 import wave
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -270,6 +270,25 @@ def windows_in(folder, n):
     (folder / "listen" / "heard.json").write_text(json.dumps({"output": "a.mp3", "speakers": [], "text": ""}),
                                                   encoding="utf-8")
     return folder / "listen"
+
+
+def test_audio_masks_findings_before_storage_and_repair(tmp_path, monkeypatch):
+    episode = tmp_path / "measure" / "first"
+    episode.mkdir(parents=True)
+    folder = windows_in(episode, 1)
+    secret = "fake-private-value"
+    monkeypatch.setattr(translate, "setting", lambda *args: "unit-key")
+    monkeypatch.setattr(oneshot_ear, "prepared", lambda *args: True)
+    monkeypatch.setattr(oneshot_ear, "ask", answered({**LOST, "output": secret, "heard": "x" * 295 + secret})[0])
+    ear = oneshot_ear.hear(folder, {}, {"listen": PLAN}, {}, tmp_path, threading.Event(), {secret: "[K]"})
+    assert ear["majors"] == 1 and ear["major"][0]["heard"].endswith("[K]")
+    monkeypatch.setattr(oneshot_spec, "store", lambda repo: Mock(folder=tmp_path))
+    monkeypatch.setattr(measure.oneshot_build, "build_text", lambda spec: "")
+    last = {"status": "failed", "head": "abc", "error": "audio", "episodes": [
+        {"id": "first", "folder": episode.name, "ear": ear}]}
+    repair = measure.fixing({"repo": "example", "oneshot": {"built_head": "abc", "measures": [last]}})
+    for text in (json.dumps(ear), (folder / "ear.json").read_text(encoding="utf-8"), repair):
+        assert "[K]" in text and secret not in text
 
 
 def test_an_answer_that_is_not_a_verdict_is_deaf_never_a_pass(tmp_path):

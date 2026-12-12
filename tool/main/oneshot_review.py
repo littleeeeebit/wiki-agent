@@ -144,6 +144,16 @@ def measured_text(o: dict, head: str) -> str:
         return ""
     shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": m["owner"].get("note", ""),
              **({"ear": m["ear"]} if m.get("ear") else {}), **({"eye": m["eye"]} if m.get("eye") else {})}
+    scenarios = []
+    for e in m.get("episodes") or []:
+        if e.keys() & {"eye", "ear", "owner"}:
+            row = {k: e[k] for k in ("id", "ok", "owner") if k in e}
+            for key in ("eye", "ear"):
+                if key in e:
+                    row[key] = {k: e[key][k] for k in ("majors", "minor", "scores", "rubric") if k in e[key]}
+            scenarios.append(row)
+    if scenarios:
+        shown["episodes"] = scenarios
     return ("\nThe owner ran this HEAD against the real services and approved the measurement: each metric with "
             "its threshold and whether it passed, the measuring script's notes, what the owner wrote after "
             "listening to the clips" + (", and what the ear (a model hearing the output beside the real original) "

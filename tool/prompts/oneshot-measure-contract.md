@@ -90,7 +90,10 @@ script drives, so the window shows what the script does.
    number only with a number. And,
    when `clips` is true, a few short converted samples under `{out}/clips/`
    (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.mp4`, `.webm`) for the owner to listen
-   to. It never waits for a person when `ONESHOT_MEASURE` is `auto`: it uses
+   to. Ignore episodes explicitly targeting `metrics` for this preview check.
+   If at least one episode remains and each targets `image`, `ui` or `text`,
+   the required watch files in step 10 replace these previews. It never waits for a person
+   when `ONESHOT_MEASURE` is `auto`: it uses
    the sign-in `{data}` already holds, and a metric it cannot reach without a
    person it leaves out of the report. When an input itself is wrong, it writes
    `{"input_error": {"input": "M2", "why": "<Korean>", "checked": {"how":
@@ -249,6 +252,14 @@ script drives, so the window shows what the script does.
    "criteria": ["<extra check>"]}`. `what` is required, non-empty, at most 500
    characters; `output` is required. Optional `criteria` has at most 12 non-empty
    entries of at most 300 characters each.
+   - For independent silent video scenarios, split each complete video into its
+     own episode and list their IDs in `watch.episodes` in the same plan, for
+     example `["packaged_food", "game"]`. Publish fresh video, reference and
+     context files in each selected episode's isolated `{out}`. The server
+     watches each one before the next episode starts. A major finding stops
+     the run for repair at that scenario. Leave model evaluation and retries
+     to the server. With no scenario video rules or list the server watches
+     once at the end of the run.
    - With `clips: true`, leave the whole video at `{out}/watch/ad.mp4` (or `.webm`,
      at most 512 MB). Every declared asset is a plain file directly under `watch/`,
      never a symbolic link, junction or hard link.
@@ -261,12 +272,39 @@ script drives, so the window shows what the script does.
      and motion telemetry. The eye judges narrative arc, visual variety, motion,
      subject fidelity and impact. Evidence-backed major findings (`seen` plus
      `expected`, within scope) fail automatic measurement and lead the repair,
-     with timestamps and the production stage. Scores alone do not fail it.
+     with timestamps and the production stage. A score threshold is opt-in.
    - A product producing no video may declare `{"no_video": "<Korean reason>"}`.
      Older audio-only plans can omit `watch`; `.mp4`/`.webm` clips without an
      active `watch` fail a whole measurement, including when `no_video` is set.
    - Missing keys, ffmpeg, refusals, timeouts and malformed evaluator answers stop
      for the owner without counting against the product's measurement failures.
+
+10. Each episode can declare its own `evaluation`. For example, to check
+    continuity and ask the owner to approve the result, put this in the episode
+
+    ```json
+    {"evaluation":{"target":"video","criteria":["The final shot resolves the opening problem.",
+    "The same product remains identifiable across cuts."],"min_score":4,"gate":"ai_owner","retry":"current"}}
+    ```
+
+    - Numeric metrics and bound tests run first. Use `target: "metrics"` for
+      numeric checks alone. For `image` or `ui` publish a PNG screenshot at
+      `{out}/watch/output.png`, for `text` publish UTF-8 at
+      `{out}/watch/output.txt`. Use `video` with the declared watch files,
+      `audio` with the listen files and `video_audio` with both. Each such
+      episode receives a fresh directory. Produce one complete result.
+    - `gate` defaults to `metrics` for numbers and `ai` for media. Use `owner`
+      to wait for the owner's decision or `ai_owner` on media to ask only
+      after the evaluator passes it. A rejection includes the owner's reason.
+    - `criteria` holds up to 12 project-specific checks of up to 300 characters
+      each. Set these for custom video scoring. The default video rubric covers
+      the five dimensions above. Use `min_score` (integer 1–5) to require each
+      visual or text score to reach a minimum. Audio uses findings. Numeric
+      thresholds stay in each metric's `pass`.
+    - A failure stops all later episodes. After a fix `retry` controls where
+      automatic measurement resumes. Use `current` (default), `all`, or an
+      array of earlier episode IDs to rerun in plan order before the failed
+      episode. A partial pass still requires a complete run on the fixed build.
 
 ## The guides the owner follows
 
