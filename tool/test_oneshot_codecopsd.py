@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sys
+from copy import deepcopy
 from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
@@ -21,8 +22,7 @@ def approved(world, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(update, "STARTED", "server")
     monkeypatch.setenv("AD_VIDEO_MAKER_GPU_PYTHON", sys.executable)
     monkeypatch.setattr(oneshot_build, "head", lambda path: "build")
-    value = dict(scope="maintenance", reason="M7 decoder", changes=[dict(
-        id="T7", before="", after="gpu_python() codecopsd-codec 0.1.0 imageio-ffmpeg 0.7.0")])
+    value = deepcopy(codec.APPROVAL)
     detail = oneshot_stuck.word({}, value)
     stop = dict(state="build", reason="maintenance", detail=detail, server="server")
     at("build", stopped=stop, tests_head="tests", design_head="design", contract=[codec.REFERENCE],
@@ -71,11 +71,21 @@ def test_only_live_readiness_resumes_build_and_preserves_t7(approved, monkeypatc
             assert o()["stage"] == o()["working"] == "build" and not o()["stopped"]
 
 
-def test_unrelated_or_mixed_maintenance_still_requires_a_server_change(approved):
+@pytest.mark.parametrize("field", ["after", "reason", "extra_item"])
+def test_mixed_maintenance_still_requires_a_server_change(approved, field):
     spec = oneshot_spec.spec_of("budget")
-    spec["escalations"][-1]["answer"]["value"]["changes"].append(dict(id="T11", after="other", before=""))
-    with pytest.raises(HTTPException, match="유지보수"):
+    value = spec["escalations"][-1]["answer"]["value"]
+    if field == "extra_item":
+        value["changes"].append(dict(id="T11", after="other", before=""))
+    else:
+        item = value if field == "reason" else value["changes"][0]
+        item[field] += " Update the server for a new evidence format before resuming."
+    o = spec["oneshot"]
+    o["told"][-1]["text"] = o["stopped"]["detail"] = oneshot_stuck.word(spec, value)
+    with patch.object(codec, "verify") as verify, pytest.raises(HTTPException, match="유지보수") as blocked:
         oneshot_stuck.maintenance_handoff(spec)
+    assert blocked.value.status_code == 409
+    verify.assert_not_called()
 
 
 def test_decoder_mismatch_blocks_even_after_the_server_changes(approved, monkeypatch):

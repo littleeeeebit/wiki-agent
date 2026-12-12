@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +17,21 @@ TEST = "test_model_adapter_loads_default_fp8_models_and_supports_hot_swap"
 TARGET = "tests/contract/test_core_contract.py::" + TEST
 PACKAGES = {"codecopsd-codec": "0.1.0", "imageio-ffmpeg": "0.7.0"}
 WIDTH, HEIGHT = 448, 768
+# Only this approved dependency change can be verified without a server update.
+APPROVAL = {
+    "scope": "maintenance",
+    "reason": (
+        "R12·A5·T7의 실제 CodecOPSD 결합 실측에 필요한 패치 디코더가 지정 GPU 환경에 없고 imageio-ffmpeg는 0.6.0이다. 기존 빌드 "
+        "단계의 패키지 설치 금지를 유지하면서 maintenance 단계에서만 해당 의존성 설치를 허용한다. 후속 build 단계에는 M6의 가지치기·LoRA 결합, "
+        "M5의 토큰 계측, scripts/measure_core.py의 adapters 증거 생산 수정이 남는다."
+    ),
+    "changes": [{"id": "T7", "before": "", "after": (
+        "maintenance 단계에서 M7의 gpu_python()이 선택하는 Windows CUDA 환경에 공식 호환 휠 codecopsd-codec 0.1.0과 "
+        "imageio-ffmpeg 0.7.0을 설치한다. 같은 인터프리터에서 실제 참조 입력을 인코딩하고 패치 디코더가 가지치기에 필요한 정보를 읽는지 확인한다. "
+        "adapters 에피소드의 기존 T7 판정은 유지하며 동일 Ref2VA 조건에서 대응 LoRA 적용과 실제 디노이저 참조 토큰 감소를 실측한다. 설치 "
+        "확인만으로 T7을 통과 처리하지 않는다."
+    )}],
+}
 
 
 def requested(spec: dict) -> bool:
@@ -28,17 +42,7 @@ def requested(spec: dict) -> bool:
         return False
     entry = (spec.get("escalations") or [{}])[-1]
     answer = entry.get("answer") or {}
-    value = answer.get("value") or {}
-    if not isinstance(value, dict) or value.get("scope") != "maintenance":
-        return False
-    changes = value.get("changes") or []
-    if (not isinstance(changes, list) or len(changes) != 1 or not isinstance(changes[0], dict)
-            or changes[0].get("id") != "T7" or (entry.get("escalation") or {}).get("target") != TARGET):
-        return False
-    text = changes[0].get("after") or ""
-    if not isinstance(text, str) or "gpu_python()" not in text or not all(
-            re.search(r"(?<![a-zA-Z0-9_-])" + re.escape(f"{name} {pin}") + r"(?![a-zA-Z0-9.+-])", text)
-            for name, pin in PACKAGES.items()):
+    if answer.get("value") != APPROVAL or (entry.get("escalation") or {}).get("target") != TARGET:
         return False
     return any(t.get("id") == "T7" and t.get("test_name") == TEST and (t.get("after_measure") or {}).get("episode") == "adapters"
                for t in (o.get("design") or {}).get("tests", []))
