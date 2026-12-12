@@ -660,8 +660,8 @@ def start(repo: str, body: Start) -> dict:
         elif o.get("defects_pending"):   # defects the owner saw in this build are repaired before it is measured again
             from . import oneshot_tell   # it imports this module's neighbours
             then = oneshot_tell.mend(repo)
-        elif last and last["head"] == o["built_head"] and (last["status"] == "failed" and not last.get("input_error")
-                                                           or kept_input(o, last)):
+        elif last and last["head"] == o["built_head"] and last["n"] != o.get("measure_restart_after") and (
+                last["status"] == "failed" and not last.get("input_error") or kept_input(o, last)):
             # The capped failure, or an input the owner kept as it was, goes to the build agent, never measured again;
             # an input an earlier version disputed at its cap is measured again, so the owner is asked about it.
             if body.n != last["n"]:   # a screen that never showed this result: the owner answers it first
@@ -683,7 +683,7 @@ def kept_input(o: dict, last: dict) -> bool:   # `last` called an input wrong, a
         and not (bad.get("kind") == "text" and "given" not in bad)
 
 
-def launch(repo: str, spec: dict, plan: dict) -> None:
+def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False) -> None:
     """The next measurement's worker, under `oneshot._lock`: refused while an input is missing or a result waits."""
 
     o = spec["oneshot"]
@@ -692,7 +692,10 @@ def launch(repo: str, spec: dict, plan: dict) -> None:
     if (last := (o.get("measures") or [None])[-1]) and last["head"] == o["built_head"] and waiting(last):
         raise HTTPException(409, "이 빌드의 실측이 판정을 기다린다 — 듣고 승인하거나 거절한다")
     HALTS[repo] = Halted()   # before the worker: a stop pressed as it starts is kept
-    oneshot.start_worker(oneshot_spec.store(repo), "measure", measure, (repo,), {})
+    # A stop before the new verdict must not send the previous failure back to the builder.
+    fields = {"episode_from": None, "fix": None, "measure_fails": 0, "measure_fails_seen": [],
+              "measure_restart_after": last["n"]} if restart else {}
+    oneshot.start_worker(oneshot_spec.store(repo), "measure", measure, (repo,), fields)
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/stop")

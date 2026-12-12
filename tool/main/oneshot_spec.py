@@ -802,6 +802,11 @@ def resume(repo: str) -> dict:
             o = saved(repo, oneshot=settle)["oneshot"]
         if o.get("inflight"):   # its `Turn.finish` has not run: the next turn would lose that turn's charge
             raise HTTPException(409, "앞 턴의 비용을 아직 매기는 중이다 — 잠시 뒤 다시 하라")
+        if oneshot_stuck.approved_measurement_restart(spec) and not o.get("defects_pending"):
+            from . import oneshot_measure
+            current, plan, _ = oneshot_measure.measuring(repo)
+            oneshot_measure.launch(repo, current, plan, restart=True)
+            return view(spec_of(repo))
         if terminal.maintenance(spec):
             try:
                 return view(terminal.close(repo, terminal.report(Path(spec["worktree"]), spec)))

@@ -246,7 +246,7 @@ EPISODES = '''import json, os, pathlib, sys
 
 out, episode = pathlib.Path(sys.argv[1]), os.environ["ONESHOT_EPISODE"]
 live = os.environ.get("BUDGET_URL") == "https://example.test/live"
-metrics = {"total_ok": True} if episode == "first" else {"second_ok": live}
+metrics = {"total_ok": True} if episode == "first" else {episode + "_ok": live}
 (out / "clips").mkdir(exist_ok=True)
 (out / "clips" / f"{episode}.wav").write_bytes(b"RIFF")
 (out / "report.json").write_text(json.dumps({"metrics": metrics, "notes": "에피소드 " + episode}), encoding="utf-8")
@@ -290,6 +290,63 @@ def test_a_failed_episode_stops_there_the_next_measurement_starts_from_it_and_a_
     run = o()["measures"][-1]
     assert run["status"] == "passed" and run["from"] == "first" and [e["ok"] for e in run["episodes"]] == [True, True]
     assert sorted(run["clips"]) == ["first.wav", "second.wav"] and measure.next_mode(o()) == "owner"
+
+
+def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(at_measure):
+    from main import oneshot_stuck, update
+    tree, sent = at_measure
+    ids = ["packaged_food", "domains", "food"]
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    plan["metrics"] = [{**plan["metrics"][0], "id": eid + "_ok"} for eid in ids]
+    plan["episodes"] = [{"id": eid, "what": eid, "metrics": [eid + "_ok"], "minutes": 1} for eid in ids]
+    write(tree, ".wiki/measure.json", json.dumps(plan))
+    write(tree, "measure.py", EPISODES)
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "episodes")
+    head = git(tree, "rev-parse", "HEAD")
+    state = o()
+    case = state["design"]["tests"][0]
+    case["after_measure"] = {"episode": "food", "classname": "test_budget", "file": "test_budget.py"}
+    pin = ("test_budget", case["test_name"], "test_budget.py")
+    failed = dict(n=1, head=head, tests_head=state["tests_head"], mode="auto", episode="food", status="failed",
+                  ts=1, folder="m1-old", episodes=[{"id": "domains", "ok": True}, {"id": "food", "ok": False}])
+    old = oneshot_spec.store("budget").folder / "measure" / failed["folder"]
+    write(old, "proof.txt", "original")
+    value = dict(scope="maintenance", changes=[dict(id="measurement_checkpoint_restart", before="", after="restart")])
+    entry = dict(ts=2, conflict_key=[case["id"], "plan", head, state["tests_head"], state["design_head"]],
+                 answer=dict(kind="person", proposed="spec-update", value=value))
+    oneshot_spec.saved("budget", escalations=[entry], oneshot=dict(
+        built_head=head, design=state["design"], pr1={"head": head}, measures=[failed], episode_from="food",
+        measure_fails=1, fix="measure", stopped={"reason": "block"}, told=[]))
+    given()
+    oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=2))
+    with pytest.raises(HTTPException, match="유지보수"):
+        oneshot_spec.resume("budget")
+    with patch.object(update, "STARTED", "updated"):
+        oneshot_spec.saved("budget", oneshot={"tests_head": "different"})
+        with pytest.raises(HTTPException, match="고정 검사"):
+            oneshot_spec.resume("budget")
+        oneshot_spec.saved("budget", oneshot={"tests_head": state["tests_head"]})
+        with patch.object(measure, "measure", lambda repo: oneshot_spec.store(repo).stop("measure", "cut")):
+            oneshot_spec.resume("budget")
+            measure.oneshot._workers["spec:budget"].join(60)
+    assert not o()["episode_from"] and not o()["fix"] and not o()["measure_fails"]
+
+    def check_fresh(tree, run, spec, runner, evidence):
+        folder = Path(evidence["ONESHOT_EVIDENCE_DIR"])
+        assert not (folder / "proof.txt").exists()
+        assert {p.stem for p in (folder / "clips").glob("*.wav")} == set(ids)
+        assert evidence["ONESHOT_EPISODE"] == "food" and evidence["ONESHOT_EVIDENCE_HEAD"] == head
+        return [(*pin, "failed")]
+
+    with patch.object(measure.oneshot_build, "junit", check_fresh):
+        measure.start("budget", measure.Start(head=head))
+        measure.oneshot._workers["spec:budget"].join(60)
+    previous, fresh = o()["measures"]
+    assert previous == failed and (old / "proof.txt").read_text(encoding="utf-8") == "original"
+    assert fresh["n"] == 2 and fresh["mode"] == "auto" and fresh["status"] == "failed"
+    assert [e["id"] for e in fresh["episodes"]] == ids and not fresh["episodes"][-1]["contracts_passed"]
+    assert o()["episode_from"] == "food" and sent[-1][:2] == ("budget", "build")
 
 
 def test_every_metric_sits_in_exactly_one_episode_whose_minutes_only_guard_a_hang(at_measure):
