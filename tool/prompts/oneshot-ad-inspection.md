@@ -30,6 +30,9 @@ commit and executable hash in its build_identity along with the contract version
      `expected`. Include the intended events (ordered
      array of {cut_id,event}), causes (array of strings) and direction (string)
      there for comparison after sealing. Use nonempty strings.
+   - For prepared_food and franchise, copy the source manifest's nonempty
+     `visible_ingredients` array of names into `expected`. Keep these out of
+     the blind input. The final reviewer identifies ingredients from frames.
    - `reference`, `text_free`, and `final` are each
      `{"path":"unique-name.ext","sha256":"lowercase hex"}`. Use a photo
      and the two full videos. `sources` is an array of 1–12 such objects,
@@ -48,6 +51,13 @@ commit and executable hash in its build_identity along with the contract version
    frame observations and defects. Keep unsupported_facts separate from
    verified_facts. Preserve all used_claims and any excluded_used_claims
    even when they contradict the manifest. Never synthesize missing reviews.
+   Forward the entire final stage unchanged. Both packaged_food rounds include
+   open_can, tab_figure and label. Game includes item_race. Prepared_food
+   includes shape, texture and ingredients. Franchise includes ingredients.
+   Cosmetics includes applicator, formulation and label. Keep boolean false
+   values and the exact observed ingredients array, even when empty or
+   inconsistent with the manifest. A missing field produces an inspection
+   error. Retain missing_observations and stop without claiming a pass.
 3. Only packaged_food runs round 2. After receiving round 1, use its diagnosis
    for replan, regenerate_keyframe, revise_motion and revise_edit. Start each
    with repair_ids[action]. Write all round-2 media including the same photo

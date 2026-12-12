@@ -21,6 +21,13 @@ PHASES = ["introduction", "development", "turn", "conclusion"]
 MAX_STAGED_ENTRIES = 4096
 BRIEF = ("brand_name", "product_name", "key_benefit")
 FINAL = ("identity", "benefit_event", "action", "framing", "gaze", "copy", "ending")
+VISIBILITY = {
+    "packaged_food": ("open_can", "tab_figure", "label"),
+    "game": ("item_race",),
+    "prepared_food": ("shape", "texture"),
+    "cosmetics": ("applicator", "formulation", "label"),
+}
+INGREDIENTS = ("prepared_food", "franchise")
 REPAIRS = {"replan", "regenerate_keyframe", "revise_motion", "revise_edit"}
 
 
@@ -185,6 +192,8 @@ def coverage(points, count):
 
 def inspect(request, files, folder, store, halt, hide, rows, seals):
     display, expected = request["display_ko"], request["expected"]
+    scenario = request["scenario_id"]
+    flags = VISIBILITY.get(scenario, ())
     blind = review(store, halt, hide, """Reconstruct only from this Korean display. Keep names and claims verbatim.
 Return brand_name, product_name, key_benefit, direction, causes (array) and events (ordered array of
 {cut_id,event}). Use empty strings or arrays for anything you cannot recover. Input: """ + encode(display),
@@ -227,6 +236,13 @@ Return brand_name, product_name, key_benefit, direction, causes (array) and even
                 prompt += ("Also give text for " + ", ".join(FINAL) + " and arrays verified_facts (exact entries "
                            "from allowed_facts supported by frames, preserving objects), used_claims (actual claim "
                            "strings, even if excluded). ")
+                prompt += f"Scenario: {scenario}. "
+                if flags:
+                    prompt += ("Return JSON booleans for " + ", ".join(flags) + ". Set true only when clearly "
+                               "visible and faithful to the reference and brief, false if absent or contradicted. ")
+                if scenario in INGREDIENTS:
+                    prompt += ("Return ingredients as an array of strings for every ingredient actually seen, "
+                               "using visible_ingredients names for matches. Include unexpected ones. Use [] if none. ")
 
             def valid(v):
                 return coverage(v.get("observations"), count) and (
@@ -251,6 +267,14 @@ Return brand_name, product_name, key_benefit, direction, causes (array) and even
                     claim = item["fact"] if isinstance(item, dict) else item
                     verified = item in expected["allowed_facts"] and claim not in excluded
                     group["verified_facts" if verified else "unsupported_facts"].append(item)
+                required = (*flags, "ingredients") if scenario in INGREDIENTS else flags
+                group.update({key: result[key] for key in required if key in result})
+                if missing := [key for key in required if key not in result]:
+                    group["missing_observations"] = missing
+                    raise ValueError("최종 검수 관찰 누락 — " + ", ".join(missing))
+                if any(type(result[key]) is not bool for key in flags) or (
+                        scenario in INGREDIENTS and not strings(result["ingredients"])):
+                    raise ValueError("최종 검수의 시나리오별 관찰 형식이 잘못됐습니다")
 
 
 class Inspection:
@@ -314,6 +338,9 @@ class Inspection:
                 or not expected.get("allowed_facts") or not facts(expected["allowed_facts"]) \
                 or not strings(expected.get("excluded_claims")):
             raise ValueError("광고 기획의 허용 사실과 제외할 주장을 확인하세요")
+        if request["scenario_id"] in INGREDIENTS and (
+                not expected.get("visible_ingredients") or not strings(expected["visible_ingredients"])):
+            raise ValueError("원본 사진에 보이는 재료 목록이 필요합니다")
         ids = planned_cuts(expected, sources, result)
         if not public_display(display, ids, expected["story_plan_en"]):
             raise ValueError("한국어 표시본을 확인하세요")

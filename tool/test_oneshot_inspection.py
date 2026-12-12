@@ -63,9 +63,11 @@ def request(out, context, n=1, previous=None):
                "links": [{"link_id": link["link_id"], "summary": "이어진다"} for link in plan["links"]],
                "cuts": [{"cut_id": cid, "summary": "물을 붓는다"} for cid in ids],
                "beats": [{"phase": phase, "summary": "시원하다"} for phase in phases]}
+    food = context.get("scenario_id") in ("prepared_food", "franchise")
     return {**context, "round_id": str(n), "display_ko": display,
             "expected": {"campaign_brief": BRIEF, "cut_ids": ids, "allowed_facts": ["hidden"], "excluded_claims": [],
                          "events": [{"cut_id": cid, "event": "pour"} for cid in ids], "causes": ["gravity"],
+                         **({"visible_ingredients": ["tomato", "cheese"]} if food else {}),
                          "target_duration_sec": 15, "direction": "down", "story_plan_en": plan},
             "sources": [dict(file(cid), cut_id=cid, prompt=f"pour {cid} {n}") for cid in ids], "reference": file("ref", "jpg"),
             "keyframe": file("key", "jpg"), "intervals": [[0, n]], "text_free": file("plain"), "final": file("ad"),
@@ -90,7 +92,7 @@ def repaired(out, ctx, previous, result):
 
 def answer(store, prompt, name, check, halt, hide, images):
     if "Reconstruct" in prompt:
-        assert not images and "hidden" not in prompt and "시원하다" in prompt and "Brand" not in prompt
+        assert not images and "visible_ingredients" not in prompt and "hidden" not in prompt and "시원하다" in prompt and "Brand" not in prompt
         value = {**BRIEF, "events": [{"cut_id": cid, "event": "pour"} for cid in "abcde"],
                  "direction": "down", "causes": ["gravity"]}
     elif "feasible" in prompt:
@@ -102,6 +104,14 @@ def answer(store, prompt, name, check, halt, hide, images):
             assert "Inspect only this cut: " + json.dumps({"cut_id": images[1].stem[0]}) in prompt
         value = {"observations": [{"frame_index": 0, "through": 2, "seen": "water", "expected": "ice", "defect": True}],
                  "verified_facts": ["hidden"], "used_claims": [], **dict.fromkeys(service.FINAL, "visible")}
+        if "Inspect final" in prompt:
+            scenario = next(k for k in SCENARIOS if f"Scenario: {k}." in prompt)
+            for field in service.VISIBILITY.get(scenario, ()):
+                assert field in prompt
+                value[field] = True
+            if scenario in ("prepared_food", "franchise"):
+                assert "Return ingredients" in prompt and '"visible_ingredients": ["tomato", "cheese"]' in prompt
+                value["ingredients"] = ["tomato"] if scenario == "prepared_food" else ["tomato", "onion"]
     return {**check(value), "usd": 0}
 
 
@@ -140,7 +150,7 @@ def test_native_mismatch_and_seal_survive_a_later_refusal(tmp_path, monkeypatch)
         host.finish(WATCH)
 
 
-@pytest.mark.parametrize("swap", [None, "watch/ad.mp4", "sealed-1.json", "retained"])
+@pytest.mark.parametrize("swap", [None, "watch/ad.mp4", "sealed-1.json", "retained", "negative", "missing"])
 @pytest.mark.usefixtures("running")
 def test_live_inspection_before_each_contract(tmp_path, monkeypatch, evaluator, swap):
     # The producer can only submit the repaired video after reading the server's first diagnosis.
@@ -199,10 +209,43 @@ shutil.copyfile(media / req['reference']['path'], out / 'watch/photo.jpg')
     checked = []
     gate = runner.specs.gate
 
+    if swap in ("negative", "missing"):
+        def amended(store, prompt, name, check, *args, **kwargs):
+            def change(value):
+                if "Inspect final" in prompt:
+                    if swap == "missing":
+                        del value["tab_figure"]
+                    else:
+                        value["open_can"] = False
+                return check(value)
+            return answer(store, prompt, name, change, *args, **kwargs)
+        monkeypatch.setattr(service.oneshot_media, "turn", amended)
+
     def junit(tree, run, spec, command, env):
         eid = env["ONESHOT_EPISODE"]
         out = Path(env["ONESHOT_EVIDENCE_DIR"])
-        assert len(list(out.glob("inspection-*.json"))) == (2 if eid == "packaged_food" else 1)
+        responses = sorted(out.glob("inspection-*.json"))
+        assert len(responses) == (2 if eid == "packaged_food" else 1)
+        for path in responses:
+            result = json.loads(path.read_bytes())
+            final = next(r for r in result["stage_comparisons"] if r["stage"] == "final")
+            if eid == "packaged_food":
+                assert final["open_can"] is (swap != "negative") and final["tab_figure"] and final["label"]
+            elif eid == "game":
+                assert final["item_race"]
+            elif eid == "cosmetics":
+                assert final["applicator"] and final["formulation"] and final["label"]
+            else:
+                manifest = json.loads((out / "inspect-1.json").read_bytes())["expected"]
+                visible = set(manifest["visible_ingredients"])
+                if eid == "prepared_food":
+                    assert final["shape"] and final["texture"]
+                    assert final["ingredients"] and set(final["ingredients"]) <= visible
+                else:
+                    assert set(final["ingredients"]) & visible
+                    assert final["ingredients"] == ["tomato", "onion"]
+        if swap == "negative":
+            return [("contract", eid, "test.py", "failed")]
         if swap and swap != "retained":
             (out / swap).write_bytes(b"changed")
         checked.append(eid)
@@ -232,6 +275,13 @@ shutil.copyfile(media / req['reference']['path'], out / 'watch/photo.jpg')
     code, text, cut, ran = runner.episodes_run("example", plan, o, tmp_path, raw, dict(os.environ), halt, {}, "auto", record)
     if swap:
         episode, = record["episodes"]
+        if swap == "missing":
+            assert cut and not checked and not episode["ok"]
+            archive = tmp_path / episode["inspection_folder"] / "1/response.json"
+            final = json.loads(archive.read_bytes())["stage_comparisons"][-1]
+            assert final["missing_observations"] == ["tab_figure"] and "tab_figure" not in final
+            assert final["open_can"] and final["observations"]
+            return
         assert cut and not episode["ok"] and not episode["contracts_passed"]
         return
     assert not code and not cut, (text, cut)
@@ -392,6 +442,36 @@ def test_unsupported_verification_and_actual_claims_survive(tmp_path, evaluator,
     final = json.loads((out / "inspection-1.json").read_bytes())["stage_comparisons"][-1]
     assert final["verified_facts"] == [fact] and final["unsupported_facts"] == ["hidden", "unknown"]
     assert final["used_claims"] == ["hidden", "Cold"] and final["excluded_used_claims"] == ["hidden"]
+
+
+@pytest.mark.parametrize("field,value", [("visible_ingredients", []), ("visible_ingredients", "tomato"),
+                                         ("ingredients", []), ("ingredients", ["onion"]), ("ingredients", "tomato"),
+                                         ("shape", "false"), ("texture", False)])
+def test_food_observations_are_typed_and_never_filled_from_the_manifest(tmp_path, evaluator, monkeypatch, field, value):
+    out = tmp_path / "ad.raw"
+    out.mkdir()
+    host = service.Inspection(out, {"id": "prepared_food"}, {"head": "head"}, None, threading.Event(), {})
+    data = request(out, host.context)
+    if field == "visible_ingredients":
+        data["expected"][field] = value
+
+    def amended(store, prompt, name, check, *args, **kwargs):
+        def change(row):
+            if "Inspect final" in prompt:
+                row[field] = value
+            return check(row)
+        return answer(store, prompt, name, change, *args, **kwargs)
+
+    monkeypatch.setattr(service.oneshot_media, "turn", amended)
+    (out / "inspect-1.json").write_bytes(json.dumps(data).encode())
+    assert host.poll()
+    result = json.loads((out / "inspection-1.json").read_bytes())
+    if field == "visible_ingredients":
+        assert result["error"] and not result["stage_comparisons"]
+    elif isinstance(value, str):
+        assert result["error"]
+    else:
+        assert "error" not in result and result["stage_comparisons"][-1][field] == value
 
 
 def test_scan_refuses_overflow_and_skips_links(tmp_path, evaluator, monkeypatch):
