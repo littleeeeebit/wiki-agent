@@ -697,9 +697,12 @@ def test_session_detection_scans_a_fixed_size_once_and_each_normal_width(tmp_pat
     widths = (375, 1280, 1920)
     expected = [tuple(size)] if size else [ui_improve.viewport({}, width) for width in widths]
     session = ui_verification.Shots(worker, Mock(), "https://prepared.test", tmp_path)
-    with patch.object(ui_improve, "WIDTHS", widths), patch.object(ui_improve, "detected", return_value=[FOUND]) as detected:
+    with patch.object(ui_improve, "WIDTHS", widths), patch.object(ui_improve, "detected", return_value=[FOUND]) as detected, \
+            patch.object(ui_improve, "captured") as capture, patch.object(ui_improve.ui_scan, "port", return_value=12345):
         assert session.detect(route) == [FOUND] * len(expected)
-    assert detected.call_args_list == [call(tmp_path, "https://prepared.test/", x, y, halt=worker.halt) for x, y in expected]
+    assert capture.call_args_list == [call(session.browser, session.url, route, width, None)
+                                      for width in (widths[:1] if size else widths)]
+    assert detected.call_args_list == [call(tmp_path, 12345, x, halt=worker.halt) for x, _ in expected]
 
 
 BUTTON = '<button data-testid="go">Search</button>'

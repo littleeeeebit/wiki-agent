@@ -1,18 +1,12 @@
 """oneshot — from an empty folder and one sentence to a repository a spec can start from.
 
-`docs/plans/oneshot/2-bootstrap.md` is the design. A run lives in
-`raw/oneshot/<run>.json` until bootstrap writes its commit point, the
-`spec` pointer; from then on the spec's `oneshot` field owns it and the run
-record is never written again.
+See `docs/plans/oneshot/2-bootstrap.md`. Bootstrap writes the `spec` pointer to
+`raw/oneshot/<run>.json` as its last write there. The spec's `oneshot` field then owns the run.
 
-Stages here: `intake` (one model turn restates the owner's sentence),
-`environment` (one model turn proposes profile values the server's schema
-allows; the owner confirms one card), `bootstrap` (no model: nine
-sub-steps, each checking its effect before acting), then `spec`, where the
-next step of the plan begins. Every stage can stop with a reason and resume.
-
-What reaches the screen is read by a person and stays Korean; the prompts
-are English.
+Intake restates the request in one model turn. Environment proposes schema-valid profile
+values in another for the owner to confirm. Bootstrap checks each of nine steps before
+acting without a model and hands off to `spec`. Each stage can stop with a reason and resume.
+Screen text stays Korean and prompts stay English.
 """
 
 from __future__ import annotations
@@ -71,6 +65,7 @@ ROLES: dict = {}   # a role whose model is not `next`'s, as its module registers
 GROUPS = {"intake": "spec", "profile": "spec", "spec": "spec", "design": "spec", "split": "spec", "frontend": "spec",
           "build": "build", "review": "review", "critic": "critic", "research": "research", "watch": "evaluator"}
 ROLES["watch"] = lambda: {"model": "gemini:gemini-4-hydrogen", "effort": "medium"}
+ASTRA = "codex:gpt-6.3-astra"
 
 
 # -- Run records ------------------------------------------------------------------
@@ -191,9 +186,12 @@ def role_config(role: str = "", store: Store | None = None) -> dict:
     choice existed keeps the window's `next` model."""
     from .query import config
 
-    chosen = ((store.get().get("models") if store else None) or {}).get(GROUPS.get(role, ""))
+    models = (store.get().get("models") if store else None) or {}
+    chosen = models.get(GROUPS.get(role, ""))
     if chosen and (chosen["model"] or role not in ROLES):
         return dict(chosen)
+    if role == "watch" and any((models.get(k) or {}).get("model") == ASTRA for k in ("build", "spec")):
+        return {"model": ASTRA, "effort": (chosen or {}).get("effort") or "medium"}
     if chosen:
         return {**ROLES[role](), **{k: v for k, v in chosen.items() if v}}
     return ROLES[role]() if role in ROLES else config("next")
@@ -240,8 +238,8 @@ def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) ->
 
 def ask(store: Store, role: str, system: str, text: str, where: Path | None = None, images: tuple = (),
         tools: str = TOOLS, hide: dict[str, str] | None = None,
-        halt: threading.Event | None = None) -> tuple[str, dict, bool]:
-    """One turn, read-only, in `where` (the store's own folder by default), `images` beside the text:
+        halt: threading.Event | None = None, audio: tuple = ()) -> tuple[str, dict, bool]:
+    """One read-only turn in `where` (the store's folder by default) with optional images and audio.
     `(final, meta, codex)`. `tools=""` is a turn with no tools at all, on either provider. Patched in tests.
     `final` is the provider's last message alone. Everything the turn wrote, every message as streamed and joined
     where a tool call parted them, is `meta["streamed"]` (`turned` reads blocks from it, `whole`); it is on disk as it
@@ -268,7 +266,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     if halt is not None:
         threading.Thread(target=cutter, args=(chat, halt, ended), daemon=True, name=f"oneshot-cut-{store.key}").start()
     try:
-        for ev in chat.say(text, halt or runtime.stopping, images):
+        for ev in chat.say(text, halt or runtime.stopping, images, **({"audio": audio} if audio else {})):
             if (ev.meta or {}).get("tool") == "busy":   # the host waits on the provider: shown, not movement
                 live["waiting"] = ev.text[:120]
                 continue
@@ -334,7 +332,7 @@ CUT = object()   # `turned`'s answer for a turn its caller's `halt` ended: nothi
 
 def turned(rid: str | Store, role: str, system: str, text: str, name: str, check,
            where: Path | None = None, images: tuple = (), hide: dict[str, str] | None = None,
-           halt: threading.Event | None = None) -> object | None:
+           halt: threading.Event | None = None, audio: tuple = ()) -> object | None:
     """A turn whose answer passes `check`, asked again once with the reason; `None` after stopping, its reason showing
     no `hide` value. With one block `name`, `check` gets that block's value; with several (`"a,b"`), the whole answer.
     `halt` set ends the turn at once and answers `CUT`, with the run not stopped."""
@@ -375,6 +373,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                  if before else text)
         try:
             final, meta, codex = ask(store, role, system, lead + asked, where, images,
+                                     **({"audio": audio} if audio else {}),
                                      **({"hide": hide} if hide else {}),   # stand-ins in tests take no `hide`
                                      **({"halt": halt} if halt is not None else {}))
             # A continuation or a fix is one answer with what it goes on from, read and kept only joined, never alone:
@@ -1093,7 +1092,7 @@ class Models(BaseModel):
     build: Role = Role()    # the work session's turns in the worktree, and the Review Loop's repairs after the PR
     review: Role = Role()   # the review before the PR, and the Review Loop's reviewer after it
     critic: Role = Role()   # the turns that judge screenshots and windows; empty: `oneshot_critique.critic`
-    evaluator: Role = Role()  # the eye's independent native-video or frame-sequence evaluator
+    evaluator: Role = Role()  # independent media evaluator, chosen automatically when empty
     research: Role = Role()  # the deep search; empty: its settings (`oneshot_research.researcher`), set on a lost provider
 
 

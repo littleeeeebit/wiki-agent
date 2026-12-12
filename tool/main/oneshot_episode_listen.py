@@ -10,6 +10,7 @@ import tempfile
 
 from . import oneshot_ear as ear, oneshot_listening, oneshot_live_source as live, oneshot_spec
 from .oneshot_kept import kept_from, plain, strict, written
+from . import oneshot_watch as watch
 
 
 def history(spec):
@@ -30,11 +31,12 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
     source = binding["source"]
     input_env = next(x["env"] for x in plan["inputs"] if x["id"] == source["input"])
     spec = oneshot_spec.spec_of(repo)
-    cache = oneshot_spec.store(repo).folder / "listen-cache"
+    store = oneshot_spec.store(repo)
+    cache = store.folder / "listen-cache"
     head = record["head"]
     revision = hashlib.sha256(head.encode()).hexdigest()
     consumer_files = ("oneshot_listening.py", "oneshot_listening.mjs", "oneshot_episode_listen.py",
-                      "oneshot_live_source.py", "oneshot_ear.py")
+                      "oneshot_live_source.py", "oneshot_ear.py", "oneshot_media.py")
     consumer = hashlib.sha256("".join(live.digest(Path(__file__).with_name(name))
                                       for name in consumer_files).encode()).hexdigest()
     candidate = {"revision": revision, "build_id": (record.get("build") or {}).get("identity") or revision,
@@ -149,12 +151,19 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
         if action == "makeComparisonWindow":
             if not run_checks():
                 return {"state": "product-stopped"}
-            if why := kept_from(output, kept, hide, given):
+            video = watch.watched(output, declared, hide)
+            if video and video.get("error"):
+                raise ValueError(video["error"])
+            if why := kept_from(output, kept, hide, given, video):
                 raise OSError(why)
             episode.update(folder=kept.name, input=source["input"], output=binding["output"])
+            if declared.get("evaluation", {}).get("gate") == "owner":
+                return {"state": "ready"}
             selected = {**binding, "source": {**source, "start": args["start_s"]}}
-            verdict = ear.hear(kept / "listen", spec, {**plan, "listen": selected, "episode_listening": True},
-                               env, cache, halt, hide, original=original)
+            paired = {**plan, "listen": selected, "episode_listening": True,
+                      "preview_audio": declared.get("preview_audio", False)}
+            verdict = ear.hear(kept / "listen", spec, paired,
+                               env, cache, halt, hide, original=original, store=store)
             if not verdict:
                 raise ValueError("에피소드 듣기가 중단됐습니다")
             episode["ear"] = verdict
@@ -179,5 +188,5 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
     if host_error:
         raise host_error
     if result["state"] == "ready":
-        return ear.failing({"mode": record["mode"], "ear": episode["ear"]})
+        return ear.failing({"mode": record["mode"], "ear": episode.get("ear")})
     return "" if result["state"] == "product-stopped" else result.get("reason") or "에피소드 듣기 근거가 없습니다"

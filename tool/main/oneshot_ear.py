@@ -2,7 +2,7 @@
 
 `docs/plans/oneshot/23-the-agent-listens.md` is the design.
 The measuring script leaves the product's whole output (`listened`), and the measurement keeps it in `{out}/listen/`.
-`hear` then fetches the original itself, cuts both into windows and asks Gemini window by window.
+`hear` then fetches the original itself, cuts both into windows and asks the evaluator window by window.
 Its major findings fail the server's own measurement and lead the repair (`text`).
 """
 
@@ -20,12 +20,14 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import wave
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from common import masked, process
 
-from .oneshot_kept import LISTEN, listen_of, written
+from . import oneshot, oneshot_media
+from .oneshot_kept import LISTEN, cleaned, listen_of, spelled, written
 
 WINDOW = 30   # seconds of sound in one request: the trial's size (2026-12-03)
 FETCH_SECONDS, CUT_SECONDS = 60 * 60, 20 * 60
@@ -87,7 +89,7 @@ Answer JSON only:
 
 
 class Deaf(Exception):
-    """The ear could not hear: no key, or Gemini refused or did not answer. Never the build's fault."""
+    """The ear could not hear. Evaluator failures are never the build's fault."""
 
 
 def clock(t: float) -> str:
@@ -116,11 +118,10 @@ def ask(key: str, parts: list) -> dict:
     raise Deaf("Gemini 가 답하지 않았다")
 
 
-def window(key: str, folder: Path, w: dict, context: dict) -> dict:
+def window(key: str, folder: Path, w: dict, prompt: str, hide=None) -> dict:
     """One window heard: its scores, and each finding on the input's timeline, `evidence` when it quotes both."""
 
-    setup = (PAIRED if w.get("original") else ALONE).format(start=clock(w["start"]), text=context["text"] or "(none)")
-    parts = [{"text": PROMPT.format(setup=setup, **context)}]
+    parts = [{"text": prompt}]
     for label, side in (("ORIGINAL:", "original"), ("OUTPUT:", "output")):
         if not w.get(side):
             continue
@@ -141,6 +142,10 @@ def window(key: str, folder: Path, w: dict, context: dict) -> dict:
     except (KeyError, IndexError, TypeError, AttributeError, ValueError):
         raise Deaf(f"귀가 {clock(w['start'])} 창에 판정을 내지 않았다"
                    f"{' (' + str(r['promptFeedback'].get('blockReason')) + ')' if r.get('promptFeedback') else ''}") from None
+    return {**verdict(answer, w, hide), "usd": usd}
+
+
+def verdict(answer: dict, w: dict, hide=None) -> dict:
     found = []
     for f in answer["findings"]:
         try:
@@ -149,12 +154,29 @@ def window(key: str, folder: Path, w: dict, context: dict) -> dict:
         except (TypeError, ValueError):
             a = b = 0.0
         kind = f.get("kind") if f.get("kind") in KINDS else "naturalness"
-        said = {k: str(f.get(k) or "").strip()[:300] for k in ("original", "output", "heard")}
-        found.append({"start": round(w["start"] + a, 1), "end": round(w["start"] + b, 1), "kind": kind,
+        said = {k: masked(str(f.get(k) or ""), hide).strip()[:300] for k in ("original", "output", "heard")}
+        start, end = w["start"] + a, w["start"] + b
+        if "duration" not in w:
+            start, end = round(start, 1), round(end, 1)
+        found.append({"start": start, "end": end, "kind": kind,
                       "severity": "major" if f.get("severity") == "major" and kind != "scope" else "minor",
                       **said, "evidence": bool(said["original"] and said["output"])})
     scores = answer["scores"] if isinstance(answer.get("scores"), dict) else {}
-    return {"start": w["start"], "scores": scores, "findings": found, "usd": usd}
+    return {"start": w["start"], "scores": cleaned(scores, hide or {}), "findings": found}
+
+
+def astra_verdict(answer, w: dict, duration: float, hide: dict) -> dict:
+    if not isinstance(answer, dict) or not isinstance(answer.get("scores"), dict) \
+            or not all(type(answer["scores"].get(k)) is int and 1 <= answer["scores"][k] <= 5 for k in KINDS[:-1]) \
+            or not isinstance(answer.get("findings"), list):
+        raise ValueError("소리 판정에는 1–5점의 여섯 scores와 findings 목록이 필요하다")
+    for f in answer["findings"]:
+        if not isinstance(f, dict) or f.get("kind") not in KINDS or f.get("severity") not in ("major", "minor") \
+                or any(type(f.get(k)) not in (float, int) for k in ("start", "end")) \
+                or not 0 <= f["start"] <= f["end"] <= duration \
+                or not all(isinstance(f.get(k), str) for k in ("original", "output", "heard")) or not f["heard"].strip():
+            raise ValueError("소리 판정의 시간이나 근거가 올바르지 않다")
+    return verdict({**answer, "scores": {k: answer["scores"][k] for k in KINDS[:-1]}}, w, hide)
 
 
 def major(f: dict) -> bool:
@@ -163,11 +185,11 @@ def major(f: dict) -> bool:
     return f["severity"] == "major" and f["evidence"] and f["kind"] != "scope"
 
 
-def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt) -> dict | None:
+def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_store=None, hide=None) -> dict | None:
     """Every window in `folder` (`{out}/listen`) heard, kept whole in `ear.json` beside them; the record's summary
     returned, or `None` when `halt` stopped it. `Deaf` when it could not hear, which stops the run for the owner."""
 
-    if not key:
+    if not key and not astra_store:
         raise Deaf("Gemini 키가 없어 귀가 듣지 못한다 — `.env` 에 GEMINI_API_KEY 를 넣고 [실측 시작]을 누른다")
     pairs = json.loads((folder / "pairs.json").read_text(encoding="utf-8"))
     given = json.loads((folder / "heard.json").read_text(encoding="utf-8"))   # what the script left (`listen_of`)
@@ -181,12 +203,21 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt) -> dict |
         if halt.is_set() or failed.is_set():
             return None
         try:
-            return window(key, folder, w, context)
+            setup = (PAIRED if w.get("original") else ALONE).format(start=clock(w["start"]), text=context["text"] or "(none)")
+            prompt = PROMPT.format(setup=setup, **context)
+            if astra_store:
+                audio = tuple(folder / w[k] for k in ("original", "output") if w.get(k))
+                duration = w["duration"]
+                prompt += f"\nUse offsets within this OUTPUT window only, from 0 to {duration} seconds."
+                return oneshot_media.turn(astra_store, masked(prompt, hide), "oneshot-listen",
+                                          lambda v: astra_verdict(v, w, duration, hide), halt, hide, audio=audio)
+            return window(key, folder, w, prompt, hide)
         except BaseException:
             failed.set()   # before this thread takes another window: none is asked after a failure
             raise
 
-    with ThreadPoolExecutor(AT_ONCE) as pool:
+    # CLI turns update one shared spend record. Keep those turns in order.
+    with ThreadPoolExecutor(1 if astra_store else AT_ONCE) as pool:
         futures = [pool.submit(one, w) for w in pairs["windows"]]
         done, _ = wait(futures, return_when=FIRST_EXCEPTION)
         if bad := next((f.exception() for f in done if f.exception()), None):
@@ -196,9 +227,10 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt) -> dict |
     if halt.is_set() or None in windows:
         return None
     findings = [f for w in windows for f in w["findings"]]
-    written(folder / "ear.json", json.dumps({"model": MODEL, "windows": windows}, ensure_ascii=False, indent=1))
+    model = oneshot.ASTRA if astra_store else MODEL
+    written(folder / "ear.json", json.dumps({"model": model, "windows": windows}, ensure_ascii=False, indent=1))
     big = [f for f in findings if major(f)]
-    return {"model": MODEL, "windows": len(windows), "major": big[:SHOWN], "majors": len(big),
+    return {"model": model, "windows": len(windows), "major": big[:SHOWN], "majors": len(big),
             "minor": len(findings) - len(big), "usd": round(sum(w["usd"] for w in windows), 4)}
 
 
@@ -303,67 +335,80 @@ def seconds(source: Path, halt) -> float | None:
         raise Deaf(what) from None
 
 
-def cut(source: Path, prefix: Path, start: float, halt, length: float | None = None) -> bool:
-    """`source` from `start` on, `length` seconds of it or all, cut into `WINDOW`-second mono windows
-    `<prefix>-000.mp3`, … ."""
+def cut(source: Path, prefix: Path, start: float, halt, length: float | None = None, *, pcm=False) -> bool:
+    """Split into 30-second mono attachments, with sample-aligned PCM for joint playback."""
 
     if not (ffmpeg := shutil.which("ffmpeg")):
         raise Deaf("ffmpeg 가 없어 귀가 들을 구간을 자르지 못한다 — ffmpeg 를 설치하고 PATH 에 둔다")
     prefix.parent.mkdir(exist_ok=True)
+    # Split PCM on exact sample boundaries. MP3 encoder delay can move an end cue into the next file.
+    codec = ["-af", "aresample=24000,asetnsamples=n=2400:p=0,asetpts=N/SR/TB", "-c:a", "pcm_s16le"] if pcm else ["-b:a", "48k"]
     return ran([ffmpeg, "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(source),
-                *(["-t", f"{length:.3f}"] if length is not None else []), "-vn", "-ac", "1",
-                "-ar", "24000", "-b:a", "48k", "-f", "segment", "-segment_time", str(WINDOW), "-reset_timestamps", "1",
-                f"{prefix}-%03d.mp3"], halt, CUT_SECONDS, "귀가 들을 구간을 자르지 못했다") is not None
+                *(["-t", str(length)] if length is not None else []), "-vn", "-ac", "1",
+                "-ar", "24000", *codec, "-f", "segment", "-segment_time", str(WINDOW), "-reset_timestamps", "1",
+                f"{prefix}-%03d.{'wav' if pcm else 'mp3'}"], halt, CUT_SECONDS, "귀가 들을 구간을 자르지 못했다") is not None
 
 
-def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt, original: Path | None = None) -> bool:
+def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt, original: Path | None = None, *, pcm=False) -> bool:
     """`pairs.json` in `folder`: the output the script left cut into windows, each beside the same span of the
     original when the plan names one, the whole output removed once its windows stand for it; `False` when `halt`
     stopped it."""
 
     listen, cuts = plan["listen"], folder / "windows"
     output = folder / json.loads((folder / "heard.json").read_text(encoding="utf-8"))["output"]
-    if not cut(output, cuts / "d", 0, halt):
+    if not cut(output, cuts / "d", 0, halt, pcm=pcm):
         return False
-    outs = sorted(cuts.glob("d-*.mp3"))
-    start = 0.0
-    if source := listen.get("source"):
-        name = next(x["env"] for x in plan["inputs"] if x["id"] == source["input"])
-        # The original only over the output's own span: its last window then ends where the output's does.
-        if (original := original or fetched(env.get(name) or "", cache, halt)) is None \
-                or (length := seconds(output, halt)) is None \
-                or not cut(original, cuts / "o", source["start"], halt, length):
-            return False
-        start = source["start"]
-    windows = [{"start": start + WINDOW * i, "output": f"windows/{d.name}",
-                **({"original": f"windows/{o.name}"} if (o := cuts / f"o-{i:03d}.mp3").exists() else {})}
-               for i, d in enumerate(outs)]
-    if not windows:
+    ext = "wav" if pcm else "mp3"
+    outs = sorted(cuts.glob(f"d-*.{ext}"), key=lambda p: int(p.stem[2:]))
+    if not outs:
         raise Deaf("귀가 들을 구간이 하나도 나오지 않았다 — 출력에 소리가 있는지 확인한다")
+    windows = []
+    source = listen.get("source")
+    start = source["start"] if source else 0
+    for i, d in enumerate(outs):
+        w = {"start": start + WINDOW * i, "output": f"windows/{d.name}"}
+        if pcm:
+            with wave.open(str(d)) as clip:
+                frames, rate = clip.getnframes(), clip.getframerate()
+                if not frames or (i < len(outs) - 1 and frames != rate * WINDOW):
+                    raise Deaf("출력 음성 구간의 길이가 올바르지 않다")
+                w["duration"] = frames / rate
+        windows.append(w)
+    if source:
+        name = next(x["env"] for x in plan["inputs"] if x["id"] == source["input"])
+        length = sum(w["duration"] for w in windows) if pcm else seconds(output, halt)
+        if length is None or (original := original or fetched(env.get(name) or "", cache, halt)) is None \
+                or not cut(original, cuts / "o", start, halt, length, pcm=pcm):
+            return False
+        for i, w in enumerate(windows):
+            if (o := cuts / f"o-{i:03d}.{ext}").exists():
+                w["original"] = f"windows/{o.name}"
     if source and any("original" not in w for w in windows) and plan.get("episode_listening"):
         raise Deaf("독립 원본이 출력의 모든 듣기 구간을 덮지 못했습니다")
-    output.unlink()
+    if not plan.get("preview_audio"):
+        output.unlink()
     written(folder / "pairs.json", json.dumps({"windows": windows}, ensure_ascii=False, indent=1))
     return True
 
 
 def hear(folder: Path, spec: dict, plan: dict, env: dict, cache: Path, halt, hide: dict[str, str],
-         original: Path | None = None) -> dict:
-    """The output in `folder` (`{out}/listen`) prepared and heard with the app's own Gemini key (`.env` beside the
-    repository); `{}` when `halt` stopped it. Every way it fails is `Deaf`, its reason masked."""
+         original: Path | None = None, *, store=None) -> dict:
+    """Prepare and evaluate the output. Stop on evaluator failure without switching providers."""
 
     import translate   # the app's keys; imported here, as the measurement is the only reader
 
     try:
-        if not (key := translate.setting("GEMINI_API_KEY")):   # before any download: no key, nothing fetched
+        astra_store = store if store and oneshot.role_config("watch", store)["model"] == oneshot.ASTRA else None
+        key = None if astra_store else translate.setting("GEMINI_API_KEY")
+        if not astra_store and not key:
             raise Deaf("Gemini 키가 없어 귀가 듣지 못한다 — `.env` 에 GEMINI_API_KEY 를 넣고 [실측 시작]을 누른다")
-        if not prepared(folder, plan, env, cache, halt, **({"original": original} if original else {})):
+        if not prepared(folder, plan, env, cache, halt, original, pcm=bool(astra_store)):
             return {}
-        return heard(folder, spec, plan, key, halt) or {}
-    except Deaf as exc:   # masked whole, then cut: a cut first could leave part of a secret no mask matches
+        return heard(folder, spec, plan, key, halt, astra_store=astra_store, hide=spelled(hide)) or {}
+    except (Deaf, oneshot_media.Unavailable) as exc:   # mask before cutting a long message
         said = masked(str(exc), hide)
         raise Deaf(said if len(said) <= 600 else f"{said[:200]} … {said[-400:]}") from None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, wave.Error, EOFError) as exc:
         raise Deaf(f"귀가 듣지 못했다 ({type(exc).__name__}: {masked(str(exc), hide)[:200]}) — "
                    "[실측 시작]으로 다시 잰다") from None
 
@@ -391,7 +436,8 @@ def text(measures: Path, record: dict) -> str:
     ones, from `ear.json`; empty for a measurement the ear did not hear."""
 
     if heard := [e for e in record.get("episodes", []) if e.get("ear") and e.get("folder")]:
-        return "".join(f"Episode {e['id']} ({e['input']}, {e['start_s']} s)\n" + text(measures, e) for e in heard)
+        return "".join(f"Episode {e['id']}" + (f" ({e['input']}, {e['start_s']} s)" if "start_s" in e else "")
+                       + "\n" + text(measures, e) for e in heard)
     if not (ear := record.get("ear")):
         return ""
     folder = measures / record["folder"] / "listen"

@@ -20,13 +20,14 @@ type Route = { name: string; path: string; ready?: string; size?: [number, numbe
 /** Each proposed screen shot before the pick, at PC and phone: its pictures and what the detector found there, or
  * the error its script or page met. */
 type Previews = { screens: { name: string; picture?: string; pictures?: Record<string, string>; fault?: string
+  parts?: Record<string, { done?: boolean; fault?: string; picture?: string }>
   errors?: string[]; findings?: Finding[] }[]; fault: string }
 type Profile = { command: string; seed?: string; routes: Route[]; note: string }
 export type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number>
   composition?: { wrong: boolean; label: string; why: string; actions?: Action[] } }
 // `at`: when each phase began; `history` and `pr`: the adopted candidate's task, as the apply stage shows it.
 export type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
-  proposed?: Profile; previews?: Previews; profile?: Profile; screens?: Screen[]
+  proposed?: Profile; previews?: Previews; profile?: Profile; screens?: Screen[]; reused_profile?: string
   live?: { phase: string; since?: number; last?: string }; candidates?: Candidates; at?: Record<string, number>
   stale?: { tip: string; files: string[] }; task?: string; worktree?: string; pr?: number | null; reverting?: string
   history?: { ts: number; state: string }[]; role?: Choice; stopped?: { reason: string; detail: string } | null }
@@ -79,6 +80,7 @@ export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState(false)
   const [fresh, setFresh] = useState(false)   // the start card asked for over a finished run
+  const [rediscover, setRediscover] = useState(false)
   const [revision, setRevision] = useState(0)
   useEffect(() => {
     let stale = false
@@ -89,7 +91,8 @@ export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
         if (stale || next.repo !== repo) return   // an answer for the project this panel no longer shows
         setRuns(next.runs); setFault('')
         const top = next.runs[0]
-        if (top?.state === 'running' || MOVING.test(top?.reverting ?? top?.task ?? '')) timer = window.setTimeout(read, 3000)
+        if (top?.state === 'running' || MOVING.test(top?.reverting ?? top?.task ?? ''))
+          timer = window.setTimeout(read, top?.phase === 'preview' ? 1000 : 3000)
       }).catch((err) => { if (!stale) setFault(String(err instanceof Error ? err.message : err)) })
     void read()
     return () => { stale = true; window.clearTimeout(timer) }
@@ -121,8 +124,11 @@ export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
         <span className="text-muted-foreground">모델</span>
         <Toolbar value={role} options={options} busy={busy || working}
           onChange={(next) => setRole({ model: next.model, effort: next.effort })} />
+        {latest && <label className="flex items-center gap-2">
+          <input type="checkbox" checked={rediscover} onChange={(e) => setRediscover(e.target.checked)} />
+          화면 목록 새로 조사</label>}
         <Btn tone="primary" disabled={busy || working || !role.model}
-          onClick={() => { setFresh(false); void act('/api/ui/runs', { request_id: crypto.randomUUID(), role }) }}>화면 진단 시작</Btn>
+          onClick={() => { setFresh(false); void act('/api/ui/runs', { request_id: crypto.randomUUID(), role, rediscover }) }}>화면 진단 시작</Btn>
         {latest && <Btn tone="ghost" disabled={working} onClick={() => setFresh(false)}>취소</Btn>}
       </div>
     </>}
@@ -246,7 +252,7 @@ function titleOf(run: Run, focused: Item | undefined, live: boolean): string {
 function ScreensStage({ run, t, working, onAct }: {
   run: Run; t: (s: string) => string; working: boolean; onAct: (path: string, body?: unknown, method?: string) => Promise<boolean>
 }) {
-  if (run.phase === 'confirm' && run.proposed) return <Pick key={JSON.stringify(run.proposed)} run={run}
+  if ((run.phase === 'confirm' || run.phase === 'preview') && run.proposed) return <Pick key={JSON.stringify(run.proposed)} run={run}
     proposed={run.proposed} previews={run.previews} t={t} working={working || run.state !== 'waiting'}
     onConfirm={(p) => void onAct(`/api/ui/runs/${run.id}/profile`, p, 'PUT')}
     onShoot={(p) => void onAct(`/api/ui/runs/${run.id}/preview`, p)} />
@@ -269,14 +275,6 @@ function ScreensStage({ run, t, working, onAct }: {
     </div>
   }
   // Finding the screens: the commit, the model's proposal, then each proposed screen shot as it is.
-  const routes = run.proposed?.routes ?? []
-  const current = routes.findIndex((r) => r.name === /^preview (.+)$/.exec(run.live?.phase ?? '')?.[1])
-  if (run.phase === 'preview' && routes.length) return <div className="grid gap-4 @2xl:grid-cols-2">
-    {routes.map((r, i) => <div key={r.name} className={cn(card, 'p-3')}>
-      <div className="flex h-48 flex-col items-center justify-center gap-2 rounded-md bg-gradient-to-br from-secondary to-background text-muted-foreground">
-        {i === current ? <><Spinner />PC·휴대폰 찍고 검사하는 중</> : i < current ? '찍음' : '촬영 차례 대기'}</div>
-      <div className="mt-2 font-heading text-[14px] font-semibold">{t(r.name)}</div>
-    </div>)}</div>
   return <div className={card}><Progress rows={[
     { label: '기준 커밋', state: run.phase === 'base' ? 'now' : 'done',
       time: run.phase === 'base' ? undefined : took(run.at, 'base', 'profile') },
@@ -319,15 +317,19 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   const formed = !!command.trim() && parsed.length > 0 && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
   const profile = { command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note }
   const shown = (name: string) => previews?.screens.find((s) => s.name === name)
+  const preview = run.phase === 'preview'
+  const stopped = run.state === 'stopped'
+  const incomplete = previews?.screens.some((s) => s.fault)
   // The screens the detector found most on first: the likeliest to need the work.
   const listed = parsed.filter((r) => r.name)
-    .sort((a, b) => (shown(b.name)?.findings?.length ?? -1) - (shown(a.name)?.findings?.length ?? -1))
+    .sort((a, b) => preview ? 0 : (shown(b.name)?.findings?.length ?? -1) - (shown(a.name)?.findings?.length ?? -1))
   const checked = previews?.screens.some((s) => s.findings)
   const group: Shot[] = listed.map((r) => {
     const p = shown(r.name)
     return { title: t(r.name), sub: r.path, shots: p?.pictures ?? { [String(PC)]: p?.picture } }
   })
   return <>
+    {run.reused_profile && <p className="text-faint">같은 커밋에서 확인한 실행 명령과 화면 목록을 사용했습니다.</p>}
     {previews?.fault && <div role="alert" className="not-prose flex min-w-0 flex-wrap items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-[12.5px]">
       <div className="min-w-0 flex-1"><ProblemNote problems={[previews.fault]} className="text-destructive" />
         <p className="mt-1 text-muted-foreground">실행 명령을 고쳐 다시 찍는다.</p>
@@ -336,32 +338,49 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         명령 고치고 다시 찍기</Btn>}
     </div>}
     <div className="flex flex-wrap items-center gap-3"><RatioSeg width={width} setWidth={setWidth} />
-      {checked && <span className="text-faint">Impeccable 자동 검사 많은 순</span>}</div>
+      {preview ? <span role="status" className="text-faint">{stopped ? '멈춤' : '촬영 및 자동 검사 중'} · 미리 선택할 수 있습니다</span>
+        : checked && <span className="text-faint">Impeccable 자동 검사 많은 순</span>}
+      {!preview && incomplete && <Btn disabled={working} onClick={() => onShoot(proposed)}>실패한 화면 크기만 다시 검사</Btn>}</div>
     <div role="group" aria-label="고칠 화면" className="grid gap-4 @2xl:grid-cols-2">
       {listed.map((r, i) => {
         const p = shown(r.name)
         const on = screens.includes(r.name)
+        const target = r.size ? PC : width
+        const widths = r.size ? [PC] : [PC, 375]
+        const pending = (preview || p?.parts) && widths.some((w) => !p?.parts?.[w]?.done && !p?.parts?.[w]?.fault)
+        const current = run.live?.phase === 'preview ' + r.name
+        const waiting = stopped ? '멈춤' : current ? '촬영 중' : '촬영 차례 대기'
         return <div key={r.name} className={cn(card, 'flex min-w-0 flex-col gap-2 p-3', on && 'border-primary ring-1 ring-primary')}>
-          <ShotButton group={group} index={i} width={r.size ? PC : width} size={r.size}>
-            {p?.fault ? <ProblemNote problems={[`찍지 못했다 — ${t(p.fault)}`]} className="text-left text-destructive" /> : '찍은 그림이 없다'}
-          </ShotButton>
+          {p?.parts && !p.pictures?.[target]
+            ? <div className="flex h-40 items-center justify-center rounded-md bg-secondary text-faint">
+              {p.parts[target]?.fault ? '촬영 실패' : waiting}</div>
+            : <ShotButton group={group} index={i} width={target} size={r.size}>
+              {p?.fault && !p.parts ? <ProblemNote problems={[`찍지 못했다 — ${t(p.fault)}`]} className="text-left text-destructive" />
+                : preview ? waiting : '찍은 그림이 없다'}
+            </ShotButton>}
           <label className="flex min-w-0 cursor-pointer items-center gap-2">
-            <input type="checkbox" checked={on} disabled={working} onChange={() => toggle(r.name)} className="size-4 accent-primary" />
+            <input type="checkbox" checked={on} disabled={working && !preview} onChange={() => toggle(r.name)} className="size-4 accent-primary" />
             <span className="truncate font-heading text-[14px] font-semibold" title={r.name}>{t(r.name)}</span>
             <span className="ml-auto shrink-0 font-mono text-[11px] text-faint">{r.size ? `${r.size[0]}×${r.size[1]}` : r.path}</span>
           </label>
-          {p?.findings ? <Checked found={p.findings} t={t} />
+          {widths.map((w) => {
+            const part = p?.parts?.[w]
+            return part?.fault && <ProblemNote key={w} className="text-destructive"
+              problems={[`${r.size?.[0] ?? w}px · ${part.picture ? '자동 검사 미완료' : '촬영 실패'} — ${t(part.fault)}`]} />
+          })}
+          {pending && !stopped && current && <span className="flex items-center gap-2 text-faint"><Spinner />촬영 및 검사 중</span>}
+          {p?.findings && (p.findings.length > 0 || (!pending && !p.fault)) ? <Checked found={p.findings} t={t} />
             : !!p?.errors?.length && <p className="break-words text-[12px] text-wait">{p.errors.map(t).join(' · ')}</p>}
         </div>
       })}
     </div>
-    {!previews?.fault && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
+    {!preview && !previews?.fault && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
       <span className="min-w-0 flex-1 text-muted-foreground">{screens.length
         ? `${screens.length}개 선택 · ${screens.map(t).join(', ')}` : '고칠 화면을 하나 이상 고른다'}</span>
       <Btn tone="primary" disabled={working || !formed || !screens.length}
         onClick={() => onConfirm({ ...profile, screens })}>선택한 {screens.length}개 진단 →</Btn>
     </div>}
-    <details open={fixing} onToggle={(e) => setFixing(e.currentTarget.open)} className={card}>
+    {!preview && <details open={fixing} onToggle={(e) => setFixing(e.currentTarget.open)} className={card}>
       <summary className="cursor-pointer text-muted-foreground">실행 명령과 화면 목록 고치기</summary>
       <label className="mt-3 block">실행 명령 <span className="text-faint">· PowerShell, 포트는 <code>$env:PORT</code></span>
         <input id={`${run.id}-command`} value={command} onChange={(e) => setCommand(e.target.value)} disabled={working}
@@ -382,7 +401,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
       {proposed.note && <p className="mt-2 text-wait">{t(proposed.note)}</p>}
       <Btn tone={previews?.fault ? 'primary' : 'plain'} className="mt-3" disabled={working || !formed}
         onClick={() => onShoot(profile)}>이 명령과 목록으로 다시 찍기</Btn>
-    </details>
+    </details>}
   </>
 }
 

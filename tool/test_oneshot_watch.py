@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import threading
 import urllib.error
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,7 +22,7 @@ from main.oneshot_measure_plan import watched_plan
 from main.oneshot_review import measured_text
 from test_main import no_machine_settings  # noqa: F401 — keep machine settings out of every test
 from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
-from test_oneshot_measure import SCRIPT, at_measure, given  # noqa: F401
+from test_oneshot_measure import EPISODES, SCRIPT, at_measure, given  # noqa: F401
 from test_oneshot_spec import fenced, world  # noqa: F401
 
 PLAN = {"what": "제품 광고 영상", "output": "watch/ad.mp4", "reference": "watch/source.jpg",
@@ -30,12 +31,13 @@ FINDING = {"start": 1.0, "end": 2.0, "kind": "product_fidelity", "stage": "rende
            "seen": "The label says GARBLED", "expected": "The reference label says WATER",
            "watched": "제품의 상표 글자가 깨져 읽을 수 없다"}
 WINDOW = {"start": 30, "duration": 3, "info": {"duration": 33, "fps": 24, "width": 720, "height": 1280}}
-SCRIPT_WATCH = SCRIPT + '''
+VIDEO_OUTPUT = '''
 (out / "watch").mkdir()
 (out / "watch/ad.mp4").write_bytes(b"video")
 (out / "watch/source.jpg").write_bytes(b"reference")
 (out / "watch/storyboard.json").write_text('{"intent": "three distinct shots"}', encoding="utf-8")
 '''
+SCRIPT_WATCH = SCRIPT + VIDEO_OUTPUT
 
 
 def answer(*findings):
@@ -77,6 +79,59 @@ def frames(w, folder, halt):
     return {"files": files, "telemetry": {"timestamps": [0, 2.958], "static_spans": []}}
 
 
+@pytest.mark.parametrize("group", ["build", "spec"])
+def test_automatic_astra_yields_to_an_explicit_evaluator(tmp_path, group):
+    store, state = store_at(tmp_path, {group: {"model": oneshot.ASTRA, "effort": "high"},
+                                       "evaluator": {"model": "", "effort": "low"}})
+    assert oneshot.role_config("watch", store) == {"model": oneshot.ASTRA, "effort": "low"}
+    for model in ("gemini:gemini-4-hydrogen", "opus", oneshot.ASTRA):
+        state["models"]["evaluator"]["model"] = model
+        assert oneshot.role_config("watch", store)["model"] == model
+    state["models"] = {"build": {"model": "codex:gpt-6.2-astra"}}
+    assert oneshot.role_config("watch", store)["model"] == "gemini:gemini-4-hydrogen"
+
+
+@pytest.mark.parametrize("sound", ["embedded", "separate", "none"])
+def test_astra_reads_the_actual_soundtrack_with_the_frames_without_gemini(tmp_path, sound):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe are unavailable")
+    assets(tmp_path)
+    halt = threading.Event()
+    store, state = store_at(tmp_path, {"spec": {"model": oneshot.ASTRA, "effort": ""}})
+    tone = ["-f", "lavfi", "-i", "sine=frequency=880:duration=2"]
+    eye.ran([eye.binary("ffmpeg"), "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+             "testsrc2=size=160x90:rate=12:duration=2", *(tone if sound == "embedded" else []),
+             "-c:v", "libx264", str(tmp_path / PLAN["output"])], halt)
+    plan = {"watch": PLAN}
+    if sound == "separate":
+        plan["listen"] = {"what": "soundtrack"}
+        clip = tmp_path / "listen/windows/d-000.wav"
+        clip.parent.mkdir(parents=True)
+        eye.ran([eye.binary("ffmpeg"), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=duration=10",
+                 str(clip)], halt)
+    calls = []
+
+    def ask(local, role, system, text, where, images, **kwargs):
+        assert local is not store and oneshot.role_config(role, local)["model"] == oneshot.ASTRA
+        assert images[0].name == "source.jpg"
+        audio = kwargs.get("audio", ())
+        if sound == "none":
+            assert not audio and "frame_sequence" in text
+        else:
+            assert len(audio) == 1 and len(images) == 3 and "0.25" in text and "frames_audio" in text
+            with wave.open(str(audio[0])) as wav:
+                assert wav.getnframes() == 48000 and any(wav.readframes(48000))
+            if sound == "separate":
+                assert eye.oneshot_ear.seconds(clip, halt) == pytest.approx(10, abs=0.1)
+        calls.append(role)
+        return fenced("oneshot-watch", answer(FINDING)), {}, True
+
+    with patch.object(translate, "setting", side_effect=AssertionError("Gemini key")), patch.object(oneshot, "ask", ask):
+        summary = eye.see(tmp_path / "watch", {}, plan, store, halt, {})
+    assert calls == ["watch"] and summary["majors"] == 1 and not state.get("stopped")
+    assert summary["backend"] == ("frame_sequence" if sound == "none" else "frames_audio")
+
+
 @pytest.mark.parametrize("change", [
     {"what": ""}, {"what": "a" * 501}, {"output": "watch/sub/a.mp4"}, {"output": "watch/../a.mp4"},
     {"output": "watch/a.wav"}, {"output": "C:/a.mp4"}, {"output": "watch/a\\b.mp4"},
@@ -86,6 +141,13 @@ def frames(w, folder, halt):
 def test_watch_plan_rejects_invalid_fields(change):
     with pytest.raises(ValueError, match="watch"):
         watched_plan({**PLAN, **change}, True)
+
+
+def test_watch_episodes_must_name_distinct_declared_scenarios():
+    for ids in ([], "first", [["first"]], ["missing"], ["first", "first"]):
+        with pytest.raises(ValueError, match="watch.episodes"):
+            watched_plan({**PLAN, "episodes": ids}, True, {"first"})
+    assert watched_plan({**PLAN, "episodes": ["first"]}, True, {"first"})["episodes"] == ["first"]
 
 
 def test_watch_is_optional_and_no_video_does_not_require_clips():
@@ -490,12 +552,20 @@ def test_real_ffmpeg_audio_longer_than_video_never_adds_an_empty_tail_or_seeks_p
 
 
 @pytest.fixture
-def watching(at_measure):  # noqa: F811
+def watching(at_measure, request):  # noqa: F811
     tree, sent = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
     plan["watch"] = PLAN
+    script = SCRIPT_WATCH
+    if getattr(request, "param", None) == "episodes":
+        plan["watch"] = {**PLAN, "episodes": ["first", "second"]}
+        plan["episodes"] = [{"id": "first", "what": "첫째", "metrics": ["total_ok"], "minutes": 1},
+                            {"id": "second", "what": "둘째", "metrics": ["second_ok"], "minutes": 1}]
+        plan["metrics"].append({"id": "second_ok", "what": "두 번째", "requirements": ["R1"],
+                                "pass": {"op": "==", "value": True}})
+        script = EPISODES + VIDEO_OUTPUT
     write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
-    write(tree, "measure.py", SCRIPT_WATCH)
+    write(tree, "measure.py", script)
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "video measurement")
     oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
@@ -504,6 +574,27 @@ def watching(at_measure):  # noqa: F811
     given()
     with patch.object(eye, "prepare_video", prepared), patch.object(translate, "setting", return_value="unit-key"):
         yield tree, sent
+
+
+@pytest.mark.parametrize("watching", ["episodes"], indirect=True)
+@pytest.mark.parametrize("failed", ["first", "second", None])
+def test_video_verdict_gates_each_episode_and_selects_the_repair_checkpoint(watching, failed):
+    answers = [response(FINDING) if eid == failed else response() for eid in ("first", "second")]
+    with patch.object(eye, "ask", side_effect=answers) as ask:
+        measure.measure("budget", "auto")
+    run = o()["measures"][-1]
+    ids = ["first"] if failed == "first" else ["first", "second"]
+    assert [e["id"] for e in run["episodes"]] == ids
+    assert ask.call_count == len(ids)
+    assert len({e["folder"] for e in run["episodes"]}) == len(ids)
+    for e in run["episodes"]:
+        assert e["eye"]["majors"] == int(e["id"] == failed)
+        assert (oneshot_spec.store("budget").folder / "measure" / e["folder"] / "watch/eye.json").is_file()
+    if failed:
+        assert run["status"] == "failed" and o()["episode_from"] == run["episode"] == failed
+        assert FINDING["seen"] in measure.fixing(spec())
+    else:
+        assert run["status"] == "passed"
 
 
 def test_evidence_major_fails_auto_measurement_and_leads_repair_and_review(watching):
@@ -685,7 +776,7 @@ def test_frame_refusal_surfaces_masked_stop_detail_and_allows_windows_cleanup_de
         return None
 
     with patch.object(oneshot, "turned", refused), \
-            patch.object(eye.tempfile, "TemporaryDirectory", wraps=eye.tempfile.TemporaryDirectory) as temporary, \
+            patch.object(eye.oneshot_media.tempfile, "TemporaryDirectory", wraps=eye.oneshot_media.tempfile.TemporaryDirectory) as temporary, \
             pytest.raises(eye.Blind, match=r"CLI account \[N1\] expired") as caught:
         eye.frame_window(store, "evaluate", WINDOW, {"files": []}, None, threading.Event(), {"secret-token": "[N1]"})
     assert temporary.call_args.kwargs["ignore_cleanup_errors"] is True
