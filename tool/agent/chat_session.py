@@ -173,8 +173,12 @@ class ChatSession(AntigravitySession):
                  parent_id: str | None = None, bypass: bool = False,
                  verification: Path | None = None, env: dict | None = None,
                  fast: bool = False, results: list[str] | None = None, choices: bool = False,
-                 web: dict | None = None) -> None:
+                 web: dict | None = None, read_roots: tuple[Path, ...] | list[Path] = ()) -> None:
         self.repo = Path(repo)
+        self.read_roots = tuple(Path(p).resolve(strict=True) for p in read_roots)
+        root = self.repo.resolve()
+        if any(p == root or p in root.parents for p in self.read_roots):
+            raise ValueError("읽기 전용 참조 폴더는 작업 폴더와 겹칠 수 없다")
         self.evidence: dict[str, str] = {}   # untracked files `repo_read` may also open, by pinned SHA-256
         # Every tool result as the host received it, whole: a caller grading what the host read passes a list.
         self.results = results
@@ -188,6 +192,10 @@ class ChatSession(AntigravitySession):
         if verification is not None and (write or isolated):
             raise ValueError("클라우드 검증 셀은 구현·격리 응답 세션과 별개다")
         self.verification = Path(verification).resolve() if verification is not None else None
+        if self.verification is not None and any(
+                p == self.verification or p in self.verification.parents or self.verification in p.parents
+                for p in self.read_roots):
+            raise ValueError("읽기 전용 참조 폴더는 검증 쓰기 폴더와 겹칠 수 없다")
         if self.verification is not None:
             self.verification.mkdir(parents=True, exist_ok=True)
         self.write = write
@@ -815,7 +823,8 @@ class ChatSession(AntigravitySession):
         if method == "item/tool/call" and self.source_only and self.tools:
             tool = params.get("tool", "")
             try:
-                output, success = read_tools.call(self.repo, tool, params.get("arguments"), self.evidence), True
+                output, success = read_tools.call(self.repo, tool, params.get("arguments"), self.evidence,
+                                                  **({"read_roots": self.read_roots} if self.read_roots else {})), True
             except (OSError, ValueError, subprocess.SubprocessError):
                 # Exception text can contain private paths or file bytes.
                 output, success = "읽기 실패: 추적된 소스나 고정 해시가 맞는 선언된 로컬 증거인지, 검색 인수를 확인해라.", False

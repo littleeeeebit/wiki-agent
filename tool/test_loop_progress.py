@@ -16,7 +16,7 @@ import pytest
 from agent import Event
 from main import loop, specs, sweep, verification, work
 from test_loop import (  # noqa: F401 -- shared fixtures and isolated Git/GitHub world
-    Reviewer, Worker, allow, client, deny, git, no_machine_settings, pr_spec, template, waited, world,
+    ASK, CUT, Reviewer, Worker, allow, client, deny, git, no_machine_settings, pr_spec, template, waited, world,
     looped, mapped, allowed_spec, round_of, FINAL,
 )
 from workspace import remove
@@ -145,8 +145,78 @@ def test_a_pr_adopted_from_github_repairs_on_the_work_model_the_screen_chose(wor
     # #191 round 1: a continue (`/resume`) on a spec that names none sends the choice too.
     blank = {"model": "", "effort": "", "fast": False}
     specs.update("proj", spec["id"], cell=blank, state="멈춤", stopped={"reason": loop.Why.PERSON.value, "detail": ""})
-    with patch.object(loop, "proceed", lambda repo, spec, note, limits=None: spec):
-        assert client().post(f"/api/specs/{spec['id']}/resume", json={"cell": chosen}).json()["cell"] == chosen
+    with patch.object(loop, "kick"):
+        client().post(f"/api/specs/{spec['id']}/resume", json={"cell": chosen}).raise_for_status()
+    assert specs.load("proj", spec["id"])["cell"] == chosen
+
+
+def test_a_plan_revision_the_provider_cut_marks_the_loop_refused(monkeypatch, tmp_path):
+    """PR #275 R2: `revise` dropped the refusal, so the correction asked the same reviser again."""
+
+    from main import planning
+
+    class Run:
+        halt, chat = threading.Event(), None
+
+        def finish(self):
+            pass
+
+    lp = loop.Loop("proj", "plan-cut")
+    monkeypatch.setattr(loop, "wait_hold", lambda lp, path: lambda: None)
+    monkeypatch.setattr(planning, "ChatSession", lambda *a, **k: type("Chat", (), {"close": lambda self: None})())
+    monkeypatch.setattr(planning, "opened", lambda path, chat: Run())
+    monkeypatch.setattr(planning, "consume", lambda path, run, text: (CUT + "Not revised.", CUT + "Not revised.", {}, 0, 0))
+    spec = {"planning": {"roles": {"reviser": {"model": "", "effort": ""}}}, "artifact_root": "docs/plans/x"}
+    assert planning.revise(lp, spec, tmp_path, "Revise.") == "" and lp.refused
+    monkeypatch.setattr(planning, "consume", lambda *a: ("quota", "quota", {"quota_exhausted": True}, 0, 0))
+    with pytest.raises(loop.QuotaReached, match="quota"):
+        loop.told(lp, spec, tmp_path, "Revise.")
+
+
+def test_quota_during_p2_selection_pauses_instead_of_dropping_followups():
+    lp, chat = loop.Loop("proj", "p2"), object()
+    with patch.dict(loop._cells, {("proj", "7"): chat}), patch.object(loop, "ask", side_effect=loop.QuotaReached("quota")), \
+            patch.object(loop, "stepped", lambda spot: loop.pick(spot, chat, ["keep"])), patch.object(loop, "stop") as stop:
+        loop.step(lp)
+    stop.assert_called_once_with(lp, "proj", "p2", loop.Why.QUOTA, "quota")
+
+
+def test_quota_pauses_once_and_resume_switches_the_pending_repair_worker(world):
+    spec = pr_spec(world, "quota", 7, cell={"model": "agy:gemini-4-hydrogen-high", "effort": "", "fast": False})
+    finding = "[P1] a.txt:1 — incomplete repair"
+    Reviewer.replies = [deny(finding)]
+
+    def exhausted(worker, text, halt=None):
+        worker.heard.append(text)
+        yield Event("done", "⚠ Individual quota reached.", {"error": True, "quota_exhausted": True}, worker.id)
+
+    with patch.object(Worker, "say", exhausted):
+        stopped = looped(spec["id"])
+    assert stopped["stopped"]["reason"] == loop.Why.QUOTA.value
+    assert sum(len(w.heard) for w in Worker.made) == 1
+    assert Worker.made[0].model == spec["cell"]["model"]
+    chosen = {"model": "codex:gpt-6.3-astra", "effort": "high", "fast": True}
+    Worker.replies = [ASK]   # Pause on the new worker's first turn, before a second review.
+    client().post(f"/api/specs/{spec['id']}/resume", json={"born": specs.born(stopped), "cell": chosen}).raise_for_status()
+    waited(lambda: not loop._loops)
+    resumed = specs.load("proj", spec["id"])
+    assert resumed["stopped"]["reason"] == loop.Why.ASKED.value and resumed["cell"] == chosen
+    assert Worker.made[-1].model == chosen["model"] and finding in Worker.made[-1].heard[-1]
+    assert len(Reviewer.made) == 1 and Reviewer.made[0].model == "codex:test"
+
+
+def test_resume_preserves_fixed_models_and_unselected_work_models(tmp_path):
+    stored = {"model": "opus", "effort": "high", "fast": False}
+    spec = {"id": "t1", "cell": stored, "state": "멈춤", "stopped": {"reason": loop.Why.QUOTA.value}}
+    choice = specs.Start(model="codex:other")
+    with patch.object(loop, "kick"), patch.object(specs, "view"), patch.object(specs, "load", return_value=spec), \
+            patch.object(loop, "resumed") as save:
+        for fixed, selected in (({}, None), ({}, specs.Start()), ({"refactor": {"roles": {"build": stored}}}, choice),
+                                ({"oneshot": {"models": {"build": stored}}}, choice)):
+            loop.proceed(tmp_path, {**spec, **fixed}, "", cell=selected)
+            assert "cell" not in save.call_args.kwargs
+        loop.proceed(tmp_path, spec, "", cell=specs.Start(model=""))
+        assert save.call_args.kwargs["cell"] == {"model": "", "effort": "", "fast": False}
 
 
 def test_a_review_still_reuses_the_checkout_that_holds_its_branch(world):
@@ -630,6 +700,11 @@ def test_requests_and_callbacks_that_read_a_deleted_task_leave_its_replacement(t
     from fastapi import HTTPException
 
     old, new = {"id": "t1", "history": [{"ts": 1.0}], "pr": {"number": 7}}, {"id": "t1", "history": [{"ts": 2.0}]}
+    # The request can reach the server after the ID has already been reused.
+    with patch.object(loop, "mine", return_value=(tmp_path, {**new, "state": "멈춤"})), patch.object(loop, "proceed") as proceed:
+        with pytest.raises(HTTPException) as gone:
+            loop.resume("t1", loop.Resume(born=specs.born(old), cell=specs.Start(model="agy:old")))
+        assert gone.value.status_code == 410 and not proceed.called
     with patch.object(specs, "load", return_value=new), patch.object(specs, "save") as save, \
             patch.object(specs, "update") as update, patch.object(loop, "kick") as kicked:
         for why in (loop.Why.DISPUTE, loop.Why.CAP, loop.Why.RECOVERY):

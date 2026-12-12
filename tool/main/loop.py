@@ -3,7 +3,6 @@ only after the reviewed head passes its final gate."""
 
 from __future__ import annotations
 
-import enum
 import json
 import os
 import re
@@ -33,7 +32,7 @@ from . import (channels, connect, decisions, knowledge, maintenance, oneshot_pro
                refactor_run, review_contract, runtime, specs, sweep, update, verification, verify_main, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .review_result import (  # noqa: F401 -- preserve the loop protocol API
-    FIRST, FINDING, FENCE, META, bare, parse, described, block, disposed,
+    FIRST, FINDING, FENCE, META, Why, QuotaReached, bare, parse, described, block, disposed,
 )
 
 REVIEW = RAW / "review"
@@ -61,25 +60,6 @@ DIFF_ROOM = 900_000
 DIFF_FILE_LIMIT = 100_000
 DIFF_KEPT = 10_000
 SPEC_HEAD = "\n\n## The spec under review\n"
-
-
-class Why(str, enum.Enum):
-    """Only the stage 4 stop reasons are admitted; unknown reasons raise ValueError."""
-
-    CAP = "라운드 상한"
-    GATE = "게이트"
-    DISPUTE = "반론"
-    FORMAT = "라운드 형식"
-    PERSON = "사람이 멈춤"
-    RESTART = "서버 재시작"
-    NO_REPO = "저장소 없음"
-    NO_WORKTREE = "작업트리 없음"
-    WRONG_BASE = "검토하지 않은 base 에 머지됨"
-    LEFT_QUEUE = "머지 대기에서 빠짐"
-    PREPARATION = "로컬 검증 준비"
-    EXTERNAL = "외부 수정 대기"
-    RECOVERY = "반복 발견 재조사"   # `recovery`: research owed before another fix
-    ASKED = "작업 에이전트의 질문"   # a turn ended on a `choices` block; `answered` goes on after the person's turn
 
 
 router = APIRouter()
@@ -510,6 +490,9 @@ def cell(spec: dict, path: Path) -> ChatSession:
     A spec's reviewer overrides settings. Ordinary review uses read tools;
     Cloud verification additionally gets execution and artifact tools."""
 
+    from . import ui_adopt
+
+    read_roots = (adopted,) if (adopted := ui_adopt.adopted_dir(spec)) else ()
     key = (spec["repo"], spec["pr"]["number"])
     verify_dir = folder(*key) / "verification" / spec["pr"]["head"] if verification.cloud(spec) else None
     tools_profile = CLOUD_PROFILE if verify_dir is not None else READ_PROFILE
@@ -541,6 +524,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
         chat = _cells.get(key)
     if (chat is not None and deepseek.of(chat) == deepseek.provider(model)
             and getattr(chat, "verification", None) == verify_dir
+            and getattr(chat, "read_roots", ()) == read_roots
             and all(chat._env.get(k) == v for k, v in env.items())):
         chat.reconfigure(model, effort)
         return chat
@@ -561,6 +545,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
         pass
     chat = ChatSession(path, tools=CLOUD_TOOLS if verify_dir is not None else REVIEW_TOOLS,
                        system=context + "\n" + PROMPT, model=model, effort=effort,
+                       **({"read_roots": read_roots} if read_roots else {}),
                        **({"verification": verify_dir, "env": env} if verify_dir is not None else {}))
     try:
         saved = json.loads((folder(*key) / "session.json").read_text(encoding="utf-8"))
@@ -921,7 +906,7 @@ def wait_hold(loop: Loop, path: Path):
 
 
 def ask(loop: Loop, chat: ChatSession, text: str, instruction: str = "") -> str:
-    """One turn of the review cell: its final answer, or `RuntimeError`."""
+    """One turn of the review cell. Quota exhaustion pauses the entire step."""
 
     final, failed, answered = "", "", ""
     loop.refused = False
@@ -955,6 +940,8 @@ def ask(loop: Loop, chat: ChatSession, text: str, instruction: str = "") -> str:
             if ev.kind == "done":
                 final, answered = ev.text, ev.meta.get("answer") or ""
                 failed = (final or "완료된 답이 없다") if ev.meta.get("error") else ""
+                if ev.meta.get("quota_exhausted"):
+                    raise QuotaReached(f"리뷰 모델 — {payload['text']}")
                 if ev.meta.get("session_id"):
                     kept = folder(loop.repo, specs.load(loop.repo, loop.sid)["pr"]["number"]) / "session.json"
                     kept.parent.mkdir(parents=True, exist_ok=True)
@@ -1102,6 +1089,8 @@ def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
     end = next((e for e in reversed(run.events) if e["kind"] in ("done", "error")), None)
     failure = next((e for e in run.events if e["kind"] == "error" or (e["kind"] == "done" and (e.get("meta") or {}).get("error"))), None)
     answered = (failure.get("meta") or {}).get("answer") or "" if failure else ""
+    if failure and (failure.get("meta") or {}).get("quota_exhausted"):
+        raise QuotaReached(f"작업 모델 — {failure['text']}")
     if answered.strip() and work.REFUSED.search(failure["text"] or ""):
         # The provider cut a response: what the turn went on to answer is the caller's to judge, and
         # nothing more goes to that provider.
@@ -1568,6 +1557,8 @@ def step(loop: Loop) -> bool:
 
     try:
         return stepped(loop)
+    except QuotaReached as exc:
+        return stop(loop, loop.repo, loop.sid, Why.QUOTA, str(exc))
     except Halted:
         return stop(loop, loop.repo, loop.sid, Why.PERSON, "사람이 작업 칸에서 이 턴을 멈췄다")
     except Revised:
@@ -2676,12 +2667,13 @@ def settle(sid: str, body: Settle) -> dict:
 
 
 class Resume(BaseModel):
+    born: float | None = None
     note: str = ""
     limits: dict | None = None   # a recovery stop's research limits: seconds, calls, tokens
-    cell: specs.Start | None = None   # the work model the screen has chosen (`named`)
+    cell: specs.Start | None = None
 
 
-def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None) -> dict:
+def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None, cell: specs.Start | None = None) -> dict:
     """`[계속]`, as the table says for each reason."""
 
     sid = spec["id"]
@@ -2748,7 +2740,12 @@ def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None) -> di
         if view["state"] == "MERGED":
             landed(repo, fresh)
             return specs.view(repo, specs.load(repo.name, sid))
-    resumed(repo, spec, continued=time.time())   # `finalized` runs a cut-short final gate once more after it
+    # An individual resume can switch workers. A batch start only fills missing models in `named`.
+    changes = {"continued": time.time()}   # `finalized` runs a cut-short final gate once more after it
+    pinned = (spec.get("refactor") or {}).get("roles") or (spec.get("oneshot") or {}).get("models")
+    if cell and "model" in cell.model_fields_set and not pinned:   # "" explicitly selects Claude's default
+        changes["cell"] = cell.model_dump()
+    resumed(repo, spec, **changes)
     kick(repo.name, sid, of=spec)
     return specs.view(repo, specs.load(repo.name, sid))
 
@@ -2798,10 +2795,11 @@ def adopted(repo: Path, branch: str, oid: str, detached: bool = False, task: dic
 @router.post("/api/specs/{sid}/resume")
 def resume(sid: str, body: Resume) -> dict:
     repo, spec = mine(sid)
+    if body.born is not None and body.born != born(spec):
+        raise HTTPException(410, "명세가 바뀌었다. 다시 선택하세요")
     if spec["state"] != "멈춤":
         raise HTTPException(409, "멈춘 명세만 잇는다")
-    spec = named(repo, spec, body.cell.model_dump() if body.cell else None)
-    return proceed(repo, spec, body.note.strip(), body.limits)
+    return proceed(repo, spec, body.note.strip(), body.limits, body.cell)
 
 
 @router.post("/api/specs/{sid}/review")
@@ -3168,7 +3166,8 @@ def looping() -> list[dict]:
         for gone in set(_rows) - seen:
             _rows.pop(gone, None)
     found.sort(key=lambda r: (r[1]["repo"], -r[2]))
-    return [{**row, "waiting": bool(row["worktree"]) and work.waiting(row["worktree"])} for _, row, _ in found]
+    return [{**row, "born": birth, "waiting": bool(row["worktree"]) and work.waiting(row["worktree"])}
+            for _, row, birth in found]
 
 
 @router.get("/api/loops")
@@ -3185,7 +3184,7 @@ def loops() -> dict:
             owned = specs.owner(Path(path))
         except (OSError, subprocess.SubprocessError):   # optional: one failed lookup never empties the list
             return None
-        return {"repo": owned["repo"], "id": owned["id"]} if owned else None
+        return {"repo": owned["repo"], "id": owned["id"], "born": born(owned)} if owned else None
     # `cell`: the model the turn runs on. Another project's task has no spec on this screen to read it from.
     turns = [{"path": p, "repo": s["repo"] if s else Path(checkout(Path(p))[1] or p).name, "spec": s,
               "turn": getattr(r, "turn", None) or "",   # which task's pane may steer it: the owner's alone

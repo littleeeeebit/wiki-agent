@@ -18,14 +18,18 @@ from pydantic import BaseModel, Field
 
 from agent import antigravity_cli, cli_command
 from common import errorlog, process, settings, shell
-from common.paths import DATA, PACKAGED, RESOURCES, release
+from common.paths import DATA, PACKAGED, RESOURCES, onboarding_file, release
 import desktop_migrate
 import setup_chat
 
 from . import channels, runtime
 
+def _onboarding_file(data: Path = DATA) -> Path:
+    return onboarding_file(data, packaged=PACKAGED)
+
+
 router = APIRouter(prefix="/api/onboarding")
-FILE = DATA / "onboarding.json"
+FILE = _onboarding_file()
 PACKAGES = {"git": "Git.Git", "pwsh": "Microsoft.PowerShell", "gh": "GitHub.cli",
             "claude": "Anthropic.ClaudeCode", "fd": "sharkdp.fd", "jq": "jqlang.jq"}
 KEYS = {"GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
@@ -45,21 +49,32 @@ def local(request: Request) -> None:
 
 def saved() -> dict:
     try:
-        return json.loads(FILE.read_text(encoding="utf-8"))
+        data = json.loads(FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except FileNotFoundError:
         return {}
 
 
 def selected() -> list[str]:
     state = saved()
-    return state.get("agents") or [state.get("agent", "codex")]
+    agents = state.get("agents")
+    if isinstance(agents, list):
+        clean = [item for item in agents if isinstance(item, str) and item]
+        if clean:
+            return clean
+    agent = state.get("agent", "codex")
+    return [agent] if isinstance(agent, str) and agent else ["codex"]
+
+
+def selected_safe() -> list[str]:
+    try:
+        return selected()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ["codex"]
 
 
 def agy_selected() -> bool:
-    try:
-        return "agy" in selected()
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
+    return "agy" in selected_safe()
 
 
 def authenticated(provider: str) -> bool:

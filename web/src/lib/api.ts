@@ -581,12 +581,12 @@ export type Recovery = {
     outcome: { round: number; result: 'repeated' | 'cleared' } | null }[]
 }
 
-export type Spec = {
+export type TaskIdentity = { repo: string; id: string; born?: number }
+
+export type Spec = TaskIdentity & {
   cleanup_complete?: boolean
   /** The work model its turns last ran on. */
   cell?: { model: string; effort: string; fast?: boolean }
-  id: string
-  repo: string
   rev: number
   workspace_mode?: 'branch'
   branch?: string
@@ -740,9 +740,7 @@ export type Pr = {
 }
 
 /** A spec's place in the loop, whichever project it is in. */
-export type LoopRow = {
-  repo: string
-  id: string
+export type LoopRow = TaskIdentity & {
   state: string
   stopped: { reason: string; detail: string } | null
   pr: number | null
@@ -767,14 +765,13 @@ export const getLoops = () =>
   get('/api/loops').then((r) => json<{ loops: LoopRow[]; turns: TurnRow[]; answers: number }>(r, '루프'))
 /** A running turn in any project; `spec` is the task that owns its worktree, if one does. */
 /** `cell`: the model the turn runs on. */
-export type TurnRow = { path: string; repo: string; spec: { repo: string; id: string } | null; turn?: string; cell?: { model: string; effort: string; fast?: boolean } }
+export type TurnRow = { path: string; repo: string; spec: TaskIdentity | null; turn?: string; cell?: { model: string; effort: string; fast?: boolean } }
 export const mergeSpec = (id: string, head: string, owner?: string) =>
   post(`/api/specs/${id}/merge`, { head }, 'POST', owner).then((r) => json<Spec>(r, '머지'))
 export const settleSpec = (id: string, choice: 'accept' | 'reopen', owner?: string) =>
   post(`/api/specs/${id}/settle`, { choice }, 'POST', owner).then((r) => json<Spec>(r, '끝내기'))
-export const resumeSpec = (id: string, note = '', owner?: string, limits?: ResearchLimits,
-  cell?: { model: string; effort: string; fast?: boolean }) =>
-  post(`/api/specs/${id}/resume`, { note, ...(limits ? { limits } : {}), ...(cell ? { cell } : {}) }, 'POST', owner)
+export const resumeSpec = (spec: Spec, note = '', limits?: ResearchLimits, cell?: Spec['cell']) =>
+  post(`/api/specs/${spec.id}/resume`, { born: spec.born, note, limits, cell }, 'POST', spec.repo)
     .then((r) => json<Spec>(r, '계속'))
 export const haltSpec = (id: string, owner?: string) => post(`/api/specs/${id}/halt`, undefined, 'POST', owner).then((r) => json<Spec>(r, '멈춤'))
 export const reviewSpec = (id: string, owner: string) => post(`/api/specs/${id}/review`, undefined, 'POST', owner).then((r) => json<Spec>(r, '다음 리뷰 라운드'))

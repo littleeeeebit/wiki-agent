@@ -27,7 +27,8 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   const m = view.measure
   if (!m) return null
   const last = m.runs.at(-1)
-  const current = last && last.head === m.head ? last : undefined
+  const current = last && last.head === m.head && last.n !== view.oneshot.measure_restart_after ? last : undefined
+  const history = current ? m.runs.slice(0, -1) : m.runs
   const waiting = !!current && verdictDue(current)
   // Stopped at the cap: the button hands it to the build agent, no input needed. An input an earlier version
   // disputed this way is the owner's to answer: measured again first.
@@ -99,11 +100,11 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
         </section>
       </>}
       {current && current.status !== 'input' && <Result repo={repo} run={current} busy={busy} act={act} />}
-      {m.runs.length > 1 && (
+      {history.length > 0 && (
         <details className="text-muted-foreground">
-          <summary>지난 실측 {m.runs.length - 1}회</summary>
+          <summary>지난 실측 {history.length}회</summary>
           <ul className="mt-2 flex flex-col gap-1">
-            {m.runs.slice(0, -1).map((r) => <li key={r.n}>{r.n}회 · <span className="font-mono">{r.head.slice(0, 12)}</span> · {said(r)}</li>)}
+            {history.map((r) => <li key={r.n}>{r.n}회 · <span className="font-mono">{r.head.slice(0, 12)}</span> · {said(r)}</li>)}
           </ul>
         </details>
       )}

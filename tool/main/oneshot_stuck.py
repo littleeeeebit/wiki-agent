@@ -187,6 +187,30 @@ def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
                 queue_review(oneshot_spec.spec_of(repo), key, automatic=True)
 
 
+def approved_measurement_restart(spec: dict) -> bool:
+    """Only the accepted maintenance change for this failed measurement can discard its resume point."""
+    o = spec["oneshot"]
+    stop = o.get("stopped") or {}
+    if stop.get("reason") != "maintenance" or o.get("stage") != "measure":
+        return False
+    entry = (spec.get("escalations") or [{}])[-1]
+    value = (entry.get("answer") or {}).get("value") or {}
+    changes = value.get("changes") or []
+    if value.get("scope") != "maintenance" or len(changes) != 1 or changes[0].get("id") != "measurement_checkpoint_restart":
+        return False
+    last = (o.get("measures") or [{}])[-1]
+    approval = (o.get("told") or [{}])[-1]
+    key = entry.get("conflict_key") or []
+    if (stop.get("detail") != word(spec, value) or approval.get("text") != stop["detail"]
+            or key[2:5] != [o.get("built_head"), o.get("tests_head"), o.get("design_head")]
+            or o.get("fix") != "measure" or last.get("mode") != "auto" or last.get("status") != "failed"
+            or last.get("head") != o.get("built_head") or last.get("tests_head") != o.get("tests_head")
+            or not last.get("episode") or last["episode"] != o.get("episode_from")
+            or not 0 < last.get("ts", 0) <= entry.get("ts", 0) <= approval.get("ts", 0)):
+        raise HTTPException(409, "승인한 실측 재시작 요청과 현재 빌드, 고정 검사 또는 실패 기록이 다릅니다.")
+    return True
+
+
 def approved_fixture_transition(spec: dict, *, replay=False) -> str:
     """Recover the approved fixture subset when a maintenance decision requests the tests stage."""
     o = spec["oneshot"]

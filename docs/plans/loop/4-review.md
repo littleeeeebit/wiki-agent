@@ -73,6 +73,7 @@ The reasons for stopping are all in the table below. The overview and other step
 | `게이트` | [Continue] after a human talks to the work cell |
 | `반론` | [Continue] after a human writes what they decided for that discovery. That statement goes into the handling clause of the next instruction |
 | `라운드 형식` | [Continue] |
+| `모델 할당량 초과` | Pause without a second attempt. Choose another work or review model for the affected role, or wait for the quota to reset, then [Continue]. |
 | `사람이 멈춤` | [Continue] |
 | `서버 재시작` | Startup records the interruption and automatically resumes after recovery, checking the current head and pending repair; old restart stops also resume |
 | `저장소 없음` | `repo` of the specification cannot be resolved to a path. [Continue] when that repository returns |

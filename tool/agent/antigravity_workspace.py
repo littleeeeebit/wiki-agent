@@ -23,7 +23,7 @@ def _contents(stream, output=None):
     return digest.digest()
 
 
-def inventory(win, root, *, destination=None, permit, output=False, git_repo=None, previous=()):
+def inventory(win, root, *, destination=None, permit, output=False, git_repo=None, previous=(), exclude_roots=()):
     """Copy ordinary entries under pinned parents, applying the same Git rules in both directions."""
     result = {}
     git_repo = git_repo or root
@@ -58,6 +58,10 @@ def inventory(win, root, *, destination=None, permit, output=False, git_repo=Non
                     if private(rel) or os.path.isreserved(item.name):
                         if output:
                             raise ValueError(f"보호된 경로에 생성한 결과를 반영할 수 없습니다: {rel}")
+                        continue
+                    if any(rel == ex or ex in rel.parents for ex in exclude_roots):
+                        if output:
+                            raise ValueError(f"읽기 전용 참조 폴더에 생성한 결과를 반영할 수 없습니다: {rel}")
                         continue
                     if rel in gitlinks:
                         continue
@@ -141,12 +145,15 @@ class Transaction:
             yield file
 
 
-def publish(win, root, shadow, before, after, permit):
+def publish(win, root, shadow, before, after, permit, *, exclude_roots=()):
     changed = {rel for rel in before.keys() | after.keys()
                if rel not in before or rel not in after or before[rel] != after[rel]}
     if not changed:
         return
     removed_dirs = {p for p in changed if p in before and before[p] is None}
+    if any(rel == ex or ex in rel.parents or (rel in removed_dirs and rel in ex.parents)
+           for rel in changed for ex in exclude_roots):
+        raise ValueError("읽기 전용 참조 폴더의 변경은 반영할 수 없습니다")
     created_dirs = {p for p in changed if p in after and after[p] is None}
     with ExitStack() as pins, Transaction(win) as tx:
         # Existing ancestors cannot be renamed or replaced with a junction during publication.

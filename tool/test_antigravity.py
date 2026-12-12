@@ -75,8 +75,6 @@ def web_transport(monkeypatch):
     return state
 
 
-
-
 def event(repo, tool, args=None):
     return {"cwd": str(repo), "workspacePaths": [str(repo)],
             "toolCall": {"name": tool, "args": args or {}}}
@@ -866,8 +864,9 @@ Path("output/receipt.bin").write_bytes(bytes(range(256)))
     def permit(action=None):
         if action:
             action()
+    # The deadline includes cold Windows sandbox setup on shared CI runners.
     code, output = commands.run({"write": True, "repo": str(repo)}, f'python rights.py "{control}"',
-                                repo, 30, extra_env=None, permit=permit)
+                                repo, 120, extra_env=None, permit=permit)
     assert code == 0, output
     assert (repo / "output/receipt.bin").read_bytes() == bytes(range(256))
     assert control.read_text(encoding="utf-8") == "control"
@@ -914,10 +913,13 @@ def test_coding_git_view_tracks_worktree_head_and_staged_content(tmp_path):
     git("-C", linked, "add", "change.txt")
     (shadow / "change.txt").write_bytes(b"working")
     env = dict(os.environ)
-    git_view(linked, shadow, metadata, env, lambda: 30)
-    assert git("rev-parse", "HEAD", env=env) == git("-C", linked, "rev-parse", "HEAD")
-    assert git("show", ":change.txt", env=env) == b"staged"
-    assert git("status", "--porcelain", env=env) == b"AM change.txt"
+    pointer = git_view(linked, shadow, metadata, env, lambda: 30)
+    assert pointer == b"gitdir: ../metadata\n" and (shadow / ".git").read_bytes() == pointer
+    assert "GIT_DIR" not in env and "GIT_WORK_TREE" not in env and env.get("GIT_CONFIG_KEY_0") == "safe.directory"
+    assert git("-C", shadow, "rev-parse", "HEAD", env=env) == git("-C", linked, "rev-parse", "HEAD")
+    assert git("-C", shadow, "show", ":change.txt", env=env) == b"staged"
+    (shadow / "sub").mkdir()
+    assert git("-C", shadow / "sub", "status", "--porcelain", env=env) == b"AM change.txt"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and Git")
@@ -986,6 +988,116 @@ def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
     assert git("log", "-1", "--format=%s") == b"Update note"
     assert git("show", "HEAD:note.txt") == b"version two"
     assert git("ls-files", "test_example.py") == b""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and Git broker")
+def test_coding_container_preserves_repo_name_mocks_shell_git_isolation_and_chained_commits(tmp_path):
+    from agent import antigravity_commands as commands
+
+    repo = tmp_path / "named-project"
+    shutil.copytree(Path(__file__).resolve().parent / "common", repo / "common")
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout.strip()
+    def run(command):
+        return commands.run({"write": True, "repo": str(repo)}, command, repo, 60,
+                            extra_env=None, permit=lambda a=None: a() if a else None)
+
+    git("init", "-q", "-b", "assigned")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@localhost")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    git("add", "a.txt")
+    git("commit", "-qm", "init")
+    (repo / "probe.py").write_text(
+        "import asyncio, os, socket, subprocess, tempfile, time\n"
+        "from pathlib import Path\n"
+        "from unittest.mock import patch\n"
+        "import common.shell as shell\n"
+        "assert Path.cwd().name == 'named-project'\n"
+        "with patch.object(Path, 'cwd', return_value=Path('patched')):\n"
+        "    assert Path.cwd().name == 'patched'\n"
+        "assert asyncio.run(asyncio.to_thread(lambda: 42)) == 42\n"
+        "try:\n"
+        "    socket.socket()\n"
+        "    raise AssertionError('socket must remain blocked in LPAC')\n"
+        "except OSError as exc:\n"
+        "    assert getattr(exc, 'winerror', None) == 10013\n"
+        "t0 = time.monotonic(); detected = shell.detect()\n"
+        "assert time.monotonic() - t0 < 5 and shell._detected is not None and shell.chosen().major >= 7 and detected == shell.detect()\n"
+        "assert 'GIT_DIR' not in os.environ and 'GIT_WORK_TREE' not in os.environ\n"
+        "assert Path('.git').read_bytes() == b'gitdir: ../../git\\n'\n"
+        "try:\n"
+        "    with open(os.devnull, 'r+b'): nul_ok = True\n"
+        "except PermissionError:\n"
+        "    nul_ok = False\n"
+        "if nul_ok:\n"
+        "    st = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True)\n"
+        "    assert st.returncode == 0, st.stderr or st.stdout\n"
+        "    with tempfile.TemporaryDirectory() as td:\n"
+        "        sub, plain = Path(td) / 'sub', Path(td) / 'plain'; sub.mkdir(); plain.mkdir()\n"
+        "        gi = subprocess.run(['git', 'init', '-q', str(sub)], capture_output=True, text=True)\n"
+        "        assert gi.returncode == 0, gi.stderr or gi.stdout\n"
+        "        assert subprocess.run(['git', '-C', str(plain), 'ls-files'], capture_output=True).returncode != 0\n"
+        "print('NUL_OK=' + str(nul_ok))\n",
+        encoding="utf-8",
+    )
+    code, out = run("python probe.py")
+    assert code == 0, out
+    for name, text, sep, msg in (("a.txt", "two\n", "&&", "Commit A"), ("b.txt", "three\n", ";", "Commit B")):
+        (repo / name).write_text(text, encoding="utf-8")
+        code, out = run(f'git add {name} {sep} git commit -m "{msg}"')
+        assert code == 0 and msg in out, out
+    assert git("log", "-2", "--format=%s").splitlines() == [b"Commit B", b"Commit A"]
+    with pytest.raises(ValueError, match="git add / git commit"):
+        run("git add a.txt; git status")
+    with pytest.raises(ValueError, match="protected|보호"):
+        run("Set-Content .git 'tampered'")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Git broker")
+def test_coding_git_broker_parses_newlines_quotes_and_blocks_toctou_or_partial_chains(tmp_path, monkeypatch):
+    from agent import antigravity_coding as coding, antigravity_commands as commands, antigravity_git
+
+    assert antigravity_git.operation('git add a.txt\ngit commit -m "multiline"') == [["add", "a.txt"], ["commit", "-m", "multiline"]]
+    assert antigravity_git.operation('git commit -m ";"') == [["commit", "-m", ";"]]
+    assert antigravity_git.operation('git commit -m "a && b"') == [["commit", "-m", "a && b"]]
+    for bad in ('git add a.txt\npython -c "print(1)"', "git add a.txt > out.txt"):
+        with pytest.raises(ValueError, match="git add / git commit"):
+            antigravity_git.operation(bad)
+    def git(*a):
+        return subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True).stdout.strip()
+    git("init", "-q", "-b", "task-a")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@localhost")
+    (tmp_path / "a.txt").write_text("1\n", encoding="utf-8")
+    git("add", "a.txt")
+    git("commit", "-qm", "init")
+    git("branch", "other")
+    for name, body in (("a.txt", "2\n"), ("b.txt", "3\n")):
+        (tmp_path / name).write_text(body, encoding="utf-8")
+    def run(cmd, permit=lambda a=None: a() if a else None):
+        return commands.run({"write": True, "repo": str(tmp_path)}, cmd, tmp_path, 30, extra_env=None, permit=permit)
+    with pytest.raises(ValueError):
+        run("git add b.txt && git commit --amend")
+    assert git("diff", "--cached", "--name-only") == b""
+    assert run('git add a.txt\ngit commit -m "multiline"')[0] == 0
+    assert git("log", "-1", "--format=%s") == b"multiline"
+    real_view = coding.git_view
+    monkeypatch.setattr(coding, "git_view", lambda *a: (real_view(*a), git("switch", "-q", "other"))[0])
+    (tmp_path / "b.txt").write_text("4\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="브랜치"):
+        run('git add b.txt && git commit -m "wrong"')
+    assert git("log", "-1", "--format=%s") == b"init"
+    monkeypatch.undo()
+    git("switch", "-q", "task-a")
+    def switch_mid_chain(action=None):
+        if action:
+            action()
+            if git("diff", "--cached", "--name-only") == b"b.txt":
+                git("switch", "-q", "other")
+    with pytest.raises(ValueError, match="브랜치"):
+        run('git add b.txt && git commit -m "wrong"', permit=switch_mid_chain)
+    assert git("log", "-1", "--format=%s") == b"init"
 
 
 def test_coding_accepts_embedded_python(tmp_path, monkeypatch):
@@ -1264,7 +1376,7 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
     from agent.antigravity_acp import PreviousSessionUnavailable
 
     wired(tmp_path)
-    calls = []
+    reply = "Final answer"
 
     class FakeSession:
         def __init__(self, sid, model, images=True):
@@ -1272,21 +1384,18 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
             self.model = model
             self.images = images
             self.failed = threading.Event()
-            self.selected = []
             self.cancelled = False
 
         def select(self, model):
-            self.selected.append(model)
             self.model = model
 
         def prompt(self, text, images=(), *, on_update=None, cancel_event=None, is_waiting=None,
                    last_activity=None, timeout=600.0):
             assert last_activity() == 123.0
-            calls.append((self.id, self.model, text))
             if on_update:
                 on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Part 1"}})
                 on_update({"sessionUpdate": "tool_call", "title": "repo_read", "kind": "read"})
-                on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Final answer"}})
+                on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
             return {"stopReason": "end_turn", "usage": {"inputTokens": 40, "outputTokens": 15}}
 
         def cancel(self):
@@ -1329,6 +1438,9 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         assert done.text == "Final answer" and done.meta["session_id"] == "fresh-sess-1"
         assert done.meta["model"] == "gemini-4-neon-high" and done.meta["tokens"]["in"] == 40
         assert chat.session_id == "fresh-sess-1" and chat.usage["input_tokens"] == 40
+        reply = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h.\n"
+        done = list(chat.say("continue"))[-1]
+        assert done.kind == "done" and done.meta["error"] and done.meta["quota_exhausted"] and done.text == reply
         # Switching to another provider clears session_id, usage and quota.
         chat.reconfigure("opus", "high")
         assert chat.session_id is None and chat.usage == {} and not chat.is_agy

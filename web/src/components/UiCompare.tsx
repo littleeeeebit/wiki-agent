@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
 import { Said, letter, named, site, viewOf, type Fates, type Item } from '@/components/UiCandidates'
 import type { Run, Screen } from '@/components/UiImprove'
@@ -185,13 +185,25 @@ export function Menu({ at, found, items, close }: {
 }
 
 /** The request's right-clicked elements, each with its own line. */
-export function TargetRows({ targets, setTargets, working }: {
+export function TargetRows({ targets, setTargets, working, many = false, t, onScreen }: {
   targets: Target[]; setTargets: (t: Target[]) => void; working: boolean
+  many?: boolean; t?: (s: string) => string; onScreen?: (name: string) => void
 }) {
+  const lastRef = useRef<HTMLInputElement>(null)
+  const prevLen = useRef(targets.length)
+  useEffect(() => {
+    if (targets.length > prevLen.current) lastRef.current?.focus()
+    prevLen.current = targets.length
+  }, [targets.length])
   return <ol className="space-y-1">{targets.map((x, n) => <li key={n} className="flex items-center gap-2">
     <span className="shrink-0 rounded bg-destructive px-1.5 py-0.5 text-[11px] font-semibold text-white"
-      title={`${x.screen ? `${x.screen} · ` : ''}<${x.tag}> ${x.text.slice(0, 40)}`}>{x.whole ? `목록 · ${x.whole}개` : '요소'}</span>
-    <input value={x.note} disabled={working} aria-label={`우클릭 ${n + 1} 요청`} placeholder={`<${x.tag}> ${x.text.slice(0, 24)} — 어떻게 바꿀지`}
+      title={`${x.screen ? `${t ? t(x.screen) : x.screen} · ` : ''}<${x.tag}> ${x.text.slice(0, 40)}`}>{x.whole ? `목록 · ${x.whole}개` : '요소'}</span>
+    {many && x.screen && <button type="button" onClick={() => onScreen?.(x.screen!)}
+      title={`${t ? t(x.screen) : x.screen} 화면으로 이동`}
+      className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-foreground hover:border-primary/60 hover:bg-primary/10">
+      [{t ? t(x.screen) : x.screen}]</button>}
+    <input ref={n === targets.length - 1 ? lastRef : undefined} value={x.note} disabled={working} aria-label={`우클릭 ${n + 1} 요청`}
+      placeholder={`<${x.tag}> ${x.text.slice(0, 24)} — 어떻게 바꿀지`}
       onChange={(e) => setTargets(targets.map((y, k) => k === n ? { ...y, note: e.target.value } : y))}
       className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1.5" />
     <Btn tone="ghost" aria-label={`우클릭 ${n + 1} 빼기`} disabled={working} onClick={() => setTargets(targets.filter((_, k) => k !== n))}>✕</Btn>

@@ -211,6 +211,7 @@ export type SpecView = SpecSummary & {
     fix?: string | null
     /** How many measurements there were when an input last changed: one before it was of an older value. */
     input_since?: number
+    measure_restart_after?: number
     intent?: { kind?: string; kinds?: string[] }
     /** How many `critiques` came before the count against the cap restarted (a resume, an R3 fix). */
     critique_base?: number

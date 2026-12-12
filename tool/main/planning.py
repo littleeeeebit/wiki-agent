@@ -1129,10 +1129,8 @@ def recover() -> None:
 # -- The document revision -----------------------------------------------------------------
 
 def revise(lp, spec: dict, path: Path, text: str) -> str | None:
-    """The reviser's turn for the review loop (`loop.told`): a read-only
-    session returns whole replacement files, and the server writes those
-    inside the plan's own folder and commits exactly them. Its final answer,
-    which carries the disposition; `None` when the loop was stopped."""
+    """Commit the read-only reviser's replacements inside the plan folder.
+    Return its disposition, or `None` when the loop was stopped."""
 
     release = loop.wait_hold(lp, path)
     if release is None:
@@ -1144,11 +1142,13 @@ def revise(lp, spec: dict, path: Path, text: str) -> str | None:
         if lp.halt.is_set():
             run.halt.set()
         root = spec["artifact_root"]
-        final, failed, _, _, _ = consume(path, run, f"{text}\n\nThe plan's documents are under `{root}/`.")
+        final, failed, meta, _, _ = consume(path, run, f"{text}\n\nThe plan's documents are under `{root}/`.")
         if lp.halt.is_set():
             return None
         if run.halt.is_set():   # stopped on its own (`/api/work/stop`): writes nothing, and the step stops the loop
             raise loop.Halted()
+        if meta.get("quota_exhausted"):
+            raise loop.QuotaReached(f"계획 수정 모델 — {failed}")
         if failed:   # writes nothing; one the provider cut stops the loop (`corrected`) rather than asking it again
             lp.refused = bool(work.REFUSED.search(failed))
             return ""

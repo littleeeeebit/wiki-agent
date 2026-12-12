@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from common import process, swap
-from common.paths import DATA
+from common.paths import DATA, onboarding_file
 
 PERMISSIONS = {"toolPermission": "always-proceed", "agentMode": "accept-edits",
                "allowNonWorkspaceAccess": True, "enableTerminalSandbox": False}
@@ -86,9 +86,13 @@ def executable(selected_path: str | None) -> Path:
 
 def configured_path() -> str | None:
     try:
-        return json.loads((DATA / "onboarding.json").read_text(encoding="utf-8")).get("agy_path")
-    except FileNotFoundError:
+        data = json.loads(onboarding_file(DATA).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
         return None
+    if not isinstance(data, dict):
+        return None
+    value = data.get("agy_path")
+    return value if isinstance(value, str) and value else None
 
 
 def _discovery(selected_path: str | None, *args: str) -> subprocess.CompletedProcess:

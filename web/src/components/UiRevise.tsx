@@ -1,4 +1,4 @@
-import { useContext, useState, type MouseEvent, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
 import { PictureRoot } from '@/lib/picture'
 
@@ -35,34 +35,72 @@ export function PinBoard({ src, alt, side, width, screen, pins, onPin, onMenu }:
 
 /** The next round's request: the right-clicked elements' rows, each pin's note, the whole request, and the button
  * that sends them. */
-export function RevisionForm({ pins, setPins, working, onSend, rows, extra = false, next, many }: {
-  pins: Pin[]; setPins: (pins: Pin[]) => void; working: boolean; onSend: (text: string, scope: 'current' | 'all', deep: boolean) => void
+export function RevisionForm({ pins, setPins, working, onSend, rows, extra = false, targetCount = 0, touchedScreens = 0, summary, onClear, onScreen, t, next, many }: {
+  pins: Pin[]; setPins: (pins: Pin[]) => void; working: boolean
+  onSend: (text: string, scope: 'current' | 'all', deep: boolean) => Promise<boolean> | boolean
   rows?: ReactNode; extra?: boolean   // the right-clicked elements' rows, and whether there are any
+  targetCount?: number; touchedScreens?: number; summary?: string
+  onClear?: () => void; onScreen?: (name: string) => void; t?: (s: string) => string
   next: number   // the round this request makes
   many: boolean
 }) {
   const [text, setText] = useState('')
   const [scope, setScope] = useState<'current' | 'all'>('current')
   const [deep, setDeep] = useState(false)
+  const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const lastRef = useRef<HTMLInputElement>(null)
+  const prevLen = useRef(pins.length)
+  useEffect(() => {
+    if (pins.length > prevLen.current) lastRef.current?.focus()
+    prevLen.current = pins.length
+  }, [pins.length])
+  const count = targetCount || (extra ? 1 : 0)
+  const totalItems = pins.length + count
+  const hasItems = totalItems > 0
+  const busy = working || sending
+  const submitLabel = totalItems > 1 || touchedScreens > 1
+    ? `${next}회차 일괄 수정`
+    : scope === 'all' && many
+      ? `${next}회차 전체 수정`
+      : `${next}회차 수정 요청`
+  const submit = async () => {
+    if (sendingRef.current || working || (!text.trim() && !hasItems)) return
+    sendingRef.current = true
+    setSending(true)
+    try {
+      if (await onSend(text, scope, deep)) setText('')
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
   return <div className="space-y-3">
     <div className="font-heading text-[13.5px] font-semibold">{next}회차 요청</div>
+    {summary && <div className="rounded-md bg-secondary/70 px-2.5 py-1.5 text-[12px] text-muted-foreground">{summary}</div>}
     {rows}
-    {many && <label className="block">범위 <select value={scope} disabled={working} onChange={(e) => setScope(e.target.value as 'current' | 'all')}>
-      <option value="current">이 화면만</option><option value="all">모든 화면 함께</option></select></label>}
-    <label className="block">깊이 <select value={String(deep)} disabled={working} onChange={(e) => setDeep(e.target.value === 'true')}>
+    {many && <label className="block">범위 <select value={scope} disabled={busy} onChange={(e) => setScope(e.target.value as 'current' | 'all')}>
+      <option value="current">{hasItems ? '핀·요청한 화면만' : '이 화면만'}</option><option value="all">모든 화면 함께</option></select></label>}
+    <label className="block">깊이 <select value={String(deep)} disabled={busy} onChange={(e) => setDeep(e.target.value === 'true')}>
       <option value="false">빠른 다듬기</option><option value="true">깊게 다시 짜기</option></select></label>
     {pins.length > 0 && <ol className="space-y-1">{pins.map((p, n) => <li key={n} className="flex items-center gap-2">
-      <span title={`${p.screen ? `${p.screen} · ` : ''}${p.side === 'before' ? '전' : '후'} · ${p.width}px`}
+      <span title={`${p.screen ? `${t ? t(p.screen) : p.screen} · ` : ''}${p.side === 'before' ? '전' : '후'} · ${p.width}px`}
         className="flex size-6 shrink-0 items-center justify-center rounded-full border-2 border-white bg-destructive text-[11.5px] font-bold text-white">{n + 1}</span>
-      <input value={p.note} disabled={working} aria-label={`핀 ${n + 1} 메모`} placeholder="이 자리에서 바꿀 것"
+      {many && p.screen && <button type="button" onClick={() => onScreen?.(p.screen!)}
+        title={`${t ? t(p.screen) : p.screen} 화면으로 이동`}
+        className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-foreground hover:border-primary/60 hover:bg-primary/10">
+        [{t ? t(p.screen) : p.screen}]</button>}
+      <input ref={n === pins.length - 1 ? lastRef : undefined} value={p.note} disabled={busy} aria-label={`핀 ${n + 1} 메모`} placeholder="이 자리에서 바꿀 것"
         onChange={(e) => setPins(pins.map((q, k) => k === n ? { ...q, note: e.target.value } : q))}
         className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1.5" />
-      <Btn tone="ghost" aria-label={`핀 ${n + 1} 빼기`} disabled={working} onClick={() => setPins(pins.filter((_, k) => k !== n))}>✕</Btn>
+      <Btn tone="ghost" aria-label={`핀 ${n + 1} 빼기`} disabled={busy} onClick={() => setPins(pins.filter((_, k) => k !== n))}>✕</Btn>
     </li>)}</ol>}
     <label className="block text-muted-foreground">전체 요청 (선택)
-      <textarea value={text} rows={3} disabled={working} onChange={(e) => setText(e.target.value)}
+      <textarea value={text} rows={3} disabled={busy} onChange={(e) => setText(e.target.value)}
         className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 text-foreground" /></label>
-    <div className="flex justify-end"><Btn tone="primary" disabled={working || (!text.trim() && !pins.length && !extra)}
-      onClick={() => { onSend(text, scope, deep); setText('') }}>{next}회차 만들기</Btn></div>
+    <div className="flex items-center justify-end gap-2">
+      {hasItems && onClear && <Btn tone="ghost" disabled={busy} onClick={onClear}>모두 지우기</Btn>}
+      <Btn tone="primary" disabled={busy || (!text.trim() && !hasItems)} onClick={() => void submit()}>{submitLabel}</Btn>
+    </div>
   </div>
 }

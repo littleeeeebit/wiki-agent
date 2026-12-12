@@ -20,7 +20,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import channels, connect, loop, oneshot, oneshot_profile, oneshot_spec, runtime, specs, work
-from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
+from test_main import no_machine_settings, until  # noqa: F401 — the fixture is autouse
 
 LAUNCH = oneshot.launch   # the real one; `world` replaces it with a synchronous state change
 EXAMINE = connect.examine   # the real one; `world` replaces it with a recorder
@@ -1095,9 +1095,11 @@ def test_a_running_turn_writes_heartbeats(world):
     with patch.object(oneshot, "HEARTBEAT", 0.05):
         beat = threading.Thread(target=oneshot.heartbeat, args=(oneshot.run_store(rid), ended))
         beat.start()
-        time.sleep(0.3)
-        ended.set()
-        beat.join()
+        try:
+            until(lambda: "seen" in oneshot.load(rid)["inflight"])
+        finally:
+            ended.set()
+            beat.join()
     assert oneshot.load(rid)["inflight"]["seen"] > 1.0
 
 
@@ -1113,14 +1115,14 @@ def test_a_model_call_shows_what_it_reads_and_how_much_it_wrote(world):
 
         def say(self, *a):
             yield ev("tool", "모델 용량 초과 — 60초 뒤 같은 요청을 다시 보낸다", {"tool": "busy"})
-            time.sleep(0.3)
+            until(lambda: "waiting" in oneshot.load(rid)["inflight"])
             seen.append(oneshot.load(rid)["inflight"])   # the host's wait is shown, and it is not movement
             yield ev("delta", "가나다")   # taken again: the answer streams with no tool first
-            time.sleep(0.3)   # the heartbeat writes it while the call still runs
+            until(lambda: "wrote" in oneshot.load(rid)["inflight"])
             seen.append(oneshot.load(rid)["inflight"])
             yield ev("tool", "Read · docs/design/core.md\nmore", {"tool": "Read"})
             yield ev("tool", "the file's text", {"tool": "tool_result"})   # a result is not what it does
-            time.sleep(0.3)
+            until(lambda: "doing" in oneshot.load(rid)["inflight"])
             yield ev("done", "답", {})
 
         def close(self): pass

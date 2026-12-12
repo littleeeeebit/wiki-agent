@@ -1,11 +1,6 @@
-"""oneshot S2–R1: the spec conversation, the backend design and the R1 sheet, on the spec the bootstrap made.
-
-`docs/plans/oneshot/3-spec-backend.md` is the design.
-From the commit point on, the spec's `oneshot` field owns the run.
-Its `stage` moves `spec → design → r1 → tests`; `tests` is where the backend build begins.
-Requirements live in the spec's `requirements`, in the shape `oneshot_sheet.requirements` checks.
-The glossary, the conversation, the design and the sheet's decisions live in `oneshot`.
-"""
+"""Guide the spec conversation and backend design through R1 before the build begins.
+The spec stores requirements separately from the conversation, glossary, design and decisions in `oneshot`.
+See `docs/plans/oneshot/3-spec-backend.md` for the design."""
 
 from __future__ import annotations
 
@@ -802,6 +797,11 @@ def resume(repo: str) -> dict:
             o = saved(repo, oneshot=settle)["oneshot"]
         if o.get("inflight"):   # its `Turn.finish` has not run: the next turn would lose that turn's charge
             raise HTTPException(409, "앞 턴의 비용을 아직 매기는 중이다 — 잠시 뒤 다시 하라")
+        if oneshot_stuck.approved_measurement_restart(spec) and not o.get("defects_pending"):
+            from . import oneshot_measure
+            current, plan, _ = oneshot_measure.measuring(repo)
+            oneshot_measure.launch(repo, current, plan, restart=True)
+            return view(spec_of(repo))
         if terminal.maintenance(spec):
             try:
                 return view(terminal.close(repo, terminal.report(Path(spec["worktree"]), spec)))

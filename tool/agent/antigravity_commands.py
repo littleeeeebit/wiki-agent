@@ -26,7 +26,8 @@ MAX_TIMEOUT = 300
 SPEC = {
     "name": "repo_command",
     "description": ("Run PowerShell in the assigned working directory. Use relative checkout paths in coding commands. "
-                    "Use standalone git add and git commit -m commands to stage and commit on the actual task branch. "
+                    "Use standalone or ;/&&-chained git add and git commit -m commands to stage and commit on the actual "
+                    "task branch without mixing other commands. "
                     "Other shell commands see read-only Git metadata and publish ordinary working-tree changes together."),
     "inputSchema": {
         "type": "object",
@@ -60,7 +61,10 @@ def _owned_shell() -> tuple[list[str], str]:
 def _resolve_cwd(data: dict, raw_cwd: str | None) -> Path:
     repo = Path(data["repo"]).resolve(strict=True)
     verification = Path(data["verification"]).resolve(strict=True) if data.get("verification") else None
+    read_roots = tuple(Path(p).resolve(strict=True) for p in data.get("read_roots", ()))
     if raw_cwd is None:
+        if any(repo == root or repo.is_relative_to(root) for root in read_roots):
+            raise ValueError("읽기 전용 참조 폴더에서는 명령을 실행할 수 없습니다")
         return repo
     candidate = Path(raw_cwd)
     target = candidate if candidate.is_absolute() else repo / candidate
@@ -72,6 +76,8 @@ def _resolve_cwd(data: dict, raw_cwd: str | None) -> Path:
     roots = [repo, *([verification] if verification is not None else [])]
     if not any(resolved == root or resolved.is_relative_to(root) for root in roots):
         raise ValueError("할당된 저장소 범위 밖에서는 명령을 실행할 수 없습니다")
+    if any(resolved == root or resolved.is_relative_to(root) for root in read_roots):
+        raise ValueError("읽기 전용 참조 폴더에서는 명령을 실행할 수 없습니다")
     # Reject symlinks/reparse points inside the allowed root.
     if target.absolute() != resolved:
         raise ValueError("연결된 경로에서는 명령을 실행할 수 없습니다")
@@ -101,8 +107,9 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
     """Execute one PowerShell command inside a restricted token and kill-on-close job."""
     win = Windows()
     if data["write"] and not data.get("verification"):
+        read_roots = tuple(Path(p).resolve(strict=True) for p in data.get("read_roots", ()))
         return antigravity_coding.run(win, Path(data["repo"]), cwd, command, timeout, extra_env=extra_env,
-                                      permit=permit, on_output=on_output, spawn=_spawn_confined)
+                                      permit=permit, on_output=on_output, spawn=_spawn_confined, read_roots=read_roots)
     prefix, form = _owned_shell()
     if form == "ps5":
         body = shell.ps5_chains(command)

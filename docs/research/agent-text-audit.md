@@ -29,9 +29,9 @@ before/after byte counts after dead-prose deletion.
 | `craft/` | 17 | 70,506 | 37,706 | -32,800 |
 | `skills/` | 5 | 19,164 | 17,518 | -1,646 |
 | `docs/*.md` | 15 | 262,477 | 236,213 | -26,264 |
-| `tool/prompts/` | 76 | 333,024 | 329,487 | -3,537 |
+| `tool/prompts/` | 76 | 333,024 | 329,662 | -3,362 |
 | `.omm/` | 224 | 89,055 | 89,055 | 0 |
-| Total | 357 | 887,426 | 804,327 | -83,099 |
+| Total | 357 | 887,426 | 804,502 | -82,924 |
 
 ## Comparison with `40d53543`
 
@@ -296,7 +296,7 @@ and the four runner examples, including Android's `lint` and `apk`.
 | `tool/prompts/review-plan.md` | 1,049 | 1,049 | Irreducible P0/P1/P2 plan-review rubric. |
 | `tool/prompts/review-round.md` | 5,705 | 5,705 | Independent reviewer protocol (`Round <n>`, `finding-meta`, `p2-keep`, `머지 허용`/`머지 불가`, `새 발견 없음`). |
 | `tool/prompts/review-shadow.json` | 4,585 | 4,585 | Closed Jev shadow routing rubric JSON (`review_contract.py`; validated by `test_prompt_contracts.py`). |
-| `tool/prompts/ui-builder.md` | 2,259 | 2,259 | HTML5 mockup constraints + `ui-mockup:` / `ui-patch:` / `ui-candidate` block contracts. |
+| `tool/prompts/ui-builder.md` | 2,259 | 2,434 | The block contracts cover `ui-mockup:`, `ui-patch:` and `ui-candidate`. The builder judges which screens need changes and omits unchanged screens from a batch revision. |
 | `tool/prompts/ui-critic.md` | 2,972 | 2,972 | Irreducible UI critic tiers (`floor`/`reflex`/`finish`) and review order. |
 | `tool/prompts/ui-guide-pc.md` | 1,061 | 1,061 | Irreducible 1920x1080 PC UI layout guidance. |
 | `tool/prompts/ui-guide-phone.md` | 959 | 959 | Irreducible 375x812 phone UI layout guidance. |
