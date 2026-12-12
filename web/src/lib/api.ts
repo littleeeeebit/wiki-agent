@@ -581,13 +581,12 @@ export type Recovery = {
     outcome: { round: number; result: 'repeated' | 'cleared' } | null }[]
 }
 
-export type Spec = {
-  born?: number
+export type TaskIdentity = { repo: string; id: string; born?: number }
+
+export type Spec = TaskIdentity & {
   cleanup_complete?: boolean
   /** The work model its turns last ran on. */
   cell?: { model: string; effort: string; fast?: boolean }
-  id: string
-  repo: string
   rev: number
   workspace_mode?: 'branch'
   branch?: string
@@ -741,10 +740,7 @@ export type Pr = {
 }
 
 /** A spec's place in the loop, whichever project it is in. */
-export type LoopRow = {
-  born?: number
-  repo: string
-  id: string
+export type LoopRow = TaskIdentity & {
   state: string
   stopped: { reason: string; detail: string } | null
   pr: number | null
@@ -769,7 +765,7 @@ export const getLoops = () =>
   get('/api/loops').then((r) => json<{ loops: LoopRow[]; turns: TurnRow[]; answers: number }>(r, '루프'))
 /** A running turn in any project; `spec` is the task that owns its worktree, if one does. */
 /** `cell`: the model the turn runs on. */
-export type TurnRow = { path: string; repo: string; spec: Pick<Spec, 'repo' | 'id' | 'born'> | null; turn?: string; cell?: { model: string; effort: string; fast?: boolean } }
+export type TurnRow = { path: string; repo: string; spec: TaskIdentity | null; turn?: string; cell?: { model: string; effort: string; fast?: boolean } }
 export const mergeSpec = (id: string, head: string, owner?: string) =>
   post(`/api/specs/${id}/merge`, { head }, 'POST', owner).then((r) => json<Spec>(r, '머지'))
 export const settleSpec = (id: string, choice: 'accept' | 'reopen', owner?: string) =>

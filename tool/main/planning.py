@@ -1129,10 +1129,8 @@ def recover() -> None:
 # -- The document revision -----------------------------------------------------------------
 
 def revise(lp, spec: dict, path: Path, text: str) -> str | None:
-    """The reviser's turn for the review loop (`loop.told`): a read-only
-    session returns whole replacement files, and the server writes those
-    inside the plan's own folder and commits exactly them. Its final answer,
-    which carries the disposition; `None` when the loop was stopped."""
+    """Commit the read-only reviser's replacements inside the plan folder.
+    Return its disposition, or `None` when the loop was stopped."""
 
     release = loop.wait_hold(lp, path)
     if release is None:

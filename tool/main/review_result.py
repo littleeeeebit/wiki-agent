@@ -1,5 +1,6 @@
 """Parse independent-review results without dispatch or persisted state."""
 
+import enum
 import json
 import re
 
@@ -8,6 +9,30 @@ FIRST = re.compile(r"Round (\d+)\s*[·|—-]\s*PR #(\d+)\s*[·|—-]\s*([0-9a-f]
 FINDING = re.compile(r"^\[(P0|P1|P2)\] (\S+):(\d+)")
 FENCE = r"^```{}[ \t]*\r?\n(.*?)^```"
 META = "finding-meta"
+
+
+class Why(str, enum.Enum):
+    """Only the stage 4 stop reasons are admitted; unknown reasons raise ValueError."""
+
+    CAP = "라운드 상한"
+    GATE = "게이트"
+    DISPUTE = "반론"
+    FORMAT = "라운드 형식"
+    QUOTA = "모델 할당량 초과"
+    PERSON = "사람이 멈춤"
+    RESTART = "서버 재시작"
+    NO_REPO = "저장소 없음"
+    NO_WORKTREE = "작업트리 없음"
+    WRONG_BASE = "검토하지 않은 base 에 머지됨"
+    LEFT_QUEUE = "머지 대기에서 빠짐"
+    PREPARATION = "로컬 검증 준비"
+    EXTERNAL = "외부 수정 대기"
+    RECOVERY = "반복 발견 재조사"   # `recovery`: research owed before another fix
+    ASKED = "작업 에이전트의 질문"   # a turn ended on a `choices` block; `answered` goes on after the person's turn
+
+
+class QuotaReached(Exception):
+    """Bypass retries and optional-answer fallbacks until the loop pauses."""
 
 
 def bare(line: str) -> str:

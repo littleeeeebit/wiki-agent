@@ -43,7 +43,7 @@ const TONE: Record<string, string> = {
 }
 
 const NO_CHOICE: Choice = { model: '', effort: '' }
-const choiceOf = (s: Pick<api.Spec, 'repo' | 'id' | 'born'>) => `spec:${s.repo}/${s.id}/${s.born}`
+const choiceOf = (s: api.TaskIdentity) => `spec:${s.repo}/${s.id}/${s.born}`
 
 function stored<T extends string>(key: string, fallback: T): T {
   try {

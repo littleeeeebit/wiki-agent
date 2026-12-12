@@ -3,7 +3,6 @@ only after the reviewed head passes its final gate."""
 
 from __future__ import annotations
 
-import enum
 import json
 import os
 import re
@@ -33,7 +32,7 @@ from . import (channels, connect, decisions, knowledge, maintenance, oneshot_pro
                refactor_run, review_contract, runtime, specs, sweep, update, verification, verify_main, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .review_result import (  # noqa: F401 -- preserve the loop protocol API
-    FIRST, FINDING, FENCE, META, bare, parse, described, block, disposed,
+    FIRST, FINDING, FENCE, META, Why, QuotaReached, bare, parse, described, block, disposed,
 )
 
 REVIEW = RAW / "review"
@@ -61,26 +60,6 @@ DIFF_ROOM = 900_000
 DIFF_FILE_LIMIT = 100_000
 DIFF_KEPT = 10_000
 SPEC_HEAD = "\n\n## The spec under review\n"
-
-
-class Why(str, enum.Enum):
-    """Only the stage 4 stop reasons are admitted; unknown reasons raise ValueError."""
-
-    CAP = "라운드 상한"
-    GATE = "게이트"
-    DISPUTE = "반론"
-    FORMAT = "라운드 형식"
-    QUOTA = "모델 할당량 초과"
-    PERSON = "사람이 멈춤"
-    RESTART = "서버 재시작"
-    NO_REPO = "저장소 없음"
-    NO_WORKTREE = "작업트리 없음"
-    WRONG_BASE = "검토하지 않은 base 에 머지됨"
-    LEFT_QUEUE = "머지 대기에서 빠짐"
-    PREPARATION = "로컬 검증 준비"
-    EXTERNAL = "외부 수정 대기"
-    RECOVERY = "반복 발견 재조사"   # `recovery`: research owed before another fix
-    ASKED = "작업 에이전트의 질문"   # a turn ended on a `choices` block; `answered` goes on after the person's turn
 
 
 router = APIRouter()
@@ -924,10 +903,6 @@ def wait_hold(loop: Loop, path: Path):
         except HTTPException:
             loop.halt.wait(1)
     return None
-
-
-class QuotaReached(Exception):
-    """Bypass retries and optional-answer fallbacks until the loop pauses."""
 
 
 def ask(loop: Loop, chat: ChatSession, text: str, instruction: str = "") -> str:

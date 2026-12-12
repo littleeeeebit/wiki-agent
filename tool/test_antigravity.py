@@ -1375,7 +1375,6 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
     from agent.antigravity_acp import PreviousSessionUnavailable
 
     wired(tmp_path)
-    calls = []
     reply = "Final answer"
 
     class FakeSession:
@@ -1384,17 +1383,14 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
             self.model = model
             self.images = images
             self.failed = threading.Event()
-            self.selected = []
             self.cancelled = False
 
         def select(self, model):
-            self.selected.append(model)
             self.model = model
 
         def prompt(self, text, images=(), *, on_update=None, cancel_event=None, is_waiting=None,
                    last_activity=None, timeout=600.0):
             assert last_activity() == 123.0
-            calls.append((self.id, self.model, text))
             if on_update:
                 on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Part 1"}})
                 on_update({"sessionUpdate": "tool_call", "title": "repo_read", "kind": "read"})

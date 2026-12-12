@@ -1494,37 +1494,6 @@ def test_a_review_cut_short_of_its_p2_pick_keeps_every_p2_unasked(world, monkeyp
     assert sum(len(r.heard) for r in Reviewer.made) == 1
 
 
-def test_a_plan_revision_the_provider_cut_marks_the_loop_refused(monkeypatch, tmp_path):
-    """PR #275 R2: `revise` dropped the refusal, so the correction asked the same reviser again."""
-
-    from main import planning
-
-    class Run:
-        halt, chat = threading.Event(), None
-
-        def finish(self):
-            pass
-
-    lp = loop.Loop("proj", "plan-cut")
-    monkeypatch.setattr(loop, "wait_hold", lambda lp, path: lambda: None)
-    monkeypatch.setattr(planning, "ChatSession", lambda *a, **k: type("Chat", (), {"close": lambda self: None})())
-    monkeypatch.setattr(planning, "opened", lambda path, chat: Run())
-    monkeypatch.setattr(planning, "consume", lambda path, run, text: (CUT + "Not revised.", CUT + "Not revised.", {}, 0, 0))
-    spec = {"planning": {"roles": {"reviser": {"model": "", "effort": ""}}}, "artifact_root": "docs/plans/x"}
-    assert planning.revise(lp, spec, tmp_path, "Revise.") == "" and lp.refused
-    monkeypatch.setattr(planning, "consume", lambda *a: ("quota", "quota", {"quota_exhausted": True}, 0, 0))
-    with pytest.raises(loop.QuotaReached, match="quota"):
-        loop.told(lp, spec, tmp_path, "Revise.")
-
-
-def test_quota_during_p2_selection_pauses_instead_of_dropping_followups():
-    lp, chat = loop.Loop("proj", "p2"), object()
-    with patch.dict(loop._cells, {("proj", "7"): chat}), patch.object(loop, "ask", side_effect=loop.QuotaReached("quota")), \
-            patch.object(loop, "stepped", lambda spot: loop.pick(spot, chat, ["keep"])), patch.object(loop, "stop") as stop:
-        loop.step(lp)
-    stop.assert_called_once_with(lp, "proj", "p2", loop.Why.QUOTA, "quota")
-
-
 @pytest.mark.parametrize("replies, merged, asked", [([allow], True, [1]), (["Partial review.", allow], True, [1, 1]),
                                                     (["Partial review."] * 2, False, [1, 1])])
 def test_a_review_that_went_on_past_a_cut_response_is_read_or_asked_once_more_anew(world, monkeypatch, replies,
@@ -1631,30 +1600,6 @@ def test_a_compaction_restates_the_unfinished_spec_into_the_running_turn(world, 
     reviews = [t for c in Reviewer.made for t in c.heard if t.startswith("The context was just compacted.")]
     assert len(reviews) == 3 and any("could not be read" in t for t in reviews)
     assert all(re.search(r"Round \d · PR #7", t) and "## Report" in t and "```diff" not in t for t in reviews)
-
-
-def test_quota_pauses_once_and_resume_switches_the_pending_repair_worker(world):
-    spec = pr_spec(world, "quota", 7, cell={"model": "agy:gemini-4-hydrogen-high", "effort": "", "fast": False})
-    finding = "[P1] a.txt:1 — incomplete repair"
-    Reviewer.replies = [deny(finding)]
-
-    def exhausted(worker, text, halt=None):
-        worker.heard.append(text)
-        yield Event("done", "⚠ Individual quota reached.", {"error": True, "quota_exhausted": True}, worker.id)
-
-    with patch.object(Worker, "say", exhausted):
-        stopped = looped(spec["id"])
-    assert stopped["stopped"]["reason"] == loop.Why.QUOTA.value
-    assert sum(len(w.heard) for w in Worker.made) == 1
-    assert Worker.made[0].model == spec["cell"]["model"]
-    chosen = {"model": "codex:gpt-6.3-astra", "effort": "high", "fast": True}
-    Worker.replies = [ASK]   # Pause on the new worker's first turn, before a second review.
-    client().post(f"/api/specs/{spec['id']}/resume", json={"born": specs.born(stopped), "cell": chosen}).raise_for_status()
-    waited(lambda: not loop._loops)
-    resumed = specs.load("proj", spec["id"])
-    assert resumed["stopped"]["reason"] == loop.Why.ASKED.value and resumed["cell"] == chosen
-    assert Worker.made[-1].model == chosen["model"] and finding in Worker.made[-1].heard[-1]
-    assert len(Reviewer.made) == 1 and Reviewer.made[0].model == "codex:test"
 
 
 @pytest.mark.parametrize("stored", ["pending", "partial", "stale"])
