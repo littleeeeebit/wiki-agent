@@ -1,0 +1,207 @@
+"""Capture one prepared page and record its controls and rendering failures."""
+
+import contextlib
+import re
+import time
+from collections import Counter
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from common import errorlog
+
+from . import oneshot_look, refactor
+
+DRAWN = {"image": "그림", "stylesheet": "스타일", "script": "스크립트", "font": "글꼴"}   # what a page needs to look right
+
+# What a candidate must keep (plan: "Kept check"): every element a script or a test reads, as `[key, filled]`.
+# The key is what finds it — an href, a name, an id, a test id, else its place among its kind — and `filled` is
+# whether its value or text is there. Wording may change; an element gone, or emptied, is lost. Hidden elements
+# count too: a menu folded on a phone is still the page's. `text` is the visible lines, counted, never compared.
+ATTRS = {"testid": "data-testid", "name": "name", "href": "href", "label": "aria-label", "id": "id",
+         "title": "title", "placeholder": "placeholder"}   # a control's keys besides its text
+KEPT = """() => {
+  const all = s => [...document.querySelectorAll(s)];
+  const said = e => (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\\s+/g, ' ').trim();
+  const key = (e, i, ...own) => own.find(Boolean) || e.id || '#' + (i + 1);
+  const lines = (document.body ? document.body.innerText : '').split('\\n').map(l => l.trim()).filter(Boolean);
+  return {
+    links: all('a[href]').map(a => [a.getAttribute('href'), !!said(a)]),
+    fields: all('input, select, textarea').map((e, i) => [key(e, i, e.name), !!e.value]),
+    buttons: all('button, [role=button], input[type=submit]').map((e, i) =>
+      [key(e, i, e.getAttribute('data-testid'), e.name), !!said(e)]),
+    testids: all('[data-testid]').map(e => [e.getAttribute('data-testid'), !!said(e)]),
+    headings: all('h1, h2, h3, h4, h5, h6').map((e, i) => [key(e, i), !!said(e)]),
+    text: [...new Set(lines)].slice(0, 2000),
+    elements: all(CONTROLS).map(e => [[...ATTRS.map(([k, a]) => [k, e.getAttribute(a)]),
+        ['text', (e.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80)]].filter(([, v]) => v)
+        .map(([k, v]) => k + ':' + v), !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'])
+      .filter(([keys]) => keys.length),
+  };
+}""".replace("CONTROLS", repr("a[href], button, [role=button], [role=link], [role=tab], [role=menuitem], "
+                              "[role=switch], [role=checkbox], input, select, textarea, summary, [data-testid]")) \
+    .replace("ATTRS", repr([list(pair) for pair in ATTRS.items()]))
+# `elements`: each control's keys, never its place (`ui_actions`), and whether it shows.
+KINDS = {"links": "링크", "fields": "입력칸", "buttons": "버튼", "testids": "테스트 id", "headings": "제목"}
+
+
+def counts(record: dict) -> dict[str, int]:
+    """What the card shows of a kept record: how many of each kind, and of the visible lines."""
+
+    return {k: len(record.get(k, [])) for k in (*KINDS, "text")}
+
+
+def lost(before: dict, after: dict) -> list[str]:
+    """What `after` lost of `before`'s kept record: an element gone, or one whose value or text went empty."""
+
+    out = []
+    for kind, label in KINDS.items():
+        had, has = Counter(k for k, _ in before.get(kind, [])), Counter(k for k, _ in after.get(kind, []))
+        full = Counter(k for k, f in before.get(kind, []) if f)
+        still = Counter(k for k, f in after.get(kind, []) if f)
+        out += [f"{label} `{k}` 이(가) 사라졌다" for k in had if has[k] < had[k]]
+        out += [f"{label} `{k}` 이(가) 비었다" for k in full if has[k] >= had[k] and still[k] < full[k]]
+    return out
+
+
+def diagnostic(text: str) -> str:
+    """Keep paths and statuses even when the page echoes a credentialed URL."""
+    text = re.sub(r"(//)[^/\s?#]*@", r"\1", text)
+    text = re.sub(r"""\?[^\s<>]*""", "", text)
+    text = re.sub(r"(?i)(\bBasic\s+)[a-z0-9+/]+=*", r"\1[redacted]", text)
+    text = re.sub(r"""(?i)(\btoken["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)""", r"\1[redacted]", text)
+    return errorlog.redact(text)
+
+
+def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=(), halt=None) -> None:
+    """Keep the deadline outside the page so even a script that never yields can be stopped."""
+
+    from playwright.sync_api import TimeoutError as Late
+
+    from .ui_improve import READY_MS
+
+    def failed(why: str) -> refactor.Stop:
+        if halt is not None and halt.is_set():
+            return refactor.Stop("cancelled")
+        # Read the live list here: ready scripts can emit errors while their completion is awaited.
+        if failures:
+            why = f"{failures[-1]} · {why}"
+        details = [*failures[:-1], *errors[start:]]
+        context = "\n".join(oneshot_look.excerpt(diagnostic(e), 400) for e in list(dict.fromkeys(details))[:5])
+        message = f"화면 `{diagnostic(route['name'])}` 의 준비 단계가 실패했다 — {diagnostic(why)[:300]}"
+        return refactor.Stop("ready", message + ("\n" + context if context else ""))
+
+    try:
+        page.evaluate(f"""() => {{ window.__uiReady = null; setTimeout(() => (async () => {{\n{route['ready']}\n}})()
+            .then(() => {{ window.__uiReady = true }}, (e) => {{ window.__uiReady = String(e && e.message || e) }}),
+            0) }}""")
+        # Only an outstanding data request earns more time. Never wait for network silence.
+        began = time.monotonic()
+        limit = READY_MS
+        while True:
+            if halt is not None and halt.is_set():
+                raise refactor.Stop("cancelled")
+            remaining = limit - (time.monotonic() - began) * 1000
+            if remaining <= 0:
+                if pending and limit == READY_MS:
+                    limit = 3 * READY_MS
+                    continue
+                waiting = f" · 응답 대기 {next(iter(pending.values()))}" if pending else ""
+                raise failed(f"{limit // 1000}초 안에 끝나지 않았다{waiting}")
+            try:
+                # An optional API can return 404. Only surface it early with a visible screen error.
+                check = "() => window.__uiReady !== null"
+                if failures:
+                    check += """ || [...document.querySelectorAll('[role=alert]')].some(el => {
+                        if (!el.getClientRects().length || !el.innerText.trim()) return false;
+                        window.__uiReady = el.innerText.trim().slice(0, 240);
+                        return true;
+                    })"""
+                page.wait_for_function(check, timeout=min(1000, remaining))
+                break
+            except Late:
+                continue
+        if halt is not None and halt.is_set():
+            raise refactor.Stop("cancelled")
+        outcome = page.evaluate("() => window.__uiReady")
+    except refactor.Stop:
+        raise
+    except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error, a script that does not parse too
+        raise failed(str(exc).partition("\n")[0]) from None
+    if outcome is not True:   # an error's message is a string, whatever it says
+        raise failed(str(outcome))
+
+
+@contextlib.contextmanager
+def captured(browser, url: str, route: dict, width: int, picture: Path | None, reach=None, *, halt=None):
+    """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
+    errors, whether it overflows sideways. A script that throws stops the run: the screen would be shot as
+    something else. `reach(page, load)` (`ui_actions.reacher`) adds the record's `reached`, after the shot."""
+
+    from .ui_improve import SEEN, settled, viewport
+
+    errors: list[str] = []
+    # The PC and phone shots, and a host-sized window's one shot, keep their element boxes for a right-click.
+    seen = width in SEEN or bool(route.get("size"))
+    width, height = viewport(route, width)
+    page = browser.new_page(viewport={"width": width, "height": height})
+    try:
+        pending: dict = {}
+        failures: list[str] = []
+
+        def requested(request):
+            if request.resource_type in ("fetch", "xhr") and request.url.startswith(url.rstrip("/") + "/"):
+                pending[request] = f"{request.method} {urlsplit(request.url).path[:160]}"
+
+        def finished(request, failure=""):
+            target = pending.pop(request, None)
+            if target and failure:
+                failures.append(f"API 요청 실패 · {target} ({failure})")
+                del failures[:-5]
+
+        def responded(response):
+            if response.status >= 400:
+                finished(response.request, response.status)
+            elif response.request in pending and response.headers.get("content-type", "").startswith("text/event-stream"):
+                finished(response.request)
+
+        page.on("request", requested)
+        page.on("requestfinished", finished)
+        page.on("response", responded)
+        page.on("requestfailed", lambda r: finished(r, r.failure))
+        # The browser echoes every 4xx as a console error with no address, an API's "none yet" 404 included; what
+        # the page could not draw is recorded from the response instead, with its address.
+        page.on("console", lambda m: m.type == "error" and not m.text.startswith("Failed to load resource")
+                and errors.append(f"콘솔 오류 {diagnostic(m.text)[:200]}"))
+        page.on("response", lambda r: r.status >= 400 and r.request.resource_type in DRAWN
+                and errors.append(f"{DRAWN[r.request.resource_type]}을 불러오지 못했다 ({r.status}) {diagnostic(r.url)[:200]}"))
+        # One that got no answer at all (a refused connection, a name that does not resolve) has no response.
+        page.on("requestfailed", lambda r: r.resource_type in DRAWN
+                and errors.append(f"{DRAWN[r.resource_type]}을 불러오지 못했다 ({diagnostic(r.failure)}) {diagnostic(r.url)[:200]}"))
+        page.on("pageerror", lambda e: errors.append(f"페이지 오류 {diagnostic(str(e))[:200]}"))
+        def load() -> None:
+            start = len(errors)
+            pending.clear()
+            failures.clear()
+            opened = page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
+            if opened is not None and opened.status >= 400:   # the screen itself: `goto` does not throw on a 404
+                raise refactor.Stop("ready", f"화면 주소가 응답하지 않았다 ({opened.status}) {diagnostic(opened.url)[:200]}")
+            if route.get("ready"):
+                readied(page, route, errors, start, pending, failures, halt)
+            else:
+                page.wait_for_timeout(800)   # A loading placeholder can be stable for several frames.
+            settled(page)
+
+        load()
+        if picture is not None:
+            page.screenshot(path=str(picture), full_page=not route.get("size"))   # a host's window does not scroll
+        kept = page.evaluate(KEPT)
+        wide = page.evaluate("document.documentElement.scrollWidth") > width
+        yield kept, errors, wide
+        if seen and picture is not None:
+            from . import ui_refine
+
+            ui_refine.boxed(page, picture)
+        if reach:
+            kept["reached"] = reach(page, load)
+    finally:
+        page.close()
