@@ -49,8 +49,7 @@ TRIES = 3   # the prerelease's create and each asset's upload, as GitHub's own C
 # The files S8 attaches, by the record key their frozen copy (`<key>_frozen`) and upload keep: the kind that owes
 # one, and its name bare and with its object and subject particles.
 ASSETS = {"apk": ("android", "APK", "APK 를", "APK 가"), "installer": ("desktop", "설치 파일", "설치 파일을", "설치 파일이")}
-NO_INSTALLER = ("`[release.desktop]` 가 없다 — 설치 파일은 Tauri(NSIS) 앱의 정식 빌드 표로만 만든다. "
-                "다른 스택의 PC 앱은 아직 설치 파일을 붙이지 않는다")
+NO_INSTALLER = ("`[release.desktop]` 가 없다 — 설치 파일은 Tauri(NSIS) 앱의 정식 빌드 표로만 만든다. 다른 스택의 PC 앱은 아직 설치 파일을 붙이지 않는다")
 OS_NAMES = {"windows": "Windows", "macos": "macOS"}
 WORKFLOWS = ".github/workflows/"
 CI = f"{WORKFLOWS}ci.yml"
@@ -403,8 +402,7 @@ def release_checked(path: Path, spec: dict, head: str, halt: threading.Event, fr
                 return f"`[release]` 표 — {exc}"
             if "desktop" in kinds_of(spec["oneshot"]) and "desktop" not in cfg:
                 if tauri(spec["oneshot"]):
-                    return ("`[release.desktop]` 가 없다 — 확정한 PC 앱 스택이 Tauri 다: README 턴이 그 표를 "
-                            "`[release]` 에 쓴다")
+                    return ("`[release.desktop]` 가 없다 — 확정한 PC 앱 스택이 Tauri 다: README 턴이 그 표를 `[release]` 에 쓴다")
                 if frozen is not None:
                     frozen["installer"] = {"head": head, "error": NO_INSTALLER}
             approved = (spec["oneshot"].get("desktop_build") or {}).get("head") or head
