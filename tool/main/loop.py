@@ -70,6 +70,7 @@ class Why(str, enum.Enum):
     GATE = "게이트"
     DISPUTE = "반론"
     FORMAT = "라운드 형식"
+    QUOTA = "모델 할당량 초과"
     PERSON = "사람이 멈춤"
     RESTART = "서버 재시작"
     NO_REPO = "저장소 없음"
@@ -925,6 +926,10 @@ def wait_hold(loop: Loop, path: Path):
     return None
 
 
+class QuotaReached(RuntimeError):
+    """A second attempt on the same model cannot complete this round."""
+
+
 def ask(loop: Loop, chat: ChatSession, text: str, instruction: str = "") -> str:
     """One turn of the review cell: its final answer, or `RuntimeError`."""
 
@@ -960,6 +965,8 @@ def ask(loop: Loop, chat: ChatSession, text: str, instruction: str = "") -> str:
             if ev.kind == "done":
                 final, answered = ev.text, ev.meta.get("answer") or ""
                 failed = (final or "완료된 답이 없다") if ev.meta.get("error") else ""
+                if ev.meta.get("quota_exhausted"):
+                    raise QuotaReached(failed)
                 if ev.meta.get("session_id"):
                     kept = folder(loop.repo, specs.load(loop.repo, loop.sid)["pr"]["number"]) / "session.json"
                     kept.parent.mkdir(parents=True, exist_ok=True)
@@ -1032,9 +1039,13 @@ def told(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
             now = specs.load(loop.repo, loop.sid)
             return own(loop, **fields) if now and mine and born(now) == mine else None
 
-    return sweep.held(path, text, follow, lambda answer: block("test-cleanup", answer),
-                      lambda why: stop(loop, loop.repo, loop.sid, Why.FORMAT, why), keep,
-                      (specs.load(loop.repo, loop.sid) or spec).get("cleanup_owed", ""))
+    try:
+        return sweep.held(path, text, follow, lambda answer: block("test-cleanup", answer),
+                          lambda why: stop(loop, loop.repo, loop.sid, Why.FORMAT, why), keep,
+                          (specs.load(loop.repo, loop.sid) or spec).get("cleanup_owed", ""))
+    except QuotaReached as exc:
+        stop(loop, loop.repo, loop.sid, Why.QUOTA, f"작업 모델 — {exc}")
+        return None
 
 
 def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
@@ -1107,6 +1118,8 @@ def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
     end = next((e for e in reversed(run.events) if e["kind"] in ("done", "error")), None)
     failure = next((e for e in run.events if e["kind"] == "error" or (e["kind"] == "done" and (e.get("meta") or {}).get("error"))), None)
     answered = (failure.get("meta") or {}).get("answer") or "" if failure else ""
+    if failure and (failure.get("meta") or {}).get("quota_exhausted"):
+        raise QuotaReached(failure["text"])
     if answered.strip() and work.REFUSED.search(failure["text"] or ""):
         # The provider cut a response: what the turn went on to answer is the caller's to judge, and
         # nothing more goes to that provider.
@@ -1784,6 +1797,8 @@ def stepped(loop: Loop) -> bool:
             if loop.halt.is_set():
                 return False
             detail = verification.redact(str(exc), settings) if verification.cloud(spec) else str(exc)
+            if isinstance(exc, QuotaReached):
+                return stop(loop, loop.repo, loop.sid, Why.QUOTA, f"리뷰 모델 — {detail}")
             if work.REFUSED.search(detail):
                 if attempt:
                     return stop(loop, loop.repo, loop.sid, Why.EXTERNAL,
@@ -2683,10 +2698,10 @@ def settle(sid: str, body: Settle) -> dict:
 class Resume(BaseModel):
     note: str = ""
     limits: dict | None = None   # a recovery stop's research limits: seconds, calls, tokens
-    cell: specs.Start | None = None   # the work model the screen has chosen (`named`)
+    cell: specs.Start | None = None
 
 
-def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None) -> dict:
+def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None, cell: specs.Start | None = None) -> dict:
     """`[계속]`, as the table says for each reason."""
 
     sid = spec["id"]
@@ -2753,7 +2768,12 @@ def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None) -> di
         if view["state"] == "MERGED":
             landed(repo, fresh)
             return specs.view(repo, specs.load(repo.name, sid))
-    resumed(repo, spec, continued=time.time())   # `finalized` runs a cut-short final gate once more after it
+    # An individual resume can switch workers. A batch start only fills missing models in `named`.
+    changes = {"continued": time.time()}   # `finalized` runs a cut-short final gate once more after it
+    pinned = (spec.get("refactor") or {}).get("roles") or (spec.get("oneshot") or {}).get("models")
+    if cell and cell.model and not pinned:
+        changes["cell"] = cell.model_dump()
+    resumed(repo, spec, **changes)
     kick(repo.name, sid, of=spec)
     return specs.view(repo, specs.load(repo.name, sid))
 
@@ -2805,8 +2825,7 @@ def resume(sid: str, body: Resume) -> dict:
     repo, spec = mine(sid)
     if spec["state"] != "멈춤":
         raise HTTPException(409, "멈춘 명세만 잇는다")
-    spec = named(repo, spec, body.cell.model_dump() if body.cell else None)
-    return proceed(repo, spec, body.note.strip(), body.limits)
+    return proceed(repo, spec, body.note.strip(), body.limits, body.cell)
 
 
 @router.post("/api/specs/{sid}/review")

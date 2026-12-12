@@ -145,8 +145,21 @@ def test_a_pr_adopted_from_github_repairs_on_the_work_model_the_screen_chose(wor
     # #191 round 1: a continue (`/resume`) on a spec that names none sends the choice too.
     blank = {"model": "", "effort": "", "fast": False}
     specs.update("proj", spec["id"], cell=blank, state="멈춤", stopped={"reason": loop.Why.PERSON.value, "detail": ""})
-    with patch.object(loop, "proceed", lambda repo, spec, note, limits=None: spec):
-        assert client().post(f"/api/specs/{spec['id']}/resume", json={"cell": chosen}).json()["cell"] == chosen
+    with patch.object(loop, "kick"):
+        client().post(f"/api/specs/{spec['id']}/resume", json={"cell": chosen}).raise_for_status()
+    assert specs.load("proj", spec["id"])["cell"] == chosen
+
+
+def test_resume_preserves_fixed_models_and_unselected_work_models(tmp_path):
+    stored = {"model": "opus", "effort": "high", "fast": False}
+    spec = {"id": "t1", "cell": stored, "state": "멈춤", "stopped": {"reason": loop.Why.QUOTA.value}}
+    choice = specs.Start(model="codex:other")
+    with patch.object(loop, "kick"), patch.object(specs, "view"), patch.object(specs, "load", return_value=spec), \
+            patch.object(loop, "resumed") as save:
+        for fixed, selected in (({}, None), ({}, specs.Start()), ({"refactor": {"roles": {"build": stored}}}, choice),
+                                ({"oneshot": {"models": {"build": stored}}}, choice)):
+            loop.proceed(tmp_path, {**spec, **fixed}, "", cell=selected)
+            assert "cell" not in save.call_args.kwargs
 
 
 def test_a_review_still_reuses_the_checkout_that_holds_its_branch(world):

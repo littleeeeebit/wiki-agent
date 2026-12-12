@@ -870,7 +870,8 @@ export default function App() {
               />
             )}
             {tab === 'review' && (
-              <Review key={spec ? `${spec.repo}/${spec.id}` : ''} spec={spec} repo={owning?.repo ?? ''} on={on} progressOn={full} options={options} choice={choice}
+              <Review key={spec ? `${spec.repo}/${spec.id}` : ''} spec={spec} repo={owning?.repo ?? ''} on={on} progressOn={full} options={options}
+                choice={spec?.cell?.model ? choices[choiceOf(spec)] : choice}
                 settings={loopSettings} onSettings={async (s) => setLoopSettings(await api.setLoopSettings(s))}
                 onPeek={showPeek} onChanged={() => {
                 readSpecs()

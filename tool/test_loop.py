@@ -1622,6 +1622,30 @@ def test_a_compaction_restates_the_unfinished_spec_into_the_running_turn(world, 
     assert all(re.search(r"Round \d · PR #7", t) and "## Report" in t and "```diff" not in t for t in reviews)
 
 
+def test_quota_pauses_once_and_resume_switches_the_pending_repair_worker(world):
+    spec = pr_spec(world, "quota", 7, cell={"model": "agy:gemini-4-hydrogen-high", "effort": "", "fast": False})
+    finding = "[P1] a.txt:1 — incomplete repair"
+    Reviewer.replies = [deny(finding)]
+
+    def exhausted(worker, text, halt=None):
+        worker.heard.append(text)
+        yield Event("done", "⚠ Individual quota reached.", {"error": True, "quota_exhausted": True}, worker.id)
+
+    with patch.object(Worker, "say", exhausted):
+        stopped = looped(spec["id"])
+    assert stopped["stopped"]["reason"] == loop.Why.QUOTA.value
+    assert sum(len(w.heard) for w in Worker.made) == 1
+    assert Worker.made[0].model == spec["cell"]["model"]
+    chosen = {"model": "codex:gpt-6.3-astra", "effort": "high", "fast": True}
+    Worker.replies = [ASK]   # Pause on the new worker's first turn, before a second review.
+    client().post(f"/api/specs/{spec['id']}/resume", json={"cell": chosen}).raise_for_status()
+    waited(lambda: not loop._loops)
+    resumed = specs.load("proj", spec["id"])
+    assert resumed["stopped"]["reason"] == loop.Why.ASKED.value and resumed["cell"] == chosen
+    assert Worker.made[-1].model == chosen["model"] and finding in Worker.made[-1].heard[-1]
+    assert len(Reviewer.made) == 1 and Reviewer.made[0].model == "codex:test"
+
+
 @pytest.mark.parametrize("stored", ["pending", "partial", "stale"])
 def test_resume_finishes_the_pending_correction_before_requesting_another_review(world, stored):
     spec = pr_spec(world, "repair-resume", 7)

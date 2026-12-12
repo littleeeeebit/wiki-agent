@@ -1376,6 +1376,7 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
 
     wired(tmp_path)
     calls = []
+    reply = "Final answer"
 
     class FakeSession:
         def __init__(self, sid, model, images=True):
@@ -1397,7 +1398,7 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
             if on_update:
                 on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Part 1"}})
                 on_update({"sessionUpdate": "tool_call", "title": "repo_read", "kind": "read"})
-                on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Final answer"}})
+                on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
             return {"stopReason": "end_turn", "usage": {"inputTokens": 40, "outputTokens": 15}}
 
         def cancel(self):
@@ -1440,6 +1441,9 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         assert done.text == "Final answer" and done.meta["session_id"] == "fresh-sess-1"
         assert done.meta["model"] == "gemini-4-neon-high" and done.meta["tokens"]["in"] == 40
         assert chat.session_id == "fresh-sess-1" and chat.usage["input_tokens"] == 40
+        reply = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h.\n"
+        done = list(chat.say("continue"))[-1]
+        assert done.kind == "done" and done.meta["error"] and done.meta["quota_exhausted"] and done.text == reply
         # Switching to another provider clears session_id, usage and quota.
         chat.reconfigure("opus", "high")
         assert chat.session_id is None and chat.usage == {} and not chat.is_agy
