@@ -17,7 +17,7 @@ import { GateOr } from '@/components/TaskRail'
  *  stopped, and the buttons that act on it. Which spec and PR it is, the
  *  pane's header says. */
 type Props = { spec: Spec | null; onChanged: () => void; on: boolean; progressOn?: boolean; options: Options | null;
-  settings: LoopSettings | null; onSettings: (s: LoopSettings) => Promise<void>; onPeek: api.OpenCitation
+  settings: LoopSettings | null; saving: boolean; onSettings: (s: LoopSettings) => Promise<void>; onPeek: api.OpenCitation
   /** The work model the agent pane has chosen for a worker resume. */
   choice?: Choice
   /** The selected task's repository, another project's included: the reviewer is picked for it alone. */
@@ -47,8 +47,7 @@ function alternative(options: Options | null, current: string) {
 }
 
 export function Review(props: Props) {
-  const { spec, options, settings, onSettings, repo } = props
-  const [saving, setSaving] = useState(false)
+  const { spec, options, settings, onSettings, repo, saving } = props
   const [fault, setFault] = useState('')
   const defaultModel = options?.models.find((m) => m.id.startsWith('codex:') && m.is_default)
   const reviewOptions = options ? { ...options, models: [
@@ -68,11 +67,9 @@ export function Review(props: Props) {
   const stale = !missing && !named && !!offered?.length && !offered.some((e) => e.id === effort)
   async function save(changes: Partial<LoopSettings>) {
     if (!settings || !repo) return
-    setSaving(true)
     setFault('')
     try { await onSettings({ ...settings, ...changes, repo }) }
     catch (err) { setFault(String(err instanceof Error ? err.message : err)) }
-    finally { setSaving(false) }
   }
   return <section aria-label="리뷰 세션" className="flex h-full min-h-0 flex-col">
     <header className="flex min-h-11 flex-wrap items-center justify-end gap-1.5 border-b border-border px-5 py-1">
@@ -88,11 +85,11 @@ export function Review(props: Props) {
       </div>}
       {fault && <p role="alert" className="w-full text-[12.5px] text-destructive">{fault}</p>}
     </header>
-    <div className="min-h-0 flex-1"><ReviewBody {...props} saving={saving} /></div>
+    <div className="min-h-0 flex-1"><ReviewBody {...props} /></div>
   </section>
 }
 
-function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, saving }: Props & { saving: boolean }) {
+function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, saving }: Props) {
   const [research, setResearch] = useState<Choice>()
   const [working, setWorking] = useState('')
   const [fault, setFault] = useState('')

@@ -134,6 +134,11 @@ def check_task_models(page, base, spec):
         page.get_by_role("option", name="sonnet", exact=True).click()
     inherit = page.get_by_role("button", name="계속", exact=True)
     expect(inherit).to_be_disabled(timeout=1500)
+    page.get_by_role("tab", name="에이전트", exact=True).click()
+    expect(inherit).to_have_count(0)
+    page.get_by_role("tab", name="리뷰", exact=True).click()
+    expect(inherit).to_be_disabled(timeout=1500)
+    expect(project.get_by_role("combobox").first).to_be_disabled()
     inherit.evaluate("button => button.click()")
     route, = pending
     body = route.request.post_data_json
