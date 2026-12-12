@@ -484,6 +484,9 @@ def build_text(spec: dict) -> str:
     text = oneshot.prompt("build", kind).replace("{tests_head}", o["tests_head"]).replace("{gate}", o["gate"]) \
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
+    if handoff := spec.get("maintenance_handoff"):
+        text += ("\n\nThe previous server stopped for the reason below. Use the current server contract in this "
+                 "turn to complete the remaining product work. Recheck any earlier claim of missing support.\n\n" + handoff)
     return owner().told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android" else text) \
         + "\n" + MEASURE_CONTRACT + evidence_contract(o) + oneshot_owner_data.resources_text(spec) \
         + (diagnostic.REQUEST if diagnostic.required(spec) else "")
@@ -496,12 +499,15 @@ def begin(repo: str) -> None:
         send(repo, "tests", tests_text(oneshot_spec.spec_of(repo)))
 
 
-def resume(repo: str) -> None:
+def resume(repo: str, *, maintenance: str = "") -> None:
     if stopped_for_kind(repo):
         return
     oneshot_owner_data.cleared(repo)   # an unwatched window is the owner's to judge: their resume clears it
     spec = oneshot_spec.saved(repo, oneshot={"attempts": 0, "owner_watch": None})   # the attempts start afresh
     stage = turn_stage(spec["oneshot"])
+    if maintenance:
+        # Keep this handoff local to the turn and preserve any review refusal attached to its text.
+        spec = {**spec, "maintenance_handoff": maintenance}
     send(repo, stage, STAGES[stage][2](spec))
 
 

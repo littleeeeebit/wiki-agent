@@ -6,15 +6,20 @@ from __future__ import annotations
 
 import operator
 import re
+import stat
 import sys
 from pathlib import Path
 
+from common import masked
+
 from . import oneshot_build, oneshot_listening, oneshot_measure_app as product, oneshot_needs, oneshot_profile
-from .oneshot_kept import LISTEN, committed, launched, strict
+from .oneshot_contract import AD_SCENARIOS, ad_inspections
+from .oneshot_kept import LISTEN, committed, input_report, label_of, launched, plain, strict
 
 PLAN = ".wiki/measure.json"
 IID = re.compile(r"M[1-9]\d*")
 MID = re.compile(r"[a-z][a-z0-9_]{0,40}")
+MAX_TEXT = 2_000   # an input's typed value and the owner's note
 OPS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge, "==": operator.eq}
 MAX_MINUTES, MAX_SERVE_SECONDS = 240, 600   # `MAX_MINUTES`: one episode's hang guard, never a pass bound
 HEALTH = re.compile(r"http://(127\.0\.0\.1|localhost)(:\d{1,5})?(/\S*)?")
@@ -150,7 +155,8 @@ def checked(value, spec: dict, path: Path) -> dict:
     if missing := set(oneshot_build.deferred(o).values()) - {e["id"] for e in episodes}:
         raise ValueError("실측 후 계약 검사에 필요한 에피소드가 없다: " + ", ".join(sorted(missing)))
     if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec)
-                           if n["env"].upper() in (product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD")}):
+                           if n["env"].upper() in (product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR",
+                                                   "ONESHOT_EVIDENCE_HEAD", "ONESHOT_INSPECTION")}):
         raise ValueError(f"디자인의 비밀 값 이름 `{reserved[0]}` 는 실측이 스크립트와 프로그램에 넘기는 이름이다 — 디자인에서 "
                          "그 비밀 값의 이름을 바꾼다")
     if desktop and (clash := sorted(({x["env"].upper() for x in inputs} | {n["env"].upper() for _, n in
@@ -180,6 +186,12 @@ def checked(value, spec: dict, path: Path) -> dict:
         listen = listened(common, bool(value.get("clips")), inputs)
     watch = watched_plan(value.get("watch"), bool(value.get("clips")), {e["id"] for e in episodes})
     evaluations(episodes, value["episodes"], watch, listen)
+    if ad_inspections(o):
+        if [e["id"] for e in episodes if e["id"] in AD_SCENARIOS] != AD_SCENARIOS:
+            raise ValueError("M10 검수 순서를 확인하세요 — " + ", ".join(AD_SCENARIOS))
+        for e in episodes:
+            if e["id"] in AD_SCENARIOS and not e.get("evaluation", {}).get("inspection"):
+                raise ValueError(f"{e['id']}: 실측 후 검사 전에 M10에 검수 결과를 반환하려면 evaluation.inspection=ad가 필요합니다")
     return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
@@ -197,7 +209,7 @@ def evaluations(episodes, declared, watch, listen):
             earlier.add(eid)
             continue
         rule = source.get("evaluation", {})
-        if not isinstance(rule, dict) or set(rule) - {"target", "gate", "criteria", "min_score", "retry"}:
+        if not isinstance(rule, dict) or set(rule) - {"target", "gate", "criteria", "min_score", "retry", "inspection"}:
             raise ValueError(f"{eid}: evaluation 설정이 올바르지 않습니다")
         target = rule.get("target", "video" if eid in videos else "metrics")
         if target not in ("metrics", "video", "audio", "video_audio", "image", "ui", "text"):
@@ -213,6 +225,9 @@ def evaluations(episodes, declared, watch, listen):
         gate = rule.get("gate", "metrics" if target == "metrics" else "ai")
         if gate not in (("metrics", "owner") if target == "metrics" else ("ai", "owner", "ai_owner")):
             raise ValueError(f"{eid}: 평가 대상과 통과 조건(gate)이 맞지 않습니다")
+        if "inspection" in rule and (rule["inspection"] != "ad" or target != "video" or gate == "owner"
+                                     or not watch.get("reference")):
+            raise ValueError(f"{eid}: 광고 회차 검수에는 inspection=ad, video, AI 평가와 watch.reference가 필요합니다")
         criteria = rule.get("criteria", [])
         if not isinstance(criteria, list) or len(criteria) > 12 or any(
                 not isinstance(c, str) or not c.strip() or len(c) > 300 for c in criteria):
@@ -408,3 +423,35 @@ def planned(path: Path, spec: dict, rev: str | None = None) -> dict:
         return checked(value, spec, path)
     except (TypeError, KeyError, AttributeError) as exc:   # a shape `checked` did not foresee is still a bad plan
         raise ValueError(f"`{PLAN}` 의 형식이 틀렸다 — {type(exc).__name__}: {exc}") from None
+
+
+def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = None) -> dict:
+    """`report.json` the script wrote, read against the plan: each metric's value and whether it passed, the input
+    the script says was wrong, and its notes, none of them showing a secret."""
+
+    try:
+        if not plain(out, stat.S_IFDIR) or not plain(out / "report.json"):   # never read through a link
+            raise FileNotFoundError("없거나, 링크이거나, 일반 파일이 아니다")
+        value = strict((out / "report.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, RecursionError) as exc:
+        return {"error": f"실측 명령이 `{{out}}/report.json` 을 쓰지 않았거나 JSON 이 아니다 — {masked(str(exc), hide)}"}
+    except OSError as exc:   # the disk, not the build: the owner's stop, never a counted failure
+        return {"io": f"실측 보고서를 읽지 못했다 ({type(exc).__name__}) — 디스크를 확인하고 [실측 시작]을 누른다"}
+    if not isinstance(value, dict):
+        return {"error": "`report.json` 은 metrics 를 담은 객체다"}
+    if "input_error" in value:   # in any shape: one that is not an input's is a failed report
+        return input_report(value["input_error"], plan, hide, MAX_TEXT, env)
+    got = value.get("metrics")
+    if not isinstance(got, dict):
+        return {"error": "`report.json` 에 metrics 객체가 필요합니다"}
+    rows = []
+    for m in plan["metrics"]:
+        v = got.get(m["id"])
+        # A truth value only against a truth value and a number only against a number: Python's `False == 0`
+        # would pass a metric the script could not observe and wrote as `false`.
+        number = isinstance(v, (int, float)) and isinstance(v, bool) == isinstance(m["pass"]["value"], bool) \
+            and (not isinstance(v, bool) or m["pass"]["op"] == "==") \
+            and label_of(v, hide) is None   # a value that is a secret is never shown as a measurement
+        ok = bool(number and OPS[m["pass"]["op"]](v, m["pass"]["value"]))
+        rows.append({**m, "value": v if number else None, "ok": ok})
+    return {"metrics": rows, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT]}

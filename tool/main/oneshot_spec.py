@@ -812,7 +812,6 @@ def resume(repo: str) -> dict:
             return oneshot_tell.take(repo, fixtures, contract=True, fixtures_only=True)
         if (stage := turn_stage(o)) not in (*RUNNING, *TURNS, *SHEETS, "review", "board"):   # a repair resumes
             raise HTTPException(409, f"`{o['stage']}` 단계는 다음 단계에서 이어진다")
-        # An edit turn that stopped: the sheet stands, the owner decides again. A board's stop likewise.
         if stage in SHEETS or stage == "board":
             return view(saved(repo, oneshot={"stopped": None}))
         if o["stage"] in RUNNING:
@@ -825,6 +824,7 @@ def resume(repo: str) -> dict:
                 return view(spec_of(repo))
             # The cap stopped it on a refused HEAD: the findings go to the build, the refusals counted afresh.
             o = saved(repo, oneshot={"stage": "build", "refused": 0, "fix": "review"})["oneshot"]
+        maintenance = o["stopped"].get("detail") if stage == "build" and o["stopped"]["reason"] == "maintenance" else None
         saved(repo, oneshot={"working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
-    oneshot_build.resume(repo)   # outside the lock, as after the approval
+    oneshot_build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
     return view(spec_of(repo))

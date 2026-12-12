@@ -81,19 +81,20 @@ def prepare(repo, path, settings):
         destination.chmod(0o600)
 
 
-def gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None, hide=None, log=None, stalled=None):
+def gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None, hide=None, log=None, stalled=None, service=None):
     """`idle` replaces `IDLE_SECONDS` for a child that is quiet while it works, such as an installer. The output
     and the cut reason show no value of `hide`, such as a secret in `env` (`common.masked`). `log` is a file the
     child's output is written to as it runs, kept after, with `<log>.times` saying when it grew; it is not masked:
     it belongs in a folder only a masking copy reads (`oneshot_kept.kept_from`). `stalled(pid)`, asked about once
-    a second with the child's pid, returns why to cut it, or empty."""
+    a second with the child's pid, returns why to cut it, or empty. A child waiting for a host service
+    is making progress when that service returns True."""
 
     code, out, cut = _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, argv=argv, idle=idle, log=log,
-                           stalled=stalled)
+                           stalled=stalled, service=service)
     return code, masked(out, hide), masked(cut, hide)
 
 
-def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None, log=None, stalled=None):
+def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None, log=None, stalled=None, service=None):
     budget = verification_budget.get()
     timeout = min(timeout, budget.left()) if budget else timeout
     if halt.is_set() or timeout <= 0:
@@ -103,7 +104,7 @@ def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=Non
         with open(log, "w+", encoding="utf-8", errors="replace") as output, open(log, "rb") as reader, \
                 open(f"{log}.times", "a", encoding="utf-8") as times:
             return _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader, gate_output.get(),
-                             direct=argv, idle=idle, times=times, stalled=stalled)
+                             direct=argv, idle=idle, times=times, stalled=stalled, service=service)
     scratch = os.environ.get("TEMP") if os.name == "nt" else None
     if seen := gate_output.get():
         # The child shares the capture handle's file position: reading through it would move where the
@@ -112,7 +113,7 @@ def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=Non
         try:
             with open(fd, "w+", encoding="utf-8", errors="replace") as output, open(name, "rb") as reader:
                 return _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader, seen,
-                                 direct=argv, idle=idle)
+                                 direct=argv, idle=idle, service=service)
         finally:
             try:
                 os.unlink(name)
@@ -120,11 +121,11 @@ def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=Non
                 pass   # ponytail: a background child still holding stdout keeps the file; TEMP collects it
     # A background setup child may inherit stdout; file capture never waits for its EOF.
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace", dir=scratch) as output:
-        return _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, direct=argv, idle=idle)
+        return _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, direct=argv, idle=idle, service=service)
 
 
 def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=None, seen=None, *, direct=None,
-              idle=None, times=None, stalled=None):
+              idle=None, times=None, stalled=None, service=None):
     """`gate`'s run into `output`; `seen` gets the last 4 KB of `reader` about once a second; `times` gets a line
     `HH:MM:SS <bytes>` each second `output` grew, and when the child ends or is cut.
     Python writes to a file in blocks: unbuffered, each test's mark reaches `output` as it passes."""
@@ -160,6 +161,8 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
                 break
             except subprocess.TimeoutExpired:
                 now = time.monotonic()
+                if service and not halt.is_set() and now < deadline and service():
+                    now = grew = time.monotonic()
                 if now - shown >= 1:
                     shown = now
                     if (now_size := os.fstat(output.fileno()).st_size) != size:
