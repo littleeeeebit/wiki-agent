@@ -67,6 +67,8 @@ def _rounds(repo: Path, ref: str, halt: threading.Event, repair, expect: str | N
     if expect and sha != expect:
         raise ValueError(f"`{ref}` 가 카드를 읽은 뒤 {expect[:7]} 에서 {sha[:7]} 로 움직였다 — 카드를 다시 읽고 눌러라")
     cfg = release.settings(repo, sha)
+    if "package" in cfg:
+        raise ValueError("프로젝트 자체 패키지 빌드는 배포 화면에서 '설치 파일 준비'를 사용하세요.")
     kit, android = release.tools(cfg), cfg.get("android")
     first = release.seed(repo, sha, cfg["version_source"])
     taken = release.git(repo, "tag", "--list").split()

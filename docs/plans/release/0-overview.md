@@ -304,6 +304,34 @@ is. The notes of the first Release that ships an APK say this
 | 7 | Oneshot writes `[release]` for Android | S8's README turn writes `[release]` and `[release.android]` for an Android app, keeping every other adapter table. The person chose, on 2026-11-20, to check the table with one real build before the first pull request, and to do Android first. | Done: `oneshot_pr.release_checked`, after the final gate. It reads the table as a press reads it at the gate's HEAD, holds `application_id` to the run's app, refuses a seed a declared kind cannot carry, and refuses a table for a kind the app lacks. It then builds the unsigned release APK once with the patch after the seed, so a build that keeps the source's version fails, from a fresh checkout of that HEAD, every command within a stop's reach (`release.checkout`, `release.build`), and checks it with `release.built_wrong`: versionName, versionCode, application ID, ABI and not debuggable. No key is made. A refusal sends the README turn back before the APK is frozen; that turn alone, not the pull request's text turn, may write the adapter (`oneshot_build.GRANTS`). The first real run on a oneshot-made app comes with the oneshot's live Android run (`docs/plans/oneshot/7-android.md`, 7g). |
 | 7b | Oneshot writes `[release.desktop]` | The same for a Windows app, once the oneshot's S8 ships its installer (`docs/plans/oneshot/9-kinds.md`, 9e6) | Done with oneshot 9e6b: a Tauri PC app's README turn writes `[release.desktop]`. `release_checked` builds each declared kind in its own clean checkout with the patch after the seed, the installer from the commit R3 approved, and checks the installer with `release_desktop.facts` and `built_wrong`. The installer that passes is the one the first pull request attaches. A table for a kind the app lacks is refused. A PC app on another stack writes no table and attaches no installer. The first real run comes with the oneshot's live PC run (9f). |
 
+## Sharing and project-owned packaging
+
+The card can copy the last stable GitHub release link even when the pinned
+adapter has no release table. In a managed Android and Windows project the
+default remains both builds. An explicit Windows-only press skips the Android
+toolchain, baseline and key. Windows installers are unsigned. The first
+managed APK creates a local key at no charge. Later APKs must preserve the
+certificate of the last published APK, even across Windows-only releases.
+
+`[release.package]` selects the existing Windows x64 and Android ARM64
+packaging procedure used by video-translate-overlay-2. It is exclusive with
+the managed kinds. Set `release.version_source` and provide `build`,
+`product_name`, `publisher`, `application_id`, `abi` and the public SHA-256
+`certificate` in the package table. Keep the signing key and passwords
+outside Git. The command runs only on an explicit preparation request, in a
+clean checkout with `RELEASE_REPO`, `RELEASE_PLATFORM` (windows, android or
+both), `RELEASE_VERSION` and an isolated short `CARGO_TARGET_DIR`.
+
+The committed version must be new. The packager writes the selected installers,
+`manifest.json`, `release-notes.md` and `SHA256SUMS.txt` under
+`artifacts/releases/<version>`. The server compares the files with the source,
+the previous installers and the configured identities. The card shows the
+candidate folder, checksums and committed notes. A prepared candidate has
+no remote writes and startup recovery skips it. Only approval of the current
+candidate for the same main commit enables upload of those bytes. The command's
+output stays out of repair tasks because packaging can use signing credentials.
+Apple artifacts remain on the project's separate workflow.
+
 ## What this does not do
 
 - It does not publish to a store (Play Store, Microsoft Store), and it does

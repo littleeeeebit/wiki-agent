@@ -107,6 +107,10 @@ def git(path: Path, *args: str, timeout: float = 120) -> str:
 
 # -- What a commit declares ----------------------------------------------------------------------
 
+class NoReleaseSettings(ValueError):
+    """The project has not opted into managed builds. Published releases can still be shared."""
+
+
 def settings(repo: Path, sha: str) -> dict:
     """The `[release]` table of `.wiki/adapter.toml` as the pinned commit has it, never as the checkout does."""
 
@@ -114,9 +118,21 @@ def settings(repo: Path, sha: str) -> dict:
         table = tomllib.loads(git(repo, "show", f"{sha}:.wiki/adapter.toml")).get("release")
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"`.wiki/adapter.toml` 을 읽지 못했다 — {exc}") from exc
+    if table is None:
+        raise NoReleaseSettings(f"{sha[:12]} 의 `.wiki/adapter.toml` 에 `[release]` 표가 없다")
     if not isinstance(table, dict):
-        raise ValueError(f"{sha[:12]} 의 `.wiki/adapter.toml` 에 `[release]` 표가 없다")
+        raise ValueError("`.wiki/adapter.toml` 의 release 값은 표여야 한다")
     kinds = {kind: table[kind] for kind in KINDS if kind in table}   # each declared kind ships in every release
+    if "package" in table:
+        package = table["package"]
+        fields = ("build", "product_name", "publisher", "application_id", "abi", "certificate")
+        if kinds or not _text(table.get("version_source")) or not isinstance(package, dict) or not all(
+                _text(package.get(k)) for k in fields):
+            raise ValueError("[release.package] 설정을 확인하세요. 일반 빌드 설정과 함께 쓸 수 없습니다.")
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+", package["product_name"]) or not re.fullmatch(
+                r"[0-9a-f]{64}", package["certificate"]):
+            raise ValueError("[release.package] 제품 이름 또는 Android 인증서 SHA-256이 올바르지 않습니다.")
+        return {"version_source": table["version_source"], "package": package}
     if not kinds:
         raise ValueError("`[release.android]` 도 `[release.desktop]` 도 없다 — 무엇을 빌드할지 정하지 않았다")
     wrong = [k for k in ("version_source",) if not _text(table.get(k))] + \

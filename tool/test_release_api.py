@@ -87,19 +87,49 @@ def test_a_choice_android_cannot_carry_leaves_the_others_and_a_lost_tag_counts_n
     assert card["last"] == "v1.999.0" and card["ahead"] is None   # unknown, never the whole history
 
 
-def test_a_repository_without_a_release_table_shows_why(project, monkeypatch):
-    client, *_ = project
+def test_a_project_without_managed_builds_can_share_its_last_release(project, monkeypatch):
+    client, fake, first = project
 
     def missing(repo, sha):
-        raise ValueError("`.wiki/adapter.toml` 에 `[release]` 표가 없다")
+        raise release.NoReleaseSettings()
 
     monkeypatch.setattr(release, "settings", missing)
+    monkeypatch.setattr(release, "seed", lambda *args: pytest.fail("read a build version"))
+    fake.add("v0.1.11", prerelease=True)
     card = client.get("/api/release/app").json()
-    assert "[release]" in card["error"] and card["press"]["state"] == "none"
+    assert card["unconfigured"] and card["last"] is None and "versions" not in card
+    assert "guide" not in card and "error" not in card
+    fake.add("v0.1.10", target=first)
+    card = client.get("/api/release/app").json()
+    assert card["last"] == "v0.1.10" and card["ahead"] == 2
+    assert card["unconfigured"] and card["press"]["state"] == "none"
+    assert all(method == "GET" for method, *_ in fake.calls)
+
+
+def test_an_unknown_project_cannot_read_or_stop_a_build(project):
+    client, *_ = project
     assert client.get("/api/release/elsewhere").status_code == 404
     release_api._runs["elsewhere"] = {"state": "failed", "rev": 1, "left": ["C:/kept"]}   # an unresolved project's
     gone = client.post("/api/release/elsewhere/stop", params={"run_id": "x"})
     assert gone.status_code == 404 and "C:/kept" not in gone.text
+
+
+def test_source_version_and_approval_are_bound_to_the_package_on_main(project, monkeypatch):
+    client, fake, _ = project
+    monkeypatch.setattr(release, "settings", lambda *_: {"version_source": "package.json", "package": {}})
+    card = client.get("/api/release/app").json()
+    assert card["package"] == "0.1.0" and not card["unavailable"] and "versions" not in card
+    args = {"remote": card["remote"], "sha": card["sha"], "version": card["package"]}
+    assert client.post("/api/release/app/prepare", params={**args, "platform": "other"}).status_code == 400
+    assert client.post("/api/release/app/approve", params={**args, "attempt": "../x"}).status_code == 400
+    rp.reserve(card["remote"], {**args, "repo": str(release_api.channels.repo_for("app")), "id": "a"*24,
+        "state": "prepared", "platform": "windows", "tag": "v0.1.0", "notes": "notes",
+        "manifest": [{"name": "setup.exe", "path": "private", "size": 7, "sha256": "1"*64}]})
+    reviewed = client.get("/api/release/app").json()["candidate"]
+    assert reviewed["notes"] == "notes" and "path" not in reviewed["files"][0]
+    fake.add("v0.1.0")
+    card = client.get("/api/release/app").json()
+    assert card["unavailable"] and "candidate" not in card
 
 
 def ended(client):
@@ -287,7 +317,7 @@ def test_every_change_of_a_run_carries_a_later_rev_so_an_older_answer_never_wins
 
 def test_every_server_lifespan_has_a_name_of_its_own(project, monkeypatch):
     client, *_ = project
-    monkeypatch.setattr(release_api.release_publish, "recover", lambda: [])
+    monkeypatch.setattr(release_api.release_publish, "recover", lambda halt: [])
     seen = set()
     for _ in range(3):
         release_api.recover()   # the next lifespan: its snapshots name another server, so the card starts over
@@ -331,9 +361,10 @@ def test_the_card_says_when_its_reading_began_apart_from_the_run_it_carries(proj
 
 def test_a_new_server_lifespan_gets_its_own_whole_shutdown_wait(project, monkeypatch):
     client, *_ = project
-    monkeypatch.setattr(rp, "recover", lambda: [])
+    monkeypatch.setattr(rp, "recover", lambda halt: [])
     release_api._deadline.append(0.0)   # an earlier lifespan in this process spent its wait long ago
     release_api.recover()   # the lifespan's start, once it owns the server
+    release_api._sweep[0]["thread"].join(5)
     building, cleaned = threading.Event(), threading.Event()
 
     def rehearse(repo, ref, halt, repair=None, expect=None):
@@ -344,7 +375,7 @@ def test_a_new_server_lifespan_gets_its_own_whole_shutdown_wait(project, monkeyp
         raise release.Stopped("멈춤")
 
     monkeypatch.setattr(release_api.release_rehearsal, "rehearse", rehearse)
-    client.post("/api/release/app/rehearse")
+    assert client.post("/api/release/app/rehearse").status_code == 200
     assert building.wait(5)
     release_api.close_all()
     assert cleaned.is_set()   # waited for, not cut off by the old deadline

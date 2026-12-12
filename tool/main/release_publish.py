@@ -208,7 +208,7 @@ def previous_installer(repo: str, listed: list[dict], into: Path) -> dict | None
 
 
 def publish(repo: Path, shown: str, bump: str | None, halt: threading.Event | None = None,
-            repair=None, remote: str | None = None, expect: str | None = None) -> dict:
+            repair=None, remote: str | None = None, expect: str | None = None, windows_only: bool = False) -> dict:
     """One press: pin, check the shown version, reserve, build, sign, verify, record the manifest, then
     `finish`. A refusal before the reservation writes nothing. `repair(repo, record)` starts the repair task of
     an attempt that ended `Repairable` and returns its ID. Without it, the attempt records only that it needs one.
@@ -225,7 +225,7 @@ def publish(repo: Path, shown: str, bump: str | None, halt: threading.Event | No
         raise ValueError(f"{name} 의 배포 {running['tag']} 가 아직 진행 중이다 — 끝난 뒤 다시 누른다")
     attempt = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
     with working(name, attempt):   # from before the reservation, so no `recover` can take it from this worker
-        done = _pressed(repo, name, attempt, shown, bump, len(book["attempts"]), halt, expect)
+        done = _pressed(repo, name, attempt, shown, bump, len(book["attempts"]), halt, expect, windows_only)
     return repaired(done, repair, halt) if done.get("repair") else done
 
 
@@ -250,13 +250,19 @@ def repaired(record: dict, repair, halt: threading.Event) -> dict:
 
 
 def _pressed(repo: Path, name: str, attempt: str, shown: str, bump: str | None, seen: int,
-             halt: threading.Event, expect: str | None = None) -> dict:
+             halt: threading.Event, expect: str | None = None, windows_only: bool = False) -> dict:
     repo_slug = gh.slug(name)
     sha = release.pin(repo)
     if expect and sha != expect:
         raise ValueError(f"`main` 이 카드를 읽은 뒤 {expect[:7]} 에서 {sha[:7]} 로 움직였다 — 카드를 다시 읽고 눌러라")
     _go(halt)
     cfg = release.settings(repo, sha)
+    if "package" in cfg:
+        raise ValueError("설치 파일과 변경 내역을 먼저 확인하고 승인해야 합니다.")
+    if windows_only:
+        if "desktop" not in cfg:
+            raise ValueError("Windows 빌드 설정이 없습니다.")
+        cfg = {"desktop": cfg["desktop"], "version_source": cfg["version_source"]}
     kit = release.tools(cfg)
     first = release.seed(repo, sha, cfg["version_source"])
     listed = _tried(lambda: gh.releases(repo_slug), halt)
@@ -421,6 +427,10 @@ def _mismatch(repo: str, record: dict, held: dict) -> str | None:
         return f"태그 {record['tag']} 가 {str(at)[:12]} 를 가리킨다 — 고정한 {record['sha'][:12]} 가 아니다"
     if not _complete(held, record["manifest"]):
         return "릴리스의 파일이 manifest 와 다르다"
+    if record.get("approved"):
+        expected = f"{record['notes']}\n\n<!-- {MARK} {record['id']} -->"
+        if (held.get("body") or "").replace("\r\n", "\n") != expected or held.get("prerelease"):
+            return "승인한 변경 내역 또는 정식 릴리스 설정이 바뀌었습니다."
     return None
 
 

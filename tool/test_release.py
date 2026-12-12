@@ -49,6 +49,7 @@ def test_the_release_table_and_the_seed_are_read_from_the_pinned_commit_not_the_
 
 @pytest.mark.parametrize("table, refusal", [
     ("[slots]\n", "`[release]` 표가 없다"),
+    ("release = false\n", "표여야 한다"),
     ("[release]\nversion_source = 'a.json'\n", "무엇을 빌드할지 정하지 않았다"),
     ("[release]\nversion_source = 'a.json'\ndesktop = 'x'\n", "desktop"),
     ("[release]\nversion_source = ''\n[release.android]\nbuild = 'b'\nartifact = 'a'\napplication_id = 1\nabi = 'x'\n",
