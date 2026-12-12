@@ -152,13 +152,14 @@ it, `lint` raises it.
 | A stale claim | Fix the grounds and the branch. If it is meant to be injected and has no trigger, write one |
 | A `landmine` with no grounds | Name what it burned, or lower the severity |
 | A missing connection | Link them, or narrow the triggers if they should not ride together |
-| A contradiction (slots) | Below |
+| A contradiction (slots) | `모순(슬롯)` compares values for the same slot across project adapters. Leave expected project differences alone. This finding is informational and does not affect the exit status of `lint --check`. |
 
 ## A contradiction is not necessarily a fault
 
-`lint` raises only undeclared slot differences; declaring `conflicts_with`
-(`intended` or `unresolved`) is held in
-[Schema](SCHEMA.md#a-contradiction-is-not-necessarily-a-fault).
+For two hub pages that share a trigger, declare an `intended` or `unresolved`
+split with [`conflicts_with`](SCHEMA.md#a-contradiction-is-not-necessarily-a-fault).
+Lint suppresses the missing-link warning (`빠진 연결`) for that pair.
+The cross-adapter slot comparison still runs.
 
 ## What is not built
 

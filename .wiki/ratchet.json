@@ -103,8 +103,8 @@
     },
     "tool/lint.py": {
       "dup": 7,
-      "lines": 987,
-      "reason": "Registers the PowerShell catalogue check; its extraction and validation stay in shell_lint.py (powershell-version-resolver-and-install, two lines). Before that: Reports a tracked file under `eval/` that a run wrote — in a `results/` folder or a JSON named by a date or stamp — since `.gitignore` cannot catch a script that writes elsewhere, as `tool/eval/file_filter.py` did in #270 (`craft/results-stay-off-git`, PR #273). Before that: baseline at adoption"
+      "lines": 992,
+      "reason": "Five net lines for the document checks and validating page-declared hook paths before the existing guard reads them. A missing or out-of-tree script must identify its declaring page without parsing that target. Earlier increases registered the PowerShell catalogue check and tracked evaluation output check (#273)."
     },
     "tool/main/connect.py": {
       "dup": 0,

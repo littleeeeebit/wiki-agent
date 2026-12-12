@@ -24,14 +24,39 @@ before/after byte counts after dead-prose deletion.
 
 | Scope | Files | Before (B) | After (B) | Delta (B) |
 | --- | ---: | ---: | ---: | ---: |
-| Root `*.md` | 6 | 70,742 | 69,386 | -1,356 |
+| Root `*.md` | 6 | 70,742 | 69,758 | -984 |
 | `operator/` | 14 | 42,458 | 24,590 | -17,868 |
 | `craft/` | 17 | 70,506 | 37,706 | -32,800 |
 | `skills/` | 5 | 19,164 | 17,518 | -1,646 |
 | `docs/*.md` | 15 | 262,477 | 236,087 | -26,390 |
 | `tool/prompts/` | 76 | 333,024 | 329,385 | -3,639 |
 | `.omm/` | 224 | 89,055 | 89,055 | 0 |
-| Total | 357 | 887,426 | 803,727 | -83,699 |
+| Total | 357 | 887,426 | 804,099 | -83,327 |
+
+## Comparison with `40d53543`
+
+Match each inventory path to its Git blob size at the baseline and count
+UTF-8 bytes after editing. The scope totals include the Korean README, the
+shadow rubric and architecture metadata. The audit itself is excluded.
+
+- All 31 hub pages retained their parsed front matter, including triggers,
+  slots, links, repeat settings and enforcement declarations. Thirty rule
+  paragraphs are byte-identical. The idle-compaction rule dropped a repeated
+  explanation of how to change the window.
+- All 75 Markdown prompts retained their sets of substitution keys and
+  fenced examples. Renaming the completion fence, a front-end substitution
+  key or a runner field now fails the prompt contracts.
+- Running the 20 planted document cases against the baseline linter exposed
+  all 20 gaps. The clean Markdown fixture also covers code labels, fragments,
+  titles, literal examples and external URLs.
+- With two adapters and two unlinked pages sharing a trigger, `lint --check`
+  exited 1 without a declaration and 0 for either `intended` or `unresolved`.
+  All three runs printed the slot difference. See
+  `test_a_declared_conflict_is_not_a_missing_link` in `tool/test_lint.py`
+  and `test_gate_ignores_only_slot_differences` in `tool/test_wiki_health.py`.
+
+These comparisons cover deterministic contracts. Measuring how often a
+model follows each instruction belongs to the separate ablation experiment.
 
 ## Newly automated mechanical checks
 
@@ -59,15 +84,35 @@ before/after byte counts after dead-prose deletion.
 - Irreducible judgment call: rule, design rationale, or workflow trade-off
   requiring model/human judgment (kept concise in `Rule.` / prose).
 
+### How to read mixed entries
+
+The classifications below apply by claim within each file. A page can
+contain all three. The inventory names the subject of each claim group.
+Use the following key for repeated structures.
+
+| Where | Code or type restatement | Mechanically enforceable | Irreducible judgment |
+| --- | --- | --- | --- |
+| Hub pages | Hook internals, command scans, repeated rule summaries | Front matter, links, trigger syntax, slot references, repeat length, declared guards | Severity choice, trigger intent, exceptions, incident grounds and when to act |
+| Skills | Descriptions of steps already performed by tools | Named hook checks, literal output formats and relative document links | Order of human actions, interpreting results, choosing when to stop |
+| Root and operating guides | Implementation descriptions, component lists, test inventories and historical observations | Paths, schemas, token mappings and executable checks named in the tables | Ownership, setup choices, diagnosis, risk tolerance and acceptance decisions |
+| Runtime prompts | Narration of server internals | Substitution keys, block syntax, required fields and fixed protocol text | Selecting evidence, deciding what to ask and interpreting the user’s intent |
+| App structure | Observed behavior, architecture descriptions, diagrams and generated metadata | File and directory shape, reserved identifiers in node declarations | Maintainer constraints, concerns, follow-up work and interpretation of evidence |
+
+Remove repeated implementation narration from instructions. Preserve source
+examples that a producer must follow, operational references people need to
+run a check, and architecture data consumed by the app. Mechanical eligibility
+alone does not mean a new guard was installed. The automation table lists
+the checks introduced by this audit.
+
 ## Root `*.md` (6 files)
 
 | File | Before | After | Claim classification & action |
 | --- | ---: | ---: | --- |
-| `DESIGN.md` | 29,102 | 29,102 | Frontmatter tokens are mechanically enforceable and now pinned against `web/src/index.css` (`tool/test_prompt_contracts.py`); body holds irreducible UI rationale and screen-purpose choices (retained). |
+| `DESIGN.md` | 29,102 | 29,102 | Contract tests compare the light and dark palettes, map ladder, font families and base radius against `web/src/index.css`. The component list describes the app. Layout, spacing, type scale and screen purpose remain design guidance. |
 | `ENFORCEMENT.md` | 7,875 | 7,436 | Five-layer ladder, Layer 2 budget semantics, and zero-FP policy are irreducible judgment calls; removed dangling restatement and duplicated `two doors` table already in `SCHEMA.md`. |
-| `MAINTENANCE.md` | 9,506 | 8,713 | Event cadence and escalation triggers are irreducible judgment calls; removed verbatim duplicate `Grounds in the public copy` and `conflicts_with` prose already in `SCHEMA.md`. |
-| `README.md` | 8,999 | 8,999 | Human-facing Korean overview and install entry point (not shrunk). |
-| `SCHEMA.md` | 11,038 | 11,038 | Wiki scope/shape contract; `scope`, `severity`, `slots`, `enforce.pretooluse`, and `conflicts_with` invariants are now mechanically enforced in `wikilib.py` and `doc_lint.py`. |
+| `MAINTENANCE.md` | 9,506 | 9,014 | Judgment determines cadence, escalation and whether slot differences are expected. Cross-adapter comparisons are informational in `lint --check`. Documented that distinction and linked to the schema for page splits and withheld grounds. |
+| `README.md` | 8,999 | 8,999 | Product behavior is reference material. Local links are checked. Choosing an installation path and explaining the product to Korean readers require judgment. |
+| `SCHEMA.md` | 11,038 | 11,109 | Judgment determines ownership, severity and the reason for a split. Mechanical checks cover scope, severity, slots, script paths and conflict metadata. Clarified that a declared page pair suppresses the shared-trigger missing-link finding. |
 | `index.md` | 4,222 | 4,098 | `doc_lint.document_links` checks listing completeness. Added 10 missing pages and skills and removed redundant census and graph prose. |
 
 ## `operator/` (14 files)
@@ -239,11 +284,11 @@ and the four runner examples, including Android's `lint` and `apk`.
 
 ## `.omm/` (224 files: 112 `.md`, 96 `.yaml`, 15 `.mmd`, 1 `.json`)
 
-All `.omm/` artifacts are generated/maintained architecture views for the App
-Structure tab (`tool/omm_scan.py`, `tool/main/architecture.py`). Their prose
-summarizes observed code behavior and constraints (`code/type restatement` /
-UI architecture data); their path format, filenames, and Mermaid node IDs are
-now mechanically enforced by `tool/doc_lint.py::omm_structure`.
+The App structure tab reads these files through `tool/main/architecture.py`.
+Descriptions, context, diagrams and metadata record the implementation.
+Preserve the judgment in maintainer notes, constraints, concerns and tasks
+when refreshing generated fields. `doc_lint.omm_structure` checks directory
+segments, filenames and reserved IDs at the start of Mermaid node declarations.
 
 ### `.omm/` Markdown files (112 files)
 
