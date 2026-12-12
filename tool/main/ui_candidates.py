@@ -16,6 +16,7 @@ from common import worktree_home
 
 from . import refactor, specs, ui_actions, ui_improve, ui_refine
 from .query import ROOT, current_repo
+from .ui_concepts import CONCEPTS, concept_limits, concept_shape
 from .ui_verification import checked, local_repair, missing as missing, repair_text
 from .ui_mockups import LEGACY_BUILDER, bare_checkout as bare_checkout, mockup_blocks as mockup_blocks, shoot_mockups as shoot_mockups
 
@@ -46,7 +47,6 @@ DEPTHS = {
 OLD = {"restyle": "recompose", "full": "fresh"}   # a run recorded before the depths were renamed
 TOOLS = "Read,Glob,Grep,Edit,Write"
 SEARCH = "Read,Glob,Grep,WebSearch,WebFetch"   # the concept turn finds its references on the web
-CONCEPTS = 2
 MAX_LAUNCH_REPAIRS = 3
 MAX_KEPT_REPAIRS = 8
 MAX_STALLED_REPAIRS = 2
@@ -57,41 +57,6 @@ SIZES = {"1920": (1920, 1080), "375": (375, 812)}   # a reference page at PC and
 
 def depth_of(name: str) -> str:
     return OLD.get(name, name)
-
-
-def concept_shape(value, names: list[str], actions: list[dict] | None = None) -> dict:
-    """Each picked screen's purpose, what the depth holds, two different concepts, each with one or two original
-    reference pages (`http(s)` addresses the server opens), and, given the screens' `actions`, a mark for each."""
-
-    text = ui_improve._text
-    if not isinstance(value, dict):
-        raise ValueError("`ui-concepts` 는 객체다")
-    purposes = value.get("purposes")
-    said = {p.get("screen"): p.get("purpose") for p in purposes if isinstance(p, dict)} \
-        if isinstance(purposes, list) else {}
-    if set(said) != set(names):
-        raise ValueError("`purposes` 는 고른 화면 " + ", ".join(names) + " 마다 하나씩이다")
-    concepts = value.get("concepts")
-    if not isinstance(concepts, list) or len(concepts) != CONCEPTS or not all(isinstance(c, dict) for c in concepts):
-        raise ValueError(f"`concepts` 는 {CONCEPTS}개다")
-    out = []
-    for n, c in enumerate(concepts, 1):
-        refs = c.get("references")
-        if not isinstance(refs, list) or not 1 <= len(refs) <= 2 or not all(
-                isinstance(r, dict) and re.fullmatch(r"https?://\S+", str(r.get("url", ""))) for r in refs):
-            raise ValueError(f"{n}번째 컨셉의 `references` 는 http(s) 원본 주소 한두 개다")
-        out.append({"name": text(c.get("name"), f"{n}.name", 60), "label": text(c.get("label"), f"{n}.label", ui_improve.LABEL),
-                    "line": text(c.get("line"), f"{n}.line", 600), "pc": text(c.get("pc"), f"{n}.pc", 800),
-                    "phone": text(c.get("phone"), f"{n}.phone", 800),
-                    "references": [{"url": r["url"], "take": text(r.get("take"), f"{n}.take", 300)} for r in refs]})
-    if len({c["name"] for c in out}) != len(out):
-        raise ValueError("두 컨셉은 서로 다른 이름의 다른 구성이다")
-    hold = value.get("hold", "")
-    if not isinstance(hold, str) or len(hold) > 600:
-        raise ValueError("`hold` 는 600자 이하의 글이다 (fresh 에서는 비워 둔다)")
-    return {"purposes": [{"screen": s, "purpose": text(said[s], f"{s}.purpose", 300)} for s in names],
-            "hold": hold.strip(), "label": text(value.get("label"), "label", ui_improve.LABEL), "concepts": out,
-            **({} if actions is None else {"marks": ui_actions.marks_shape(value.get("marks", {}), actions)})}
 
 
 def candidate_shape(value, count: int, marks: dict | None = None) -> dict:
@@ -160,6 +125,7 @@ def verdicts(screens: list[dict]) -> str:
 
 
 def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
+    limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(screens)).items())
     return (f"Read {where(screens)}, and the source in this worktree. Depth `{depth}`: {DEPTHS[depth]}.\n\n"
             "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
             "depth holds, with its values — at `polish` the look (the palette, the type scale, the components), at "
@@ -191,7 +157,9 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
             '"...", "line": "the idea in one or two sentences", "pc": "the PC layout", "phone": "the phone layout", '
             '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}]"
             + (', "marks": {"<number>": "keep | hide | drop", one per action}}. ' if marked else "}. ")
-            + ui_improve.LABELLED + "\n")
+            + ui_improve.LABELLED + f"\nMaximum characters per string, including spaces: {limits}. "
+            "These are totals across all selected screens for each layout and hold. State shared rules once, "
+            "then only the differences per screen. Keep well below the limits. Check both concepts before returning.\n")
 
 
 def took(item: dict) -> str:
