@@ -278,6 +278,8 @@ def captured(browser, url: str, route: dict, width: int, picture: Path | None, r
                 errors.append(f"화면 주소가 응답하지 않았다 ({opened.status}) {opened.url[:200]}")
             if route.get("ready"):
                 readied(page, route, errors, start)
+            else:
+                page.wait_for_timeout(800)   # A loading placeholder can be stable for several frames.
             settled(page)
 
         load()
@@ -503,6 +505,8 @@ PROFILE_PROMPT = (
     "or the function the host calls, with sample values taken from the repository's tests. A page that talks to a "
     "desktop host usually falls back to HTTP in a browser: read its client before leaving it out. Leave a screen out "
     "only when no script can bring it up, and say why in `note`.\n\n"
+    "Even a direct route needs `ready` if it loads data asynchronously. Await the visible, usable controls "
+    "or populated content that confirms loading finished, not a timer or network silence.\n\n"
     "Each screen is shot on its own, in any order, on a freshly seeded app: a `ready` script must bring up "
     "everything its screen shows by itself, never rely on another screen's script having run, and must not create "
     "the same thing twice when it runs again. Data the seed lacks (a playlist, a summary, a key) is made by the "

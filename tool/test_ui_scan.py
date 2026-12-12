@@ -25,6 +25,27 @@ def survey(tmp_path, monkeypatch):
     return ui.Worker(repo, record), record
 
 
+def test_first_unscripted_shot_includes_delayed_save(tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    html = tmp_path / "index.html"
+    html.write_text("""<main>Loading</main><script>
+        setTimeout(() => document.querySelector('main').innerHTML =
+          '<button data-testid="save">Save</button>', 600)
+        </script>""", encoding="utf-8")
+    picture = tmp_path / "first.png"
+
+    def compare(page, load):
+        assert page.get_by_test_id("save").is_visible()
+        assert picture.read_bytes() == page.screenshot(full_page=True)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        kept, _, _ = ui.shoot(browser, html.as_uri(), {"path": ""}, 375, picture, compare)
+        assert kept["buttons"] == [["save", True]] and kept["text"] == ["Save"]
+        browser.close()
+
+
 @pytest.mark.parametrize("parallel", [False, True])
 def test_preview_publishes_before_detect_and_retries_only_the_failed_width(survey, monkeypatch, parallel):
     w, record = survey
@@ -68,10 +89,19 @@ def test_preview_publishes_before_detect_and_retries_only_the_failed_width(surve
     opened.clear()
     with patch.object(ui_steps, "current_repo", return_value=w.repo), patch.object(ui, "launch"):
         retry = ui_steps.repreview(w.rid, ui.Profile(**record["proposed"]))
+    with patch.object(ui, "captured", side_effect=refactor.Stop("ready", "missing")):
+        failed = ui_steps.previewed(w, retry)["previews"]["screens"][0]
+        assert failed["parts"]["375"] == {"fault": "missing"}
+        assert failed["pictures"] == {"1920": failed["picture"]}
     monkeypatch.setattr(ui, "detected", lambda *a, **kw: [])
     fixed = ui_steps.previewed(w, retry)
     assert opened == [("Home", 375)]
     assert all(not s["fault"] for s in fixed["previews"]["screens"])
+    home = fixed["previews"]["screens"][0]
+    home["parts"]["1920"].pop("done")
+    with patch.object(ui, "captured", side_effect=refactor.Stop("ready", "missing")):
+        failed = ui_steps.previewed(w, fixed)["previews"]["screens"][0]
+        assert "picture" not in failed and set(failed["pictures"]) == {"375"}
 
 
 def test_profile_reuse_requires_same_origin_base_and_success(survey):

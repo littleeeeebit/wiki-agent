@@ -24,6 +24,7 @@ SHOWN = 30   # a card's findings kept for the pick, Floor first
 def _publish(w, previews, card):
     parts = card["parts"]
     card["pictures"] = {width: p["picture"] for width, p in parts.items() if "picture" in p}
+    card.pop("picture", None)
     if picture := card["pictures"].get(str(ui_improve.SEEN[0])):
         card["picture"] = picture
     card["errors"] = list(dict.fromkeys(e for p in parts.values() for e in p.get("errors", [])))[:3]
@@ -45,8 +46,7 @@ def _batch(w, path, url, route, jobs, previews, card):
         for browser, width, picture in jobs:
             if w.halt.is_set():
                 raise refactor.Stop("cancelled")
-            part = card["parts"].setdefault(str(width), {})
-            part.pop("fault", None)
+            part = card["parts"][str(width)] = {}
             try:
                 _, errors, wide = pages.enter_context(ui_improve.captured(browser, url, route, width, picture))
             except Exception as exc:
@@ -97,7 +97,6 @@ def previewed(w: ui_improve.Worker, run: dict) -> dict:
                     picture = folder / f"{n}-{width}.png"
                     part = card["parts"].get(str(width), {})
                     if not part.get("done") or not picture.is_file():
-                        part.pop("done", None)
                         todo.append((width, picture))
                 if len(todo) == 2 and ui_scan.parallel():
                     if second is None:
