@@ -813,6 +813,9 @@ def test_a_capacity_wait_ends_on_halt_and_other_errors_pass_through(monkeypatch)
     # Another error is never sent twice.
     chat, sent = _busy_session([[("error", "프로세스가 닫혔다.")]], monkeypatch)
     assert [e.text for e in chat.say("x", threading.Event())] == ["프로세스가 닫혔다."] and len(sent) == 1
+    quota = ("done", "Individual quota reached. 429, try again later.", {"error": True, "quota_exhausted": True})
+    chat, sent = _busy_session([[quota]], monkeypatch)
+    assert list(chat.say("x", threading.Event()))[-1].meta["quota_exhausted"] and len(sent) == 1
 
 
 # What Codex 0.172's `exec` printed to a turn with no login (2026-12-03): its own retries as `error` events, then the

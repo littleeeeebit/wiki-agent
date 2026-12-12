@@ -42,7 +42,7 @@ RUBRIC = review_contract.RUBRIC
 
 # `review_models`: a repository's own reviewer `{model, effort}`, by its name; one without its own takes `review_model`.
 DEFAULTS = {"rounds": 12, "concurrent": 3, "review_model": "", "review_effort": "high", "auto_merge": False,
-            "review_models": {}}
+            "review_models": {}, "research_models": {}}
 MORE = 4        # rounds a `[계속]` past the cap adds, to that spec only
 POLL = 60.0     # seconds between reads of a pull request waiting to merge
 # Never `READ_TOOLS`: its `Bash` is on `--allowedTools`, runs unasked, and one
@@ -2666,14 +2666,27 @@ def settle(sid: str, body: Settle) -> dict:
     return specs.view(repo, specs.load(repo.name, sid))
 
 
+class ResearchModel(BaseModel):
+    model: str   # An explicit empty choice restores inheritance.
+    effort: str = ""
+
+    def checked(self) -> dict | None:
+        model = self.model.strip()
+        if not model:
+            return None
+        return query.requested(model, self.effort)
+
+
 class Resume(BaseModel):
     born: float | None = None
     note: str = ""
     limits: dict | None = None   # a recovery stop's research limits: seconds, calls, tokens
     cell: specs.Start | None = None
+    research_model: ResearchModel | None = None
 
 
-def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None, cell: specs.Start | None = None) -> dict:
+def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None, cell: specs.Start | None = None,
+            research_model: ResearchModel | None = None) -> dict:
     """`[계속]`, as the table says for each reason."""
 
     sid = spec["id"]
@@ -2681,17 +2694,27 @@ def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None, cell:
         why = Why((spec.get("stopped") or {}).get("reason"))
     except ValueError as exc:
         raise HTTPException(409, "멈춘 이유를 모른다") from exc
+    if research_model is not None and why is not Why.RECOVERY:
+        raise HTTPException(409, "반복 발견 재조사가 멈췄을 때만 리서치 모델을 변경할 수 있습니다")
     if why is Why.RECOVERY:
         from . import recovery
 
+        selected = research_model.checked() if research_model else None
         with specs._files:
             fresh = specs.load(repo.name, sid)
             if fresh is None or born(fresh) != born(spec):
                 raise HTTPException(410, "명세가 바뀌었다. 다시 선택하세요")
+            if fresh["state"] != "멈춤" or fresh.get("stopped") != spec.get("stopped"):
+                raise HTTPException(409, "멈춘 상태가 변경됐습니다. 다시 확인하세요")
             try:
                 fields = recovery.resumed(fresh, limits, note)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
+            if research_model is not None:
+                if not any(s["phase"] in ("required", "researching") for s in fields["recovery"].values()):
+                    raise HTTPException(409, "다시 실행할 재조사가 없습니다")
+                fields["research_model"] = selected
+                cell = None
             specs.update(repo.name, sid, **fields)
     if why is Why.WRONG_BASE:
         raise HTTPException(409, "이어 가지 않는다 — [받아들임] 이나 [다시 PR] 로 끝낸다")
@@ -2799,7 +2822,7 @@ def resume(sid: str, body: Resume) -> dict:
         raise HTTPException(410, "명세가 바뀌었다. 다시 선택하세요")
     if spec["state"] != "멈춤":
         raise HTTPException(409, "멈춘 명세만 잇는다")
-    return proceed(repo, spec, body.note.strip(), body.limits, body.cell)
+    return proceed(repo, spec, body.note.strip(), body.limits, body.cell, body.research_model)
 
 
 @router.post("/api/specs/{sid}/review")
@@ -3321,6 +3344,7 @@ class Settings(BaseModel):
     auto_merge: bool = False
     # Named: the model and effort are that repository's own, and the default for every other stays as it was.
     repo: str = ""
+    research_model: ResearchModel | None = None
 
 
 @router.get("/api/loop/settings")
@@ -3330,6 +3354,11 @@ def get_settings() -> dict:
 
 @router.post("/api/loop/settings")
 def set_settings(body: Settings) -> dict:
+    if body.research_model is not None:
+        if not (repo := body.repo.strip()):
+            raise HTTPException(400, "리서치 모델을 설정할 프로젝트를 선택하세요")
+        settings_file.saved(_file(), {}, deep={"research_models": {repo: body.research_model.checked()}})
+        return settings()
     if not 1 <= body.rounds <= 50 or not 1 <= body.concurrent <= 10:
         raise HTTPException(400, "라운드 상한은 1–50, 동시 실행은 1–10")
     model = body.review_model.strip()

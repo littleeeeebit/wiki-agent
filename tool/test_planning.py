@@ -52,8 +52,11 @@ class Host:
         if callable(reply):
             reply = reply(text, halt)
         said, web, tokens = reply if isinstance(reply, tuple) else (reply, True, USAGE)
-        if web:
-            yield Event("tool", "WebSearch · planner roles", {"tool": "WebSearch", **(web if isinstance(web, dict) else {})}, self.id)
+        if isinstance(web, list):
+            yield from web
+        elif web:
+            yield Event("tool", "WebSearch · planner roles", {"tool": "WebSearch", "web_success": web is True,
+                                                              **(web if isinstance(web, dict) else {})}, self.id)
         yield Event("tool", "Read · docs", {"tool": "Read"}, self.id)
         self.session_id = "cli-plan"
         yield Event("done", said, {"session_id": "cli-plan", "error": False,
