@@ -17,10 +17,11 @@ type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
   rule?: string; name?: string; where?: string; fix?: string; screen?: string; label?: string }
 type Route = { name: string; path: string; ready?: string; size?: [number, number] }
+type Capture = { done?: boolean; fault?: string; picture?: string }
 /** Each proposed screen shot before the pick, at PC and phone: its pictures and what the detector found there, or
  * the error its script or page met. */
 type Previews = { screens: { name: string; picture?: string; pictures?: Record<string, string>; fault?: string
-  parts?: Record<string, { done?: boolean; fault?: string; picture?: string }>
+  parts?: Record<string, Capture>
   errors?: string[]; findings?: Finding[] }[]; fault: string }
 type Profile = { command: string; seed?: string; routes: Route[]; note: string }
 export type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number>
@@ -28,6 +29,7 @@ export type Screen = Route & { shots: Record<string, string>; findings: Finding[
 // `at`: when each phase began; `history` and `pr`: the adopted candidate's task, as the apply stage shows it.
 export type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
   proposed?: Profile; previews?: Previews; profile?: Profile; screens?: Screen[]; reused_profile?: string
+  diagnosis?: Record<string, Record<string, Capture>>
   live?: { phase: string; since?: number; last?: string }; candidates?: Candidates; at?: Record<string, number>
   stale?: { tip: string; files: string[] }; task?: string; worktree?: string; pr?: number | null; reverting?: string
   history?: { ts: number; state: string }[]; role?: Choice; stopped?: { reason: string; detail: string } | null }
@@ -265,13 +267,37 @@ function ScreensStage({ run, t, working, onAct }: {
       { label: '비평 · 구성 판정과 할 수 있는 일 찾기', state: shooting ? 'wait' : 'now' },
       { label: '깊이 고르기', state: 'wait' }]
     const shown = names.map((n) => run.previews?.screens.find((s) => s.name === n))
-    const group: Shot[] = names.map((n, i) => ({ title: t(n), shots: shown[i]?.pictures ?? { [String(PC)]: shown[i]?.picture } }))
+    const group: Shot[] = names.map((n, i) => {
+      const shots = { ...(shown[i]?.pictures ?? { [String(PC)]: shown[i]?.picture }) }
+      for (const [w, part] of Object.entries(run.diagnosis?.[n] ?? {})) {
+        if (part.picture && (w === String(PC) || w === '375')) shots[w] = part.picture
+      }
+      return { title: t(n), shots }
+    })
     return <div className="grid gap-4 @3xl:grid-cols-2">
       <div className={card}><div className={heading}>진단 진행</div><div className="mt-2"><Progress rows={rows} /></div></div>
       <div className={card}><div className={heading}>진단 대상 ({names.length}개)</div>
-        <div className="mt-2 grid grid-cols-2 gap-3">{names.map((n, i) => <div key={n} className="min-w-0">
-          <div className="mb-1 truncate text-muted-foreground">{t(n)}</div>
-          <ShotButton group={group} index={i} width={PC} size={run.proposed?.routes.find((r) => r.name === n)?.size} /></div>)}</div></div>
+        <div className="mt-2 grid grid-cols-2 gap-3">{names.map((n, i) => {
+          const size = run.proposed?.routes.find((r) => r.name === n)?.size
+          const parts = Object.entries(run.diagnosis?.[n] ?? {})
+          const total = size ? 1 : 8
+          const done = parts.filter(([, p]) => p.done).length
+          const fault = parts.find(([, p]) => p.fault)
+          const active = parts.find(([, p]) => !p.done && !p.fault)
+          const status = done === total || !shooting ? '촬영 및 검사 완료'
+            : active && run.state === 'running' ? `${size?.[0] ?? active[0]}px · ${active[1].picture ? '자동 검사 중' : '촬영 중'}`
+            : parts.length ? '진단 중단' : '본 진단 대기'
+          return <div key={n} className="min-w-0 space-y-1">
+            <div className="truncate text-muted-foreground">{t(n)}</div>
+            <ShotButton group={group} index={i} width={PC} size={size}>
+              {shown[i]?.fault ? '미리보기 실패' : '촬영 대기'}
+            </ShotButton>
+            {fault ? <ProblemNote className="text-destructive"
+              problems={[`${size?.[0] ?? fault[0]}px · ${fault[1].picture ? '자동 검사 실패' : '촬영 실패'} — ${fault[1].fault}`]} />
+              : !parts.length && shown[i]?.fault ? <ProblemNote className="text-destructive" problems={[shown[i].fault]} />
+              : <p className="text-faint">{status}{shooting && parts.length > 0 && ` · ${done}/${total}`}</p>}
+          </div>
+        })}</div></div>
     </div>
   }
   // Finding the screens: the commit, the model's proposal, then each proposed screen shot as it is.
@@ -317,6 +343,16 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   const formed = !!command.trim() && parsed.length > 0 && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
   const profile = { command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note }
   const shown = (name: string) => previews?.screens.find((s) => s.name === name)
+  const changed = profile.command !== proposed.command || parsed.length !== proposed.routes.length ||
+    parsed.some((r, i) => {
+      const old = proposed.routes[i]
+      return r.name !== old.name || r.path !== old.path || r.ready !== old.ready || String(r.size) !== String(old.size)
+    })
+  const blocked = screens.some((n) => {
+    const card = shown(n)
+    const widths = proposed.routes.find((r) => r.name === n)?.size ? [PC] : [PC, 375]
+    return card?.fault || widths.some((w) => !card?.parts?.[w]?.done || !card.pictures?.[w])
+  })
   const preview = run.phase === 'preview'
   const stopped = run.state === 'stopped'
   const incomplete = previews?.screens.some((s) => s.fault)
@@ -340,7 +376,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
     <div className="flex flex-wrap items-center gap-3"><RatioSeg width={width} setWidth={setWidth} />
       {preview ? <span role="status" className="text-faint">{stopped ? '멈춤' : '촬영 및 자동 검사 중'} · 미리 선택할 수 있습니다</span>
         : checked && <span className="text-faint">Impeccable 자동 검사 많은 순</span>}
-      {!preview && incomplete && <Btn disabled={working} onClick={() => onShoot(proposed)}>실패한 화면 크기만 다시 검사</Btn>}</div>
+      {!preview && incomplete && !changed && <Btn disabled={working} onClick={() => onShoot(proposed)}>실패한 화면 크기만 다시 검사</Btn>}</div>
     <div role="group" aria-label="고칠 화면" className="grid gap-4 @2xl:grid-cols-2">
       {listed.map((r, i) => {
         const p = shown(r.name)
@@ -377,7 +413,9 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
     {!preview && !previews?.fault && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
       <span className="min-w-0 flex-1 text-muted-foreground">{screens.length
         ? `${screens.length}개 선택 · ${screens.map(t).join(', ')}` : '고칠 화면을 하나 이상 고른다'}</span>
-      <Btn tone="primary" disabled={working || !formed || !screens.length}
+      {changed ? <span className="text-wait">수정한 명령과 목록으로 다시 찍어 주세요.</span>
+        : blocked && <span className="text-wait">미완료 화면을 다시 검사하거나 선택에서 빼 주세요.</span>}
+      <Btn tone="primary" disabled={working || !formed || !screens.length || changed || blocked}
         onClick={() => onConfirm({ ...profile, screens })}>선택한 {screens.length}개 진단 →</Btn>
     </div>}
     {!preview && <details open={fixing} onToggle={(e) => setFixing(e.currentTarget.open)} className={card}>
@@ -397,7 +435,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-secondary p-2 font-mono text-[11.5px]">{s}</pre>
       </div>)}
       <p className="mt-2 text-faint">{proposed.seed
-        ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</> : '채울 데이터 파일이 없다 — 빈 상태로 찍힌다'}</p>
+        ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</> : '별도 데이터 파일 없이 앱을 실행한다'}</p>
       {proposed.note && <p className="mt-2 text-wait">{t(proposed.note)}</p>}
       <Btn tone={previews?.fault ? 'primary' : 'plain'} className="mt-3" disabled={working || !formed}
         onClick={() => onShoot(profile)}>이 명령과 목록으로 다시 찍기</Btn>

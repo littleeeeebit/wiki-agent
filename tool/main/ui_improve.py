@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -11,7 +12,6 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections import Counter
 from pathlib import Path, PureWindowsPath
 
 from fastapi import APIRouter, HTTPException
@@ -24,6 +24,8 @@ from common.paths import RAW
 from . import oneshot_look, refactor, refactor_api, refactor_survey, specs, ui_scan
 from . import runtime as runtime
 from .query import ROOT, _lock, current_repo
+from .ui_capture import (ATTRS as ATTRS, DRAWN as DRAWN, KEPT as KEPT, KINDS as KINDS, captured, counts,
+                         diagnostic, lost as lost, readied as readied)
 from .ui_scan import settled as settled
 from .ui_verification import Shots as Shots
 from .ui_worker import Worker as Worker
@@ -40,7 +42,6 @@ MAX_IMAGES = 24
 MAX_ROUTES = 12
 READY = 2000   # a route's `ready` script: a few clicks or one call, never a test of its own
 READY_MS = oneshot_look.PAGE_MS   # and how long it may take
-DRAWN = {"image": "그림", "stylesheet": "스타일", "script": "스크립트", "font": "글꼴"}   # what a page needs to look right
 TIERS = ("floor", "reflex", "finish")
 IMPECCABLE = "impeccable@4.13.1"   # pinned: a new rule set would move every finding between two runs
 DETECT_SECONDS = 180
@@ -73,8 +74,26 @@ def folder_of(repo: str, rid: str) -> Path:
     return RUNS / repo / rid
 
 
+def _preview_status(run):
+    # Older captures marked HTTP error documents done. Expose them through the usual retry path.
+    for card in ((run or {}).get("previews") or {}).get("screens", []):
+        for part in card.get("parts", {}).values():
+            errors = part.get("errors", [])
+            for error in [*errors, *(f["what"] for f in part.get("findings", []) if f.get("source") == "page")]:
+                if error.startswith("화면 주소가 응답하지 않았다 ("):
+                    part.pop("done", None)
+                    part["fault"] = card["fault"] = diagnostic(error)
+        if not card.get("fault"):
+            for error in card.get("errors", []):
+                if error.startswith("화면 주소가 응답하지 않았다 ("):
+                    card["fault"] = diagnostic(error)
+                    for part in card.get("parts", {}).values():
+                        part.pop("done", None)
+    return run
+
+
 def load(repo: str, rid: str) -> dict | None:
-    return refactor.load(repo, rid, RUNS)
+    return _preview_status(refactor.load(repo, rid, RUNS))
 
 
 def update(repo: str, rid: str, **fields) -> dict:
@@ -87,7 +106,7 @@ def update(repo: str, rid: str, **fields) -> dict:
 
 
 def listing(repo: str) -> list[dict]:
-    return refactor.listing(repo, RUNS)
+    return [_preview_status(run) for run in refactor.listing(repo, RUNS)]
 
 
 # -- Shapes --------------------------------------------------------------------
@@ -157,85 +176,6 @@ def merged(found: list[dict]) -> list[dict]:
     return sorted(by.values(), key=lambda f: (TIERS.index(f["tier"]), f["source"], f["what"]))
 
 
-# -- The page ------------------------------------------------------------------
-
-# What a candidate must keep (plan: "Kept check"): every element a script or a test reads, as `[key, filled]`.
-# The key is what finds it — an href, a name, an id, a test id, else its place among its kind — and `filled` is
-# whether its value or text is there. Wording may change; an element gone, or emptied, is lost. Hidden elements
-# count too: a menu folded on a phone is still the page's. `text` is the visible lines, counted, never compared.
-ATTRS = {"testid": "data-testid", "name": "name", "href": "href", "label": "aria-label", "id": "id",
-         "title": "title", "placeholder": "placeholder"}   # a control's keys besides its text
-KEPT = """() => {
-  const all = s => [...document.querySelectorAll(s)];
-  const said = e => (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\\s+/g, ' ').trim();
-  const key = (e, i, ...own) => own.find(Boolean) || e.id || '#' + (i + 1);
-  const lines = (document.body ? document.body.innerText : '').split('\\n').map(l => l.trim()).filter(Boolean);
-  return {
-    links: all('a[href]').map(a => [a.getAttribute('href'), !!said(a)]),
-    fields: all('input, select, textarea').map((e, i) => [key(e, i, e.name), !!e.value]),
-    buttons: all('button, [role=button], input[type=submit]').map((e, i) =>
-      [key(e, i, e.getAttribute('data-testid'), e.name), !!said(e)]),
-    testids: all('[data-testid]').map(e => [e.getAttribute('data-testid'), !!said(e)]),
-    headings: all('h1, h2, h3, h4, h5, h6').map((e, i) => [key(e, i), !!said(e)]),
-    text: [...new Set(lines)].slice(0, 2000),
-    elements: all(CONTROLS).map(e => [[...ATTRS.map(([k, a]) => [k, e.getAttribute(a)]),
-        ['text', (e.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80)]].filter(([, v]) => v)
-        .map(([k, v]) => k + ':' + v), !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'])
-      .filter(([keys]) => keys.length),
-  };
-}""".replace("CONTROLS", repr("a[href], button, [role=button], [role=link], [role=tab], [role=menuitem], "
-                              "[role=switch], [role=checkbox], input, select, textarea, summary, [data-testid]")) \
-    .replace("ATTRS", repr([list(pair) for pair in ATTRS.items()]))
-# `elements`: each control's keys, never its place (`ui_actions`), and whether it shows.
-KINDS = {"links": "링크", "fields": "입력칸", "buttons": "버튼", "testids": "테스트 id", "headings": "제목"}
-
-
-def counts(record: dict) -> dict[str, int]:
-    """What the card shows of a kept record: how many of each kind, and of the visible lines."""
-
-    return {k: len(record.get(k, [])) for k in (*KINDS, "text")}
-
-
-def lost(before: dict, after: dict) -> list[str]:
-    """What `after` lost of `before`'s kept record: an element gone, or one whose value or text went empty."""
-
-    out = []
-    for kind, label in KINDS.items():
-        had, has = Counter(k for k, _ in before.get(kind, [])), Counter(k for k, _ in after.get(kind, []))
-        full = Counter(k for k, f in before.get(kind, []) if f)
-        still = Counter(k for k, f in after.get(kind, []) if f)
-        out += [f"{label} `{k}` 이(가) 사라졌다" for k in had if has[k] < had[k]]
-        out += [f"{label} `{k}` 이(가) 비었다" for k in full if has[k] >= had[k] and still[k] < full[k]]
-    return out
-
-
-def readied(page, route: dict, errors=(), start: int = 0) -> None:
-    """The route's `ready` script run in `page`, within `READY_MS` as every other wait of a shot is. It is started,
-    not awaited in the page: a script that never yields would hold `evaluate` itself, and with it the page, the app
-    and the worktree past a stop. The deadline is the driver's, outside the page; the caller closes the page."""
-
-    from playwright.sync_api import TimeoutError as Late
-
-    def failed(why: str) -> refactor.Stop:
-        # Read the live list here: ready scripts can emit errors while their completion is awaited.
-        context = "\n".join(oneshot_look.excerpt(e, 400) for e in list(dict.fromkeys(errors[start:]))[:5])
-        return refactor.Stop("ready", f"화면 `{route['name']}` 의 준비 단계가 실패했다 — {why[:300]}"
-                             + ("\n" + context if context else ""))
-
-    try:
-        page.evaluate(f"""() => {{ window.__uiReady = null; setTimeout(() => (async () => {{\n{route['ready']}\n}})()
-            .then(() => {{ window.__uiReady = true }}, (e) => {{ window.__uiReady = String(e && e.message || e) }}),
-            0) }}""")
-        page.wait_for_function("() => window.__uiReady !== null", timeout=READY_MS)
-        outcome = page.evaluate("() => window.__uiReady")
-    except Late as exc:
-        raise failed(f"{READY_MS // 1000}초 안에 끝나지 않았다") from exc
-    except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error, a script that does not parse too
-        raise failed(str(exc).splitlines()[0]) from exc
-    if outcome is not True:   # an error's message is a string, whatever it says
-        raise failed(str(outcome))
-
-
 def picked(run: dict) -> list[str]:
     """The screens picked to improve, in the order picked; a run from before several could be picked has `screen`."""
 
@@ -247,55 +187,6 @@ def viewport(route: dict, width: int) -> tuple[int, int]:
     """Host window dimensions, or the PC/phone viewport for this width."""
 
     return tuple(route["size"]) if route.get("size") else (width, PHONE_HEIGHT if width < 768 else HEIGHT)
-
-
-@contextlib.contextmanager
-def captured(browser, url: str, route: dict, width: int, picture: Path | None, reach=None):
-    """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
-    errors, whether it overflows sideways. A script that throws stops the run: the screen would be shot as
-    something else. `reach(page, load)` (`ui_actions.reacher`) adds the record's `reached`, after the shot."""
-
-    errors: list[str] = []
-    # The PC and phone shots, and a host-sized window's one shot, keep their element boxes for a right-click.
-    seen = width in SEEN or bool(route.get("size"))
-    width, height = viewport(route, width)
-    page = browser.new_page(viewport={"width": width, "height": height})
-    try:
-        # The browser echoes every 4xx as a console error with no address, an API's "none yet" 404 included; what
-        # the page could not draw is recorded from the response instead, with its address.
-        page.on("console", lambda m: m.type == "error" and not m.text.startswith("Failed to load resource")
-                and errors.append(f"콘솔 오류 {m.text[:200]}"))
-        page.on("response", lambda r: r.status >= 400 and r.request.resource_type in DRAWN
-                and errors.append(f"{DRAWN[r.request.resource_type]}을 불러오지 못했다 ({r.status}) {r.url[:200]}"))
-        # One that got no answer at all (a refused connection, a name that does not resolve) has no response.
-        page.on("requestfailed", lambda r: r.resource_type in DRAWN
-                and errors.append(f"{DRAWN[r.resource_type]}을 불러오지 못했다 ({r.failure}) {r.url[:200]}"))
-        page.on("pageerror", lambda e: errors.append(f"페이지 오류 {str(e)[:200]}"))
-        def load() -> None:
-            start = len(errors)
-            opened = page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
-            if opened is not None and opened.status >= 400:   # the screen itself: `goto` does not throw on a 404
-                errors.append(f"화면 주소가 응답하지 않았다 ({opened.status}) {opened.url[:200]}")
-            if route.get("ready"):
-                readied(page, route, errors, start)
-            else:
-                page.wait_for_timeout(800)   # A loading placeholder can be stable for several frames.
-            settled(page)
-
-        load()
-        if picture is not None:
-            page.screenshot(path=str(picture), full_page=not route.get("size"))   # a host's window does not scroll
-        kept = page.evaluate(KEPT)
-        wide = page.evaluate("document.documentElement.scrollWidth") > width
-        yield kept, errors, wide
-        if seen and picture is not None:
-            from . import ui_refine
-
-            ui_refine.boxed(page, picture)
-        if reach:
-            kept["reached"] = reach(page, load)
-    finally:
-        page.close()
 
 
 def shoot(browser, url: str, route: dict, width: int, picture: Path | None, reach=None) -> tuple[dict, list[str], bool]:
@@ -360,10 +251,10 @@ def detected(where: Path, port: int, width: int,
     except ValueError:
         found = None
     if not isinstance(found, list) or (done.returncode == 2 and not found) or not all(isinstance(f, dict) for f in found):
-        raise refactor.Stop("detect", f"Impeccable 검사가 실패했다 ({done.returncode}) — {(done.stderr or done.stdout)[-400:]}")
+        raise refactor.Stop("detect", f"Impeccable 검사가 실패했다 ({done.returncode}) — {diagnostic(done.stderr or done.stdout)[-400:]}")
     return [{"source": "detect", "tier": tier(f.get("antipattern", ""), f.get("severity", "")),
-             "rule": f.get("antipattern", ""), "name": f.get("name", ""), "what": f.get("description", ""),
-             "where": f.get("snippet", ""), "widths": [width]} for f in found]
+             "rule": f.get("antipattern", ""), "name": f.get("name", ""), "what": diagnostic(f.get("description") or ""),
+             "where": diagnostic(f.get("snippet") or ""), "widths": [width]} for f in found]
 
 
 # -- The phases ----------------------------------------------------------------
@@ -542,7 +433,8 @@ def profiled(w: Worker, run: dict) -> dict:
                     or old.get("preview_base") != run["base"]):
                 continue
             previews = old.get("previews") or {}
-            if previews.get("fault") or not any(s.get("pictures") for s in previews.get("screens", [])):
+            cards = previews.get("screens", [])
+            if previews.get("fault") or not cards or any(s.get("fault") or not s.get("pictures") for s in cards):
                 continue
             try:
                 profile = profile_shape(old.get("proposed"))
@@ -580,8 +472,8 @@ def launched(w: Worker, path: Path, profile: dict):
                 browser.close()
     except ValueError as exc:   # the harness refused to start or keep the app, or saw the halt
         cancelled = w.halt.is_set()
-        raise refactor.Stop("cancelled" if cancelled else "app", str(exc),
-                            "" if cancelled else getattr(exc, "kind", "")) from exc
+        raise refactor.Stop("cancelled" if cancelled else "app", diagnostic(str(exc)),
+                            "" if cancelled else getattr(exc, "kind", "")) from None
 
 
 def page_findings(errors, wide, width):
@@ -591,51 +483,130 @@ def page_findings(errors, wide, width):
     return [{"source": "page", "tier": "floor", "what": e, "widths": [width]} for e in problems]
 
 
+class MissingEvidence(Exception):
+    """A checkpoint needs a running app to replace it."""
+
+
 def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=None, *,
-          scan: bool = True) -> tuple[dict, list[dict], dict]:
+          scan: bool = True, progress=None) -> tuple[dict, list[dict], dict]:
     """One route at every width: `(shots, findings, kept)`, the shots at `picture(width)`, the kept record by width,
     the page's own findings and `impeccable detect`'s."""
 
     shots, found, kept = {}, [], {}
+    parts = progress.setdefault(route["name"], {}) if progress is not None else {}
     for width in WIDTHS:
         if w.halt.is_set():
             raise refactor.Stop("cancelled")
         if route.get("size") and shots:   # one size at every width: the first shot stands for each
             shots[str(width)], kept[str(width)] = shots[str(WIDTHS[0])], kept[str(WIDTHS[0])]
             continue
-        w.phase = f"shoot {route['path']} {width}"
-        with captured(browser, url, route, width, picture(width), reach) as (record, errors, wide):
-            if scan:
-                w.phase = f"detect {route['name']} {width}"
-                found.extend(detected(path, ui_scan.port(browser), viewport(route, width)[0], halt=w.halt))
-        shots[str(width)], kept[str(width)] = str(picture(width)), record
-        found += page_findings(errors, wide, width)
+        key, image = str(width), picture(width)
+        part = parts.get(key, {})
+        if isinstance(part, dict) and part.get("done") and part.get("picture") == str(image):
+            try:
+                evidence = image.with_suffix(".json")
+                if (improvement.file_hash(image) == part["image_hash"]
+                        and improvement.file_hash(evidence) == part["evidence_hash"]):
+                    saved = json.loads(evidence.read_text(encoding="utf-8"))
+                    shots[key], kept[key] = str(image), saved["kept"]
+                    found.extend(saved["findings"])
+                    continue
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # A lost or incomplete pair must be measured again.
+        if browser is None:
+            raise MissingEvidence
+        w.phase = f"shoot {route['name']} {width}"
+        part = parts[key] = {}
+        if progress is not None:
+            w.note(diagnosis=progress)
+        try:
+            with captured(browser, url, route, width, image, reach, halt=w.halt) as (record, errors, wide):
+                part["picture"] = str(image)
+                if progress is not None:
+                    w.note(diagnosis=progress)
+                findings = []
+                if scan:
+                    w.phase = f"detect {route['name']} {width}"
+                    findings = detected(path, ui_scan.port(browser), viewport(route, width)[0], halt=w.halt)
+            findings += page_findings(errors, wide, width)
+            if progress is not None:
+                evidence = image.with_suffix(".json")
+                improvement.atomic(evidence, {"kept": record, "findings": findings})
+                part.update(done=True, image_hash=improvement.file_hash(image),
+                            evidence_hash=improvement.file_hash(evidence))
+                w.note(diagnosis=progress)
+        except Exception as exc:
+            if w.halt.is_set():
+                raise refactor.Stop("cancelled") from None
+            if not isinstance(exc, refactor.Stop):
+                exc = refactor.Stop("broken", diagnostic(f"{type(exc).__name__}: {exc}")[:400])
+            if progress is not None:
+                part["fault"] = exc.detail
+                w.note(diagnosis=progress)
+            raise exc from None
+        shots[key], kept[key] = str(image), record
+        found += findings
     return shots, merged(found), kept
 
 
-def shot(w: Worker, run: dict) -> dict:
-    """Every route at every width, as launched; the kept record and `impeccable detect` beside each shot."""
-
-    path, profile = checkout(w, run), run["profile"]
+def _diagnosis(w: Worker, run: dict, path: Path, take=None) -> tuple[list, dict]:
+    """With no live session, replay only verified checkpoints or signal that a launch is needed."""
+    profile = run["profile"]
     folder = folder_of(w.repo.name, w.rid)
-    # The pick's previews stay: the diagnosis shows them, and a step back to the pick shows them again.
-    for old in folder.glob("*"):
-        if old.is_file():
-            old.unlink()
-        elif old.name != "previews":
-            shutil.rmtree(old, ignore_errors=True)
-    (folder / "shots").mkdir(parents=True)
+    (folder / "shots").mkdir(parents=True, exist_ok=True)
     screens, kept = [], {}
     focus = picked(run)   # the screens picked at the profile: only they are shot
+    inputs = [str(w.repo.resolve()), run["base"], profile, focus, WIDTHS, HEIGHT, PHONE_HEIGHT, IMPECCABLE]
+    inputs.append(ui_scan.build_stamp(path, profile["command"]))
+    stamp = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    progress = (run.get("diagnosis") or {}) if run.get("diagnosis_base") == stamp else {}
+    if take is None:
+        take = Shots(w, None, "", path)
+    else:
+        w.note(diagnosis_base=stamp, diagnosis=progress)
+    for n, route in enumerate(profile["routes"], 1):
+        if focus and route["name"] not in focus:
+            continue
+        shots, found, kept[route["name"]] = take(
+            route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png", progress=progress)
+        at = kept[route["name"]][str(KEPT_AT)]
+        screens.append({**route, "shots": shots, "findings": found, "kept": counts(at)})
+    return screens, kept
+
+
+def shot(w: Worker, run: dict) -> dict:
+    """Bind reuse to the build that actually started, including any rebuild during launch."""
+    path, profile = checkout(w, run), run["profile"]
     with opened(w, path, profile) as take:
-        for n, route in enumerate(profile["routes"], 1):
-            if focus and route["name"] not in focus:
-                continue
-            shots, found, kept[route["name"]] = take(route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png")
-            at = kept[route["name"]][str(KEPT_AT)]
-            screens.append({**route, "shots": shots, "findings": found, "kept": counts(at)})
-    improvement.atomic(folder / "kept.json", kept)
+        screens, kept = _diagnosis(w, run, path, take)
+    improvement.atomic(folder_of(w.repo.name, w.rid) / "kept.json", kept)
     return w.note(screens=screens, phase="critique")
+
+
+def critique_evidence(w: Worker, run: dict) -> tuple[list, dict]:
+    aggregate = folder_of(w.repo.name, w.rid) / "kept.json"
+    for attempt in range(2):
+        try:
+            if "diagnosis_base" not in run and not run.get("diagnosis"):
+                # Before checkpoints, only the aggregate and the original shots existed.
+                kept = json.loads(aggregate.read_text(encoding="utf-8"))
+                for screen in run["screens"]:
+                    if not set(map(str, SEEN)) <= screen["shots"].keys():
+                        raise MissingEvidence
+                    for width, image in screen["shots"].items():
+                        if (not isinstance(kept[screen["name"]][width], dict)
+                                or not Path(image).is_file() or not Path(image).stat().st_size):
+                            raise MissingEvidence
+                return run["screens"], kept
+            path = place(w.repo, w.rid)
+            screens, kept = _diagnosis(w, run, path)
+        except (MissingEvidence, OSError, ValueError, KeyError, TypeError):
+            if attempt:
+                raise refactor.Stop("broken", "진단 사진과 검사 기록을 확인할 수 없다. 다시 촬영해 주세요.") from None
+            run = shot(w, w.note(phase="shoot"))
+        else:
+            improvement.atomic(aggregate, kept)
+            return screens, kept
 
 
 PHASES = {"base": based, "profile": profiled, "shoot": shot}   # `ui_steps`, `ui_critic` and the rest add theirs
@@ -744,7 +715,7 @@ def confirm(rid: str, body: Profile) -> dict:
     repo = current_repo()
     with _files:
         run = mine(repo, rid)
-        if run["phase"] != "confirm":
+        if run["phase"] != "confirm" or run["state"] != "waiting":
             raise HTTPException(409, "프로필을 확인할 단계가 아니다")
         try:
             profile = profile_shape(body.model_dump(exclude={"screens", "screen"}))
@@ -753,8 +724,23 @@ def confirm(rid: str, body: Profile) -> dict:
         names = body.screens or [body.screen]
         if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]}:
             raise HTTPException(400, "고칠 화면을 하나 이상 골라라")
+        previews = run.get("previews") or {}
+        if (profile != run.get("proposed") or run.get("preview_base") != run.get("base")
+                or previews.get("fault")):
+            raise HTTPException(409, "현재 명령과 화면 목록으로 미리보기를 다시 찍어 주세요.")
+        cards = {s["name"]: s for s in previews.get("screens", [])}
+        for n, route in enumerate(profile["routes"], 1):
+            if route["name"] not in names:
+                continue
+            card = cards.get(route["name"], {})
+            for width in SEEN[:1] if route.get("size") else SEEN:
+                part = card.get("parts", {}).get(str(width), {})
+                image = folder_of(repo.name, rid) / "previews" / f"{n}-{width}.png"
+                if (card.get("fault") or part.get("fault") or not part.get("done")
+                        or part.get("picture") != str(image) or not image.is_file()):
+                    raise HTTPException(409, f"‘{route['name']}’ 미리보기를 다시 검사하거나 선택에서 빼 주세요.")
         # The depth is asked after the diagnosis (`ui_candidates.deepened`), with the critic's verdict in view.
-        run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped",
+        run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped", diagnosis=None,
                      candidates={"screens": names, "depth": "", "identity": "", "items": []})
     launch(repo, run)
     return load(repo.name, rid)

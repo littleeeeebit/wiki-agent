@@ -16,10 +16,11 @@ class Shots:
     def __init__(self, w: ui_improve.Worker, browser, url: str, path: Path):
         self.w, self.browser, self.url, self.path = w, browser, url, path
 
-    def __call__(self, route: dict, picture, reach=None, *, scan: bool = True):
+    def __call__(self, route: dict, picture, reach=None, *, scan: bool = True, progress=None):
         from . import ui_improve
 
-        return ui_improve.taken(self.w, self.browser, self.url, self.path, route, picture, reach, scan=scan)
+        return ui_improve.taken(self.w, self.browser, self.url, self.path, route, picture, reach,
+                                scan=scan, progress=progress)
 
     def prepare(self, route: dict) -> None:
         from . import refactor, ui_improve

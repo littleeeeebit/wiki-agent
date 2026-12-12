@@ -48,6 +48,32 @@ def build_stamp(path: Path, command: str) -> str:
         return ""
 
 
+def application(path: Path, command: str, data: Path, stopped):
+    """The desktop's hub and data directories must never follow a UI launch into its checkout."""
+    env = {**os.environ, "WIKI_ROOT": str(path.resolve()), "WIKI_DATA_HOME": str(data.resolve()),
+           "WIKI_USER_HOME": str(data.resolve())}
+    if (path / "tool/main/suite.py").is_file() and (path / "tool/graph.py").is_file():
+        # Real suite transcripts in the fresh app data directory, including for older base commits.
+        folder = data / "raw/work" / path.name
+        folder.mkdir(parents=True, exist_ok=True)
+        # A non-CLI selection keeps even older checkouts from polling the owner's default Codex account.
+        with (data / "onboarding.json").open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps({"agents": ["example"]}))
+        for name, result in [
+            ("지도 검색", {"text": "검색 결과에서 선택한 문서로 이동합니다."}),
+            ("모바일 화면에서 긴 작업 제목과 실행 시간 표시 확인", {"error": "화면 너비를 초과했습니다."}),
+            ("문서 링크 검사", {"cancelled": True}),
+            ("실행 기록 필터", None),
+        ]:
+            rows = [{"role": "user", "ts": 1797033600, "text": name}]
+            if result is not None:
+                rows.append({"role": "assistant", "ts": 1797033665, "model": "예시 모델", **result})
+            with (folder / f"예시 · {name}.jsonl").open("x", encoding="utf-8") as stream:
+                for row in rows:
+                    stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return oneshot_look.served(path, command, data, stopped, env)
+
+
 @contextmanager
 def served(w, path: Path, command: str, data: Path):
     build = BUILD.match(command)
@@ -57,7 +83,7 @@ def served(w, path: Path, command: str, data: Path):
             w.home.load(w.repo.name, w.rid) or {}).get("web_build") == stamp:
         command = (build["env"] or "") + command[build.end():]
         build = None
-    with oneshot_look.served(path, command, data, w.halt.is_set) as url:
+    with application(path, command, data, w.halt.is_set) as url:
         if build:
             w.note(web_build=build_stamp(path, command))
         yield url

@@ -251,10 +251,11 @@ def test_a_screen_its_host_fills_is_seeded_then_made_ready_before_its_shot(tmp_p
                     f"; const i = new Image(); i.src = '{away}'; document.body.append(i);"
                     " await new Promise((r) => { i.onerror = r })")}, 375, tmp_path / "refused.png")
             assert refused == [f"그림을 불러오지 못했다 (net::ERR_CONNECTION_REFUSED) {away}"]
-            # The screen's own address answering 404 is said, though the browser still draws the error page.
-            _, missing, _ = ui_improve.shoot(browser, url, {"name": "Gone", "path": "/no-such.html"}, 375,
-                                             tmp_path / "missing.png")
-            assert missing == [f"화면 주소가 응답하지 않았다 (404) {url}/no-such.html"]
+            with pytest.raises(refactor.Stop) as stop:
+                ui_improve.shoot(browser, url, {"name": "Gone", "path": "/no-such.html?user=private"}, 375,
+                                 tmp_path / "missing.png")
+            assert stop.value.detail == f"화면 주소가 응답하지 않았다 (404) {url}/no-such.html"
+            assert not (tmp_path / "missing.png").exists()
             with pytest.raises(ui_improve.refactor.Stop) as stop:
                 ui_improve.shoot(browser, url, {**route, "ready": "window.nothing()"}, 375, tmp_path / "x.png")
             assert stop.value.reason == "ready" and "`Explain` 의 준비 단계가 실패했다" in stop.value.detail
@@ -485,6 +486,32 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         for bad in ({**profile, "routes": []}, {**profile, "screens": ["Nope"]}, {**profile, "screens": []},
                     {**profile, "screens": ["Home", "Home"]}):
             assert web.put("/api/ui/runs/run-0001/profile", json=bad).status_code == 400
+        endpoint = "/api/ui/runs/run-0001/profile"
+        assert web.put(endpoint, json=profile).status_code == 409
+        folder = ui_improve.folder_of(repo.name, "run-0001") / "previews"
+        folder.mkdir(parents=True)
+        cards = []
+        for n, route in enumerate(routes, 1):
+            parts = {}
+            for width in ui_improve.SEEN:
+                image = folder / f"{n}-{width}.png"
+                image.write_bytes(b"photo")
+                parts[str(width)] = {"picture": str(image), "done": True}
+            cards.append({"name": route["name"], "parts": parts})
+        cards[-1]["fault"] = "failed"
+        cards[0]["parts"]["375"]["errors"] = ["화면 주소가 응답하지 않았다 (404) /gone"]
+        ui_improve.update(repo.name, "run-0001", proposed=ui_improve.profile_shape(profile),
+                          base="abc", preview_base="abc", previews={"screens": cards})
+        assert web.put(endpoint, json=profile).status_code == 409
+        old = web.get("/api/ui/runs").json()["runs"][0]["previews"]["screens"][0]
+        assert "404" in old["fault"] and not old["parts"]["375"].get("done")
+        cards[0]["parts"]["375"]["errors"] = ["그림을 불러오지 못했다 (404) /optional.png"]
+        ui_improve.update(repo.name, "run-0001", previews={"screens": cards})
+        for change in ({"screens": ["Help"]}, {"command": "other"}, {"routes": routes[::-1]}):
+            assert web.put(endpoint, json={**profile, **change}).status_code == 409
+        (folder / "1-375.png").unlink()
+        assert web.put(endpoint, json=profile).status_code == 409
+        (folder / "1-375.png").write_bytes(b"photo")
         done = web.put("/api/ui/runs/run-0001/profile", json={**profile, "depth": "polish"}).json()   # a page from before
         assert done["phase"] == "shoot" and done["profile"]["routes"] == routes and launch.call_count == 2
         # Several screens, in the order picked: each candidate changes them together. The depth is asked after the
@@ -544,7 +571,7 @@ def test_each_proposed_screen_is_shot_at_pc_and_phone_and_one_its_host_sizes_onc
         yield object(), "http://unused"
 
     @contextlib.contextmanager
-    def shoot(_browser, _url, route, width, _picture):
+    def shoot(_browser, _url, route, width, _picture, *, halt):
         yield {}, [f"{route['name']} warns"] if width == ui_improve.SEEN[1] else [], False
 
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "checkout", return_value=repo), \
@@ -662,7 +689,7 @@ def test_a_stop_during_the_last_preview_stops_the_run_rather_than_waiting_at_the
         yield object(), "http://unused"
 
     @contextlib.contextmanager
-    def shoot(*_):
+    def shoot(*_, halt):
         if restart:
             runtime.stopping.set()
         w.cancel()   # the person's stop arrives while the only screen is shot

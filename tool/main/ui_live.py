@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
-from . import oneshot_look, refactor, ui_candidates, ui_improve
+from . import oneshot_look, refactor, ui_candidates, ui_improve, ui_scan
 from .query import current_repo
 
 IDLE = 30 * 60
@@ -235,7 +235,7 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
         if shown := (item.get("variants") or {}).get("shown"):   # the variant on show when it last ran
             refactor.git(path, "checkout", "-q", "--detach", item["variants"]["items"][shown - 1]["commit"])
         with tempfile.TemporaryDirectory() as data, \
-                oneshot_look.served(path, run["profile"]["command"], Path(data), entry["stop"].is_set) as origin, \
+                ui_scan.application(path, run["profile"]["command"], Path(data), entry["stop"].is_set) as origin, \
                 contextlib.closing(Relay(origin)) as relay:
             if run["profile"].get("seed"):   # the data the shots were taken with; a `ready` script is the person's
                 oneshot_look.seeded(path, origin, run["profile"]["seed"])
