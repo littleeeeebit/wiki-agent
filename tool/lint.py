@@ -60,7 +60,8 @@ def check(
     findings += pipeline_surface(wiki)
     from shell_lint import check as shell_check
     from doc_lint import check as doc_check
-    findings += shell_check(wiki) + doc_check(wiki, loaded, names)
+    declared, doc_findings = doc_check(wiki, loaded, names)
+    findings += shell_check(wiki) + doc_findings
 
     # --- 1. Broken links
     inbound: dict[str, set[str]] = {name: set() for name in names}
@@ -109,14 +110,7 @@ def check(
                         f"`{name}` 가 `{ref}` 를 가리키는데 `{repo.name}` 에 없다",
                     ))
 
-    # --- 4. Contradictions, and only the ones nobody declared
-    declared: set[frozenset[str]] = set()
-    for name, (meta, _body, _path) in loaded.items():
-        for entry in meta.get("conflicts_with") or []:
-            other = entry.get("page") if isinstance(entry, dict) else str(entry)
-            if other:
-                declared.add(frozenset({name, other}))
-
+    # --- 4. Slot differences across adapters are independent of page splits.
     slot_values: dict[str, dict[str, str]] = {}
     if adapters.is_dir():
         for path in sorted(adapters.glob("*.toml")):

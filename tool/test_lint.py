@@ -231,16 +231,6 @@ def test_a_tracked_run_output_under_eval_is_caught_and_a_fixture_is_not(tmp_path
                                              "eval/jev/file-filter/2026-11-01.json"]
 
 
-def test_a_declared_conflict_is_not_a_missing_link(tmp_path):
-    """Declaring it lets it pass — the heart of how contradictions work."""
-
-    def mutate(pages, root):
-        pages["operator/a"].update(triggers='["같은말"]', links="[]\nconflicts_with: [craft/b]")
-        pages["craft/b"].update(triggers='["같은말"]', links="[]")
-
-    assert "빠진 연결" not in planted(tmp_path, mutate)
-
-
 def test_imports_a_pipeline_may_make_stay_green(tmp_path):
     """Itself, relatively or by name, `common`, and the standard library."""
 
@@ -370,10 +360,6 @@ DOC_PLANTED = [
      lambda p, r: (_clean_tool(r, "present.py", ""),
                    p["operator/a"].update(extra_fm="enforce:\n  pretooluse: ../craft/b.md\n")),
      "훅 스크립트 누락"),
-    ("missing conflict reason",
-     lambda p, r: p["operator/a"].update(
-         extra_fm='conflicts_with:\n  - page: craft/b\n    kind: intended\n'),
-     "모순 선언 오류"),
     ("index omits skill",
      lambda p, r: ((r / "skills/sample").mkdir(parents=True),
                    (r / "skills/sample/SKILL.md").touch(),
@@ -397,14 +383,6 @@ DOC_PLANTED = [
     ("본문의 슬롯이 slots 에 없다",
      lambda p, r: p["operator/a"].update(extra="\nRun {undeclared_cmd} here.\n"),
      "미선언 슬롯"),
-    ("conflicts_with 대상 페이지가 없다",
-     lambda p, r: p["operator/a"].update(
-         extra_fm='conflicts_with:\n  - page: craft/missing\n    kind: intended\n    why: split\n'),
-     "모순 선언 오류"),
-    ("conflicts_with kind 가 잘못되었다",
-     lambda p, r: p["operator/a"].update(
-         extra_fm='conflicts_with:\n  - page: craft/b\n    kind: wrong\n    why: split\n'),
-     "모순 선언 오류"),
     ("index.md 에 허브 페이지가 빠졌다",
      lambda p, r: (r / "index.md").write_text("# Index\n\n[a](operator/a.md)\n", encoding="utf-8"),
      "색인 누락"),
@@ -582,16 +560,25 @@ def test_mermaid_keywords_only_in_node_positions(tmp_path, line, expected):
         assert f"`{keyword}`" in message
 
 
-@pytest.mark.parametrize("split,target,code", [
-    (None, None, 1), ("intended", "craft/b", 0), ("unresolved", "craft/b", 0),
-    ("intended", "b", 1), ("unresolved", "b", 1), ("legacy", "b", 1), ("intended", "operator/a", 1),
+@pytest.mark.parametrize("label,valid", [
+    (b":halt", True), (b"  :HALT\t", True), (b":halt-old", False),
+    (b":halt.other", False), (b":halt_extra", False), (b"::halt", False),
 ])
-def test_page_splits_only_suppress_the_missing_link(tmp_path, split, target, code):
-    declaration = ""
-    if split == "legacy":
-        declaration = f"conflicts_with: [{target}]\n"
-    elif split:
-        declaration = f"conflicts_with:\n  - page: {target}\n    kind: {split}\n    why: distinct tasks\n"
+def test_launcher_requires_the_complete_failure_label(tmp_path, label, valid):
+    """A jump to the failure handler must still have its exact destination."""
+    from doc_lint import cmd_ascii_only
+
+    lines = (HERE / "app.cmd").read_bytes().splitlines()
+    assert lines.count(b":halt") == 1 and any(b"goto :halt" in line for line in lines)
+    lines[lines.index(b":halt")] = label
+    (tmp_path / "tool").mkdir()
+    (tmp_path / "tool/app.cmd").write_bytes(b"\r\n".join(lines))
+    kinds = [kind for kind, _ in cmd_ascii_only(tmp_path)]
+    assert kinds == ([] if valid else ["CMD 종료 대기 누락"])
+
+
+def split_wiki(tmp_path, value):
+    declaration = "" if value is None else f"conflicts_with: {value}\n"
     build(tmp_path, {
         "operator/a": {"triggers": "[shared]", "links": "[c]", "extra_fm": declaration},
         "craft/b": {"triggers": "[shared]", "links": "[c]"},
@@ -600,12 +587,49 @@ def test_page_splits_only_suppress_the_missing_link(tmp_path, split, target, cod
     (tmp_path / "adapters").mkdir()
     for name in ("alpha", "beta"):
         (tmp_path / f"adapters/{name}.toml").write_text(f'[slots]\nvalue="{name}"', encoding="utf-8")
+
+
+@pytest.mark.parametrize("value", [
+    "{craft/b: {kind: wrong}}", "craft/b", "null", "42", "[[craft/b]]",
+    "[{page: [craft/b], kind: intended, why: reason}]",
+    "[{page: {name: craft/b}, kind: intended, why: reason}]",
+    "[{page: craft/missing, kind: intended, why: reason}]",
+    "[{page: craft/b, kind: wrong, why: reason}]",
+    "[{page: craft/b, kind: intended}]",
+    "[{page: craft/b, kind: unresolved, why: ' '}]",
+    "[{page: craft/b, kind: intended, why: [reason]}]",
+    "[{page: craft/b, kind: intended, why: 1}]",
+])
+def test_invalid_splits_never_hide_a_missing_link(tmp_path, value):
+    """Only a valid entry can reach the declared-pair report or silence a warning."""
+    split_wiki(tmp_path, value)
+    _, declared, findings = check(wiki=tmp_path)
+    assert not declared
+    assert any(kind == "모순 선언 오류" and "operator/a" in msg for kind, msg in findings)
+    assert {kind for kind, _ in findings} >= {"빠진 연결", "모순(슬롯)"}
+
+
+def test_valid_split_survives_a_malformed_sibling(tmp_path):
+    split_wiki(tmp_path, "[{page: craft/c, kind: wrong}, craft/b]")
+    _, declared, findings = check(wiki=tmp_path)
+    assert declared == {frozenset({"operator/a", "craft/b"})}
+    assert {kind for kind, _ in findings} == {"모순 선언 오류", "모순(슬롯)"}
+
+
+@pytest.mark.parametrize("value,valid", [
+    (None, False), ("[craft/b]", True),
+    ("[{page: craft/b, kind: intended, why: distinct tasks}]", True),
+    ("[{page: craft/b, kind: unresolved, why: distinct tasks}]", True),
+    ("[{page: b, kind: intended, why: distinct tasks}]", False),
+    ("[{page: b, kind: unresolved, why: distinct tasks}]", False),
+    ("[b]", False), ("[{page: operator/a, kind: intended, why: distinct tasks}]", False),
+])
+def test_page_splits_only_suppress_the_missing_link(tmp_path, value, valid):
+    split_wiki(tmp_path, value)
     result = subprocess.run([sys.executable, str(HERE / "lint.py"), "--wiki", str(tmp_path), "--check"],
                             capture_output=True, text=True, encoding="utf-8")
-    assert result.returncode == code, (result.stdout, result.stderr)
+    assert result.returncode == (0 if valid else 1), (result.stdout, result.stderr)
     assert "모순(슬롯)" in result.stdout and "고아 페이지" not in result.stdout
-    assert ("빠진 연결" in result.stdout) == (target != "craft/b")
-    invalid = target not in (None, "craft/b")
-    assert ("모순 선언 오류" in result.stdout) == invalid
-    if not invalid:
-        assert ("선언된 갈림" in result.stdout) == (split is not None)
+    assert ("빠진 연결" in result.stdout) == (not valid)
+    assert ("모순 선언 오류" in result.stdout) == (value is not None and not valid)
+    assert ("선언된 갈림" in result.stdout) == valid

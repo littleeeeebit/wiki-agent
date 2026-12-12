@@ -43,26 +43,32 @@ def undeclared_slots(loaded: dict) -> list[tuple[str, str]]:
     return found
 
 
-def invalid_conflicts(loaded: dict, names: set[str]) -> list[tuple[str, str]]:
-    """`conflicts_with` targets must exist and dict entries must declare `intended` or `unresolved` with a reason."""
+def checked_conflicts(loaded: dict, names: set[str]) -> tuple[set[frozenset[str]], list[tuple[str, str]]]:
+    """Only validated splits may appear in the report or suppress a missing link."""
+    declared = set()
     found = []
     for name, (meta, _body, _path) in loaded.items():
-        for entry in meta.get("conflicts_with") or []:
-            # Unlike wiki links, the split comparison uses literal, scoped page names.
+        entries = meta.get("conflicts_with", [])
+        if not isinstance(entries, list):
+            found.append(("모순 선언 오류", f"`{name}` 의 `conflicts_with` 는 목록이어야 한다"))
+            continue
+        for entry in entries:
+            # Legacy entries are full page names. Structured entries also explain the split.
             target = entry.get("page") if isinstance(entry, dict) else entry
+            errors = []
             if not isinstance(target, str) or target not in names or target == name:
-                found.append(("모순 선언 오류", f"`{name}` 의 `conflicts_with` 대상 `{target}` 에 다른 페이지의 전체 이름이 필요하다"))
+                errors.append("다른 페이지의 전체 이름이 필요하다")
             if isinstance(entry, dict):
-                kind = entry.get("kind")
-                why = str(entry.get("why") or "").strip()
-                if kind not in ("intended", "unresolved"):
-                    found.append((
-                        "모순 선언 오류",
-                        f"`{name}` 의 `conflicts_with.kind` 는 `intended` 또는 `unresolved` 여야 한다: {kind!r}",
-                    ))
-                if not why:
-                    found.append(("모순 선언 오류", f"`{name}` 의 `conflicts_with` 에 `why` 가 비었다"))
-    return found
+                if entry.get("kind") not in ("intended", "unresolved"):
+                    errors.append("`kind` 는 `intended` 또는 `unresolved` 여야 한다")
+                why = entry.get("why")
+                if not isinstance(why, str) or not why.strip():
+                    errors.append("`why` 에 이유를 글로 적어야 한다")
+            if errors:
+                found.extend(("모순 선언 오류", f"`{name}` 의 `conflicts_with` 대상 `{target}`: {error}") for error in errors)
+            else:
+                declared.add(frozenset((name, target)))
+    return declared, found
 
 
 def document_links(wiki: Path, loaded: dict) -> list[tuple[str, str]]:
@@ -135,10 +141,8 @@ def cmd_ascii_only(wiki: Path) -> list[tuple[str, str]]:
             if any(b > 127 for b in line):
                 found.append(("CMD 비ASCII", f"`{rel}:{lineno}` 에 ASCII 밖 바이트가 있다"))
                 break
-        if rel == "tool/app.cmd":
-            text = raw.decode("ascii", errors="replace")
-            if not re.search(r"^:halt\b", text, re.M):
-                found.append(("CMD 종료 대기 누락", f"`{rel}` 에 `:halt` 가 없다"))
+        if rel == "tool/app.cmd" and not any(line.strip().lower() == b":halt" for line in raw.splitlines()):
+            found.append(("CMD 종료 대기 누락", f"`{rel}` 에 `:halt` 가 없다"))
     return found
 
 
@@ -202,10 +206,11 @@ def omm_structure(wiki: Path) -> list[tuple[str, str]]:
     return found
 
 
-def check(wiki: Path, loaded: dict, names: set[str]) -> list[tuple[str, str]]:
-    return (
+def check(wiki: Path, loaded: dict, names: set[str]) -> tuple[set[frozenset[str]], list[tuple[str, str]]]:
+    declared, conflicts = checked_conflicts(loaded, names)
+    return declared, (
         undeclared_slots(loaded)
-        + invalid_conflicts(loaded, names)
+        + conflicts
         + document_links(wiki, loaded)
         + cmd_ascii_only(wiki)
         + laya_isolation(wiki)
@@ -218,5 +223,6 @@ if __name__ == "__main__":
     from wiki import WIKI, hub_pages
 
     pages = hub_pages(WIKI)
-    for kind, message in check(WIKI, pages, set(pages)):
+    _, findings = check(WIKI, pages, set(pages))
+    for kind, message in findings:
         print(f"[{kind}] {message}")

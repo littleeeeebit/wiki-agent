@@ -46,9 +46,10 @@ shadow rubric and architecture metadata. The audit itself is excluded.
 - All 75 Markdown prompts retained their sets of substitution keys and
   fenced examples. Renaming the completion fence, a front-end substitution
   key or a runner field now fails the prompt contracts.
-- Running the 20 planted document cases against the baseline linter exposed
-  all 20 gaps. The clean Markdown fixture also covers code labels, fragments,
-  titles, literal examples and external URLs.
+- The baseline linter missed all 20 original planted document defects.
+  The three conflict cases now also check that invalid entries cannot
+  suppress a warning. The clean Markdown fixture covers code labels,
+  fragments, titles, literal examples and external URLs.
 - In `test_page_splits_only_suppress_the_missing_link` in `tool/test_lint.py`,
   `operator/a` and `craft/b` share the trigger `shared` but have no direct
   link. Both link to `craft/c`, which uses `other` and links back to both.
@@ -57,8 +58,9 @@ shadow rubric and architecture metadata. The audit itself is excluded.
   Without a declaration, `lint --check` prints the missing link and exits 1.
   With `operator/a` declaring `craft/b` as `intended` or `unresolved`,
   it lists the split, omits the missing link and exits 0. All three cases
-  retain the cross-adapter slot finding. Short targets in either declaration
-  format and self-references fail validation and leave the missing link visible.
+  retain the cross-adapter slot finding. Only valid entries from a list
+  appear as declared pairs. Short targets, self-references and malformed
+  entries leave the missing link visible. Valid siblings still count.
 - The rendered messages for web, Android, desktop and mixed projects put
   the server gate after the completion report, including when only the
   server has a required secret. The ordinary runner skips approved
@@ -81,12 +83,12 @@ model follows each instruction belongs to the separate ablation experiment.
 | Hub `scope` matches directory (`operator`/`craft`) and valid `severity` | `tool/wiki/wikilib.py` (`metadata_errors`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | Declared `enforce.pretooluse` script exists under `tool/` | `tool/lint.py` (`missing_hook_guards`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | `slots` lists bare slot names and covers all `{slot}` placeholders | `tool/doc_lint.py` (`undeclared_slots`) | `test_doc_lint_planted_defects_turn_red`, `test_malformed_slots_report_the_page_without_hiding_other_findings` |
-| `conflicts_with` names another hub page by its full name and validates `kind` and `why` | `tool/doc_lint.py` (`invalid_conflicts`) | `test_doc_lint_planted_defects_turn_red`, `test_page_splits_only_suppress_the_missing_link` |
+| `conflicts_with` lists full names of other pages. Structured entries require a valid `kind` and a nonblank text reason. | `tool/doc_lint.py` (`checked_conflicts`), `tool/lint.py` | `test_invalid_splits_never_hide_a_missing_link`, `test_valid_split_survives_a_malformed_sibling`, `test_page_splits_only_suppress_the_missing_link` |
 | `index.md` covers all `operator/`, `craft/`, `skills/` entries | `tool/doc_lint.py` (`document_links`) | `tool/test_lint.py::test_doc_lint_planted_defects_turn_red` |
 | Relative Markdown links in body text across root, `docs/*.md`, rules, skills | `tool/doc_lint.py` (`document_links`) | `test_index_and_doc_links_follow_markdown`, `test_only_body_links_count_for_hub_pages_skills_and_docs`, `test_bad_document_does_not_hide_other_findings` |
 | An unreadable diagram, launcher or isolated module produces a finding without hiding later results | `tool/doc_lint.py` | `test_unreadable_source_keeps_independent_findings` |
 | Project and shared audit examples select the right census files | `tool/test_trigger_audit.py` | `test_reference_limits_project_measurements_to_the_matching_census` |
-| Tracked `.cmd` files at every depth stay pure ASCII and `tool/app.cmd` retains `:halt` | `tool/doc_lint.py` (`cmd_ascii_only`) | `test_doc_lint_planted_defects_turn_red`, `test_tracked_launchers_and_laya_modules_at_any_depth` |
+| Tracked `.cmd` files at every depth stay pure ASCII and `tool/app.cmd` retains the exact `:halt` label | `tool/doc_lint.py` (`cmd_ascii_only`) | `test_doc_lint_planted_defects_turn_red`, `test_tracked_launchers_and_laya_modules_at_any_depth`, `test_launcher_requires_the_complete_failure_label` |
 | No `laya/__init__.py` or absolute `tool` imports in tracked Python files under `laya/` | `tool/doc_lint.py` (`laya_isolation`) | `test_doc_lint_planted_defects_turn_red`, `test_tracked_launchers_and_laya_modules_at_any_depth` |
 | `.omm/` paths kebab-case, valid filenames, no `graph`, `flowchart`, `subgraph` or `end` as node IDs | `tool/doc_lint.py` (`omm_structure`) | `test_doc_lint_planted_defects_turn_red`, `test_mermaid_keywords_only_in_node_positions` |
 | `DESIGN.md` tokens match `web/src/index.css` | `tool/test_prompt_contracts.py` | `test_design_md_tokens_match_web_css`, `test_design_token_check_catches_drift` |
