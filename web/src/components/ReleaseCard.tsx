@@ -13,11 +13,15 @@ type Rehearsal = {
   refusals?: Record<string, number>; repair?: { needed: string; task?: string; error?: string } | null
   repairing?: boolean; stopping?: boolean; left?: string[]
 }
-type Attempt = { id: string; tag: string; state: 'pending' | 'published' | 'failed'; reason?: string; last_error?: string; repair?: { task?: string; error?: string } }
+type Attempt = { id: string; tag: string; state: 'pending' | 'preparing' | 'prepared' | 'published' | 'failed'; reason?: string; last_error?: string; repair?: { task?: string; error?: string } }
+type Platform = 'windows' | 'android' | 'both'
+type Candidate = { id: string; platform: Platform; notes: string; folder: string; files: { name: string; sha256: string; size: number }[] }
 type Choice = Bump | 'first'
 /** `tool/main/release_api.py`: what a press would publish, read from origin's main and GitHub. */
 type Card = {
   remote?: string; sha?: string; last?: string | null; ahead?: number | null; versions?: Partial<Record<Choice, string>>
+  unconfigured?: boolean; guide?: string
+  package?: string; unavailable?: string; candidate?: Candidate
   kinds?: ('android' | 'desktop')[]   // what every press ships, read from the pinned commit's `[release]`
   first_apk?: boolean   // no production release has shipped an APK yet: the press makes the release key
   refused?: Partial<Record<Choice, string>>; attempt?: Attempt | null; error?: string
@@ -28,10 +32,10 @@ type Card = {
 /** This server's last press: running, or how it ended — the attempt's tag and outcome, or why none was reserved. */
 type Press = {
   state: 'none' | 'running' | 'ended'; version?: string; rev: number; boot: string; started?: number; tag?: string
-  outcome?: Attempt['state']; error?: string
+  outcome?: Attempt['state']; error?: string; preparing?: boolean
 }
 /** What the publish button's first press confirmed: the second press sends exactly this, and only while the card still shows it. */
-type Armed = { version: string; bump: Bump | null; remote: string; sha: string }
+type Armed = { version: string; bump: Bump | null; remote: string; sha: string; windowsOnly: boolean }
 
 // Every request is bounded, so no answer that never comes can hold the card. A card read fetches `main` and
 // reads GitHub, so it gets longer.
@@ -56,7 +60,8 @@ const stopRehearsal = (name: string, id: string) => post(`${at(name)}/stop?run_i
 // What the person confirmed goes with the press: the version, its choice (none before the first release), and
 // the repository and commit the card read. Any of them that moved since is refused before anything is reserved.
 const pressPublish = (name: string, a: Armed) => post(`${at(name)}/publish?${new URLSearchParams({
-  version: a.version, remote: a.remote, sha: a.sha, ...(a.bump ? { bump: a.bump } : {}) })}`)
+  version: a.version, remote: a.remote, sha: a.sha, ...(a.bump ? { bump: a.bump } : {}),
+  ...(a.windowsOnly ? { windows_only: 'true' } : {}) })}`)
   .then((r) => json<{ press: Press }>(r, '게시'))
 // A pending attempt carried on, as a restarted server would: nothing new is built.
 // The attempt the card showed goes with it: one that ended meanwhile, or another, is refused.
@@ -71,7 +76,7 @@ const newer = (cur: Rehearsal | null, next: Rehearsal) => (cur && cur.rev > next
 const BUMPS: { bump: Bump; label: string }[] = [
   { bump: 'patch', label: '고침' }, { bump: 'minor', label: '기능 추가' }, { bump: 'major', label: '큰 변경' },
 ]
-const STATE: Record<Attempt['state'], string> = { pending: '진행 중', published: '게시됨', failed: '실패' }
+const STATE: Record<Attempt['state'], string> = { pending: '진행 중', preparing: '준비 중', prepared: '승인 대기', published: '게시됨', failed: '실패' }
 // The Windows installer is not code-signed yet, so Windows warns before running it.
 const SHIPS = { android: 'Android APK', desktop: 'Windows 설치 파일 (코드 서명 없음)' }
 const minutes = (from: number, to: number) => `${Math.max(1, Math.round((to - from) / 60))}분`
@@ -82,7 +87,7 @@ export function ReleaseButton({ name, disabled }: { name: string; disabled: bool
   return (
     <>
       <Btn disabled={disabled} onClick={() => setOpen(true)}
-        title="마지막 정식 버전, 그 뒤의 커밋, 다음 버전을 보고 시험 빌드를 돌린다">배포</Btn>
+        title="정식 버전 링크를 공유하거나 새 버전을 빌드하고 게시한다">배포</Btn>
       {open && <ReleaseCard name={name} onClose={() => setOpen(false)} />}
     </>
   )
@@ -107,6 +112,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   const [busy, setBusy] = useState<number | null>(null)   // the era of the start or stop awaiting its answer
   const [picked, setPicked] = useState<Bump | null>(null)
   const [armed, setArmed] = useState<Armed | null>(null)   // the publish button's first press; the second publishes
+  const [onlyWindows, setOnlyWindows] = useState(false)
   // The last preview that read a commit, and the runs' `rev` when its reading began. A card that came back with
   // an error never counts as one.
   const [good, setGood] = useState<{ read: number } | null>(null)
@@ -271,8 +277,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
     const timer = setInterval(read, 15000)
     return () => clearInterval(timer)
   }, [stale, read])
-  // With no good preview on screen, the person reads it again by hand: a missing table would fail every time.
-  const unread = (!card && !!fault) || !!card?.error
+  const unread = (!card && !!fault) || !!card?.error || card?.unconfigured
 
   // A refused stop's answer: the server that just answered the person's own stop has this build state, so the
   // card follows it whatever it was following, in whichever era, and drops any hold. However the answers
@@ -345,7 +350,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   const other = held.filter((h) => h.run.boot !== run?.boot).reduce<Hold | null>((a, h) => (a && a.at > h.at ? a : h), null)
   const shown = own?.state === 'running' || !other ? own : other.run
   // A press that runs, or an attempt the ledger holds pending, is read again every fifteen seconds until it ends.
-  const publishing = press?.state === 'running' || card?.attempt?.state === 'pending'
+  const publishing = press?.state === 'running' || card?.attempt?.state === 'pending' || card?.attempt?.state === 'preparing'
   useEffect(() => {
     if (!publishing) return
     const timer = setInterval(read, 15000)
@@ -354,13 +359,16 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   const first = card?.versions?.first
   const bump = picked ?? BUMPS.find((b) => card?.versions?.[b.bump])?.bump ?? 'patch'
   const next = first ?? card?.versions?.[bump]
+  const mixed = !!card?.kinds?.includes('android') && card.kinds.includes('desktop')
+  const windowsOnly = mixed && onlyWindows
+  const ships = windowsOnly ? ['desktop' as const] : card?.kinds ?? []
   // One project runs one press or one test build at a time, and a press never goes out with a stale preview.
   const blocked = busy !== null || stale || !card?.sha || !card.remote || !!card.error || !next || publishing
     || shown?.state === 'running'
   const choice = card?.last === null ? null : bump
   // The confirmation holds only while the card still shows what it confirmed; any change asks for a new first press.
   const live = !!armed && !!card && armed.version === next && armed.bump === choice && armed.sha === card.sha
-    && armed.remote === card.remote
+    && armed.remote === card.remote && armed.windowsOnly === windowsOnly
   // An attempt the ledger holds pending with no press of this server on it: GitHub stopped answering, or the
   // server stopped it. The person carries it on.
   const stuck = card?.attempt?.state === 'pending' && press?.state !== 'running'
@@ -389,15 +397,15 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
           // another server's, and a stop the live server refuses brings back the build it has.
           ? <Btn tone="danger" disabled={busy !== null || !shown.id} onClick={() => void act(() => stopRehearsal(name, shown.id ?? ''))}
               title={shown.repairing ?'수정 작업을 이미 만들기 시작해서 멈출 수 없다' : undefined}>시험 빌드 멈춤</Btn>
-          : <Btn disabled={busy !== null || stale || !card?.sha || !!card.error || publishing} onClick={() => void act(() => startRehearsal(name, card?.sha))}
+          : !card?.unconfigured && !card?.package && !windowsOnly && <Btn disabled={busy !== null || stale || !card?.sha || !!card.error || publishing} onClick={() => void act(() => startRehearsal(name, card?.sha))}
               title="main 을 두 번 빌드하고 일회용 시험 키로 서명해 검사한다. 아무것도 올리지 않는다">시험 빌드</Btn>}
         {stuck
           ? <Btn tone="primary" disabled={busy !== null || shown?.state === 'running'} onClick={() => card?.remote && card.attempt && void send(() => resumePublish(name, card.remote ?? '', card.attempt?.id ?? ''))}
               title="멈춘 게시를 남은 것부터 이어 간다. 새로 빌드하지 않는다">게시 이어 가기</Btn>
-          : <Btn tone={live ? 'danger' : 'primary'} disabled={blocked}
+          : !card?.unconfigured && !card?.package && <Btn tone={live ? 'danger' : 'primary'} disabled={blocked}
               onClick={() => (live && armed ? void send(() => pressPublish(name, armed))
-                : next && card?.sha && card.remote && setArmed({ version: next, bump: choice, sha: card.sha, remote: card.remote }))}
-              title="main 을 빌드하고 정식 키로 서명·검사한 뒤 GitHub 릴리스로 올린다">{live ? `v${next} 정말 게시` : next ? `v${next} 게시` : '게시'}</Btn>}
+                : next && card?.sha && card.remote && setArmed({ version: next, bump: choice, sha: card.sha, remote: card.remote, windowsOnly }))}
+              title="선택한 설치 파일을 빌드하고 검사한 뒤 GitHub에 게시한다">{live ? `v${next} 정말 게시` : next ? `v${next} 게시` : '게시'}</Btn>}
       </>
     )}>
       {!card && !fault && <p className="text-muted-foreground">origin 의 main 과 GitHub 릴리스를 읽는 중…</p>}
@@ -406,11 +414,27 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
       {card && !card.error && (
         <dl className="mb-3 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5">
           <dt className="text-faint">마지막 정식 버전</dt>
-          <dd className="font-mono">{card.last ?? '아직 없음'}</dd>
-          <dt className="text-faint">그 뒤 main 의 커밋</dt>
+          <dd>{card.last && card.remote
+            ? <ReleaseLink key={card.last} tag={card.last} url={`https://${card.remote}/releases/tag/${card.last}`} />
+            : '아직 없음'}</dd>
+          <dt className="text-faint">{card.last ? '이후 main 커밋 수' : 'main 커밋 수'}</dt>
           <dd className="font-mono">{card.ahead ?? '모름'}</dd>
+          {card.unconfigured ? <>
+            <dt className="text-faint">새 버전 게시</dt>
+            <dd className="break-words">
+              main의 <code>.wiki/adapter.toml</code>에 <code>[release]</code> 설정이 없어 여기서 빌드하거나 게시할 수 없습니다.
+              {card.guide
+                ? <> <a className="text-primary underline" href={card.guide} target="_blank" rel="noreferrer">프로젝트 배포 절차 보기</a></>
+                : ' 이 화면에서 게시하려면 프로젝트의 빌드 명령과 설치 파일 경로를 설정해 main에 반영하세요.'}
+            </dd>
+          </> : !card.package && <>
           <dt className="text-faint">올리는 것</dt>
-          <dd>{(card.kinds ?? []).map((k) => SHIPS[k]).join(' · ') || '모름'}</dd>
+          <dd>{ships.map((k) => SHIPS[k]).join(' · ') || '모름'}
+            {mixed && <label className="mt-1 flex items-center gap-2">
+              <input type="checkbox" checked={windowsOnly} onChange={(e) => { setOnlyWindows(e.target.checked); setArmed(null) }} />
+              Windows만 게시 (Android 키 불필요)
+            </label>}
+          </dd>
           <dt className="text-faint">다음 버전</dt>
           <dd>
             {card.last === null ? (
@@ -430,16 +454,24 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
               </span>
             )}
           </dd>
+          </>}
         </dl>
       )}
+      {card?.package && card.remote && card.sha && !card.error && (
+        <PackageRelease key={card.sha} version={card.package} candidate={card.candidate} unavailable={card.unavailable}
+          remote={card.remote} sha={card.sha} name={name} disabled={busy !== null || stale || publishing || shown?.state === 'running'} send={send} />
+      )}
+      {!!ships.length && <p className="mb-2 text-muted-foreground">
+        {ships.includes('desktop') && 'Windows는 유료 인증서 없이 배포합니다. PC 보안 설정에 따라 경고가 나타나거나 실행이 차단될 수 있습니다. '}
+        {ships.includes('android') && (card?.first_apk ? '첫 APK의 서명 키는 이 PC에서 무료로 생성합니다.' : 'Android 업데이트에는 기존 서명 키가 필요합니다.')}
+      </p>}
       {live && !blocked && (
         <p role="status" className="mb-3 rounded-md border border-wait/30 bg-wait/10 px-3 py-2 text-[12.5px]">
-          v{next} 를 빌드·서명해 GitHub 릴리스로 올린다 — 올린 버전은 되돌리지 않는다. 한 번 더 누르면 시작한다
-          {card?.first_apk ? '. 첫 정식 APK 라 정식 서명 키를 이 PC 에 새로 만든다' : ''}
+          v{next} {ships.map((k) => SHIPS[k]).join(' · ')}을 GitHub에 게시합니다. 한 번 더 누르면 시작합니다.
         </p>
       )}
       {press?.state === 'running' && (
-        <p className="mb-2 animate-pulse text-[12.5px]">v{press.version} 게시 중… 빌드·서명·검사한 뒤 GitHub 에 올린다 · 수십 분 걸릴 수 있다</p>
+        <p className="mb-2 animate-pulse text-[12.5px]">v{press.version} {press.preparing ? '설치 파일 준비 중… 아직 게시하지 않습니다.' : '게시 중…'} 수십 분 걸릴 수 있습니다.</p>
       )}
       {press?.error && <p className="mb-2 whitespace-pre-wrap text-[12.5px] text-destructive">v{press.version} 를 게시하지 못했다 — {press.error}</p>}
       {stuck && (
@@ -464,6 +496,72 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
       )}
       {shown && <RehearsalLine run={shown} />}
     </Modal>
+  )
+}
+
+const PLATFORMS = { windows: 'Windows만', android: 'Android만', both: 'Windows와 Android' }
+
+function PackageRelease({ name, version, remote, sha, candidate, unavailable, disabled, send }: {
+  name: string; version: string; remote: string; sha: string; candidate?: Candidate; unavailable?: string; disabled: boolean
+  send: (call: () => Promise<{ press: Press }>) => Promise<void>
+}) {
+  const [platform, setPlatform] = useState<Platform>(candidate?.platform ?? 'both')
+  const [confirmed, setConfirmed] = useState('')
+  if (unavailable) return <p className="mb-3 text-wait">{unavailable}</p>
+  const submit = (approve: boolean) => {
+    setConfirmed('')
+    const params = new URLSearchParams({ version, remote, sha })
+    if (approve && candidate) params.set('attempt', candidate.id)
+    else params.set('platform', platform)
+    void send(() => post(`${at(name)}/${approve ? 'approve' : 'prepare'}?${params}`)
+      .then((r) => json<{ press: Press }>(r, '배포')))
+  }
+  return (
+    <section className="mb-3 space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <strong>v{version}</strong><code>{sha.slice(0, 12)}</code>
+        <select aria-label="배포 대상" className="rounded border bg-background p-1" value={platform}
+          disabled={disabled} onChange={(e) => { setPlatform(e.target.value as Platform); setConfirmed('') }}>
+          {Object.entries(PLATFORMS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+        <Btn disabled={disabled} onClick={() => submit(false)}>설치 파일 준비</Btn>
+      </div>
+      <p className="text-muted-foreground">Windows는 유료 인증서 없이 배포합니다. PC 보안 설정에 따라 경고가 나타나거나 실행이 차단될 수 있습니다.
+        Android는 기존 키로 서명합니다. 키가 없다면 Windows만 선택하세요. 준비 단계에서는 게시하지 않습니다.</p>
+      {candidate && candidate.platform === platform && <>
+        <strong>준비된 파일 · {PLATFORMS[candidate.platform]}</strong>
+        <p className="select-text break-all font-mono text-[12px]">{candidate.folder}</p>
+        {candidate.files.map((file) => <div key={file.name} className="break-all text-[12px]">
+          {file.name} · {file.size.toLocaleString()}바이트
+          <div className="select-text font-mono text-muted-foreground">SHA-256 {file.sha256}</div>
+        </div>)}
+        <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-[12px]">{candidate.notes}</pre>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={confirmed === candidate.id}
+          disabled={disabled} onChange={(e) => setConfirmed(e.target.checked ? candidate.id : '')} />
+          이 커밋의 설치 파일, 해시와 변경 내역을 확인했습니다.</label>
+        <Btn tone="primary" disabled={disabled || confirmed !== candidate.id}
+          onClick={() => submit(true)}>v{version} {PLATFORMS[candidate.platform]} GitHub에 게시</Btn>
+      </>}
+    </section>
+  )
+}
+
+function ReleaseLink({ tag, url }: { tag: string; url: string }) {
+  const [result, setResult] = useState('')
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url)
+      setResult('복사했습니다')
+    } catch {
+      setResult(`직접 복사하세요 — ${url}`)
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <a className="font-mono text-primary underline" href={url} target="_blank" rel="noreferrer">{tag}</a>
+      <Btn onClick={() => void copy()}>링크 복사</Btn>
+      <span role="status" className="select-text break-all text-muted-foreground">{result}</span>
+    </div>
   )
 }
 

@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
 
 import android_owned
 from main import github_release as gh
-from main import release, release_publish as rp
+from main import release, release_package, release_publish as rp
 from test_github_release import FakeGitHub
 
 SHA, OTHER, CERT = "a" * 40, "b" * 40, "c" * 64
@@ -137,6 +138,67 @@ def test_a_press_ships_every_declared_kind_in_one_release(desktop, monkeypatch):
     assert [a["name"] for a in fake.release_named("v0.1.0")["assets"]] == ["r-0.1.0-arm64-v8a.apk",
                                                                           "r-0.1.0-x64-setup.exe"]
     assert set(done["facts"]) == {"android", "desktop"} and done["facts"]["desktop"]["publisher"] == "o"
+
+
+def test_windows_only_skips_the_android_key_even_on_a_mixed_project(desktop, monkeypatch):
+    fake, repo, keys, _ = desktop
+    monkeypatch.setattr(release, "settings", lambda *_: {"version_source": "v.json", "android": ANDROID,
+                                                          "desktop": DESKTOP})
+    done = rp.publish(repo, "0.1.0", None, windows_only=True)
+    assert done["state"] == "published" and not keys and set(done["facts"]) == {"desktop"}
+    assert [a["name"] for a in fake.release_named("v0.1.0")["assets"]] == ["r-0.1.0-x64-setup.exe"]
+
+
+@pytest.mark.parametrize("platform", ["both", "windows", "android"])
+def test_approval_uses_the_same_files_and_never_rebuilds_or_replaces_keys(desktop, monkeypatch, platform):
+    fake, repo, keys, _ = desktop
+    cfg = {**ANDROID, **DESKTOP, "certificate": CERT}
+    monkeypatch.setattr(release, "settings", lambda *_: {"version_source": "v.json", "package": cfg})
+    monkeypatch.setattr(release, "checkout", lambda repo, sha, attempt: (release.place(repo, attempt) / "src"))
+    notes = "<!-- vto-approved:v1 -->\n## Features\n- Check this version.\n"
+    monkeypatch.setattr(release, "git", lambda repo, op, *args: {"show": notes, "rev-parse": SHA, "status": ""}[op])
+
+    def package(src, repo, cfg, kit, version, selected, halt):
+        assert selected == platform
+        folder = src / "artifacts/releases" / version
+        folder.mkdir(parents=True)
+        (folder / "release-notes.md").write_bytes(notes.encode())
+        (folder / "manifest.json").write_text(json.dumps({"source_commit": SHA, "version": version,
+            "notes_sha256": android_owned.sha256(folder / "release-notes.md"), "dirty": False}), encoding="utf-8")
+        sums = []
+        if platform != "windows":
+            apk = folder / "r-0.1.0-arm64.apk"
+            apk.write_text(json.dumps({"name": version, "code": 1000, "package": ANDROID["application_id"],
+                "abis": [ANDROID["abi"]], "certs": [CERT], "debuggable": False}), encoding="utf-8")
+            sums.append(f"{android_owned.sha256(apk)}  {apk.name}\n")
+        if platform != "android":
+            exe = folder / "r-0.1.0-windows-x64-setup.exe"
+            exe.write_text(json.dumps({"version": version, "product": "r", "publisher": "o"}), encoding="utf-8")
+            sums.append(f"{android_owned.sha256(exe)}  {exe.name}\n")
+        (folder / "SHA256SUMS.txt").write_bytes("".join(sums).encode())
+
+    monkeypatch.setattr(release_package, "_build", package)
+    args = repo, "github.com/o/r", SHA, "0.1.0"
+    halt = threading.Event()
+    with pytest.raises(ValueError, match="승인"):
+        rp.publish(repo, "0.1.0", None)
+    ready = release_package.prepare(*args, platform, halt)
+    assert ready["state"] == "prepared", ready
+    assert not rp.recover() and not keys and not fake.rels and not fake.refs
+    monkeypatch.setattr(release_package, "_build", lambda *args: pytest.fail("rebuilt after approval"))
+    with pytest.raises(ValueError):
+        release_package.approve(*args, "0" * 24, halt)
+    file = Path(ready["manifest"][0]["path"])
+    original = file.read_bytes()
+    file.write_bytes(b"changed")
+    with pytest.raises(rp.Stopped):
+        release_package.approve(*args, ready["id"], halt)
+    assert not fake.refs and not rp.pending(args[1])
+    file.write_bytes(original)
+    done = release_package.approve(*args, ready["id"], halt)
+    assert done["state"] == "published" and not keys
+    assert fake.rels[0]["body"].startswith(notes)
+    assert {a["name"] for a in done["assets"]} == {m["name"] for m in ready["manifest"]}
 
 
 def test_an_installer_is_checked_against_the_previous_one_and_needs_no_key(desktop, monkeypatch):

@@ -26,7 +26,7 @@ from common import errorlog
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
-from . import channels, release, release_publish, release_rehearsal, release_repair, runtime
+from . import channels, release, release_package, release_publish, release_rehearsal, release_repair, runtime
 from . import github_release as gh
 
 router = APIRouter()
@@ -68,27 +68,47 @@ def card(repo: Path) -> dict:
 
     name = release.remote(repo)
     sha = release.pin(repo, REF)
-    cfg = release.settings(repo, sha)
-    first = release.seed(repo, sha, cfg["version_source"])
+    try:
+        cfg = release.settings(repo, sha)
+    except release.NoReleaseSettings:
+        cfg = None
     slug = gh.slug(name)
-    listed, taken = gh.releases(slug), gh.tags(slug)
-    shapes = [release_publish._shape(r) for r in listed]
+    listed = gh.releases(slug)
     prior = release_publish.latest(listed)
-    versions, refused = {}, {}
-    for bump in release.BUMPS if prior else (None,):
-        try:
-            versions[bump or "first"] = release.version(shapes, taken, bump, first, cfg)
-        except ValueError as exc:
-            refused[bump or "first"] = str(exc)
     if prior:
         since = gh.tag(slug, prior["tag_name"])
         count = ahead(repo, since, sha) if since else None   # a listed release whose tag is gone: unknown
     else:
         count = ahead(repo, None, sha)
     attempts = release_publish.ledger(name)["attempts"]
-    return {"remote": name, "sha": sha, "last": prior and prior["tag_name"], "ahead": count, "versions": versions,
-            "refused": refused, "attempt": attempts[-1] and public_attempt(attempts[-1]) if attempts else None,
-            "key": key(name), "kinds": [k for k in release.KINDS if k in cfg],
+    info = {"remote": name, "sha": sha, "last": prior and prior["tag_name"], "ahead": count,
+            "attempt": public_attempt(attempts[-1]) if attempts else None, "key": key(name)}
+    if cfg is None:
+        guide = "docs/releases/procedure.md"
+        if release.git(repo, "ls-tree", "--name-only", sha, "--", guide).strip() == guide:
+            info["guide"] = f"https://{name}/blob/{sha}/{guide}"
+        return {**info, "unconfigured": True}
+
+    first = release.seed(repo, sha, cfg["version_source"])
+    taken = gh.tags(slug)
+    if "package" in cfg:
+        info["package"] = first
+        info["unavailable"] = release_package.unavailable(first, prior, taken)
+        last = attempts[-1] if attempts else {}
+        if (last.get("state") == "prepared" and last["sha"] == sha and last["repo"] == str(repo)
+                and not info["unavailable"]):
+            info["candidate"] = {"id": last["id"], "platform": last["platform"], "notes": last["notes"],
+                                 "folder": str(release.place(repo, last["id"])),
+                                 "files": [{k: m[k] for k in ("name", "size", "sha256")} for m in last["manifest"]]}
+        return info
+    shapes = [release_publish._shape(r) for r in listed]
+    versions, refused = {}, {}
+    for bump in release.BUMPS if prior else (None,):
+        try:
+            versions[bump or "first"] = release.version(shapes, taken, bump, first, cfg)
+        except ValueError as exc:
+            refused[bump or "first"] = str(exc)
+    return {**info, "versions": versions, "refused": refused, "kinds": [k for k in release.KINDS if k in cfg],
             "first_apk": "android" in cfg and release_publish.latest(listed, release_publish.APK) is None}
 
 
@@ -109,7 +129,8 @@ def public_attempt(record: dict) -> dict:
     Never its paths, URLs, facts or manifest."""
 
     repair = record.get("repair") or {}
-    return {"id": record.get("id"), "tag": record.get("tag"), "state": record.get("state"), "reason": public(record.get("reason")),
+    state = "preparing" if record.get("platform") and record["state"] == "pending" and not record.get("approved") else record["state"]
+    return {"id": record.get("id"), "tag": record.get("tag"), "state": state, "reason": public(record.get("reason")),
             "last_error": public(record.get("last_error")),
             "repair": repair and {k: public(repair.get(k)) for k in ("needed", "task", "error") if repair.get(k)}}
 
@@ -305,7 +326,7 @@ def _sweeping() -> bool:   # under `_lock`
     return any(s["thread"].is_alive() for s in _sweep)
 
 
-def _begin(name: str, repo: Path, version: str, work) -> dict:
+def _begin(name: str, repo: Path, version: str, work, *, preparing: bool = False) -> dict:
     """`work(halt)` on its own thread as this project's press. One press or one test build runs at a time."""
 
     with _lock:   # the same lock `close_all` snapshots under, so no press slips in after it
@@ -320,7 +341,7 @@ def _begin(name: str, repo: Path, version: str, work) -> dict:
         halt = threading.Event()
         worker = threading.Thread(target=_pressing, args=(name, repo, version, work, halt), daemon=True)
         prior = _presses.get(name)
-        _presses[name] = {"state": "running", "version": version, "started": time.time(), "halt": halt,
+        _presses[name] = {"state": "running", "version": version, "preparing": preparing, "started": time.time(), "halt": halt,
                           "thread": worker, "rev": _rev(name)}
         try:
             worker.start()
@@ -332,8 +353,26 @@ def _begin(name: str, repo: Path, version: str, work) -> dict:
     return {"press": pressed(name)}
 
 
+@router.post("/api/release/{name}/prepare")
+def prepare(name: str, version: str, remote: str, sha: str, platform: str) -> dict:
+    repo = _repo(name)
+    if platform not in release_package.PLATFORMS:
+        raise HTTPException(400, "배포 대상을 선택하세요.")
+    return _begin(name, repo, version, lambda halt: release_package.prepare(
+        repo, remote, sha, version, platform, halt), preparing=True)
+
+
+@router.post("/api/release/{name}/approve")
+def approve(name: str, version: str, remote: str, sha: str, attempt: str) -> dict:
+    repo = _repo(name)
+    if not re.fullmatch("[0-9a-f]{24}", attempt) or not release.SEMVER.fullmatch(version):
+        raise HTTPException(400, "확인한 배포 후보와 버전이 필요합니다.")
+    return _begin(name, repo, version, lambda halt: release_package.approve(
+        repo, remote, sha, version, attempt, halt))
+
+
 @router.post("/api/release/{name}/publish")
-def press(name: str, version: str, remote: str, sha: str, bump: str = "") -> dict:
+def press(name: str, version: str, remote: str, sha: str, bump: str = "", windows_only: bool = False) -> dict:
     """The person's press: publish `version`, the one the card showed for `bump` (none before the first release),
     of `remote` at `sha`, the repository and commit the card read. The attempt runs off the request
     (`release_publish.publish`) and is followed in the ledger. Another origin, a moved `main`, a version that
@@ -345,7 +384,8 @@ def press(name: str, version: str, remote: str, sha: str, bump: str = "") -> dic
     if not version.strip() or not remote.strip() or not sha.strip():
         raise HTTPException(400, "카드가 보여 준 버전·저장소·커밋 없이는 게시하지 않는다")
     return _begin(name, repo, version, lambda halt: release_publish.publish(
-        repo, version, bump or None, halt, repair=release_repair.start, remote=remote, expect=sha))
+        repo, version, bump or None, halt, repair=release_repair.start, remote=remote, expect=sha,
+        **({"windows_only": True} if windows_only else {})))
 
 
 @router.post("/api/release/{name}/resume")

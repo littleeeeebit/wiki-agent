@@ -497,6 +497,8 @@ def _declared(path: Path, spec: dict, head: str) -> tuple[dict, str, dict]:
     if "release" not in kept_adapter(path, o, head) and "android" not in kinds:
         return {}, "", {}
     cfg = release.settings(path, head)
+    if "package" in cfg:
+        raise ValueError("첫 PR의 빌드 검사에는 [release.android] 또는 [release.desktop] 설정이 필요합니다.")
     if "android" in kinds and "android" not in cfg:
         raise ValueError(f"`{ADAPTER}` 에 `[release.android]` 가 없다 — 정식 빌드 명령, APK 경로, 앱 ID, ABI 를 적는다")
     if extra := [k for k in release.KINDS if k in cfg and k not in kinds]:
