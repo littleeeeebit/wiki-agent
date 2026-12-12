@@ -140,15 +140,21 @@ export type Metric = {
 }
 /** One real measurement (`oneshot_measure.measure`): the server's own (`auto`), `passed` once every metric that
  *  needs no person passed, or the owner's, whose `owner` status waits for the verdict recorded in `owner`. */
+export type ScenarioApproval = {
+  key: string; target: string; files: ('watch' | 'listen' | 'reference')[]; criteria: string[]
+  metrics: (Metric & { value: number | boolean | null; ok: boolean })[]; scores: Record<string, number>
+}
 export type MeasureRun = {
   n: number; head: string; ts: number; status: 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale'; code?: number | null
   mode?: 'auto' | 'owner'
   /** Plan 18: the episode it started from, each episode it ran in order, and the one it stopped at. */
-  from?: string; episodes?: { id: string; ok: boolean }[]; episode?: string | null
+  from?: string; episodes?: { id: string; ok: boolean; owner?: { approve: boolean; note: string }
+    eye?: { scores: Record<string, number>; rubric?: Record<string, string> }; ear?: { majors: number } }[]; episode?: string | null
   metrics?: (Metric & { value: number | boolean | null; ok: boolean })[]; notes?: string; error?: string
   input_error?: { input: string; why: string }; clips?: string[]; tail?: string
   owner?: { approve: boolean; note: string; ts: number }; comment_error?: string
-  eye?: { model: string; backend: 'native_video' | 'frame_sequence'; windows: number; scores?: Record<string, number>
+  eye?: { model: string; backend: 'native_video' | 'frame_sequence' | 'image' | 'ui' | 'text'; windows: number; scores?: Record<string, number>
+    episode?: string; rubric?: Record<string, string>
     major: { start: number; end: number; kind: string; stage?: string; seen: string; expected: string; watched: string }[]
     majors: number; minor: number; usd?: number }
 }
@@ -159,11 +165,12 @@ export type MeasureView = {
           /** Plan 23: what the server's ear hears, or why the output makes no sound. */
           listen?: { what: string } | { silent: string }
           watch?: { what: string } | { no_video: string }
-          episodes: { id: string; what: string; metrics: string[]; minutes: number }[] } | null
+          episodes: { id: string; what: string; metrics: string[]; minutes: number
+            evaluation?: { target: string; gate: string; criteria: string[]; min_score?: number; retry?: string | string[] } }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
   /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */
   next: 'auto' | 'owner'
-  /** The episode the next measurement starts from: the one that failed last (plan 18), null for the first. */
+  /** The most recent failed episode. Its retry rule determines the next starting point. */
   episode_from?: string | null
   /** The measurement running now (`oneshot_kept.shown`): its number, whose, its start in epoch seconds, while its
    *  script runs when its episode began (`cut`; only output silent for the episode's `minutes` cuts it), and once it ended (`ended`, the report being collected); null while the
@@ -171,7 +178,7 @@ export type MeasureView = {
   // `gpu`, while the measurement waits in the machine's GPU queue: the places ahead, or once at the head what it
   // waits for (the lease, the last job's processes, free memory); absent once the launch may go
   running?: { n: number; mode: 'auto' | 'owner'; ts: number; cut: number | null; ended: boolean; gpu?: number | string | null
-    episode?: string } | null
+    episode?: string; approval?: ScenarioApproval } | null
 }
 /** An area the builder and the review could not both meet (`oneshot_review.conflicted`). */
 export type Conflict = {
@@ -334,6 +341,9 @@ export const api = {
   // `n`: the measurement whose result the screen shows, so a repair it sends is of that result and no later one.
   measureStart: (repo: string, head: string, n = 0) => post(`${base(repo)}/measure/start`, { head, n }).then(answer),
   measureStop: (repo: string) => post(`${base(repo)}/measure/stop`, {}).then(answer),
+  scenarioFile: (repo: string, key: string, kind: string) => `${base(repo)}/measure/episode/${key}/${kind}`,
+  scenarioDecide: (repo: string, key: string, approve: boolean, note: string) =>
+    post(`${base(repo)}/measure/episode/decide`, { key, approve, note }).then(answer),
   measureDecide: (repo: string, run: MeasureRun, approve: boolean, note: string) =>
     post(`${base(repo)}/measure/decide`, { head: run.head, n: run.n, approve, note }).then(answer),
   clip: (repo: string, n: number, name: string) => `${base(repo)}/measure/${n}/clips/${encodeURIComponent(name)}`,

@@ -10,6 +10,7 @@ import tempfile
 
 from . import oneshot_ear as ear, oneshot_listening, oneshot_live_source as live, oneshot_spec
 from .oneshot_kept import kept_from, plain, strict, written
+from . import oneshot_watch as watch
 
 
 def history(spec):
@@ -149,11 +150,18 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
         if action == "makeComparisonWindow":
             if not run_checks():
                 return {"state": "product-stopped"}
-            if why := kept_from(output, kept, hide, given):
+            video = watch.watched(output, declared, hide)
+            if video and video.get("error"):
+                raise ValueError(video["error"])
+            if why := kept_from(output, kept, hide, given, video):
                 raise OSError(why)
             episode.update(folder=kept.name, input=source["input"], output=binding["output"])
+            if declared.get("evaluation", {}).get("gate") == "owner":
+                return {"state": "ready"}
             selected = {**binding, "source": {**source, "start": args["start_s"]}}
-            verdict = ear.hear(kept / "listen", spec, {**plan, "listen": selected, "episode_listening": True},
+            paired = {**plan, "listen": selected, "episode_listening": True,
+                      "preview_audio": declared.get("preview_audio", False)}
+            verdict = ear.hear(kept / "listen", spec, paired,
                                env, cache, halt, hide, original=original)
             if not verdict:
                 raise ValueError("에피소드 듣기가 중단됐습니다")
@@ -179,5 +187,5 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
     if host_error:
         raise host_error
     if result["state"] == "ready":
-        return ear.failing({"mode": record["mode"], "ear": episode["ear"]})
+        return ear.failing({"mode": record["mode"], "ear": episode.get("ear")})
     return "" if result["state"] == "product-stopped" else result.get("reason") or "에피소드 듣기 근거가 없습니다"

@@ -342,7 +342,8 @@ def prepared(folder: Path, plan: dict, env: dict, cache: Path, halt, original: P
         raise Deaf("귀가 들을 구간이 하나도 나오지 않았다 — 출력에 소리가 있는지 확인한다")
     if source and any("original" not in w for w in windows) and plan.get("episode_listening"):
         raise Deaf("독립 원본이 출력의 모든 듣기 구간을 덮지 못했습니다")
-    output.unlink()
+    if not plan.get("preview_audio"):
+        output.unlink()
     written(folder / "pairs.json", json.dumps({"windows": windows}, ensure_ascii=False, indent=1))
     return True
 
@@ -391,7 +392,8 @@ def text(measures: Path, record: dict) -> str:
     ones, from `ear.json`; empty for a measurement the ear did not hear."""
 
     if heard := [e for e in record.get("episodes", []) if e.get("ear") and e.get("folder")]:
-        return "".join(f"Episode {e['id']} ({e['input']}, {e['start_s']} s)\n" + text(measures, e) for e in heard)
+        return "".join(f"Episode {e['id']}" + (f" ({e['input']}, {e['start_s']} s)" if "start_s" in e else "")
+                       + "\n" + text(measures, e) for e in heard)
     if not (ear := record.get("ear")):
         return ""
     folder = measures / record["folder"] / "listen"
