@@ -17,7 +17,7 @@ import { GateOr } from '@/components/TaskRail'
  *  stopped, and the buttons that act on it. Which spec and PR it is, the
  *  pane's header says. */
 type Props = { spec: Spec | null; onChanged: () => void; on: boolean; progressOn?: boolean; options: Options | null;
-  settings: LoopSettings | null; saving: boolean; onSettings: (s: LoopSettings) => Promise<void>; onPeek: api.OpenCitation
+  settings: LoopSettings | null; modelSave?: string | null; onSettings: (s: LoopSettings) => Promise<void>; onPeek: api.OpenCitation
   /** The work model the agent pane has chosen for a worker resume. */
   choice?: Choice
   /** The selected task's repository, another project's included: the reviewer is picked for it alone. */
@@ -47,8 +47,8 @@ function alternative(options: Options | null, current: string) {
 }
 
 export function Review(props: Props) {
-  const { spec, options, settings, onSettings, repo, saving } = props
-  const [fault, setFault] = useState('')
+  const { spec, options, settings, onSettings, repo, modelSave: fault } = props
+  const saving = fault === null
   const defaultModel = options?.models.find((m) => m.id.startsWith('codex:') && m.is_default)
   const reviewOptions = options ? { ...options, models: [
     { id: '', label: 'Codex 기본', note: '', efforts: defaultModel?.efforts ?? [] },
@@ -67,9 +67,7 @@ export function Review(props: Props) {
   const stale = !missing && !named && !!offered?.length && !offered.some((e) => e.id === effort)
   async function save(changes: Partial<LoopSettings>) {
     if (!settings || !repo) return
-    setFault('')
-    try { await onSettings({ ...settings, ...changes, repo }) }
-    catch (err) { setFault(String(err instanceof Error ? err.message : err)) }
+    await onSettings({ ...settings, ...changes, repo })
   }
   return <section aria-label="리뷰 세션" className="flex h-full min-h-0 flex-col">
     <header className="flex min-h-11 flex-wrap items-center justify-end gap-1.5 border-b border-border px-5 py-1">
@@ -89,7 +87,7 @@ export function Review(props: Props) {
   </section>
 }
 
-function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, saving }: Props) {
+function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, modelSave }: Props) {
   const [research, setResearch] = useState<Choice>()
   const [working, setWorking] = useState('')
   const [fault, setFault] = useState('')
@@ -140,7 +138,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
   const needsRuling = recovering?.phase === 'exhausted'
   const canSwitch = recovering && !needsRuling && recovering.active?.status !== 'researched'
   const project = settings?.research_models?.[spec.repo]
-  const waitingForProject = saving && canSwitch && !(research ?? spec.research_model)?.model
+  const waitingForProject = modelSave === null && canSwitch && !(research ?? spec.research_model)?.model
   const suggested = recovering?.active?.researcher && ['quota', 'host', 'web_unavailable'].includes(recovering.phase)
     ? alternative(options, recovering.active.researcher.model) : undefined
   const cloud = spec.implementation_environment === 'claude-cloud'

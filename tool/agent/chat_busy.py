@@ -29,7 +29,9 @@ def refused(event: Event) -> bool:
     A safety refusal is never capacity, whatever its answer says about a 429:
     sent again, it is refused again (PR #273 R1)."""
     failed = event.kind == "error" or (event.kind == "done" and event.meta.get("error"))
-    return bool(failed) and not event.meta.get("refused") and bool(BUSY.search(event.text))
+    if event.meta.get("quota_exhausted") or event.meta.get("refused"):
+        return False
+    return bool(failed) and bool(BUSY.search(event.text))
 
 
 def charged(meta: dict, carried: dict | None, cost: float | None) -> dict:

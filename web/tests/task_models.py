@@ -140,6 +140,13 @@ def check_task_models(page, base, spec):
     expect(inherit).to_be_disabled(timeout=1500)
     expect(project.get_by_role("combobox").first).to_be_disabled()
     inherit.evaluate("button => button.click()")
+    pending.pop().fulfill(status=400, json={"detail": "Research save failed"})
+    failure = page.get_by_text("Research save failed", exact=False)
+    expect(failure).to_be_visible()
+    project.get_by_role("combobox").first.click()
+    with page.expect_request("**/api/loop/settings"):
+        page.get_by_role("option", name="sonnet", exact=True).click()
+    expect(failure).to_have_count(0)
     route, = pending
     body = route.request.post_data_json
     assert body["repo"] == "fixture" and body["research_model"]["model"] == "sonnet"

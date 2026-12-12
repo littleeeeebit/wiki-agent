@@ -105,12 +105,16 @@ export default function App() {
   const [loopRows, setLoopRows] = useState<LoopRow[]>([])
   const [turnsElsewhere, setTurnsElsewhere] = useState<api.TurnRow[]>([])
   const [loopSettings, setLoopSettings] = useState<LoopSettings | null>(null)
-  const [savingModels, setSavingModels] = useState<string[]>([])
+  const [modelSaves, setModelSaves] = useState<Record<string, string | null>>({})
   async function saveModels(settings: LoopSettings) {
     const repo = settings.repo!
-    setSavingModels((pending) => [...pending, repo])
-    try { setLoopSettings(await api.setLoopSettings(settings)) }
-    finally { setSavingModels((pending) => pending.filter((name) => name !== repo)) }
+    setModelSaves((prev) => ({ ...prev, [repo]: null }))
+    try {
+      setLoopSettings(await api.setLoopSettings(settings))
+      setModelSaves((prev) => ({ ...prev, [repo]: '' }))
+    } catch (err) {
+      setModelSaves((prev) => ({ ...prev, [repo]: String(err instanceof Error ? err.message : err) }))
+    }
   }
   useEffect(() => {
     const sync = (event?: StorageEvent) => {
@@ -878,7 +882,7 @@ export default function App() {
             {tab === 'review' && (
               <Review key={spec ? choiceOf(spec) : ''} spec={spec} repo={owning?.repo ?? ''} on={on} progressOn={full} options={options}
                 choice={spec?.cell?.model ? choices[choiceOf(spec)] : choice}
-                settings={loopSettings} saving={savingModels.includes(owning?.repo ?? '')} onSettings={saveModels}
+                settings={loopSettings} modelSave={modelSaves[owning?.repo ?? '']} onSettings={saveModels}
                 onPeek={showPeek} onChanged={() => {
                 readSpecs()
                 readPrs()
