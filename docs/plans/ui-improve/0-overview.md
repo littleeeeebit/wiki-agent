@@ -15,12 +15,16 @@ The driver allows 15 seconds, extended to 45 only with same-origin fetch or
 XHR requests still pending. An open event stream earns no extension. A failed
 request together with a visible alert can end the wait early. Diagnostics
 include the method, path and status, omitting the URL query and response body.
+Page messages and capture exceptions are scrubbed before recording them.
+The driver checks for cancellation between polls, at most one second apart.
 
 Preview, diagnosis and live candidates set `WIKI_ROOT` to their own checkout
 and both wiki data and user homes to the temporary app directory. This keeps
 the graph generator and map API on the same file. For wiki-agent itself,
 the temporary work logs contain example completed, failed, stopped and
 interrupted executions. No history is copied from the owner's data.
+The temporary onboarding file selects a synthetic provider so the usage
+panel never requests the default CLI account's limits or reset time.
 
 The preview saves the picture and the scan outcome separately per width.
 The person can inspect and select pictures as they arrive. A failed width
@@ -28,11 +32,19 @@ shows its reason and can be retried with the same proposal. Resuming skips
 successful widths whose images still exist. Editing the proposal invalidates
 the preview. Confirmation requires completed previews with pictures and scans
 for every selected width. Unselected failures do not block confirmation.
+An HTTP error on the main document requires a retry, including when an
+older preview saved the error as a finding. Optional API errors can coexist
+with a successful capture.
 The full diagnosis records each capture and then its scan. On resume it
 reuses a completed width only if the checkout, base, profile, selection,
-viewport settings and detector still match and both the PNG and the saved
-findings and kept record pass their hash checks. Older PNGs without these
+viewport settings, detector and recognized Vite build after launch still
+match. Both the PNG and the file containing findings and the kept record
+must pass their hash checks. Older PNGs without these
 records are measured again. Critique waits for all selected widths.
+Before critique, the worker reconstructs the aggregate from verified pairs.
+It makes one repair pass for missing or damaged pairs and checks again
+before sending any images. Older runs with no checkpoints can use their
+intact aggregate and pictures.
 The two preview widths can use separate Chromium instances when at least
 four logical CPUs and 4 GiB of free memory are available and CPU use is below
 70 percent. Playwright stays on its owner thread. Only detector processes

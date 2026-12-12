@@ -61,7 +61,7 @@ def test_preview_publishes_before_detect_and_retries_only_the_failed_width(surve
     together = threading.Barrier(2)
 
     @contextlib.contextmanager
-    def capture(browser, url, route, width, picture):
+    def capture(browser, url, route, width, picture, *, halt):
         assert browser.port not in active
         active[browser.port] = route["name"]
         opened.append((route["name"], width))
@@ -168,7 +168,7 @@ def test_relaunch_skips_only_the_proven_build(survey, monkeypatch, tmp_path):
 
 
 def test_self_preview_scopes_the_graph_and_populates_only_temporary_suite_logs(tmp_path, monkeypatch):
-    from main import suite
+    from main import onboarding, suite, work
 
     repo, data = tmp_path / "checkout", tmp_path / "data"
     (repo / "tool/main").mkdir(parents=True)
@@ -180,6 +180,9 @@ def test_self_preview_scopes_the_graph_and_populates_only_temporary_suite_logs(t
     env = serve.call_args.args[-1]
     assert os.environ["WIKI_ROOT"] == "original" and env["WIKI_ROOT"] == str(repo.resolve())
     assert env["WIKI_DATA_HOME"] == env["WIKI_USER_HOME"] == str(data.resolve())
+    monkeypatch.setattr(onboarding, "FILE", data / "onboarding.json")
+    with patch.object(work, "provider_usage", side_effect=AssertionError("real quota")):
+        assert work.all_provider_usage() == {"providers": []}
     root = data / "raw/work"
     rows = [r for f in (root / repo.name).glob("*.jsonl")
             for r in suite.transcript("work", f.stem, suite.records(f, root))]
@@ -196,7 +199,7 @@ def test_diagnosis_resume_reuses_only_complete_unchanged_pairs(survey, monkeypat
     calls = []
 
     @contextlib.contextmanager
-    def capture(browser, url, route, width, picture, reach):
+    def capture(browser, url, route, width, picture, reach, *, halt):
         calls.append((route["name"], width))
         picture.write_bytes(b"png")
         yield {"text": [route["name"]]}, [], width == 320
@@ -216,14 +219,114 @@ def test_diagnosis_resume_reuses_only_complete_unchanged_pairs(survey, monkeypat
     assert result["phase"] == "critique" and result["screens"][0]["findings"][0]["widths"] == [320]
     folder = ui.folder_of(w.repo.name, w.rid)
     assert json.loads((folder / "kept.json").read_text(encoding="utf-8"))["Home"]["320"]["text"] == ["Home"]
+    calls.clear()
+    for damaged in (None, b"{", b"{}"):
+        if damaged is None:
+            (folder / "kept.json").unlink()
+        else:
+            (folder / "kept.json").write_bytes(damaged)
+        with patch.object(ui, "opened", side_effect=AssertionError("unexpected relaunch")):
+            screens, kept = ui.critique_evidence(w, result)
+        assert screens == result["screens"] and kept["Home"]["320"]["text"] == ["Home"]
+        assert json.loads((folder / "kept.json").read_bytes()) == kept
     (folder / "shots/1-320.png").unlink()
     (folder / "shots/2-320.json").write_bytes(b"bad")
-    calls.clear()
-    ui.shot(w, result)
+    ui.critique_evidence(w, result)
     assert calls == [("Home", 320), ("Dialog", 320)]
     calls.clear()
     ui.shot(w, {**result, "base": "changed"})
     assert len(calls) == 4
+
+
+def test_diagnosis_uses_the_build_after_launch(survey, monkeypatch):
+    w, record = survey
+    profile = record["proposed"]
+    profile["command"] = "npm --prefix web run build; if ($LASTEXITCODE) { exit 1 }; start"
+    profile["routes"] = [{**profile["routes"][0], "size": [800, 64]}]
+    web = w.repo / "web"
+    (web / "dist").mkdir(parents=True)
+    (web / "package.json").write_text('{"scripts":{"build":"vite build"}}', encoding="utf-8")
+    monkeypatch.setattr(ui, "checkout", lambda *_: w.repo)
+    monkeypatch.setattr(ui, "place", lambda *_: w.repo)
+    monkeypatch.setattr(ui_scan, "port", lambda _: 1)
+    monkeypatch.setattr(ui, "detected", lambda *a, **kw: [])
+    calls = []
+
+    @contextlib.contextmanager
+    def launch(*args):
+        (web / "dist/index.html").write_bytes(b"built")
+        yield Mock(), "http://local"
+
+    @contextlib.contextmanager
+    def capture(browser, url, route, width, picture, reach, *, halt):
+        calls.append(width)
+        picture.write_bytes(b"png")
+        yield {}, [], False
+
+    monkeypatch.setattr(ui, "launched", launch)
+    monkeypatch.setattr(ui, "captured", capture)
+    monkeypatch.setenv("VITE_THEME", "light")
+    run = ui.shot(w, w.note(profile=profile, phase="shoot"))
+    run = ui.shot(w, run)
+    assert calls == [320]
+    monkeypatch.setenv("VITE_THEME", "dark")
+    screens, _ = ui.critique_evidence(w, run)
+    assert calls == [320, 320] and len(set(screens[0]["shots"].values())) == 1
+    restored = ui.load(w.repo.name, w.rid)
+    legacy = {k: v for k, v in restored.items() if k not in ("diagnosis", "diagnosis_base")}
+    assert ui.critique_evidence(w, legacy)[0] == screens
+    (ui.folder_of(w.repo.name, w.rid) / "shots/1-320.png").unlink()
+    with patch.object(ui, "shot", return_value=restored) as repair, pytest.raises(refactor.Stop) as stop:
+        ui.critique_evidence(w, restored)
+    assert stop.value.reason == "broken" and repair.call_count == 1
+
+
+@pytest.mark.parametrize("preview", [True, False])
+def test_cancel_during_ready_reaches_worker_cleanup(survey, monkeypatch, preview):
+    from playwright.sync_api import TimeoutError as Late
+
+    w, record = survey
+    page, handlers = Mock(), {}
+    page.on.side_effect = handlers.__setitem__
+
+    def goto(*args, **kwargs):
+        handlers["request"](Mock(resource_type="fetch", method="GET", url="http://local/api/slow"))
+        return Mock(status=200)
+
+    def wait(check, timeout):
+        w.halt.set()
+        raise Late("timeout")
+
+    page.goto.side_effect = goto
+    page.wait_for_function.side_effect = wait
+    browser = Mock(new_page=Mock(return_value=page))
+    monkeypatch.setattr(ui, "checkout", lambda *_: w.repo)
+    monkeypatch.setattr(ui, "launched", lambda *_: contextlib.nullcontext((browser, "http://local")))
+    monkeypatch.setattr(ui_scan, "parallel", lambda: False)
+    profile = record["proposed"]
+    profile["routes"] = profile["routes"][1:]
+    w.note(proposed=profile, profile=profile, phase="preview" if preview else "shoot")
+    with patch.object(ui, "removed") as removed:
+        refactor.drive(w)
+    assert ui.load(w.repo.name, w.rid)["stopped"]["reason"] == "cancelled"
+    removed.assert_called_once_with(w.repo, w.rid)
+    page.wait_for_function.assert_called_once()
+    page.close.assert_called_once()
+
+
+@pytest.mark.parametrize("preview", [True, False])
+def test_capture_exceptions_are_safe_in_both_records(survey, monkeypatch, preview):
+    w, record = survey
+    page = Mock()
+    page.goto.side_effect = RuntimeError("GET https://me:private@host/api?name=private token=private (403)")
+    browser = Mock(new_page=Mock(return_value=page))
+    monkeypatch.setattr(ui, "checkout", lambda *_: w.repo)
+    monkeypatch.setattr(ui, "launched", lambda *_: contextlib.nullcontext((browser, "http://local")))
+    monkeypatch.setattr(ui_scan, "parallel", lambda: False)
+    w.note(profile=record["proposed"], phase="preview" if preview else "shoot")
+    refactor.drive(w)
+    saved = ui.file_of(w.repo.name, w.rid).read_text(encoding="utf-8")
+    assert "private" not in saved and "https://host/api" in saved and "(403)" in saved
 
 
 def test_scan_sees_the_prepared_tab_while_the_feed_remains_open(survey, monkeypatch, tmp_path):
@@ -296,8 +399,13 @@ def test_ready_waits_for_data_and_reports_an_alert_without_query_values(monkeypa
             _, errors, _ = ui.shoot(browser, url, {**route, "ready": script}, 375, None)
             assert not errors
             monkeypatch.setattr(ui, "READY_MS", 5000)
+            script = """console.error('GET /api/page?name=private (403) token=private');
+                setTimeout(() => { throw Error('https://user:private@host/path?a=private') }, 0);
+                await new Promise(resolve => setTimeout(resolve, 100))"""
+            _, errors, _ = ui.shoot(browser, url, {**route, "ready": script}, 375, None)
+            assert "private" not in str(errors) and "/api/page (403)" in str(errors) and "host/path" in str(errors)
             script = """await fetch('/api/graph?token=private');
-                document.body.innerHTML = '<p role="alert">Graph unavailable password=private</p>';
+                document.body.innerHTML = '<p role="alert">Graph unavailable /api/graph?token=private&user=private password=private</p>';
                 await new Promise(() => {})"""
             with pytest.raises(refactor.Stop) as stop:
                 ui.shoot(browser, url, {**route, "ready": script}, 375, None)

@@ -75,8 +75,26 @@ def folder_of(repo: str, rid: str) -> Path:
     return RUNS / repo / rid
 
 
+def _preview_status(run):
+    # Older captures marked HTTP error documents done. Expose them through the usual retry path.
+    for card in ((run or {}).get("previews") or {}).get("screens", []):
+        for part in card.get("parts", {}).values():
+            errors = part.get("errors", [])
+            for error in [*errors, *(f["what"] for f in part.get("findings", []) if f.get("source") == "page")]:
+                if error.startswith("화면 주소가 응답하지 않았다 ("):
+                    part.pop("done", None)
+                    part["fault"] = card["fault"] = diagnostic(error)
+        if not card.get("fault"):
+            for error in card.get("errors", []):
+                if error.startswith("화면 주소가 응답하지 않았다 ("):
+                    card["fault"] = diagnostic(error)
+                    for part in card.get("parts", {}).values():
+                        part.pop("done", None)
+    return run
+
+
 def load(repo: str, rid: str) -> dict | None:
-    return refactor.load(repo, rid, RUNS)
+    return _preview_status(refactor.load(repo, rid, RUNS))
 
 
 def update(repo: str, rid: str, **fields) -> dict:
@@ -89,7 +107,7 @@ def update(repo: str, rid: str, **fields) -> dict:
 
 
 def listing(repo: str) -> list[dict]:
-    return refactor.listing(repo, RUNS)
+    return [_preview_status(run) for run in refactor.listing(repo, RUNS)]
 
 
 # -- Shapes --------------------------------------------------------------------
@@ -211,19 +229,30 @@ def lost(before: dict, after: dict) -> list[str]:
     return out
 
 
-def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=()) -> None:
+def diagnostic(text: str) -> str:
+    """Keep paths and statuses even when the page echoes a credentialed URL."""
+    text = re.sub(r"(//)[^/\s?#]*@", r"\1", text)
+    text = re.sub(r"""\?[^\s<>]*""", "", text)
+    text = re.sub(r"(?i)(\bBasic\s+)[a-z0-9+/]+=*", r"\1[redacted]", text)
+    text = re.sub(r"""(?i)(\btoken["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)""", r"\1[redacted]", text)
+    return errorlog.redact(text)
+
+
+def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=(), halt=None) -> None:
     """Keep the deadline outside the page so even a script that never yields can be stopped."""
 
     from playwright.sync_api import TimeoutError as Late
 
     def failed(why: str) -> refactor.Stop:
+        if halt is not None and halt.is_set():
+            return refactor.Stop("cancelled")
         # Read the live list here: ready scripts can emit errors while their completion is awaited.
         if failures:
             why = f"{failures[-1]} · {why}"
         details = [*failures[:-1], *errors[start:]]
-        context = "\n".join(oneshot_look.excerpt(e, 400) for e in list(dict.fromkeys(details))[:5])
-        message = f"화면 `{route['name']}` 의 준비 단계가 실패했다 — {why[:300]}"
-        return refactor.Stop("ready", errorlog.redact(message + ("\n" + context if context else "")))
+        context = "\n".join(oneshot_look.excerpt(diagnostic(e), 400) for e in list(dict.fromkeys(details))[:5])
+        message = f"화면 `{diagnostic(route['name'])}` 의 준비 단계가 실패했다 — {diagnostic(why)[:300]}"
+        return refactor.Stop("ready", message + ("\n" + context if context else ""))
 
     try:
         page.evaluate(f"""() => {{ window.__uiReady = null; setTimeout(() => (async () => {{\n{route['ready']}\n}})()
@@ -233,6 +262,8 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
         began = time.monotonic()
         limit = READY_MS
         while True:
+            if halt is not None and halt.is_set():
+                raise refactor.Stop("cancelled")
             remaining = limit - (time.monotonic() - began) * 1000
             if remaining <= 0:
                 if pending and limit == READY_MS:
@@ -253,11 +284,13 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
                 break
             except Late:
                 continue
+        if halt is not None and halt.is_set():
+            raise refactor.Stop("cancelled")
         outcome = page.evaluate("() => window.__uiReady")
     except refactor.Stop:
         raise
     except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error, a script that does not parse too
-        raise failed(str(exc).splitlines()[0]) from exc
+        raise failed(str(exc).partition("\n")[0]) from None
     if outcome is not True:   # an error's message is a string, whatever it says
         raise failed(str(outcome))
 
@@ -276,7 +309,7 @@ def viewport(route: dict, width: int) -> tuple[int, int]:
 
 
 @contextlib.contextmanager
-def captured(browser, url: str, route: dict, width: int, picture: Path | None, reach=None):
+def captured(browser, url: str, route: dict, width: int, picture: Path | None, reach=None, *, halt=None):
     """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
     errors, whether it overflows sideways. A script that throws stops the run: the screen would be shot as
     something else. `reach(page, load)` (`ui_actions.reacher`) adds the record's `reached`, after the shot."""
@@ -313,22 +346,22 @@ def captured(browser, url: str, route: dict, width: int, picture: Path | None, r
         # The browser echoes every 4xx as a console error with no address, an API's "none yet" 404 included; what
         # the page could not draw is recorded from the response instead, with its address.
         page.on("console", lambda m: m.type == "error" and not m.text.startswith("Failed to load resource")
-                and errors.append(f"콘솔 오류 {m.text[:200]}"))
+                and errors.append(f"콘솔 오류 {diagnostic(m.text)[:200]}"))
         page.on("response", lambda r: r.status >= 400 and r.request.resource_type in DRAWN
-                and errors.append(f"{DRAWN[r.request.resource_type]}을 불러오지 못했다 ({r.status}) {r.url[:200]}"))
+                and errors.append(f"{DRAWN[r.request.resource_type]}을 불러오지 못했다 ({r.status}) {diagnostic(r.url)[:200]}"))
         # One that got no answer at all (a refused connection, a name that does not resolve) has no response.
         page.on("requestfailed", lambda r: r.resource_type in DRAWN
-                and errors.append(f"{DRAWN[r.resource_type]}을 불러오지 못했다 ({r.failure}) {r.url[:200]}"))
-        page.on("pageerror", lambda e: errors.append(f"페이지 오류 {str(e)[:200]}"))
+                and errors.append(f"{DRAWN[r.resource_type]}을 불러오지 못했다 ({diagnostic(r.failure)}) {diagnostic(r.url)[:200]}"))
+        page.on("pageerror", lambda e: errors.append(f"페이지 오류 {diagnostic(str(e))[:200]}"))
         def load() -> None:
             start = len(errors)
             pending.clear()
             failures.clear()
             opened = page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
             if opened is not None and opened.status >= 400:   # the screen itself: `goto` does not throw on a 404
-                errors.append(f"화면 주소가 응답하지 않았다 ({opened.status}) {opened.url[:200]}")
+                raise refactor.Stop("ready", f"화면 주소가 응답하지 않았다 ({opened.status}) {diagnostic(opened.url)[:200]}")
             if route.get("ready"):
-                readied(page, route, errors, start, pending, failures)
+                readied(page, route, errors, start, pending, failures, halt)
             else:
                 page.wait_for_timeout(800)   # A loading placeholder can be stable for several frames.
             settled(page)
@@ -411,10 +444,10 @@ def detected(where: Path, port: int, width: int,
     except ValueError:
         found = None
     if not isinstance(found, list) or (done.returncode == 2 and not found) or not all(isinstance(f, dict) for f in found):
-        raise refactor.Stop("detect", f"Impeccable 검사가 실패했다 ({done.returncode}) — {(done.stderr or done.stdout)[-400:]}")
+        raise refactor.Stop("detect", f"Impeccable 검사가 실패했다 ({done.returncode}) — {diagnostic(done.stderr or done.stdout)[-400:]}")
     return [{"source": "detect", "tier": tier(f.get("antipattern", ""), f.get("severity", "")),
-             "rule": f.get("antipattern", ""), "name": f.get("name", ""), "what": f.get("description", ""),
-             "where": f.get("snippet", ""), "widths": [width]} for f in found]
+             "rule": f.get("antipattern", ""), "name": f.get("name", ""), "what": diagnostic(f.get("description") or ""),
+             "where": diagnostic(f.get("snippet") or ""), "widths": [width]} for f in found]
 
 
 # -- The phases ----------------------------------------------------------------
@@ -632,8 +665,8 @@ def launched(w: Worker, path: Path, profile: dict):
                 browser.close()
     except ValueError as exc:   # the harness refused to start or keep the app, or saw the halt
         cancelled = w.halt.is_set()
-        raise refactor.Stop("cancelled" if cancelled else "app", str(exc),
-                            "" if cancelled else getattr(exc, "kind", "")) from exc
+        raise refactor.Stop("cancelled" if cancelled else "app", diagnostic(str(exc)),
+                            "" if cancelled else getattr(exc, "kind", "")) from None
 
 
 def page_findings(errors, wide, width):
@@ -641,6 +674,10 @@ def page_findings(errors, wide, width):
     if wide:
         problems.append("가로로 넘친다 (scrollWidth 가 화면 폭보다 크다)")
     return [{"source": "page", "tier": "floor", "what": e, "widths": [width]} for e in problems]
+
+
+class MissingEvidence(Exception):
+    """A checkpoint needs a running app to replace it."""
 
 
 def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=None, *,
@@ -658,7 +695,7 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=
             continue
         key, image = str(width), picture(width)
         part = parts.get(key, {})
-        if part.get("done") and part.get("picture") == str(image):
+        if isinstance(part, dict) and part.get("done") and part.get("picture") == str(image):
             try:
                 evidence = image.with_suffix(".json")
                 if (improvement.file_hash(image) == part["image_hash"]
@@ -667,14 +704,16 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=
                     shots[key], kept[key] = str(image), saved["kept"]
                     found.extend(saved["findings"])
                     continue
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError, TypeError):
                 pass  # A lost or incomplete pair must be measured again.
+        if browser is None:
+            raise MissingEvidence
         w.phase = f"shoot {route['name']} {width}"
         part = parts[key] = {}
         if progress is not None:
             w.note(diagnosis=progress)
         try:
-            with captured(browser, url, route, width, image, reach) as (record, errors, wide):
+            with captured(browser, url, route, width, image, reach, halt=w.halt) as (record, errors, wide):
                 part["picture"] = str(image)
                 if progress is not None:
                     w.note(diagnosis=progress)
@@ -690,37 +729,77 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=
                             evidence_hash=improvement.file_hash(evidence))
                 w.note(diagnosis=progress)
         except Exception as exc:
-            if progress is not None and not w.halt.is_set():
-                part["fault"] = exc.detail if isinstance(exc, refactor.Stop) else str(exc)[:400]
+            if w.halt.is_set():
+                raise refactor.Stop("cancelled") from None
+            if not isinstance(exc, refactor.Stop):
+                exc = refactor.Stop("broken", diagnostic(f"{type(exc).__name__}: {exc}")[:400])
+            if progress is not None:
+                part["fault"] = exc.detail
                 w.note(diagnosis=progress)
-            raise
+            raise exc from None
         shots[key], kept[key] = str(image), record
         found += findings
     return shots, merged(found), kept
 
 
-def shot(w: Worker, run: dict) -> dict:
-    """Every route at every width, as launched; the kept record and `impeccable detect` beside each shot."""
-
-    path, profile = checkout(w, run), run["profile"]
+def _diagnosis(w: Worker, run: dict, path: Path, take=None) -> tuple[list, dict]:
+    """With no live session, replay only verified checkpoints or signal that a launch is needed."""
+    profile = run["profile"]
     folder = folder_of(w.repo.name, w.rid)
     (folder / "shots").mkdir(parents=True, exist_ok=True)
     screens, kept = [], {}
     focus = picked(run)   # the screens picked at the profile: only they are shot
     inputs = [str(w.repo.resolve()), run["base"], profile, focus, WIDTHS, HEIGHT, PHONE_HEIGHT, IMPECCABLE]
+    inputs.append(ui_scan.build_stamp(path, profile["command"]))
     stamp = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     progress = (run.get("diagnosis") or {}) if run.get("diagnosis_base") == stamp else {}
-    w.note(diagnosis_base=stamp, diagnosis=progress)
+    if take is None:
+        take = Shots(w, None, "", path)
+    else:
+        w.note(diagnosis_base=stamp, diagnosis=progress)
+    for n, route in enumerate(profile["routes"], 1):
+        if focus and route["name"] not in focus:
+            continue
+        shots, found, kept[route["name"]] = take(
+            route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png", progress=progress)
+        at = kept[route["name"]][str(KEPT_AT)]
+        screens.append({**route, "shots": shots, "findings": found, "kept": counts(at)})
+    return screens, kept
+
+
+def shot(w: Worker, run: dict) -> dict:
+    """Bind reuse to the build that actually started, including any rebuild during launch."""
+    path, profile = checkout(w, run), run["profile"]
     with opened(w, path, profile) as take:
-        for n, route in enumerate(profile["routes"], 1):
-            if focus and route["name"] not in focus:
-                continue
-            shots, found, kept[route["name"]] = take(
-                route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png", progress=progress)
-            at = kept[route["name"]][str(KEPT_AT)]
-            screens.append({**route, "shots": shots, "findings": found, "kept": counts(at)})
-    improvement.atomic(folder / "kept.json", kept)
+        screens, kept = _diagnosis(w, run, path, take)
+    improvement.atomic(folder_of(w.repo.name, w.rid) / "kept.json", kept)
     return w.note(screens=screens, phase="critique")
+
+
+def critique_evidence(w: Worker, run: dict) -> tuple[list, dict]:
+    aggregate = folder_of(w.repo.name, w.rid) / "kept.json"
+    for attempt in range(2):
+        try:
+            if "diagnosis_base" not in run and not run.get("diagnosis"):
+                # Before checkpoints, only the aggregate and the original shots existed.
+                kept = json.loads(aggregate.read_text(encoding="utf-8"))
+                for screen in run["screens"]:
+                    if not set(map(str, SEEN)) <= screen["shots"].keys():
+                        raise MissingEvidence
+                    for width, image in screen["shots"].items():
+                        if (not isinstance(kept[screen["name"]][width], dict)
+                                or not Path(image).is_file() or not Path(image).stat().st_size):
+                            raise MissingEvidence
+                return run["screens"], kept
+            path = place(w.repo, w.rid)
+            screens, kept = _diagnosis(w, run, path)
+        except (MissingEvidence, OSError, ValueError, KeyError, TypeError):
+            if attempt:
+                raise refactor.Stop("broken", "진단 사진과 검사 기록을 확인할 수 없다. 다시 촬영해 주세요.") from None
+            run = shot(w, w.note(phase="shoot"))
+        else:
+            improvement.atomic(aggregate, kept)
+            return screens, kept
 
 
 PHASES = {"base": based, "profile": profiled, "shoot": shot}   # `ui_steps`, `ui_critic` and the rest add theirs

@@ -36,7 +36,7 @@ def _publish(w, previews, card):
 def _failure(part, exc):
     if isinstance(exc, refactor.Stop) and exc.reason not in ("ready", "detect"):
         raise exc
-    part["fault"] = exc.detail if isinstance(exc, refactor.Stop) else (str(exc) or type(exc).__name__)[:400]
+    part["fault"] = exc.detail if isinstance(exc, refactor.Stop) else ui_improve.diagnostic(str(exc) or type(exc).__name__)[:400]
 
 
 def _batch(w, path, url, route, jobs, previews, card):
@@ -48,7 +48,7 @@ def _batch(w, path, url, route, jobs, previews, card):
                 raise refactor.Stop("cancelled")
             part = card["parts"][str(width)] = {}
             try:
-                _, errors, wide = pages.enter_context(ui_improve.captured(browser, url, route, width, picture))
+                _, errors, wide = pages.enter_context(ui_improve.captured(browser, url, route, width, picture, halt=w.halt))
             except Exception as exc:
                 _failure(part, exc)
                 _publish(w, previews, card)
