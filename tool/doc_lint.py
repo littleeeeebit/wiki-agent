@@ -15,6 +15,8 @@ from wiki import SLOT, front_matter
 KEBAB_DIR = re.compile(r"[a-z][a-z0-9-]*")
 # Keep shape delimiters but hide the words and punctuation in labels.
 MERMAID_LABEL = re.compile(r"\|[^|]*\||\[[^]]*\]|\([^)]*\)|\{[^}]*\}")
+# Match the short edge first so it cannot consume the label of a later edge.
+DOTTED_EDGE = re.compile(r"-\.(?:-|[^;]*?\.-)")
 EDGE = r"(?:--+[>ox]|---+|==+>|===+|-\.+->?|~{3,}|&)"
 MERMAID_NODE = re.compile(
     rf"(?:^|;|(?P<edge>{EDGE}))\s*(?P<node>graph|flowchart|subgraph|end)\s*"
@@ -198,6 +200,7 @@ def omm_structure(wiki: Path) -> list[tuple[str, str]]:
                 # Quoted labels can contain closing brackets and comment markers.
                 code = re.sub(r'"[^"]*"', '""', line).partition("%%")[0]
                 code = MERMAID_LABEL.sub(lambda m: " " if m[0].startswith("|") else m[0][0], code)
+                code = DOTTED_EDGE.sub("-.-", code)
                 for match in MERMAID_NODE.finditer(code):
                     if not match["edge"] and code[match.end():match.end() + 1] in ("", ";"):
                         continue  # A standalone end closes a subgraph.

@@ -79,6 +79,26 @@ def test_design_token_check_catches_drift():
         _check_design_tokens(design, mutated)
 
 
+def test_prompt_audit_reconciles_the_pr_and_upstream_with_the_inventory():
+    """The historical comparison must account for each Markdown template once."""
+    audit = (ROOT / "docs/research/agent-text-audit.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| `tool/prompts/([^`]+)` \| ([\d,]+) \| ([\d,]+) \|", audit, re.M)
+    sizes = {name: (int(before.replace(",", "")), int(after.replace(",", "")))
+             for name, before, after in rows}
+    assert len(sizes) == len(rows) == 76
+    before_total, after_total = map(sum, zip(*sizes.values()))
+    assert f"| `tool/prompts/` | {len(rows)} | {before_total:,} | {after_total:,} | {after_total - before_total:,} |" in audit
+    before, after = sizes.pop("review-shadow.json")
+    assert before == after
+    deltas = {name: after - before for name, (before, after) in sizes.items()}
+    upstream = deltas.pop("ui-builder.md")
+    pr = [delta for delta in deltas.values() if delta]
+    assert f"| This PR | {len(pr)} | {sum(pr):,} |" in audit
+    assert f"| Upstream | 1 | {upstream:+,} |" in audit
+    assert f"| Unchanged | {len(deltas) - len(pr)} | 0 |" in audit
+    assert f"| Baseline to merged branch | {len(sizes)} | {sum(pr) + upstream:,} |" in audit
+
+
 def test_review_shadow_json_matches_expected_facets():
     data = json.loads((PROMPTS / "review-shadow.json").read_text(encoding="utf-8"))
     assert {"question", "flow", "defer", "facets", "flows"} <= set(data)

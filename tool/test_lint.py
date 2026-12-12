@@ -538,6 +538,12 @@ def test_tracked_launchers_and_laya_modules_at_any_depth(tmp_path):
     ('start["Input [1]"] --> end["Result"]', ["end"]),
     ("first -->|label| end", ["end"]),
     ("start -.-> flowchart --> next", ["flowchart"]),
+    ("source -. note .-> end[Result]", ["end"]),
+    ("graph -. first .-> next -. second ..-> subgraph:::group", ["graph", "subgraph"]),
+    ("source -. label .- flowchart[Step]", ["flowchart"]),
+    ("source -. end .-> result[Result]", []),
+    ("source -.-> end[Result] -. status & graph .-> target", ["end"]),
+    ('source -. "graph[Label]" .-> result:::end', []),
     ("source ~~~ end[Result]", ["end"]),
     ("source --> graph:::highlight", ["graph"]),
     ("flowchart:::primary ~~~~ subgraph:::secondary", ["flowchart", "subgraph"]),
@@ -549,6 +555,7 @@ def test_tracked_launchers_and_laya_modules_at_any_depth(tmp_path):
     ("start -->|graph:::style| evidence-graph:::highlight", []),
 ])
 def test_mermaid_keywords_only_in_node_positions(tmp_path, line, expected):
+    """Reserved IDs at either endpoint are errors, including when the edge carries a label."""
     from doc_lint import omm_structure
 
     folder = tmp_path / ".omm"

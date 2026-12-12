@@ -208,14 +208,24 @@ the checks introduced by this audit.
 
 ## `tool/prompts/` (76 files)
 
-The baseline is Git commit `40d53543`. Eight templates changed across web,
-Android, desktop and mixed builds. The four core build prompts dropped
-server check order, retry details and repeated secret handling mechanics.
-The four test prompts dropped adapter write and commit mechanics. These
-are code restatements of `tool/main/oneshot_build.py`. Keep the obligations
-that guide the author, including case identity, the initial failure and the
-subsequent passing build. The remaining 67 Markdown templates and the
-shadow rubric are unchanged.
+The inventory compares the merged branch with `40d53543`. Nine Markdown
+templates changed. Main added the instruction to omit unchanged screens
+in `ui-builder.md` between `40d53543` and `6dc67ae8`. The PR savings below
+use `6dc67ae8` as the starting point. The unchanged JSON shadow rubric
+counts toward the scope totals but sits outside the Markdown counts.
+
+| Source | Markdown templates | Delta (B) |
+| --- | ---: | ---: |
+| This PR | 8 | -3,537 |
+| Upstream | 1 | +175 |
+| Unchanged | 66 | 0 |
+| Baseline to merged branch | 75 | -3,362 |
+
+Across web, Android, desktop and mixed builds, the four core build prompts
+dropped server check order, retry details and repeated secret handling
+mechanics. The four test prompts dropped adapter write and commit mechanics.
+`tool/main/oneshot_build.py` owns these steps. The prompts retain case
+identity, initial failure rules, approved deferrals and the passing build.
 
 In the table, block names, JSON shapes and substitution keys are mechanical
 contracts. The model still needs the examples to produce parseable output.
