@@ -11,6 +11,7 @@ import pytest
 
 from main import app as main_app  # noqa: F401
 from main import refactor, ui_improve as ui, ui_scan, ui_steps
+from http_fixture import serving
 
 
 @pytest.fixture
@@ -362,8 +363,7 @@ def test_scan_sees_the_prepared_tab_while_the_feed_remains_open(survey, monkeypa
     monkeypatch.setattr(ui, "detected", check)
     monkeypatch.setattr(ui, "WIDTHS", (375,))
     monkeypatch.setattr(ui.oneshot_look, "PAGE_MS", 5000)
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, sync_playwright() as p:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), Handler)) as server, sync_playwright() as p:
         browser = ui_scan.browser(p.chromium)
         try:
             route = {"name": "Dialog", "path": "/", "ready": "await window.feed; document.title = 'Dialog'"}
@@ -372,7 +372,6 @@ def test_scan_sees_the_prepared_tab_while_the_feed_remains_open(survey, monkeypa
         finally:
             release.set()
             browser.close()
-            server.shutdown()
 
 
 def test_ready_waits_for_data_and_reports_an_alert_without_query_values(monkeypatch):
@@ -388,8 +387,7 @@ def test_ready_waits_for_data_and_reports_an_alert_without_query_values(monkeypa
             self.end_headers()
             self.wfile.write(b"<main>Loaded</main>")
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, sync_playwright() as p:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), Handler)) as server, sync_playwright() as p:
         browser = p.chromium.launch()
         url = f"http://127.0.0.1:{server.server_port}"
         route = {"name": "Map", "path": "/"}
@@ -414,4 +412,3 @@ def test_ready_waits_for_data_and_reports_an_alert_without_query_values(monkeypa
             assert "private" not in detail and "끝나지 않았다" not in detail
         finally:
             browser.close()
-            server.shutdown()

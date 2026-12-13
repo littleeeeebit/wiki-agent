@@ -449,7 +449,7 @@ def test_a_secret_spelled_with_json_escapes_is_masked_where_it_stands_and_scanne
     assert json.loads(masked('{"q": "a\\u0074ob"}', {"u0074": "[N5]"})) == {"q": "a[N5]ob"}
 
 
-def test_the_publication_scan_reads_a_json_file_as_it_decodes(tmp_path):
+def test_the_publication_scan_reads_a_json_file_as_it_decodes():
     hide = {"tok-31415926": "[N1]"}
     assert needs.held_in('+{"key": "\\u0074ok-31415926"}', hide) == ["N1"]   # a diff line of a JSON file
 

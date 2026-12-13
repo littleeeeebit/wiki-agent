@@ -6,13 +6,10 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
-from main import oneshot, oneshot_research, oneshot_spec, oneshot_tell, specs
+from main import oneshot, oneshot_research, oneshot_spec, oneshot_tell
+from oneshot_fixtures import o
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
-
-
-def o() -> dict:
-    return specs.load("budget", oneshot.BRANCH)["oneshot"]
 
 
 def word(text="IndexTTS2 로 바꿔라") -> str:

@@ -135,8 +135,8 @@ def start(api, key: str = "survey-req-0001", mode: str = "simplify", roles: dict
 
 def settled(api, rid: str) -> dict:
     for _ in range(600):
-        run = next(r for r in api.get("/api/refactors").json()["runs"] if r["id"] == rid)
-        if run["state"] != "running":
+        run = next((r for r in api.get("/api/refactors").json()["runs"] if r["id"] == rid), None)
+        if run is not None and run["state"] != "running":
             return run
         time.sleep(0.05)
     raise AssertionError(f"the survey never settled: {run}")

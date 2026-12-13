@@ -38,6 +38,18 @@ def test_only_whole_suite_requests_default_to_parallel_workers(monkeypatch):
     config.args = [str(Path(__file__).parent)]
     monkeypatch.setenv("WIKI_FINAL_RUN", "1")
     assert pytest_xdist_auto_num_workers(config) == 2
+    import machine
+    option.suite_report = "costs.json"
+    monkeypatch.setattr(machine, "_ram", lambda: (8, 32))
+    monkeypatch.setattr(machine, "_cpu", lambda: 20)
+    assert pytest_xdist_auto_num_workers(config) == 4
+    monkeypatch.setattr(machine, "_cpu", lambda: 95)
+    assert pytest_xdist_auto_num_workers(config) == 1
+    monkeypatch.setattr(machine, "_cpu", lambda: 20)
+    monkeypatch.setattr(machine, "_ram", lambda: (31, 32))
+    assert pytest_xdist_auto_num_workers(config) == 1
+    monkeypatch.setattr(machine, "_ram", lambda: None)
+    assert pytest_xdist_auto_num_workers(config) == 2
     monkeypatch.setattr(os, "cpu_count", lambda: 1)
     assert pytest_xdist_auto_num_workers(config) == 1
 

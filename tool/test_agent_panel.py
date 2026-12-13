@@ -144,7 +144,7 @@ def test_claude_quota_uses_login_caches_results_and_keeps_missing_stream_utiliza
     assert next(q for q in chat.quota if q["name"] == "five_hour")["used_percent"] == 23
 
 
-def test_claude_quota_throttling_is_cached_without_leaking_credentials(tmp_path, monkeypatch):
+def test_claude_quota_throttling_is_cached_without_leaking_credentials(monkeypatch):
     from urllib.error import HTTPError
     from agent import chat_local
     monkeypatch.setattr(chat_local, "_claude_usage_cache", {})

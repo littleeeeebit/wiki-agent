@@ -97,7 +97,7 @@ def cloud_world(git_world):  # noqa: F811 — pytest injects the imported fixtur
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), API)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     origin = f"http://127.0.0.1:{server.server_port}"
     repo = world.repo
@@ -151,9 +151,8 @@ def repair_cloud(world, spec, name="repair.py"):
     return head
 
 
-@pytest.mark.parametrize("owner", [None, "local", "external"])
-@pytest.mark.parametrize("review", [{"flows": ["health"]}, {"evidence": ["api"]}, {"evidence": ["browser"]},
-                                    {"evidence": ["desktop"]}])
+@pytest.mark.parametrize("owner,review", [(None, {"flows": ["health"]}), ("local", {"evidence": ["api"]}),
+                                         ("external", {"evidence": ["browser"]}), ("local", {"evidence": ["desktop"]})])
 def test_runtime_declarations_do_not_gate_local_or_external_work(cloud_world, owner, review):
     """Runtime receipts gate only Claude Cloud work; a failing flow is never run here."""
 

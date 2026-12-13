@@ -383,7 +383,7 @@ def test_rewire_writes_exactly_the_confirmed_plan_or_nothing(tmp_path):
     assert not list(home[1].parent.glob("*.part")), "실패한 시도의 임시 파일은 남지 않는다"
 
 
-def test_the_listing_names_the_hub_branch(tmp_path):
+def test_the_listing_names_the_hub_branch():
     with patch.object(wiring, "hub_branch", return_value="feature"):
         assert client().get("/api/connect").json()["hub"]["branch"] == "feature"
 

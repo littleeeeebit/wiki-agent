@@ -1,0 +1,101 @@
+"""Regression tests for scheduling, duration reporting and the reviewed budget."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from tool import suite_cost as cost
+
+
+def test_plan_is_stable_balanced_and_includes_new_modules():
+    weights = {"a": [90, 5], "b": [60, 1], "c": [30, 2], "obsolete": [1, 1]}
+    assert cost.distribute(["a", "b", "c"], weights, 2) == [["a"], ["b", "c"]]
+    files = ["a", "c", "new", "b"]
+    groups = cost.distribute(files, weights, 2)
+    assert groups == cost.distribute(list(reversed(files)), weights, 2)
+    assert sorted(sum(groups, [])) == sorted(files)
+    assert cost.distribute(files, {}, 2) == [["a", "c"], ["b", "new"]]
+    for invalid in (0, 5):
+        with pytest.raises(ValueError):
+            cost.distribute(files, weights, invalid)
+
+
+def test_windows_snapshot_distributes_the_current_suite_once(monkeypatch):
+    monkeypatch.chdir(cost.SNAPSHOT.parents[2])
+    files, weights = cost.modules(), cost.baseline()
+    groups = cost.distribute(files, weights, 4)
+    assert sorted(sum(groups, [])) == sorted(files)
+    totals = [sum(weights.get(k, [0])[0] for k in group) for group in groups]
+    assert min(totals) > 0 and max(totals) <= 1.15 * min(totals)
+
+
+def test_cost_growth_accounts_for_runner_speed_and_new_files():
+    weights = {str(i): [100, 2] for i in range(8)}
+    files = {k: {"seconds": 140, "count": 2} for k in weights}
+    assert not cost.comparison(files, weights)["over_budget"]
+    files["extra"] = {"seconds": 560, "count": 1}
+    result = cost.comparison(files, weights)
+    assert result["over_budget"] and result["largest_increases"][0] == ("extra", 400)
+
+
+def test_rebalancing_cannot_raise_the_long_term_budget():
+    costs = {str(i): [2000, 1] for i in range(10)}
+    measured = {k: {"seconds": 2000, "count": 1} for k in costs}
+    result = cost.comparison(measured, costs)
+    assert result["over_budget"] and result["limit"] == cost.REFERENCE_SECONDS * 1.25
+
+
+def test_refresh_rejects_incomplete_or_mixed_runs_and_uses_median(monkeypatch):
+    left = dict(commit="same", run_id="123", attempt="1", shard=0, shards=2, exit=0,
+                files={"a": {"seconds": 2, "count": 5}})
+    right = dict(left, shard=1, files={"b": {"seconds": 3, "count": 4}})
+    for invalid in ([left], [left, left], [left, dict(right, commit="other")],
+                    [left, dict(right, attempt="2")], [left, dict(right, run_id="456")],
+                    [left, dict(right, exit=1)], [left, dict(right, files=left["files"])]):
+        with pytest.raises(ValueError):
+            cost.complete_run(invalid)
+    files = cost.complete_run([left, right])
+    monkeypatch.setattr(cost, "modules", lambda: {"a", "new"})
+    assert cost.snapshot([files, files, {"a": {"seconds": 100, "count": 6}}]) == {"a": [2, 6]}
+
+
+@pytest.mark.parametrize("status", [0, 1, 2])
+def test_reports_count_cases_once_and_keep_prior_failures(tmp_path, monkeypatch, status):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("PYTEST_SHARD", "0")
+    monkeypatch.setenv("PYTEST_SHARDS", "4")
+    path = tmp_path / "nested" / "report.json"
+    timings = cost.Timings(path)
+    session = SimpleNamespace(config=SimpleNamespace(pluginmanager=SimpleNamespace(get_plugin=lambda _: None)),
+                              exitstatus=status)
+    for stage, seconds in [("setup", 2), ("call", 400), ("teardown", 1)]:
+        timings.pytest_runtest_logreport(SimpleNamespace(nodeid="tool/test_new.py::test_example", when=stage,
+                                                        duration=seconds, failed=False, skipped=False))
+    timings.pytest_sessionfinish(session, status)
+    result = json.loads(path.read_bytes())
+    assert result["files"] == {"tool/test_new.py": {"count": 1, "seconds": 403}}
+    assert result["exit"] == session.exitstatus == (status or 1)
+
+
+def test_candidate_requires_distinct_runs_and_keeps_commit_outcomes_separate(tmp_path, monkeypatch, capsys):
+    roots = []
+    for i in range(3):
+        root = tmp_path / str(i)
+        root.mkdir()
+        roots.append(str(root))
+        report = dict(commit=str(i), run_id=str(i), attempt="1", shard=0, shards=1, exit=0,
+                      files={"a": {"seconds": i + 1, "count": 1}}, elapsed=1, budget={"worker_seconds": i + 1},
+                      tests={"a::test": {"outcome": "skipped" if i == 0 else "passed"}})
+        (root / "pytest-costs.json").write_text(json.dumps(report), encoding="utf-8")
+    target = tmp_path / "candidate.json"
+    monkeypatch.setattr(cost, "modules", lambda: {"a"})
+    argv = ["suite_cost", "--candidate", str(target)]
+    monkeypatch.setattr(cost.sys, "argv", argv + roots[:1] * 3)
+    with pytest.raises(SystemExit):
+        cost.main()
+    assert not target.exists()
+    monkeypatch.setattr(cost.sys, "argv", argv + roots)
+    cost.main()
+    assert json.loads(target.read_bytes()) == {"a": [2, 1]}
+    assert "0 a::test ['skipped']" in capsys.readouterr().out

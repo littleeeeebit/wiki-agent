@@ -16,12 +16,9 @@ from fastapi import HTTPException
 
 from main import (loop, oneshot, oneshot_build, oneshot_critique, oneshot_review, oneshot_sheet as sheet, oneshot_spec,
                   query, specs, work)
+from oneshot_fixtures import git, o
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_spec import DESIGN, GLOSSARY, PROFILE, REQS, fenced, world  # noqa: F401 — `world` is a fixture
-
-
-def git(tree, *args):
-    return subprocess.run(["git", *args], cwd=tree, check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture
@@ -46,10 +43,6 @@ def approved(head: str, n: int = 1) -> dict:
 
     return {"n": n, "head": head, "status": "owner", "metrics": [], "notes": "",
             "owner": {"approve": True, "note": "들어 봤다", "ts": 0}}
-
-
-def o() -> dict:
-    return specs.load("budget", oneshot.BRANCH)["oneshot"]
 
 
 def verdict(head, kind="approve", *findings):

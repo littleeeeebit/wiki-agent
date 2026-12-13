@@ -87,7 +87,7 @@ def no_machine_settings(tmp_path):
                     errorlog._logger = None
 
 
-def test_explanation_isolated(tmp_path):
+def test_explanation_isolated():
     calls = []
     source = '설치 13건 통과. 자동 실행은 미확인. `docs/setup.md:8`'
 
@@ -1497,7 +1497,7 @@ def test_a_switch_answers_with_the_project_and_the_list_names_its_own(tmp_path):
         assert web.get("/api/worktrees").json()["project"] == "b"
 
 
-def test_a_write_that_names_no_project_is_refused(tmp_path):
+def test_a_write_that_names_no_project_is_refused():
     """Phase 6, review 11: a question sent before the first channel list came back
     carried no project, and the check that stops a stale screen let it
     through into whichever project the server was on."""

@@ -31,7 +31,6 @@ STACK = [{"part": p, "choice": c, "why": "주인이 골랐다", "status": "confi
     ("tests", "cargo test, JUnit 보고서"), ("build", "cargo tauri build, NSIS 설치 파일"))]
 STACK[-1]["tools"] = TOOLS
 START = oneshot_spec.start   # the real one: the `world` fixture replaces it with a stand-in
-BEGIN = oneshot_build.begin   # likewise
 SEND = oneshot_build.send
 
 

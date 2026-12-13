@@ -17,6 +17,7 @@ from main import query, ui_candidates, ui_improve, ui_refine, ui_verification
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_improve import PAGE, SERVE
 from test_oneshot_look import BUILD_ERROR
+from http_fixture import serving
 
 
 def concepts(text: str) -> str:
@@ -1322,17 +1323,14 @@ def test_a_reference_page_is_shot_at_pc_and_phone_and_one_that_fails_keeps_its_r
     (tmp_path / "site" / "index.html").write_text("<h1>A reference</h1>", encoding="utf-8")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(
         http.server.SimpleHTTPRequestHandler, directory=str(tmp_path / "site")))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    concepts = [{"name": "c1", "references": [{"url": f"http://127.0.0.1:{server.server_port}/", "take": "t"},
-                                              {"url": "http://127.0.0.1:1/", "take": "t"}]}]
-    try:
+    with serving(server):
+        concepts = [{"name": "c1", "references": [{"url": f"http://127.0.0.1:{server.server_port}/", "take": "t"},
+                                                  {"url": "http://127.0.0.1:1/", "take": "t"}]}]
         found = ui_candidates.referenced(SimpleNamespace(phase="", halt=threading.Event()), concepts, tmp_path / "refs")
         stopped = threading.Event()
         stopped.set()   # a stop or a restart before the pages: none is opened, and the run stops
         with pytest.raises(ui_improve.refactor.Stop):
             ui_candidates.referenced(SimpleNamespace(phase="", halt=stopped), concepts, tmp_path / "halted")
-    finally:
-        server.shutdown()
     shot, refused = found[0]["references"]
     assert sorted(shot["shots"]) == ["1920", "375"] and "fault" not in shot
     widths = {k: int.from_bytes(ui_improve.Path(p).read_bytes()[16:20], "big") for k, p in shot["shots"].items()}

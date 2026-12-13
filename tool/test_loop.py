@@ -113,10 +113,10 @@ class Hub:
         """Another clone of the origin: someone else's machine, or GitHub's."""
 
         if not self.scratch.exists():
-            subprocess.run(["git", "clone", "-q", str(self.origin), str(self.scratch)], check=True)
-            git(self.scratch, "config", "user.email", "o@o")
-            git(self.scratch, "config", "user.name", "o")
-        git(self.scratch, "fetch", "-q", "origin")
+            subprocess.run(["git", "clone", "-q", "-c", "user.email=o@o", "-c", "user.name=o",
+                            str(self.origin), str(self.scratch)], check=True)
+        else:
+            git(self.scratch, "fetch", "-q", "origin")
         return self.scratch
 
     def push_elsewhere(self, n: int, name: str = "") -> str:
@@ -2708,7 +2708,20 @@ def test_conflict_created_during_final_gate_requires_new_head_and_review(world):
 
 
 def test_conflict_created_between_preview_and_github_merge_returns_to_repair(world):
-    spec = looped(pr_spec(world, "github-base-race", 7, file="collision.txt")["id"])
+    sid = pr_spec(world, "github-base-race", 7, file="collision.txt")["id"]
+
+    def reviewed(number):
+        # Wait separately for the review answer and for verification of that revision.
+        answer = world.tmp / "review" / "proj" / "7" / f"round-{number}-result.md"
+        waited(lambda: answer.exists() or ("proj", sid) not in loop._loops)
+        waited(lambda: ("proj", sid) not in loop._loops)
+        current = specs.load("proj", sid)
+        assert current["state"] == "머지 가능" and len(current["rounds"]) == number, current.get("stopped")
+        assert current["rounds"][-1]["head"] == current["validation"]["final"]["head"]
+        return current
+
+    loop.kick("proj", sid)
+    spec = reviewed(1)
     original = world.hub
     attempts = []
     def race(args, cwd, timeout=60):
@@ -2721,9 +2734,14 @@ def test_conflict_created_between_preview_and_github_merge_returns_to_repair(wor
     with patch.object(specs, "sh", race):
         response = client().post(f"/api/specs/{spec['id']}/merge", json={"head": spec["pr"]["head"]})
         assert response.status_code == 409 and "머지 직전" in response.json()["detail"]
-        waited(lambda: ("proj", spec["id"]) not in loop._loops)
-    fresh = specs.load("proj", spec["id"])
-    assert len(attempts) == 1 and fresh["state"] == "머지 가능" and len(fresh["rounds"]) == 2
+        # Repair and renewed review are separate operations. Observe the real push before
+        # waiting for review, and fail promptly if the loop stops without publishing it.
+        old_head = spec["pr"]["head"]
+        waited(lambda: ("proj", spec["id"]) not in loop._loops or original.head(7) != old_head)
+        repaired = original.head(7)
+        assert repaired != old_head, specs.load("proj", spec["id"]).get("stopped")
+        fresh = reviewed(2)
+    assert len(attempts) == 1 and fresh["rounds"][-1]["head"] == repaired
 
 
 def test_merge_preview_failure_cannot_be_reported_as_a_clean_merge(world):

@@ -21,6 +21,7 @@ import pytest
 from agent import chat_busy, chat_session, deepseek, deepseek_relay
 from agent.chat_session import ChatSession
 from main import channels, query
+from http_fixture import serving
 
 FAKE = '''import json, os, pathlib, sys
 checked = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "DEEPSEEK_API_KEY")
@@ -250,10 +251,8 @@ def upstream():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Up)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}", got, cut
-    server.shutdown()
-    server.server_close()
+    with serving(server):
+        yield f"http://127.0.0.1:{server.server_port}", got, cut
 
 
 def sent(url, headers, path="/v1/messages?beta=true"):

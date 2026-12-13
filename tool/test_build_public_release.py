@@ -3,13 +3,13 @@ import hashlib
 import json
 from argparse import Namespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import build_desktop as desktop
 import build_public_release as public
+from http_fixture import serving
 
 
 KEY_ID = b"test-key"
@@ -176,32 +176,26 @@ def test_public_verifier_uses_anonymous_http_for_inventory_and_both_feeds(candid
             self.end_headers()
             self.wfile.write(bodies[self.path])
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), Handler)) as server:
         base = f"http://127.0.0.1:{server.server_port}"
         monkeypatch.setattr(public, "REPOSITORY_API", base)
         monkeypatch.setattr(public, "RELEASES", f"{base}/releases/")
-        thread = Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            receipt_digest = public.digest(out / "assets/release.json")
+        receipt_digest = public.digest(out / "assets/release.json")
+        public.verify_public(out, version, receipt_digest)
+        assert len(seen) == len(bodies) and set(seen) == {(path, None) for path in bodies}
+        android_feed = "/releases/latest/download/android-update.json"
+        bodies[android_feed] = bytes(len(bodies[android_feed]))
+        with pytest.raises(ValueError, match="Public artifact does not match"):
             public.verify_public(out, version, receipt_digest)
-            assert len(seen) == len(bodies) and set(seen) == {(path, None) for path in bodies}
-            android_feed = "/releases/latest/download/android-update.json"
-            bodies[android_feed] = bytes(len(bodies[android_feed]))
-            with pytest.raises(ValueError, match="Public artifact does not match"):
-                public.verify_public(out, version, receipt_digest)
-            bodies[android_feed] = files["android-update.json"]
-            (out / "assets" / public.names(version)[3]).write_bytes(b"changed APK")
-            with pytest.raises(ValueError, match="Local artifact changed"):
-                public.verify_public(out, version, receipt_digest)
-            bodies[f"/commits/v{version}"] = json.dumps({"sha": "b" * 40}).encode()
-            with pytest.raises(ValueError, match="approved source commit"):
-                public.verify_public(out, version, receipt_digest)
-            with pytest.raises(ValueError, match="approved SHA-256"):
-                public.verify_public(out, version, "c" * 64)
-        finally:
-            server.shutdown()
-            thread.join()
+        bodies[android_feed] = files["android-update.json"]
+        (out / "assets" / public.names(version)[3]).write_bytes(b"changed APK")
+        with pytest.raises(ValueError, match="Local artifact changed"):
+            public.verify_public(out, version, receipt_digest)
+        bodies[f"/commits/v{version}"] = json.dumps({"sha": "b" * 40}).encode()
+        with pytest.raises(ValueError, match="approved source commit"):
+            public.verify_public(out, version, receipt_digest)
+        with pytest.raises(ValueError, match="approved SHA-256"):
+            public.verify_public(out, version, "c" * 64)
 
 
 @pytest.mark.parametrize("mode", ["optional", "configured", "missing-publisher", "missing-config"])

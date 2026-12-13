@@ -23,9 +23,10 @@ from fastapi import HTTPException
 
 from main import oneshot_logs, oneshot_measure as measure, oneshot_measure_app as product, oneshot_publish, oneshot_spec
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_oneshot_build import APP, built_world, check, git, o, report, spec, to_build, write  # noqa: F401
+from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
 from test_oneshot_measure import ENV, KEY, SCRIPT, at_measure, given  # noqa: F401 — `at_measure` is a fixture
 from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
+from http_fixture import serving
 
 # The stand-in script, also reporting a metric only a person reaches: the sign-in the owner's measurement makes.
 PERSON = SCRIPT.replace(
@@ -423,7 +424,6 @@ def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at
 
 def test_the_status_and_the_process_answering_it_are_read_on_one_connection():
     import http.server
-    import threading
 
     class Health(http.server.BaseHTTPRequestHandler):
         code = 200
@@ -435,16 +435,12 @@ def test_the_status_and_the_process_answering_it_are_read_on_one_connection():
         def log_message(self, *args):
             pass
     server = http.server.HTTPServer(("127.0.0.1", 0), Health)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_port}/api/link/info"
-    try:
+    with serving(server):
+        url = f"http://127.0.0.1:{server.server_port}/api/link/info"
         assert product.vouched({os.getpid()}, url, status=True)   # this process accepted the very connection that said 200
         assert not product.vouched({os.getpid() + 1}, url, status=True)   # another process's socket
         Health.code = 503
         assert not product.vouched({os.getpid()}, url, status=True)   # its own socket, but not ready
-    finally:
-        server.shutdown()
-        server.server_close()
     assert not product.vouched({os.getpid()}, url, status=True)   # nothing answers
 
 
