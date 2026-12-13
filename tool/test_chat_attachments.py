@@ -92,8 +92,8 @@ def test_attachment_round_trip(tmp_path, monkeypatch):
             seen.append((text, media))
             yield Event("done", "answer", {"session_id": "session", "error": False})
 
-    monkeypatch.setattr(files, "RAW", tmp_path / "raw")
-    monkeypatch.setattr(specs, "SPECS", tmp_path / "raw/specs")
+    monkeypatch.setattr(paths, "RAW", tmp_path / "raw")
+    monkeypatch.setattr(specs, "SPECS", paths.RAW / "specs")
     monkeypatch.setattr(query, "LOGS", tmp_path / "logs")
     monkeypatch.setattr(query, "session", lambda _: Host())
     monkeypatch.setattr(query, "hits_for", lambda _: [])
@@ -111,6 +111,7 @@ def test_attachment_round_trip(tmp_path, monkeypatch):
     bid = row["id"]
     url = f"/api/attachment-preview/next/{bid}/" + row["items"][1]["images"][0]
     assert row["items"][1]["preview"] == url
+    assert web.get(url).status_code == 200 and web.get(url).content.startswith(b"\x89PNG")
     assert web.get(url).headers["cache-control"] == "no-store"
     assert web.get(url.replace("/next/", "/wiki/")).status_code == 404
     assert web.post("/api/say/next", json={"text": str(external), "attachments": [bid]}).status_code == 200
@@ -121,6 +122,20 @@ def test_attachment_round_trip(tmp_path, monkeypatch):
         assert media["audio"]
     assert web.get("/api/log/next").json()[0]["attachments"] == [row]
     repo = query.current_repo()
+    sent = files.home(repo, "next") / "sent"
+    opts = dict(local_reads=True, read_roots=(sent,))
+    assert "marker" in read_tools.call(tmp_path, "repo_read", {"path": str(sent / bid / "0/text.txt")}, **opts)
+    assert read_tools.image(tmp_path, {"path": str(media["images"][0])}, **opts)
+    if media["audio"]:
+        assert read_tools.audio(tmp_path, {"path": str(media["audio"][0])}, **opts)
+    for other in ("chat/next.jsonl", "chat-attachments/other/next/sent/image.png"):
+        args = {"path": str(paths.RAW / other)}
+        with pytest.raises(read_tools.PrivateFileError, match="비공개 파일은 읽을 수 없다"):
+            read_tools.call(tmp_path, "repo_read", args, **opts)
+        with pytest.raises(read_tools.PrivateFileError):
+            read_tools.image(tmp_path, args, **opts)
+    error = read_tools.OutsideScopeError("custom")
+    assert str(error) == error.message == "custom"
     with monkeypatch.context() as other_window:
         other_window.setattr(query, "current_repo", lambda: tmp_path / "other")
         sid = made(repo, spec_block())[0]["id"]

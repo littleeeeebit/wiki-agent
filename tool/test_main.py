@@ -66,14 +66,14 @@ def no_machine_settings(tmp_path):
     from main import runtime
     import threading
 
-    with patch.object(chat.chat_attachments, "RAW", tmp_path), patch.object(chat_channels, "LOCAL", {}), patch.object(chat, "LOGS", tmp_path), \
+    with patch.object(chat.chat_attachments.app_paths, "RAW", tmp_path / "raw"), patch.object(chat_channels, "LOCAL", {}), patch.object(chat, "LOGS", tmp_path), \
          patch.multiple(chat, _project=None, _config={}), \
          patch.object(chat, "_sessions", {}), patch.object(chat, "_busy", {}), patch.object(chat, "_used", {}), \
          patch.object(main_app, "SWITCH", tmp_path / "main.json"), \
          patch.object(work, "LOGS", tmp_path / "work"), \
          patch.object(work, "_sessions", {}), patch.object(work, "_busy", {}), \
          patch.object(work, "_runs", {}), patch.object(work, "_turns", {}), \
-         patch.object(specs, "SPECS", tmp_path / "specs"), \
+         patch.object(specs, "SPECS", tmp_path / "raw/specs"), \
          patch.object(runtime, "stopping", threading.Event()), \
          patch.object(errorlog, "FILE", tmp_path / "errors.jsonl"), \
          patch.object(chat_session, "claude_usage", return_value=[]):
