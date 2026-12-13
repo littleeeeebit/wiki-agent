@@ -51,7 +51,7 @@ class Studio:
         self.path = mock.worktree_home(w.repo) / f"ui-mock-{w.rid}-{item['id']}"
         self.kept = mock._baseline(w)
         self.state = dict(item.get("studio") or {})
-        refs = (item.get("concept") or {}).get("references", [])
+        refs = (item.get("concept") or {}).get("references") or []
         self.refs = [Path(r["shots"][k]) for k in ("1920", "375") for r in refs
                      if (r.get("shots") or {}).get(k) and Path(r["shots"][k]).is_file()]
 
@@ -258,7 +258,7 @@ def build_queued(w, run, queued):
                     raise refactor.Stop("cancelled")
                 if queued[index - 1]["id"] not in anchors:
                     return
-                studio.state.pop("waiting", None)
+            studio.state.pop("waiting", None)
             earlier = [dict(id=e["id"], name=studio.name, summary=e.get("summary", ""),
                             shots=c.views(e, studio.screens).get(studio.name, {}).get("shots", {}))
                        for e in c.before(run, item)]
