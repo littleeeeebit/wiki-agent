@@ -119,6 +119,25 @@ def given(key=KEY, url="https://example.test/live"):
     measure.give("budget", "M2", measure.Value(value=key, head=head, env=ENV, kind="secret"))
 
 
+def test_ram_defaults_and_overrides(at_measure):
+    tree, _ = at_measure
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    s = spec()
+    assert "resources" not in measure.checked(plan, s, tree)
+    plan["resources"] = {"ram_gb": 20}
+    assert measure.checked(plan, s, tree)["episodes"][0]["resources"] == plan["resources"]
+    plan["episodes"][0]["resources"] = {"ram_gb": 24.5}
+    plan["smoke"]["resources"] = {"ram_gb": 8}
+    checked = measure.checked(plan, s, tree)
+    assert checked["episodes"][0]["resources"]["ram_gb"] == 24.5 and checked["smoke"]["resources"]["ram_gb"] == 8
+    for source in (plan, plan["smoke"], plan["episodes"][0]):
+        for bad in (None, [], {}, *({"ram_gb": v} for v in (0, -1, True, "1", float("inf"), float("nan")))):
+            source["resources"] = bad
+            with pytest.raises(ValueError, match="ram_gb"):
+                measure.checked(plan, s, tree)
+        del source["resources"]
+
+
 def test_the_plan_names_each_step_its_copied_value_and_every_outside_call(at_measure):
     tree, _ = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))

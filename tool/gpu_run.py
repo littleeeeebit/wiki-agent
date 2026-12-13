@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import base64
 import ctypes
+import math
 import os
 import sys
 from ctypes import wintypes as w
@@ -110,6 +111,15 @@ def hold(args) -> int:
     except ValueError as why:
         say(f"{why}; nothing ran.")
         return 1
+    ram_gb = None
+    if "WIKI_AGENT_GPU_RAM_GB" in os.environ:
+        try:
+            ram_gb = float(os.environ["WIKI_AGENT_GPU_RAM_GB"])
+            if not math.isfinite(ram_gb) or ram_gb <= 0:
+                raise ValueError
+        except ValueError:
+            say("WIKI_AGENT_GPU_RAM_GB must be a finite positive number; nothing ran.")
+            return 1
     watch = []
     for name, identity in (("session", session), ("shell", shell)):
         handle = opened(identity)
@@ -118,7 +128,7 @@ def hold(args) -> int:
             return 1
         watch.append((name, handle))
     who = {"session": session, "shell": shell, "escalated": args.escalated}
-    holder = gpu_queue.Holder("agent job", watch=watch, say=say, who=who)
+    holder = gpu_queue.Holder("agent job", watch=watch, say=say, who=who, ram_gb=ram_gb)
     stopped, code, job = None, 1, None
     try:
         counter = holder.take()   # its stop event is watched from the moment the place exists

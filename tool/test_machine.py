@@ -44,6 +44,10 @@ def test_floor_holds_on_either_adapter_or_ram_and_not_on_what_was_not_read():
     assert "RAM free" in machine.floor({"gpus": gpus[:1], "ram": (30, 32)})
     assert machine.floor({"gpus": gpus[:1], "ram": (1, 32)}) == ""
     assert machine.floor({"gpus": None, "ram": None}) == ""
+    assert "needs 20 GB" in machine.floor({"ram": (16, 32)}, ram_gb=20)
+    assert machine.floor({"ram": (12, 32)}, ram_gb=20) == ""
+    assert machine.floor({}, ram_gb=20)
+    assert "needs 5 GB" in machine.floor({"gpus": [{"total": 8192, "used": 4096}]}, vram_gb=5)
 
 
 def test_a_test_machine_reads_its_load_from_a_file(tmp_path, monkeypatch):

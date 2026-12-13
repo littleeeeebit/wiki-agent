@@ -72,6 +72,14 @@ def spec_files(raw: Path, repo: str) -> list[Path]:
     return sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
 
 
+def maintenance(spec: dict) -> dict:
+    stop = (spec.get("oneshot") or {}).get("stopped") or {}
+    if stop.get("reason") != "maintenance":
+        return {}
+    fields = ("reason", "detail", "target", "server", "kind", "handoff_id")
+    return {"oneshot": {"stopped": {k: stop[k] for k in fields if k in stop}}}
+
+
 @router.get("/api/intake/main")
 def listing() -> dict:
     """Main's repositories, each with its most recently changed tasks."""
@@ -86,7 +94,7 @@ def listing() -> dict:
             except (OSError, ValueError):
                 continue   # a spec being written, or one a power loss zeroed: not offered
             tasks.append({"id": spec.get("id", path.stem), "state": spec.get("state", ""),
-                          "goal": spec.get("goal", ""), "at": path.stat().st_mtime})
+                          "goal": spec.get("goal", ""), "at": path.stat().st_mtime, **maintenance(spec)})
         repos.append({"repo": folder.name, "tasks": tasks})
     return {"repos": repos}
 
@@ -113,8 +121,8 @@ def context(repo: str, task: str | None, minutes: int) -> str:
             spec = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise HTTPException(409, f"메인의 {repo}/{task} 명세를 읽지 못했다 — {exc}") from exc
-        parts.append("### 명세\n" + json.dumps({k: spec.get(k) for k in ("id", "state", "goal", "done", "stopped", "fault")
-                                                 if spec.get(k)}, ensure_ascii=False, indent=1))
+        summary = {k: spec[k] for k in ("id", "state", "goal", "done", "stopped", "fault") if spec.get(k)}
+        parts.append("### 명세\n" + json.dumps({**summary, **maintenance(spec)}, ensure_ascii=False, indent=1))
         log = work_log(raw, spec)
         turns = [r for r in rows(log, since) if r.get("role") in ("user", "assistant")] if log else []
         if turns:

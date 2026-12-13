@@ -29,6 +29,14 @@ def main():
                     proposal["editing"] = "running"
                     requested.set()
                     return {"proposal": proposal}
+                if path.endswith("/apply") and (mode := calls[-1][1].get("mode")):
+                    return run("proposal-demo", "build", stopped={"reason": "maintenance", "detail": short},
+                               maintenance={"can_resume": mode == "build", "can_confirm_ready": mode == "maintenance",
+                                            "handoff_id": 456, "reason": "환경 확인 대기"})
+                if path.endswith("/apply"):
+                    return {**view, "proposal": {"ts": 124, "text": short, "scope": "maintenance"}}
+                if path.endswith("/resume"):
+                    return {**view, "proposal": {"ts": 125, "text": short, "scope": "maintenance"}}
             return view
         return fixture(path, request.method)
 
@@ -55,6 +63,21 @@ def main():
         with posting(page):
             apply.click()
         assert calls == [("shorten", {"ts": 123, "retry": False}), ("apply", {"ts": 123, "text": short})], calls
+        resume = page.get_by_role("button", name="재개", exact=True)
+        with posting(page):
+            page.get_by_role("button", name="유지보수 대기로 기록").click()
+        assert calls[-1][1]["mode"] == "maintenance"
+        expect(page.get_by_text("환경 확인 대기", exact=True)).to_be_visible()
+        expect(page.get_by_text("유지보수 또는 환경 확인이 필요합니다", exact=True)).to_be_visible()
+        expect(resume).to_have_count(0)
+        expect(field).to_have_count(0)
+        with posting(page):
+            page.get_by_role("button", name="환경 조치 완료 · 빌드 재개").click()
+        assert calls[-1] == ("resume", {"confirm_ready": True, "handoff_id": 456})
+        with posting(page):
+            page.get_by_role("button", name="환경 확인됨 · 바로 빌드").click()
+        assert calls[-1][1]["mode"] == "build"
+        expect(resume).to_be_visible()
     print("PASS: automatic proposal edit, preserved local draft and original, explicit approval of the edited text")
 
 

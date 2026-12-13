@@ -196,6 +196,16 @@ def test_a_stale_place_is_removed_and_an_unreadable_one_stops_the_queue(queue):
         pass
 
 
+def test_ram_reservation_waits_even_above_the_percentage_floor(queue, tmp_path):
+    lines, order = Lines(), []
+    t, raised = background("reserved", lines=lines, order=order, ram_gb=30)
+    until(lambda: any("needs 30 GB" in line for line in lines))
+    assert order == []
+    (tmp_path / "load.json").write_text('{"ram":[2,32]}', encoding="utf-8")
+    t.join(30)
+    assert order == ["reserved"] and not raised
+
+
 def test_the_floor_holds_the_head_until_there_is_room(queue, tmp_path):
     free(tmp_path, used=9800)
     lines, order = Lines(), []

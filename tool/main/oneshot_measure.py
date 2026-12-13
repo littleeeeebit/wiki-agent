@@ -126,7 +126,8 @@ def serve_check(path: Path, run, spec: dict) -> str:
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
-                with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line)) as holder, \
+                with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line),
+                                        **plan.get("resources", {})) as holder, \
                         product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
                                         holder=holder):
                     oneshot_state.settled(run.halt, again)
@@ -228,8 +229,11 @@ def measure(repo: str, mode: str | None = None) -> None:
                          "halt": halt}
         data = product.folder(now) / "data" if "app" in plan and how == "auto" else None   # the build's next note
         logs = oneshot_logs.at_start(data) if data else {}
-        try:   # the GPU lease before the launch and the script's deadline; the owner's round skips the floor
-            with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner",
+        # One product launch holds the lease for the entire retry sequence.
+        sequence = oneshot_measure_episodes.sequence(o, plan, how)
+        ram = max((e.get("resources", {}).get("ram_gb", 0) for e in sequence), default=0)
+        try:
+            with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=ram or None,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
                     product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
                                     (passed or {}).get("build"), holder=holder) as build:

@@ -351,11 +351,19 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         if not head.returncode and not specs.dirty(path):
             entry["conflict_key"] = [value["target"], value["scope"], head.stdout.strip(), o.get("tests_head"),
                                      o.get("design_head"), spec["rev"], o.get("models", {}).get("spec")]
+            key = entry["conflict_key"]
             if value["scope"] == "maintenance":
                 from . import update
-                entry["conflict_key"].append(update.STARTED)
-            prior = next((e for e in reversed(past) if e.get("conflict_key") == entry["conflict_key"]
-                          and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
+                # Keep the checkout evidence for approved checkpoint and fixture transitions.
+                key.append(update.STARTED)
+                cleared = max((c["ts"] for c in o.get("maintenance_confirmations") or []
+                               if c["target"] == value["target"]), default=0)
+                prior = next((e for e in reversed(past) if e.get("ts", 0) > cleared
+                              and (old := e.get("conflict_key") or [])[:2] == key[:2] and old[7:] == key[7:]
+                              and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
+            else:
+                prior = next((e for e in reversed(past) if e.get("conflict_key") == key
+                              and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
             if prior and prior.get("answer", {}).get("value"):
                 previous = prior["answer"]
                 reason = previous["value"].get("text") or previous["value"].get("reason", "")

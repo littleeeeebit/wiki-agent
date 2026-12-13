@@ -43,6 +43,10 @@ already be corrected against the approved design, propose those together for the
 - For a project measurement plan or output producer correction that needs the build stage,
   use `scope: "plan"`. For a missing wiki-agent server capability, use `scope: "maintenance"`
   and identify the required capability, affected episode and acceptance check.
+  For transient host RAM pressure first declare `resources.ram_gb` in
+  `.wiki/measure.json` so the queue waits. Distinguish server changes
+  (`kind: "server"`) from external setup (`kind: "environment"`) or a
+  physical capacity limit (`kind: "resource"`) in maintenance proposals.
 - If a build turn needs a pinned fixture corrected to match an existing requirement, return a `spec-update` with `scope` set to `"fixtures"`. The owner can authorize the tests turn to correct the fixture against the approved acceptance criteria.
 - When product behavior, an approved constraint or the declared measurement timing must change, return a `spec-update` for the owner's design decision.
 - When only an existing assertion's execution must move to a declared measurement episode, use

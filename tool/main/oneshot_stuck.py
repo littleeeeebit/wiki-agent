@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -103,7 +105,31 @@ def proposal(spec: dict) -> dict | None:
             "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or new_builder)}
 
 
-oneshot_spec.VIEWS.append(lambda spec: {"proposal": proposal(spec)})
+def readiness_check(spec: dict):
+    """Select without running a probe during view rendering or under the run lock."""
+    from . import oneshot_codecopsd
+
+    return next((resolver.verify for resolver in (oneshot_codecopsd,) if resolver.requested(spec)), None)
+
+
+def maintenance_state(spec: dict) -> dict:
+    from . import update
+
+    o = spec["oneshot"]
+    stop = o.get("stopped") or {}
+    if stop.get("reason") != "maintenance":
+        return {}
+    entry = (spec.get("escalations") or [{}])[-1]
+    target = stop.get("target") or (entry.get("escalation") or {}).get("target", "")
+    probe = readiness_check(spec) is not None
+    waiting = not probe and (not update.STARTED or update.STARTED == stop.get("server"))
+    return {"can_resume": not waiting and not probe, "can_check": probe,
+            "can_confirm_ready": waiting, "needs_server_update": waiting and stop.get("kind") == "server",
+            "target": target, "handoff_id": stop.get("handoff_id"),
+            "reason": "유지보수 변경을 적용하거나 환경 조치를 마친 뒤 확인해 주세요." if waiting else ""}
+
+
+oneshot_spec.VIEWS.append(lambda spec: {"proposal": proposal(spec), "maintenance": maintenance_state(spec) or None})
 
 
 def review_key(spec: dict) -> str | None:
@@ -187,19 +213,21 @@ def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
                 queue_review(oneshot_spec.spec_of(repo), key, automatic=True)
 
 
-def maintenance_handoff(spec: dict) -> str:
-    from . import oneshot_codecopsd, update
+def maintenance_handoff(spec: dict, confirm_ready: bool = False) -> str:
     from .oneshot_profile import turn_stage
 
     o = spec["oneshot"]
     stop = o["stopped"]
     if stop["reason"] != "maintenance":
         return ""
-    if oneshot_codecopsd.requested(spec):
-        return stop["detail"] + "\n\n" + oneshot_codecopsd.verify(spec)
-    if update.STARTED and update.STARTED == stop.get("server"):
-        raise HTTPException(409, "이 서버에서 필요한 기능이 확인되지 않았습니다. 유지보수 변경을 적용한 뒤 재개하세요.")
-    return stop.get("detail", "") if turn_stage(o) == "build" else ""
+    if verify := readiness_check(spec):
+        return stop["detail"] + "\n\n" + verify(spec)
+    if confirm_ready:
+        return stop.get("detail", "") + "\n\nThe owner confirmed readiness. Continue the build and verify the result."
+    state = maintenance_state(spec)
+    if not state["can_resume"]:
+        raise HTTPException(409, state["reason"])
+    return stop.get("detail", "") if turn_stage(o) in oneshot_tell.BUILDS else ""
 
 
 def approved_measurement_restart(spec: dict) -> bool:
@@ -266,6 +294,7 @@ def approved_fixture_transition(spec: dict, *, replay=False) -> str:
 class Shown(BaseModel):
     ts: float   # the proposal the owner's screen shows
     text: str | None = None
+    mode: Literal["maintenance", "build"] = "maintenance"
 
 
 class EditRequest(BaseModel):
@@ -312,7 +341,8 @@ def shorten(repo: str, body: EditRequest) -> dict:
 @router.post("/api/oneshot/spec/{repo}/proposal/apply")
 def apply(repo: str, body: Shown) -> dict:
     with oneshot._lock:   # the proposal checked is the proposal sent
-        shown = proposal(oneshot_spec.spec_of(repo))
+        spec = oneshot_spec.spec_of(repo)
+        shown = proposal(spec)
         if shown is None or shown["ts"] != body.ts:
             raise HTTPException(409, "화면의 제안이 지금 것이 아니다 — 새로 읽어라")
         if shown.get("scope") == "timing" and body.text is None:
@@ -332,17 +362,34 @@ def apply(repo: str, body: Shown) -> dict:
             raise HTTPException(409, f"제안이 {MAX_PROPOSAL}자를 넘는다 — 줄여서 설계 변경으로 보내라")
         if shown.get("pin_conflict") and text != shown["text"]:
             raise HTTPException(409, "서버가 확인한 고정 파일 목록이 달라졌습니다. 제안을 다시 확인하세요.")
-        scope = shown.get("scope") if text == shown["text"] else "design"
+        scope = shown.get("scope")
+        if scope == "timing" and (not shown.get("binding") or text.splitlines()[-1] != shown["text"].splitlines()[-1]):
+            raise HTTPException(409, "고정된 검사와 에피소드가 달라졌습니다. 제안을 다시 확인하세요.")
+        entry = spec["escalations"][-1]
+        value = entry["answer"]["value"]
         if scope == "maintenance":
             from . import update
-            state = oneshot_spec.spec_of(repo)["oneshot"]
-            stop = {"reason": "maintenance", "state": state["stage"], "detail": text, "server": update.STARTED}
-            return oneshot_spec.view(oneshot_spec.saved(repo, oneshot={"stopped": stop, "told": [
-                *(state.get("told") or []), {"text": text, "ts": time.time(), "stage": state["stage"]}]}))
-        return oneshot_tell.take(repo, shown.get("pin_details", text), contract=scope != "plan",
-                                 **({"plan_only": True} if scope == "plan" else {}),
-                                 **({"binding": shown["binding"]} if shown.get("binding") and text == shown["text"] else {}),
-                                 fixtures_only=shown["fixtures_only"] and text == shown["text"])
+            state = spec["oneshot"]
+            ts = time.time()
+            stop = {"reason": "maintenance", "state": state["stage"], "detail": text, "server": update.STARTED,
+                    "target": (entry.get("escalation") or {}).get("target", ""), "handoff_id": ts,
+                    "kind": value.get("kind") if value.get("kind") in ("server", "resource", "environment") else "unknown"}
+            saved = oneshot_spec.saved(repo, oneshot={"stopped": stop, "told": [
+                *(state.get("told") or []), {"text": text, "ts": ts, "stage": state["stage"]}]})
+            if body.mode == "maintenance":
+                return oneshot_spec.view(saved)
+        else:
+            fixtures = shown["fixtures_only"]
+            if fixtures and text != shown["text"]:
+                proposed = {c["id"] for c in value["changes"]}
+                ids = {line.partition(":")[0].strip() for line in text.splitlines() if ":" in line}
+                # A new design item needs a rewrite even if every original fixture is still present.
+                fixtures = proposed <= ids and not any(re.fullmatch(r"(?:[-*]\s+)?[A-Z]+\d+", i) for i in ids - proposed)
+            return oneshot_tell.take(repo, shown.get("pin_details", text), contract=scope != "plan",
+                                     **({"plan_only": True} if scope == "plan" else {}),
+                                     **({"binding": shown["binding"]} if shown.get("binding") else {}),
+                                     fixtures_only=fixtures)
+    return oneshot_spec.resume(repo, oneshot_spec.Resume(confirm_ready=True, handoff_id=ts))
 
 
 class Running(BaseModel):

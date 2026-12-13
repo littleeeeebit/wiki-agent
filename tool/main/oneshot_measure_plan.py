@@ -37,6 +37,16 @@ def step_problem(s, where: str) -> str:
     return ""
 
 
+def resources(source: dict) -> dict:
+    if "resources" not in source:
+        return {}
+    limits = source["resources"]
+    ram = limits.get("ram_gb") if isinstance(limits, dict) else None
+    if type(ram) not in (int, float) or not 0 < ram <= sys.float_info.max or set(limits) != {"ram_gb"}:
+        raise ValueError("`resources.ram_gb`에는 필요한 가용 RAM을 양수로 적어 주세요.")
+    return {"resources": limits}
+
+
 def checked(value, spec: dict, path: Path) -> dict:
     """`.wiki/measure.json`, as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
@@ -167,6 +177,10 @@ def checked(value, spec: dict, path: Path) -> dict:
         {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
     from .oneshot_smoke import declared   # it imports this module's neighbours
     smoke = declared(value.get("smoke"))
+    defaults = resources(value)
+    smoke.update(resources(value["smoke"]) or defaults)
+    for episode, source in zip(episodes, value["episodes"]):
+        episode.update(resources(source) or defaults)
     common = value.get("listen")
     episodic = isinstance(common, dict) and "version" in common
     if episodic:
@@ -192,7 +206,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         for e in episodes:
             if e["id"] in AD_SCENARIOS and not e.get("evaluation", {}).get("inspection"):
                 raise ValueError(f"{e['id']}: 실측 후 검사 전에 M10에 검수 결과를 반환하려면 evaluation.inspection=ad가 필요합니다")
-    return {**launch, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
+    return {**launch, **defaults, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
             **({"listen": listen} if listen else {}),

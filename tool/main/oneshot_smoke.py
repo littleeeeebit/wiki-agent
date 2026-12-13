@@ -115,7 +115,7 @@ def smoked(path: Path, run, spec: dict) -> str:
         stage_keys = keys(tree(path), smoke, o.get("contract") or [])
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
-        with gpu_queue.launched("smoke", run.halt, say=lambda line: specs.note(run, line)):
+        with gpu_queue.launched("smoke", run.halt, say=lambda line: specs.note(run, line), **smoke.get("resources", {})):
             given = folder / "input" / digest(smoke["input"]["command"])[:16]
             if why := step(path, run, o, env, hide, "input", smoke["input"]["command"], given, {}, 30):
                 return why

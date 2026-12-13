@@ -24,6 +24,9 @@ The person's later instructions update the assignment as work progresses.
   In an unfinished oneshot include a stable `target` (test ID, fixture symbol or
   server capability) and `scope` (fixtures, timing, plan, maintenance or design).
   Reuse the same target and scope while that decision remains unresolved.
+  For low host RAM first declare `resources.ram_gb` in `.wiki/measure.json`
+  so the queue waits. Identify external host setup separately from missing
+  wiki-agent server code when maintenance is necessary.
 - Commit what you change, following this repository's commit message
   conventions. Leave nothing uncommitted when you report done.
 - Execution permissions are preconfigured with full access. Run the commands

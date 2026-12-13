@@ -175,8 +175,10 @@ def test_timing_is_resolved_from_pinned_case_then_saved_through_retell(world):  
     specs.save(spec)
     shown = oneshot_stuck.proposal(spec)
     assert "suite" in shown["text"] and "contract.py" in shown["text"]
+    with pytest.raises(HTTPException, match="고정"):
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000, text=shown["text"] + " changed"))
     with patch.object(oneshot_spec, "start"):
-        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000, text=shown["text"]))
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000, text="Approved\n" + shown["text"]))
     sent, commits, asked = retold(sheet.parsed(DESIGN), REQS, cases=[pin], pending=o()["tell_pending"])
     assert commits and not asked and sent == [("budget", "tests", "TESTS")]
     spec = oneshot_spec.spec_of("budget")
@@ -211,6 +213,66 @@ def test_measurement_proposals_go_to_the_responsible_stage(world, scope):  # noq
         assert not o()["stopped"] and "maintenance_handoff" not in oneshot_spec.spec_of("budget")
 
 
+@pytest.mark.parametrize("direct", [False, True])
+def test_owner_confirmation_releases_only_the_current_maintenance_request(world, direct):  # noqa: F811
+    at("build", stopped={"reason": "block"}, tests_head="b" * 40, gate="pytest", contract=["test_budget.py"])
+    held(1000)
+    spec = oneshot_spec.spec_of("budget")
+    entry = spec["escalations"][-1]
+    entry["escalation"] = {"target": "host"}
+    entry["answer"]["value"].update(scope="maintenance", kind="environment",
+                                    changes=[{"id": "service", "before": "off", "after": "on"}])
+    specs.save(spec)
+    with patch.object(oneshot_build, "send") as send:
+        view = oneshot_stuck.apply("budget", oneshot_stuck.Shown(
+            ts=1000, text="Start service", mode="build" if direct else "maintenance"))
+        if not direct:
+            assert not view["maintenance"]["can_resume"] and view["maintenance"]["can_confirm_ready"]
+            for defect in (False, True):
+                with pytest.raises(HTTPException, match="유지보수"):
+                    oneshot_tell.tell("budget", oneshot_tell.Tell(text="change", defect=defect))
+            with pytest.raises(HTTPException, match="유지보수"):
+                oneshot_spec.resume("budget", oneshot_spec.Resume(confirm_ready=True, handoff_id=1))
+            assert not send.called and not o().get("defects_pending") and not o().get("tell_pending")
+            view = oneshot_spec.resume("budget", oneshot_spec.Resume(confirm_ready=True))
+        assert not view.get("stopped") and send.call_args.args[1] == "build"
+        assert "Start service" in send.call_args.args[2]
+        assert o()["maintenance_confirmations"][-1]["target"] == "host"
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_maintenance_resumes_the_frontend_build_with_the_handoff(world, confirm):  # noqa: F811
+    from main import oneshot_front_build, update
+    at("build-front", stopped={"reason": "maintenance", "state": "build-front",
+                               "server": update.STARTED if confirm else "older", "detail": "Recheck dependencies"})
+    with patch.object(oneshot_front_build, "front_text", return_value="Frontend"), \
+            patch.object(oneshot_build, "send") as send:
+        view = oneshot_spec.resume("budget", oneshot_spec.Resume(confirm_ready=confirm))
+    assert view["stage"] == view["working"] == send.call_args.args[1] == "build-front"
+    assert "Recheck dependencies" in send.call_args.args[2]
+
+
+def test_maintenance_reuse_ignores_product_head_until_cleared(world, monkeypatch):  # noqa: F811
+    import subprocess
+    from main import handoff, update
+    from test_handoff import ESCALATION, Run, block
+    at("build", models={"spec": {"model": "opus"}})
+    oneshot_spec.saved("budget", author={"model": "opus"})
+    raw = block("escalation", {**ESCALATION, "target": "host", "scope": "maintenance"})
+    answer = block("spec-update", {"scope": "maintenance", "reason": "setup",
+                   "changes": [{"id": "service", "before": "off", "after": "on"}]})
+    with patch.object(handoff, "ask", return_value=answer) as ask:
+        for n, server in enumerate(("one", "one", "two", "two")):
+            monkeypatch.setattr(update, "STARTED", server)
+            if n == 1:
+                subprocess.run(["git", "commit", "--allow-empty", "-m", "new candidate"], cwd=world, check=True)
+            if n == 3:
+                oneshot_spec.saved("budget", oneshot={"maintenance_confirmations": [{"ts": time.time(), "target": "host"}]})
+            oneshot_spec.saved("budget", oneshot={"working": "build", "stopped": None})
+            handoff.escalated(world, world, Run(), oneshot_spec.spec_of("budget"), raw)
+            assert ask.call_count == [1, 1, 2, 3][n]
+
+
 @pytest.mark.parametrize("scope,target", [("fixtures", "recovery_authorization"), ("plan", "episode-listening")])
 def test_same_checkout_and_target_reuse_the_stored_decision(world, scope, target):  # noqa: F811
     import subprocess
@@ -233,8 +295,23 @@ def test_same_checkout_and_target_reuse_the_stored_decision(world, scope, target
             assert ("reused" in fresh["escalations"][-1]) == (n == 1)
 
 
-@pytest.mark.parametrize("manual", [False, True])
-def test_only_the_unchanged_fixture_proposal_skips_design_rewriting(world, manual):  # noqa: F811
+@pytest.mark.parametrize("scope", ["plan", "fixtures", "design"])
+def test_editing_the_reason_preserves_the_destination(world, scope):  # noqa: F811
+    at("build", stopped={"reason": "block", "detail": "fixture"})
+    held(1000)
+    spec = oneshot_spec.spec_of("budget")
+    spec["escalations"][-1]["answer"]["value"].update(
+        scope=scope, changes=[{"id": "T1", "before": "old", "after": "new"}])
+    specs.save(spec)
+    text = "Approved\n" + oneshot_stuck.proposal(spec)["text"]
+    with patch.object(oneshot_tell, "take", return_value={}) as take:
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000, text=text))
+    assert take.call_args.kwargs["fixtures_only"] == (scope == "fixtures")
+    assert take.call_args.kwargs.get("plan_only", False) == (scope == "plan")
+
+
+@pytest.mark.parametrize("edit", ["unchanged", "replace", "append"])
+def test_new_design_items_require_a_rewrite_even_with_the_original_fixture(world, edit):  # noqa: F811
     at("build", stopped={"reason": "block", "detail": "fixture"})
     held(1000)
     spec = oneshot_spec.spec_of("budget")
@@ -242,10 +319,11 @@ def test_only_the_unchanged_fixture_proposal_skips_design_rewriting(world, manua
         scope="fixtures", changes=[{"id": "T1", "before": "old fixture", "after": "correct fixture"}])
     specs.save(spec)
     shown = oneshot_stuck.proposal(spec)
-    text = "R1: change the latency bound to 500ms" if manual else shown["text"]
+    requirement = "R1: change the latency bound to 500ms"
+    text = {"unchanged": shown["text"], "replace": requirement, "append": shown["text"] + "\n" + requirement}[edit]
     with patch.object(oneshot_tell, "take", return_value={}) as take:
         oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000, text=text))
-    assert take.call_args.kwargs["fixtures_only"] is (not manual)
+    assert take.call_args.kwargs["fixtures_only"] is (edit == "unchanged")
 
 
 def test_the_runs_screen_stops_only_the_work_turn_it_shows(world):  # noqa: F811
