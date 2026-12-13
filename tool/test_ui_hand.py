@@ -56,6 +56,10 @@ def test_the_person_corrects_a_purpose_and_adds_a_reference_site_only_at_the_dir
         with patch.object(ui_candidates, "referenced", lambda w, k, f: shoot(w, k, f, {})):
             refused = web.post(url + "/references", json=ref)
         assert refused.status_code == 422 and "Error x" in refused.json()["detail"]   # not added
+        blocked = [{"references": [{"shots": {}, "issues": ["bot_challenge"]}]}]
+        with patch.object(ui_candidates, "referenced", return_value=blocked):
+            refused = web.post(url + "/references", json=ref)
+        assert refused.status_code == 422 and "bot_challenge" in refused.json()["detail"]
         with patch.object(ui_candidates, "referenced", shoot):
             c = web.post(url + "/references", json=ref).json()["candidates"]
         assert c["concepts"][0]["references"][1] == {"url": ref["url"], "take": "", "shots": shot, "added": True}

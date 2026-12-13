@@ -34,7 +34,7 @@ export type Round = Design & { n: number; commit?: string; mockups?: Record<stri
 // A composition concept: its idea, its PC and phone layouts, and the original pages it draws on, shot by the server.
 export type Concept = { name: string; label: string; line: string; pc: string; phone: string
   interaction_archetype?: string; analogy_domain?: string; structural_transfer?: string
-  references: { url: string; take: string; shots?: Record<string, string>; fault?: string }[] }
+  references?: { url: string; take: string; shots?: Record<string, string>; fault?: string }[] }
 export type Item = Design & { id: number; preset: string; brief: string; concept?: Concept
   state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped' | 'sync_system'
   repairs: number; commit?: string; branch?: string; summary?: string; label?: string; aim?: string
@@ -151,18 +151,21 @@ function DepthStage({ screens, working, t, report, onPick, onBack }: {
 /** Stage 2 while the concept turn runs: its steps, and what the depth holds meanwhile. */
 function Finding({ run }: { run: Run }) {
   const c = run.candidates!
-  const reference = /^reference (\S+)/.exec(run.live?.phase ?? '')?.[1]
-  const reviewing = /^identity:(review|verify)\b/.test(run.live?.phase ?? '')
+  const phase = run.live?.phase ?? ''
+  const reference = /^reference (\S+)/.exec(phase)?.[1]
+  const retryRef = /^reference:retry (\S+)/.exec(phase)?.[1]
+  const reviewing = !!retryRef || /^identity:(review|verify)\b/.test(phase)
   const rows: Step[] = [
     { label: '화면 목적과 상호작용 원형 분석, 서로 다른 구성 2개 탐색', state: reference || reviewing ? 'done' : 'now' },
     { label: reference ? `참고 사이트 PC·휴대폰 촬영 · ${site(reference)}` : '참고 사이트 PC·휴대폰 촬영',
       state: reviewing ? 'done' : reference ? 'now' : 'wait' },
-    { label: '촬영한 참고 화면을 검토하고 구성에 맞는 사이트 선별', state: reviewing ? 'now' : 'wait' },
+    { label: retryRef ? `교체 참고 사이트 PC·휴대폰 촬영 · ${site(retryRef)}` : '촬영한 참고 화면을 검토하고 구성에 맞는 사이트 선별',
+      state: reviewing ? 'now' : 'wait' },
     { label: '방향 확인', state: 'wait' }]
   return <>
     <div className="grid gap-4 @3xl:grid-cols-2">
       <div className={card}><div className={heading}>방향 찾기 진행</div><div className="mt-2"><Progress rows={rows} /></div>
-        {run.live?.last && !reference && <p className="mt-2 truncate font-mono text-[11px] text-faint" title={run.live.last}>{run.live.last}</p>}</div>
+        {run.live?.last && !reference && !reviewing && <p className="mt-2 truncate font-mono text-[11px] text-faint" title={run.live.last}>{run.live.last}</p>}</div>
       <div className={card}><div className={heading}>{DEPTH_NAME[c.depth] ?? c.depth} 유지 기준</div>
         <p className="mt-2">{HOLD[c.depth] ?? ''}</p>
         <p className="mt-1 text-muted-foreground">약관·동의 문구와 테스트가 읽는 요소는 깊이와 상관없이 항상 그대로다.</p></div>
@@ -268,7 +271,8 @@ function AddReference({ concepts, working, add }: {
 
 /** One concept: its idea, its PC and phone layouts, and its reference pages, each opening large. */
 export function ConceptCard({ concept, title, t }: { concept: Concept; title: ReactNode; t: (s: string) => string }) {
-  const group: Shot[] = concept.references.map((r) => ({ title: site(r.url), sub: t(r.take), shots: r.shots ?? {} }))
+  const references = concept.references ?? []
+  const group: Shot[] = references.map((r) => ({ title: site(r.url), sub: t(r.take), shots: r.shots ?? {} }))
   return <section className={card}>
     <h4 className={heading}>{title}</h4>
     {concept.analogy_domain && <span className="inline-block rounded bg-muted px-2 py-1 text-xs">영감 영역 · {t(concept.analogy_domain)}</span>}
@@ -277,9 +281,9 @@ export function ConceptCard({ concept, title, t }: { concept: Concept; title: Re
       concept.structural_transfer ? `가져올 구조 · ${t(concept.structural_transfer)}` : '']} />
     <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-muted-foreground">
       <dt className="text-faint">PC</dt><dd>{t(concept.pc)}</dd><dt className="text-faint">휴대폰</dt><dd>{t(concept.phone)}</dd></dl>
-    {concept.references.length === 0 && <p className="mt-3 text-sm text-muted-foreground">
+    {references.length === 0 && <p className="mt-3 text-sm text-muted-foreground">
       참고 사이트 없이 구조 원리 중심으로 구성합니다. 원하면 아래에서 참고 사이트를 직접 추가할 수 있습니다.</p>}
-    {concept.references.length > 0 && <div className="mt-3 grid grid-cols-2 gap-3">{concept.references.map((r, i) =>
+    {references.length > 0 && <div className="mt-3 grid grid-cols-2 gap-3">{references.map((r, i) =>
       <div key={r.url} className="min-w-0">
         <ShotButton group={group} index={i} width={PC}>
           {r.fault ? <ProblemNote problems={[`찍지 못했다 — ${r.fault}`]} className="text-left text-destructive" /> : undefined}

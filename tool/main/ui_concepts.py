@@ -1,17 +1,43 @@
 """The direction prompt and its one repair turn share these field limits."""
 
+import ipaddress
 import re
+from urllib.parse import urlsplit
 
 from . import ui_actions, ui_improve
 
 CONCEPTS = 2
+DEEP_FIELDS = {"interaction_archetype": 200, "analogy_domain": 120, "structural_transfer": 400}
+
+
+def is_public_url(url: str) -> bool:
+    """Validate model proposals offline. DNS results and redirects are outside this check."""
+    if not isinstance(url, str) or not re.fullmatch(r"https?://\S+", url) or "\\" in url:
+        return False
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or "@" in parts.netloc or not parts.hostname or parts.port == 0:
+            return False
+        host = parts.hostname.encode("idna").decode("ascii").lower().rstrip(".")
+    except ValueError:
+        return False
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".arpa")) or "%" in host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        # Browsers also interpret short, octal and hexadecimal numeric hosts as IPv4.
+        return ("." in host and not re.fullmatch(r"(?:[0-9]+|0x[0-9a-f]*)", host.rsplit(".", 1)[1])
+                and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label) for label in host.split(".")))
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
 
 
 def concept_limits(count: int) -> dict[str, int]:
     # Each layout and the held design cover all selected screens in one string.
     return {"purpose": 300, "hold": 600 * count, "label": ui_improve.LABEL, "name": 60,
-            "line": 600, "pc": 800 * count, "phone": 800 * count, "take": 300,
-            "interaction_archetype": 200, "analogy_domain": 120, "structural_transfer": 400}
+            "line": 600, "pc": 800 * count, "phone": 800 * count, "take": 300, **DEEP_FIELDS}
 
 
 def concept_shape(value, names: list[str], actions: list[dict] | None = None, *, depth: str = "") -> dict:
@@ -57,13 +83,13 @@ def concept_shape(value, names: list[str], actions: list[dict] | None = None, *,
             refs = []
         concept = {key: text(c.get(key), key, f"{n}.") for key in ("name", "label", "line", "pc", "phone")}
         concept["references"] = []
-        for key in ("interaction_archetype", "analogy_domain", "structural_transfer"):
-            if deep or key in c:
+        for key in DEEP_FIELDS:
+            if deep or c.get(key) not in (None, ""):
                 concept[key] = text(c.get(key), key, f"{n}.")
         for i, ref in enumerate(refs, 1):
             prefix = f"{n}.references.{i}."
             url = ref.get("url") if isinstance(ref, dict) else None
-            if not isinstance(url, str) or not re.fullmatch(r"https?://\S+", url):
+            if not is_public_url(url):
                 errors.append(f"`{prefix}url` 은 http(s) 원본 주소다")
             take = ref.get("take") if isinstance(ref, dict) else None
             concept["references"].append({"url": url, "take": text(take, "take", prefix)})

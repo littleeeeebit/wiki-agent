@@ -16,7 +16,7 @@ from common import worktree_home
 
 from . import refactor, specs, ui_actions, ui_improve, ui_references, ui_refine
 from .query import ROOT, current_repo
-from .ui_concepts import CONCEPTS, concept_limits, concept_shape
+from .ui_concepts import CONCEPTS, DEEP_FIELDS, concept_limits, concept_shape
 from .ui_verification import checked, local_repair, missing as missing, repair_text
 from .ui_mockups import LEGACY_BUILDER, bare_checkout as bare_checkout, mockup_blocks as mockup_blocks, shoot_mockups as shoot_mockups
 
@@ -126,7 +126,8 @@ def verdicts(screens: list[dict]) -> str:
 
 
 def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
-    limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(screens)).items())
+    limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(screens)).items()
+                       if depth != "polish" or key not in DEEP_FIELDS)
     axes = "" if depth == "polish" else (
         "1. Craft-Native Evolution: perfect the native interaction with clear spatial hierarchy, controlled "
         "density and less noise. 2. Cross-Domain Structural Transfer: find an unrelated field solving the same "
@@ -190,7 +191,7 @@ def aim(item: dict, attached: bool = False) -> str:
     if c := item.get("concept"):
         idea = (f"Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
                 + "".join(f"{key.replace('_', ' ').capitalize()}: {c[key]}\n"
-                          for key in ("interaction_archetype", "analogy_domain", "structural_transfer") if c.get(key)))
+                          for key in DEEP_FIELDS if c.get(key)))
         refs = c.get("references") or []
         if not refs:
             return idea + ("References: none — compose from first principles using the concept's interaction "

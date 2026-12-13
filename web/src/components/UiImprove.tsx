@@ -156,7 +156,7 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
     ...(run.candidates?.purposes ?? []).map((p) => p.typed ? '' : p.purpose), run.candidates?.hold ?? '',   // typed: as written
     ...[...(run.candidates?.concepts ?? []), ...items.flatMap((i) => i.concept ? [i.concept] : [])].flatMap((c) =>
       [c.label, c.line, c.pc, c.phone, c.interaction_archetype ?? '', c.analogy_domain ?? '',
-        c.structural_transfer ?? '', ...c.references.map((r) => r.take)]),
+        c.structural_transfer ?? '', ...(c.references ?? []).map((r) => r.take)]),
     // A mix's brief is for its builder only.
     ...items.flatMap((i) => [i.mix ? '' : i.brief, i.summary ?? '', i.label ?? '', i.aim ?? '',
       ...(i.rounds ?? []).flatMap((r) => [r.summary, r.label ?? '']), ...(i.variants?.items ?? []).flatMap((v) => [v.summary, v.label ?? ''])])]

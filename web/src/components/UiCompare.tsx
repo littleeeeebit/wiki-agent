@@ -126,6 +126,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
       </>)}
       {items.map((i, k) => {
         const view = after(i)
+        const references = i.concept?.references ?? []
         const done = i.state === 'done'
         const widths = broken(view?.findings)
         const r = reach(run, screens, (name) => viewOf(i, name, screens[0].name)?.fates)
@@ -138,8 +139,8 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
               : <span className="rounded bg-added/15 px-1.5 text-[11.5px] text-added">완료</span>
               : <span className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground"><Spinner />만드는 중</span>}</div>
           <div className="min-w-0"><Said line={t(i.label || i.concept?.label || '')} more={[i.summary ? t(i.summary) : '']} /></div>
-          <div className="truncate text-muted-foreground">{i.concept?.references.length
-            ? `참고: ${i.concept.references.map((x) => site(x.url)).join(' · ')}`
+          <div className="truncate text-muted-foreground">{references.length
+            ? `참고: ${references.map((x) => site(x.url)).join(' · ')}`
             : i.concept?.analogy_domain ? `원리 구성 · ${t(i.concept.analogy_domain)}` : i.concept ? '원리 기반 구성' : ''}</div>
           {done ? <ShotButton group={group} index={k + 1} width={width} size={screen.size} />
             : <div style={{ aspectRatio: `${fw} / ${fh}` }} className={cn('flex w-full min-w-0 flex-col overflow-y-auto overflow-x-hidden rounded-md bg-gradient-to-br from-secondary to-background px-4 py-3', phone && 'mx-auto max-w-[280px]')}>
