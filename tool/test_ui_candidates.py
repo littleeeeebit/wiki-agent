@@ -53,6 +53,34 @@ def test_two_concepts_differ_hold_the_purposes_and_a_candidate_answers_known_fin
     assert ui_candidates.depth_of("restyle") == "recompose" and ui_candidates.depth_of("full") == "fresh"
 
 
+def test_direction_keeps_multi_screen_layouts_and_tells_the_model_the_same_limits():
+    screens = [{"name": f"Page{i}", "path": "/", "findings": []} for i in range(10)]
+    prompt = ui_candidates.concept_text(screens, "recompose")
+    assert all(s in prompt for s in ("`pc` 8000", "`phone` 8000", "`hold` 6000", "`label` 90"))
+    block = ui_candidates.refactor.fenced("ui-concepts", concepts(prompt))
+    block["hold"] = "h" * 1402
+    for c, (pc, phone) in zip(block["concepts"], [(4378, 3404), (4553, 3508)]):
+        c.update(pc="p" * pc, phone="f" * phone)
+    names = [s["name"] for s in screens]
+    assert ui_candidates.concept_shape(block, names) == block
+
+
+def test_direction_names_all_violations_in_one_repair(tmp_path, monkeypatch):
+    good = concepts("`Home` at `/`")
+    block = ui_candidates.refactor.fenced("ui-concepts", good)
+    block["hold"] = "h" * 601
+    block["concepts"][0].update(pc="p" * 801, phone="f" * 802)
+    block["concepts"][1].update(pc=" ", phone=None, label="l" * 91)
+    turn = Mock(side_effect=["```ui-concepts\n" + json.dumps(block) + "\n```", good])
+    monkeypatch.setattr(ui_candidates.refactor, "turn", turn)
+    got = ui_improve.asked(SimpleNamespace(), {}, "identity", "request", "ui-concepts",
+                           lambda v: ui_candidates.concept_shape(v, ["Home"]), where=tmp_path)
+    assert turn.call_count == 2 and got["concepts"][0]["phone"] == "one column"
+    reason = turn.call_args.args[2].split("The refused block")[0]
+    assert all(f"`{field}`" in reason for field in ("hold", "1.pc", "1.phone", "2.pc", "2.phone", "2.label"))
+    assert "801" in reason and "802" in reason and "800" in reason
+
+
 def test_mockup_parser_requires_complete_screens_and_unique_patch_targets():
     parse = ui_candidates.mockup_blocks
     old = '<!doctype html><html><body><button id="save">Save</button></body></html>'
