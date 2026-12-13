@@ -17,10 +17,37 @@ from agent import Event
 from main import loop, specs, sweep, verification, work
 from test_loop import (  # noqa: F401 -- shared fixtures and isolated Git/GitHub world
     ASK, CUT, Reviewer, Worker, allow, client, deny, git, no_machine_settings, pr_spec, template, waited, world,
-    looped, mapped, allowed_spec, round_of, FINAL, commit,
+    looped, mapped, allowed_spec, round_of, final_of, FINAL, commit,
 )
 from test_main import _repo
 from workspace import remove
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_nonconflict_merge_failure_does_not_keep_automatic_retry_pending(world, manual):
+    spec = allowed_spec(world, "refused-merge", 7)
+    specs.validate("proj", spec["id"], final=final_of(world, spec))
+    spec = specs.load("proj", spec["id"])
+    attempts = []
+    real = world.hub
+    def refuse(args, cwd, timeout=60):
+        if args[:3] == ["gh", "pr", "merge"]:
+            attempts.append(args[3])
+            return subprocess.CompletedProcess(args, 1, "", "Repository policy refused merge")
+        return real(args, cwd, timeout)
+    with patch.object(specs, "sh", refuse):
+        if manual:
+            with pytest.raises(loop.HTTPException, match="머지하지 못했다") as refused:
+                loop.merge_spec(world.repo, spec, loop.Merge(head=spec["pr"]["head"]))
+            assert refused.value.status_code == 409 and "Repository policy refused merge" in refused.value.detail
+        else:
+            specs.update("proj", spec["id"], merge_request={"head": spec["pr"]["head"], "base": "main", "rev": 1, "pr": 7})
+            loop.requested_merge(world.repo, specs.load("proj", spec["id"]))
+    assert attempts == ["7"]
+    fresh = specs.load("proj", spec["id"])
+    assert fresh["state"] == "머지 가능" and not fresh["merge_request"]
+    if not manual:
+        assert "요청한 머지 중단" in fresh["fault"] and "Repository policy refused merge" in fresh["fault"]
 
 
 def test_review_file_opens_the_recorded_round_after_the_checkout_changes(tmp_path, monkeypatch):

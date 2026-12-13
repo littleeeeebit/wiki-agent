@@ -2652,33 +2652,6 @@ def test_external_merge_conflict_never_dispatches_local_implementation(world):
     assert not Worker.made and not Reviewer.made
 
 
-@pytest.mark.parametrize("manual", [False, True])
-def test_nonconflict_merge_failure_does_not_keep_automatic_retry_pending(world, manual):
-    spec = allowed_spec(world, "refused-merge", 7)
-    specs.validate("proj", spec["id"], final=final_of(world, spec))
-    spec = specs.load("proj", spec["id"])
-    attempts = []
-    real = world.hub
-    def refuse(args, cwd, timeout=60):
-        if args[:3] == ["gh", "pr", "merge"]:
-            attempts.append(args[3])
-            return subprocess.CompletedProcess(args, 1, "", "Repository policy refused merge")
-        return real(args, cwd, timeout)
-    with patch.object(specs, "sh", refuse):
-        if manual:
-            with pytest.raises(loop.HTTPException, match="머지하지 못했다") as refused:
-                loop.merge_spec(world.repo, spec, loop.Merge(head=spec["pr"]["head"]))
-            assert refused.value.status_code == 409 and "Repository policy refused merge" in refused.value.detail
-        else:
-            specs.update("proj", spec["id"], merge_request={"head": spec["pr"]["head"], "base": "main", "rev": 1, "pr": 7})
-            loop.requested_merge(world.repo, specs.load("proj", spec["id"]))
-    assert attempts == ["7"]
-    fresh = specs.load("proj", spec["id"])
-    assert fresh["state"] == "머지 가능" and not fresh["merge_request"]
-    if not manual:
-        assert "요청한 머지 중단" in fresh["fault"] and "Repository policy refused merge" in fresh["fault"]
-
-
 def test_conflict_created_during_final_gate_requires_new_head_and_review(world):
     spec = pr_spec(world, "gate-base-race", 7, file="collision.txt")
     original = specs.judge
