@@ -1,0 +1,12 @@
+graph TD
+  manifest["Experiment manifest\neval/agent-text/ablation.json"]
+  checkout["Historical checkout\ntool/eval/agent_text_ablation.py"]
+  provider["Accounted model calls\ntool/eval/agent_text_ablation.py"]
+  audit["Transcript and patch audit\ntool/eval/agent_text_ablation.py"]
+  scoring["Probes and scoring\ntool/eval/agent_text_ablation.py"]
+  manifest -->|Pins tasks and conditions| checkout
+  manifest -->|Defines budgets and rates| provider
+  checkout -->|Supplies restricted implementation workspace| provider
+  provider -->|Returns transcript and edits| audit
+  audit -->|Supplies candidate and findings| scoring
+  scoring -->|Requests blinded rubric grade| provider

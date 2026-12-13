@@ -5,5 +5,6 @@ last_field: description
 kind: nested-class
 title: repository
 children:
+  - agent-text-ablation
   - health
 parentPath: []
