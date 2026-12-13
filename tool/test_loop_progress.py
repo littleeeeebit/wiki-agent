@@ -294,6 +294,57 @@ def test_final_preparation_trouble_stops_without_another_test_run_or_worker(worl
     assert calls == [["git --version"]] and not Worker.made
 
 
+def test_ci_wait_preserves_click_and_poll_resumes_merge(world, monkeypatch):
+    spec = pr_spec(world, "ci-wait", 7)
+    request = {"head": spec["pr"]["head"], "base": "main", "rev": spec["rev"], "pr": 7}
+    specs.update("proj", spec["id"], merge_request=request)
+    with patch.object(specs.verify, "verdict", return_value={
+            "ok": False, "pending": True, "reason": "timeout", "tail": "", "backend": "ci"}):
+        stopped = looped(spec["id"])
+    assert stopped["stopped"]["reason"] == loop.Why.CI.value
+    assert stopped["merge_request"] == request and stopped["merge_progress"]["state"] == "waiting_review"
+    assert not loop.ci_due(stopped)
+    specs.update("proj", spec["id"], stopped={**stopped["stopped"], "retry_at": 0})
+    halt = threading.Event()
+    monkeypatch.setattr(loop, "POLL", .05)
+    monkeypatch.setattr(specs.verify, "verdict", lambda *a, **kw: {
+        "ok": True, "head": request["head"], "verification": {
+            "backend": "ci", "base_oid": specs.current_merge_base(Path(spec["worktree"]), "main", request["head"])},
+        "reason": "", "tail": ""})
+    monkeypatch.setattr(specs.verify, "confirm", lambda *a, **kw: None)
+    thread = threading.Thread(target=loop.poll, args=(halt,), daemon=True)
+    thread.start()
+    try:
+        waited(lambda: specs.load("proj", spec["id"])["state"] == "머지됨")
+    finally:
+        halt.set()
+        thread.join(30)
+
+
+def test_cleanup_poll_backs_off_and_accepts_a_removed_tree(tmp_path, monkeypatch):
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    spec = {"state": "머지됨", "id": "done", "history": [{"ts": 1}], "merge": {"base": "main"}}
+    monkeypatch.setattr(specs, "SPECS", tmp_path)
+    monkeypatch.setattr(loop.channels, "repo_for", lambda _: repo)
+    monkeypatch.setattr(specs, "listing", lambda _: [spec])
+    times = iter([0, 60, 120, 359, 360, None])
+    calls = []
+    monkeypatch.setattr(loop, "finish", lambda *_: calls.append(now))
+    monkeypatch.setattr(loop, "time", SimpleNamespace(monotonic=lambda: now))
+
+    def wait(_):
+        nonlocal now
+        now = next(times)
+        return now is None
+
+    now = 0
+    loop.poll(SimpleNamespace(wait=wait, is_set=lambda: False))
+    assert calls == [0, 60, 360]
+    monkeypatch.setattr(specs, "sh", lambda *_: SimpleNamespace(returncode=0, stdout=f"worktree {repo}\0"))
+    assert "이미 없다" in loop.cleared(repo, tmp_path / "gone")
+
+
 class Hangs:
     """A work cell whose turn runs until it is stopped."""
 

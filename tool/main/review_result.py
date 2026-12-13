@@ -26,9 +26,52 @@ class Why(str, enum.Enum):
     WRONG_BASE = "검토하지 않은 base 에 머지됨"
     LEFT_QUEUE = "머지 대기에서 빠짐"
     PREPARATION = "로컬 검증 준비"
+    CI = "CI 검증 대기"
     EXTERNAL = "외부 수정 대기"
     RECOVERY = "반복 발견 재조사"   # `recovery`: research owed before another fix
     ASKED = "작업 에이전트의 질문"   # a turn ended on a `choices` block; `answered` goes on after the person's turn
+
+
+# -- A round's result --------------------------------------------------------
+
+def _key(text: str) -> tuple[str, str, str]:
+    """A finding as `(path, line, what)`: the fixing side copies its first
+    line, more or less as written."""
+
+    text = re.sub(r"^\s*\[P\d\]\s*", "", text)
+    place = re.search(r"(\S+):(\d+)", text)
+    what = text[place.end():] if place else text
+    what = " ".join(what.strip(" —-:").split()).lower()
+    return (place[1], place[2], what) if place else ("", "", what)
+
+
+def same(a: str, b: str) -> bool:
+    """Two mentions of one finding: the same file, and the same line or the
+    same words.
+
+    ponytail: a reviewer that rewords a finding and moves its line gets past
+    this, and the loop goes on to its cap instead of stopping at the dispute.
+    Only the fallback now: a finding with a server id is matched by it (`one`)."""
+
+    ka, kb = _key(a), _key(b)
+    return ka[0] == kb[0] and (ka[1] == kb[1] or (bool(ka[2]) and ka[2] == kb[2]))
+
+
+def one(a: dict, b: dict) -> bool:
+    """Two dispositions of one finding: by id when both carry one — two ids
+    are two findings, whatever their words — else by `same`."""
+
+    if a.get("id") and b.get("id"):
+        return a["id"] == b["id"]
+    return same(a["finding"], b["finding"])
+
+
+def disputed(before: list[dict] | None, now: list[dict] | None) -> str:
+    """A finding the fixing side disagreed with two rounds in a row, or ``""``."""
+
+    old = [d for d in before or [] if d["action"] == "disagree"]
+    return next((d["finding"] for d in now or [] if d["action"] == "disagree"
+                 and any(one(d, o) for o in old)), "")
 
 
 class QuotaReached(Exception):

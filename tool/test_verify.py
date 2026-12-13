@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -25,6 +26,8 @@ def hosted_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(ci, "identity", lambda *_: (HEAD, BASE, ""))
     monkeypatch.setattr(ci, "locked", lambda *_: nullcontext())
     monkeypatch.setattr(ci, "backend", lambda *_: "ci")
+    monkeypatch.setattr(ci, "CI_DISPATCH_CONFIRM_SECONDS", 0)
+    monkeypatch.setattr(ci.Actions, "request", lambda *_: pytest.fail("unexpected network call"))
     monkeypatch.setattr(ci, "attested", lambda repo, cfg, row, head, base_oid: {
         "head": head, "base_oid": base_oid, "run_id": row["databaseId"], "attempt": row["attempt"],
         "url": row["url"], "workflow": cfg["workflow"], "backend": "ci"})
@@ -35,6 +38,16 @@ def completed(**changes):
     return {"databaseId": 10, "headSha": HEAD, "displayTitle": f"Final {HEAD} {BASE}",
             "status": "completed", "conclusion": "success", "url": "https://github.com/o/r/actions/runs/10",
             "attempt": 1, **changes}
+
+
+def rest_row(row):
+    return dict(zip(("id", "head_sha", "display_title", "status", "conclusion", "html_url", "run_attempt"),
+                    (row[k] for k in ("databaseId", "headSha", "displayTitle", "status", "conclusion", "url", "attempt"))))
+
+
+def listing(*rows):
+    return SimpleNamespace(workflow=lambda: "workflows/42", bases={},
+                           request=lambda _: {"workflow_runs": [rest_row(row) for row in rows]})
 
 
 def test_local_full_suites_are_refused_but_focused_and_collection_remain_available(monkeypatch):
@@ -66,8 +79,8 @@ def test_only_exact_identity_matches_and_the_newest_failure_wins(monkeypatch, tm
     rows = [completed(), completed(databaseId=11, conclusion="failure"),
             completed(databaseId=12, headSha="c" * 40), completed(databaseId=13, displayTitle="Pending review")]
     monkeypatch.setattr(ci, "run", lambda *_: json.dumps(rows))
-    assert ci.latest(tmp_path, "verify.yml", HEAD, BASE)["databaseId"] == 11
-    assert ci.latest(tmp_path, "verify.yml", HEAD, "c" * 40) is None
+    assert ci.latest(tmp_path, listing(*rows), HEAD, BASE)["databaseId"] == 11
+    assert ci.latest(tmp_path, listing(*rows), HEAD, "c" * 40) is None
 
 
 def test_success_is_reused_without_dispatch_or_pytest(hosted_repo, monkeypatch):
@@ -104,10 +117,13 @@ def dispatching(monkeypatch, error):
             if "--git-common-dir" in args:
                 return str(repo)
             return "topic" if "symbolic-ref" in args else f"{HEAD}\trefs/heads/topic"
+
+    def post(api, path, args):
         dispatches.append(args)
         raise error(args)
 
     monkeypatch.setattr(ci, "run", run)
+    monkeypatch.setattr(ci.Actions, "request", post)
     return dispatches
 
 
@@ -133,7 +149,7 @@ def test_interrupted_dispatch_does_not_submit_twice(hosted_repo, monkeypatch):
 
 
 def test_a_dispatch_github_refused_is_not_recorded_as_a_request(hosted_repo, monkeypatch):
-    dispatches = dispatching(monkeypatch, lambda _: RuntimeError(
+    dispatches = dispatching(monkeypatch, lambda _: ci.Refused(
         "could not create workflow dispatch event: HTTP 422: Workflow does not have 'workflow_dispatch' trigger"))
     for _ in range(2):   # never "already requested": GitHub's own refusal is shown each time
         with pytest.raises(ci.Pending, match="HTTP 422"):
@@ -142,7 +158,7 @@ def test_a_dispatch_github_refused_is_not_recorded_as_a_request(hosted_repo, mon
 
 
 def test_a_server_error_naming_a_refusal_later_is_still_a_request_that_may_exist(hosted_repo, monkeypatch):
-    dispatches = dispatching(monkeypatch, lambda _: RuntimeError(
+    dispatches = dispatching(monkeypatch, lambda _: ci.Transient(
         "could not create workflow dispatch event: HTTP 503: upstream returned HTTP 422"))
     with pytest.raises(ci.Pending, match="HTTP 503"):
         ci.final(hosted_repo, "main")
@@ -189,8 +205,11 @@ def test_one_dispatch_waits_then_reuses_the_completed_run(hosted_repo, monkeypat
         return ""
 
     monkeypatch.setattr(ci, "run", run)
+    posts = []
+    monkeypatch.setattr(ci.Actions, "request", lambda api, path, data: posts.append((path, data)))
     assert ci.final(hosted_repo, "main", halt=halt)["run_id"] == 10
-    assert len([args for args in calls if args[0] == "gh"]) == 1
+    assert posts == [("workflows/verify.yml/dispatches", {"ref": "topic", "inputs": {"head": HEAD, "base_oid": BASE}})]
+    assert all(args[0] == "git" for args in calls)
 
 
 def test_changed_identity_and_unfinished_status_cannot_pass(hosted_repo, monkeypatch):
@@ -257,7 +276,7 @@ def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path
             return json.dumps({"visibility": visibility, "nameWithOwner": "o/r"})
         if not active:
             raise RuntimeError("HTTP 404")
-        return '{"state": "active", "path": "verify.yml"}'
+        return '{"id": 42, "state": "active", "path": "verify.yml"}'
 
     monkeypatch.setattr(ci, "run", run)
     assert ci.backend(tmp_path, {"mode": "auto", "workflow": "verify.yml"}) == expected
@@ -396,6 +415,7 @@ def test_ci_cannot_dispatch_twice_from_different_receipts_for_the_same_head_and_
         raise subprocess.TimeoutExpired(args, 30)
 
     monkeypatch.setattr(ci, "run", run)
+    monkeypatch.setattr(ci.Actions, "request", lambda *args: run(["post"], hosted_repo))
     with pytest.raises(ci.Pending, match="CI 통신이 중단"):
         ci.final(hosted_repo, "main")
     assert len(branch_reads) == 1
@@ -493,7 +513,8 @@ def test_transport_failure_while_polling_stays_pending(hosted_repo, monkeypatch)
 
     monkeypatch.setattr(ci, "latest", latest)
     with pytest.raises(ci.Pending, match="로컬로 전환하지"):
-        ci.final(hosted_repo, "main", judge=lambda *_: pytest.fail("No local fallback"))
+        ci.final(hosted_repo, "main", halt=SimpleNamespace(is_set=lambda: False, wait=lambda _: None),
+                 judge=lambda *_: pytest.fail("No local fallback"))
 
 
 def test_workflow_runs_only_requested_candidates_and_refuses_private_jobs():
@@ -575,13 +596,13 @@ def test_existing_private_project_without_a_policy_uses_its_adapter(tmp_path, mo
     ([{"status": "completed", "conclusion": "success"}], 2, False),
     ([{"status": "completed", "conclusion": "success"}], 1, True)])
 def test_ci_success_requires_actual_successful_jobs_on_the_same_attempt(tmp_path, monkeypatch, jobs, attempt, valid):
-    result = {"headSha": HEAD, "status": "completed", "conclusion": "success", "attempt": attempt, "jobs": jobs}
-    monkeypatch.setattr(ci, "run", lambda *_: json.dumps(result))
+    result = rest_row(completed(attempt=attempt))
+    api = SimpleNamespace(request=lambda path: {"jobs": jobs, "total_count": len(jobs)} if "/jobs" in path else result)
     if valid:
-        assert ci.attested(tmp_path, {"workflow": "verify.yml"}, completed(), HEAD, BASE)["attempt"] == 1
+        assert ci.attested(api, {"workflow": "verify.yml"}, completed(), HEAD, BASE)["attempt"] == 1
     else:
         with pytest.raises(ci.Pending, match="실제 검사 완료"):
-            ci.attested(tmp_path, {"workflow": "verify.yml"}, completed(), HEAD, BASE)
+            ci.attested(api, {"workflow": "verify.yml"}, completed(), HEAD, BASE)
 
 
 def test_a_local_policy_does_not_require_any_ci_fields(tmp_path, monkeypatch):
@@ -793,10 +814,8 @@ def test_label_bootstrap_normalizes_an_advanced_base_tip_to_the_reviewed_merge_b
     env = {**os.environ, "EXPECTED_HEAD": head, "EXPECTED_BASE": tip, "EVENT_NAME": "pull_request", "DISPATCH_HEAD": head}
     result = subprocess.run([sys.executable, "-c", script], cwd=repo, env=env, capture_output=True, text=True, check=True)
     assert f"merge base: {base}" in result.stdout and base != tip
-    real = ci.run
     row = completed(headSha=head, displayTitle=f"Final {head} {tip}")
-    monkeypatch.setattr(ci, "run", lambda args, path: json.dumps([row]) if args[0] == "gh" else real(args, path))
-    assert ci.latest(repo, "verify.yml", head, base) == row
+    assert ci.latest(repo, listing(row), head, base) == row
 
 
 @pytest.mark.parametrize("bad_first", [True, False])
@@ -805,9 +824,7 @@ def test_a_malformed_prior_ci_run_cannot_hide_valid_evidence(diverged_repo, monk
     valid = completed(headSha=head, displayTitle=f"Final {head} {base}")
     invalid = completed(databaseId=11, headSha=head, displayTitle=f"Final {head} {'0' * 40}", conclusion="failure")
     rows = [invalid, valid] if bad_first else [valid, invalid]
-    real = ci.run
-    monkeypatch.setattr(ci, "run", lambda args, path: json.dumps(rows) if args[0] == "gh" else real(args, path))
-    assert ci.latest(repo, "verify.yml", head, base) == valid
+    assert ci.latest(repo, listing(*rows), head, base) == valid
 
 
 @pytest.mark.parametrize("event,action,label,shares_final", [
@@ -825,3 +842,193 @@ def test_only_requests_and_new_commits_can_cancel_a_final_run(event, action, lab
     group = eval(expression.strip().replace("&&", " and ").replace("||", " or "),
                  {"__builtins__": {}, "github": context, "format": lambda text, value: text.format(value)})
     assert (group == "task") == shares_final
+
+
+def response(status, value=None, **headers):
+    fields = ci.http.client.HTTPMessage()
+    for name, field in headers.items():
+        fields[name] = field
+    return SimpleNamespace(status=status, headers=fields, read=lambda: json.dumps(value).encode())
+
+
+@pytest.fixture
+def connections(monkeypatch):
+    monkeypatch.setattr(ci, "getproxies", lambda: {})
+    monkeypatch.setattr(ci, "proxy_bypass", lambda _: False)
+    monkeypatch.setattr(ci.ssl, "create_default_context", lambda: None)
+    factory = Mock(side_effect=lambda *a, **kw: Mock())
+    clients = []
+
+    def connect(*args, **kwargs):
+        client = factory(*args, **kwargs)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(ci.http.client, "HTTPSConnection", connect)
+    return clients, factory
+
+
+def test_actions_rest_etag_jobs_and_retry(tmp_path, monkeypatch, connections):
+    monkeypatch.setenv("GH_TOKEN", "test")
+    monkeypatch.setattr(ci, "run", lambda *_: pytest.fail("started subprocess"))
+    job = {"status": "completed", "conclusion": "success"}
+    responses = iter([ConnectionRefusedError("proxy refused"), response(502),
+                      response(429, **{"Retry-After": "45"}),
+                      response(200, {"workflow_runs": [rest_row(completed())]}, ETag='"same"'),
+                      response(304), TimeoutError(), response(200, rest_row(completed())),
+                      response(200, {"total_count": 101, "jobs": [job] * 100}),
+                      response(200, {"total_count": 101, "jobs": [job]})])
+    clients, factory = connections
+    factory.side_effect = lambda *a, **kw: Mock(getresponse=Mock(side_effect=responses))
+    api = ci.Actions(tmp_path, {"owner": "o/r", "workflow": "verify.yml", "workflow_id": 42})
+    waits = []
+    halt = SimpleNamespace(is_set=lambda: False, wait=waits.append)
+    deadline = ci.time.monotonic() + 600
+    row = ci.read_ci(lambda: ci.latest(tmp_path, api, HEAD, BASE), True, deadline, halt)
+    assert row == ci.latest(tmp_path, api, HEAD, BASE) == completed()
+    proof = ci.read_ci(lambda: ci.attested(api, api.cfg, row, HEAD, BASE), True, deadline, halt)
+    api.close()
+    assert proof["run_id"] == 10 and waits[2] == 45 and len(waits) == 4
+    assert len(clients) == 3 and all(client.close.called for client in clients)
+    requests = [call for client in clients for call in client.request.call_args_list]
+    assert requests[4].kwargs["headers"]["If-None-Match"] == '"same"'
+    assert requests[0].args == ("GET", f"/repos/o/r/actions/workflows/42/runs?head_sha={HEAD}&per_page=100&exclude_pull_requests=true")
+    assert requests[-1].args[1].endswith("page=2")
+
+
+@pytest.mark.parametrize("error", [ci.http.client.RemoteDisconnected(), ci.http.client.BadStatusLine("stale")])
+def test_reconnect_only_reads_and_never_send_conditional_post(tmp_path, monkeypatch, connections, error):
+    monkeypatch.setenv("GH_TOKEN", "test")
+    clients, factory = connections
+    results = iter([response(200, {}, ETag="v1"), error, response(304), error])
+    factory.side_effect = lambda *a, **kw: Mock(getresponse=Mock(side_effect=results))
+    api = ci.Actions(tmp_path, {"owner": "o/r"})
+    assert api.request("runs") == api.request("runs") == {}
+    with pytest.raises(ci.Transient):
+        api.request("runs", {"ref": "topic"})
+    assert len(clients) == 2 and all(client.close.called for client in clients)
+    sent = clients[-1].request.call_args
+    assert sent.args[0] == "POST" and "If-None-Match" not in sent.kwargs["headers"]
+    assert json.loads(sent.kwargs["body"]) == {"ref": "topic"}
+
+
+def test_proxy_credentials_are_only_sent_on_connect(monkeypatch, connections):
+    clients, factory = connections
+    monkeypatch.setattr(ci, "getproxies", lambda: {"https": "http://u:p%40@localhost:3456"})
+    client = ci.connection()
+    assert factory.call_args.args == ("localhost", 3456)
+    client.set_tunnel.assert_called_once_with("api.github.com", 443, headers={"Proxy-Authorization": "Basic dTpwQA=="})
+    monkeypatch.setattr(ci, "getproxies", lambda: {"all": "socks5://localhost:1234"})
+    with pytest.raises(ci.Pending, match="HTTP CONNECT"):
+        ci.connection()
+    monkeypatch.setattr(ci, "proxy_bypass", lambda host: host == "api.github.com")
+    ci.connection()
+    assert factory.call_args.args == ("api.github.com",) and not clients[-1].set_tunnel.called
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 422])
+def test_only_unauthorized_refreshes_once_before_refusal(tmp_path, monkeypatch, status, connections):
+    monkeypatch.setenv("GH_TOKEN", "expired")
+    token = Mock(return_value="fresh")
+    monkeypatch.setattr(ci, "run", token)
+    clients, factory = connections
+    factory.side_effect = lambda *a, **kw: Mock(getresponse=Mock(return_value=response(status)))
+    api = ci.Actions(tmp_path, {"owner": "o/r"})
+    with pytest.raises(ci.Refused, match=f"HTTP {status}"):
+        api.request("workflows/42/dispatches", {"ref": "topic"})
+    assert token.call_count == (1 if status == 401 else 0)
+    assert clients[0].request.call_count == (2 if status == 401 else 1)
+    if status == 401:
+        token.assert_called_once_with(["gh", "auth", "token"], tmp_path)
+        assert clients[0].request.call_args.kwargs["headers"]["Authorization"] == "Bearer fresh"
+
+
+@pytest.mark.parametrize("origin", ["https://github.com/o/r.git", "git@github.com:o/r.git", "ssh://git@github.com/o/r"])
+def test_old_receipt_uses_origin_once(tmp_path, monkeypatch, origin, connections):
+    monkeypatch.setenv("GH_TOKEN", "test")
+    git = Mock(return_value=origin)
+    monkeypatch.setattr(ci, "run", git)
+    clients, factory = connections
+    factory.side_effect = lambda *a, **kw: Mock(getresponse=Mock(return_value=response(200, {"workflow_runs": []})))
+    api = ci.Actions(tmp_path, {"workflow": "verify.yml"})
+    for _ in range(2):
+        assert ci.latest(tmp_path, api, HEAD, BASE) is None
+    git.assert_called_once_with(["git", "remote", "get-url", "origin"], tmp_path)
+    assert clients[0].request.call_args.args[1].startswith("/repos/o/r/actions/workflows/verify.yml/")
+
+
+def test_nonstandard_origin_retries_gh_and_token(tmp_path, monkeypatch, connections):
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    run = Mock(side_effect=["git@alias:o/r", RuntimeError("proxyconnect tcp: refused"),
+                            "git@alias:o/r", '{"nameWithOwner":"o/r"}', RuntimeError("HTTP 502"), "token"])
+    monkeypatch.setattr(ci, "run", run)
+    _, factory = connections
+    factory.side_effect = lambda *a, **kw: Mock(getresponse=Mock(return_value=response(200, {})))
+    api = ci.Actions(tmp_path, {})
+    waits = []
+    halt = SimpleNamespace(is_set=lambda: False, wait=waits.append)
+    assert ci.read_ci(lambda: api.request("runs"), True, ci.time.monotonic() + 60, halt) == {}
+    assert [call.args[0][1] for call in run.call_args_list] == ["remote", "repo", "remote", "repo", "auth", "auth"]
+    assert len(waits) == 2
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError(), RuntimeError("not a git repository"),
+    RuntimeError("none of the git remotes"), RuntimeError("Could not resolve to a Repository"), RuntimeError("HTTP 404")])
+def test_unconfigured_backend_keeps_local_owner(tmp_path, monkeypatch, error):
+    monkeypatch.setattr(ci, "run", Mock(side_effect=error))
+    assert ci.backend(tmp_path, {"mode": "auto", "workflow": "verify.yml"}) == "local"
+
+
+def test_github_outage_exhausts_discovery_retries_without_local(tmp_path, monkeypatch):
+    run = Mock(side_effect=[RuntimeError("proxyconnect tcp: refused"), subprocess.TimeoutExpired("gh", 60),
+                            RuntimeError("HTTP 503: upstream HTTP 404")])
+    monkeypatch.setattr(ci, "run", run)
+    monkeypatch.setattr(ci.threading.Event, "wait", lambda *_: False)
+    with pytest.raises(ci.Pending, match="HTTP 503"):
+        ci.backend(tmp_path, {"mode": "auto", "workflow": "verify.yml"})
+    assert run.call_count == 3
+
+
+def test_legacy_receipt_lookup_exhaustion_is_pending(hosted_repo, monkeypatch):
+    dispatching(monkeypatch, lambda _: TimeoutError())
+    with pytest.raises(ci.Pending):
+        ci.final(hosted_repo, "main")
+    monkeypatch.setattr(ci, "triggers", lambda _: {"push"})
+    monkeypatch.setattr(ci, "CI_TRANSPORT_GRACE_SECONDS", 0)
+    monkeypatch.setattr(ci, "latest", Mock(side_effect=ci.Transient("proxy refused")))
+    with pytest.raises(ci.Pending, match="로컬로 전환하지 않습니다"):
+        ci.final(hosted_repo, "main", judge=lambda *_: pytest.fail("local fallback"))
+
+
+def test_timeout_after_post_finds_existing_run(hosted_repo, monkeypatch):
+    dispatches = dispatching(monkeypatch, lambda _: TimeoutError())
+    monkeypatch.setattr(ci, "CI_DISPATCH_CONFIRM_SECONDS", 180)
+    rows = iter([None, None, completed()])
+    monkeypatch.setattr(ci, "latest", lambda *_: next(rows))
+    halt = SimpleNamespace(is_set=lambda: False, wait=lambda _: None)
+    assert ci.final(hosted_repo, "main", halt=halt)["run_id"] == 10
+    assert len(dispatches) == 1
+
+
+def test_transport_grace_never_falls_back(hosted_repo, monkeypatch):
+    monkeypatch.setattr(ci, "CI_TRANSPORT_GRACE_SECONDS", 0)
+    monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
+    monkeypatch.setattr(ci, "latest", lambda *_: (_ for _ in ()).throw(ConnectionRefusedError()))
+    with pytest.raises(ci.Pending, match="로컬로 전환하지"):
+        ci.final(hosted_repo, "main", judge=lambda *_: pytest.fail("local fallback"))
+
+
+def test_confirm_retries_read_once(hosted_repo, monkeypatch):
+    monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
+    rows = iter([completed(), subprocess.TimeoutExpired("read", 30), completed()])
+
+    def latest(*args):
+        row = next(rows)
+        if isinstance(row, Exception):
+            raise row
+        return row
+
+    monkeypatch.setattr(ci, "latest", latest)
+    proof = ci.final(hosted_repo, "main")
+    ci.confirm(hosted_repo, hosted_repo, "main", "complete-check", proof)

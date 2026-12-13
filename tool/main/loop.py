@@ -33,6 +33,7 @@ from . import (channels, connect, decisions, knowledge, maintenance, oneshot_pro
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .review_result import (  # noqa: F401 -- preserve the loop protocol API
     FIRST, FINDING, FENCE, META, Why, QuotaReached, bare, parse, described, block, disposed,
+    _key, same, one, disputed,
 )
 
 REVIEW = RAW / "review"
@@ -89,48 +90,6 @@ def store(**changes) -> None:
     """Merged into what is there: the translation switch lives in the same file."""
 
     settings_file.saved(_file(), changes)
-
-
-# -- A round's result --------------------------------------------------------
-
-def _key(text: str) -> tuple[str, str, str]:
-    """A finding as `(path, line, what)`: the fixing side copies its first
-    line, more or less as written."""
-
-    text = re.sub(r"^\s*\[P\d\]\s*", "", text)
-    place = re.search(r"(\S+):(\d+)", text)
-    what = text[place.end():] if place else text
-    what = " ".join(what.strip(" —-:").split()).lower()
-    return (place[1], place[2], what) if place else ("", "", what)
-
-
-def same(a: str, b: str) -> bool:
-    """Two mentions of one finding: the same file, and the same line or the
-    same words.
-
-    ponytail: a reviewer that rewords a finding and moves its line gets past
-    this, and the loop goes on to its cap instead of stopping at the dispute.
-    Only the fallback now: a finding with a server id is matched by it (`one`)."""
-
-    ka, kb = _key(a), _key(b)
-    return ka[0] == kb[0] and (ka[1] == kb[1] or (bool(ka[2]) and ka[2] == kb[2]))
-
-
-def one(a: dict, b: dict) -> bool:
-    """Two dispositions of one finding: by id when both carry one — two ids
-    are two findings, whatever their words — else by `same`."""
-
-    if a.get("id") and b.get("id"):
-        return a["id"] == b["id"]
-    return same(a["finding"], b["finding"])
-
-
-def disputed(before: list[dict] | None, now: list[dict] | None) -> str:
-    """A finding the fixing side disagreed with two rounds in a row, or ``""``."""
-
-    old = [d for d in before or [] if d["action"] == "disagree"]
-    return next((d["finding"] for d in now or [] if d["action"] == "disagree"
-                 and any(one(d, o) for o in old)), "")
 
 
 # -- Finding identity ------------------------------------------------------------
@@ -718,7 +677,8 @@ def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None
             raise HTTPException(409, "고정 테스트를 바꾸기 전 코드에서 확인하는 중이다 — 끝나면 작업트리가 브랜치로 돌아온다. "
                                      "그 뒤에 다시 해라 (멈춰 남았으면 [고정 테스트 변경 승인] 화면을 열면 되돌린다)")
         if automatic and not (LOOPING.fullmatch(spec["state"]) or (
-                spec["state"] == "멈춤" and (spec.get("stopped") or {}).get("reason") == Why.RESTART.value)):
+                spec["state"] == "멈춤" and ((spec.get("stopped") or {}).get("reason") == Why.RESTART.value
+                    or ci_due(spec)))):
             return  # A user stop or blocker may have won since recovery/poll read it.
         if spec["state"] != "리뷰 대기" or spec.get("stopped"):
             # A fault is the work stage's; in the loop it only misleads.
@@ -823,9 +783,14 @@ def stop(loop: Loop | None, repo: str, sid: str, why: Why, detail: str = "", sou
         if spec is not None and loop is not None and loop.born and born(spec) != loop.born:
             return False   # another task made under this ID: not this loop's to stop
         if spec is not None and source.fullmatch(spec["state"]):
-            specs.save(specs.moved(spec, "멈춤", stopped={"reason": why.value, "detail": detail},
-                                   merge_request=spec.get("merge_request") if why is Why.RESTART else None))
-            if spec.get("merge_progress"):
+            stopped = {"reason": why.value, "detail": detail}
+            if why is Why.CI:
+                stopped["retry_at"] = time.time() + 180
+            specs.save(specs.moved(spec, "멈춤", stopped=stopped,
+                                   merge_request=spec.get("merge_request") if why in (Why.RESTART, Why.CI) else None))
+            if why is Why.CI and spec.get("merge_request"):
+                specs.merge_progress(repo, sid, "CI 검증 대기 · 3분 후 자동 재개", "waiting_review")
+            elif spec.get("merge_progress"):
                 specs.merge_progress(repo, sid, f"머지 진행 중단 — {why.value}", "blocked")
             if why not in (Why.PERSON, Why.RESTART):
                 rounds = counted(spec)
@@ -1289,6 +1254,8 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
     record = {**record, "ok": ok, "code": verdict.get("code"), "reason": reason, "finished_at": time.time(),
               "tail": verdict["tail"], "elapsed_seconds": verdict.get("elapsed_seconds")}
     record["pending"] = verdict.get("pending", False)
+    if verdict.get("backend"):
+        record["backend"] = verdict["backend"]
     if ok:
         record["verification"] = verdict["verification"]
     specs.validate(loop.repo, loop.sid, loop.born, phase=None, final=record)
@@ -1354,7 +1321,8 @@ def allowed(loop: Loop, spec: dict, repo: Path, path: Path, chat: ChatSession | 
         finally:
             release()
     if final.get("pending"):
-        return stop(loop, loop.repo, loop.sid, Why.PREPARATION, final["reason"])
+        why = Why.CI if final.get("backend") == "ci" else Why.PREPARATION
+        return stop(loop, loop.repo, loop.sid, why, final["reason"])
     if verification.cloud(spec):
         verification.return_to_cloud(repo, spec, head, final["reason"] + "\n" + final["tail"], ["offline/final"])
         return stop(loop, loop.repo, loop.sid, Why.EXTERNAL, "최종 게이트 실패 — 클라우드 수정 대기")
@@ -2204,6 +2172,12 @@ def cleared(repo: Path, path: Path) -> str:
     except HTTPException:
         return "작업트리가 쓰이고 있어 남겼다"
     try:
+        if not path.exists():
+            trees = specs.sh(["git", "worktree", "list", "--porcelain", "-z"], repo)
+            paths = [Path(line[9:]).resolve() for line in trees.stdout.split("\0") if line.startswith("worktree ")]
+            if not trees.returncode and paths and path.resolve() not in paths and not path.exists():
+                return "작업트리는 이미 없다"
+            return "작업트리 등록 확인·정리 대기"
         work.forget(path)
         return remove(repo, path, keep_branch=True)
     except (ValueError, RuntimeError) as exc:
@@ -2272,7 +2246,7 @@ def _finish(repo: Path, spec: dict, base: str, commit: str, text: str) -> None:
         specs.merge_progress(repo.name, spec["id"], "머지 완료 · 로컬 동기화 대기", "blocked")
         return
     specs.merge_progress(repo.name, spec["id"], "머지한 브랜치·리뷰 아티팩트 정리 중")
-    if not shared and spec.get("worktree") and Path(spec["worktree"]).exists():
+    if not shared and spec.get("worktree"):
         notes.append(cleared(repo, Path(spec["worktree"])))
     notes.append(local_pruned(repo, specs.branch_of(spec), allowed["head"] if allowed else spec["pr"].get("head", ""),
                               f"origin/{base}" if update.capped(repo, f"origin/{base}") is not None else "HEAD"))
@@ -2363,10 +2337,17 @@ def on_task(repo: str, spec: dict, **fields) -> dict | None:
         return specs.update(repo, spec["id"], **fields) if now is not None and born(now) == born(spec) else None
 
 
+def ci_due(spec: dict) -> bool:
+    stopped = spec.get("stopped") or {}
+    return (spec["state"] == "멈춤" and stopped.get("reason") == Why.CI.value
+            and time.time() >= stopped.get("retry_at", 0))
+
+
 def poll(halt: threading.Event | None = None) -> None:
     """Reattach orphaned active loops and retry merge/cleanup every minute."""
 
     halt = halt or threading.Event()
+    retries = {}
     while not halt.wait(POLL):
         for repo in specs.SPECS.glob("*"):
             path = channels.repo_for(repo.name)
@@ -2375,9 +2356,9 @@ def poll(halt: threading.Event | None = None) -> None:
             for spec in specs.listing(repo.name):
                 if halt.is_set():
                     return
-                if LOOPING.fullmatch(spec["state"]):
+                if LOOPING.fullmatch(spec["state"]) or ci_due(spec):
                     try:
-                        kick(repo.name, spec["id"], automatic=True)
+                        kick(repo.name, spec["id"], automatic=True, of=spec)
                     except Exception as exc:
                         errorlog.record("review-reattach", exc, repo=repo.name, spec=spec["id"])
                     continue
@@ -2411,6 +2392,12 @@ def poll(halt: threading.Event | None = None) -> None:
                         except Exception as exc:   # the next minute tries again
                             errorlog.record("merge-poll", exc, repo=repo.name, spec=spec["id"])
                     elif spec["state"] == "머지됨" and not spec.get("cleanup_complete"):
+                        key = repo.name, spec["id"], born(spec)
+                        due, index = retries.get(key, (0, 0))
+                        if time.monotonic() < due:
+                            continue
+                        delay = (60, 300, 900, 3600)[index]
+                        retries[key] = time.monotonic() + delay, min(3, index + 1)
                         try:
                             if spec.get("merge"):
                                 finish(path, spec, spec["merge"]["base"], spec["merge"].get("commit", ""), "")
@@ -2486,6 +2473,8 @@ def merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) -> 
             specs.merge_progress(repo.name, spec["id"], "리뷰·게이트·GitHub 머지 상태 확인 중", reset=prepare)
         try:
             return _merge_spec(repo, fresh, body, prepare=prepare)
+        except Deferred:
+            raise
         except Exception as exc:
             with specs._files:   # only on the task this merge was asked for, never one made again under its ID
                 if on_task(repo.name, spec, merge_request=None) is not None:
@@ -2590,6 +2579,14 @@ def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) ->
                 specs.verify.confirm(repo, path, base, specs.local_required(repo, spec), spec["validation"]["final"]["verification"],
                                      local_only=bool(review_contract.preservation_command(spec)))
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                if isinstance(exc, specs.verify.Pending) and spec["validation"]["final"]["verification"].get("backend") == "ci":
+                    with specs._files:
+                        current = specs.load(repo.name, sid)
+                        if (current and born(current) == born(spec) and current["state"] == "머지 가능"
+                                and current["rev"] == spec["rev"] and current.get("merge_request") == spec.get("merge_request")):
+                            specs.validate(repo.name, sid, born(spec), final=None)
+                            stop(None, repo.name, sid, Why.CI, str(exc), re.compile("머지 가능"))
+                    raise Deferred(409, str(exc)) from exc
                 raise HTTPException(409, f"최종 검증 결과 확인 실패 — {exc}") from exc
         local = specs.sh(["git", "rev-parse", "HEAD"], path)
         if local.returncode or local.stdout.strip() != allowed["head"] or specs.dirty(path):
