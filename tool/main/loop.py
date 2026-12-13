@@ -1298,7 +1298,7 @@ def allowed(loop: Loop, spec: dict, repo: Path, path: Path, chat: ChatSession | 
             # `p2` stays as the cell wrote it — the next candidates read it; the
             # comment goes up on GitHub, read by a person, in the cell's own Korean.
             comment = ("리뷰에서 남긴 P2 — 따로 할 만한 것\n\n" + "\n".join(f"- {p}" for p in shown)) if kept_p2 else ""
-            change(loop, "머지 가능", p2=kept_p2, p2_comment=comment)
+            change(loop, "머지 가능", ci_retries=0, p2=kept_p2, p2_comment=comment)
             return False
         finally:
             release()

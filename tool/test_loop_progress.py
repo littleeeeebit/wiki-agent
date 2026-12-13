@@ -347,6 +347,25 @@ def test_ci_backoff_becomes_manual_at_limit(approved_ci, monkeypatch):
             assert "retry_at" not in stopped and "한도" in stopped["detail"]
 
 
+def test_ci_retries_reset_before_merge_confirmation(approved_ci, tmp_path, monkeypatch):
+    approved_ci.update(rev=1, ci_retries=len(loop.CI_RETRY_MINUTES), validation={"final": {"ok": True}})
+    monkeypatch.setattr(loop, "merge_preview", lambda *_: {"ok": True})
+    monkeypatch.setattr(specs, "current_merge_base", lambda *_: "b")
+    monkeypatch.setattr(specs, "digest", lambda *_: "digest")
+    monkeypatch.setattr(specs, "required", lambda *_: "check")
+    monkeypatch.setattr(specs, "proven", lambda *_: "")
+    monkeypatch.setattr(loop.review_contract, "merge_problem", lambda *_: "")
+    monkeypatch.setattr(verification, "enabled", lambda *_: False)
+    monkeypatch.setattr(loop, "wait_hold", lambda *_: lambda: None)
+    monkeypatch.setattr(loop, "time", SimpleNamespace(time=lambda: 100))
+    loop.allowed(loop.Loop("proj", "t1"), approved_ci, tmp_path, tmp_path, None, 1, "h", "main")
+    assert approved_ci["state"] == "머지 가능" and approved_ci["ci_retries"] == 0
+    with pytest.raises(loop.Deferred):
+        loop.defer_ci(Path("proj"), approved_ci, specs.verify.TransientPending("timeout"))
+    assert approved_ci["ci_retries"] == 1 and approved_ci["stopped"]["retry_at"] == 280
+    assert approved_ci["merge_request"]["head"] == "h"
+
+
 def test_halt_cancels_scheduled_ci_resume(approved_ci, monkeypatch):
     repo = Path("proj")
     monkeypatch.setattr(loop, "mine", lambda _: (repo, approved_ci))
