@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from main import query, release_repair, specs, ui_adopt, ui_candidates, ui_improve, work
+from main import query, release_repair, specs, ui_adopt, ui_candidates, ui_concepts, ui_improve, work
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_candidates import concepts, diagnosed, unshot
 from test_ui_candidates import verification_run  # noqa: F401 — fixture
@@ -252,9 +252,6 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
             run = ui_improve.PHASES[run["phase"]](w, ui_improve.load(repo.name, "run-0001"))
         return run
 
-    from main import ui_concepts
-    # Revision, conflict and removal need distinct candidates. Both the prompt
-    # and the extracted response validator must use this scenario's count.
     with (stood(tmp_path, repo, turn, ui_adopt), patch.object(ui_candidates, "CONCEPTS", 3),
           patch.object(ui_concepts, "CONCEPTS", 3)):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)

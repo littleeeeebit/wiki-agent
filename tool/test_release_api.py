@@ -83,6 +83,61 @@ def test_the_card_shows_each_choice_from_the_last_production_release_and_the_com
     assert card["versions"] == {"patch": "0.1.3", "minor": "0.2.0", "major": "1.0.0"} and card["refused"] == {}
 
 
+@pytest.mark.parametrize("preparing", [True, False])
+def test_opening_the_card_during_a_press_skips_the_remote_preview(project, monkeypatch, preparing):
+    client, fake, _ = project
+    started = threading.Event()
+    finish = threading.Event()
+    original = release.pin
+    monkeypatch.setattr(release, "pin", lambda *args: pytest.fail("fetched main during a release"))
+
+    def work(*args, progress=None, **kwargs):
+        if progress:
+            progress("building")
+        started.set()
+        finish.wait(30)
+        return {"state": "prepared" if preparing else "published"}
+
+    if preparing:
+        monkeypatch.setattr(release_api.release_package, "prepare", work)
+        action, params = "prepare", {"platform": "both"}
+    else:
+        monkeypatch.setattr(rp, "publish", work)
+        action, params = "publish", {"bump": "patch"}
+    response = client.post(f"/api/release/app/{action}", params={**SEEN, "version": "0.1.11", **params})
+    assert response.status_code == 200
+    worker = release_api._presses["app"]["thread"]
+    try:
+        assert started.wait(5)
+        card = client.get("/api/release/app").json()
+        if preparing:
+            assert card["press"]["stage"] == "building" and card["press"]["platform"] == "both"
+        assert card["deferred"] and card["press"]["state"] == "running"
+        assert card["press"]["preparing"] is preparing and not fake.calls
+        assert client.get("/api/release/app/rehearsal").json()["press"] == card["press"]
+    finally:
+        monkeypatch.setattr(release, "pin", original)
+        finish.set()
+        worker.join(5)
+    refreshed = client.get("/api/release/app").json()
+    assert refreshed["settled"] > card["settled"] and refreshed["sha"]
+
+
+def test_a_transient_tag_lookup_failure_only_loses_the_commit_count(project, monkeypatch):
+    client, fake, _ = project
+    fake.add("v0.1.10")
+    fake.refs["v0.1.11"] = "a" * 40
+
+    def timeout(*args):
+        raise release_api.gh.Failed("TLS handshake timeout", None)
+
+    monkeypatch.setattr(release_api.gh, "tag", timeout)
+    card = client.get("/api/release/app").json()
+    assert card["ahead"] is None and card["versions"]["patch"] == "0.1.12"
+    monkeypatch.setattr(release_api.gh, "tags", timeout)
+    assert "TLS handshake timeout" in client.get("/api/release/app").json()["error"]
+
+
 def test_a_choice_android_cannot_carry_leaves_the_others_and_a_lost_tag_counts_nothing(project):
     client, fake, first = project
     fake.add("v1.999.0", target=first)

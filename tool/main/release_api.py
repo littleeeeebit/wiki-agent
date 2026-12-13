@@ -76,7 +76,13 @@ def card(repo: Path) -> dict:
     listed = gh.releases(slug)
     prior = release_publish.latest(listed)
     if prior:
-        since = gh.tag(slug, prior["tag_name"])
+        try:
+            since = gh.tag(slug, prior["tag_name"])
+        except gh.Failed as exc:
+            if not exc.transient:
+                raise
+            # Only the optional commit count depends on this lookup. Version checks still require gh.tags.
+            since = None
         count = ahead(repo, since, sha) if since else None   # a listed release whose tag is gone: unknown
     else:
         count = ahead(repo, None, sha)
@@ -225,6 +231,10 @@ def get_card(name: str) -> dict:
     repo = _repo(name)
     with _lock:
         read, settled = _revs.get(name, 0), _settled[0]
+    press = pressed(name)
+    if press["state"] == "running":
+        # A reopened card needs only the active worker. The preview becomes obsolete when it settles.
+        return {"deferred": True, "read": read, "settled": settled, "rehearsal": shown(name), "press": press}
     try:
         out = card(repo)
     except (ValueError, OSError, subprocess.SubprocessError, gh.Failed) as exc:
@@ -358,8 +368,13 @@ def prepare(name: str, version: str, remote: str, sha: str, platform: str) -> di
     repo = _repo(name)
     if platform not in release_package.PLATFORMS:
         raise HTTPException(400, "배포 대상을 선택하세요.")
+
+    def progress(stage: str):
+        with _lock:
+            _presses[name].update(stage=stage, platform=platform, rev=_rev(name))
+
     return _begin(name, repo, version, lambda halt: release_package.prepare(
-        repo, remote, sha, version, platform, halt), preparing=True)
+        repo, remote, sha, version, platform, halt, progress=progress), preparing=True)
 
 
 @router.post("/api/release/{name}/approve")
