@@ -4,13 +4,22 @@ import { Said, letter, named, site, viewOf, type Composition, type Fates, type I
 import type { Run, Screen } from '@/components/UiImprove'
 import { ProblemNote, Progress, RatioSeg, Seg, ShotButton, Spinner, card, clock, heading, useGrace, useNow, type Shot } from '@/components/UiKit'
 import { PC, frameSize } from '@/components/UiRatio'
-import { useChanged, useImage, type Found, type Target } from '@/lib/uiDiff'
+import { useChanged, useImage, type Found, type Measurement, type Target } from '@/lib/uiDiff'
 import { cn } from '@/lib/utils'
 
 type Finding = { tier: string; widths: number[]; label?: string; what: string }
 
-/** A `useChanged` share as read: still measuring, unmeasurable (a picture missing or broken), or the percentage. */
-export const measured = (share: number | null) => share === null ? '재는 중' : Number.isNaN(share) ? '잴 수 없음' : `${share}%`
+export function measured(diff: Measurement) {
+  if (!diff || diff === 'error') return diff === null ? '재는 중' : '잴 수 없음'
+  const flip = diff.themeFlip === 'dark-to-light' ? ' · 라이트 전환' : diff.themeFlip ? ' · 다크 전환' : ''
+  return `${diff.structural}%${flip}`
+}
+
+export function diffTitle(diff: Measurement) {
+  if (!diff || diff === 'error') return measured(diff)
+  const flip = diff.themeFlip === 'dark-to-light' ? ' · 다크 → 라이트 전환' : diff.themeFlip ? ' · 라이트 → 다크 전환' : ''
+  return `구조 변화 ${diff.structural}% · 색상 변화 ${diff.colorShift}%${flip}`
+}
 
 /** The widths a picture's floor findings break at, smallest first. */
 export const broken = (findings: Finding[] = []) =>
@@ -147,8 +156,8 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
                 {i.state === 'repair' && !!i.problems?.length && <ProblemNote problems={i.problems} className="text-[12px] text-wait" />}
               </div></div>}
           {done ? <>
-            {cell(ROWS[0], <span className="flex items-center gap-2"><span className="h-1.5 w-20 overflow-hidden rounded bg-secondary">
-              <span className="block h-full bg-primary" style={{ width: `${shares[k] || 0}%` }} /></span>{measured(shares[k])}</span>)}
+            {cell(ROWS[0], <span title={diffTitle(shares[k])} className="flex items-center gap-2"><span className="h-1.5 w-20 overflow-hidden rounded bg-secondary">
+              <span className="block h-full bg-primary" style={{ width: `${shares[k] && shares[k] !== 'error' ? shares[k].structural : 0}%` }} /></span>{measured(shares[k])}</span>)}
             {cell(ROWS[1], fates ? listed(fates.dropped, fates.lines ? `설명 ${fates.lines}줄` : '') : '—')}
             {cell(ROWS[2], fates ? listed(fates.folded) : '—')}
             {cell(ROWS[3], widths.length ? <span className="text-destructive">✗ {widths.map((w) => widthLink(w, k + 1, view?.shots ?? {}))

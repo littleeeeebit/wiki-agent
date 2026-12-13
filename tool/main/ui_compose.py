@@ -118,7 +118,7 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
         reference = c.views(system, ordered)[anchor]
         widths = ui_improve.SEEN[:1] if screens[anchor].get("size") else ui_improve.SEEN
         if not all((reference.get("fingerprint") or {}).get(str(width)) for width in widths):
-            reference = ui_mockups.measure_reference(w, screens[anchor], anchor_path, widths)
+            reference = ui_mockups.measure_reference(w, run, screens[anchor], anchor_path, widths)
     html = {n: Path(ui_mockups.mockup_paths(i)[n]).read_bytes().decode("utf-8") for n, i in sources.items()}
     meta = sources.copy()
     item["sync_anchor"] = anchor

@@ -174,9 +174,23 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
             parent.absorb(w)
 
 
+def _baseline(w):
+    path = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def _scheme(run, screen, baseline):
+    from . import ui_candidates
+
+    if ui_candidates.depth_of((run.get("candidates") or {}).get("depth") or "") == "fresh":
+        return None
+    return screen.get("theme") or baseline.get(screen["name"], {}).get(str(ui_improve.KEPT_AT), {}).get("theme")
+
+
 @contextlib.contextmanager
-def _loaded(browser, screen, html_file, vw, vh):
-    page = browser.new_page(viewport={"width": vw, "height": vh})
+def _loaded(browser, screen, html_file, vw, vh, *, color_scheme: str | None = None):
+    options = {"color_scheme": color_scheme} if color_scheme in ("dark", "light") else {}
+    page = browser.new_page(viewport={"width": vw, "height": vh}, **options)
     try:
         page.route("http://**", lambda r: r.abort())
         page.route("https://**", lambda r: r.abort())
@@ -195,16 +209,17 @@ def _loaded(browser, screen, html_file, vw, vh):
         page.close()
 
 
-def measure_reference(w, screen, path, widths):
+def measure_reference(w, run, screen, path, widths):
     from . import ui_browser
 
+    scheme = _scheme(run, screen, _baseline(w))
     html = path.read_text(encoding="utf-8")
     def measure(browser):
         fingerprints = {}
         for width in widths:
             if w.halt.is_set():
                 raise refactor.Stop("cancelled")
-            with _loaded(browser, screen, path, *ui_improve.viewport(screen, width)) as (page, _):
+            with _loaded(browser, screen, path, *ui_improve.viewport(screen, width), color_scheme=scheme) as (page, _):
                 fingerprints[str(width)] = ui_consistency.fingerprint(page, html)
         return {"fingerprint": fingerprints}
     return ui_browser.run(measure)
@@ -216,14 +231,14 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
 
     all_screens = c.screens_of(run)
     screens = all_screens if screens is None else screens
-    kept_file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"
-    baseline = json.loads(kept_file.read_text(encoding="utf-8")) if kept_file.is_file() else {}
+    baseline = _baseline(w)
     each = dict(item.get("views") or {})
     if len(all_screens) > 1 and any(not each.get(s["name"], {}).get("fingerprint") for s in all_screens if s not in screens):
         screens = all_screens
     def capture(browser):
             for screen in screens:
                 name = screen["name"]
+                scheme = _scheme(run, screen, baseline)
                 index = next(n for n, s in enumerate(all_screens, 1) if s["name"] == name)
                 sub = folder if index == 1 else folder / f"screen-{index}"
                 sub.mkdir(parents=True, exist_ok=True)
@@ -235,7 +250,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         raise refactor.Stop("cancelled")
                     w.phase = f"mockup shoot {item['id']} {name} {width}"
                     vw, vh = ui_improve.viewport(screen, width)
-                    with _loaded(browser, screen, html_file, vw, vh) as (page, load):
+                    with _loaded(browser, screen, html_file, vw, vh, color_scheme=scheme) as (page, load):
                         record = page.evaluate(ui_improve.KEPT)
                         scroll_h = page.evaluate("document.documentElement.scrollHeight")
                         wide = page.evaluate("document.documentElement.scrollWidth") > vw
