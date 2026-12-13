@@ -277,7 +277,7 @@ def test_repo_read_binary_file_returns_clear_hint_without_leaking_other_errors(r
 
     other = antigravity.read_response({"id": 2, "method": "tools/call", "params": {
         "name": "repo_read", "arguments": {"path": "missing.txt"}}}, data)["error"]
-    assert other["message"] == "관리 세션 읽기 정책 또는 도구 인수를 확인할 수 없다"
+    assert other["message"] == "파일을 찾을 수 없다."
 
 
 def test_image_execution_records_only_the_text_summary(reference, tmp_path, monkeypatch):
@@ -327,6 +327,11 @@ def test_work_and_review_sessions_replace_cached_reference_roots(reference, tmp_
     assert first.read_roots == review.read_roots == (reference.resolve(),)
     assert work.session(repo, "agy:fixture", "") is first
     assert loop.cell(spec, repo) is review
+    snapshot = tmp_path / "attachments"
+    snapshot.mkdir()
+    monkeypatch.setattr(specs, "attachment_dir", lambda _: snapshot)
+    assert work.session(repo, "agy:fixture", "").read_roots == (reference.resolve(), snapshot)
+    assert loop.cell(spec, repo).read_roots == (reference.resolve(), snapshot)
     spec["source"] = {"focus": "other"}
     try:
         assert work.session(repo, "agy:fixture", "") is not first

@@ -66,8 +66,8 @@ def no_machine_settings(tmp_path):
     from main import runtime
     import threading
 
-    with patch.object(chat_channels, "LOCAL", {}), patch.object(chat, "LOGS", tmp_path), \
-         patch.object(chat, "_project", None), patch.object(chat, "_config", {}), \
+    with patch.object(chat.chat_attachments, "RAW", tmp_path), patch.object(chat_channels, "LOCAL", {}), patch.object(chat, "LOGS", tmp_path), \
+         patch.multiple(chat, _project=None, _config={}), \
          patch.object(chat, "_sessions", {}), patch.object(chat, "_busy", {}), patch.object(chat, "_used", {}), \
          patch.object(main_app, "SWITCH", tmp_path / "main.json"), \
          patch.object(work, "LOGS", tmp_path / "work"), \

@@ -1,3 +1,4 @@
+import { AttachmentTray } from './AttachmentTray'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Answer } from '@/components/Answer'
@@ -11,6 +12,7 @@ import { RunDetails, RunProgress } from '@/components/Run'
 import { cn } from '@/lib/utils'
 
 type Props = {
+  scope?: string
   messages: Msg[]
   korean: boolean
   remote: string
@@ -29,7 +31,7 @@ type Props = {
   wide?: boolean   // pictures side by side, as `[화면 개선]` compares them, take the column's whole width
 }
 
-export function Stream({ messages, korean, remote, onPeek, onDecide, onMark, onStop, onMapRun, blocks, empty, intro, after, wide }: Props) {
+export function Stream({ scope = '', messages, korean, remote, onPeek, onDecide, onMark, onStop, onMapRun, blocks, empty, intro, after, wide }: Props) {
   const end = useRef<HTMLDivElement>(null)
 
   // The answer grows in pieces, so this follows every change in length
@@ -57,6 +59,7 @@ export function Stream({ messages, korean, remote, onPeek, onDecide, onMark, onS
             ) : m.role === 'user' ? (
               <div key={i} className="flex justify-end">
                 <div className="max-w-[85%] rounded-lg rounded-br-sm bg-secondary px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap">
+                  <AttachmentTray scope={scope} batches={m.attachments} />
                   {m.text}
                 </div>
               </div>

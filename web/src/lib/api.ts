@@ -1,8 +1,8 @@
+import type { Attachment } from './attachments'
 // Every point of contact with the backend. Nothing else calls fetch.
 import { request as fetch } from '@/lib/mobile'
 import type { MapData } from '@/lib/map_types'
 export type { DocNode, RuleNode, MapData } from '@/lib/map_types'
-
 export type ArchitectureData = { revision: string; repo: string; installed: boolean; files: number | null;
   nodes: { path: string; description: string; diagram: string;
     context?: string; constraint?: string; concern?: string; todo?: string; note?: string }[] }
@@ -11,7 +11,6 @@ export const addArchitecture = (repo: string) => post('/api/architecture', undef
   .then((r) => json<ArchitectureData>(r, '.omm 추가'))
 export const reportError = (message: string, stack = '') =>
   post('/api/errors', { message: message.slice(0, 8000), stack: stack.slice(0, 16000) }).then(() => {})
-
 export type Channel = {
   id: string
   label: string
@@ -25,7 +24,6 @@ export type Channel = {
   refactor_mode?: RefactorMode
   refactor_generation?: number; refactor_pinned?: boolean   // a survey fixed the conversation's model for this mode
 }
-
 /** The refactoring purpose modes; `LegacyMode` only on records of the earlier workflow. */
 export type RefactorMode = 'preserve' | 'simplify' | 'rework'
 export type LegacyMode = 'cleanup' | 'restructure' | 'full'
@@ -107,6 +105,7 @@ export type Options = {
 }
 
 export type Turn = {
+  attachments?: Attachment[]
   ts: number
   /** `result`: a spec's outcome told back into the `next` conversation. */
   role: 'user' | 'assistant' | 'result'
@@ -218,7 +217,7 @@ export const claim = (name: string) => {
   known()
 }
 
-async function scoped(url: string, owner?: string): Promise<Record<string, string>> {
+export async function scoped(url: string, owner?: string): Promise<Record<string, string>> {
   // Standalone preferences owns machine settings and must not wait for a project selection.
   if (['settings', 'updates'].includes(new URLSearchParams(location.search).get('page') ?? '')) return {}
   if (!url.startsWith('/api/channels')) await claimedOnce
@@ -414,8 +413,8 @@ export type Audience = 'product' | 'hooks' | 'jev'
 export type Intake = 'problem' | 'feature'
 
 export async function say(id: string, text: string, onEvent: (ev: Ev) => void, propose = false,
-  audiences: Audience[] | null = null, kind: Intake | null = null): Promise<void> {
-  await events(await post(`/api/say/${id}`, { text, propose, audiences, ...(kind ? { kind } : {}) }), onEvent,
+  audiences: Audience[] | null = null, kind: Intake | null = null, attachments: string[] = []): Promise<void> {
+  await events(await post(`/api/say/${id}`, { text, propose, audiences, attachments, ...(kind ? { kind } : {}) }), onEvent,
     (t): Ev => ({ kind: 'error', text: t }))
 }
 
@@ -585,6 +584,7 @@ export type Recovery = {
 export type TaskIdentity = { repo: string; id: string; born?: number }
 
 export type Spec = TaskIdentity & {
+  attachments?: Attachment[]
   cleanup_complete?: boolean
   /** The work model its turns last ran on. */
   cell?: { model: string; effort: string; fast?: boolean }

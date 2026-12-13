@@ -410,7 +410,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
 
     from . import ui_adopt
 
-    read_roots = (adopted,) if (adopted := ui_adopt.adopted_dir(spec)) else ()
+    read_roots = tuple(p for p in (ui_adopt.adopted_dir(spec), specs.attachment_dir(spec)) if p)
     key = (spec["repo"], spec["pr"]["number"])
     verify_dir = folder(*key) / "verification" / spec["pr"]["head"] if verification.cloud(spec) else None
     tools_profile = CLOUD_PROFILE if verify_dir is not None else READ_PROFILE
@@ -462,7 +462,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
     except OSError:
         pass
     chat = ChatSession(path, tools=CLOUD_TOOLS if verify_dir is not None else REVIEW_TOOLS,
-                       system=context + "\n" + PROMPT, model=model, effort=effort,
+                       system=context + "\n" + PROMPT + specs.spec_note(spec), model=model, effort=effort,
                        **({"read_roots": read_roots} if read_roots else {}),
                        **({"verification": verify_dir, "env": env} if verify_dir is not None else {}))
     try:

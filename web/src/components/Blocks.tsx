@@ -1,3 +1,4 @@
+import { AttachmentTray } from './AttachmentTray'
 import { useState } from 'react'
 import { Questions } from '@/components/Questions'
 import { PlanStatus } from '@/components/Plan'
@@ -10,7 +11,6 @@ import type { Choice } from '@/components/Toolbar'
 import * as api from '@/lib/api'
 import type { Block, ChoiceQuestion, Spec } from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
-
 export type BlockProps = {
   specs: Spec[]
   korean: boolean
@@ -27,7 +27,6 @@ export type BlockProps = {
   refactorGeneration?: number
   options?: api.Options | null   // what a survey card's implementation and review models are chosen again from
 }
-
 /** The named blocks at the end of a `next` answer, drawn as what they ask for. */
 export function Blocks({ blocks, ...props }: BlockProps & { blocks: Block[] }) {
   return (
@@ -42,7 +41,6 @@ export function Blocks({ blocks, ...props }: BlockProps & { blocks: Block[] }) {
     </div>
   )
 }
-
 const box = 'not-prose rounded-md border border-border bg-card p-3'
 
 function Broken({ name, error, busy, onSay }: { name: string; error: string } & BlockProps) {
@@ -201,6 +199,7 @@ function SpecDetails({ spec, korean }: { spec: Spec; korean: boolean }) {
     <ul className="mt-1 space-y-1 text-[13.5px] leading-relaxed">{items.map((text, i) => <li key={i}>· {text}</li>)}</ul>
   </div>
   return <div className="break-words">
+    <AttachmentTray scope={`spec-${spec.id}`} batches={spec.attachments} />
     <p className="text-[13.5px] leading-relaxed">{shown(spec.goal)}</p>
     <details className="mt-2 text-[12.5px]">
       <summary className="cursor-pointer text-primary">범위 · 완료 조건 보기</summary>
@@ -274,6 +273,7 @@ export function SpecForm({ spec, specs = [], busy, onSpecs, onStart, startChoice
           </div>
           <textarea value={done} onChange={(e) => setDone(e.target.value)} rows={3} className={`${field} rounded-t-none`} />
         </div>
+        <AttachmentTray scope={`spec-${spec.id}`} batches={spec.attachments} />
         {(spec.grounds.pages.length + spec.grounds.files.length + spec.grounds.rules.length) > 0 && (
           <div>
             <span className="text-faint">근거</span>

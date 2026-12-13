@@ -173,8 +173,10 @@ class ChatSession(AntigravitySession):
                  parent_id: str | None = None, bypass: bool = False,
                  verification: Path | None = None, env: dict | None = None,
                  fast: bool = False, results: list[str] | None = None, choices: bool = False,
-                 web: dict | None = None, read_roots: tuple[Path, ...] | list[Path] = ()) -> None:
+                 web: dict | None = None, read_roots: tuple[Path, ...] | list[Path] = (),
+                 local_reads=False, hub_root=None) -> None:
         self.repo = Path(repo)
+        self.local_reads, self.hub_root = local_reads, hub_root
         self.read_roots = tuple(Path(p).resolve(strict=True) for p in read_roots)
         root = self.repo.resolve()
         if any(p == root or p in root.parents for p in self.read_roots):
@@ -613,7 +615,7 @@ class ChatSession(AntigravitySession):
             params["config"] = {f"mcp_servers.{name}.enabled": False
                                 for name in config.get("mcp_servers", {})}
             if self.source_only and self.tools:
-                params["developerInstructions"] = self.system + (
+                params["developerInstructions"] = self.system + read_tools.hub_note(self.hub_root) + read_tools.reference_note(self.read_roots) + (
                     "\nUse repo_read, repo_glob and repo_grep for source inspection, and pr_diff for the whole "
                     "PR diff when the instruction shortened a file's. Shell, connectors and "
                     "permission requests are unavailable. The server supplies the diff and executes checks; "
@@ -632,7 +634,7 @@ class ChatSession(AntigravitySession):
                 self._lost = self._resume
         if result is None:
             if self.source_only and self.tools:
-                params["dynamicTools"] = read_tools.SPECS
+                params["dynamicTools"] = read_tools.dynamic_specs(self)
             result = self._call("thread/start", params)
         self.session_id = result["thread"]["id"]
 
@@ -822,14 +824,8 @@ class ChatSession(AntigravitySession):
                          {"tool": method, "answer": "deny", "by": "verification"})
         if method == "item/tool/call" and self.source_only and self.tools:
             tool = params.get("tool", "")
-            try:
-                output, success = read_tools.call(self.repo, tool, params.get("arguments"), self.evidence,
-                                                  **({"read_roots": self.read_roots} if self.read_roots else {})), True
-            except (OSError, ValueError, subprocess.SubprocessError):
-                # Exception text can contain private paths or file bytes.
-                output, success = "읽기 실패: 추적된 소스나 고정 해시가 맞는 선언된 로컬 증거인지, 검색 인수를 확인해라.", False
-            self._send({"id": rid, "result": {"contentItems": [{"type": "inputText", "text": output}],
-                                              "success": success}})
+            item, success = read_tools.dynamic(self, tool, params.get("arguments"))
+            self._send({"id": rid, "result": {"contentItems": [item], "success": success}})
             return Event("tool", f"소스 읽기 · {tool}"[:120], {"tool": tool, "success": success})
         if method == "item/permissions/requestApproval" and not self.write:
             self._send({"id": rid, "result": {"permissions": {}, "scope": "turn"}})
@@ -977,7 +973,10 @@ class ChatSession(AntigravitySession):
 
 
     def _say(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), audio: tuple = ()):
-        if audio and not self.app:
+        if audio and self.local_reads and not (self.app or self.is_agy):
+            text += "\nDirect audio is unavailable. Refer to the attached metadata."
+            audio = ()
+        if audio and not self.app and not (self.local_reads and self.is_agy):
             yield Event("error", "오디오는 Codex app-server 세션에서만 보낼 수 있다.", {"unsent": True})
             return
         if images and self.is_codex and not self.app:   # a turn's images are never dropped: `exec` carries none
@@ -998,7 +997,7 @@ class ChatSession(AntigravitySession):
                 yield Event("error", "멈췄다.", {} if again else {"unsent": True})   # nothing went to the model
                 return
             if self.is_agy:
-                yield from self._say_agy(text, halt, again, images, timeout=TURN_TIMEOUT)
+                yield from self._say_agy(text, halt, again, images, timeout=TURN_TIMEOUT, **({"audio": audio} if audio else {}))
             else:
                 yield from self._say_cli(text, again, images, audio)
         finally:
