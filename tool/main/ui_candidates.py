@@ -176,7 +176,7 @@ def aim(item: dict, attached: bool = False) -> str:
         return (f"Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
                 + ("References, attached as pictures where the page could be shot: " if attached else "References: ")
                 + "; ".join(f"{r['url']} — {r['take']}" for r in c["references"]))
-    if item["preset"] == "mix":   # two candidates mixed into one (`ui_hand.mix`): what to take, written there
+    if item["preset"] in ("mix", "compose"):
         return item["brief"] + (item.get("diffs", "") if attached else "")   # the changes, for its first build only
     if item["preset"] == "concept":   # asked for with `[다른 구성 하나 더]`: the builder finds it
         return "A concept of your own, different from every earlier candidate; name it in the summary."

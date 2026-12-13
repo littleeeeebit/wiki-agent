@@ -222,6 +222,9 @@ def main():
                                 '<button id="deep" style="position:absolute;top:1800px;left:100px">Deep action</button>'
                                 '</body></html>', headers={"Content-Security-Policy": "sandbox allow-scripts; "
                                 "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'"})
+        if path.endswith("/candidates/compose"):
+            requests.append(("compose", await request.json()))
+            return run
         if "/candidates/1/variants" in path:
             item = candidates["items"][0]
             tail = path.split("/candidates/1/", 1)[1]
@@ -388,6 +391,39 @@ def main():
             expect(boxes.nth(2)).to_have_text("찍은 그림이 없다")
             no_overflow(concept)
         mockup_preview(page, run, candidates, load, requests, pictures)
+        first = candidates["items"][0]
+        first.update(state="done", consistency={"issues": [
+            {"screen": "Settings", "width": 375, "kind": "shell", "severity": "critical", "detail": "bottom-nav"}]})
+        first["views"]["Settings"] = first["views"]["Library"]
+        first.pop("mockups")
+        candidates.update(focus=None, screens=["Library", "Settings"], items=[first])
+        run.update(state="done", phase="done", screens=[screen, {**screen, "name": "Settings"}])
+        load()
+        warning = page.get_by_text("⚠ 불일치 1건", exact=True)
+        expect(warning).to_be_visible()
+        expect(page.get_by_role("button", name="전체 A", exact=True)).to_have_count(0)
+        warning.press("Enter")
+        expect(page.get_by_text("Settings · 375px · shell · bottom-nav", exact=True)).to_be_visible()
+        candidates["items"].append({**first, "id": 2, "consistency": {"issues": []}})
+        load()
+        expect(page.get_by_role("button", name="전체 A", exact=True)).to_be_visible()
+        page.get_by_role("tab", name="Settings · A", exact=True).click()
+        page.get_by_role("button", name="B 선택", exact=True).click()
+        page.get_by_role("tab", name="Library · A", exact=True).click()
+        expect(page.get_by_role("tab", name="Settings · B", exact=True)).to_be_visible()
+        submit = page.get_by_role("button", name="선택 조합으로 합치고 일관성 맞추기 →", exact=True)
+        with page.expect_response("**/candidates/compose"):
+            submit.click()
+        assert requests[-1] == ("compose", {"screens": {"Library": 1, "Settings": 2}, "system": 1})
+        run.update(screens=[screen])
+        candidates.update(screens=["Library"])
+        load()
+        page.get_by_role("button", name="A + B 맞춤 조합", exact=True).click()
+        expect(submit).to_be_disabled()
+        page.get_by_role("tablist", name="레이아웃·구성 기준").get_by_role("tab", name="후보 B").click()
+        with page.expect_response("**/candidates/compose"):
+            submit.click()
+        assert requests[-1] == ("compose", {"screens": {"Library": 2}, "system": 1, "notes": {}})
         browser.close()
     assert not errors, errors
     print(f"PASS: {len(chr(10).join(problems))}-character output, compare/refine/live/stopped/preview, "

@@ -1,0 +1,174 @@
+"""Compose selected screen layouts against a shared mockup system."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from fastapi import HTTPException
+from pydantic import BaseModel, StrictInt
+
+from . import refactor, ui_actions, ui_candidates as c, ui_consistency, ui_improve, ui_mockups, ui_sessions
+from .query import current_repo
+
+
+class ComposeRequest(BaseModel):
+    screens: dict[str, StrictInt]
+    system: StrictInt
+    notes: dict[str, str] = {}
+
+
+class SyncSystemRequest(BaseModel):
+    anchor_screen: str
+
+
+def _require(item, names):
+    if not item or item["state"] != "done" or not names.issubset(ui_mockups.mockup_paths(item)):
+        raise HTTPException(409, "목업 기반 후보에서만 화면별 조합과 일관성 정합을 지원한다")
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/compose")
+def compose(rid: str, body: ComposeRequest) -> dict:
+    repo = current_repo()
+    with ui_improve._files:
+        run = c.ready(repo, rid)
+        names = set(ui_improve.picked(run))
+        if not names or names != body.screens.keys() or not names.issuperset(body.notes):
+            raise HTTPException(400, "선택한 모든 화면에 후보를 지정해 주세요")
+        candidates = run["candidates"]
+        items = {i["id"]: i for i in candidates["items"]}
+        ids = {body.system, *body.screens.values()}
+        for cid in ids:
+            _require(items.get(cid), names)
+        notes = {n: v.strip() for n, v in body.notes.items() if v.strip()}
+        if any(len(v) > 600 for v in notes.values()):
+            raise HTTPException(400, "화면별 메모는 600자 이내로 적어 주세요")
+        if len(ids) == 1 and not notes:
+            raise HTTPException(400, "단일 후보는 조합 대신 바로 선택해 다듬는다")
+        brief = f"System from candidate {body.system}. Layouts: " + ", ".join(
+            f"{name} ({cid})" for name, cid in body.screens.items())
+        item = dict(id=len(items) + 1, preset="compose", state="queued", repairs=0, auto_focus=True,
+                    composition=dict(screens=body.screens, system=body.system, notes=notes), brief=brief, aim=brief)
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
+                                candidates={**candidates, "focus": None, "items": [*items.values(), item]})
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/sync-system")
+def sync_system(rid: str, cid: int, body: SyncSystemRequest) -> dict:
+    repo = current_repo()
+    with ui_improve._files:
+        run, item = c.finished(repo, rid, cid)
+        names = set(ui_improve.picked(run))
+        anchor = body.anchor_screen
+        _require(item, names)
+        if item.get("variants"):
+            raise HTTPException(409, "변형을 먼저 확정하거나 취소해 주세요")
+        if len(names) < 2 or anchor not in names:
+            raise HTTPException(400, "두 화면 이상에서 기준 화면을 선택해 주세요")
+        item.update(state="sync_system", sync_anchor=anchor, problems=[],
+                    request=dict(text=f"{anchor} 화면의 스타일·셸을 나머지 화면에 맞춘다", pins=[], sync_anchor=anchor))
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates=run["candidates"])
+    ui_sessions.invalidate(repo.name, rid, cid)
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
+def build_compose(w, run: dict, item: dict):
+    comp = item["composition"]
+    items = {i["id"]: i for i in run["candidates"]["items"]}
+    system = items[comp["system"]]
+    sources = {name: items[cid] for name, cid in comp["screens"].items()}
+    regular = [s["name"] for s in c.screens_of(run) if not s.get("size")]
+    anchor = next((n for n in regular if sources[n] is system), (regular or ui_improve.picked(run))[0])
+    targets = [n for n, source in sources.items() if source is not system or n in comp["notes"]]
+    _build(w, run, item, system, anchor, sources, targets, comp["notes"])
+
+
+def build_sync_system(w, run: dict, item: dict):
+    sources = dict.fromkeys(ui_improve.picked(run), item)
+    anchor = item["sync_anchor"]
+    _build(w, run, item, item, anchor, sources, [n for n in sources if n != anchor], {})
+
+
+def _build(w, run, item, system, anchor, sources, targets, notes):
+    try:
+        _render(w, run, item.copy(), system, anchor, sources, targets, notes)
+    except Exception as exc:
+        if isinstance(exc, refactor.Stop) and exc.reason == "cancelled":
+            raise
+        raise refactor.Stop("compose", getattr(exc, "detail", None) or str(exc)) from exc
+
+
+def _render(w, run, item, system, anchor, sources, targets, notes):
+    ordered = c.screens_of(run)
+    screens = {s["name"]: s for s in ordered}
+    candidates = run["candidates"]
+    root = ui_improve.folder_of(w.repo.name, w.rid)
+    folder = root / "candidates" / str(item["id"]) / str(len(item.get("rounds", [])))
+    folder.mkdir(parents=True, exist_ok=True)
+    baseline = json.loads((root / "kept.json").read_text(encoding="utf-8")) if "marks" not in candidates else {}
+    contract = ui_consistency.extract_system_contract(Path(ui_mockups.mockup_paths(system)[anchor]).read_text(encoding="utf-8"))
+    html = {n: Path(ui_mockups.mockup_paths(i)[n]).read_bytes().decode("utf-8") for n, i in sources.items()}
+    meta = sources.copy()
+    item["sync_anchor"] = anchor
+
+    def turn(name, issues):
+        screen = screens[name]
+        source = item if issues else sources[name]
+        kept = {name: baseline[name][str(ui_improve.KEPT_AT)]} if baseline else {}
+        phase = "compose:consistency-repair" if issues else "compose"
+        task = (f"{phase}: preserve the selected layout and content of {name}. Match the shared design system "
+                f"from {anchor} at PC and phone widths. Identity: {candidates['identity']}. Depth: {candidates['depth']}.\n"
+                + ("Fixed window: never add an app shell. Align only tokens, colors, typography and surfaces.\n"
+                   if screen.get("size") else "Use the shared shell and navigation, preserving this page's active state.\n")
+                + c.held_each(kept, run, [screen]) + "\n" + c.numbered(list(screens.values()))
+                + "\nSystem contract: " + json.dumps(contract, ensure_ascii=False)
+                + "\nIssues to fix: " + json.dumps(issues, ensure_ascii=False)
+                + f"\nPrioritize the person's note: {notes.get(name, '')}\nSource HTML:\n{html[name]}\n"
+                + f"Return ui-mockup:{name} or ui-patch:{name}. " + ui_mockups.PATCH + c.BLOCK)
+        shots = (c.views(i, ordered)[n]["shots"] for i, n in ((system, anchor), (source, name)))
+        images = tuple(dict.fromkeys(Path(pair[str(width)]) for pair in shots for width in ui_improve.SEEN))[:ui_improve.MAX_IMAGES]
+        path = folder / f"turn-{list(screens).index(name) + 1}"
+        path.mkdir(exist_ok=True)
+        child = w.child(run)
+        try:
+            return ui_mockups.generated(child, run, {"id": item["id"], "mockups": {name: ui_mockups.mockup_paths(source)[name]}},
+                                        [screen], task, path, images, phase=phase)
+        finally:
+            w.collect(child)
+
+    for attempt in range(2):
+        issues = item["consistency"]["issues"] if attempt else []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = {pool.submit(turn, n, [i for i in issues if i["screen"] == n]): n for n in targets}
+            try:
+                for future in as_completed(futures):
+                    name = futures[future]
+                    meta[name] = future.result()
+                    html[name] = meta[name]["html"][name]
+            except Exception:
+                w.cancel()
+                raise
+        item.update(mockups=ui_mockups.write_mockups(run, html, folder),
+                    answers=sorted({a for m in meta.values() for a in m.get("answers", [])}),
+                    folded=[f for n, m in meta.items() for f in m.get("folded") or []
+                            if f["action"] in {a["id"] for a in ui_actions.of(screens[n])}],
+                    label=f"{anchor} 스타일·셸 동기화" if item["state"] == "sync_system" else item["aim"],
+                    summary=" ".join(dict.fromkeys(m["summary"] for m in meta.values() if m.get("summary")))[:1200])
+        done, one = ui_mockups.captured_round(w, run, item, folder)
+        item.update(done)
+        if attempt:
+            item["consistency"]["repaired"] = True
+        targets = sorted({i["screen"] for i in done["consistency"]["issues"] if i["severity"] == "critical"})
+        if not targets:
+            break
+    item.pop("sync_anchor")
+    focus = item.pop("auto_focus", False)
+    item.update(state="done", rounds=[*item.get("rounds", []), one], problems=[])
+    with ui_improve._files:
+        latest = ui_improve.load(w.repo.name, w.rid)["candidates"]
+        if focus:
+            latest["focus"] = item["id"]
+        latest["items"] = [item if i["id"] == item["id"] else i for i in latest["items"]]
+        w.note(candidates=latest)
