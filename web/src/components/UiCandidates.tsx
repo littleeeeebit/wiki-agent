@@ -35,7 +35,16 @@ export type Round = Design & { n: number; commit?: string; mockups?: Record<stri
 export type Concept = { name: string; label: string; line: string; pc: string; phone: string
   interaction_archetype?: string; analogy_domain?: string; structural_transfer?: string
   references?: { url: string; take: string; shots?: Record<string, string>; fault?: string }[] }
-export type Item = Design & { id: number; preset: string; brief: string; concept?: Concept
+export type StudioProgress = {
+  stage: 'keystone' | 'polish' | 'fanout' | 'gate' | 'repair' | 'done'
+  keystone?: string
+  waiting?: boolean
+  screens_done?: number
+  screens_total?: number
+  polished?: boolean
+  repaired?: boolean
+}
+export type Item = Design & { id: number; preset: string; brief: string; concept?: Concept; studio?: StudioProgress
   state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped' | 'sync_system'
   repairs: number; commit?: string; branch?: string; summary?: string; label?: string; aim?: string
   answers?: number[]; problems?: string[]; mockups?: Record<string, string>

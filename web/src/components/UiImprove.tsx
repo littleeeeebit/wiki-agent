@@ -190,10 +190,16 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
   const fault = run.phase === 'confirm' && !!run.previews?.fault
   // A first build says what it answers: another composition than the one before, or the two it mixes.
   const first = building && !building.rounds?.length
+  const studio = first && building?.studio
+  const detail = studio && {
+    keystone: studio.waiting ? '앞 후보 대표 화면 확정 대기' : '대표 화면 제작', polish: '시각 점검·다듬기',
+    fanout: `화면별 전개 (${studio.screens_done ?? 0}/${studio.screens_total ?? 1})`,
+    gate: '일관성·품질 마무리', repair: '일관성·품질 자동 보정', done: '',
+  }[studio.stage]
   const said = run.state === 'running' ? (building?.state === 'sync_system' ? '화면 간 스타일·셸 동기화 중'
     : first && building.preset === 'compose' ? '조합·일관성 정합 중'
     : building && run.phase === 'build' ? `후보 ${letter(building.id)} 만드는 중`
-      + (first && building.mix ? ` (${building.mix.map(letter).join(' + ')} 섞기)`
+      + (detail ? ` · ${detail}` : first && building.mix ? ` (${building.mix.map(letter).join(' + ')} 섞기)`
         : first && building.id > 1 ? ` (${letter(building.id - 1)}와 다른 구성)` : '') : PHASE[run.phase] ?? run.phase)
     : run.state === 'waiting' ? (fault ? '멈춤 · 앱이 뜨지 않음' : `확인 대기 · ${PHASE[run.phase] ?? run.phase}`)
     : run.state === 'stopped' ? `멈춤 · ${PHASE[run.phase] ?? run.phase}`

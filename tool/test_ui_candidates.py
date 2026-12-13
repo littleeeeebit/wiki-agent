@@ -145,24 +145,26 @@ def mockup_reply(names, html=MOCK_HTML):
         '\n```ui-candidate\n{"label":"Clear orders","summary":"Clear grouping","answers":[],"folded":[]}\n```')
 
 
-def test_html_candidates_run_in_parallel_without_installs_app_launches_or_repairs(mockup_run):
+def test_html_candidates_overlap_after_polish_without_installs_or_app_launches(mockup_run):
     from main import ui_mockups
 
     repo, run, worker = mockup_run
     barrier = threading.Barrier(2)
     def turn(child, run, text, system, where, images=(), **options):
-        assert options == {"write": False, "tools": "Read,Glob,Grep"}
+        assert not options["write"]
+        if child.phase == "studio:keystone" and "Candidate 2." in text or (
+                child.phase == "studio:fanout" and "Candidate 1." in text):
+            barrier.wait(timeout=30)
         child.budget.call()
         child.budget.charge({"input_tokens": 5, "output_tokens": 7})
-        barrier.wait(timeout=15)
-        return mockup_reply(["Home", "Other"])
+        return mockup_reply(["Other" if "Design only Other " in text else "Home"])
     with patch.object(ui_candidates.refactor, "turn", side_effect=turn), \
          patch.object(ui_improve, "installed", side_effect=AssertionError("No install copying")), \
          patch.object(ui_improve, "opened", side_effect=AssertionError("No real app")), \
-         patch.object(ui_improve, "detected", side_effect=AssertionError("No detector")):
+         patch.object(ui_mockups.ui_mockup_audit, "optional_impeccable_detect", return_value=[]):
         saved = ui_candidates.built(worker, run)
-    assert worker.budget.used["calls"] == 2 and worker.budget.used["tokens"] == 24
-    assert saved["spent"]["calls"] == 2 and saved["spent"]["tokens"] == 24
+    assert worker.budget.used["calls"] == 10 and worker.budget.used["tokens"] == 120
+    assert saved["spent"]["calls"] == 10 and saved["spent"]["tokens"] == 120
     assert not list((repo.parent / "bare").glob("ui-mock-*"))
     assert not any("ui-improve/" in b for b in ui_candidates.refactor.git(repo, "branch", "--list").splitlines())
     for item in saved["candidates"]["items"]:
@@ -172,6 +174,7 @@ def test_html_candidates_run_in_parallel_without_installs_app_launches_or_repair
             picture = ui_improve.Path(item["shots"][str(width)])
             assert ui_refine.size_of(picture) == (width, height)
             assert picture.with_suffix(".boxes.json").is_file()
+        assert item["studio"]["repaired"] and item["findings"]
         assert ui_mockups.read_mockups(item) == {"Home": MOCK_HTML, "Other": MOCK_HTML}
 
 
@@ -449,7 +452,11 @@ def test_mockup_endpoint_restricts_paths_and_injects_picker(mockup_run, tmp_path
     response = ui_mockups.mockup(run["id"], 1, screen="Home", pick=True)
     assert b'/api/ui/pick.js' in response.body and response.headers["cache-control"] == "no-store"
     assert "sandbox allow-scripts" in response.headers["content-security-policy"]
-    assert ui_mockups.mockup(run["id"], 1, screen="Other", round=0).body.decode() == MOCK_HTML
+    css = ui_mockups.ui_fonts.offline_css("/api/ui/fonts")
+    style = f'<style id="ui-offline-fonts">{css}</style>' if css else ""
+    preview = ui_mockups.mockup(run["id"], 1, screen="Other", round=0).body.decode()
+    assert preview == MOCK_HTML.replace("</head>", style + "</head>")
+    assert ui_mockups.read_mockups(item)["Other"] == MOCK_HTML
     with pytest.raises(ui_candidates.HTTPException):
         ui_mockups.mockup(run["id"], 1, screen="Missing")
     outside = tmp_path / "outside.html"
