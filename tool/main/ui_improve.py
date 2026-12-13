@@ -570,7 +570,7 @@ def _diagnosis(w: Worker, run: dict, path: Path, take=None) -> tuple[list, dict]
         shots, found, kept[route["name"]] = take(
             route, lambda width, n=n: folder / "shots" / f"{n}-{width}.png", progress=progress)
         at = kept[route["name"]][str(KEPT_AT)]
-        screens.append({**route, "shots": shots, "findings": found, "kept": counts(at)})
+        screens.append({**route, "shots": shots, "findings": found, "kept": counts(at), "theme": at.get("theme")})
     return screens, kept
 
 

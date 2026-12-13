@@ -8,6 +8,8 @@ Use three inline style blocks in order. In <style id="ui-design-tokens"> define 
 --ui-bg, --ui-surface, --ui-surface-2, --ui-ink, --ui-muted, --ui-border, --ui-accent,
 --ui-font-sans, --ui-font-heading, --ui-font-mono, --ui-radius-sm, --ui-radius-md,
 --ui-radius-lg, --ui-nav-width and --ui-header-height. Use these variables throughout.
+For polish and recompose, keep the captured light or dark theme as the default. At every depth,
+switch themes with an explicit class or data-theme attribute. Never let prefers-color-scheme flip the default.
 Keep desktop sidebar/top bar, phone header/bottom tabs and shared buttons, inputs and cards in
 <style id="ui-shell-styles">. Reuse both blocks across screens. Mark the corresponding
 landmarks with data-ui-shell="nav", data-ui-shell="header", data-ui-shell="bottom-nav"

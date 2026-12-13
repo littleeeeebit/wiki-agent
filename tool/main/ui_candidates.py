@@ -125,6 +125,15 @@ def verdicts(screens: list[dict]) -> str:
                      for s in screens if (c := s.get("composition"))) or "(none)"
 
 
+def theme_contract(screens, depth):
+    themes = [f"`{s['name']}` ({s['theme']})" for s in screens if s.get("theme") in ("dark", "light")]
+    if depth == "fresh" or not themes:
+        return ""
+    return ("Match the captured app's default rendered theme for " + ", ".join(themes)
+            + ". Switch alternate themes via an explicit class or attribute (html.light / html.dark or data-theme) "
+            "instead of @media (prefers-color-scheme) so headless captures keep the default.\n\n")
+
+
 def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
     limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(screens)).items()
                        if depth != "polish" or key not in DEEP_FIELDS)
@@ -134,7 +143,8 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
         "cognitive task. Borrow its spatial grammar, rhythm and hierarchy. Consider field guides, precision "
         "instruments, maps or archives as starting points only. Use distinct analogy_domain values.\n\n")
     return (f"Read {where(screens)}, and the source in this worktree. Depth `{depth}`: {DEPTHS[depth]}.\n\n"
-            "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
+            + theme_contract(screens, depth)
+            + "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
             "depth holds, with its values — at `polish` the look (the palette, the type scale, the components), at "
             "`recompose` the palette's colours, at `fresh` nothing (leave it empty).\n\n"
             + (f"Then {CONCEPTS} concepts for these screens, changed together, each inside the held look and the "
@@ -233,7 +243,8 @@ def build_text(run: dict, screens: list[dict], item: dict, kept: dict, earlier: 
     depth = depth_of(c["depth"])
     manifest = ui_references.attachment_manifest(screens, item, earlier)
     return (f"Build candidate {item['id']} for {where(screens, selected=bool(manifest))}.\n\n"
-            f"What it keeps: {c['identity']}\n\nDepth `{depth}`: {DEPTHS[depth]}.\n\n" + aim(item, True) + "\n\n"
+            + theme_contract(screens, depth)
+            + f"What it keeps: {c['identity']}\n\nDepth `{depth}`: {DEPTHS[depth]}.\n\n" + aim(item, True) + "\n\n"
             + manifest
             + ("Earlier candidates (available images come last): "
                + "; ".join(f"candidate {e['id']} ({took(e)}): "
