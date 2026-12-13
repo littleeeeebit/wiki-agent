@@ -19,7 +19,7 @@ def reference(tmp_path, monkeypatch):
     return adopted
 
 
-def test_adopted_dir_requires_valid_ui_metadata_and_no_links(reference, tmp_path):
+def test_adopted_dir_requires_valid_ui_metadata_and_no_links(reference):
     spec = {"repo": "project", "source": {"focus": "ui", "run": "run-1"}}
     assert ui_adopt.adopted_dir(spec) == reference.resolve()
     for repo, source in [("../project", spec["source"]), (".", spec["source"]),
@@ -113,7 +113,7 @@ def test_reference_is_not_a_write_or_command_scope(reference, tmp_path):
     assert file.read_text(encoding="utf-8") == "original"
 
 
-def test_reference_roots_cannot_overlap_writable_checkout(tmp_path, monkeypatch):
+def test_reference_roots_cannot_overlap_writable_checkout(tmp_path):
     from agent import antigravity_workspace as workspace
     from agent.antigravity_windows import Windows
 

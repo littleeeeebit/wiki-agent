@@ -529,6 +529,10 @@ def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, m
     monkeypatch.chdir(tmp_path)
     calls = []
     monkeypatch.setattr(subprocess, 'call', lambda args: calls.append(args) or 1)
+    assert step['env']['PYTEST_SHARDS'] == '${{ strategy.job-total }}'
+    monkeypatch.setenv('PYTEST_SHARDS', str(len(job['strategy']['matrix']['shard'])))
+    monkeypatch.syspath_prepend(str(root))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
     for shard in job['strategy']['matrix']['shard']:
         monkeypatch.setenv('PYTEST_SHARD', shard)
         with pytest.raises(SystemExit) as stopped:
@@ -537,7 +541,8 @@ def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, m
     selected = [str(Path(arg).as_posix()) for call in calls for arg in call if arg.endswith('.py')]
     assert sorted(selected) == sorted(files)
     assert all('-u' in call and '-v' in call and call[call.index('-n') + 1] == '4' for call in calls)
-    assert '${{ matrix.shard }}' in job['steps'][-1]['with']['name']
+    assert {s['with']['path'] for s in job['steps'] if 'upload-artifact' in s.get('uses', '') and
+            '${{ matrix.shard }}' in s['with']['name']} == {'pytest-windows.xml', 'pytest-costs.json'}
 
 
 def test_frozen_local_contract_never_dispatches_ci(hosted_repo, monkeypatch):

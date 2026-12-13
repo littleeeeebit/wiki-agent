@@ -889,7 +889,7 @@ def test_this_servers_logon_session_is_live_and_a_vanished_one_has_ended():
     assert desktop_session.logon_ended({"luid": 0x7F7FFFFFF0, "time": 1}) is True
 
 
-def test_a_process_reads_as_exited_only_with_an_answer(tmp_path):
+def test_a_process_reads_as_exited_only_with_an_answer():
     child = subprocess.Popen(python("pass"))
     recorded = native_process.identity(child.pid)
     child.wait(10)

@@ -13,7 +13,7 @@ import native_targets as targets
 import native_verification as native
 from main import loop, review_contract, verification
 from test_local_verification import cloud_spec, cloud_world, git_world  # noqa: F401
-from test_loop import Reviewer, Worker, client, commit, git, looped, pr_spec, template, no_machine_settings  # noqa: F401
+from test_loop import Reviewer, Worker, client, commit, git, looped, template, no_machine_settings  # noqa: F401
 
 
 def test_version_one_rejects_native_and_unknown_native_scope():
@@ -82,7 +82,7 @@ def test_driver_schemas_stay_out_of_the_hashed_collector_module():
     assert not hasattr(native, "WebViewTarget") and not hasattr(native, "approval")
 
 
-def test_version_three_holds_one_approval_per_application(tmp_path):
+def test_version_three_holds_one_approval_per_application():
     base = {"environment_id": "local", "test_scope": "fixture", "env_file": "C:/x/.env", "browser_tool": "chrome",
             "allowed_origins": ["http://127.0.0.1:1"], "revisions": {}, "manifest_digest": "0" * 64}
     win32 = {"version": 1, "host": "windows-win32", "application": "fixture", "executable": "C:/py/python.exe",

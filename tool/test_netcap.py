@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 import netcap
+from http_fixture import serving
 
 SIZE = 3_000_000
 
@@ -34,9 +35,8 @@ class Bytes(BaseHTTPRequestHandler):
 @pytest.fixture
 def origin():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Bytes)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield server.server_address[1]
-    server.shutdown()
+    with serving(server):
+        yield server.server_address[1]
 
 
 @pytest.fixture

@@ -108,16 +108,18 @@ def test_project_install_preserves_transport_words_used_as_hook_data(tmp_path, a
         {"type": "command", "command": '\"python\" -c \"print(\'C:/user/.orca/agent-hooks/a.cmd\')\"'},
         {"type": "command", "command": '\"python\" \"-cprint(\'C:/user/.orca/agent-hooks/a.cmd\')\"'},
     ]
-    settings = {"hooks": {"PreToolUse": [{"hooks": list(foreign)}]}}
+    settings = {"hooks": {"PreToolUse": [{"hooks": [dict(hook) for hook in foreign]}]}}
     apply.configure(settings, tmp_path, None, sys.executable, agent)
     assert all(any(hook in group["hooks"] for group in settings["hooks"]["PreToolUse"]) for hook in foreign)
 
 
 def test_project_install_still_retires_a_positional_bridge_script(tmp_path):
     bridge = {"type": "command", "command": '\"python\" \"C:/user/.orca/agent-hooks/bridge.py\"'}
-    settings = {"hooks": {"PreToolUse": [{"hooks": [bridge]}]}}
+    audit = {"type": "command", "command": '"python" "C:/hooks/audit.py"'}
+    settings = {"hooks": {"PreToolUse": [{"hooks": [dict(bridge), dict(audit)]}]}}
     apply.configure(settings, tmp_path, None, sys.executable, "codex")
-    assert all(bridge not in group["hooks"] for group in settings["hooks"]["PreToolUse"])
+    installed = [hook for group in settings["hooks"]["PreToolUse"] for hook in group["hooks"]]
+    assert bridge not in installed and installed.count(audit) == 1
 
 
 def test_hook_entrypoint_runs_without_a_legacy_desktop(tmp_path):

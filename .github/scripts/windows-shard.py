@@ -5,10 +5,16 @@ from pathlib import Path
 import subprocess
 import sys
 
-files = sorted(set(Path("tool").rglob("test_*.py")) | set(Path("tool").rglob("*_test.py")))
-selected = files[int(os.environ["PYTEST_SHARD"])::2]
-assert selected, "The test shard is empty"
+sys.path.insert(0, str(Path.cwd()))
+from tool.suite_cost import baseline, distribute, modules  # noqa: E402
+
+shard = int(os.environ["PYTEST_SHARD"])
+groups = distribute(modules(), baseline(), int(os.environ["PYTEST_SHARDS"]))
+if not 0 <= shard < len(groups):
+    raise ValueError("Invalid Windows shard")
+selected = groups[shard]
 raise SystemExit(subprocess.call([
-    sys.executable, "-u", "-m", "pytest", *map(str, selected), "-n", "4", "-v",
+    sys.executable, "-u", "-m", "pytest", *selected, "-n", "4", "-v",
+    "-p", "tool.suite_cost", "--suite-report=pytest-costs.json",
     "--maxfail=0", "--durations=25", "--junitxml=pytest-windows.xml",
 ]))
