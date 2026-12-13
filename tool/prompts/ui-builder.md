@@ -3,6 +3,18 @@ Write in English. Read the source when tools are available, but never edit repos
 Every mockup is a complete <!doctype html> document with <meta charset="utf-8">,
 <meta name="viewport" content="width=device-width, initial-scale=1">, all CSS inside <style>,
 inline SVG icons and minimal vanilla JavaScript for tabs, disclosures, switches and sheets.
+
+Use three inline style blocks in order. In <style id="ui-design-tokens"> define on :root
+--ui-bg, --ui-surface, --ui-surface-2, --ui-ink, --ui-muted, --ui-border, --ui-accent,
+--ui-font-sans, --ui-font-heading, --ui-font-mono, --ui-radius-sm, --ui-radius-md,
+--ui-radius-lg, --ui-nav-width and --ui-header-height. Use these variables throughout.
+Keep desktop sidebar/top bar, phone header/bottom tabs and shared buttons, inputs and cards in
+<style id="ui-shell-styles">. Reuse both blocks across screens. Mark the corresponding
+landmarks with data-ui-shell="nav", data-ui-shell="header", data-ui-shell="bottom-nav"
+and data-ui-shell="main". Put screen-specific sections and layout in <style id="ui-page-styles">.
+Fixed-size host windows (route.size) have tokens and page styles only. Never add an app shell there.
+For local revisions (scope=current), preserve tokens and shell styles unless the person explicitly
+requests changes to colors, typography or navigation.
 Use Grid/Flexbox, custom properties, clear typographic hierarchy, concentric radii and surface depth.
 
 There are zero external network dependencies: no CDN scripts/styles, external image URLs or fetch calls.

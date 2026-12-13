@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
-import { Said, letter, named, site, viewOf, type Fates, type Item } from '@/components/UiCandidates'
+import { Said, letter, named, site, viewOf, type Composition, type Fates, type Item } from '@/components/UiCandidates'
 import type { Run, Screen } from '@/components/UiImprove'
 import { ProblemNote, Progress, RatioSeg, Seg, ShotButton, Spinner, card, clock, heading, useGrace, useNow, type Shot } from '@/components/UiKit'
 import { PC, frameSize } from '@/components/UiRatio'
@@ -31,7 +31,7 @@ export function reach(run: Run, screens: Screen[], fates: (name: string) => Fate
 /** How a candidate's request is coming along: the code turn, then the shots and the kept check. */
 export function Making({ item, since }: { item: Item; since?: number }) {
   const now = useNow(since !== undefined)
-  const coding = ['queued', 'revise', 'repair', 'restore', 'rebuild', 'variants'].includes(item.state)
+  const coding = ['queued', 'revise', 'repair', 'restore', 'rebuild', 'variants', 'sync_system'].includes(item.state)
   return <Progress rows={[
     { label: item.state === 'repair' ? `다시 고치기 (${item.repairs}번째)` : '목업 HTML 작성 중', state: coding ? 'now' : 'done',
       time: coding && since !== undefined ? clock(Math.max(0, now - since)) : undefined },
@@ -42,7 +42,8 @@ const ROWS = ['바뀐 정도', '뺀 것', '접은 것', '폭 검사', '할 수 �
 
 /** The compare stage: the screen now and every candidate in columns on one grid, every row lined up across them —
  * the picture, then how much it changed, what it left out, the widths it broke and the actions it reaches. */
-export function Compare({ run, screens, open, working, go, drop, more, mix, t }: {
+export function Compare({ run, screens, open, working, go, drop, more, mix, compose, t }: {
+  compose: (body: Composition) => void
   run: Run; screens: Screen[]; open: boolean; working: boolean
   go: (id: number) => void; drop: (id: number) => void; more: () => void; t: (s: string) => string
   mix: (ids: [number, number]) => void   // one more candidate, built from these two
@@ -54,9 +55,32 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
   const screen = screens[Math.min(at, screens.length - 1)]
   const items = c.items.filter((i) => i.state !== 'dropped')
   const built = items.filter((i) => i.state === 'done')
-  const [chosen, setChosen] = useState<number | null>(null)
-  const picked = built.find((i) => i.id === chosen) ?? built[0]
-  const others = built.filter((i) => i.id !== picked?.id)   // what the picked one may be mixed with
+  const many = screens.length > 1
+  const hasMockups = (i?: Item) => !!i && screens.every(({ name }) => i.mockups?.[name] || i.views?.[name]?.mockup)
+  const mockups = built.filter(hasMockups)
+  const [choices, setChoices] = useState<Record<string, number>>({})
+  const [anchor, setAnchor] = useState<number>()
+  const [custom, setCustom] = useState(false)
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const defaultId = mockups[0]?.id ?? built[0]?.id
+  const picks = Object.fromEntries(screens.map(({ name }) => [name, built.find((i) => i.id === choices[name])?.id ?? defaultId]))
+  const picked = built.find((i) => i.id === picks[screen.name])
+  const canCustomize = mockups.length > 1 && hasMockups(picked)
+  if (custom && !canCustomize) setCustom(false)
+  const ids = Object.values(picks)
+  const mixed = new Set(ids).size > 1
+  const count = (id: number) => ids.filter((v) => v === id).length
+  const majority = mockups.reduce((a, b) => count(b.id) > count(a.id) ? b : a, mockups[0])
+  const system = mockups.find((i) => i.id === anchor)?.id ?? majority?.id
+  const options: [number, string][] = mockups.map((i) => [i.id, `후보 ${letter(i.id)}`])
+  const all = (id: number) => Object.fromEntries(screens.map((s) => [s.name, id]))
+  const select = (id: number) => {
+    const legacy = !hasMockups(built.find((i) => i.id === id)) || !hasMockups(picked)
+    setChoices(legacy ? all(id) : { ...picks, [screen.name]: id })
+    if (legacy) setCustom(false)
+  }
+  const memo = Object.fromEntries(Object.entries(notes).filter(([, v]) => v.trim()))
+  const invalid = !mixed && picked?.id === system && !Object.keys(memo).length
   const [hold, toast] = useGrace()
   const after = (i: Item) => viewOf(i, screen.name, screens[0].name)
   const before = image(screen.shots[String(width)])
@@ -69,18 +93,22 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
   const found = screens.flatMap((s) => s.findings)   // the numbers a candidate answers run across every picked screen
   const nowBroken = broken(screen.findings)
   const cell = (label: string, value: ReactNode) => <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-t border-border py-2">
-    <span className="shrink-0 text-muted-foreground">{label}</span><span className="ml-auto min-w-0 text-right">{value}</span></div>
+    <span className="shrink-0 text-muted-foreground">{label}</span><div className="ml-auto min-w-0 text-right">{value}</div></div>
   const widthLink = (w: number, index: number, shots: Record<string, string>) => <ShotButton key={w} width={w} index={index}
     group={group.map((g, k) => k === index ? { ...g, shots } : g)} link={`${w}px`} className="text-destructive" />
   // Each column a subgrid over the same ten rows (four heading rows, five figures, the buttons), so a long line in
   // one column pushes that row down in all of them.
   const column = (key: string, selected: boolean, children: ReactNode) => <section key={key}
-    className={cn(card, 'row-span-10 grid min-w-0 grid-rows-subgrid gap-y-0 [&>*:nth-child(-n+4)]:pb-2',
+    className={cn(card, many ? 'row-span-11' : 'row-span-10', 'grid min-w-0 grid-rows-subgrid gap-y-0 [&>*:nth-child(-n+4)]:pb-2',
       selected && 'border-primary ring-1 ring-primary')}>{children}</section>
   return <>
     <div className="flex flex-wrap items-center gap-2">
       {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
-      {screens.length > 1 && <Seg label="고른 화면" value={at} onChange={setAt} options={screens.map((s, i) => [i, t(s.name)])} />}
+      {many && <Seg label="고른 화면" value={at} onChange={setAt} options={screens.map((s, i) =>
+        [i, picks[s.name] ? `${t(s.name)} · ${letter(picks[s.name])}` : t(s.name)])} />}
+      {many && open && mockups.length > 1 && mockups.map((i) => <Btn key={i.id} disabled={working} onClick={() => {
+        setChoices(all(i.id)); setAnchor(undefined); setCustom(false); setNotes({})
+      }}>전체 {letter(i.id)}</Btn>)}
     </div>
     <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @6xl:grid-cols-3">
       {column('now', false, <>
@@ -93,6 +121,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
         {cell(ROWS[3], nowBroken.length ? <span className="text-destructive">✗ {nowBroken.map((w) => widthLink(w, 0, screen.shots))
           .flatMap((l, k) => k ? [' · ', l] : [l])}</span> : <span className="text-added">✓ 8개 폭 통과</span>)}
         {cell(ROWS[4], `${total}개 기준 기록`)}
+        {many && cell('화면 일관성', '—')}
         <div />
       </>)}
       {items.map((i, k) => {
@@ -123,13 +152,19 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
             {cell(ROWS[1], fates ? listed(fates.dropped, fates.lines ? `설명 ${fates.lines}줄` : '') : '—')}
             {cell(ROWS[2], fates ? listed(fates.folded) : '—')}
             {cell(ROWS[3], widths.length ? <span className="text-destructive">✗ {widths.map((w) => widthLink(w, k + 1, view?.shots ?? {}))
-              .flatMap((l, n) => n ? [' · ', l] : [l])}</span> : <span className="text-added">{i.mockups ? '✓ 1920 · 375 통과' : '✓ 8개 폭 통과'}</span>)}
+              .flatMap((l, n) => n ? [' · ', l] : [l])}</span> : <span className="text-added">{hasMockups(i) ? '✓ 1920 · 375 통과' : '✓ 8개 폭 통과'}</span>)}
             {cell(ROWS[4], r.all ? <span className={r.reached === r.all ? 'text-added' : 'text-destructive'}>
               {r.reached === r.all ? '✓' : '✗'} {r.reached}/{r.all} 닿음{r.hidden ? ` (숨김 ${r.hidden} 확인)` : ''}</span> : '—')}
           </> : ROWS.map((label) => <div key={label}>{cell(label, <span className="text-faint">—</span>)}</div>)}
+          {many && cell('화면 일관성', !i.consistency ? '—' : i.consistency.issues.length
+            ? <details>
+              <summary className="cursor-pointer text-wait">⚠ 불일치 {i.consistency.issues.length}건</summary>
+              <ul className="mt-2 space-y-1 text-left [overflow-wrap:anywhere]">{i.consistency.issues.map((x, index) =>
+                <li key={index}>{t(x.screen)} · {x.width}px · {x.kind} · {x.detail}</li>)}</ul>
+            </details> : <span className="text-added">✓ 토큰·셸 일치</span>)}
           <div className="flex flex-wrap items-center gap-2 pt-3">{open && done && <>
-            {picked?.id === i.id ? <span className="rounded-md border border-primary bg-primary/10 px-2.5 py-1 font-medium text-primary">선택됨</span>
-              : <Btn disabled={working} onClick={() => setChosen(i.id)}>{letter(i.id)} 선택</Btn>}
+            {picked?.id === i.id ? <span className="rounded-md border border-primary bg-primary/10 px-2.5 py-1 font-medium text-primary">{many ? '이 화면 선택됨' : '선택됨'}</span>
+              : <Btn disabled={working} onClick={() => select(i.id)}>{letter(i.id)} 선택</Btn>}
             <Btn tone="ghost" disabled={working} onClick={() => hold(`후보 ${letter(i.id)} 버림`, () => drop(i.id))}>버리기</Btn>
           </>}</div>
         </>)
@@ -137,10 +172,31 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, t }:
     </div>
     {open && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
       <Btn disabled={working} onClick={more}>다른 구성 하나 더</Btn>
-      {picked && others.map((o) => <Btn key={o.id} disabled={working} onClick={() => mix([picked.id, o.id])}>
+      {picked?.commit && !hasMockups(picked) && built.filter((o) => o.commit && !hasMockups(o) && o.id !== picked.id).map((o) => <Btn key={o.id} disabled={working} onClick={() => mix([picked.id, o.id])}>
         {letter(picked.id)} + {letter(o.id)} 섞기</Btn>)}
+      {canCustomize && <Btn disabled={working} onClick={() => {
+        setCustom(!custom)
+        if (!custom) setAnchor(system)
+      }}>{mockups.map((i) => letter(i.id)).join(' + ')} 맞춤 조합</Btn>}
       <span className="grow" />
-      {picked && <Btn tone="primary" disabled={working} onClick={() => go(picked.id)}>
+      {picked && (mixed || custom) ? <>
+        <div className="w-full">{screens.map((s) => `${t(s.name)}(${letter(picks[s.name])})`).join(' · ')}</div>
+        {custom ? <>
+          {many && Object.keys(memo).length > 0 && <div className="w-full text-muted-foreground">
+            작성된 메모 · {Object.keys(memo).map(t).join(', ')}</div>}
+          스타일·셸 기준 <Seg label="스타일·셸 기준" value={system} options={options} onChange={setAnchor} />
+          레이아웃·구성 기준 <Seg label="레이아웃·구성 기준" value={picked.id} options={options} onChange={select} />
+          <label className="w-full">{t(screen.name)} · 가져올 부분 메모 (선택)
+            <input className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2" maxLength={600}
+              placeholder="헤더와 필터는 A, 본문 카드 배치는 B" value={notes[screen.name] ?? ''}
+              onChange={(e) => setNotes({ ...notes, [screen.name]: e.target.value })} /></label>
+          {invalid && <span>기준을 다르게 선택하거나 가져올 부분을 적어 주세요.</span>}
+        </> : <>화면 간 일관성 기준(색·글꼴·내비 셸)
+          <Seg label="화면 간 일관성 기준" value={system} options={options} onChange={setAnchor} /></>}
+        <Btn tone="primary" disabled={working || invalid || !system || ids.some((id) => !mockups.some((i) => i.id === id))}
+          onClick={() => compose({ screens: picks, system, ...(custom ? { notes: memo } : {}) })}>
+          선택 조합으로 합치고 일관성 맞추기 →</Btn>
+      </> : picked && <Btn tone="primary" disabled={working} onClick={() => go(picked.id)}>
         후보 {letter(picked.id)} ({t(named(picked))}) 다듬기 →</Btn>}
     </div>}
     {built.length > 0 && <details className={card}>

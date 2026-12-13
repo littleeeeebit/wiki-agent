@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, Response
 
 from common import worktree_home
-from . import refactor, ui_actions, ui_improve, ui_refine
+from . import refactor, ui_actions, ui_consistency, ui_improve, ui_refine
 from .query import current_repo
 
 LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree. Use read and edit tools without "
@@ -84,9 +84,13 @@ def bare_checkout(repo: Path, path: Path, base: str) -> Path:
     return path
 
 
+def mockup_paths(item: dict) -> dict[str, str]:
+    paths = {n: v["mockup"] for n, v in (item.get("views") or {}).items() if v.get("mockup")}
+    return paths | (item.get("mockups") or {})
+
+
 def read_mockups(item: dict) -> dict[str, str]:
-    paths = item.get("mockups") or {n: v["mockup"] for n, v in item.get("views", {}).items() if v.get("mockup")}
-    return {name: Path(path).read_text(encoding="utf-8") for name, path in paths.items()}
+    return {name: Path(path).read_text(encoding="utf-8") for name, path in mockup_paths(item).items()}
 
 
 def source_text(repo: Path, run: dict, item: dict, screens: list[str] | None = None) -> str:
@@ -137,7 +141,7 @@ def revised(text: str, screens: list[dict], item: dict) -> str:
         f"Current screen `{s['name']}`:\n```html\n{html[s['name']]}\n```" for s in screens) + "\n\n" + instruction + PATCH
 
 
-def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Path, images=(), tools="") -> dict:
+def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Path, images=(), tools="", *, phase="") -> dict:
     from . import ui_candidates as c, ui_sessions
 
     names = [s["name"] for s in screens]
@@ -157,20 +161,57 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
 
     # asked normally shapes one JSON fence; HTML and metadata must be validated together on the repair turn too.
     try:
-        opts = {}
-        if item.get("mockups"):
+        opts = {"git_check": False, "isolated": ui_sessions.isolated_for(run["role"])} if phase else {}
+        if item.get("mockups") and not phase:
             request = (item.get("variants") if item.get("state") == "variants" else item.get("request")) or {}
             opts = {"effort": ui_sessions.refine_effort(run["role"], deep=request.get("deep", False),
                     multi_screen=len(screens) > 1, take=bool(request.get("take"))), "isolated": ui_sessions.isolated_for(run["role"]), "git_check": False,
                     "session_key": (w.repo.name, w.rid, item["id"])}
-        return ui_improve.asked(w, run, f"build {item['id']}", task, "ui-candidate", shape, images,
+        return ui_improve.asked(w, run, phase or f"build {item['id']}", task, "ui-candidate", shape, images,
                                 where=path, system=c.BUILDER, write=False, tools=tools, whole=True, **opts)
     finally:
         if parent := getattr(w, "_parent", None):
             parent.absorb(w)
 
 
-def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None) -> dict:
+@contextlib.contextmanager
+def _loaded(browser, screen, html_file, vw, vh):
+    page = browser.new_page(viewport={"width": vw, "height": vh})
+    try:
+        page.route("http://**", lambda r: r.abort())
+        page.route("https://**", lambda r: r.abort())
+        def load():
+            page.goto(html_file.resolve().as_uri(), wait_until="load", timeout=5000)
+            page.evaluate("() => Promise.race([document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))), new Promise(r => setTimeout(r, 1000))])")
+        load()
+        # Host-populated mockups already carry their state; only call a host function when present.
+        ready = screen.get("ready", "")
+        functions = re.findall(r"window\.([\w$]+)\s*\(", ready)
+        if functions and all(page.evaluate("k => typeof window[k] === 'function'", f) for f in functions):
+            with contextlib.suppress(Exception):
+                page.evaluate("async () => {" + ready + "}")
+        yield page, load
+    finally:
+        page.close()
+
+
+def measure_reference(w, screen, path, widths):
+    from . import ui_browser
+
+    html = path.read_text(encoding="utf-8")
+    def measure(browser):
+        fingerprints = {}
+        for width in widths:
+            if w.halt.is_set():
+                raise refactor.Stop("cancelled")
+            with _loaded(browser, screen, path, *ui_improve.viewport(screen, width)) as (page, _):
+                fingerprints[str(width)] = ui_consistency.fingerprint(page, html)
+        return {"fingerprint": fingerprints}
+    return ui_browser.run(measure)
+
+
+def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None,
+                  reference_view: dict | None = None) -> dict:
     from . import ui_browser, ui_candidates as c
 
     all_screens = c.screens_of(run)
@@ -178,6 +219,8 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
     kept_file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"
     baseline = json.loads(kept_file.read_text(encoding="utf-8")) if kept_file.is_file() else {}
     each = dict(item.get("views") or {})
+    if len(all_screens) > 1 and any(not each.get(s["name"], {}).get("fingerprint") for s in all_screens if s not in screens):
+        screens = all_screens
     def capture(browser):
             for screen in screens:
                 name = screen["name"]
@@ -185,31 +228,20 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                 sub = folder if index == 1 else folder / f"screen-{index}"
                 sub.mkdir(parents=True, exist_ok=True)
                 html_file = Path(item["mockups"][name])
-                shots, records, findings = {}, {}, []
+                shots, records, findings, fingerprints = {}, {}, [], {}
+                html = html_file.read_text(encoding="utf-8")
                 for width in (ui_improve.SEEN[:1] if screen.get("size") else ui_improve.SEEN):
                     if w.halt.is_set():
                         raise refactor.Stop("cancelled")
                     w.phase = f"mockup shoot {item['id']} {name} {width}"
                     vw, vh = ui_improve.viewport(screen, width)
-                    page = browser.new_page(viewport={"width": vw, "height": vh})
-                    try:
-                        page.route("http://**", lambda r: r.abort())
-                        page.route("https://**", lambda r: r.abort())
-                        def load():
-                            page.goto(html_file.resolve().as_uri(), wait_until="load", timeout=5000)
-                            page.evaluate("() => Promise.race([document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))), new Promise(r => setTimeout(r, 1000))])")
-                        load()
-                        # Host-populated mockups already carry their state; only call a host function when present.
-                        ready = screen.get("ready", "")
-                        functions = re.findall(r"window\.([\w$]+)\s*\(", ready)
-                        if functions and all(page.evaluate("k => typeof window[k] === 'function'", f) for f in functions):
-                            with contextlib.suppress(Exception):
-                                page.evaluate("async () => {" + ready + "}")
+                    with _loaded(browser, screen, html_file, vw, vh) as (page, load):
                         record = page.evaluate(ui_improve.KEPT)
                         scroll_h = page.evaluate("document.documentElement.scrollHeight")
                         wide = page.evaluate("document.documentElement.scrollWidth") > vw
                         picture = sub / f"{width}.png"
                         page.screenshot(path=str(picture), full_page=not screen.get("size") and scroll_h > vh)
+                        fingerprints[str(width)] = ui_consistency.fingerprint(page, html)
                         ui_refine.boxed(page, picture)
                         ids = {a["id"] for a in ui_actions.of(screen)}
                         openers = [f["opener"] for f in item.get("folded") or [] if f["action"] in ids]
@@ -219,11 +251,9 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         records[str(width)], shots[str(width)] = record, str(picture)
                         if wide:
                             findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
-                    finally:
-                        page.close()
                 if screen.get("size"):
                     records["375"], shots["375"] = records["1920"], shots["1920"]
-                view = {"mockup": str(html_file), "shots": shots, "findings": findings,
+                view = {"fingerprint": fingerprints, "mockup": str(html_file), "shots": shots, "findings": findings,
                         "kept": ui_improve.counts(records["1920"])}
                 if "marks" in run["candidates"]:
                     before = baseline.get(name, {})
@@ -233,7 +263,9 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                 each[name] = view
     ui_browser.run(capture)
     top = each[all_screens[0]["name"]]
-    return {"mockups": item["mockups"], "views": each, "shots": top["shots"], "findings": top["findings"],
+    anchor = item.get("sync_anchor") or (item.get("consistency") or {}).get("anchor")
+    return {"consistency": ui_consistency.audit(all_screens, each, anchor, reference_view),
+            "mockups": item["mockups"], "views": each, "shots": top["shots"], "findings": top["findings"],
             "kept": top["kept"], "files": [], "structural": []}
 
 
@@ -244,17 +276,18 @@ def write_mockups(run: dict, html: dict[str, str], folder: Path) -> dict[str, st
     paths = {}
     for idx, screen in enumerate(c.screens_of(run), 1):
         path = folder / "screens" / f"{idx}.html"
-        path.write_text(html[screen["name"]], encoding="utf-8")
+        path.write_bytes(html[screen["name"]].encode("utf-8"))
         paths[screen["name"]] = str(path)
     return paths
 
 
-def captured_round(w, run: dict, item: dict, folder: Path, targets: list[dict] | None = None) -> tuple[dict, dict]:
-    done = shoot_mockups(w, run, item, folder, targets)
+def captured_round(w, run: dict, item: dict, folder: Path, targets: list[dict] | None = None,
+                   reference_view: dict | None = None) -> tuple[dict, dict]:
+    done = shoot_mockups(w, run, item, folder, targets, reference_view)
     # Untouched screens retain their screenshots and boxes; HTML is snapshotted for every round.
     for name, view in done["views"].items():
         done["views"][name] = {**view, "mockup": item["mockups"][name]}
-    one = {k: item.get(k) for k in ("summary", "label", "answers", "folded", "request")}
+    one = {k: item.get(k) for k in ("summary", "label", "answers", "folded", "request", "composition")}
     one.update(n=len(item.get("rounds", [])), **done)
     return done, one
 
@@ -271,13 +304,17 @@ def save_round(w, run: dict, item: dict, html: dict[str, str], targets: list[dic
 
 
 def built(w, run: dict) -> dict:
-    from . import ui_candidates as c, ui_variants
+    from . import ui_candidates as c, ui_compose, ui_variants
 
     pending = [i for i in run["candidates"]["items"] if i["state"] not in ("done", "dropped")]
     if not pending:
         return w.note(phase="done", state="done")
 
     def build(item):
+        if item["state"] == "sync_system":
+            return ui_compose.build_sync_system(w, run, item)
+        if item.get("preset") == "compose" and not item.get("mockups"):
+            return ui_compose.build_compose(w, run, item)
         child = w.child(run)
         path = (ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) if item.get("mockups")
                 else worktree_home(w.repo) / f"ui-mock-{w.rid}-{item['id']}")
@@ -329,7 +366,7 @@ def built(w, run: dict) -> dict:
                 if not item.get("mockups"):
                     ui_improve.dropped(w.repo, path)
 
-    queued = [i for i in pending if i["state"] == "queued"]
+    queued = [i for i in pending if i["state"] == "queued" and i.get("preset") != "compose"]
     if queued:
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(build, item) for item in queued]
@@ -340,7 +377,7 @@ def built(w, run: dict) -> dict:
                 w.cancel()
                 raise
     for item in pending:
-        if item["state"] != "queued":
+        if item not in queued:
             build(item)
     return ui_improve.load(w.repo.name, w.rid)
 

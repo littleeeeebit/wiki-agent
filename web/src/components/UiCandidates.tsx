@@ -26,13 +26,16 @@ export const asked = (r: Request, t?: (s: string) => string, showScreen = true) 
 // `fates` (`tool/main/ui_refine.py`): the actions it dropped and folded, and the lines of text it left out.
 export type Fates = { dropped: string[]; folded: string[]; lines: number }
 type View = { shots: Record<string, string>; findings: Finding[]; fates?: Fates; mockup?: string }
-export type Round = { n: number; commit?: string; mockups?: Record<string, string>; summary: string; label?: string; answers: number[]; request: Request | null
+export type Composition = { system: number; screens: Record<string, number>; notes?: Record<string, string> }
+type Design = { composition?: Composition; consistency?: { anchor: string; repaired?: boolean
+  issues: { severity: 'warning' | 'critical'; screen: string; width: number; kind: string; detail: string }[] } }
+export type Round = Design & { n: number; commit?: string; mockups?: Record<string, string>; summary: string; label?: string; answers: number[]; request: Request | null
   shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[]; views?: Record<string, View> }
 // A composition concept: its idea, its PC and phone layouts, and the original pages it draws on, shot by the server.
 export type Concept = { name: string; label: string; line: string; pc: string; phone: string
   references: { url: string; take: string; shots?: Record<string, string>; fault?: string }[] }
-export type Item = { id: number; preset: string; brief: string; concept?: Concept
-  state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped'
+export type Item = Design & { id: number; preset: string; brief: string; concept?: Concept
+  state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped' | 'sync_system'
   repairs: number; commit?: string; branch?: string; summary?: string; label?: string; aim?: string
   answers?: number[]; problems?: string[]; mockups?: Record<string, string>
   shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
@@ -51,7 +54,8 @@ const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', 
 /** A candidate as the person names it: A, B, C by its number. */
 export const letter = (id: number) => String.fromCharCode(64 + id)
 /** What a candidate builds: its concept's name, the two it mixes, or the axis a candidate from before took. */
-export const named = (item: Item) => item.concept?.name
+export const named = (item: Item) => item.preset === 'compose' && item.composition
+  ? `조합 (${letter(item.composition.system)} 기준)` : item.concept?.name
   ?? (item.mix ? `${item.mix.map(letter).join(' + ')} 섞기` : PRESET[item.preset] ?? item.preset)
 /** A reference page as named on the card: its site, without `www.`. */
 export const site = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return url } }
@@ -98,6 +102,7 @@ export function Stages({ run, screens, working, onAct, t, live, onLive, onOpen, 
       go={(id) => void onAct(`${path}/candidates/focus`, { id }, 'PUT')}
       drop={(id) => void onAct(`${path}/candidates/${id}/drop`)}
       more={() => void onAct(`${path}/candidates/more`)}
+      compose={(body) => void onAct(`${path}/candidates/compose`, body)}
       mix={(ids) => void onAct(`${path}/candidates/mix`, { ids })} />}</>
 }
 

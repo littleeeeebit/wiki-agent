@@ -25,7 +25,7 @@ from pydantic import BaseModel
 import improvement
 from common import is_junction
 
-from . import refactor, release_repair, specs, ui_candidates, ui_improve, ui_live, ui_sessions
+from . import refactor, release_repair, specs, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions
 from .query import current_repo
 
 LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for {named}. Its change is "
@@ -110,6 +110,10 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
     block["out"] = ["Backend data models and API contracts, unless a pure UI markup/style change requires minor prop wiring",
                          "Hardcoding static mockup sample strings in place of live state/API data, or committing files from raw/ui/runs into git",
                          "Another open-ended redesign: match the approved HTML mockup faithfully"]
+    block["decisions"].append({"what": "Use design-system.json to port #ui-design-tokens to one shared theme and "
+                                      "#ui-shell-styles and data-ui-shell to shared layout components across screens.",
+                               "why": "Preserve the approved system. Remaining consistency issues: " +
+                                      json.dumps((item.get("consistency") or {}).get("issues", []), ensure_ascii=False)})
     if contract.strip():
         block["decisions"].extend({"what": line, "why": "Approved action contract; preserve live wiring and queried selectors"
                                    if index == 0 else ""}
@@ -121,14 +125,23 @@ def adopted_mockups(repo: Path, run: dict, item: dict) -> list[str]:
     folder = ui_improve.folder_of(repo.name, run["id"]) / "adopted"
     folder.mkdir(parents=True, exist_ok=True)
     out = []
-    for idx, screen in enumerate(ui_candidates.screens_of(run), 1):
-        view = ui_candidates.views(item, ui_candidates.screens_of(run))[screen["name"]]
+    screens = ui_candidates.screens_of(run)
+    views = ui_candidates.views(item, screens)
+    for idx, screen in enumerate(screens, 1):
+        view = views[screen["name"]]
         html = (item.get("mockups") or {}).get(screen["name"]) or view["mockup"]
         for src, dst in [(html, folder / f"{idx}-{specs.slugged(screen['name']) or 'screen'}.html"),
                          *[(view["shots"][str(w)], folder / f"{idx}-{w}.png") for w in ui_improve.SEEN]]:
             shutil.copyfile(src, dst)
             out.append(str(dst))
-    return out
+    report = item.get("consistency") or {}
+    eligible = [s["name"] for s in screens if not s.get("size")] or [s["name"] for s in screens]
+    anchor = report.get("anchor") if report.get("anchor") in eligible else eligible[0]
+    html = (item.get("mockups") or {}).get(anchor) or views[anchor]["mockup"]
+    contract = ui_consistency.extract_system_contract(Path(html).read_text(encoding="utf-8"))
+    system = folder / "design-system.json"
+    system.write_text(json.dumps(dict(contract, anchor=anchor, consistency=report), ensure_ascii=False, indent=2), encoding="utf-8")
+    return [*out, str(system)]
 
 
 def owned(repo: Path, rid: str, cid: int) -> tuple[dict, dict]:
@@ -202,7 +215,8 @@ def restore(rid: str, cid: int, body: Back) -> dict:
         if not item.get("commit"):
             request = {"text": f"{body.round}회차로 돌아간다", "pins": [], "back": body.round}
             back = {**rounds[body.round], "n": len(rounds), "request": request}
-            restored = {**item, **back, "rounds": [*rounds, back], "state": "done", "problems": []}
+            restored = {**item, **back, "consistency": back.get("consistency"),
+                        "rounds": [*rounds, back], "state": "done", "problems": []}
             result = ui_improve.update(repo.name, rid, candidates={**run["candidates"], "items": [
                 restored if i["id"] == cid else i for i in run["candidates"]["items"]]})
         else:

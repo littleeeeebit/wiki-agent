@@ -571,13 +571,14 @@ def test_unmarked_mockup_adoption_validates_the_complete_kept_contract(mockup_ru
             assert "save-order" not in block["goal"] and "action contract in decisions" in block["goal"]
             original = ui_candidates.held_each({"Home": {"buttons": [["save-order", True]],
                                                           "links": [["/terms", True]]}}, run, ui_candidates.screens_of(run))
-            assert " ".join(original.split()) == " ".join(" ".join(d["what"] for d in block["decisions"][2:]).split())
+            assert " ".join(original.split()) == " ".join(" ".join(d["what"] for d in block["decisions"][3:]).split())
         return fields(repo, block, gate, **options)
     with patch.object(ui_adopt.specs, "fields", side_effect=validated) as validator:
         result = ui_adopt.landing_mockup(repo, run, run["candidates"]["items"][0], ["approved.html"])("gate")
     assert validator.call_count == 1 and validator.call_args.kwargs == {"strict": False}
     assert all(d["what"].strip() for d in result["decisions"])
-    assert len(result["decisions"]) > 2 if baseline == "present" else len(result["decisions"]) == 2
+    assert "design-system.json" in result["decisions"][2]["what"]
+    assert len(result["decisions"]) > 3 if baseline == "present" else len(result["decisions"]) == 3
 
 
 def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mockup_run, monkeypatch):
@@ -605,7 +606,7 @@ def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mock
     assert "API wiring" in goal and "test-queried" in goal and "terms and consent" in goal
     assert captured["fields"]["grounds"]["files"] == [] and len(captured["fields"]["out"]) == 3
     artifacts = list((ui_improve.folder_of(repo.name, run["id"]) / "adopted").iterdir())
-    assert len(artifacts) == 6 and sum(p.suffix == ".html" for p in artifacts) == 2
+    assert len(artifacts) == 7 and sum(p.suffix == ".html" for p in artifacts) == 2
 
 
 @pytest.mark.parametrize("broken", ["html", "metadata_missing", "metadata_json"])

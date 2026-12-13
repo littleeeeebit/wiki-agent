@@ -189,7 +189,9 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
   const fault = run.phase === 'confirm' && !!run.previews?.fault
   // A first build says what it answers: another composition than the one before, or the two it mixes.
   const first = building && !building.rounds?.length
-  const said = run.state === 'running' ? (building && run.phase === 'build' ? `후보 ${letter(building.id)} 만드는 중`
+  const said = run.state === 'running' ? (building?.state === 'sync_system' ? '화면 간 스타일·셸 동기화 중'
+    : first && building.preset === 'compose' ? '조합·일관성 정합 중'
+    : building && run.phase === 'build' ? `후보 ${letter(building.id)} 만드는 중`
       + (first && building.mix ? ` (${building.mix.map(letter).join(' + ')} 섞기)`
         : first && building.id > 1 ? ` (${letter(building.id - 1)}와 다른 구성)` : '') : PHASE[run.phase] ?? run.phase)
     : run.state === 'waiting' ? (fault ? '멈춤 · 앱이 뜨지 않음' : `확인 대기 · ${PHASE[run.phase] ?? run.phase}`)
