@@ -1771,6 +1771,8 @@ def _check(path: Path, run, final: str):
     repo = channels.repo_for(spec["repo"]) if spec else None
     if spec is None or repo is None:
         return None
+    if asks(final):
+        work.notice("에이전트가 답을 기다린다", f"{spec['repo']} · {spec['id']}")
     if spec.get("planning") and spec["planning"].get("phase") != "handoff" and spec["state"] == "작업 중":
         # A plan goes up through `planning` only; a done report here publishes nothing.
         return None

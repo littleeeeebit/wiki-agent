@@ -1683,16 +1683,19 @@ ASK = ("Which split?\n\n```choices\n" + json.dumps({"question": "Which split?", 
     {"label": "Explicit roles (Recommended)"}, {"label": "Reject ambiguous rows"}]}) + "\n```")
 
 
-def test_a_repair_turn_that_asks_waits_for_the_person_then_goes_on(world):
+def test_a_repair_turn_that_asks_waits_for_the_person_then_goes_on(world, monkeypatch):
     """Codex asks by ending its turn on `choices`: nothing is sent again until
     the person answers, and the loop goes on by itself once that turn ends."""
 
+    notices = []
+    monkeypatch.setattr(work, "notice", lambda title, body: notices.append(title))
     spec = pr_spec(world, "repair-asks", 7)
     finding = "[P1] a.txt:1 — ambiguous rows"
     Reviewer.replies = [deny(finding), allow]
     Worker.replies = [ASK, "Explicit roles, then.", fixed((finding, "fixed"))]
     stopped = looped(spec["id"])
     assert stopped["state"] == "멈춤" and stopped["stopped"]["reason"] == "작업 에이전트의 질문"
+    assert "에이전트가 답을 기다린다" in notices
     assert len(Worker.made[0].heard) == 1, "the question is not answered by sending the correction again"
     client().post("/api/work/say", json={"path": spec["worktree"], "text": "Explicit roles"}).raise_for_status()
     waited(lambda: specs.load("proj", spec["id"])["state"] == "머지 가능")

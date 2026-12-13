@@ -354,9 +354,7 @@ class ChatSession(AntigravitySession):
         if self.is_codex:
             return CODEX_ASKS if (self.write or self.choices) and self.app else ""
         if self.is_agy:
-            if self.write and "AskUserQuestion" in self.tools.split(","):
-                return CLAUDE_ASKS.replace("AskUserQuestion", "ask_user")
-            return CODEX_ASKS if self.choices else ""
+            return CODEX_ASKS if self.write or self.choices else ""
         return CLAUDE_ASKS if self.write else ""
 
     @property

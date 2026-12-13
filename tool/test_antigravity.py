@@ -1108,7 +1108,7 @@ def test_coding_accepts_embedded_python(tmp_path, monkeypatch):
     assert coding.python_source() == tmp_path
 
 
-def test_ask_user_reaches_person_even_in_bypass_coding_and_handles_decline(tmp_path, http_client):
+def test_questions_end_the_turn_and_commands_can_be_polled(tmp_path, http_client, monkeypatch):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     wired(tmp_path)
     proc, ask = http_client()
@@ -1118,65 +1118,34 @@ def test_ask_user_reaches_person_even_in_bypass_coding_and_handles_decline(tmp_p
         config = policy.listen()
         policy.bind(proc.pid, int(proc._handle))
         tools = {t["name"] for t in ask(config)["body"]["result"]["tools"]}
-        assert "ask_user" in tools
+        assert "ask_user" not in tools and "repo_command_poll" in tools
+        assert "```choices" in chat.asking
+        finish = threading.Event()
 
-        questions = [{"question": "Choose scope", "options": [{"label": "A"}, {"label": "B"}]}]
-        box = []
-        t = threading.Thread(target=lambda: box.append(ask(config, "tools/call", {
-            "name": "ask_user", "arguments": {"questions": questions}})))
-        t.start()
-        card = chat._events.get(timeout=5)["event"]
-        assert card.kind == "approval" and card.meta["tool"] == "AskUserQuestion" and "answer" not in card.meta
-        with pytest.raises(ValueError, match="질문 1개"):
-            chat.answer(card.meta["id"], True, "once", answers=[])
-        assert chat.answer(card.meta["id"], True, "once", answers=["A"]) is True
-        t.join(timeout=10)
-        payload = json.loads(box[0]["body"]["result"]["content"][0]["text"])
-        assert payload == {"answers": {"Choose scope": "A"}} and not box[0]["body"]["result"]["isError"]
+        def run(data, command, cwd, timeout, *, permit, on_output, **kwargs):
+            on_output("partial")
+            while not finish.wait(0.01):
+                permit()
+            return 0, "partial done"
 
-        # Declining returns isError with standard decline text.
-        box.clear()
-        t = threading.Thread(target=lambda: box.append(ask(config, "tools/call", {
-            "name": "ask_user", "arguments": {"questions": questions}})))
-        t.start()
-        card = chat._events.get(timeout=5)["event"]
-        assert chat.answer(card.meta["id"], False, "once") is True
-        t.join(timeout=10)
-        assert box[0]["body"]["result"]["isError"] is True
-        assert "declined" in box[0]["body"]["result"]["content"][0]["text"]
+        def call(name, **args):
+            return ask(config, "tools/call", {"name": name, "arguments": args})["body"]
+
+        monkeypatch.setattr(antigravity.antigravity_commands, "MCP_SLICE_SECONDS", 0.2)
+        monkeypatch.setattr(antigravity.antigravity_commands, "run", run)
+        pending = call("repo_command", command="test", timeout=300)["result"]["structuredContent"]
+        assert pending["status"] == "running" and pending["output"] == "partial"
+        assert "error" in call("repo_command_poll", command_id="wrong")
+        finish.set()
+        result = call("repo_command_poll", command_id=pending["command_id"])
+        assert result["result"]["content"][0]["text"] == "exit_code: 0\npartial done"
+        assert "structuredContent" not in call("repo_command", command="test")["result"]
+        finish.clear()
+        call("repo_command", command="test")
+        policy.retire()
+        assert not policy._command.thread.is_alive()
     finally:
         chat.close()
-
-
-def test_concurrent_questions_receive_their_own_answer(tmp_path, monkeypatch):
-    cards = queue.Queue()
-    policy = antigravity.Policy(tmp_path, "AskUserQuestion", False, None, report=cards.put)
-    monkeypatch.setattr(policy, "_grant", lambda *_: None)
-    monkeypatch.setattr(policy, "_process", SimpleNamespace(alive=lambda: True))
-    results = {}
-
-    def ask(label):
-        args = {"questions": [{"question": label, "options": [{"label": "A"}, {"label": "B"}]}]}
-        results[label] = policy._ask_response(label, policy.data, args, None, None)
-
-    threads = [threading.Thread(target=ask, args=(label,), daemon=True) for label in ("first", "second")]
-    try:
-        threads[0].start()
-        first = cards.get(timeout=5)
-        threads[1].start()
-        with pytest.raises(queue.Empty):
-            cards.get(timeout=0.2)
-        assert policy.answer(first.meta["id"], True, answers=["A"])
-        second = cards.get(timeout=5)
-        assert second.meta["id"] != first.meta["id"]
-        assert policy.answer(second.meta["id"], True, answers=["B"])
-        for thread in threads:
-            thread.join(timeout=5)
-        for label, expected in (("first", "A"), ("second", "B")):
-            assert json.loads(results[label]["result"]["content"][0]["text"]) == {"answers": {label: expected}}
-    finally:
-        monkeypatch.setattr(policy, "_process", None)
-        policy.close()
 
 
 @pytest.mark.parametrize("git", [True, False])
@@ -1199,7 +1168,7 @@ def test_coding_inventory_reads_new_source_and_verification_outputs(tmp_path, gi
     assert "1: result" in read_tools.call(repo, "repo_read", {"path": str(report)}, **options)
 
 
-def test_guard_allows_granted_command_and_ask_but_denies_native_tools(tmp_path):
+def test_guard_allows_granted_command_and_poll_but_denies_native_tools(tmp_path):
     data = {"repo": str(tmp_path), "server": "wiki_reads_abc", "write": True, "bypass": True,
             "verification": None, "tools": ["Bash", "Read", "Edit", "Write", "AskUserQuestion"]}
     def check(tool_name, args=None):
@@ -1207,7 +1176,8 @@ def test_guard_allows_granted_command_and_ask_but_denies_native_tools(tmp_path):
                                      "toolCall": {"name": tool_name, "args": args or {}}}, data)["decision"]
 
     assert check("mcp_wiki_reads_abc_repo_command") == "allow"
-    assert check("mcp_wiki_reads_abc_ask_user") == "allow"
+    assert check("mcp_wiki_reads_abc_repo_command_poll") == "allow"
+    assert check("mcp_wiki_reads_abc_ask_user") == "deny"
     assert check("mcp_wiki_reads_abc_repo_edit") == "allow"
     for forbidden in ("run_command", "edit_file", "write_to_file", "read_url", "execute_url",
                       "send_message", "invoke_subagent", "define_subagent", "manage_subagents"):
