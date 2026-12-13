@@ -220,6 +220,9 @@ def _arguments(win, process):
 @contextmanager
 def worker_session(win, token, sid, job, binary, cwd, env, policy, stop, guard_argv, guard_image):
     """Own the debug thread throughout ACP I/O. Only the documented worker receives the grant."""
+    if stop.is_set():
+        policy.retire()
+        raise RecoveryError("ACP parent exited before admission")
     argv = [str(binary), "acp", "--process-per-session", "--disable-telemetry"]
     ready = threading.Event()
     streams, errors = [], []
