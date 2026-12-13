@@ -299,7 +299,13 @@ def rebased(w: ui_improve.Worker, run: dict) -> dict:
                  "variants": None,   # made on the old base
                  "since": len(i.get("rounds", [])), "request": {"text": "최신 기준 위로 옮긴다", "pins": []}}
         items.append(i)
-    screens = [{**s, "shots": again[s["name"]][0]} if s["name"] in again else s for s in run["screens"]]
+    screens = []
+    for screen in run["screens"]:
+        if screen["name"] in again:
+            shots, record = again[screen["name"]]
+            at = record.get(str(ui_improve.KEPT_AT), {})
+            screen = {**screen, "shots": shots, "theme": at.get("theme")}
+        screens.append(screen)
     return w.note(screens=screens, candidates={**c, "items": items}, stale=None, phase="build")
 
 

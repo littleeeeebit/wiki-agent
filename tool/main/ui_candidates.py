@@ -129,7 +129,7 @@ def theme_contract(screens, depth):
     if depth == "fresh" or not themes:
         return ""
     return ("Match the captured app's default rendered theme for " + ", ".join(themes)
-            + ". Switch alternate themes via an explicit class or attribute (html.light or data-theme) "
+            + ". Switch alternate themes via an explicit class or attribute (html.light / html.dark or data-theme) "
             "instead of @media (prefers-color-scheme) so headless captures keep the default.\n\n")
 
 

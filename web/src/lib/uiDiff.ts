@@ -44,6 +44,7 @@ export type Measurement = DiffResult | null | 'error'
 const TILE = 8
 const ACTIVE = 0.035
 const FLOOR = 32
+const NOISE = 8
 
 function features(frame: PixelFrame, w: number) {
   const { data, height } = frame
@@ -66,9 +67,10 @@ function features(frame: PixelFrame, w: number) {
       edge[i] = Math.hypot(gx, gy)
     }
   }
-  const scale = Math.max(FLOOR, edge.slice().sort()[Math.ceil(edge.length * 0.95) - 1])
-  for (let i = 0; i < edge.length; i++) edge[i] = Math.min(1, edge[i] / scale)
-  return { light, edge }
+  // Blank padding must not change the contrast scale of existing edges.
+  const edges = edge.filter(value => value > NOISE).sort()
+  const scale = edges.length ? Math.max(FLOOR, edges[Math.ceil(edges.length * 0.95) - 1]) : FLOOR
+  return { light, edge, scale }
 }
 
 function correlation(varA: number, varB: number, covariance: number) {
@@ -79,6 +81,7 @@ function correlation(varA: number, varB: number, covariance: number) {
 export function diffFrames(a: PixelFrame, b: PixelFrame): DiffResult {
   const w = Math.min(a.width, b.width)
   const commonH = Math.min(a.height, b.height), maxH = Math.max(a.height, b.height)
+  if (!w || !maxH) return { structural: 0, themeFlip: null, colorShift: 0 }
   const first = features(a, w), second = features(b, w)
   let differ = (maxH - commonH) * w
   let sumA = 0, sumB = 0, total = 0, active = 0
@@ -89,15 +92,19 @@ export function diffFrames(a: PixelFrame, b: PixelFrame): DiffResult {
     for (let left = 0; left < w; left += TILE) {
       const right = Math.min(left + TILE, w)
       const n = (right - left) * (bottom - top)
-      let ea = 0, eb = 0, gap = 0
+      let contentA = 0, contentB = 0, energy = 0, gap = 0
       let sa = 0, sb = 0, aa = 0, bb = 0, ab = 0
       for (let y = top; y < bottom; y++) {
         for (let x = left; x < right; x++) {
           const i = y * w + x
-          ea += first.edge[i] ?? 0
-          eb += second.edge[i] ?? 0
+          const ga = first.edge[i] ?? 0, gb = second.edge[i] ?? 0
+          // Bright text must not push low-contrast card outlines out of the content mask.
+          if (ga > NOISE) contentA++
+          if (gb > NOISE) contentB++
           if (extra) continue
-          gap += Math.abs(first.edge[i] - second.edge[i])
+          const na = Math.min(1, ga / first.scale), nb = Math.min(1, gb / second.scale)
+          energy += na + nb
+          gap += Math.abs(na - nb)
           const la = first.light[i], lb = second.light[i]
           sa += la
           sb += lb
@@ -112,23 +119,24 @@ export function diffFrames(a: PixelFrame, b: PixelFrame): DiffResult {
       }
       sumA += sa
       sumB += sb
-      if (Math.max(ea, eb) < ACTIVE * n) continue
+      if (Math.max(contentA, contentB) < ACTIVE * n) continue
       active++
       if (extra) {
         total++
         continue
       }
-      const gDiff = gap / Math.max(ea + eb, 0.15 * n)
+      const gDiff = gap / Math.max(energy, 0.15 * n)
       const r = correlation(aa/n - (sa/n)**2, bb/n - (sb/n)**2, ab/n - (sa/n)*(sb/n))
       total += Math.min(1, 0.55 * gDiff + 0.45 * (1 - r))
     }
     top = bottom
   }
-  const meanA = sumA / (w * commonH), meanB = sumB / (w * commonH)
+  const meanA = commonH ? sumA / (w * commonH) : 0
+  const meanB = commonH ? sumB / (w * commonH) : 0
   const themeFlip = meanA < 115 && meanB > 140 && meanB - meanA >= 60 ? 'dark-to-light'
     : meanA > 140 && meanB < 115 && meanA - meanB >= 60 ? 'light-to-dark' : null
   return { structural: active ? Math.round(100 * total / active) : 0, themeFlip,
-    colorShift: maxH && w ? Math.round(100 * differ / (w * maxH)) : 0 }
+    colorShift: Math.round(100 * differ / (w * maxH)) }
 }
 
 export async function changed(a: string, b: string): Promise<DiffResult> {

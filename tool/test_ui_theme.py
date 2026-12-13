@@ -2,23 +2,49 @@ import json
 import threading
 from types import SimpleNamespace
 
-from main import ui_browser, ui_capture, ui_improve, ui_mockups
+from main import ui_browser, ui_candidates, ui_capture, ui_improve, ui_mockups
 
 
-def test_rendered_background_uses_body_then_root_then_white():
+def test_rendered_background_composites_css_colors_and_full_viewport_wrappers():
     def check(browser):
         page = browser.new_page()
         try:
             for css, expected in [("", "light"), ("html{background:#14161a}", "dark"),
                                   ("html{background:black}body{background:#f5f4f1}", "light"),
-                                  ("body{background:#14161a}", "dark")]:
-                page.set_content(f"<style>{css}</style>")
+                                  ("body{background:#14161a}", "dark"),
+                                  ("body{background:oklch(0.145 0 0)}", "dark"),
+                                  ("body{background:color(display-p3 0.05 0.05 0.08)}", "dark"),
+                                  ("body{background:rgba(0,0,0,0.05)}", "light"),
+                                  ("html{background:#14161a}body{background:rgba(255,255,255,0.05)}", "dark"),
+                                  ("html{color-scheme:dark}", "dark"),
+                                  ("#root{height:100vh;background:#14161a}", "dark"),
+                                  ("#root{height:120px;background:black}", "light")]:
+                page.set_content(f"<style>{css}</style><div id='root'></div>")
                 record = page.evaluate(ui_capture.KEPT)
-                assert record["theme"] == expected
+                assert record["theme"] == expected, css
                 assert "theme" not in ui_capture.counts(record)
+            page.set_content("<style>html{color-scheme:light dark}</style>")
+            for scheme in ("light", "dark"):
+                page.emulate_media(color_scheme=scheme)
+                assert page.evaluate(ui_capture.KEPT)["theme"] == scheme
         finally:
             page.close()
     ui_browser.run(check)
+
+
+def test_theme_contract_in_concept_and_builder_only_when_preserving_a_known_theme():
+    item = dict(id=1, preset="concept", concept=dict(name="list", line="l", pc="p", phone="f", references=[]))
+    for depth in ("polish", "recompose", "fresh"):
+        run = {"candidates": {"depth": depth, "identity": "plain"}}
+        for theme in ("light", "dark", None):
+            screens = [dict(name="Home", path="/", theme=theme, findings=[], shots={})]
+            contract = ui_candidates.theme_contract(screens, depth)
+            expected = depth != "fresh" and theme is not None
+            assert bool(contract) == expected
+            if expected:
+                assert f"({theme})" in contract and "html.light / html.dark" in contract
+            for prompt in (ui_candidates.concept_text(screens, depth), ui_candidates.build_text(run, screens, item, {})):
+                assert ("html.light / html.dark" in prompt) == expected
 
 
 def test_mockups_and_reference_follow_captured_theme_except_fresh(tmp_path, monkeypatch):
