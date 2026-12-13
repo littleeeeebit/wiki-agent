@@ -49,11 +49,28 @@ def pytest_configure(config):
         config.pluginmanager.register(Timings(Path(path)))
 
 
+def runner_scale(files, costs):
+    """Discount only broad slowdowns. A dominant module cannot explain its own regression."""
+    samples = [(v["seconds"] / costs[k][0], costs[k][0]) for k, v in files.items()
+               if k in costs and costs[k][0] >= 5 and v["count"] == costs[k][1]]
+    if len(samples) < 5:
+        return 1
+    # Require two thirds of both files and baseline time, even after excluding
+    # the largest contributor to the proposed slowdown.
+    total = sum(weight for _, weight in samples)
+    support = largest = 0
+    for count, (ratio, weight) in enumerate(sorted(samples, reverse=True), 1):
+        if ratio <= 1:
+            break
+        support += weight
+        largest = max(largest, weight)
+        if 3 * (count - 1) >= 2 * (len(samples) - 1) and 3 * (support - largest) >= 2 * (total - largest):
+            return min(1.5, ratio)
+    return 1
+
+
 def comparison(files, costs):
-    """Use unchanged-size modules to estimate runner speed. Never discount more than 50% extra time."""
-    ratios = [v["seconds"] / costs[k][0] for k, v in files.items()
-              if k in costs and costs[k][0] >= 5 and v["count"] == costs[k][1]]
-    scale = min(1.5, max(0.7, median(ratios))) if len(ratios) >= 5 else 1
+    scale = runner_scale(files, costs)
     expected = sum(costs.get(k, [0])[0] for k in files)
     reference = expected * min(1, REFERENCE_SECONDS / max(1, sum(v[0] for v in costs.values())))
     actual = sum(v["seconds"] for v in files.values())

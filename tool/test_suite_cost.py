@@ -53,6 +53,20 @@ def test_cost_growth_accounts_for_runner_speed_and_new_files():
     assert result["over_budget"] and result["largest_increases"][0] == ("extra", 400)
 
 
+def test_small_files_and_one_dominant_regression_cannot_set_the_runner_speed():
+    weights = {"loop": [1900, 1], **{f"small{i}": [15, 1] for i in range(16)},
+               **{f"medium{i}": [100, 1] for i in range(10)}}
+    files = {k: {"seconds": seconds * (0.7 if k.startswith("small") else 0.99), "count": 1}
+             for k, (seconds, _) in weights.items()}
+    faster = cost.comparison(files, weights)
+    assert not faster["over_budget"] and faster["scale"] == 1
+    for k, (seconds, _) in weights.items():
+        files[k]["seconds"] = seconds * (1.5 if k.startswith("small") else 1)
+    files["loop"]["seconds"] += 1600
+    slower = cost.comparison(files, weights)
+    assert slower["over_budget"] and slower["largest_increases"][0] == ("loop", 1600)
+
+
 def test_rebalancing_cannot_raise_the_long_term_budget():
     costs = {str(i): [2000, 1] for i in range(10)}
     measured = {k: {"seconds": 2000, "count": 1} for k in costs}

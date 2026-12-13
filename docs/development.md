@@ -88,8 +88,10 @@ exceed elapsed time. Check outcomes before comparing timings.
 
 The hosted check compares accumulated worker seconds with the reviewed
 estimate for those modules. With at least five unchanged case counts on files
-estimated at five seconds or more, their median runtime ratio adjusts for
-runner speed (bounded to 0.7–1.5). The shard's reference is its share of
+estimated at five seconds or more, the runner slowdown allowance is capped
+at 1.5. After excluding the largest module supporting a slowdown, at least
+two thirds of both remaining eligible files and their baseline seconds must
+show that slowdown. Speedups never inflate measured cost. The shard's reference is its share of
 the smaller of the snapshot total and the original 12,601 worker seconds.
 Refreshing weights alone cannot raise that ceiling. Growth above both 25%
 and 300 normalized worker seconds fails the shard. Inspect the largest increases and slow cases
