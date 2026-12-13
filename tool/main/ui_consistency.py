@@ -14,12 +14,14 @@ FINGERPRINT_JS = r"""() => {
     const el = visible(selector)
     return el ? parseFloat(getComputedStyle(el).borderRadius) : null
   }
-  const header = visible('[data-ui-shell="header"]') || visible('header')
-  const bottom = visible('[data-ui-shell="bottom-nav"]')
-    || visible('nav,[role="navigation"]', r => r.top > innerHeight * .65 && r.top < innerHeight)
-  const nav = bottom || visible('[data-ui-shell="nav"]') || visible('[data-ui-shell="header"]') || visible('nav,aside') || header
+  const explicitHeader = visible('[data-ui-shell="header"]')
+  const explicitNav = visible('[data-ui-shell="nav"]')
+  const header = explicitHeader || visible('header')
+  const bottom = visible('[data-ui-shell="bottom-nav"]') || (innerWidth < 768 && !explicitNav && !explicitHeader
+    ? visible('nav,[role="navigation"]', r => r.top > innerHeight * .65 && r.top < innerHeight) : null)
+  const nav = bottom || explicitNav || explicitHeader || visible('nav,aside,[role="navigation"]') || header
   const rect = nav?.getBoundingClientRect()
-  const layout = !rect ? 'none' : bottom || rect.top > innerHeight * .65 ? 'bottom-bar'
+  const layout = !rect ? 'none' : bottom ? 'bottom-bar'
     : rect.width < innerWidth * .45 && rect.height > innerHeight * .45 ? 'left-sidebar' : 'top-bar'
   const items = nav ? Array.from(nav.querySelectorAll('a,button,[role="tab"],[role="menuitem"]'))
     .filter(el => el.getClientRects().length).map(el => (el.innerText || el.ariaLabel || '').trim().replace(/\s+/g,' ').toLowerCase()).filter(Boolean) : []
@@ -94,7 +96,8 @@ def _different(a, b):
         abs(x - y) > (4 if i < 3 else .02) for i, (x, y) in enumerate(zip(*colors)))
 
 
-def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None = None) -> dict:
+def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None = None,
+          reference_view: dict | None = None) -> dict:
     regular = [s["name"] for s in screens if not s.get("size")]
     fixed = [s["name"] for s in screens if s.get("size")]
     anchor = anchor_screen or next(iter(regular + fixed), "")
@@ -104,13 +107,18 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
     def at(name, width):
         return views.get(name, {}).get("fingerprint", {}).get(str(width), {})
 
+    def reference(name, width):
+        if reference_view is not None and name == anchor:
+            return reference_view["fingerprint"][str(width)]
+        return at(name, width)
+
     def issue(kind, left, right, severity="critical"):
         issues.append(dict(screen=name, width=width, severity=severity, kind=kind, detail=f"{left} → {right}"))
 
     for name in regular + fixed:
         width = 1920
-        a, b = at(anchor, width), at(name, width)
-        if name != anchor and a and b:
+        a, b = reference(anchor, width), at(name, width)
+        if (name != anchor or reference_view is not None) and a and b:
             x, y = a["body"], b["body"]
             bg = _different(x.get("bg"), y.get("bg"))
             font = _family(x) != _family(y)
@@ -131,11 +139,14 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
                         issue("radius", f"{key} {b[key]}", a[key], "warning")
                 if not font and a.get("heading") and b.get("heading") and _family(a["heading"]) != _family(b["heading"]):
                     issue("heading_font", _family(b["heading"]), _family(a["heading"]), "warning")
-        if name not in regular or name == shell_anchor:
+        if name not in regular or (name == shell_anchor and reference_view is None):
             continue
-        for width, key in ((1920, "nav_layout"), (375, "has_bottom_nav")):
-            left, right = at(shell_anchor, width).get("shell"), at(name, width).get("shell")
+        for width in (1920, 375):
+            left, right = reference(shell_anchor, width).get("shell"), at(name, width).get("shell")
             if left and right:
+                key = "nav_layout"
+                if width == 375 and left.get(key) == right.get(key):
+                    key = "has_bottom_nav"
                 if left.get(key) != right.get(key):
                     issue("shell", f"{key} {right.get(key)}", left.get(key))
                 expected, actual = (sorted(set(s.get("nav_items", []))) for s in (left, right))

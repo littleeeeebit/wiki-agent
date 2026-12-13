@@ -66,6 +66,9 @@ def sync_system(rid: str, cid: int, body: SyncSystemRequest) -> dict:
             raise HTTPException(409, "변형을 먼저 확정하거나 취소해 주세요")
         if len(names) < 2 or anchor not in names:
             raise HTTPException(400, "두 화면 이상에서 기준 화면을 선택해 주세요")
+        regular = [s["name"] for s in c.screens_of(run) if not s.get("size")]
+        if regular and anchor not in regular:
+            raise HTTPException(400, "고정 크기 창은 전체 화면의 스타일·셸 기준으로 쓸 수 없다")
         item.update(state="sync_system", sync_anchor=anchor, problems=[],
                     request=dict(text=f"{anchor} 화면의 스타일·셸을 나머지 화면에 맞춘다", pins=[], sync_anchor=anchor))
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates=run["candidates"])
@@ -95,8 +98,8 @@ def _build(w, run, item, system, anchor, sources, targets, notes):
     try:
         _render(w, run, item.copy(), system, anchor, sources, targets, notes)
     except Exception as exc:
-        if isinstance(exc, refactor.Stop) and exc.reason == "cancelled":
-            raise
+        if w.halt.is_set() or (isinstance(exc, refactor.Stop) and exc.reason == "cancelled"):
+            raise refactor.Stop("cancelled") from exc
         raise refactor.Stop("compose", getattr(exc, "detail", None) or str(exc)) from exc
 
 
@@ -108,7 +111,14 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
     folder = root / "candidates" / str(item["id"]) / str(len(item.get("rounds", [])))
     folder.mkdir(parents=True, exist_ok=True)
     baseline = json.loads((root / "kept.json").read_text(encoding="utf-8")) if "marks" not in candidates else {}
-    contract = ui_consistency.extract_system_contract(Path(ui_mockups.mockup_paths(system)[anchor]).read_text(encoding="utf-8"))
+    anchor_path = Path(ui_mockups.mockup_paths(system)[anchor])
+    contract = ui_consistency.extract_system_contract(anchor_path.read_text(encoding="utf-8"))
+    reference = None
+    if anchor in targets:
+        reference = c.views(system, ordered)[anchor]
+        widths = ui_improve.SEEN[:1] if screens[anchor].get("size") else ui_improve.SEEN
+        if not all((reference.get("fingerprint") or {}).get(str(width)) for width in widths):
+            reference = ui_mockups.measure_reference(w, screens[anchor], anchor_path, widths)
     html = {n: Path(ui_mockups.mockup_paths(i)[n]).read_bytes().decode("utf-8") for n, i in sources.items()}
     meta = sources.copy()
     item["sync_anchor"] = anchor
@@ -148,7 +158,8 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
                     meta[name] = future.result()
                     html[name] = meta[name]["html"][name]
             except Exception:
-                w.cancel()
+                for pending in futures:
+                    pending.cancel()
                 raise
         item.update(mockups=ui_mockups.write_mockups(run, html, folder),
                     answers=sorted({a for m in meta.values() for a in m.get("answers", [])}),
@@ -156,7 +167,7 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
                             if f["action"] in {a["id"] for a in ui_actions.of(screens[n])}],
                     label=f"{anchor} 스타일·셸 동기화" if item["state"] == "sync_system" else item["aim"],
                     summary=" ".join(dict.fromkeys(m["summary"] for m in meta.values() if m.get("summary")))[:1200])
-        done, one = ui_mockups.captured_round(w, run, item, folder)
+        done, one = ui_mockups.captured_round(w, run, item, folder, reference_view=reference)
         item.update(done)
         if attempt:
             item["consistency"]["repaired"] = True

@@ -62,8 +62,11 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
   const [anchor, setAnchor] = useState<number>()
   const [custom, setCustom] = useState(false)
   const [notes, setNotes] = useState<Record<string, string>>({})
-  const picks = Object.fromEntries(screens.map(({ name }) => [name, built.find((i) => i.id === choices[name])?.id ?? built[0]?.id]))
+  const defaultId = mockups[0]?.id ?? built[0]?.id
+  const picks = Object.fromEntries(screens.map(({ name }) => [name, built.find((i) => i.id === choices[name])?.id ?? defaultId]))
   const picked = built.find((i) => i.id === picks[screen.name])
+  const canCustomize = mockups.length > 1 && hasMockups(picked)
+  if (custom && !canCustomize) setCustom(false)
   const ids = Object.values(picks)
   const mixed = new Set(ids).size > 1
   const count = (id: number) => ids.filter((v) => v === id).length
@@ -104,7 +107,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
       {many && <Seg label="고른 화면" value={at} onChange={setAt} options={screens.map((s, i) =>
         [i, picks[s.name] ? `${t(s.name)} · ${letter(picks[s.name])}` : t(s.name)])} />}
       {many && open && mockups.length > 1 && mockups.map((i) => <Btn key={i.id} disabled={working} onClick={() => {
-        setChoices(all(i.id)); setAnchor(undefined); setCustom(false)
+        setChoices(all(i.id)); setAnchor(undefined); setCustom(false); setNotes({})
       }}>전체 {letter(i.id)}</Btn>)}
     </div>
     <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @6xl:grid-cols-3">
@@ -171,14 +174,16 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
       <Btn disabled={working} onClick={more}>다른 구성 하나 더</Btn>
       {picked?.commit && !hasMockups(picked) && built.filter((o) => o.commit && !hasMockups(o) && o.id !== picked.id).map((o) => <Btn key={o.id} disabled={working} onClick={() => mix([picked.id, o.id])}>
         {letter(picked.id)} + {letter(o.id)} 섞기</Btn>)}
-      {hasMockups(picked) && mockups.length > 1 && <Btn disabled={working} onClick={() => {
+      {canCustomize && <Btn disabled={working} onClick={() => {
         setCustom(!custom)
         if (!custom) setAnchor(system)
       }}>{mockups.map((i) => letter(i.id)).join(' + ')} 맞춤 조합</Btn>}
       <span className="grow" />
-      {picked && (mixed || (custom && hasMockups(picked) && mockups.length > 1)) ? <>
+      {picked && (mixed || custom) ? <>
         <div className="w-full">{screens.map((s) => `${t(s.name)}(${letter(picks[s.name])})`).join(' · ')}</div>
         {custom ? <>
+          {many && Object.keys(memo).length > 0 && <div className="w-full text-muted-foreground">
+            작성된 메모 · {Object.keys(memo).map(t).join(', ')}</div>}
           스타일·셸 기준 <Seg label="스타일·셸 기준" value={system} options={options} onChange={setAnchor} />
           레이아웃·구성 기준 <Seg label="레이아웃·구성 기준" value={picked.id} options={options} onChange={select} />
           <label className="w-full">{t(screen.name)} · 가져올 부분 메모 (선택)

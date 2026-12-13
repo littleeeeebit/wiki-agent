@@ -95,7 +95,8 @@ def test_sync_and_legacy(tmp_path, monkeypatch):
     first.pop("mockups")
     first["commit"] = "abc"
     second["aim"] = "Original aim"
-    second["rounds"] = [{"n": 0, "label": second["aim"]}]
+    previous = {"anchor": "Home", "ok": True, "issues": []}
+    second["rounds"] = [{"n": 0, "label": second["aim"], "consistency": previous}]
     for name, path in second.pop("mockups").items():
         second["views"][name]["mockup"] = path
     ui_improve.update(w.repo.name, w.rid, candidates=run["candidates"])
@@ -112,6 +113,82 @@ def test_sync_and_legacy(tmp_path, monkeypatch):
     assert item["rounds"][-1]["n"] == 1 and ui_mockups.read_mockups(item)["Other"] == B
     assert item["rounds"][-1]["label"] == item["label"] == "Other 스타일·셸 동기화"
     assert item["rounds"][0]["label"] == second["aim"]
+    assert item["consistency"]["anchor"] == "Other"
+    monkeypatch.setattr(ui_adopt, "current_repo", lambda: w.repo)
+    restored = ui_adopt.restore(w.rid, 2, ui_adopt.Back(round=0))
+    assert restored["candidates"]["items"][1]["consistency"] == previous
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_single_reference_repair_and_resume(tmp_path, monkeypatch, fail):
+    w, _ = setup_run(tmp_path, monkeypatch, ["Home"])
+    compose.compose(w.rid, compose.ComposeRequest(system=1, screens={"Home": 2}))
+    drift = mockup_reply(["Home"], B)
+    with patch.object(ui_mockups, "measure_reference", wraps=ui_mockups.measure_reference) as measured:
+        saved, item, turns = drive(w, drift, RuntimeError("offline") if fail else drift)
+    assert measured.call_count == 1 and turns.call_count == 2
+    assert "compose:consistency-repair" in turns.call_args.args[2]
+    if fail:
+        assert saved["state"] == "stopped" and saved["stopped"]["reason"] == "compose"
+        assert not item.get("rounds")
+        saved, item, turns = drive(w, mockup_reply(["Home"], A))
+        assert saved["state"] == "done" and item["consistency"]["ok"] and len(item["rounds"]) == 1
+    else:
+        assert saved["state"] == "done" and item["consistency"]["repaired"]
+        assert item["consistency"]["critical_count"] and not item["consistency"]["ok"]
+        assert {i["screen"] for i in item["consistency"]["issues"]} == {"Home"}
+
+
+def test_all_layouts_drift_from_original_system(tmp_path, monkeypatch):
+    w, _ = setup_run(tmp_path, monkeypatch)
+    compose.compose(w.rid, compose.ComposeRequest(system=1, screens={"Home": 2, "Other": 2}))
+    def reply(child, run, task, *args, **kwargs):
+        name = "Home" if "content of Home." in task else "Other"
+        return mockup_reply([name], A if "consistency-repair" in task else B)
+    with patch.object(refactor, "turn", side_effect=reply) as turns:
+        refactor.drive(w)
+    saved = ui_improve.load(w.repo.name, w.rid)
+    item = saved["candidates"]["items"][-1]
+    assert saved["state"] == "done" and turns.call_count == 4
+    assert item["consistency"]["repaired"] and item["consistency"]["ok"]
+    assert ui_mockups.read_mockups(item) == {"Home": A, "Other": A}
+
+
+def test_cancellation_wins_over_turn_error(tmp_path, monkeypatch):
+    w, _ = setup_run(tmp_path, monkeypatch)
+    run = compose.compose(w.rid, compose.ComposeRequest(system=1, screens={"Home": 1, "Other": 2}))
+    def interrupted(*args, **kwargs):
+        w.halt.set()
+        raise RuntimeError("disconnected")
+    with patch.object(refactor, "turn", side_effect=interrupted), pytest.raises(refactor.Stop) as error:
+        compose.build_compose(w, run, run["candidates"]["items"][-1])
+    assert error.value.reason == "cancelled"
+
+
+def test_fixed_window_cannot_supply_shared_shell(tmp_path, monkeypatch):
+    w, run = setup_run(tmp_path, monkeypatch, ["Dialog", "Home"])
+    run["screens"][0]["size"] = [400, 300]
+    item = run["candidates"]["items"][0]
+    item["consistency"] = {"anchor": "Dialog"}
+    Path(item["mockups"]["Dialog"]).write_text(B, encoding="utf-8")
+    for view in item["views"].values():
+        for width in view["shots"]:
+            view["shots"][width] = str(tmp_path / "shot.png")
+    (tmp_path / "shot.png").write_bytes(b"image")
+    ui_improve.update(w.repo.name, w.rid, screens=run["screens"], candidates=run["candidates"])
+    with pytest.raises(HTTPException) as error:
+        compose.sync_system(w.rid, 1, compose.SyncSystemRequest(anchor_screen="Dialog"))
+    assert error.value.status_code == 400
+    contract = Path(ui_adopt.adopted_mockups(w.repo, run, item)[-1])
+    system = json.loads(contract.read_text(encoding="utf-8"))
+    assert system["anchor"] == "Home" and "nav" in system["shell"]
+
+
+def test_phone_missing_top_navigation():
+    views = {name: {"fingerprint": {"375": {"shell": dict(nav_layout=layout, has_bottom_nav=False)}}}
+             for name, layout in (("Home", "top-bar"), ("Other", "none"))}
+    issue, = ui_consistency.audit([{"name": n} for n in views], views)["issues"]
+    assert issue["kind"] == "shell" and issue["severity"] == "critical" and issue["width"] == 375
 
 
 def test_core_tokens_ignore_case_but_detect_missing_keys():
@@ -137,6 +214,12 @@ def test_phone_bottom_navigation_after_breadcrumb():
             page.set_content(html)
             shell = ui_consistency.fingerprint(page, html)["shell"]
             assert shell["has_bottom_nav"] and shell["nav_items"] == ["orders"]
+            page.set_viewport_size({"width": 1920, "height": 1080})
+            html = ('<nav data-ui-shell="nav" style="width:180px;height:100vh"><button>Orders</button></nav>'
+                    '<nav style="position:fixed;bottom:0"><button>Next</button></nav>')
+            page.set_content(html)
+            shell = ui_consistency.fingerprint(page, html)["shell"]
+            assert shell["nav_layout"] == "left-sidebar" and shell["nav_items"] == ["orders"]
         finally:
             page.close()
     ui_browser.run(check)

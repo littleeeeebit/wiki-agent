@@ -174,7 +174,44 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
             parent.absorb(w)
 
 
-def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None) -> dict:
+@contextlib.contextmanager
+def _loaded(browser, screen, html_file, vw, vh):
+    page = browser.new_page(viewport={"width": vw, "height": vh})
+    try:
+        page.route("http://**", lambda r: r.abort())
+        page.route("https://**", lambda r: r.abort())
+        def load():
+            page.goto(html_file.resolve().as_uri(), wait_until="load", timeout=5000)
+            page.evaluate("() => Promise.race([document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))), new Promise(r => setTimeout(r, 1000))])")
+        load()
+        # Host-populated mockups already carry their state; only call a host function when present.
+        ready = screen.get("ready", "")
+        functions = re.findall(r"window\.([\w$]+)\s*\(", ready)
+        if functions and all(page.evaluate("k => typeof window[k] === 'function'", f) for f in functions):
+            with contextlib.suppress(Exception):
+                page.evaluate("async () => {" + ready + "}")
+        yield page, load
+    finally:
+        page.close()
+
+
+def measure_reference(w, screen, path, widths):
+    from . import ui_browser
+
+    html = path.read_text(encoding="utf-8")
+    def measure(browser):
+        fingerprints = {}
+        for width in widths:
+            if w.halt.is_set():
+                raise refactor.Stop("cancelled")
+            with _loaded(browser, screen, path, *ui_improve.viewport(screen, width)) as (page, _):
+                fingerprints[str(width)] = ui_consistency.fingerprint(page, html)
+        return {"fingerprint": fingerprints}
+    return ui_browser.run(measure)
+
+
+def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None,
+                  reference_view: dict | None = None) -> dict:
     from . import ui_browser, ui_candidates as c
 
     all_screens = c.screens_of(run)
@@ -198,20 +235,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         raise refactor.Stop("cancelled")
                     w.phase = f"mockup shoot {item['id']} {name} {width}"
                     vw, vh = ui_improve.viewport(screen, width)
-                    page = browser.new_page(viewport={"width": vw, "height": vh})
-                    try:
-                        page.route("http://**", lambda r: r.abort())
-                        page.route("https://**", lambda r: r.abort())
-                        def load():
-                            page.goto(html_file.resolve().as_uri(), wait_until="load", timeout=5000)
-                            page.evaluate("() => Promise.race([document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))), new Promise(r => setTimeout(r, 1000))])")
-                        load()
-                        # Host-populated mockups already carry their state; only call a host function when present.
-                        ready = screen.get("ready", "")
-                        functions = re.findall(r"window\.([\w$]+)\s*\(", ready)
-                        if functions and all(page.evaluate("k => typeof window[k] === 'function'", f) for f in functions):
-                            with contextlib.suppress(Exception):
-                                page.evaluate("async () => {" + ready + "}")
+                    with _loaded(browser, screen, html_file, vw, vh) as (page, load):
                         record = page.evaluate(ui_improve.KEPT)
                         scroll_h = page.evaluate("document.documentElement.scrollHeight")
                         wide = page.evaluate("document.documentElement.scrollWidth") > vw
@@ -227,8 +251,6 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         records[str(width)], shots[str(width)] = record, str(picture)
                         if wide:
                             findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
-                    finally:
-                        page.close()
                 if screen.get("size"):
                     records["375"], shots["375"] = records["1920"], shots["1920"]
                 view = {"fingerprint": fingerprints, "mockup": str(html_file), "shots": shots, "findings": findings,
@@ -242,7 +264,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
     ui_browser.run(capture)
     top = each[all_screens[0]["name"]]
     anchor = item.get("sync_anchor") or (item.get("consistency") or {}).get("anchor")
-    return {"consistency": ui_consistency.audit(all_screens, each, anchor),
+    return {"consistency": ui_consistency.audit(all_screens, each, anchor, reference_view),
             "mockups": item["mockups"], "views": each, "shots": top["shots"], "findings": top["findings"],
             "kept": top["kept"], "files": [], "structural": []}
 
@@ -259,8 +281,9 @@ def write_mockups(run: dict, html: dict[str, str], folder: Path) -> dict[str, st
     return paths
 
 
-def captured_round(w, run: dict, item: dict, folder: Path, targets: list[dict] | None = None) -> tuple[dict, dict]:
-    done = shoot_mockups(w, run, item, folder, targets)
+def captured_round(w, run: dict, item: dict, folder: Path, targets: list[dict] | None = None,
+                   reference_view: dict | None = None) -> tuple[dict, dict]:
+    done = shoot_mockups(w, run, item, folder, targets, reference_view)
     # Untouched screens retain their screenshots and boxes; HTML is snapshotted for every round.
     for name, view in done["views"].items():
         done["views"][name] = {**view, "mockup": item["mockups"][name]}
@@ -343,7 +366,7 @@ def built(w, run: dict) -> dict:
                 if not item.get("mockups"):
                     ui_improve.dropped(w.repo, path)
 
-    queued = [i for i in pending if i["state"] == "queued"]
+    queued = [i for i in pending if i["state"] == "queued" and i.get("preset") != "compose"]
     if queued:
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(build, item) for item in queued]
@@ -354,7 +377,7 @@ def built(w, run: dict) -> dict:
                 w.cancel()
                 raise
     for item in pending:
-        if item["state"] != "queued":
+        if item not in queued:
             build(item)
     return ui_improve.load(w.repo.name, w.rid)
 

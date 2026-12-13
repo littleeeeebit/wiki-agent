@@ -222,6 +222,12 @@ def main():
                                 '<button id="deep" style="position:absolute;top:1800px;left:100px">Deep action</button>'
                                 '</body></html>', headers={"Content-Security-Policy": "sandbox allow-scripts; "
                                 "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'"})
+        if path.endswith("/candidates/3/drop"):
+            candidates["items"][2]["state"] = "dropped"
+            return run
+        if path.endswith("/candidates/1/sync-system"):
+            requests.append(("sync-system", await request.json()))
+            return run
         if path.endswith("/candidates/compose"):
             requests.append(("compose", await request.json()))
             return run
@@ -408,6 +414,19 @@ def main():
         load()
         expect(page.get_by_role("button", name="전체 A", exact=True)).to_be_visible()
         page.get_by_role("tab", name="Settings · A", exact=True).click()
+        customize = page.get_by_role("button", name="A + B 맞춤 조합", exact=True)
+        customize.click()
+        note = page.get_by_placeholder("헤더와 필터는 A, 본문 카드 배치는 B")
+        note.fill("Keep the filter")
+        page.get_by_role("tab", name="Library · A", exact=True).click()
+        summary = page.get_by_text("작성된 메모 · Settings", exact=True)
+        expect(summary).to_be_visible()
+        page.get_by_role("button", name="전체 A", exact=True).click()
+        customize.click()
+        expect(summary).to_have_count(0)
+        page.get_by_role("tab", name="Settings · A", exact=True).click()
+        expect(note).to_have_value("")
+        customize.click()
         page.get_by_role("button", name="B 선택", exact=True).click()
         page.get_by_role("tab", name="Library · A", exact=True).click()
         expect(page.get_by_role("tab", name="Settings · B", exact=True)).to_be_visible()
@@ -415,6 +434,18 @@ def main():
         with page.expect_response("**/candidates/compose"):
             submit.click()
         assert requests[-1] == ("compose", {"screens": {"Library": 1, "Settings": 2}, "system": 1})
+        candidates.update(focus=1)
+        run["screens"][1]["size"] = [400, 300]
+        load()
+        alert = page.get_by_role("alert").filter(has_text="화면 일관성")
+        expect(alert).to_contain_text("Settings · 375px · shell · bottom-nav")
+        page.get_by_role("tab", name="Settings", exact=True).click()
+        expect(alert.get_by_role("button")).to_have_count(0)
+        page.get_by_role("tab", name="Library", exact=True).click()
+        with page.expect_response("**/candidates/1/sync-system"):
+            alert.get_by_role("button", name="이 화면(Library) 스타일·셸을 나머지 화면에도 맞추기").click()
+        assert requests[-1] == ("sync-system", {"anchor_screen": "Library"})
+        candidates.update(focus=None)
         run.update(screens=[screen])
         candidates.update(screens=["Library"])
         load()
@@ -424,6 +455,20 @@ def main():
         with page.expect_response("**/candidates/compose"):
             submit.click()
         assert requests[-1] == ("compose", {"screens": {"Library": 2}, "system": 1, "notes": {}})
+        candidates.update(screens=["Library", "Settings"], items=[
+            {**first, "commit": "legacy", "views": {}}, {**first, "id": 2}, {**first, "id": 3}])
+        run.update(screens=[screen, {**screen, "name": "Settings"}])
+        load()
+        expect(page.get_by_role("tab", name="Library · B", exact=True)).to_be_visible()
+        page.get_by_role("button", name="C 선택", exact=True).click()
+        page.get_by_role("button", name="B + C 맞춤 조합", exact=True).click()
+        expect(note).to_be_visible()
+        with page.expect_response("**/candidates/3/drop"):
+            page.get_by_role("button", name="버리기", exact=True).last.click()
+        expect(page.get_by_role("tab", name="Library · B", exact=True)).to_be_visible()
+        expect(note).to_have_count(0)
+        expect(submit).to_have_count(0)
+        page.close()
         browser.close()
     assert not errors, errors
     print(f"PASS: {len(chr(10).join(problems))}-character output, compare/refine/live/stopped/preview, "

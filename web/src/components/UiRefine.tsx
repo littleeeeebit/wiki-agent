@@ -123,11 +123,12 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
   return <>
     {item.composition && <div className="text-sm font-medium">조합 · {letter(item.composition.system)} 기준
       {Object.entries(item.composition.screens).map(([name, id]) => <span key={name}> · {t(name)}({letter(id)})</span>)}</div>}
-    {many && !!(round ?? item).consistency?.issues.length && <section role="alert" className="space-y-2 rounded-lg border border-wait/50 bg-wait/10 p-3">
+    {!!shown.consistency?.issues.length && <section role="alert" className="space-y-2 rounded-lg border border-wait/50 bg-wait/10 p-3">
       <strong>화면 일관성 · {(round ?? item).consistency?.repaired ? '자동 교정 1회 후 남은 차이' : '화면별 차이'}</strong>
       <ul>{(round ?? item).consistency?.issues.map((x, i) => <li key={i} className="break-words">
         {x.severity === 'critical' ? '치명적' : '경고'} · {t(x.screen)} · {x.width}px · {x.kind} · {x.detail}</li>)}</ul>
-      {open && !round && !item.variants && <Btn disabled={working} onClick={() => act('sync-system', { anchor_screen: screen.name })}>
+      {many && (!screen.size || screens.every((s) => s.size)) && open && !round && !item.variants &&
+        <Btn disabled={working} onClick={() => act('sync-system', { anchor_screen: screen.name })}>
         이 화면({t(screen.name)}) 스타일·셸을 나머지 화면에도 맞추기</Btn>}
     </section>}
     <div className="flex flex-wrap items-center gap-2">

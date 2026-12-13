@@ -135,7 +135,8 @@ def adopted_mockups(repo: Path, run: dict, item: dict) -> list[str]:
             shutil.copyfile(src, dst)
             out.append(str(dst))
     report = item.get("consistency") or {}
-    anchor = report.get("anchor") or next((s["name"] for s in screens if not s.get("size")), screens[0]["name"])
+    eligible = [s["name"] for s in screens if not s.get("size")] or [s["name"] for s in screens]
+    anchor = report.get("anchor") if report.get("anchor") in eligible else eligible[0]
     html = (item.get("mockups") or {}).get(anchor) or views[anchor]["mockup"]
     contract = ui_consistency.extract_system_contract(Path(html).read_text(encoding="utf-8"))
     system = folder / "design-system.json"
