@@ -20,7 +20,9 @@ Every message is Korean: the owner reads them on the cards.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agent import cli_command
+from common import layout
 
 from . import channels, mobile, update
 from .channels import WIKI
@@ -197,6 +200,51 @@ def local(request: Request) -> None:
         raise HTTPException(403, "메인 확인은 PC 에서만 합니다")
 
 
+_fallback = {}
+_fallback_lock = threading.Lock()
+
+
+def checkout_state(main: Path) -> tuple[str, str]:
+    try:
+        checkout = layout(main)
+        if not checkout or checkout[0] != main:
+            raise ValueError
+        _, gitdir, common, _ = checkout
+        oid = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+        branch = ""
+        if oid.startswith("ref: refs/heads/"):
+            ref = oid[5:]
+            branch = ref[11:]
+            if ".." in branch or any(c in branch for c in "\\:"):
+                raise ValueError
+            try:
+                oid = (common / ref).read_text(encoding="utf-8").strip()
+            except FileNotFoundError:
+                with (common / "packed-refs").open(encoding="utf-8") as packed:
+                    for line in packed:
+                        if line.startswith(("#", "^")):
+                            continue
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[1] == ref:
+                            oid = parts[0]
+                            break
+        if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
+            return oid[:8], branch
+    except (OSError, RuntimeError, ValueError):
+        pass
+    # Coalesce concurrent requests even when Git itself times out.
+    with _fallback_lock:
+        expires, result = _fallback.get(main, (0, ("", "")))
+        if time.monotonic() >= expires:
+            try:
+                result = (git(main, "rev-parse", "--short=8", "HEAD", timeout=10).stdout.strip(),
+                          git(main, "branch", "--show-current", timeout=10).stdout.strip())
+            except (OSError, subprocess.SubprocessError):
+                result = ("", "")
+            _fallback[main] = time.monotonic() + 30, result
+        return result
+
+
 @router.get("/api/verify/main")
 def main_state() -> dict:
     """The main app's request and trial; read from the maintenance app, where main stands too."""
@@ -206,8 +254,7 @@ def main_state() -> dict:
     main = main_of(WIKI)
     if main is None:
         return {"maintenance": True, "main": None}
-    head = git(main, "rev-parse", "--short=8", "HEAD", timeout=10).stdout.strip()
-    branch = git(main, "branch", "--show-current", timeout=10).stdout.strip()
+    head, branch = checkout_state(main)
     return {"maintenance": True, "main": {"head": head, "branch": branch, **state(main)}}
 
 

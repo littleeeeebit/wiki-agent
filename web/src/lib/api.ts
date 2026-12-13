@@ -607,7 +607,7 @@ export type Spec = TaskIdentity & {
     kind?: Intake }
   state: string
   /** Why a `멈춤` stopped: one of the stage 4 plan's table. */
-  stopped: { reason: string; detail: string } | null
+  stopped: { reason: string; detail: string; retry_at?: number | null } | null
   /** Research owed before another fix of a recurring finding, by issue id (reliability PR 8). */
   recovery?: Record<string, Recovery>
   worktree: string | null

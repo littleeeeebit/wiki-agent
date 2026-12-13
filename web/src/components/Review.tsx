@@ -133,6 +133,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
   }
 
   const reason = spec.stopped?.reason ?? ''
+  const ciScheduled = spec.state === '멈춤' && reason === 'CI 검증 대기' && spec.stopped?.retry_at != null
   const recovering = reason === RECOVERY ? Object.values(spec.recovery ?? {}).find((r) => STOPPED.includes(r.phase)) : undefined
   const needsLimits = !!recovering && ['limits', 'budget', 'deadline'].includes(recovering.phase)
   const needsRuling = recovering?.phase === 'exhausted'
@@ -161,10 +162,10 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
             {working === 'review' ? '…' : rounds.length ? '다음 리뷰 라운드' : '리뷰 시작'}
           </Btn>
         )}
-        {LOOPING.test(spec.state) && (
+        {(LOOPING.test(spec.state) || ciScheduled) && (
           <Btn tone="danger" className="ml-auto" disabled={!!working} onClick={() => act('halt', () => api.haltSpec(spec.id, spec.repo))}
-            title="이 루프를 멈춘다. [계속] 으로 잇는다">
-            멈춤
+            title={ciScheduled ? '예약된 CI 자동 재개를 취소한다. 대기 중인 머지 요청도 취소된다' : '이 루프를 멈춘다. [계속] 으로 잇는다'}>
+            {ciScheduled ? 'CI 자동 재개 취소' : '멈춤'}
           </Btn>
         )}
       </div>
