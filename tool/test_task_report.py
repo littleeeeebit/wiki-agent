@@ -64,7 +64,7 @@ def test_a_queued_order_is_a_persons_turn(repo):
     seen = []
     with patch.dict(work._queued, {str(repo): work.Order(path=str(repo), text="Explain")}), \
          patch.object(work, "ChatSession", Worker), \
-         patch.object(work, "begin", side_effect=lambda path, chat, text, release, run: seen.append(run) or release()):
+         patch.object(work, "begin", side_effect=lambda path, chat, text, release, run, *, uploads=None: seen.append(run) or release()):
         work.dispatch(repo, work.Run(Worker(repo)))
     assert [r.person for r in seen] == [True]
     work.close_all()

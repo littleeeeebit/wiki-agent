@@ -94,15 +94,16 @@ def manifest(path):
 @router.post("/api/attachments/{cid}")
 async def upload(cid: str, request: Request):
     from . import query
-    return await receive(request, lambda form: (home(query.current_repo(), cid), cid))
+    repo = query.current_repo()
+    return await receive(request, lambda form: (home(repo, cid), cid))
 
 
 @router.post("/api/work/attachments")
 async def upload_work(request: Request):
     from . import work
+    repo = work.current_repo()
 
     def target(form):
-        repo = work.current_repo()
         root = work_home(repo, work.ours(form.get("path"), repo))
         return root, "work-" + root.name
 
