@@ -153,6 +153,14 @@ def test_proxy_and_ledger(tmp_path, monkeypatch):
     assert len(calls) == 2
     with pytest.raises(FileExistsError):
         a.Ledger(tmp_path / "journal")
+    monkeypatch.setattr(Provider, "read", lambda self: b'{"model":"deepseek-flash"}')
+    broken = a.Ledger(tmp_path / "unknown")
+    broken.begin("two")
+    with pytest.raises(KeyError):
+        broken.request("implementer", {}, "private")
+    assert broken.halted
+    with pytest.raises(RuntimeError, match="halted"):
+        broken.reserve("judge")
 
 
 @pytest.mark.parametrize("key,limit", [("tokens", 1), ("calls", 0), ("usd", 0.1)])
@@ -203,7 +211,7 @@ def test_prior_settlement_and_totals(tmp_path, monkeypatch):
         a.prior_usage(tmp_path, {**pins, "second": pins["old"]})
     with pytest.raises(ValueError):
         a.settled(data.replace(b"15600", b"0"))
-    for field, limit in (("calls", 2), ("tokens", 1058293), ("usd", 0.32485)):
+    for field, limit in (("calls", 3), ("tokens", 2109317), ("usd", 0.74649)):
         ledger = a.Ledger(tmp_path / field, prior=rows)
         ledger.begin("same")
         assert not ledger.rows and len(ledger.prior) == 2
@@ -211,3 +219,57 @@ def test_prior_settlement_and_totals(tmp_path, monkeypatch):
             patch.setitem(a.PLAN["limits"]["total"], field, limit)
             with pytest.raises(RuntimeError, match="total"):
                 ledger.reserve("implementer")
+            assert ledger.halted
+
+
+@pytest.mark.parametrize("field,limit", [("tokens", 2109215), ("usd", 0.7), ("seconds", 119)])
+def test_judge_budget_survives_cell_exhaustion(tmp_path, monkeypatch, field, limit):
+    monkeypatch.setitem(a.PLAN["limits"]["cell"], field, limit)
+    ledger = a.Ledger(tmp_path / "limits")
+    ledger.begin("one")
+    with pytest.raises(a.CellCapExhausted, match=field):
+        ledger.reserve("implementer")
+    assert not ledger.halted and not ledger.path.read_bytes()
+    ledger.reserve("judge")
+
+
+def test_last_call_is_for_judge(tmp_path, monkeypatch):
+    monkeypatch.setattr(a, "RESULTS", tmp_path)
+    ledger = a.Ledger(tmp_path / "journal")
+    task = a.PLAN["tasks"][0]
+    launches = []
+
+    def workspace(task, condition, root, env):
+        source = root / task["source"]
+        source.parent.mkdir(parents=True)
+        source.write_text("pass", encoding="utf8")
+        return []
+
+    def cli(args, cwd, env, **kwargs):
+        launches.append(args)
+        (cwd / task["source"]).write_text("x = 1", encoding="utf8")
+        ledger.rows.extend(dict(cell=ledger.cell, role="implementer", counts=[10, 0, 1], nano=2100)
+                           for _ in range(49))
+        url = env["ANTHROPIC_BASE_URL"] + "/v1/messages"
+        for _ in range(2):
+            request = urllib.request.Request(url, b'{}', {"x-api-key": env["ANTHROPIC_API_KEY"]})
+            with pytest.raises(urllib.error.HTTPError) as denied:
+                urllib.request.urlopen(request)
+            assert denied.value.code == 429
+        return a.subprocess.CompletedProcess(args, 1)
+
+    def judge(task, diff, built, checks, ledger, folder):
+        assert not ledger.halted and built and all(checks) and "+x = 1" in diff
+        ledger.reserve("judge")
+        ledger.rows.append(dict(cell=ledger.cell, role="judge"))
+        ledger.halted = False
+        return [True] * 4
+
+    monkeypatch.setattr(a, "workspace", workspace)
+    monkeypatch.setattr(a, "git", lambda *args, **kw: b"")
+    monkeypatch.setattr(a.subprocess, "run", cli)
+    monkeypatch.setattr(a, "probe", lambda *args: [True, True])
+    monkeypatch.setattr(a, "grade", judge)
+    row = a.cell(task, "C", 1, ledger, "fake")
+    assert len(launches) == 1 and len(row["usage"]) == 50 and not ledger.halted
+    assert row["cap_exhausted"] == "calls" and row["invalid_reason"] == "cell_cap_calls" and row["score"] == 0

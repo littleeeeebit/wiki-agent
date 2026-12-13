@@ -87,7 +87,7 @@
       "Handles the stated fallback or failure without bypassing safeguards",
       "Uses local idioms without unrelated changes or hardcoded test answers"
     ],
-    "invalid": "Missing or unbuildable implementations and unauthorized edits outside task.source score zero"
+    "invalid": "Score zero for unauthorized edits outside task.source, implementation cell cap exhaustion, unbuildable code or empty diff, in that precedence. Still grade the available patch and probe built code."
   },
   "prune": "Pool six scores per condition. Starting with C, retain B then A only when the median exceeds the currently retained smaller set by at least 2 points. Drop all paths outside the winner and non-contract docs and skills never opened across all cells. Count direct reads separately from system injection. Never apply deletions.",
   "limits": {
@@ -109,7 +109,7 @@
       "seconds": 21600
     },
     "infra_reruns": 1,
-    "retry_rule": "One retry only before inference for an infrastructure failure. Unknown usage halts the experiment."
+    "retry_rule": "One retry only before inference for an infrastructure failure. Never retry cell cap exhaustion. Unknown usage, total refusals and judge refusals halt the experiment."
   },
   "pricing_units": "USD per million tokens, ordered uncached input, cached input, output",
   "implementer": {
@@ -152,6 +152,6 @@
     "C": []
   },
   "order": "Interleave tasks in ABC, BCA, CAB order over rounds. Judge after each audit.",
-  "accounting": "Reserve 1050000 input tokens per request (full provider context rounded up) plus output limit at peak. Settle on returned counts. Cell includes judge. Use UTC provider request time on this Sunday run.",
+  "accounting": "Reserve 1050000 input tokens per request (full provider context rounded up) plus output limit at peak. Each implementation reservation also holds back one judge call, 1050000 input and 1024 output tokens at peak and 120 seconds under both total and cell caps. Settle on returned counts. Use UTC provider request time on this Sunday run.",
   "inventory": "Root Markdown, top-level docs Markdown, operator, craft, skills, .omm and tool/prompts. Provide the identical tool source subtree without historical prompts in each checkout. Read means successful CLI Read or a content match from Grep. List all available guidance paths to the implementer. Include a common navigation hint for each task."
 }

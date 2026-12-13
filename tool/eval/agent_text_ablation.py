@@ -26,8 +26,9 @@ DIR = ROOT / "eval/agent-text"
 PRIOR_LEDGERS = {
     "eval/agent-text/results/ledger.jsonl": "51409cbd03c0768c5d4d419d263437f438bd885ec41a5de5163ca8da6348e911",
     "eval/agent-text/results/run-2/ledger.jsonl": "1bee686b39cbf1b22748ce2a5ed819f3248026f124052b18f3ffd501260eaf14",
+    "eval/agent-text/results/run-3/ledger.jsonl": "6ac8007afd51d9764c6e4d20149e44b6ebde619a48bf8b6aee0ef9124652eb15",
 }
-RESULTS = DIR / "results/run-3"
+RESULTS = DIR / "results/run-4"
 PLAN = json.loads((DIR / "ablation.json").read_bytes())
 
 
@@ -177,6 +178,10 @@ def prior_usage(root, pins):
     return rows
 
 
+class CellCapExhausted(Exception):
+    """Nothing sent. The judge still owns its allowance."""
+
+
 class Ledger:
     """One serial HTTPServer, then one judge. An unfinished journal cannot be reopened."""
 
@@ -190,6 +195,7 @@ class Ledger:
 
     def begin(self, cell):
         self.cell = cell
+        self.cap_exhausted = None
         self.deadline = min(self.end, time.monotonic() + PLAN["limits"]["cell"]["seconds"])
 
     def remaining(self):
@@ -208,9 +214,15 @@ class Ledger:
         if self.halted:
             raise RuntimeError("Ledger halted")
         self.halted = True
-        self.remaining()
         counts = [1050000, 0, PLAN[role]["output"]]
         price = nano(role, counts, "peak")
+        tokens, calls, seconds = sum(counts), 1, 0
+        if role == "implementer":
+            hold = [1050000, 0, PLAN["judge"]["output"]]
+            price += nano("judge", hold, "peak")
+            tokens += sum(hold)
+            calls += PLAN["limits"]["judge"]["calls"]
+            seconds = PLAN["limits"]["judge"]["seconds"]
         cell = [r for r in self.rows if r["cell"] == self.cell]
         groups = {"total": self.prior + self.rows, "cell": cell}
         if role == "judge":
@@ -218,10 +230,24 @@ class Ledger:
         for key, rows in groups.items():
             cap = PLAN["limits"][key]
             cost = sum(r["nano"] for r in rows) + price
-            if (len(rows) + 1 > cap["calls"] or sum(sum(r["counts"]) for r in rows) + sum(counts) > cap["tokens"]
-                    or cost > cap.get("usd", 60) * 10**9 or key == "total" and cost >= 60 * 10**9):
-                raise RuntimeError("Reservation refused for " + key)
-        self.record(dict(cell=self.cell, role=role, reserved=counts, nano=price))
+            deadline = self.end if key == "total" else self.deadline
+            if len(rows) + calls > cap["calls"]:
+                reason = "calls"
+            elif sum(sum(r["counts"]) for r in rows) + tokens > cap["tokens"]:
+                reason = "tokens"
+            elif cost > cap.get("usd", 60) * 10**9 or key == "total" and cost >= 60 * 10**9:
+                reason = "usd"
+            elif deadline - time.monotonic() <= seconds:
+                reason = "seconds"
+            else:
+                continue
+            if key == "cell" and role == "implementer":
+                self.halted = False
+                raise CellCapExhausted(reason)
+            if reason == "seconds":
+                raise TimeoutError("Reservation timed out for " + key)
+            raise RuntimeError("Reservation refused for " + key + " " + reason)
+        self.record(dict(cell=self.cell, role=role, reserved=counts, nano=nano(role, counts, "peak")))
 
     def request(self, role, payload, key):
         judge = role == "judge"
@@ -273,6 +299,8 @@ def proxy(ledger, key, system, folder):
             if (self.path.split("?")[0] != "/v1/messages"
                     or not secrets.compare_digest(self.headers.get("x-api-key", ""), token)):
                 return self.send_error(403)
+            if ledger.cap_exhausted:
+                return self.send_error(429)
             try:
                 size = int(self.headers["Content-Length"])
                 if not 0 < size <= 4000000:
@@ -287,6 +315,9 @@ def proxy(ledger, key, system, folder):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            except CellCapExhausted as exc:
+                ledger.cap_exhausted = str(exc)
+                self.send_error(429)
             except Exception as exc:
                 ledger.halted = True
                 errors.append(exc)
@@ -396,21 +427,29 @@ def implement(task, condition, root, folder, ledger, key, env):
     for attempt in range(1 + PLAN["limits"]["infra_reruns"]):
         log = folder / f"session-{attempt}.jsonl"
         with proxy(ledger, key, system, folder) as route, log.open("wb") as out, log.with_suffix(".err").open("wb") as err:
-            proc = subprocess.run(args, cwd=root, env=dict(env, **route, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-                                                          CLAUDE_CODE_MAX_RETRIES="0"),
-                                  stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=ledger.remaining())
+            hold = PLAN["limits"]["judge"]["seconds"]
+            try:
+                proc = subprocess.run(args, cwd=root, env=dict(env, **route, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+                                                              CLAUDE_CODE_MAX_RETRIES="0"),
+                                      stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=ledger.remaining() - hold)
+            except subprocess.TimeoutExpired:
+                if ledger.halted or ledger.end - time.monotonic() <= hold:
+                    ledger.halted = True
+                    raise
+                ledger.cap_exhausted = ledger.cap_exhausted or "seconds"
 
         if ledger.halted:
             raise RuntimeError("Incomplete provider accounting")
-        if any(r["cell"] == ledger.cell for r in ledger.rows):
+        if ledger.cap_exhausted or any(r["cell"] == ledger.cell for r in ledger.rows):
             break
         if attempt or b'"assistant"' in log.read_bytes():
             raise RuntimeError(f"CLI unavailable, see {log}")
     transcript = log.read_text(encoding="utf8")
     evidence = audit(transcript, root, paths, injected, task)
-    final = json.loads(transcript.splitlines()[-1])
-    if proc.returncode or final.get("type") != "result" or final.get("is_error"):
-        raise RuntimeError("CLI failure, see " + str(log))
+    if not ledger.cap_exhausted:
+        final = json.loads(transcript.splitlines()[-1])
+        if proc.returncode or final.get("type") != "result" or final.get("is_error"):
+            raise RuntimeError("CLI failure, see " + str(log))
     changes = git("status", "--porcelain", "-z", "-uall", cwd=root, env=env).decode().split("\0")
     changed = {line[3:] for line in changes if line and line[3:] != task["source"]}
     evidence["unauthorized_edits"] = sorted(changed.union(evidence["unauthorized_edits"]))
@@ -452,11 +491,12 @@ def cell(task, condition, rep, ledger, key):
     votes = grade(task, diff, built, checks, ledger, folder)
     rubric = PLAN["rubric"]
     reason = ("unauthorized_edit" if audit_row["unauthorized_edits"] else
+              "cell_cap_" + ledger.cap_exhausted if ledger.cap_exhausted else
               "unbuildable" if not built else "empty_diff" if not diff else None)
     score = (sum(votes) * rubric["judge_each"] + checks[0] * rubric["hidden"] + checks[1] * rubric["stress"]
              if reason is None else 0)
     row = dict(task=task["id"], condition=condition, rep=rep, probes=checks, votes=votes, score=score, invalid_reason=reason,
-               usage=[r for r in ledger.rows if r["cell"] == folder.name], **audit_row)
+               cap_exhausted=ledger.cap_exhausted, usage=[r for r in ledger.rows if r["cell"] == folder.name], **audit_row)
     write(folder / "result.json", row)
     print(task["id"], condition, rep, score, flush=True)
     return row
