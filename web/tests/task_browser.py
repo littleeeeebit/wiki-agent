@@ -17,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 import uvicorn
 from browser_fixture import start
 from task_models import check_task_models
+import task_attachments
 
 from mobile_browser import ROOT, app, fixture, mobile
 from main import architecture, loop, work
@@ -31,11 +32,7 @@ def main():
     fake = FastAPI()
     fake.middleware("http")(app.only_this_screen)
     fake.include_router(mobile.router)
-    citations = []
-    pictures = []
-    translations = []
-    say_requests = []
-    conversation_records = {}
+    citations, pictures, translations, say_requests, conversation_records = [], [], [], [], {}
     translation_mode = "full"
     deleted = False
     compacting = False
@@ -48,16 +45,13 @@ def main():
     worktrees_open = threading.Event()
     worktrees_open.set()
     rows_override = specs_override = None
-    fast_requests = []
-    screen_errors = []
+    fast_requests, screen_errors = [], []
     fast_models = [("opus", True), ("opus[1m]", True), ("claude-opus-4-8", True),
                    ("claude-opus-5", True), ("claude-opus-5-5", True),
                    ("claude-opus-5-5-20261001[1m]", True), ("claude-opus-4-6", False),
                    ("claude-opus-4-7", False), ("claude-opus-5-9", False),
                    ("sonnet", False), ("codex:fixture-fast", True), ("codex:fixture-standard", False)]
-    architecture_revision = 1
-    architecture_installed = False
-    architecture_adds = []
+    architecture_revision, architecture_installed, architecture_adds = 1, False, []
     architecture_nodes = architecture.read_existing(ROOT)["nodes"]
     suite_fault = False
     suite_rows = [{"id": f"suite-{kind}", "kind": kind, "target": "fixture-task" if kind != "query" else "wiki",
@@ -73,6 +67,7 @@ def main():
             "worktree": "fixture-task", "workspace_mode": "branch", "branch": "fixture",
             "grounds": {"pages": [], "files": [], "rules": []}, "decisions": [], "history": [],
             "source": {"plan": None}, "missing": []}
+    spec["attachments"] = [task_attachments.sample("docs/a.md")]
     spec["report"] = [{"item": "git --version", "pass": True}]
     review_header = "Round 1 · PR #7 · abcdef0"
     suite_rows[1]["text"] = (review_header + "\n\n[P1] ui/Answer.svelte:29 — Synthetic finding"
@@ -80,7 +75,7 @@ def main():
                             "\n\n[P1] ui/a#b.svelte:2 — Hash filename"
                             "\n\n```\nui/Answer.svelte:29\n```\n\n```finding-meta\n[]\n```")
 
-    @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
+    @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
     async def api(path: str, request: Request):
         nonlocal deleted, architecture_installed, translation_mode
         if path == "switch":
@@ -112,6 +107,10 @@ def main():
             return {"texts": [mapping.get(text, text) for text in data["texts"]], "statuses": ["translated"] * len(data["texts"])}
         if path.startswith("log/") and path.split("/")[1] in conversation_records:
             return [] if request.query_params.get("legacy") == "true" else conversation_records[path.split("/")[1]]
+        if path.startswith("attachments/"):
+            if request.method == "DELETE":
+                return {"ok": request.headers.get("x-project") == "fixture"}
+            return task_attachments.sample((await request.form())["paths"])
         if path == "log/next":
             return [{"role": "assistant", "text": "Synthetic specification", "blocks": [{"name": "spec", "id": spec["id"]}]}]
         if request.method == "POST" and path.startswith("say/"):
@@ -119,7 +118,7 @@ def main():
             say_requests.append(focus)
             frames = [{"kind": "tool", "text": f"Synthetic interactive tool {focus}", "seq": 0},
                       {"kind": "done", "text": f"Synthetic interactive answer {focus}", "seq": 1}]
-            conversation_records[focus] = [{"role": "user", "text": "Synthetic interactive question"},
+            conversation_records[focus] = [await task_attachments.user_row(request),
                                            {"role": "assistant", "text": frames[-1]["text"]}]
             async def interactive():
                 for frame in frames:
@@ -349,9 +348,7 @@ def main():
                         expect(focus_button).to_have_attribute("aria-pressed", "true")
                         probe.wait_for_timeout(100)
                         composer = probe.get_by_label("대화", exact=True).get_by_role("textbox", name="질문 또는 지시")
-                        composer.fill("Synthetic interactive question")
-                        composer.press("Enter")
-                        probe.wait_for_timeout(300)
+                        task_attachments.send(probe, composer, focus)
                         assert focus in say_requests, (focus, say_requests,
                             probe.get_by_label("대화", exact=True).inner_text()[:2000])
                         probe.get_by_text(f"Synthetic interactive answer {focus}", exact=True).wait_for()
@@ -684,6 +681,7 @@ def main():
             page.get_by_text("합성 검사가 통과한다", exact=False).wait_for()
             assert "Do not change stored data" in translations
             assert "git --version" not in translations, "Executable gate was sent for prose translation"
+            page.get_by_text("폴더 docs", exact=False).first.wait_for()
             page.get_by_text("· git --version", exact=True).wait_for()
             page.get_by_role("button", name="명세 수정", exact=True).click()
             assert page.get_by_role("textbox", name="목표", exact=True).input_value() == "Synthetic task requirements"

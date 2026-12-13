@@ -1223,10 +1223,11 @@ def test_guard_allows_granted_command_and_ask_but_denies_native_tools(tmp_path):
 def test_acp_prompt_streaming_images_permission_refusal_and_cancel(tmp_path):
     from agent.antigravity_acp import Session
 
-    img = tmp_path / "shot.png"
+    img, clip = tmp_path / "shot.png", tmp_path / "clip.wav"
     img.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+    clip.write_bytes(b"RIFF0000WAVE")
     records = [
-        {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": True}}}},
+        {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": True, "audio": True}}}},
         {"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1", "models": {
             "currentModelId": "gemini-4-neon-high", "availableModels": [{"modelId": "gemini-4-neon-high"}]}}},
         {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-1", "update": {
@@ -1241,17 +1242,16 @@ def test_acp_prompt_streaming_images_permission_refusal_and_cancel(tmp_path):
     session = Session([writer, io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in records)), io.BytesIO()])
     session.open(tmp_path, {}, "gemini-4-neon-high", images=True)
     updates = []
-    result = session.prompt("describe shot", images=(img,), on_update=updates.append)
+    result = session.prompt("describe shot", images=(img,), audio=(clip,), on_update=updates.append)
     assert result["stopReason"] == "end_turn" and result["usage"]["outputTokens"] == 5
     assert [u["content"]["text"] for u in updates] == ["Hello ", "world!"]
     sent = [json.loads(line) for line in writer.getvalue().splitlines()]
-    prompt_call = next(m for m in sent if m.get("method") == "session/prompt")
-    assert prompt_call["params"]["prompt"][0]["type"] == "image"
-    assert prompt_call["params"]["prompt"][0]["mimeType"] == "image/png"
-    assert prompt_call["params"]["prompt"][1] == {"type": "text", "text": "describe shot"}
+    audio, image, text = next(m for m in sent if m.get("method") == "session/prompt")["params"]["prompt"]
+    assert audio == {"type": "audio", "mimeType": "audio/wav", "data": "UklGRjAwMDBXQVZF"}
+    assert image["type"] == "image" and image["mimeType"] == "image/png"
+    assert text == {"type": "text", "text": "describe shot"}
     perm_reply = next(m for m in sent if m.get("id") == 99)
     assert perm_reply["result"] == {"outcome": {"outcome": "cancelled"}}
-    # Unsupported images must fail before sending session/prompt.
     session.images = False
     with pytest.raises(ValueError, match="이미지"):
         session.prompt("nope", images=(img,))

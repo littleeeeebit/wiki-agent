@@ -1,3 +1,4 @@
+import type { Attachment } from '@/lib/attachments'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Eraser } from 'lucide-react'
 import { Blocks } from '@/components/Blocks'
@@ -16,6 +17,7 @@ import type { Block, Channel, Ev, Kind, Options, Peek as PeekData, RunSummary, S
 import { cn } from '@/lib/utils'
 
 export type Msg = {
+  attachments?: Attachment[]
   role: 'user' | 'assistant' | 'result'
   text: string
   blocks?: Block[]
@@ -66,7 +68,7 @@ function onto(m: Msg, ev: Ev): Msg {
 }
 
 /** A recorded row as the screen shows it. */
-const toMsg = (r: Turn): Msg => ({ role: r.role, text: r.said ?? r.text, blocks: r.blocks,
+const toMsg = (r: Turn): Msg => ({ role: r.role, attachments: r.attachments, text: r.said ?? r.text, blocks: r.blocks,
   tools: [], source: r.source, error: r.error, verification: r.verification,
   ms: r.ms, cost: r.cost_usd, model: r.model, sessionId: r.session_id, tokens: r.tokens,
   simpleText: r.simple_text, simpleError: r.simple_error,
@@ -177,7 +179,7 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
   /** Put one run's events onto a new answer at the end of `cid`'s list.
    *  `attach`: the question is already on screen (a reattach), so no user row. */
   const follow = useCallback(
-    async (cid: string, stream: (onEvent: (ev: Ev) => void) => Promise<void>, attach = false, said = '') => {
+    async (cid: string, stream: (onEvent: (ev: Ev) => void) => Promise<void>, attach = false, said = '', attachments?: Attachment[]) => {
       const key = slot(cid)
       if (inFlight.current.has(key)) return
       const placeholder: Msg = { role: 'assistant', text: '', tools: [], pending: true }
@@ -185,7 +187,7 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
       setBusyOn((prev) => [...prev, key])
       setFault('')
       setMessages((prev) => attach ? [...prev, placeholder]
-        : [...prev, { role: 'user', text: said, tools: [] }, placeholder])
+        : [...prev, { role: 'user', attachments, text: said, tools: [] }, placeholder])
 
       // Switching focus or project mid-stream leaves the list on screen
       // belonging to another conversation, and appending a chunk onto it
@@ -292,11 +294,11 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
   }, [active, selectedRepo, slot, follow, revision])
 
   const send = useCallback(
-    (text: string, propose = false) => {
+    (text: string, propose = false, batches: Attachment[] = []) => {
       const cid = active
       const audiences = scope === 'all' ? null : [scope as api.Audience]
-      return follow(cid, (onEvent) => api.say(cid, text, onEvent, propose, audiences, cid === 'next' ? kind : null),
-        false, propose ? '(후보 요청)' : text)
+      return follow(cid, (onEvent) => api.say(cid, text, onEvent, propose, audiences, cid === 'next' ? kind : null, batches.map(b => b.id)),
+        false, propose ? '(후보 요청)' : text, batches)
     },
     [active, follow, scope, kind],
   )
@@ -457,7 +459,7 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
 
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          <Stream wide={active === 'ui'}
+          <Stream scope={active} wide={active === 'ui'}
             intro={active === 'refactor' && here && <RefactorSurvey key={here.repo} repo={here.repo}
               mode={here.refactor_mode ?? 'preserve'} generation={here.refactor_generation ?? 0}
               options={options} korean={on} busy={busy} onSpecs={onSpecs}
@@ -493,7 +495,7 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
             ) : undefined}
             empty={active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
-          <Composer busy={busy} onSend={send} seed={typed} />
+          <Composer key={slot(active)} cid={active} busy={busy} onSend={(text, batches) => send(text, false, batches)} seed={typed} />
         </div>
         {peek && <Peek data={peek.data} error={peek.error} note={peek.note} where={peek.where} onClose={() => setPeek(null)} />}
       </div>

@@ -69,6 +69,11 @@ export async function status(): Promise<MobileStatus> {
 /** Return a native Response so the existing JSON and SSE readers stay shared. */
 export function request(url: string, init: RequestInit = {}): Promise<Response> {
   if (!remote) return fetch(url, init)
+  // Multipart uploads use the paired origin's cookie. The streaming relay accepts JSON only.
+  if (init.body instanceof FormData) return fetch(url, init).then(response => {
+    if (response.status === 401) window.dispatchEvent(new Event('mobile-unauthorized'))
+    return response
+  })
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`wss://${location.host}/api/mobile/request`)
     ws.binaryType = 'arraybuffer'

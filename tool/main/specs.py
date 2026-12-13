@@ -40,6 +40,7 @@ from wiki import adapter_path, slots_for
 from workspace import TASK, create, folder_for
 
 from . import channels, gate_eta, handoff, pr_text, prerequisite_review, query, review_contract, runtime, sweep, work
+from .chat_attachments import attachment_dir, refined, relocate, snapshot as attachment_snapshot, spec_note
 from .pr_text import body_of
 from .decisions import extra_check, recommend, registered
 from .query import ROOT, _lock, current_repo, hold, project
@@ -642,14 +643,10 @@ def asks(text: str) -> bool:
 
 
 def card(repo: Path, block, gate: str, source: dict, accepted: dict | None = None, original: str = "") -> str:
-    """One `spec` block as a card on disk; its id.
-
-    The same slug from the same conversation replaces its card while that has
-    not started. Otherwise the name gets `-2`, `-3`."""
-
+    """Replace an unstarted card in the same conversation or allocate a unique slug."""
     if source.get("focus") == "refactor":
         from . import refactor_survey
-        return refactor_survey.refined(repo, block, source)
+        return refined(repo, block, source, refactor_survey.refined)
     if not isinstance(block, dict) or not handoff.given(block):
         raise ValueError("명세에 `task`·`precedence` 가 없다 — 구현 모델이 먼저 읽을 작업과 문서 우선순위를 적어라")
     made = {**fields(repo, block, gate, accepted), **({"author": source["author"]} if source.get("author") else {})}
@@ -662,10 +659,12 @@ def card(repo: Path, block, gate: str, source: dict, accepted: dict | None = Non
         if old and old["state"] == "정리됨" and not (old.get("refactor") or {}).get("run") and source.get("session") \
                 and old["source"].get("session") == source["session"]:
             made["done"] = made["done"][:1] + [d for d in made["done"][1:] if d not in old["done"][:1]]   # its old gate (#310)
+            made.update(attachment_snapshot(repo, base, source))
             old.update(made, rev=old["rev"] + 1, source=source)
             save(old)
             return base
         sid = unique(repo, base)
+        made.update(attachment_snapshot(repo, sid, source))
         save({"id": sid, "repo": repo.name, "rev": 1, **made, "source": source, "original": original,
               "state": "정리됨", "stopped": None, "worktree": None, "pr": None,
               "report": None, "gate": None, "fault": None,
@@ -674,10 +673,7 @@ def card(repo: Path, block, gate: str, source: dict, accepted: dict | None = Non
 
 
 def answered(repo: Path, found: list[dict], source: dict, accepted: dict | None = None) -> list[dict]:
-    """The blocks of a `next` answer as the screen draws them. A `spec` block
-    becomes cards on disk and is sent as their ids, one entry per spec;
-    `accepted` bounds their grounds when the answer was verified (`fields`)."""
-
+    """Store cards with verified grounds and return their ids for display."""
     gate = gate_of(repo)
     # The person's words, verbatim and in order, kept on the card and never revised (`save`, `REVISABLE`).
     original = "\n\n".join(r.get("said", r.get("text", "")) for r in query.recall(
@@ -964,6 +960,8 @@ def edit(sid: str, body: Edit) -> dict:
             if not base:
                 raise HTTPException(400, "이름은 소문자·숫자·- 만, 64자까지")
             new = base if base == sid else unique(repo, base)
+        if new != sid and (snapshot := attachment_dir(spec)):
+            relocate(snapshot, snapshot.parent.with_name(new))
         spec.update(made, **handoff.followed(spec, {"goal": body.goal}), id=new, rev=spec["rev"] + 1)
         save(spec)
         if new != sid:
@@ -1025,6 +1023,8 @@ def aside(repo: str, sid: str) -> None:
 
     away = SPECS / repo / "dropped" / f"{sid}.{time.time_ns()}.json"
     away.parent.mkdir(parents=True, exist_ok=True)
+    if snapshot := attachment_dir(load(repo, sid)):
+        relocate(snapshot, away.with_suffix(""))
     file_of(repo, sid).replace(away)
 
 
@@ -1214,7 +1214,7 @@ def system(path: Path) -> str:
     if spec is None:
         return ""
     # The task, the documents' order and the stop conditions come before every rule (`handoff`).
-    return handoff.text(path, spec) + SPEC_PROMPT.rstrip() + "\n\n" + brief(spec) + refactor_run.prompt(spec)
+    return handoff.text(path, spec) + SPEC_PROMPT.rstrip() + "\n\n" + brief(spec) + spec_note(spec) + refactor_run.prompt(spec)
 
 
 def brief(spec: dict) -> str:
