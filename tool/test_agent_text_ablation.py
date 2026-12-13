@@ -38,10 +38,31 @@ def test_blind_and_audit(tmp_path):
               dict(type="tool_result", tool_use_id="1", content="ok")]
     raw = json.dumps(dict(message=dict(content=events)))
     assert a.audit(raw, tmp_path, ["README.md"], ["SCHEMA.md"], task) == dict(
-        opened=["README.md"], system_only=["SCHEMA.md"], all_reads=["README.md"])
-    for leak in ("condition A", "eval/agent-text/results", task["hidden"][0]["tests"][0], "../other/probe"):
+        unauthorized_edits=[], opened=["README.md"], system_only=["SCHEMA.md"], all_reads=["README.md"])
+    for leak in ("condition A", "eval/agent-text/results", task["hidden"][0]["tests"][0], "../other/probe",
+                 ".git", ".git/config", task["merge_base"], task["merge_commit"], "test_missing_base"):
         with pytest.raises(ValueError):
             a.audit(raw.replace("README.md", leak), tmp_path, [], [], task)
+    for bad in (raw.replace("Read", "Bash"), json.dumps(dict(message=dict(content=events[:1])))):
+        with pytest.raises(ValueError):
+            a.audit(bad, tmp_path, [], [], task)
+
+
+def test_scope_violation_keeps_probe_and_judge_results(tmp_path, monkeypatch):
+    task = a.PLAN["tasks"][0]
+    events = []
+    for i, path in enumerate(["z", task["source"], "a", "failed"]):
+        events.extend([dict(type="tool_use", name="Edit", input=dict(file_path=path), id=str(i)),
+                       dict(type="tool_result", tool_use_id=str(i), is_error=path == "failed")])
+    evidence = a.audit(json.dumps(dict(message=dict(content=events))), tmp_path, [], [], task)
+    assert evidence["unauthorized_edits"] == ["a", "z"]
+    monkeypatch.setattr(a, "RESULTS", tmp_path)
+    monkeypatch.setattr(a, "implement", lambda *args: (evidence, "pass", "+pass"))
+    monkeypatch.setattr(a, "grade", lambda *args: [True] * 4)
+    monkeypatch.setattr(a, "probe", lambda *args: [True, True])
+    row = a.cell(task, "A", 1, a.Ledger(tmp_path / "ledger"), "fake")
+    assert all(row["votes"]) and all(row["probes"])
+    assert row["score"] == 0 and row["invalid_reason"] == "unauthorized_edit"
 
 
 def stream():
@@ -135,3 +156,22 @@ def test_prune_threshold(monkeypatch):
     rows[0]["score"] = 83
     assert a.summarize(rows)["winner"] == "B"
 
+
+def test_prior_settlement_and_totals(tmp_path, monkeypatch):
+    prior = a.Ledger(tmp_path / "old")
+    prior.begin("same")
+    prior.reserve("implementer")
+    with pytest.raises(ValueError, match="unsettled"):
+        a.settled(prior.path.read_bytes())
+    prior.record(dict(cell="same", role="implementer", counts=[100, 0, 1], nano=15600, band="offpeak"))
+    data = prior.path.read_bytes()
+    with pytest.raises(ValueError):
+        a.settled(data.replace(b"15600", b"0"))
+    for field, limit in (("calls", 1), ("tokens", 1058192), ("usd", 0.324831)):
+        ledger = a.Ledger(tmp_path / field, prior=a.settled(data))
+        ledger.begin("same")
+        assert not ledger.rows and len(ledger.prior) == 1
+        with monkeypatch.context() as patch:
+            patch.setitem(a.PLAN["limits"]["total"], field, limit)
+            with pytest.raises(RuntimeError, match="total"):
+                ledger.reserve("implementer")

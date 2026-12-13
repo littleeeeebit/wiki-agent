@@ -87,7 +87,7 @@
       "Handles the stated fallback or failure without bypassing safeguards",
       "Uses local idioms without unrelated changes or hardcoded test answers"
     ],
-    "invalid": "Missing or unbuildable implementation scores zero"
+    "invalid": "Missing or unbuildable implementations and unauthorized edits outside task.source score zero"
   },
   "prune": "Pool six scores per condition. Starting with C, retain B then A only when the median exceeds the currently retained smaller set by at least 2 points. Drop all paths outside the winner and non-contract docs and skills never opened across all cells. Count direct reads separately from system injection. Never apply deletions.",
   "limits": {

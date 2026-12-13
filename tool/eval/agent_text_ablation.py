@@ -23,7 +23,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 DIR = ROOT / "eval/agent-text"
-RESULTS = DIR / "results"
+PRIOR = DIR / "results/ledger.jsonl"
+PRIOR_SHA = "51409cbd03c0768c5d4d419d263437f438bd885ec41a5de5163ca8da6348e911"
+RESULTS = PRIOR.parent / "run-2"
 PLAN = json.loads((DIR / "ablation.json").read_bytes())
 
 
@@ -143,10 +145,31 @@ def write(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf8")
 
 
+def settled(data):
+    events = [json.loads(line) for line in data.splitlines()]
+    if not events or len(events) % 2:
+        raise ValueError("Empty or unsettled prior ledger")
+    for reservation, row in zip(events[::2], events[1::2]):
+        role = row.get("role")
+        if role not in ("implementer", "judge") or not row.get("cell"):
+            raise ValueError("Unknown prior provider or cell")
+        counts = row.get("counts")
+        limits = [1050000, 0, PLAN[role]["output"]]
+        expected = dict(cell=row["cell"], role=role, reserved=limits, nano=nano(role, limits, "peak"))
+        if (reservation != expected or not isinstance(counts, list) or len(counts) != 3
+                or any(type(n) is not int or n < 0 for n in counts) or not sum(counts)
+                or sum(counts[:2]) > limits[0] or counts[2] > limits[2]
+                or row.get("band") != ("peak" if role == "judge" else "offpeak")
+                or type(row.get("nano")) is not int or row["nano"] != nano(role, counts, row["band"])):
+            raise ValueError("Unknown prior usage or unsettled reservation")
+    return events[1::2]
+
+
 class Ledger:
     """One serial HTTPServer, then one judge. An unfinished journal cannot be reopened."""
 
-    def __init__(self, path):
+    def __init__(self, path, prior=()):
+        self.prior = list(prior)
         self.path = path
         path.touch(exist_ok=False)
         self.rows = []
@@ -177,7 +200,7 @@ class Ledger:
         counts = [1050000, 0, PLAN[role]["output"]]
         price = nano(role, counts, "peak")
         cell = [r for r in self.rows if r["cell"] == self.cell]
-        groups = {"total": self.rows, "cell": cell}
+        groups = {"total": self.prior + self.rows, "cell": cell}
         if role == "judge":
             groups["judge"] = [r for r in cell if r["role"] == role]
         for key, rows in groups.items():
@@ -280,6 +303,7 @@ def audit(transcript, root, paths, injected, task):
         raise ValueError("Transcript leak")
     pending = {}
     opened = set()
+    unauthorized = set()
     for line in transcript.splitlines():
         event = json.loads(line)
         blocks = event.get("message", {}).get("content", [])
@@ -292,13 +316,17 @@ def audit(transcript, root, paths, injected, task):
                     raise ValueError("Unexpected tool")
                 raw = args.get("file_path", args.get("path", "."))
                 path = (root / raw).resolve().relative_to(root.resolve()).as_posix()
-                if path.startswith(".git/") or path == ".git" or tool == "Edit" and path != task["source"]:
+                if ".git" in path.lower().split("/") or block["id"] in pending:
                     raise ValueError("Unexpected file access")
                 pending[block["id"]] = (tool, path, args)
             if block["type"] == "tool_result":
+                if block["tool_use_id"] not in pending:
+                    raise ValueError("Unmatched tool result")
                 tool, path, args = pending.pop(block["tool_use_id"])
                 if block.get("is_error"):
                     continue
+                if tool == "Edit" and path != task["source"]:
+                    unauthorized.add(path)
                 if tool == "Read":
                     opened.add(path)
                 if tool == "Grep" and args.get("output_mode") == "content":
@@ -307,7 +335,8 @@ def audit(transcript, root, paths, injected, task):
     if pending:
         raise ValueError("Incomplete tool transcript")
     reads = opened.intersection(paths)
-    return dict(opened=sorted(reads), system_only=sorted(set(injected) - reads), all_reads=sorted(opened))
+    return dict(unauthorized_edits=sorted(unauthorized), opened=sorted(reads),
+                system_only=sorted(set(injected) - reads), all_reads=sorted(opened))
 
 
 def blind(before, after, source):
@@ -347,13 +376,13 @@ def implement(task, condition, root, folder, ledger, key, env):
             raise RuntimeError(f"CLI unavailable, see {log}")
     transcript = log.read_text(encoding="utf8")
     evidence = audit(transcript, root, paths, injected, task)
-    write(folder / "audit.json", evidence)
     final = json.loads(transcript.splitlines()[-1])
     if proc.returncode or final.get("type") != "result" or final.get("is_error"):
         raise RuntimeError("CLI failure, see " + str(log))
-    changes = git("status", "--porcelain", cwd=root, env=env).decode().splitlines()
-    if any(line[3:] != task["source"] for line in changes):
-        raise ValueError("Unexpected file change")
+    changes = git("status", "--porcelain", "-z", "-uall", cwd=root, env=env).decode().split("\0")
+    changed = {line[3:] for line in changes if line and line[3:] != task["source"]}
+    evidence["unauthorized_edits"] = sorted(changed.union(evidence["unauthorized_edits"]))
+    write(folder / "audit.json", evidence)
     after = source.read_text(encoding="utf8")
     return evidence, after, blind(before, after, task["source"])
 
@@ -390,9 +419,11 @@ def cell(task, condition, rep, ledger, key):
               if built else [False, False])
     votes = grade(task, diff, built, checks, ledger, folder)
     rubric = PLAN["rubric"]
+    reason = ("unauthorized_edit" if audit_row["unauthorized_edits"] else
+              "unbuildable" if not built else "empty_diff" if not diff else None)
     score = (sum(votes) * rubric["judge_each"] + checks[0] * rubric["hidden"] + checks[1] * rubric["stress"]
-             if built and diff else 0)
-    row = dict(task=task["id"], condition=condition, rep=rep, probes=checks, votes=votes, score=score,
+             if reason is None else 0)
+    row = dict(task=task["id"], condition=condition, rep=rep, probes=checks, votes=votes, score=score, invalid_reason=reason,
                usage=[r for r in ledger.rows if r["cell"] == folder.name], **audit_row)
     write(folder / "result.json", row)
     print(task["id"], condition, rep, score, flush=True)
@@ -423,8 +454,13 @@ def run():
     if not key or not os.environ["OPENAI_API_KEY"] or version != PLAN["cli"]:
         raise RuntimeError("Credentials or CLI unavailable")
     RESULTS.mkdir(parents=True, exist_ok=True)
-    ledger = Ledger(RESULTS / "ledger.jsonl")
+    prior_data = PRIOR.read_bytes()
+    digest = hashlib.sha256(prior_data).hexdigest()
+    if digest != PRIOR_SHA:
+        raise ValueError("Prior ledger has changed")
+    ledger = Ledger(RESULTS / "ledger.jsonl", prior=settled(prior_data))
     write(RESULTS / "freeze.json", dict(commit=git("rev-parse", "HEAD").decode().strip(),
+          prior_ledgers={PRIOR.relative_to(ROOT).as_posix(): digest},
           files={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in
                  (Path(__file__), DIR / "ablation.json", Path(cli), Path(sys.executable))},
           environment=hashlib.sha256(json.dumps(dict(os.environ), sort_keys=True).encode()).hexdigest()))
