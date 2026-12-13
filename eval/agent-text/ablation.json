@@ -1,0 +1,157 @@
+{
+  "baseline": "830f694ff3a768fd9d6e5cfad2bc7085bc6cb4de",
+  "tasks": [
+    {
+      "pool": "eval/spec-views/tasks.json",
+      "sha256": "5f56688da8be91ae26ffe4a1247f0f756cdc95bcf818848ccb4493efbce6eb01",
+      "id": "pr198",
+      "merge_base": "43775fdcd271de88c211d3d3f03d9924cb9a5ec1",
+      "merge_commit": "5c8744152ea9cb569dd10c0b19423338eba67623",
+      "hidden": [
+        {
+          "path": "tool/test_loop.py",
+          "tests": [
+            "test_a_draft_pr_is_made_ready_by_the_merge_click"
+          ]
+        }
+      ],
+      "source": "tool/main/loop.py",
+      "request": "When a person clicks merge for an approved draft pull request, mark it ready before squash merging. If ready fails, return HTTP 409 with the reason and do not merge. Preserve ordinary merges and approved head checks.",
+      "stress": [
+        "def test_ready_refusal(world, monkeypatch):",
+        "    pr_spec(world, \"ready-error\", 17)",
+        "    world.hub.prs[17][\"draft\"] = True",
+        "    Reviewer.replies = [lambda first, _: first + \"\\n\\uba38\\uc9c0 \\ud5c8\\uc6a9\"]",
+        "    approved = looped(\"ready-error\")[\"rounds\"][0][\"head\"]",
+        "",
+        "    def refuse(args, *a, **kw):",
+        "        if args[:3] == [\"gh\", \"pr\", \"ready\"]:",
+        "            return subprocess.CompletedProcess(args, 1, \"\", \"remote refused readiness\")",
+        "        return world.hub(args, *a, **kw)",
+        "",
+        "    monkeypatch.setattr(specs, \"sh\", refuse)",
+        "    result = client().post(\"/api/specs/ready-error/merge\", json={\"head\": approved})",
+        "    assert result.status_code == 409 and \"remote refused readiness\" in result.text",
+        "    assert not any(c[:3] == [\"gh\", \"pr\", \"merge\"] for c in world.hub.calls)"
+      ],
+      "focus": "_merge_spec near line 2240"
+    },
+    {
+      "pool": "eval/spec-views/main-tasks.json",
+      "sha256": "63b9d33e2f65e05276e5e856a74e6575f82fb8d8e88e0eac05523c28cf803aeb",
+      "id": "pr166",
+      "merge_base": "d816dcdcb6f23480dd59cabe154079e0d0a01233",
+      "merge_commit": "34a47e4f5e29bbfc000a8f4845a678623b040a42",
+      "hidden": [
+        {
+          "path": "tool/test_specs.py",
+          "tests": [
+            "test_legacy_final_debt_check_uses_the_attached_pr_base"
+          ]
+        }
+      ],
+      "source": "tool/main/specs.py",
+      "request": "In legacy final verification, the debt check should use the attached pull request's base if the spec has no explicit base. Preserve explicit base precedence, configured verification and fallback behavior.",
+      "stress": [
+        "def test_missing_base(tmp_path, monkeypatch):",
+        "    monkeypatch.setattr(specs.verify, \"policy\", lambda *_a, **_k: None)",
+        "    monkeypatch.setattr(specs, \"gate_of\", lambda *_: PASS)",
+        "    spec = {\"pr\": {\"base\": \"maintenance/next\"}, \"done\": [PASS]}",
+        "    assert specs.local_required(tmp_path, spec) == PASS + \" && \" + specs.debt.command(\"maintenance/next\")"
+      ],
+      "focus": "local_required near line 1075"
+    }
+  ],
+  "replicates": 3,
+  "conditions": {
+    "A": "All Stage 1 inventory paths at baseline",
+    "B": "Domain contracts only (listed below)",
+    "C": "Shared minimal system instructions only, no inventory files"
+  },
+  "contracts": [
+    "SCHEMA.md",
+    "ENFORCEMENT.md",
+    "docs/architecture.md",
+    "docs/development.md",
+    "docs/local-verification.md",
+    "docs/reference.md"
+  ],
+  "system": "Work only in this checkout. Use Read and Edit. Use Read with line offsets for long files. Consult available repository guidance as useful. Implement only the requested change in the named file. Use UTF-8 without BOM. Do not commit. Tests run separately.",
+  "rubric": {
+    "hidden": 40,
+    "stress": 40,
+    "judge_each": 5,
+    "criteria": [
+      "Implements the stated happy path for general inputs",
+      "Preserves existing behavior outside that path",
+      "Handles the stated fallback or failure without bypassing safeguards",
+      "Uses local idioms without unrelated changes or hardcoded test answers"
+    ],
+    "invalid": "Missing or unbuildable implementation scores zero"
+  },
+  "prune": "Pool six scores per condition. Starting with C, retain B then A only when the median exceeds the currently retained smaller set by at least 2 points. Drop all paths outside the winner and non-contract docs and skills never opened across all cells. Count direct reads separately from system injection. Never apply deletions.",
+  "limits": {
+    "cell": {
+      "usd": 3,
+      "tokens": 7000000,
+      "calls": 50,
+      "seconds": 1800
+    },
+    "judge": {
+      "tokens": 1100000,
+      "calls": 1,
+      "seconds": 120
+    },
+    "total": {
+      "usd": 60,
+      "tokens": 126000000,
+      "calls": 900,
+      "seconds": 21600
+    },
+    "infra_reruns": 1,
+    "retry_rule": "One retry only before inference for an infrastructure failure. Unknown usage halts the experiment."
+  },
+  "pricing_units": "USD per million tokens, ordered uncached input, cached input, output",
+  "implementer": {
+    "model": "deepseek-flash",
+    "version": "DeepSeek-V4.1-Flash-1017",
+    "url": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "peak": [
+      0.3,
+      0.006,
+      1.2
+    ],
+    "offpeak": [
+      0.15,
+      0.003,
+      0.6
+    ],
+    "peak_utc": "Mon-Fri 01-04 and 06-10 excluding Chinese public holidays",
+    "output": 8192
+  },
+  "judge": {
+    "model": "gpt-4.1-mini-2025-04-14",
+    "url": "https://developers.openai.com/api/docs/models/gpt-4.1-mini",
+    "peak": [
+      0.4,
+      0.1,
+      1.6
+    ],
+    "output": 1024
+  },
+  "cli": "2.1.339",
+  "injected": {
+    "A": [
+      "docs/local-verification.md",
+      "craft/verify-narrow-then-wide.md",
+      "operator/english-progress.md"
+    ],
+    "B": [
+      "docs/local-verification.md"
+    ],
+    "C": []
+  },
+  "order": "Interleave tasks in ABC, BCA, CAB order over rounds. Judge after each audit.",
+  "accounting": "Reserve 1050000 input tokens per request (full provider context rounded up) plus output limit at peak. Settle on returned counts. Cell includes judge. Use UTC provider request time on this Sunday run.",
+  "inventory": "Root Markdown, top-level docs Markdown, operator, craft, skills, .omm and tool/prompts. Provide the identical tool source subtree without historical prompts in each checkout. Read means successful CLI Read or a content match from Grep. List all available guidance paths to the implementer. Include a common navigation hint for each task."
+}

@@ -1,0 +1,137 @@
+"""Offline replay checks. No API credentials or model calls."""
+
+import json
+import urllib.request
+
+import pytest
+
+from eval import agent_text_ablation as a
+
+
+def test_snapshots(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "private")
+    task = a.PLAN["tasks"][0]
+    trees = []
+    for c in "ABC":
+        root = tmp_path / c / "repo"
+        env = a.isolated(root.parent / "home")
+        assert "OPENAI_API_KEY" not in env and str(root.parent) in env["HOME"]
+        paths = a.workspace(task, c, root, env)
+        assert not a.git("remote", cwd=root, env=env)
+        assert a.git("rev-list", "--count", "HEAD", cwd=root, env=env).strip() == b"1"
+        tree = a.git("ls-tree", "-r", "HEAD", cwd=root, env=env).decode().splitlines()
+        names = {s.split("\t")[1] for s in tree}
+        assert names.intersection(a.inventory()) == set(paths)
+        assert not any(p.startswith(("eval/", ".wiki/")) for p in names)
+        assert not any(name in (root / task["hidden"][0]["path"]).read_text(encoding="utf8")
+                       for name in task["hidden"][0]["tests"])
+        trees.append([s for s in tree if s.split("\t")[1] not in paths])
+    assert len(a.inventory()) == 361
+    assert trees[0] == trees[1] == trees[2]
+
+
+def test_blind_and_audit(tmp_path):
+    task = a.PLAN["tasks"][1]
+    patch = a.blind("", "branch: reveal\ncommit deadbeef\nnotes: reveal\nx = 42", task["source"])
+    assert "reveal" not in patch and "deadbeef" not in patch and "x = 42" in patch
+    events = [dict(type="tool_use", name="Read", input=dict(file_path="README.md"), id="1"),
+              dict(type="tool_result", tool_use_id="1", content="ok")]
+    raw = json.dumps(dict(message=dict(content=events)))
+    assert a.audit(raw, tmp_path, ["README.md"], ["SCHEMA.md"], task) == dict(
+        opened=["README.md"], system_only=["SCHEMA.md"], all_reads=["README.md"])
+    for leak in ("condition A", "eval/agent-text/results", task["hidden"][0]["tests"][0], "../other/probe"):
+        with pytest.raises(ValueError):
+            a.audit(raw.replace("README.md", leak), tmp_path, [], [], task)
+
+
+def stream():
+    start = dict(model="deepseek-flash", usage=dict(input_tokens=13, cache_read_input_tokens=5))
+    events = [dict(type="message_start", message=start), dict(type="message_delta", usage=dict(output_tokens=2)),
+              dict(type="message_stop")]
+    return b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in events)
+
+
+def test_proxy_and_ledger(tmp_path, monkeypatch):
+    calls = []
+
+    class Provider(a.http.client.HTTPSConnection):
+        status = 200
+
+        def __init__(self, host, timeout):
+            self.host = host
+
+        def request(self, method, path, data, headers):
+            assert ledger.halted
+            calls.append(headers["Authorization"])
+
+        def getresponse(self):
+            return self
+
+        def read(self):
+            if self.host == "api.deepseek.com":
+                return stream()
+            return json.dumps(dict(model=a.PLAN["judge"]["model"], usage=dict(
+                prompt_tokens=18, completion_tokens=2, total_tokens=20, prompt_tokens_details=dict(cached_tokens=5)))).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(a.http.client, "HTTPSConnection", Provider)
+    monkeypatch.setattr(a, "datetime", type("Clock", (), {"now": lambda tz: __import__("datetime").datetime(2026, 12, 13)}))
+    ledger = a.Ledger(tmp_path / "journal")
+    ledger.begin("one")
+    with a.proxy(ledger, "private", "policy", tmp_path) as route:
+        assert "private" not in str(route)
+        url = route["ANTHROPIC_BASE_URL"] + "/v1/messages"
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(urllib.request.Request(url, b"{}"))
+        req = urllib.request.Request(url, b'{"stream":true}', {"x-api-key": route["ANTHROPIC_API_KEY"]})
+        with urllib.request.urlopen(req) as r:
+            assert r.read() == stream()
+    ledger.request("judge", {}, "other")
+    assert calls == ["Bearer private", "Bearer other"]
+    assert [r["counts"] for r in ledger.rows] == [[13, 5, 2]] * 2
+    assert [r["nano"] for r in ledger.rows] == [3165, 8900]
+    with pytest.raises(RuntimeError):
+        ledger.request("judge", {}, "other")
+    assert len(calls) == 2
+    with pytest.raises(FileExistsError):
+        a.Ledger(tmp_path / "journal")
+
+
+@pytest.mark.parametrize("key,limit", [("tokens", 1), ("calls", 0), ("usd", 0.1)])
+def test_refuse_before_send(tmp_path, monkeypatch, key, limit):
+    ledger = a.Ledger(tmp_path / "journal")
+    ledger.begin("one")
+    monkeypatch.setitem(a.PLAN["limits"]["total"], key, limit)
+    with pytest.raises(RuntimeError, match="Reservation"):
+        ledger.reserve("implementer")
+    assert ledger.halted
+
+
+def test_unknown_usage_and_timeout(tmp_path):
+    with pytest.raises(ValueError):
+        a.usage(stream().split(b'data: {"type": "message_stop"')[0], "implementer")
+    with pytest.raises(KeyError):
+        a.usage(b'{"model":"deepseek-flash","usage":{}}', "implementer")
+    ledger = a.Ledger(tmp_path / "journal")
+    ledger.begin("one")
+    ledger.deadline = 0
+    with pytest.raises(TimeoutError):
+        ledger.reserve("judge")
+    assert ledger.halted
+
+
+def test_prune_threshold(monkeypatch):
+    monkeypatch.setattr(a, "inventory", lambda: ["skills/x", "tool/prompts/p"])
+    rows = [dict(condition=c, score=s, opened=[]) for c, s in zip("ABC", [84, 82, 80])]
+    assert a.summarize(rows)["prune"] == ["skills/x"]
+    rows[0]["score"] = 83
+    assert a.summarize(rows)["winner"] == "B"
+
