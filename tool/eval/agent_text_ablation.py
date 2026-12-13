@@ -1,5 +1,6 @@
 """Blinded replay. Run with python tool/eval/agent_text_ablation.py reference or run."""
 
+import ast
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import difflib
@@ -32,8 +33,8 @@ RESULTS = DIR / "results/run-4"
 PLAN = json.loads((DIR / "ablation.json").read_bytes())
 
 
-def git(*args, cwd=ROOT, env=None):
-    return subprocess.check_output(["git", *args], cwd=cwd, env=env, timeout=90)
+def git(*args, cwd=None, env=None):
+    return subprocess.check_output(["git", *args], cwd=ROOT if cwd is None else cwd, env=env, timeout=90)
 
 
 def isolated(home):
@@ -402,10 +403,26 @@ def audit(transcript, root, paths, injected, task):
                 system_only=sorted(set(injected) - reads), all_reads=sorted(opened))
 
 
+def source_lines(text):
+    lines = text.splitlines()
+    # A leading metadata block can resemble Python variable annotations.
+    # Leave valid Python alone, including strings and comments inside hunks.
+    try:
+        ast.parse(text)
+    except SyntaxError:
+        start = 0
+        for line in lines:
+            if line and not re.fullmatch(r"(?i)(?:(?:branch|commit|notes?)[: ]+.*|refs/heads/\S+)", line):
+                break
+            start += 1
+        if any(lines[:start]):
+            lines = lines[start:]
+    return lines
+
+
 def blind(before, after, source):
-    lines = difflib.unified_diff(before.splitlines(), after.splitlines(), source, source, lineterm="")
-    diff = "\n".join(lines)
-    diff = re.sub(r"(?i)\b[0-9a-f]{7,64}\b|refs/heads/\S+|(?i:branch|commit|notes?)[:= ]+[^\n]+", "", diff)
+    lines = difflib.unified_diff(source_lines(before), source_lines(after), source, source, lineterm="")
+    diff = re.sub(r"(?i)\b[0-9a-f]{7,64}\b|refs/heads/[\w./-]+", "[redacted]", "\n".join(lines))
     if LEAK.search(diff):
         raise ValueError("Condition in patch")
     return diff
@@ -542,4 +559,5 @@ def run():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     {"reference": reference, "run": run}[sys.argv[1]]()

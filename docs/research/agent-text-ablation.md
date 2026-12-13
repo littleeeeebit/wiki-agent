@@ -70,6 +70,14 @@ All 18 patches compiled. No cell exhausted its allowance, made unauthorized
 edits or needed an infrastructure retry. The rubric assigns zero to an
 empty, unbuildable, out-of-scope or capped implementation.
 
+After review, I reconstructed the 18 patches from the recorded edits and
+compared them with the inputs sent to the judge. The original metadata
+filter shortened one added comment in PR 166, condition A, replicate 1.
+All executable lines and the other 17 patches were intact. The automated
+probes ran on the complete files. This report retains the original judge
+scores, including that cell's 20/20. The corrected filter restores the
+comment in offline replay. I did not repeat the model calls.
+
 ## Transcript audit
 
 All 18 transcripts passed the checks for condition disclosure, hidden

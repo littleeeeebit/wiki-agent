@@ -1,39 +1,94 @@
 """Offline replay checks. No API credentials or model calls."""
 
+import difflib
 import json
+import shutil
 import urllib.request
 
 import pytest
 
+import lint
+import shell_lint
 from eval import agent_text_ablation as a
+
+
+def test_cli_pins_pipe_encoding(tmp_path):
+    target = tmp_path / "tool/eval"
+    target.mkdir(parents=True)
+    shutil.copy(a.__file__, target)
+    assert lint.fragile_tools(tmp_path) == []
+
+
+def test_scorecard_commands_are_catalogued():
+    commands = shell_lint.catalogue(a.ROOT)
+    report = a.ROOT / "docs/research/agent-text-ablation.md"
+    examples = list(shell_lint.instructions(report.read_text(encoding="utf8")))
+    assert examples and all(shell_lint.catalogued(example, commands) for example in examples)
 
 
 def test_snapshots(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "private")
-    task = a.PLAN["tasks"][0]
+    repo = tmp_path / "fixture"
+    repo.mkdir()
+    local = a.isolated(tmp_path / "git-home")
+    a.git("init", "-q", cwd=repo, env=local)
+    task = dict(a.PLAN["tasks"][0], merge_base="HEAD")
+    test_path = task["hidden"][0]["path"]
+    contracts = ["docs/domain.md"]
+    guidance = contracts + ["README.md", "operator/a.md", "craft/b.md", "skills/c/SKILL.md",
+                            "tool/prompts/d.md", ".omm/map.yaml"]
+    for name in [*guidance, task["source"], test_path, "eval/answers.json", ".wiki/private.md"]:
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture\n", encoding="utf8")
+    a.git("add", "-f", ".", cwd=repo, env=local)
+    a.git("commit", "-qm", "Fixture", cwd=repo, env=local)
+    monkeypatch.setattr(a, "ROOT", repo)
+    monkeypatch.setitem(a.PLAN, "baseline", "HEAD")
+    monkeypatch.setitem(a.PLAN, "contracts", contracts)
+    assert a.inventory() == sorted(guidance)
     trees = []
     for c in "ABC":
         root = tmp_path / c / "repo"
         env = a.isolated(root.parent / "home")
         assert "OPENAI_API_KEY" not in env and str(root.parent) in env["HOME"]
         paths = a.workspace(task, c, root, env)
+        assert paths == {"A": sorted(guidance), "B": contracts, "C": []}[c]
         assert not a.git("remote", cwd=root, env=env)
         assert a.git("rev-list", "--count", "HEAD", cwd=root, env=env).strip() == b"1"
         tree = a.git("ls-tree", "-r", "HEAD", cwd=root, env=env).decode().splitlines()
         names = {s.split("\t")[1] for s in tree}
-        assert names.intersection(a.inventory()) == set(paths)
-        assert not any(p.startswith(("eval/", ".wiki/")) for p in names)
+        assert names == {task["source"], test_path, *paths}
         assert not any(name in (root / task["hidden"][0]["path"]).read_text(encoding="utf8")
                        for name in task["hidden"][0]["tests"])
         trees.append([s for s in tree if s.split("\t")[1] not in paths])
-    assert len(a.inventory()) == 361
     assert trees[0] == trees[1] == trees[2]
 
 
-def test_blind_and_audit(tmp_path):
+@pytest.mark.parametrize("line", [
+    'base_branch = data.get("target")', "commit = revision", "notes = []", "note: str",
+    "branch: str", "# the branch belongs to this checkout", 'message = "commit the change"',
+])
+def test_blind_preserves_source_hunks(line):
+    source = "module.py"
+    before = f"{line}\nold = 1\n{line}\nkeep = 4\nend = 5"
+    after = f"{line}\nnew = 2\nkeep = 4\nend = 5\n{line}"
+    expected = difflib.unified_diff(before.splitlines(), after.splitlines(), source, source, lineterm="")
+    assert a.blind(before, after, source) == "\n".join(expected)
+
+
+def test_blind_removes_metadata():
     task = a.PLAN["tasks"][1]
-    patch = a.blind("", "branch: reveal\ncommit deadbeef\nnotes: reveal\nx = 42", task["source"])
+    patch = a.blind("", "branch: reveal\ncommit deadbeef\nnotes: reveal\nrefs/heads/reveal\nx = 42", task["source"])
     assert "reveal" not in patch and "deadbeef" not in patch and "x = 42" in patch
+    patch = a.blind('revision = "deadbeef"', 'branch = "refs/heads/topic"', task["source"])
+    assert '-revision = "[redacted]"' in patch and '+branch = "[redacted]"' in patch
+    with pytest.raises(ValueError, match="Condition"):
+        a.blind("", "# condition A", task["source"])
+
+
+def test_audit(tmp_path):
+    task = a.PLAN["tasks"][1]
     events = [dict(type="tool_use", name="Read", input=dict(file_path="README.md"), id="1"),
               dict(type="tool_result", tool_use_id="1", content="ok")]
     raw = json.dumps(dict(message=dict(content=events)))
