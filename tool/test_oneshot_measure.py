@@ -21,8 +21,9 @@ from fastapi import HTTPException
 
 from main import oneshot_measure as measure, oneshot_needs, oneshot_spec, release, specs
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_oneshot_build import APP, built_world, check, git, o, report, spec, to_build, write  # noqa: F401
-from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
+from test_oneshot_build import APP, built_world, check, git, measure_plan, o, report, sheet, spec, to_build, write  # noqa: F401
+from test_oneshot_spec import DESIGN, PROFILE, REQS, world  # noqa: F401 — `world` is a fixture
+from http_fixture import serving
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 ENV = f"BUDGET_KEY_{os.getpid()}"   # each test process its own Credential Manager entry
@@ -48,18 +49,29 @@ KEY = "sk-measure-" + "7" * 20
 WRONG = "wrong-" + "8" * 16   # a key the stand-in's service refuses
 
 
+def prepare_plan(plan):
+    step = plan["inputs"][0]["guide"][0]
+    plan["inputs"].append({"id": "M2", "what": "서비스 키", "kind": "secret", "env": ENV,
+                           "guide": [step, step, {**step, "copy": "키"}]})
+    plan["clips"] = True
+    plan["listen"] = {"silent": "이 대역의 클립은 소리 없는 머리글뿐이다"}   # plan 23: a plan with clips says what is heard
+    return plan
+
+
+@pytest.fixture
+def plan_only(tmp_path):
+    # The plan parser reads a design and commands. No build, port reservation or Git history is needed.
+    run = {"intent": {"kind": "webapp"}, "profile": PROFILE, "design": sheet.parsed(DESIGN)}
+    return tmp_path, prepare_plan(measure_plan(8123)), {"oneshot": run, "requirements": REQS}
+
+
 @pytest.fixture
 def at_measure(built_world):  # noqa: F811 — the imported fixture, by its name
     tree, sent = built_world
     to_build(tree, sent)
     write(tree, "app.py", APP)
     write(tree, "measure.py", SCRIPT)
-    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
-    step = plan["inputs"][0]["guide"][0]
-    plan["inputs"].append({"id": "M2", "what": "서비스 키", "kind": "secret", "env": ENV,
-                           "guide": [step, step, {**step, "copy": "키"}]})
-    plan["clips"] = True
-    plan["listen"] = {"silent": "이 대역의 클립은 소리 없는 머리글뿐이다"}   # plan 23: a plan with clips says what is heard
+    plan = prepare_plan(json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8")))
     write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "build")
@@ -147,10 +159,8 @@ def test_ram_defaults_and_overrides(at_measure):
         del source["resources"]
 
 
-def test_the_plan_names_each_step_its_copied_value_and_every_outside_call(at_measure):
-    tree, _ = at_measure
-    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
-    s = spec()
+def test_the_plan_names_each_step_its_copied_value_and_every_outside_call(plan_only):
+    tree, plan, s = plan_only
     assert measure.checked(plan, s, tree)["inputs"][1]["env"] == ENV
     short = {**plan, "inputs": [{**plan["inputs"][0], "guide": plan["inputs"][0]["guide"][:2]}]}
     with pytest.raises(ValueError, match="셋 이상"):
@@ -172,10 +182,8 @@ def test_the_plan_names_each_step_its_copied_value_and_every_outside_call(at_mea
         measure.checked(plan, s, tree)
 
 
-def test_excluded_calls_allows_design_backed_exclusions_and_rejects_unbacked_or_missing_calls(at_measure):
-    tree, _ = at_measure
-    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
-    s = spec()
+def test_excluded_calls_allows_design_backed_exclusions_and_rejects_unbacked_or_missing_calls(plan_only):
+    tree, plan, s = plan_only
     s["requirements"] = [{"id": "R1"}, {"id": "R4"}]
     s["oneshot"]["design"]["outside"] = [{"id": "X1"}, {"id": "X2"}, {"id": "X3"}, {"id": "X4"}]
     s["oneshot"]["design"]["assumptions"] = [{"id": "A2"}]
@@ -185,6 +193,7 @@ def test_excluded_calls_allows_design_backed_exclusions_and_rejects_unbacked_or_
         {"call": "X3", "basis": ["R4", "A2"], "why": "유료 Anthropic 실측 제외", "checked_by": "계약 테스트 T4"},
     ]
     valid = {**plan, "metrics": metrics, "excluded_calls": exclusions}
+    (tree / ".wiki").mkdir()
     (tree / ".wiki/measure.json").write_text(json.dumps(valid, ensure_ascii=False), encoding="utf-8")
     parsed = measure.planned(tree, s)
     assert [e["call"] for e in parsed["excluded_calls"]] == ["X2", "X3"]
@@ -385,9 +394,8 @@ def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(a
     assert o()["episode_from"] == "food" and sent[-1][:2] == ("budget", "build")
 
 
-def test_bound_ad_plan_keeps_the_repair_first_and_all_following_scenarios_in_order(at_measure):
-    tree, _ = at_measure
-    plan, s = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8")), spec()
+def test_bound_ad_plan_keeps_the_repair_first_and_all_following_scenarios_in_order(plan_only):
+    tree, plan, s = plan_only
     ads = ["packaged_food", "game", "prepared_food", "franchise", "cosmetics"]
     s["oneshot"]["design"]["tests"] = [{"test_name": k, "depends_on": ["M10"], "after_measure": {
         "episode": k, "classname": "contract", "file": "test.py"}} for k in ads]
@@ -402,9 +410,8 @@ def test_bound_ad_plan_keeps_the_repair_first_and_all_following_scenarios_in_ord
         measure.checked(plan, s, tree)
 
 
-def test_every_metric_sits_in_exactly_one_episode_whose_minutes_only_guard_a_hang(at_measure):
-    tree, _ = at_measure
-    plan, s = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8")), spec()
+def test_every_metric_sits_in_exactly_one_episode_whose_minutes_only_guard_a_hang(plan_only):
+    tree, plan, s = plan_only
     assert measure.checked(plan, s, tree)["episodes"][0]["minutes"] == 1
     for episodes, said in (([], "episodes"), ([{**plan["episodes"][0], "metrics": []}], "metrics"),
                            ([{**plan["episodes"][0], "minutes": 241}], "minutes"),
@@ -1151,7 +1158,7 @@ def test_a_defect_reported_mid_measurement_reaches_the_repair_even_when_the_tear
     assert sent == ["build"] and o()["fix"] == "measure" and o()["working"] == "build"
 
 
-def test_every_end_without_a_verdict_keeps_what_the_script_printed(at_measure, tmp_path):
+def test_every_end_without_a_verdict_keeps_what_the_script_printed(at_measure):
     # vtuber-ko-dub 12-02 10:03–10:19: a defect report cut the run, its script's output was dropped and the same
     # number's next run replaced its folder: what those 16 minutes did could not be read.
     from main import oneshot_tell
@@ -1175,7 +1182,8 @@ def test_every_end_without_a_verdict_keeps_what_the_script_printed(at_measure, t
     assert cuts[0]["why"] == measure.TOLD and cuts[0]["tail"] and cuts[0]["folder"] != cuts[1]["folder"]
     for c in cuts:
         log = root / c["folder"] / "oneshot-script-total.log"
-        assert log.read_text(encoding="utf-8").strip() and KEY not in log.read_text(encoding="utf-8")
+        output = log.read_text(encoding="utf-8")
+        assert output.strip() and KEY not in output
         assert " ended 0" in (root / c["folder"] / "oneshot-script-total.log.times").read_text(encoding="utf-8")
     text = measure.cut_text(oneshot_spec.spec_of("budget"))   # the repair reads why, and what the script printed
     assert measure.TOLD in text and cuts[-1]["tail"][-200:] in text
@@ -1372,7 +1380,6 @@ def test_the_health_check_never_goes_through_a_proxy():
 
 def test_a_redirect_from_the_health_address_is_its_status_never_followed():
     import http.server
-    import threading
 
     class Moved(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -1383,12 +1390,8 @@ def test_a_redirect_from_the_health_address_is_its_status_never_followed():
         def log_message(self, *args):
             pass
     server = http.server.HTTPServer(("127.0.0.1", 0), Moved)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with serving(server):
         assert measure.product.answers(f"http://127.0.0.1:{server.server_port}/health") == 302
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def test_only_the_started_backend_vouches_for_the_health_address():
@@ -1432,19 +1435,14 @@ def test_the_app_starts_without_psutil_which_the_install_declares():
 
 def test_a_port_something_else_answers_is_refused_before_the_backend_starts(at_measure):
     import http.server
-    import threading
     tree, _ = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
     port = int(plan["serve"]["health"].split(":")[2].split("/")[0])
     other = http.server.HTTPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler)
-    threading.Thread(target=other.serve_forever, daemon=True).start()
-    try:
+    with serving(other):
         given()
         measure.measure("budget", "owner")
         assert o()["measures"][-1]["status"] == "failed" and "이미 다른 프로그램" in o()["measures"][-1]["error"]
-    finally:
-        other.shutdown()
-        other.server_close()
 
 
 def test_a_stop_pressed_before_the_worker_starts_still_stops_it(at_measure):

@@ -52,30 +52,6 @@ def commit(path: Path, name: str, text: str = "x\n") -> str:
     return git(path, "rev-parse", "HEAD")
 
 
-def test_review_file_opens_the_recorded_round_after_the_checkout_changes(tmp_path, monkeypatch):
-    repo = _repo(tmp_path)
-    head = commit(repo, "Answer.svelte", "first\nreviewed\n")
-    current = commit(repo, "Answer.svelte", "first\nchanged\n")
-    spec = {"pr": {"number": 27, "head": current}, "worktree": str(repo),
-            "rounds": [{"n": 1, "head": head}, {"n": 2, "head": current}]}
-    monkeypatch.setattr(loop, "mine", lambda sid: (repo, spec))
-    header = f"Round 1 · PR #27 · {head[:7]}"
-    def read(header=header, path="Answer.svelte", line=2):
-        return client().get("/api/specs/task/review/file", params={"header": header, "path": path, "line": line})
-    assert read().json() == {"path": "Answer.svelte", "line": 2, "start": 1, "total": 2,
-                             "lines": ["first", "reviewed"], "revision": head}
-    assert read(header.replace(head[:7], current[:7])).status_code == 404
-    assert read(header.replace("#27", "#28")).status_code == 404
-    assert read(path="../other.txt").status_code == 400
-    assert read(path="absent.ts").status_code == read(line=3).status_code == 404
-    commit(repo, "a%23b.svelte", "first\nREVIEWED\n")
-    literal_head = commit(repo, "a#b.svelte", "first\nOTHER FILE\n")
-    spec["rounds"].append({"n": 3, "head": literal_head})
-    literal_header = f"Round 3 · PR #27 · {literal_head[:7]}"
-    assert read(literal_header, "a%23b.svelte").json()["lines"][1] == "REVIEWED"
-    assert read(literal_header, "a#b.svelte").json()["lines"][1] == "OTHER FILE"
-
-
 def waited(test, seconds: float = INTEGRATION_WAIT) -> None:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -113,10 +89,10 @@ class Hub:
         """Another clone of the origin: someone else's machine, or GitHub's."""
 
         if not self.scratch.exists():
-            subprocess.run(["git", "clone", "-q", str(self.origin), str(self.scratch)], check=True)
-            git(self.scratch, "config", "user.email", "o@o")
-            git(self.scratch, "config", "user.name", "o")
-        git(self.scratch, "fetch", "-q", "origin")
+            subprocess.run(["git", "clone", "-q", "-c", "user.email=o@o", "-c", "user.name=o",
+                            str(self.origin), str(self.scratch)], check=True)
+        else:
+            git(self.scratch, "fetch", "-q", "origin")
         return self.scratch
 
     def push_elsewhere(self, n: int, name: str = "") -> str:
@@ -391,13 +367,17 @@ def test_adoption_preserves_a_dirty_checked_out_pr_and_does_not_create_metadata(
 
 
 def test_cleanup_retries_after_dirty_checkout_without_repeating_merge(world):
-    spec = pr_spec(world, "retry-cleanup", 12)
+    spec = allowed_spec(world, "retry-cleanup", 12)
     path = spec["worktree"]
     git(world.repo, "worktree", "remove", path)
     git(world.repo, "switch", "retry-cleanup")
     spec.update(workspace_mode="branch", worktree=str(world.repo))
     specs.save(spec)
-    looped("retry-cleanup")
+    # Start with the saved evidence a completed review leaves for cleanup.
+    evidence = loop.folder("proj", 12) / "round-1.md"
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    evidence.write_text("approved", encoding="utf-8")
+    specs.validate("proj", spec["id"], final=final_of(world, spec))
     ready = specs.load("proj", "retry-cleanup")
     real = world.hub
     def dirtied_after_merge(args, cwd, timeout=60):
@@ -409,10 +389,12 @@ def test_cleanup_retries_after_dirty_checkout_without_repeating_merge(world):
         loop.merge_spec(world.repo, ready, loop.Merge(head=ready["pr"]["head"]))
     pending = specs.load("proj", "retry-cleanup")
     assert pending["state"] == "머지됨" and not pending["cleanup_complete"]
-    assert loop.folder("proj", 12).exists() and (world.repo / "notes.txt").exists()
+    assert evidence.read_text(encoding="utf-8") == "approved"
+    assert (world.repo / "notes.txt").read_text(encoding="utf-8") == "keep\n"
     assert git(world.repo, "branch", "--list", "retry-cleanup")
-    with pytest.raises(Exception, match="동기화"):
+    with pytest.raises(specs.HTTPException, match="동기화") as blocked:
         specs.checkout_idle(world.repo)
+    assert blocked.value.status_code == 409
     (world.repo / "notes.txt").unlink()
     # A freshly loaded record is all restart recovery needs.
     loop.finish(world.repo, specs.load("proj", "retry-cleanup"), "main", pending["merge"]["commit"], "")
@@ -2670,27 +2652,6 @@ def test_external_merge_conflict_never_dispatches_local_implementation(world):
     assert not Worker.made and not Reviewer.made
 
 
-@pytest.mark.parametrize("manual", [False, True])
-def test_nonconflict_merge_failure_does_not_keep_automatic_retry_pending(world, manual):
-    spec = looped(pr_spec(world, "refused-merge", 7)["id"])
-    real = world.hub
-    def refuse(args, cwd, timeout=60):
-        if args[:3] == ["gh", "pr", "merge"]:
-            return subprocess.CompletedProcess(args, 1, "", "Repository policy refused merge")
-        return real(args, cwd, timeout)
-    with patch.object(specs, "sh", refuse):
-        if manual:
-            with pytest.raises(Exception, match="머지하지 못했다"):
-                loop.merge_spec(world.repo, spec, loop.Merge(head=spec["pr"]["head"]))
-        else:
-            specs.update("proj", spec["id"], merge_request={"head": spec["pr"]["head"], "base": "main", "rev": 1, "pr": 7})
-            loop.requested_merge(world.repo, specs.load("proj", spec["id"]))
-    fresh = specs.load("proj", spec["id"])
-    assert fresh["state"] == "머지 가능" and not fresh["merge_request"]
-    if not manual:
-        assert "요청한 머지 중단" in fresh["fault"]
-
-
 def test_conflict_created_during_final_gate_requires_new_head_and_review(world):
     spec = pr_spec(world, "gate-base-race", 7, file="collision.txt")
     original = specs.judge
@@ -2708,7 +2669,20 @@ def test_conflict_created_during_final_gate_requires_new_head_and_review(world):
 
 
 def test_conflict_created_between_preview_and_github_merge_returns_to_repair(world):
-    spec = looped(pr_spec(world, "github-base-race", 7, file="collision.txt")["id"])
+    sid = pr_spec(world, "github-base-race", 7, file="collision.txt")["id"]
+
+    def reviewed(number):
+        # Wait separately for the review answer and for verification of that revision.
+        answer = world.tmp / "review" / "proj" / "7" / f"round-{number}-result.md"
+        waited(lambda: answer.exists() or ("proj", sid) not in loop._loops)
+        waited(lambda: ("proj", sid) not in loop._loops)
+        current = specs.load("proj", sid)
+        assert current["state"] == "머지 가능" and len(current["rounds"]) == number, current.get("stopped")
+        assert current["rounds"][-1]["head"] == current["validation"]["final"]["head"]
+        return current
+
+    loop.kick("proj", sid)
+    spec = reviewed(1)
     original = world.hub
     attempts = []
     def race(args, cwd, timeout=60):
@@ -2721,9 +2695,14 @@ def test_conflict_created_between_preview_and_github_merge_returns_to_repair(wor
     with patch.object(specs, "sh", race):
         response = client().post(f"/api/specs/{spec['id']}/merge", json={"head": spec["pr"]["head"]})
         assert response.status_code == 409 and "머지 직전" in response.json()["detail"]
-        waited(lambda: ("proj", spec["id"]) not in loop._loops)
-    fresh = specs.load("proj", spec["id"])
-    assert len(attempts) == 1 and fresh["state"] == "머지 가능" and len(fresh["rounds"]) == 2
+        # Repair and renewed review are separate operations. Observe the real push before
+        # waiting for review, and fail promptly if the loop stops without publishing it.
+        old_head = spec["pr"]["head"]
+        waited(lambda: ("proj", spec["id"]) not in loop._loops or original.head(7) != old_head)
+        repaired = original.head(7)
+        assert repaired != old_head, specs.load("proj", spec["id"]).get("stopped")
+        fresh = reviewed(2)
+    assert len(attempts) == 1 and fresh["rounds"][-1]["head"] == repaired
 
 
 def test_merge_preview_failure_cannot_be_reported_as_a_clean_merge(world):

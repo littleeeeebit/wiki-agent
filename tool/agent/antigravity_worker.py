@@ -21,6 +21,7 @@ from common.paths import PACKAGED
 from common.process import background_options
 
 
+PARENT_ADMISSION_TIMEOUT = 45.0
 WORKER_ARGS = ["acp", "--worker", "--gemini_dir=.gemini", "--app_data_dir=antigravity-cli",
                "--cloud_code_endpoint=https://daily-cloudcode-pa.googleapis.com", "--disable_telemetry"]
 
@@ -219,38 +220,57 @@ def _arguments(win, process):
 @contextmanager
 def worker_session(win, token, sid, job, binary, cwd, env, policy, stop, guard_argv, guard_image):
     """Own the debug thread throughout ACP I/O. Only the documented worker receives the grant."""
+    if stop.is_set():
+        policy.retire()
+        raise RecoveryError("ACP parent exited before admission")
     argv = [str(binary), "acp", "--process-per-session", "--disable-telemetry"]
     ready = threading.Event()
     streams, errors = [], []
+    stage = "create-process"
+
+    def set_stage(value):
+        nonlocal stage
+        stage = value
 
     def supervise():
         try:
-            with win.verified_image(binary) as image, win.suspended(
+            if stop.is_set():
+                return
+            with win.suspended(
                 token, sid, job, argv, cwd, env, image=image, debug_children=True,
             ) as (parent, pipes):
+                set_stage("resume-parent")
+
                 def started():
+                    set_stage("admitted")
                     streams.extend(pipes)
                     ready.set()
-                _watch(win, sid, job, parent, argv, image, policy, started, stop, guard_argv, guard_image)
+                _watch(win, sid, job, parent, argv, image, policy, started, stop, guard_argv, guard_image, set_stage)
         except BaseException as exc:
             errors.append(exc)
         finally:
             policy.retire()
             ready.set()
 
-    thread = threading.Thread(target=supervise, name="agy-worker-admission")
-    thread.start()
-    try:
-        if not ready.wait(20):
-            raise RecoveryError("The ACP parent admission timed out")
-        if not streams:
-            raise errors[0] if errors else RecoveryError("ACP parent exited before admission")
-        yield streams
-    finally:
-        stop.set()
-        thread.join()
+    with win.verified_image(binary) as image:
+        thread = threading.Thread(target=supervise, name="agy-worker-admission")
+        start = time.monotonic()
+        thread.start()
+        try:
+            while not stop.is_set() and not ready.wait(0.05):
+                elapsed = time.monotonic() - start
+                if elapsed >= PARENT_ADMISSION_TIMEOUT and not stop.is_set():
+                    raise RecoveryError(f"ACP 부모 프로세스 진입 시간 초과 (단계: {stage}, {elapsed:.1f}초)")
+            admitted = bool(streams) and not stop.is_set()
+            if admitted:
+                yield streams
+        finally:
+            stop.set()
+            thread.join()
         if errors:
             raise errors[0]
+        if not admitted:
+            raise RecoveryError("ACP parent exited before admission")
 
 
 def _is_hook_shell_args(args, raw_cmd, guard_argv) -> bool:
@@ -279,7 +299,7 @@ def _is_hook_shell_args(args, raw_cmd, guard_argv) -> bool:
     return Path(rest[0]).resolve() == guard_path and rest[1:] == guard_argv[1:]
 
 
-def _watch(win, sid, job, parent, argv, image, policy, started, stop, guard_argv, guard_image):
+def _watch(win, sid, job, parent, argv, image, policy, started, stop, guard_argv, guard_image, set_stage):
     k = win.k
     k.WaitForDebugEvent.argtypes = [c.POINTER(DebugEvent), w.DWORD]
     k.ContinueDebugEvent.argtypes = [w.DWORD, w.DWORD, w.DWORD]
@@ -294,6 +314,7 @@ def _watch(win, sid, job, parent, argv, image, policy, started, stop, guard_argv
     win.check(k.DebugSetProcessKillOnExit(True))
     if k.ResumeThread(parent.thread) != 1:
         raise RecoveryError("Cannot release the suspended ACP parent to admission")
+    set_stage("wait-create-event")
     with win.handle(console, access=0x80000000, share=1) as console_image, win.handle(
             cmd_exe, access=0x80000000, share=1) as cmd_image:
         image_id, console_id = win.file_identity(image), win.file_identity(console_image)
@@ -308,6 +329,8 @@ def _watch(win, sid, job, parent, argv, image, policy, started, stop, guard_argv
             event = DebugEvent()
             if not k.WaitForDebugEvent(c.byref(event), 50):
                 if c.get_last_error() == 121:  # No debug event before the timeout.
+                    if stop.is_set() and not live and win.job_count(job) == 0:
+                        break
                     continue
                 raise c.WinError(c.get_last_error())
             file = event.data[0] if event.code in (3, 6) else 0

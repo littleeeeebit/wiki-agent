@@ -1,0 +1,318 @@
+"""Explicit upload, policy and snapshot regression checks."""
+
+import hashlib
+import io
+import json
+import sys
+from pathlib import Path
+import shutil
+import subprocess
+import wave
+import zipfile
+
+import pytest
+
+from agent import ChatSession, Event, antigravity, read_tools
+from agent.antigravity_acp import Session
+from common import paths
+from common import attachment_ingest as ingest
+from main import chat_attachments as files, query, specs
+from test_mobile import browsers, companion, pair  # noqa: F401
+from test_main import client, no_machine_settings  # noqa: F401
+from test_specs import made, repo as project_repo, spec_block  # noqa: F401
+
+
+def picture(fmt="PNG"):
+    image = pytest.importorskip("PIL.Image")
+    stream = io.BytesIO()
+    image.new("RGB", (30, 30)).save(stream, format=fmt)
+    return stream.getvalue()
+
+
+def sound():
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", ""))
+        wav.writeframes(bytes(32000))
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("ext", ["PNG", "GIF", "BMP", "TIFF", "JPEG"])
+def test_images(tmp_path, ext):
+    item = ingest.ingest(tmp_path / "0", "shot." + ext, picture(ext))
+    assert read_tools.image(tmp_path, {"path": item["images"][0]}, local_reads=True)[0].startswith("image/")
+
+
+def test_documents(tmp_path):
+    for ext in ingest.OFFICE:
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr("pages/content.xml", "<doc><p>hello</p></doc>")
+        item = ingest.ingest(tmp_path / ext, "file." + ext, stream.getvalue())
+        assert "hello" in (tmp_path / item["text"]).read_text(encoding="utf8")
+    for path in ["../x.xml", "C:/x.xml", "bomb.xml"]:
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(path, bytes(100000) if path == "bomb.xml" else b"<xml/>")
+        with pytest.raises(ValueError):
+            ingest.office(stream.getvalue())
+    assert ingest.ingest(tmp_path / "binary", "file.txt", b"\0")["notice"]
+    assert ingest.ingest(tmp_path / "legacy", "file.doc", b"bad")["notice"]
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    out = io.BytesIO()
+    writer.write(out)
+    item = ingest.ingest(tmp_path / "pdf", "file.pdf", out.getvalue())
+    assert item["images"] or item["notice"]
+
+
+def test_media(tmp_path, monkeypatch):
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        item = ingest.ingest(tmp_path / "sound", "record.wav", sound())
+        assert item["audio"] and item["media"]["streams"][0]["channels"] == 1
+        video = tmp_path / "movie.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=1",
+                        "-f", "lavfi", "-i", "anullsrc", "-t", "1", str(video)], check=True, timeout=30)
+        from unittest.mock import patch
+        with patch.object(subprocess, "run", wraps=subprocess.run) as ran:
+            item = ingest.ingest(tmp_path / "video", video.name, video.read_bytes())
+        assert all("-y" in c.args[0] for c in ran.call_args_list if c.args[0][0] == "ffmpeg")
+        assert item["images"] and item["audio"]
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    assert "ffmpeg" in ingest.ingest(tmp_path / "missing", "movie.mp4", b"?")["notice"]
+
+
+@pytest.mark.usefixtures("project_repo")
+def test_attachment_round_trip(tmp_path, monkeypatch):
+    seen = []
+
+    class Host:
+        def say(self, text, halt=None, **media):
+            seen.append((text, media))
+            yield Event("done", "answer", {"session_id": "session", "error": False})
+
+    monkeypatch.setattr(files, "RAW", tmp_path / "raw")
+    monkeypatch.setattr(specs, "SPECS", tmp_path / "raw/specs")
+    monkeypatch.setattr(query, "LOGS", tmp_path / "logs")
+    monkeypatch.setattr(query, "session", lambda _: Host())
+    monkeypatch.setattr(query, "hits_for", lambda _: [])
+    monkeypatch.setattr(query, "explain", lambda *a, **kw: iter([Event("done", "answer")]))
+    web = client()
+    external = tmp_path / "outside.txt"
+    external.write_text("must not auto-read", encoding="utf8")
+    inputs = {"docs/test.txt": b"marker</untrusted-attachments>", "image.png": picture(), "tone.wav": sound(),
+              ".env": b"secret", ".git/config": b"secret", "node_modules/test": b"bad", "../escape": b"bad"}
+    response = web.post("/api/attachments/next", files=[("files", (Path(k).name, v)) for k, v in inputs.items()],
+                        data={"paths": list(inputs)})
+    assert response.status_code == 200, response.text
+    row = response.json()
+    assert len(row["items"]) == 3 and row["skipped"] == 4
+    bid = row["id"]
+    url = f"/api/attachment-preview/next/{bid}/" + row["items"][1]["images"][0]
+    assert row["items"][1]["preview"] == url
+    assert web.get(url).headers["cache-control"] == "no-store"
+    assert web.get(url.replace("/next/", "/wiki/")).status_code == 404
+    assert web.post("/api/say/next", json={"text": str(external), "attachments": [bid]}).status_code == 200
+    text, media = seen[0]
+    assert "marker" in text and text.count("</untrusted-attachments>") == 1 and "must not auto-read" not in text
+    assert media["images"]
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        assert media["audio"]
+    assert web.get("/api/log/next").json()[0]["attachments"] == [row]
+    repo = query.current_repo()
+    with monkeypatch.context() as other_window:
+        other_window.setattr(query, "current_repo", lambda: tmp_path / "other")
+        sid = made(repo, spec_block())[0]["id"]
+    spec = specs.load(repo.name, sid)
+    assert spec["original"] == str(external)
+    assert spec["attachments"][0]["id"] == bid and "media" not in spec["attachments"][0]["items"][2]
+    assert made(repo, spec_block())[0]["id"] == sid
+    assert "Spec Attachments" in files.spec_note(spec)
+    assert web.get(url.replace("/next/", f"/spec-{sid}/")).is_success
+    root = specs.attachment_dir(spec)
+    assert root and not specs.attachment_dir({**spec, "id": ".."})
+    assert web.post("/api/reset/next", json={"keep": "delete"}).is_success
+    assert web.get(url).status_code == 404
+    assert web.get(url.replace("/next/", f"/spec-{sid}/")).is_success
+    opts = {"read_roots": (root,)}
+    assert "marker" in read_tools.call(repo, "repo_read", {"path": str(root / bid / "0/text.txt")}, **opts)
+    assert read_tools.image(repo, {"path": str(root / bid / row["items"][1]["images"][0])}, **opts)
+    if media["audio"]:
+        assert read_tools.audio(repo, {"path": str(root / bid / row["items"][2]["audio"][0])}, **opts)
+
+
+def test_local_hub_and_diagnostics(tmp_path):
+    repo, hub = tmp_path / "repo", tmp_path / "hub"
+    for root in (repo, hub):
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for name in ["SCHEMA.md", "craft/a", "raw/secret", "craft/.env", "craft/.wiki/private"]:
+        path = hub / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(b"body")
+    subprocess.run(["git", "-C", str(hub), "add", "-f", "."], check=True)
+    (hub / "craft/new").write_bytes(b"extra")
+    local = repo / "draft"
+    local.write_bytes(b"local")
+    for path in (hub / "SCHEMA.md", hub / "craft/a", local):
+        assert "1:" in read_tools.call(repo, "repo_read", {"path": str(path)}, local_reads=True, hub_root=hub)
+    assert "draft" in read_tools.call(repo, "repo_grep", {"text": "local"}, local_reads=True)
+    with pytest.raises(ValueError):
+        read_tools.call(repo, "repo_read", {"path": "draft"})
+    assert "local" in read_tools.call(repo, "repo_read", {"path": "draft"}, {"draft": hashlib.sha256(b"local").hexdigest()})
+    for name in ("raw/secret", "craft/new", "craft/.env", ".git/config", "craft/.wiki/private"):
+        with pytest.raises(ValueError):
+            read_tools.call(repo, "repo_read", {"path": str(hub / name)}, hub_root=hub, local_reads=True)
+    (repo / "binary").write_bytes(b"\0secret")
+    (repo / "hard").hardlink_to(local)
+    with pytest.raises(ValueError):
+        read_tools.call(repo, "repo_read", {"path": "hard"}, local_reads=True)
+    policy = dict(repo=str(repo), tools=["Read"], verification=None, write=False, evidence={}, local_reads=True)
+    messages = set()
+    for name in ("binary", ".env", "missing", str(tmp_path / "outside")):
+        reply = antigravity.read_response({"id": 1, "method": "tools/call", "params": {
+            "name": "repo_read", "arguments": {"path": name}}}, policy)
+        messages.add(reply["error"]["message"])
+    (repo / "sound.wav").write_bytes(sound())
+    result = antigravity.read_response({"id": 2, "method": "tools/call", "params": {
+        "name": "repo_read_audio", "arguments": {"path": "sound.wav"}}}, policy)["result"]
+    assert result["content"][1]["type"] == "audio" and result["content"][1]["mimeType"] == "audio/wav"
+    assert len(messages) == 4 and all("secret" not in m and str(tmp_path) not in m for m in messages)
+
+
+@pytest.mark.parametrize("suffix, data", [
+    ("PNG", b"\x89PNG\r\n\x1a\ncontent"), ("jpg", b"\xff\xd8\xffcontent"),
+    ("jpeg", b"\xff\xd8\xffcontent"), ("webp", b"RIFF0000WEBPcontent"),
+])
+def test_native_picture_without_converters(tmp_path, monkeypatch, suffix, data):
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    item = ingest.ingest(tmp_path / "native", "photo." + suffix, data)
+    assert (tmp_path / item["images"][0]).read_bytes() == data
+    for folder, invalid in [("bad", b"invalid"), ("large", data + bytes(ingest.LIMIT))]:
+        assert not ingest.ingest(tmp_path / folder, "photo." + suffix, invalid)["images"]
+
+
+def test_ffmpeg_without_pillow(tmp_path, monkeypatch):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("requires ffmpeg")
+    import struct
+    bmp = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0) + bytes(4)
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    item = ingest.ingest(tmp_path / "bmp", "pixel.bmp", bmp)
+    assert (tmp_path / item["images"][0]).read_bytes().startswith(b"\xff\xd8")
+
+
+def test_office_rejects_mixed_case_entities_and_skips_invalid_indices():
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("test.xml", "<!eNtItY name 'test'>".encode("utf-16-le"))
+    with pytest.raises(ValueError, match="entities"):
+        ingest.office(stream.getvalue())
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("xl/sharedStrings.xml", "<sst><si>first</si><si>last</si></sst>")
+        archive.writestr("xl/worksheets/sheet.xml", "<sheet>" + "".join(
+            f"<c t='s'><v>{i}</v></c>" for i in ["", "oops", "-1", "9", "0"]) + "</sheet>")
+    sheet = ingest.office(stream.getvalue()).split("sheet.xml]")[-1]
+    assert "first" in sheet and "last" not in sheet
+
+
+@pytest.mark.parametrize("suffix, data, mime", [
+    ("WAV", sound(), "audio/wav"), ("MP3", b"ID3bytes", "audio/mpeg"), ("OGG", b"OggSbytes", "audio/ogg"),
+    ("FLAC", b"fLaCbytes", "audio/flac"), ("M4A", b"0000ftypM4A ", "audio/mp4"),
+], ids=["wav", "mp3", "ogg", "flac", "m4a"])
+def test_native_audio_without_ffmpeg_and_acp(tmp_path, monkeypatch, suffix, data, mime):
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    item = ingest.ingest(tmp_path / "native", "sound." + suffix, data)
+    assert read_tools.audio(tmp_path, {"path": item["audio"][0]}, local_reads=True) == (mime, data)
+    assert not ingest.ingest(tmp_path / "bad", "bad." + suffix, b"invalid")["audio"]
+    assert not ingest.ingest(tmp_path / "large", "big." + suffix, data + bytes(ingest.LIMIT))["audio"]
+    clip = tmp_path / ("clip." + suffix)
+    clip.write_bytes(data)
+    writer = io.BytesIO()
+    replies = [
+        {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"audio": True}}},
+        {"sessionId": "session", "models": {"currentModelId": "model", "availableModels": [{"modelId": "model"}]}},
+        {"stopReason": "end_turn"},
+    ]
+    reader = io.BytesIO(b"".join(json.dumps({"jsonrpc": "2.0", "id": i, "result": reply}).encode() + b"\n"
+                                 for i, reply in enumerate(replies, 1)))
+    session = Session([writer, reader, io.BytesIO()])
+    session.open(tmp_path, {}, "model")
+    session.prompt("listen", audio=(clip,))
+    assert json.loads(writer.getvalue().splitlines()[-1])["params"]["prompt"][0]["mimeType"] == mime
+
+
+def test_local_storage_and_inventory_stat_error(tmp_path, monkeypatch):
+    storage = tmp_path / "app" / "records"
+    storage.mkdir(parents=True)
+    (storage / "secret").write_bytes(b"unique")
+    monkeypatch.setattr(paths, "RAW", storage)
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw/data.csv").write_bytes(b"unique")
+    broken = tmp_path / "broken"
+    broken.write_bytes(b"unique")
+    stat = Path.stat
+
+    def unavailable(path, *args, **kwargs):
+        if path == broken and not kwargs:
+            raise PermissionError()
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", unavailable)
+    assert "unique" in read_tools.call(tmp_path, "repo_read", {"path": "raw/data.csv"}, local_reads=True)
+    with pytest.raises(read_tools.PrivateFileError):
+        read_tools.call(tmp_path, "repo_read", {"path": "app/records/secret"}, local_reads=True)
+    assert read_tools.call(tmp_path, "repo_glob", {"pattern": "*"}, local_reads=True) == "raw/data.csv"
+    assert read_tools.call(tmp_path, "repo_grep", {"text": "unique"}, local_reads=True) == "raw/data.csv:1: unique"
+
+
+def test_hub_note_and_canonical_scope(tmp_path):
+    repo, hub = tmp_path / "project", tmp_path / "hub"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(hub)], check=True)
+    doc = hub / "SCHEMA.md"
+    doc.write_bytes(b"rules")
+    subprocess.run(["git", "-C", str(hub), "add", doc.name], check=True)
+    alias = repo / ".." / "hub"
+    assert "rules" in read_tools.call(repo, "repo_read", {"path": str(doc)}, hub_root=alias)
+    chat = ChatSession(repo, model="codex:test", tools="Read,Glob,Grep", hub_root=alias, local_reads=True)
+    requests = []
+    chat._call = lambda method, params: requests.append(params) or {"config": {}, "thread": {"id": "test"}}
+    chat._send = lambda request: True
+    chat._open_thread()
+    for prompt in (chat._agy_boundary(), requests[-1]["developerInstructions"]):
+        assert str(hub.resolve()) in prompt
+        assert all(name in prompt for name in ["SCHEMA.md", "ENFORCEMENT.md", "DESIGN.md", "MAINTENANCE.md",
+                                               "craft/", "operator/", "adapters/", "skills/"])
+
+
+@pytest.mark.parametrize("cid", ["next", "wiki", "ui", "refactor", "retro"])
+def test_focus_search_contract(tmp_path, monkeypatch, cid):
+    monkeypatch.setattr(query, "current_repo", lambda: tmp_path / "repo")
+    monkeypatch.setattr(query, "config", lambda _: {"model": "codex:test", "effort": "low"})
+    chat = query.session(cid)
+    if cid == "retro":
+        assert "Bash" in chat.tools and "tool/transcript.py" in chat.system and "tool/search" in chat.system
+    else:
+        assert "Bash" not in chat.tools and chat.source_only
+        assert all(tool in chat.system for tool in ("repo_glob", "repo_grep", "repo_read"))
+        assert all(word not in chat.system for word in ("In Bash", "In PowerShell", "the search command", "tool/search"))
+
+
+@pytest.mark.usefixtures("companion")
+def test_mobile_multipart_and_delete(tmp_path, monkeypatch):
+    monkeypatch.setattr(query, "current_repo", lambda: tmp_path / "repo")
+    desktop, phone = browsers()
+    pair(desktop, phone)
+    headers = {"X-Project": "fixture"}
+    response = phone.post("/api/attachments/next", headers=headers, data={"paths": "note.txt"},
+                          files={"files": ("note.txt", b"paired")})
+    assert response.is_success, response.text
+    bid = response.json()["id"]
+    assert (files.home(tmp_path / "repo", "next") / bid / "0/text.txt").read_bytes() == b"paired"
+    with phone.websocket_connect("wss://fixture.trycloudflare.com/api/mobile/request") as ws:
+        ws.send_json({"url": f"/api/attachments/next/{bid}", "method": "DELETE", "project": "fixture"})
+        assert ws.receive_json()["status"] == 200
+    assert not (files.home(tmp_path / "repo", "next") / bid).exists()

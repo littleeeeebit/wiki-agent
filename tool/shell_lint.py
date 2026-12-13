@@ -100,6 +100,22 @@ def catalogued(line: str, commands: dict[str, Command] = COMMANDS) -> bool:
     return False
 
 
+def _file_commands(path: Path) -> dict[str, None]:
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".py":
+        tree = ast.parse(text)
+        texts = [node.value for node in ast.walk(tree)
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+        texts += ["".join(part.value if isinstance(part, ast.Constant) else "{value}"
+                          for part in node.values) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr)]
+    elif path.suffix == ".json":
+        texts = re.findall(r'"((?:[^"\\]|\\.)*)"', text)
+        texts = [json.loads('"' + value + '"') for value in texts]
+    else:
+        texts = [text]
+    return dict.fromkeys(command for text in texts for command in instructions(text, raw=path.suffix != ".md"))
+
+
 def check(root: Path = ROOT) -> list[tuple[str, str]]:
     commands = catalogue(root)
     findings = []
@@ -115,20 +131,12 @@ def check(root: Path = ROOT) -> list[tuple[str, str]]:
         for path in sorted((root / directory).rglob("*")):
             if path.suffix not in (".md", ".py", ".json", ".txt"):
                 continue
-            text = path.read_text(encoding="utf-8")
-            if path.suffix == ".py":
-                tree = ast.parse(text)
-                texts = [node.value for node in ast.walk(tree)
-                         if isinstance(node, ast.Constant) and isinstance(node.value, str)]
-                texts += ["".join(part.value if isinstance(part, ast.Constant) else "{value}"
-                                  for part in node.values) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr)]
-            elif path.suffix == ".json":
-                texts = re.findall(r'"((?:[^"\\]|\\.)*)"', text)
-                texts = [json.loads('"' + value + '"') for value in texts]
-            else:
-                texts = [text]
-            for command in dict.fromkeys(command for text in texts
-                                         for command in instructions(text, raw=path.suffix != ".md")):
+            try:
+                examples = _file_commands(path)
+            except Exception as error:
+                findings.append(("PowerShell 목록", f"{path.relative_to(root).as_posix()}: 검사 실패 ({type(error).__name__})"))
+                continue
+            for command in examples:
                 if not catalogued(command, commands):
                     findings.append(("PowerShell 목록", f"{path.relative_to(root).as_posix()}: 미등록 명령 — {command}"))
     return findings

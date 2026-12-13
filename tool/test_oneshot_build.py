@@ -6,7 +6,6 @@ check. Git and the project's test tool, pytest writing a JUnit report here, run 
 """
 
 import json
-import subprocess
 import sys
 import threading
 from types import SimpleNamespace
@@ -17,6 +16,7 @@ from fastapi import HTTPException
 
 from main import oneshot, oneshot_build, oneshot_logs, oneshot_review, oneshot_sheet as sheet, oneshot_spec, \
     runtime as runtime_mod, specs, work
+from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_spec import DESIGN, GLOSSARY, REQS, fenced, world  # noqa: F401 — `world` is a fixture
 
@@ -58,10 +58,6 @@ def elsewhere(fn):
     thread = threading.Thread(target=fn)
     thread.start()
     thread.join()
-
-
-def git(tree, *args):
-    return subprocess.run(["git", *args], cwd=tree, check=True, capture_output=True, text=True).stdout.strip()
 
 
 SERVE = '''import http.server, sys
@@ -130,14 +126,6 @@ def built_world(world):  # noqa: F811 — the imported fixture, requested by nam
         yield world, sent
 
 
-def o() -> dict:
-    return specs.load("budget", oneshot.BRANCH)["oneshot"]
-
-
-def spec() -> dict:
-    return specs.load("budget", oneshot.BRANCH)
-
-
 def told(contract=("test_budget.py",), config=(), command=RUNNER, **more) -> str:
     """A tests turn's answer: its `oneshot-runner` block."""
 
@@ -146,11 +134,6 @@ def told(contract=("test_budget.py",), config=(), command=RUNNER, **more) -> str
 
 def check(tree, final=None):
     return oneshot_build.checked(tree, Turn(), spec(), told() if final is None else final)
-
-
-def write(tree, name, text):
-    (tree / name).parent.mkdir(parents=True, exist_ok=True)
-    (tree / name).write_text(text, encoding="utf-8")
 
 
 def report() -> str:

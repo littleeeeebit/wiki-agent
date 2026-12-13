@@ -41,6 +41,7 @@
   "overall-architecture/knowledge/retrieval/sources",
   "overall-architecture/knowledge/retrieval/store",
   "overall-architecture/repository",
+  "overall-architecture/repository/health",
   "overall-architecture/server",
   "overall-architecture/server/architecture",
   "overall-architecture/server/architecture/analyzer",

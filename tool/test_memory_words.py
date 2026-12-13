@@ -110,7 +110,8 @@ def test_codex_reaches_the_memory_check_past_an_informational_answer(monkeypatch
 
 
 def test_every_listed_word_has_its_plain_replacement():
-    assert all(WORDS.values()) and not any(stem in plain for stem in WORDS for plain in WORDS.values())
+    assert WORDS and all(plain.strip() for plain in WORDS.values())
+    assert not any(stem in plain for stem in WORDS for plain in WORDS.values())
 
 
 def test_the_sweep_lists_what_saved_memories_hold_and_exits_on_it(tmp_path):

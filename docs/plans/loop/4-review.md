@@ -81,6 +81,7 @@ The reasons for stopping are all in the table below. The overview and other step
 | `검토하지 않은 base 에 머지됨` | No [Continue]. End with one of the two buttons under "End of merge with mismatched base" below |
 | `머지 대기에서 빠짐` | [Continue] reads the PR again. If `OPEN` and head and base are the same as the allowed round, `머지 가능`, if `OPEN` but different, `리뷰 대기`, if `CLOSED`, leave it stopped with 409 "Must reopen PR on GitHub" |
 | `로컬 검증 준비` | Prepare the cloud handoff, local environment or required evidence, then resume local verification |
+| `CI 검증 대기` | Recheck pending runs and temporary connection failures after 3, 5, 10 and then 15 minutes, up to eight retries. Stop cancels the schedule. After the limit, resume manually. A merge request stays bound to the approved PR, revision, head and base. |
 | `외부 수정 대기` | Fix in the external implementation environment, push the new head, then start the next local review round |
 | `반복 발견 재조사` | A recurring serious finding needs research before another fix ([reliability PR 8](../reliability/8-recovery.md)). [Continue] with research limits when they are missing or spent, after accepting an unknown spend as a lower bound, or, after two research cycles, with what the person decided for that finding |
 | `작업 에이전트의 질문` | A loop's work-cell turn ended on a `choices` question (Codex asks by ending its turn). Nothing is sent again until the person answers in the agent pane; when that answer's turn ends without another question, the loop continues by itself as [Continue] would. [Continue] also works |

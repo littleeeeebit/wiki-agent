@@ -1,6 +1,6 @@
-"""After bootstrap, the spec's `oneshot` field owns the run, glossary, conversation, design and R1 decisions.
-Stages advance from `spec → design → r1` to the backend build at `tests`. See `docs/plans/oneshot/3-spec-backend.md`.
-`oneshot_sheet.requirements` checks the spec's separate `requirements` field."""
+"""Guide the conversation and backend design through R1 before the build starts at `tests`.
+The spec keeps the run, glossary, conversation, design and R1 decisions in `oneshot`. The separate
+`requirements` field is checked by `oneshot_sheet.requirements`. See `docs/plans/oneshot/3-spec-backend.md`."""
 
 from __future__ import annotations
 

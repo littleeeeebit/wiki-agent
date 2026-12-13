@@ -19,7 +19,7 @@ from fastapi import HTTPException
 
 from agent.chat_session import Event
 from main import loop, planning, specs, work
-from test_main import client, no_machine_settings, until  # noqa: F401 — the fixture is autouse
+from test_main import client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_loop import waited
 from test_specs import KICKED, Remote, repo  # noqa: F401 — `repo` is a fixture
 

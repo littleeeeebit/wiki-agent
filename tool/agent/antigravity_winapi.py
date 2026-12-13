@@ -13,6 +13,8 @@ import subprocess
 import time
 import uuid
 
+from .antigravity_trust import verify_publisher
+
 
 RC, WD, WO, DELETE, DELETE_CHILD = 0x20000, 0x40000, 0x80000, 0x10000, 0x40
 ALL = 0x1f01ff
@@ -176,24 +178,13 @@ class Windows:
         """Keep the signed installed image open through process admission."""
         # An attributes-only open does not enforce Windows data sharing restrictions.
         with self.handle(path, access=0x80000000, share=1) as image:
-            self.verify_publisher(path)
+            if self.verify_publisher is verify_publisher:
+                verify_publisher(path, image)
+            else:
+                self.verify_publisher(path)
             yield image
 
-    @staticmethod
-    def verify_publisher(path):
-        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        script = r"""
-        $ErrorActionPreference = 'Stop'
-        $s = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $env:WIKI_AGY_IMAGE
-        if ($s.Status -ne 'Valid' -or $s.SignatureType -ne 'Authenticode' -or
-            $s.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'Google LLC') { exit 1 }
-        """
-        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
-                                env={**os.environ, "PSModulePath": str(shell.parent / "Modules"),
-                                     "WIKI_AGY_IMAGE": str(path)}, capture_output=True,
-                                timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
-        if result.returncode:
-            raise ValueError("Antigravity CLI의 Google 게시자 서명이 유효하지 않습니다")
+    verify_publisher = staticmethod(verify_publisher)
 
     def snapshot(self, handle):
         identity = self.file_identity(handle)

@@ -12,12 +12,12 @@ from types import SimpleNamespace
 import pytest
 
 from main import runtime, specs, verification
-from common import process
+from common import budget, process
 from common.budget import Exhausted
 from conftest import pytest_xdist_auto_num_workers
 from test_local_verification import cloud_spec, cloud_world, git_world  # noqa: F401
 from test_loop import (  # noqa: F401
-    commit, looped, no_machine_settings, pr_spec, template,
+    commit, no_machine_settings, pr_spec, template,
 )
 
 
@@ -37,6 +37,18 @@ def test_only_whole_suite_requests_default_to_parallel_workers(monkeypatch):
     assert pytest_xdist_auto_num_workers(config) == 0
     config.args = [str(Path(__file__).parent)]
     monkeypatch.setenv("WIKI_FINAL_RUN", "1")
+    assert pytest_xdist_auto_num_workers(config) == 2
+    import machine
+    option.suite_report = "costs.json"
+    monkeypatch.setattr(machine, "_ram", lambda: (8, 32))
+    monkeypatch.setattr(machine, "_cpu", lambda: 20)
+    assert pytest_xdist_auto_num_workers(config) == 4
+    monkeypatch.setattr(machine, "_cpu", lambda: 95)
+    assert pytest_xdist_auto_num_workers(config) == 1
+    monkeypatch.setattr(machine, "_cpu", lambda: 20)
+    monkeypatch.setattr(machine, "_ram", lambda: (31, 32))
+    assert pytest_xdist_auto_num_workers(config) == 1
+    monkeypatch.setattr(machine, "_ram", lambda: None)
     assert pytest_xdist_auto_num_workers(config) == 2
     monkeypatch.setattr(os, "cpu_count", lambda: 1)
     assert pytest_xdist_auto_num_workers(config) == 1
@@ -172,24 +184,41 @@ def test_verification_stops_after_first_failure_and_still_cleans_up(cloud_world)
 @pytest.mark.parametrize("setup_seconds", [3.5, 12.0])
 def test_setup_and_flows_share_budget_and_cleanup_runs_after_timeout(cloud_world, monkeypatch, setup_seconds):  # noqa: F811
     world = cloud_world
-    runner = world.repo / "verify.py"
-    runner.write_text("import time; time.sleep(8)\n" + runner.read_text(encoding="utf-8"), encoding="utf-8")
-    marker = world.tmp / "cleaned"
-    settings = {**world.settings, "setup": subprocess.list2cmdline([sys.executable, "-c", f"import time; time.sleep({setup_seconds})"]),
-                "cleanup": subprocess.list2cmdline([sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"])}
+    # Drive only Budget's clock. Git and interpreter startup must not consume
+    # the time we intend to spend in setup, a flow and mandatory cleanup.
+    now, calls = 0.0, []
+    monkeypatch.setattr(budget, "time", SimpleNamespace(monotonic=lambda: now))
+    settings = {**world.settings, "setup": "python setup.py", "cleanup": "python cleanup.py"}
+
+    def gate(command, path, halt, *, timeout, **kwargs):
+        nonlocal now
+        calls.append((command, timeout))
+        if command == settings["setup"]:
+            now += setup_seconds
+            if setup_seconds > timeout:
+                return None, "", "timeout"
+        return 0, "", ""
+
+    def judge(path, commands, halt, *, timeout, **kwargs):
+        nonlocal now
+        calls.append(("flow", timeout))
+        now += timeout
+        return {"code": None, "tail": ""}
+
+    monkeypatch.setattr(specs, "gate", gate)
+    monkeypatch.setattr(specs, "judge", judge)
     (world.repo / verification.LOCAL).write_text(json.dumps(settings), encoding="utf-8")
     commit(world.repo, "slow-runner.txt")
     spec = pr_spec(world, "budget", 1, "change.py")
     path, head = Path(spec["worktree"]), spec["pr"]["head"]
     base = specs.current_merge_base(path, "main", head)
-    # A 2-second cleanup reserve could not start Python on a loaded gate. With
-    # 20 s and a 10 s reserve, flows still get at most 10 s: 3.5 s setup plus an
-    # 8 s runner overruns them, and a 12 s setup overruns them alone.
     monkeypatch.setattr(specs, "GATE_SECONDS", 20)
     monkeypatch.setattr(runtime, "CLEANUP_SECONDS", 10)
     record = verification.execute(world.repo, spec, path, head, base, threading.Event())["local_verification"]
     assert record["state"] == "waiting_environment" and "시간 제한" in record["reason"]
-    assert not any(r.get("ok") for r in record.get("flows", [])) and marker.exists()
+    assert not any(r.get("ok") for r in record.get("flows", []))
+    assert calls == ([(settings["setup"], 10), ("flow", 6.5), (settings["cleanup"], 10)]
+                     if setup_seconds == 3.5 else [(settings["setup"], 10), (settings["cleanup"], 8)])
 
 
 def test_unchanged_cloud_review_reuses_setup_but_environment_change_reruns_it(cloud_world):  # noqa: F811
@@ -199,12 +228,26 @@ def test_unchanged_cloud_review_reuses_setup_but_environment_change_reruns_it(cl
                                     "p.write_text((p.read_text() if p.exists() else '') + 'setup\\n')"])
     settings = {**world.settings, "setup": setup}
     (world.repo / verification.LOCAL).write_text(json.dumps(settings), encoding="utf-8")
-    cloud_spec(world)
-    assert looped("cloud")["state"] == "머지 가능"
-    assert looped("cloud")["state"] == "머지 가능" and len(marker.read_text().splitlines()) == 1
+    spec = cloud_spec(world)
+    path, head = Path(spec["worktree"]), spec["pr"]["head"]
+    base = specs.current_merge_base(path, "main", head)
+
+    def verify_again():
+        current = specs.load("proj", spec["id"])
+        record = verification.execute(world.repo, current, path, head, base, threading.Event())["local_verification"]
+        assert record["state"] == "runtime_passed", record.get("reason")
+        return record["flows"]
+
+    first = verify_again()
+    assert first and marker.read_text().splitlines() == ["setup"]
+    reused = verify_again()
+    assert reused and all(row["reuse_reason"] for row in reused)
+    assert marker.read_text().splitlines() == ["setup"]
     settings["revisions"]["api"] = "2"
     (world.repo / verification.LOCAL).write_text(json.dumps(settings), encoding="utf-8")
-    assert looped("cloud")["state"] == "머지 가능" and len(marker.read_text().splitlines()) == 2
+    refreshed = verify_again()
+    assert refreshed and not all(row["reuse_reason"] for row in refreshed)
+    assert marker.read_text().splitlines() == ["setup", "setup"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows temporary directory policy")

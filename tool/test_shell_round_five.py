@@ -86,12 +86,15 @@ def native_commands(scripts, major=5):
     done = subprocess.run([executable, "-NoProfile", "-NonInteractive", "-Command", script],
                           input=json.dumps(scripts), capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    rows = json.loads(done.stdout)
+    assert isinstance(rows, list) and len(rows) == len(scripts) and rows, done.stdout[:300]
+    return rows
 
 
 def test_native_parser_confirms_the_context_matrix_without_execution():
     positives = [context.format(child=target + " " + mode) for context in CONTEXTS for target in TARGETS for mode in MODES]
     rows = native_commands([*positives, *DATA])
+    assert positives and DATA and len(rows) == len(positives) + len(DATA)
     assert all(row["errors"] == 0 for row in rows)
     assert all(any("powershell" in target.lower() for target in row["targets"]) for row in rows[:len(positives)])
     assert all(not any("powershell" in target.lower() for target in row["targets"]) for row in rows[len(positives):])

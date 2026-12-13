@@ -350,8 +350,17 @@ def test_a_secret_the_app_cannot_hold_or_a_file_left_behind_fails_the_stage_with
     phone.refuse, phone.sent = {"rm"}, []
     with pytest.raises(ValueError, match="지우지 못했다"):
         held(phone, tmp_path)
-    phone.refuse, phone.screens["S1"] = set(), None   # a failure mid-look still removes the file
-    with pytest.raises(Exception):
+    assert json.loads(phone.secret) == {"API_KEY": VALUE}
+
+
+def test_a_failed_screen_read_still_removes_the_secret(phone, tmp_path):
+    def fail_read(folder, args, **options):
+        if args[:2] == ["exec-out", "cat"]:
+            assert json.loads(phone.secret) == {"API_KEY": VALUE}
+            raise RuntimeError("screen read failed")
+        return phone.call(folder, args, **options)
+
+    with patch.object(android_owned, "call", fail_read), pytest.raises(RuntimeError, match="screen read failed"):
         held(phone, tmp_path)
     assert phone.secret is None
 

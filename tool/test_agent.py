@@ -481,7 +481,7 @@ def test_bypass_opens_both_hosts_without_asking(tree):
     assert not ChatSession(tree, bypass=True).bypass   # a read session never bypasses
 
 
-CODEX_SOURCE = '''import json, sys
+CODEX_SOURCE_START = '''import json, sys
 read = lambda: json.loads(sys.stdin.readline())
 say = lambda m: print(json.dumps(m), flush=True)
 m = read(); assert m["params"]["capabilities"]["experimentalApi"]
@@ -491,12 +491,14 @@ say({"id": m["id"], "result": {"config": {"mcp_servers": {"private": {"enabled":
 m = read(); p = m["params"]
 assert p["approvalPolicy"] == "never" and p["sandbox"] == "read-only"
 assert p["config"]['mcp_servers.private.enabled'] is False
-assert {t["name"] for t in p["dynamicTools"]} == {"repo_read", "repo_glob", "repo_grep", "pr_diff"}
+assert m["method"] == "thread/start"
 assert all(t["type"] == "function" for t in p["dynamicTools"])
 say({"id": m["id"], "result": {"thread": {"id": "source-1"}}})
 m = read(); assert m["params"]["approvalPolicy"] == "never"
 assert m["params"]["sandboxPolicy"]["type"] == "readOnly"
 say({"id": m["id"], "result": {"turn": {}}})
+'''
+CODEX_SOURCE = CODEX_SOURCE_START + '''assert {t["name"] for t in p["dynamicTools"]} == {"repo_read", "repo_glob", "repo_grep", "pr_diff"}
 say({"id": 100, "method": "item/tool/call", "params": {"tool": "repo_read", "arguments": {"path": "source.py"}}})
 assert read()["result"] == {"contentItems": [{"type": "inputText", "text": "1: safe"}], "success": True}
 say({"id": 101, "method": "item/tool/call", "params": {"tool": "shell", "arguments": {}}})
@@ -528,14 +530,15 @@ def test_codex_source_profile_has_no_shell_connectors_or_permission_dialog(tree,
     assert events[-1].kind == "done" and events[-1].text == "read safely"
 
 
-CODEX_ANSWERS = CODEX_START + '''say({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "searched"}}})
+CODEX_ANSWERS = CODEX_SOURCE_START + '''assert {"repo_read_image", "repo_read_audio"} <= {t["name"] for t in p["dynamicTools"]}
+say({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "searched"}}})
 say({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
 sys.stdin.read()
 '''
 
 
 @pytest.mark.parametrize("cid", ["wiki", "next"])
-def test_a_conversation_focus_searches_the_web_on_both_hosts(tree, cid):
+def test_a_conversation_focus_searches_the_web_on_both_hosts(tree, cid, tmp_path):
     """Asked to search deeply, `위키` and `다음 작업` had no web tool on either host (2026-10-31)."""
 
     from main import query
@@ -543,19 +546,15 @@ def test_a_conversation_focus_searches_the_web_on_both_hosts(tree, cid):
     def focus(model):
         with patch.object(query, "current_repo", return_value=tree), patch.dict(query._sessions, clear=True), \
              patch.object(query, "config", return_value={"model": model, "effort": ""}), \
-             patch.object(query, "recall", return_value=[]):
+             patch.object(query.chat_attachments, "RAW", tmp_path), patch.object(query, "recall", return_value=[]):
             return query.session(cid)
 
     claude = focus("")
     assert {"WebSearch", "WebFetch"} <= set(claude.tools.split(",")) and not claude.write
     claude.close()
     command, events = run(focus("codex:m"), CODEX_ANSWERS, tree)
-    assert 'web_search="live"' in command and "--disable" in command
+    assert 'web_search="live"' in command and command[command.index("shell_tool") - 1] == "--disable"
     assert events[-1].kind == "done" and events[-1].text == "searched"
-
-
-
-
 
 
 CODEX_VERIFICATION = '''import json, sys

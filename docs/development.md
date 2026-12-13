@@ -35,9 +35,9 @@ During development, select the changed test files or specific cases. Do not
 repeat the server's declared round command. Direct whole-directory pytest is
 refused before execution; the final-verification owner alone may start it.
 Focused files, `-k`, `-m` and `--lf` stay serial by default; `-n 0` explicitly
-selects serial diagnosis. Hosted whole-suite runs use at most four workers;
-the owned local fallback uses two. Do not increase concurrency to compensate
-for slow storage or another verification already running.
+selects serial diagnosis. Each hosted Windows shard uses four workers. The
+local final owner samples Windows CPU and available memory once, selects one
+to four workers and defaults to at most two when load is unknown.
 Install `requirements-dev.txt` before running; the configuration requires xdist.
 The scheduler balances cases with differing duration without dropping tests.
 Small worker queues let a failed run stop after its first failure. Use
@@ -49,6 +49,69 @@ selects the fixture root. Use `--durations=25` to profile setup, call and teardo
 separately; avoid simultaneous full suites competing for the same machine.
 See [verification runtime diagnosis](research/verification-runtime.md) for the
 measured regression and the review runner's shared deadline.
+
+## Reviewing a regression test
+
+Trace the input through the product call to the observable result. Name a
+specific defect that should fail the check. For a suspected ineffective test,
+reproduce that defect locally with a temporary substitution. Check where the
+test fails, then restore the real implementation and check that it passes.
+A collection count, duration or passing run cannot establish this.
+
+- When checking absence, also check what must survive. A redacted log should
+  still contain the surrounding output and the replacement label.
+- For a batch, account for the expected inputs before checking each result.
+  For a callback, verify that the caller actually invoked it. Join workers and
+  check their results in the test. Unhandled thread exceptions fail pytest.
+- For a refusal, verify the attempted operation and the specific error. An
+  earlier setup failure must fail the test.
+- Compare the inputs and observable effects before consolidating two tests.
+  Keep different boundary cases, share the repeated check, and start expensive
+  scenarios at the earliest state the contract actually needs.
+
+## Test costs
+
+The Windows job assigns each discovered test module once, largest estimate
+first, to the lightest of four shards. Each uses the checkout's
+`.github/scripts/windows-costs.json` (worker seconds and case count per file).
+The initial median times and maximum counts came from Actions runs
+48436598285, 48947001706, 48971100622, 48977115704 and 48979441873.
+New files receive the median module weight. Removing a file removes it from
+the plan. A retry of a failed job keeps the original allocation.
+
+Each Windows job uploads an attempt-specific `windows-costs-*` artifact for
+90 days. Download one attempt per directory. The local final command records
+`.pytest_cache/wiki-costs.json` for diagnosis. For a focused measurement use
+`python -m pytest tool/test_verify.py -p tool.suite_cost --suite-report=.pytest_cache/focused.json`.
+Setup, call and teardown include fixture time. Their sum across workers can
+exceed elapsed time. Check outcomes before comparing timings.
+
+The hosted check compares accumulated worker seconds with the reviewed
+estimate for those modules. With at least five unchanged case counts on files
+estimated at five seconds or more, the runner slowdown allowance is capped
+at 1.5. After excluding the largest module supporting a slowdown, at least
+two thirds of both remaining eligible files and their baseline seconds must
+show that slowdown. Speedups never inflate measured cost. The shard's reference is its share of
+the smaller of the snapshot total and the original 12,601 worker seconds.
+Refreshing weights alone cannot raise that ceiling. Growth above both 25%
+and 300 normalized worker seconds fails the shard. Inspect the largest increases and slow cases
+before updating the baseline. A test failure retains its own exit code.
+Use the following commands from the repository root with extracted artifacts.
+
+```powershell
+python -m tool.suite_cost artifacts/run1 artifacts/run2
+python -m tool.suite_cost artifacts/run1 artifacts/run2 artifacts/run3 --candidate artifacts/proposed.json
+```
+
+Compare skipped and inconsistent outcomes across attempts of the same commit.
+Investigate the original failure even when a retry succeeds. Review proposed
+weights from at least three distinct, complete, successful runs. Each directory
+must contain one commit, run ID and attempt. Keep partial retries separate for
+diagnosis. Compare totals with the previous
+snapshot and the initial 12,601 worker seconds. Keep the snapshot fixed until
+the cost changes are understood. Check that new expensive cases exercise a
+distinct failure mode. Test policy combinations directly and retain real
+integration coverage for the boundaries they depend on.
 
 ## One final-verification owner
 
@@ -119,7 +182,8 @@ result reader normalize that tip to the reviewed merge base. Only a new commit
 or an explicit final request can cancel an older final run; unrelated labels
 cannot cancel verification. Ordinary PR events do not run the suites. CI includes Windows Python
 and native fixtures, isolated Laya tests, lint, debt and frontend build/browser
-checks. JUnit reports are retained for three days; durations remain in logs.
+checks. JUnit reports are retained for three days. See [test costs](#test-costs)
+for longer-lived measurements and the Windows budget.
 
 The app verifies the current run/attempt again before merge. Hosted native fixtures
 do not establish that installed hooks or the person's actual app window work;

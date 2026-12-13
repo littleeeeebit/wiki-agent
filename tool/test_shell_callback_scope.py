@@ -6,7 +6,7 @@ from common import shell
 from test_shell_binding_order import host_outputs
 from test_shell_functions import BODY, native
 from test_shell_round_five import native_commands
-from test_shell_round_six import hosts, ps5  # noqa: F401 -- shared pytest fixtures
+from test_shell_round_six import assert_modernized, hosts, ps5  # noqa: F401 -- shared pytest fixtures
 
 pytestmark = pytest.mark.usefixtures("ps5")
 CALLBACKS = ["1 | ForEach-Object {{ {definition} }}", "1 | % {{ {definition} }}", "1 | foreach {{ {definition} }}",
@@ -211,10 +211,7 @@ def test_labeled_iterator_children_cannot_bypass_capability_checks(monkeypatch, 
                                     "Set-Alias ForEach-Object Write-Output; 1 | ForEach-Object { function global:powershell { " + BODY + " } }",
                                     "1 | ForEach-Object -Parallel { function global:powershell { " + BODY + " } }"])
 def test_data_and_worker_definitions_do_not_become_caller_bindings(monkeypatch, prefix):
-    import command_repair
-    monkeypatch.setattr(shell, "_detected", (shell.PowerShell("fixture-shell", "7.1", 7),))
-    source = prefix + "; powershell -Command 'Write-Output ok'"
-    assert command_repair._pwsh(source, "ps").endswith("; pwsh -NoProfile -Command 'Write-Output ok'")
+    assert_modernized(monkeypatch, prefix + "; ")
 
 
 @pytest.mark.parametrize("program", ["ForEach-Object", "foreach", "%"])

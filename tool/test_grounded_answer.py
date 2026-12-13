@@ -660,7 +660,7 @@ def test_direct_text_answers_nothing_outside_a_direct_run(tmp_path):
     assert out["verified"]["rejected"] == [{"claim_id": "c1", "reason": "direct_text"}]
 
 
-def test_a_direct_runs_text_states_no_number_the_conversation_did_not(tmp_path):
+def test_a_direct_runs_text_states_no_number_the_conversation_did_not():
     d = dossier([], ["Hi, and can you shorten my note: the demo moves to room 4?"], direct=True, calls_left=2)
     shortened = claim("c1", "Demo moves to room 4.", kind="direct_text", cites=(), reqs=("r0",))
     made_up = claim("c2", "The search daemon listens on port 9999.", kind="direct_text", cites=(), reqs=("r0",))
@@ -670,7 +670,7 @@ def test_a_direct_runs_text_states_no_number_the_conversation_did_not(tmp_path):
     assert "9999" not in out["text"] and "room 4" in out["text"]
 
 
-def test_a_direct_runs_computed_number_is_published_when_jev_finds_it_derived(tmp_path):
+def test_a_direct_runs_computed_number_is_published_when_jev_finds_it_derived():
     # Stage 10's held-out run (direct): a sum of the question's numbers was withheld as a number it never held.
     d = dossier([], ["What is 17 plus 34?"], direct=True, calls_left=1)
     judge = Judge()
@@ -679,7 +679,7 @@ def test_a_direct_runs_computed_number_is_published_when_jev_finds_it_derived(tm
     assert "working it out" in json.dumps(judge.asked[0][1]["faithful_c1"])
 
 
-def test_a_direct_runs_translation_may_quote_the_korean_it_was_asked_for(tmp_path):
+def test_a_direct_runs_translation_may_quote_the_korean_it_was_asked_for():
     d = dossier([], ["Translate 'The build passed' into Korean."], direct=True, calls_left=1)
     translated = claim("c1", "In Korean, 'The build passed' is '빌드가 통과했습니다'.", kind="direct_text", cites=())
     out, _events, _ = answer(d, [draft(translated)], Judge())
@@ -765,7 +765,7 @@ def test_a_korean_name_a_quote_holds_may_stand_in_an_english_claim(tmp_path):
     assert out["verified"]["rejected"] == [{"claim_id": "c1", "reason": "not_english"}]
 
 
-def test_a_direct_runs_text_states_no_fact_the_conversation_did_not(tmp_path):
+def test_a_direct_runs_text_states_no_fact_the_conversation_did_not():
     # Review round 2 (P0): no number, no identifier — code could not see it, and it was published complete.
     d = dossier([], ["Who owns the ingest pipeline?"], direct=True, calls_left=1)
     made_up = claim("c1", "Acme owns the ingest pipeline.", kind="direct_text", cites=(), reqs=("r0",))
@@ -1260,7 +1260,7 @@ def test_provenance_stays_out_of_the_answer_history_and_explanation(tmp_path, ac
     assert "chat" not in chat._busy and "wiki" not in chat._busy
 
 
-def test_a_conversation_answer_never_promotes_old_answers_to_verified(tmp_path, active):
+def test_a_conversation_answer_never_promotes_old_answers_to_verified(active):
     chat.remember("wiki", "assistant", "The search daemon listens on port 9999.")
     chat.remember("wiki", "assistant", "The search daemon listens on port 8791. `docs/ports.md:3`",
                   verification={"status": "complete", "verified": True, "degraded": False})
