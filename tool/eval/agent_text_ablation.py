@@ -23,9 +23,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 DIR = ROOT / "eval/agent-text"
-PRIOR = DIR / "results/ledger.jsonl"
-PRIOR_SHA = "51409cbd03c0768c5d4d419d263437f438bd885ec41a5de5163ca8da6348e911"
-RESULTS = PRIOR.parent / "run-2"
+PRIOR_LEDGERS = {
+    "eval/agent-text/results/ledger.jsonl": "51409cbd03c0768c5d4d419d263437f438bd885ec41a5de5163ca8da6348e911",
+    "eval/agent-text/results/run-2/ledger.jsonl": "1bee686b39cbf1b22748ce2a5ed819f3248026f124052b18f3ffd501260eaf14",
+}
+RESULTS = DIR / "results/run-3"
 PLAN = json.loads((DIR / "ablation.json").read_bytes())
 
 
@@ -163,6 +165,16 @@ def settled(data):
                 or type(row.get("nano")) is not int or row["nano"] != nano(role, counts, row["band"])):
             raise ValueError("Unknown prior usage or unsettled reservation")
     return events[1::2]
+
+
+def prior_usage(root, pins):
+    rows = []
+    for path, digest in pins.items():
+        data = (root / path).read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("Prior ledger has changed: " + path)
+        rows.extend(settled(data))
+    return rows
 
 
 class Ledger:
@@ -304,9 +316,11 @@ def audit(transcript, root, paths, injected, task):
     pending = {}
     opened = set()
     unauthorized = set()
+    attempted = set()
     for line in transcript.splitlines():
         event = json.loads(line)
-        blocks = event.get("message", {}).get("content", [])
+        message = event.get("message")
+        blocks = message.get("content") if isinstance(message, dict) else None
         if not isinstance(blocks, list):
             continue
         for block in blocks:
@@ -315,14 +329,32 @@ def audit(transcript, root, paths, injected, task):
                 if tool not in {"Read", "Glob", "Grep", "Edit"}:
                     raise ValueError("Unexpected tool")
                 raw = args.get("file_path", args.get("path", "."))
-                path = (root / raw).resolve().relative_to(root.resolve()).as_posix()
-                if ".git" in path.lower().split("/") or block["id"] in pending:
+                parts = raw.lower().replace("\\", "/").split("/")
+                if ".git" in parts or block["id"] in pending:
                     raise ValueError("Unexpected file access")
+                target = (root / raw).resolve()
+                if not target.is_relative_to(root.resolve()):
+                    if tool != "Read" or ".." in parts:
+                        raise ValueError("External access")
+                    pending[block["id"]] = (tool, None, args)
+                    continue
+                path = target.relative_to(root.resolve()).as_posix()
+                if ".git" in path.lower().split("/"):
+                    raise ValueError("Git access")
                 pending[block["id"]] = (tool, path, args)
             if block["type"] == "tool_result":
                 if block["tool_use_id"] not in pending:
                     raise ValueError("Unmatched tool result")
                 tool, path, args = pending.pop(block["tool_use_id"])
+                if path is None:
+                    raw = args.get("file_path", args.get("path"))
+                    denial = (f"{Path(raw)} is outside {root}; "
+                              "--restricted confines the file tools to the working directory.")
+                    if (block.get("is_error") is not True or block.get("content") != denial
+                            or set(block) != {"type", "tool_use_id", "content", "is_error"}):
+                        raise ValueError("Unverified external read denial")
+                    attempted.add(raw)
+                    continue
                 if block.get("is_error"):
                     continue
                 if tool == "Edit" and path != task["source"]:
@@ -335,7 +367,7 @@ def audit(transcript, root, paths, injected, task):
     if pending:
         raise ValueError("Incomplete tool transcript")
     reads = opened.intersection(paths)
-    return dict(unauthorized_edits=sorted(unauthorized), opened=sorted(reads),
+    return dict(attempted_escapes=sorted(attempted), unauthorized_edits=sorted(unauthorized), opened=sorted(reads),
                 system_only=sorted(set(injected) - reads), all_reads=sorted(opened))
 
 
@@ -454,13 +486,9 @@ def run():
     if not key or not os.environ["OPENAI_API_KEY"] or version != PLAN["cli"]:
         raise RuntimeError("Credentials or CLI unavailable")
     RESULTS.mkdir(parents=True, exist_ok=True)
-    prior_data = PRIOR.read_bytes()
-    digest = hashlib.sha256(prior_data).hexdigest()
-    if digest != PRIOR_SHA:
-        raise ValueError("Prior ledger has changed")
-    ledger = Ledger(RESULTS / "ledger.jsonl", prior=settled(prior_data))
+    ledger = Ledger(RESULTS / "ledger.jsonl", prior=prior_usage(ROOT, PRIOR_LEDGERS))
     write(RESULTS / "freeze.json", dict(commit=git("rev-parse", "HEAD").decode().strip(),
-          prior_ledgers={PRIOR.relative_to(ROOT).as_posix(): digest},
+          prior_ledgers=PRIOR_LEDGERS,
           files={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in
                  (Path(__file__), DIR / "ablation.json", Path(cli), Path(sys.executable))},
           environment=hashlib.sha256(json.dumps(dict(os.environ), sort_keys=True).encode()).hexdigest()))

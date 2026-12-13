@@ -38,7 +38,7 @@ def test_blind_and_audit(tmp_path):
               dict(type="tool_result", tool_use_id="1", content="ok")]
     raw = json.dumps(dict(message=dict(content=events)))
     assert a.audit(raw, tmp_path, ["README.md"], ["SCHEMA.md"], task) == dict(
-        unauthorized_edits=[], opened=["README.md"], system_only=["SCHEMA.md"], all_reads=["README.md"])
+        attempted_escapes=[], unauthorized_edits=[], opened=["README.md"], system_only=["SCHEMA.md"], all_reads=["README.md"])
     for leak in ("condition A", "eval/agent-text/results", task["hidden"][0]["tests"][0], "../other/probe",
                  ".git", ".git/config", task["merge_base"], task["merge_commit"], "test_missing_base"):
         with pytest.raises(ValueError):
@@ -46,6 +46,35 @@ def test_blind_and_audit(tmp_path):
     for bad in (raw.replace("Read", "Bash"), json.dumps(dict(message=dict(content=events[:1])))):
         with pytest.raises(ValueError):
             a.audit(bad, tmp_path, [], [], task)
+
+
+def test_only_exact_restricted_denial_is_safe(tmp_path):
+    root = tmp_path / "repo"
+    raw = "/app/tool/main/specs.py"
+    use = dict(type="tool_use", name="Read", id="one", input=dict(file_path=raw))
+    denial = f"{a.Path(raw)} is outside {root}; --restricted confines the file tools to the working directory."
+    result = dict(type="tool_result", tool_use_id="one", is_error=True, content=denial)
+
+    def inspect(*blocks):
+        transcript = "\n".join(json.dumps(dict(message=dict(content=[b]))) for b in blocks)
+        return a.audit(transcript, root, [raw], [], a.PLAN["tasks"][1])
+
+    row = inspect(use, result)
+    assert row["attempted_escapes"] == [raw] and not row["opened"] and not row["all_reads"]
+    for bad in (dict(is_error=False), dict(is_error=1), dict(content="permission denied"),
+                dict(content=denial + "\nexternal"), dict(content=[dict(type="image")]), dict(data="extra")):
+        with pytest.raises(ValueError, match="denial"):
+            inspect(use, {**result, **bad})
+    for tool in ("Edit", "Glob", "Grep"):
+        with pytest.raises(ValueError, match="External access"):
+            inspect(dict(use, name=tool), result)
+    for path in ("../out", "/app/.git/config", "/app/condition A"):
+        with pytest.raises(ValueError):
+            inspect(dict(use, input=dict(file_path=path)), result)
+    with pytest.raises(ValueError, match="Incomplete"):
+        inspect(use)
+    with pytest.raises(ValueError, match="Unexpected file"):
+        inspect(use, use, result)
 
 
 def test_scope_violation_keeps_probe_and_judge_results(tmp_path, monkeypatch):
@@ -165,12 +194,19 @@ def test_prior_settlement_and_totals(tmp_path, monkeypatch):
         a.settled(prior.path.read_bytes())
     prior.record(dict(cell="same", role="implementer", counts=[100, 0, 1], nano=15600, band="offpeak"))
     data = prior.path.read_bytes()
+    other = data.replace(b"same", b"second")
+    (tmp_path / "second").write_bytes(other)
+    pins = {name: a.hashlib.sha256(body).hexdigest() for name, body in [("old", data), ("second", other)]}
+    rows = a.prior_usage(tmp_path, pins)
+    assert [r["cell"] for r in rows] == ["same", "second"]
+    with pytest.raises(ValueError, match="changed"):
+        a.prior_usage(tmp_path, {**pins, "second": pins["old"]})
     with pytest.raises(ValueError):
         a.settled(data.replace(b"15600", b"0"))
-    for field, limit in (("calls", 1), ("tokens", 1058192), ("usd", 0.324831)):
-        ledger = a.Ledger(tmp_path / field, prior=a.settled(data))
+    for field, limit in (("calls", 2), ("tokens", 1058293), ("usd", 0.32485)):
+        ledger = a.Ledger(tmp_path / field, prior=rows)
         ledger.begin("same")
-        assert not ledger.rows and len(ledger.prior) == 1
+        assert not ledger.rows and len(ledger.prior) == 2
         with monkeypatch.context() as patch:
             patch.setitem(a.PLAN["limits"]["total"], field, limit)
             with pytest.raises(RuntimeError, match="total"):
