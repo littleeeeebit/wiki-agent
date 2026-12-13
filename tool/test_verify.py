@@ -25,7 +25,7 @@ def hosted_repo(tmp_path, monkeypatch):
         encoding="utf-8")
     monkeypatch.setattr(ci, "identity", lambda *_: (HEAD, BASE, ""))
     monkeypatch.setattr(ci, "locked", lambda *_: nullcontext())
-    monkeypatch.setattr(ci, "backend", lambda *_: "ci")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "ci")
     monkeypatch.setattr(ci, "CI_DISPATCH_CONFIRM_SECONDS", 0)
     monkeypatch.setattr(ci.Actions, "request", lambda *_: pytest.fail("unexpected network call"))
     monkeypatch.setattr(ci, "attested", lambda repo, cfg, row, head, base_oid: {
@@ -287,7 +287,7 @@ def test_backend_discovery_respects_private_repositories_and_missing_ci(tmp_path
 
 
 def test_private_local_verification_runs_once_and_reuses_across_sessions(hosted_repo, monkeypatch):
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "local")
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     calls = []
 
@@ -306,7 +306,7 @@ def test_private_local_verification_runs_once_and_reuses_across_sessions(hosted_
 
 @pytest.mark.parametrize("status", ["failed", "running"])
 def test_local_failure_or_interruption_never_retries_automatically(hosted_repo, monkeypatch, status):
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "local")
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     calls = []
 
@@ -328,13 +328,13 @@ def test_an_existing_ci_owner_never_switches_to_local_on_transport_failure(hoste
     monkeypatch.setattr(ci, "latest", lambda *_: (_ for _ in ()).throw(RuntimeError("network unavailable")))
     with pytest.raises(RuntimeError, match="network unavailable"):
         ci.final(hosted_repo, "main")
-    monkeypatch.setattr(ci, "backend", lambda *_: pytest.fail("The owner was already recorded"))
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: pytest.fail("The owner was already recorded"))
     with pytest.raises(RuntimeError, match="network unavailable"):
         ci.final(hosted_repo, "main", judge=lambda *_: pytest.fail("No local fallback"))
 
 
 def test_local_override_and_policy_changes_invalidate_old_success(hosted_repo, monkeypatch):
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "local")
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     def judge(*_):
         return {"ok": True, "head": HEAD}
@@ -350,7 +350,7 @@ def test_local_override_and_policy_changes_invalidate_old_success(hosted_repo, m
 
 
 def test_investigated_local_failure_can_resume_with_a_new_environment(hosted_repo, monkeypatch):
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "local")
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     with pytest.raises(ci.Failure):
         ci.final(hosted_repo, "main", judge=lambda *_: {"ok": False, "reason": "Old command failed"})
@@ -425,7 +425,7 @@ def test_a_final_run_in_one_repository_does_not_hold_up_another(hosted_repo, mon
     """The lock is the repository's (its git common dir): a second run of the same one is refused, another
     repository's final run goes on beside it."""
     monkeypatch.setattr(ci, "locked", LOCKED)
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "local")
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))   # each repository is its own common dir
     other = hosted_repo / "other"
     other.mkdir()
@@ -453,7 +453,7 @@ def test_direct_whole_suite_stops_before_collecting_or_running_tests():
 
 
 def test_explicit_local_retry_keeps_the_original_failure(hosted_repo, monkeypatch):
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "local")
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     with pytest.raises(ci.Failure):
         ci.final(hosted_repo, "main", judge=lambda *_: {"ok": False, "reason": "missing browser"})
@@ -470,7 +470,7 @@ def test_only_a_persons_continue_runs_an_unfinished_local_final_again(hosted_rep
     a failure may have been fixed outside the code (rfg_rag #73). `again`, the
     statuses the loop's continue may run once more, runs only those (#185 round 2)."""
 
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "local")
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
 
     def first(*_):
@@ -562,7 +562,7 @@ def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, m
 
 
 def test_frozen_local_contract_never_dispatches_ci(hosted_repo, monkeypatch):
-    monkeypatch.setattr(ci, "backend", lambda *_: pytest.fail("Frozen local contract cannot select CI"))
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: pytest.fail("Frozen local contract cannot select CI"))
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     calls = []
 
@@ -613,7 +613,7 @@ def test_a_local_policy_does_not_require_any_ci_fields(tmp_path, monkeypatch):
 
 
 def test_corrupt_cached_proof_cannot_pass_or_trigger_another_run(hosted_repo, monkeypatch):
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "local")
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     ci.final(hosted_repo, "main", judge=lambda *_: {"ok": True, "head": HEAD})
     file = next(hosted_repo.glob("wiki-verification-*.json"))
@@ -686,7 +686,7 @@ def test_worktree_policy_and_project_local_override_have_separate_owners(tmp_pat
 
 @pytest.mark.parametrize("move_after_judge", [False, True])
 def test_a_head_race_never_leaves_a_reusable_local_pass(hosted_repo, monkeypatch, move_after_judge):
-    monkeypatch.setattr(ci, "backend", lambda *_: "local")
+    monkeypatch.setattr(ci, "backend", lambda *_, **kw: "local")
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     if move_after_judge:
         identities = iter([(HEAD, BASE, ""), ("c" * 40, BASE, "")])
@@ -1032,3 +1032,84 @@ def test_confirm_retries_read_once(hosted_repo, monkeypatch):
     monkeypatch.setattr(ci, "latest", latest)
     proof = ci.final(hosted_repo, "main")
     ci.confirm(hosted_repo, hosted_repo, "main", "complete-check", proof)
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("not logged in"), FileNotFoundError(), ci.Transient("timeout"),
+                                     subprocess.TimeoutExpired("gh", 1), "", "expired"])
+def test_dispatch_401_refresh_failure_retires_receipt(monkeypatch, tmp_path, failure):
+    monkeypatch.setenv("GH_TOKEN", "expired")
+    api = ci.Actions(tmp_path, {"owner": "o/r", "workflow": "verify.yml"})
+    exchange = Mock(return_value=(response(401), b""))
+    monkeypatch.setattr(api, "exchange", exchange)
+    monkeypatch.setattr(ci, "run", Mock(side_effect=["topic", HEAD, failure]))
+    receipt = tmp_path / "request.json"
+    with pytest.raises(ci.Refused, match="HTTP 401"):
+        ci.submit(tmp_path, api, HEAD, BASE, {}, receipt, ci.threading.Event(), ci.time.monotonic() + 60)
+    assert exchange.call_count == 1 and not receipt.exists()
+
+
+@pytest.mark.parametrize("status", [429, 403])
+@pytest.mark.parametrize("value,reset,expected", [
+    ("soon", "bad", 0), ("-5", "0", 0), ("60.5", "bad", 60.5), ("²", "bad", 0),
+    (" Wed, 99 Mar 2023 00:00:00 GMT ", "0", 0), ("", "bad", 0), (" ", "115", 15),
+    ("", "inf", 0), ("", "NaN", 0), (" 10 ", "bad", 10),
+])
+def test_invalid_rate_limit_headers_stay_transient(tmp_path, monkeypatch, status, value, reset, expected):
+    monkeypatch.setenv("GH_TOKEN", "test")
+    monkeypatch.setattr(ci, "time", SimpleNamespace(time=lambda: 100))
+    api = ci.Actions(tmp_path, {"owner": "o/r"})
+    reply = response(status, **{"Retry-After": value, "X-RateLimit-Reset": reset, "X-RateLimit-Remaining": "0"})
+    monkeypatch.setattr(api, "exchange", lambda *_: (reply, b""))
+    with pytest.raises(ci.Transient) as caught:
+        api.request("runs")
+    assert caught.value.delay == expected
+
+
+def test_retry_does_not_sleep_past_deadline(monkeypatch):
+    monkeypatch.setattr(ci, "time", SimpleNamespace(monotonic=lambda: 0))
+    halt = SimpleNamespace(is_set=lambda: False, wait=Mock())
+    with pytest.raises(ci.Transient):
+        ci.read_ci(Mock(side_effect=ci.Transient("HTTP 429", 60)), True, 60, halt)
+    halt.wait.assert_not_called()
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_discovery_obeys_caller_stop_and_deadline(tmp_path, monkeypatch, cancelled):
+    halt = ci.threading.Event()
+    if cancelled:
+        halt.set()
+    run = Mock()
+    monkeypatch.setattr(ci, "run", run)
+    with pytest.raises(ci.Pending):
+        ci.backend(tmp_path, {"mode": "auto", "workflow": "verify.yml"}, halt=halt,
+                   deadline=ci.time.monotonic() + 60 if cancelled else 0)
+    run.assert_not_called()
+
+
+def test_preflight_timeout_never_enters_dispatch_confirmation(hosted_repo, monkeypatch):
+    monkeypatch.setattr(ci, "CI_DISPATCH_CONFIRM_SECONDS", 180)
+    monkeypatch.setattr(ci, "run", Mock(side_effect=[str(hosted_repo), "topic", subprocess.TimeoutExpired("git ls-remote", 120)]))
+    latest = Mock(return_value=None)
+    monkeypatch.setattr(ci, "latest", latest)
+    halt = SimpleNamespace(is_set=lambda: False, wait=Mock())
+    result = ci.verdict(hosted_repo, hosted_repo, "main", "", halt)
+    assert result["ci_retryable"] and latest.call_count == 1
+    halt.wait.assert_not_called()
+    assert "requested" not in json.loads(next(hosted_repo.glob("*.json")).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("error", [ci.Refused("HTTP 422"), ci.Pending("cancelled"), ci.Pending("missing jobs"),
+                                   ci.Pending("already requested")])
+def test_permanent_ci_error_does_not_schedule_a_retry(hosted_repo, monkeypatch, error):
+    monkeypatch.setattr(ci, "run", lambda *_: str(hosted_repo))
+    monkeypatch.setattr(ci, "latest", Mock(side_effect=error))
+    result = ci.verdict(hosted_repo, hosted_repo, "main", "", None)
+    assert result["pending"] and result["backend"] == "ci" and not result["ci_retryable"]
+
+
+@pytest.mark.parametrize("failure", [ci.Transient("HTTP 503"), subprocess.TimeoutExpired("git fetch", 120)])
+def test_identity_remote_outage_keeps_ci_owner(hosted_repo, monkeypatch, failure):
+    monkeypatch.setattr(ci, "identity", Mock(side_effect=failure))
+    result = ci.verdict(hosted_repo, hosted_repo, "main", "", None)
+    assert result["backend"] == "ci" and result["ci_retryable"] and result["pending"]
+    assert not ci.verdict(hosted_repo, hosted_repo, "main", "", None, local_only=True)["ci_retryable"]

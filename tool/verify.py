@@ -7,6 +7,7 @@ from email.utils import parsedate_to_datetime
 import hashlib
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -35,6 +36,10 @@ CI_DISPATCH_CONFIRM_SECONDS = 180
 
 class Pending(RuntimeError):
     """Preparation or interrupted work needs attention, not an implementation repair."""
+
+
+class TransientPending(Pending):
+    """Hosted work can be checked again without a new user decision."""
 
 
 class Failure(RuntimeError):
@@ -130,9 +135,10 @@ def run(args, repo):
             if not done.returncode:
                 return done.stdout.strip()
             error = (done.stderr or done.stdout).strip() or f"{args[0]} exited {done.returncode}"
-            if not remote or attempt == 2 or not re.search(
-                    r"timed out|could not resolve|connection|failed to connect|HTTP (429|50[0234])|proxyconnect", error, re.I):
+            if not remote or not transport(error):
                 raise RuntimeError(error)
+            if attempt == 2:
+                raise Transient(error)
         time.sleep(2 ** attempt)
 
 
@@ -197,12 +203,12 @@ def dispatchable(path):
     return "workflow_dispatch" in (triggers(path) or ())
 
 
-def backend(repo, cfg):
+def backend(repo, cfg, *, halt=None, deadline=None):
     """Discover once before work starts. Private or unconfigured repositories never dispatch CI."""
     if cfg is None or cfg["mode"] == "local" or not cfg.get("workflow"):
         return "local"
     try:
-        info = discover(repo, "repo", "view", "--json", "visibility,nameWithOwner")
+        info = discover(repo, "repo", "view", "--json", "visibility,nameWithOwner", halt=halt, deadline=deadline)
     except FileNotFoundError:
         return "local"
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -210,25 +216,27 @@ def backend(repo, cfg):
                 r"not a git repository|none of the git remotes|no git remotes|could not resolve to a repository|HTTP 404\b",
                 str(exc), re.I):
             return "local"
-        raise Pending(f"CI 저장소 조회 실패 — {exc}") from exc
+        error = TransientPending if isinstance(exc, TRANSIENT) else Pending
+        raise error(f"CI 저장소 조회 실패 — {exc}") from exc
     if not isinstance(info, dict) or info.get("visibility") not in ("PUBLIC", "PRIVATE", "INTERNAL"):
         raise Pending("CI 저장소 응답의 형식이 올바르지 않습니다")
     if info["visibility"] != "PUBLIC":
         return "local"
     try:
-        workflow = discover(repo, "api", f"repos/{info['nameWithOwner']}/actions/workflows/{cfg['workflow']}")
-        if not isinstance(workflow, dict):
+        workflow = discover(repo, "api", f"repos/{info['nameWithOwner']}/actions/workflows/{cfg['workflow']}",
+                            halt=halt, deadline=deadline)
+        if not isinstance(workflow, dict) or not isinstance(workflow.get("state"), str):
             raise Pending("CI 설정 응답의 형식이 올바르지 않습니다")
-        if not isinstance(workflow.get("state"), str):
-            raise Pending("CI 워크플로 상태가 없습니다")
         if workflow["state"] != "active":
             return "local"
         if type(workflow.get("id")) is not int or not isinstance(workflow.get("path"), str):
             raise Pending("CI 워크플로 ID가 없습니다")
         cfg.update(owner=info["nameWithOwner"], workflow_id=workflow["id"])
         return "ci" if dispatchable(Path(repo) / str(workflow.get("path") or "")) else "local"
+    except TRANSIENT as exc:
+        raise TransientPending(f"CI 설정 조회가 중단됐습니다. 로컬 전체 검사는 시작하지 않습니다 — {exc}") from exc
     except RuntimeError as exc:
-        if not isinstance(exc, Transient) and re.search(r"\bHTTP 404\b", str(exc)):
+        if re.search(r"\bHTTP 404\b", str(exc)):
             return "local"
         raise Pending(f"공개 저장소의 CI 설정을 확인하지 못했습니다. 로컬 전체 검사는 시작하지 않습니다 — {exc}") from exc
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -248,21 +256,39 @@ class Transient(RuntimeError):
 TRANSIENT = (Transient, TimeoutError, ConnectionError, socket.gaierror, subprocess.TimeoutExpired)
 
 
-def discover(repo, *args):
-    return json.loads(read_ci(lambda: gh_read(repo, *args), False, time.monotonic() + 180, threading.Event()))
+def discover(repo, *args, halt=None, deadline=None):
+    return json.loads(read_ci(lambda: gh_read(repo, *args), False,
+                              time.monotonic() + 180 if deadline is None else deadline, halt or threading.Event()))
+
+
+def transport(error):
+    return isinstance(error, TRANSIENT) or bool(re.search(
+        r"proxyconnect|timed? ?out|deadline exceeded|connection|failed to connect|could not resolve (host|proxy)|"
+        r"no such host|network (is unreachable|unavailable)|temporary failure|unexpected EOF|TLS handshake|"
+        r"(?:HTTP(?:/\S+)? |returned error: )(?:429|5\d\d)\b", str(error), re.I))
 
 
 def gh_read(repo, *args):
     try:
         return run(["gh", *args], repo)
-    except subprocess.TimeoutExpired as exc:
-        raise Transient(str(exc)) from exc
-    except RuntimeError as exc:
-        if re.search(r"proxyconnect|timed? ?out|deadline exceeded|connection|failed to connect|"
-                     r"could not resolve host|no such host|network is unreachable|temporary failure|"
-                     r"HTTP(?:/\S+)? (?:429|5\d\d)\b|unexpected EOF|TLS handshake", str(exc), re.I):
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        if transport(exc):
             raise Transient(str(exc)) from exc
         raise
+
+
+def retry_delay(headers):
+    try:
+        value = (headers.get("Retry-After") or "").strip()
+        if not value:
+            delay = float(headers.get("X-RateLimit-Reset", 0)) - time.time()
+        elif re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+            delay = float(value)
+        else:
+            delay = parsedate_to_datetime(value).timestamp() - time.time()
+        return max(0.0, delay) if math.isfinite(delay) else 0.0
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0.0
 
 
 def repository(repo):
@@ -345,22 +371,20 @@ class Actions:
             status = response.status
             if status != 401 or attempt:
                 break
-            refreshed = gh_read(self.repo, "auth", "token")
-            if refreshed == self.token:
+            try:
+                refreshed = gh_read(self.repo, "auth", "token")
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                break
+            if not refreshed or refreshed == self.token:
                 break
             self.token = refreshed
         if status == 304 and payload is None and path in self.cached:
             return self.cached[path][1]
         if payload is not None and 400 <= status < 500:
             raise Refused(f"HTTP {status}")
-        if status == 429 or status == 403 and (response.headers.get("Retry-After") or
+        if status == 429 or status == 403 and ("Retry-After" in response.headers or
                 response.headers.get("X-RateLimit-Remaining") == "0"):
-            delay = response.headers.get("Retry-After")
-            if delay and not delay.isdigit():
-                delay = parsedate_to_datetime(delay).timestamp() - time.time()
-            if delay is None and "X-RateLimit-Reset" in response.headers:
-                delay = float(response.headers["X-RateLimit-Reset"]) - time.time()
-            raise Transient(f"HTTP {status}", float(delay or 0))
+            raise Transient(f"HTTP {status}", retry_delay(response.headers))
         if status in (500, 502, 503, 504):
             raise Transient(f"HTTP {status}")
         if 400 <= status < 500:
@@ -449,7 +473,8 @@ def ci_errors():
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         if isinstance(exc, (Failure, Pending)):
             raise
-        raise Pending(f"CI 통신이 중단됐습니다. 로컬로 전환하지 않습니다 — {exc}") from exc
+        error = TransientPending if isinstance(exc, TRANSIENT) else Pending
+        raise error(f"CI 통신이 중단됐습니다. 로컬로 전환하지 않습니다 — {exc}") from exc
 
 
 def requested(common, head, base_oid):
@@ -480,12 +505,12 @@ def read_ci(read, dispatch, deadline, halt):
                 raise
             delay = min(60, (5 if dispatch else 1) * 2 ** min(attempt - 1, 4) + random.random())
             delay = max(delay, getattr(exc, "delay", 0))
-            if not dispatch and delay > 10:
+            if delay >= remaining or not dispatch and delay > 10:
                 raise
             print(f"CI 통신 지연 · {exc} · {delay:.0f}초 후 다시 확인", flush=True)
-            if halt.wait(min(remaining, delay)) or time.monotonic() >= limit:
+            if halt.wait(delay) or time.monotonic() >= limit:
                 raise
-    raise Pending("CI 대기가 중단됐습니다")
+    raise TransientPending("CI 대기가 중단됐습니다")
 
 
 def submit(repo, api, head, base_oid, record, receipt, halt, deadline):
@@ -519,6 +544,8 @@ def ci_result(repo, api, head, base_oid, record, receipt, dispatch, deadline, ha
         try:
             submit(repo, api, head, base_oid, record, receipt, halt, deadline)
         except TRANSIENT as exc:
+            if "requested" not in record:
+                raise
             uncertain = exc
             print(f"CI 요청 응답 지연 · 재전송 없이 실행 확인 · {exc}", flush=True)
     confirm_by = min(deadline, time.monotonic() + CI_DISPATCH_CONFIRM_SECONDS)
@@ -533,7 +560,7 @@ def ci_result(repo, api, head, base_oid, record, receipt, dispatch, deadline, ha
                     raise error(f"CI {row['conclusion']} — {row['url']} — 자동 재실행하지 않습니다")
                 return read_ci(lambda: attested(api, api.cfg, row, head, base_oid), dispatch, deadline, halt)
         if not dispatch:
-            raise Pending("CI가 아직 완료되지 않았습니다")
+            raise TransientPending("CI가 아직 완료되지 않았습니다")
         until = confirm_by if uncertain else deadline
         remaining = until - time.monotonic()
         if remaining <= 0 or halt.wait(min(interval if row else 5, remaining)) or time.monotonic() >= until:
@@ -542,7 +569,7 @@ def ci_result(repo, api, head, base_oid, record, receipt, dispatch, deadline, ha
         row = read_ci(lookup, dispatch, until, halt)
     if uncertain:
         raise uncertain
-    raise Pending("CI 대기가 중단됐습니다. 기존 실행은 유지하며 로컬 전체 검사는 시작하지 않습니다")
+    raise TransientPending("CI 대기가 중단됐습니다. 기존 실행은 유지하며 로컬 전체 검사는 시작하지 않습니다")
 
 
 def local_result(repo, command, record, receipt, dispatch, deadline, halt, judge):
@@ -626,7 +653,14 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
         local_command = " && ".join(filter(None, [gate, debt.command(base)])) if gate else ""
     halt = halt or threading.Event()
     deadline = time.monotonic() + seconds
-    head, base_oid, records = identity(repo, base)
+    try:
+        head, base_oid, records = identity(repo, base)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        if local_only or not cfg or cfg["mode"] == "local" or not cfg["workflow"] or not transport(exc):
+            raise
+        if noted:
+            noted("ci")
+        raise TransientPending(str(exc)) from exc
     common = Path(run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], repo))
     inputs = environment_digest(project, Path(repo), local_command,
                                 ("requirements*.txt", "pyproject.toml", "pytest.ini", "web/package-lock.json"))
@@ -638,7 +672,7 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
             carried(repo, common, head, base_oid, signature)
         if record is None and not receipt.is_file():
             try:
-                owner = "local" if local_only else backend(repo, cfg)
+                owner = "local" if local_only else backend(repo, cfg, halt=halt, deadline=deadline)
             except Pending:
                 if noted:
                     noted("ci")
@@ -698,7 +732,9 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
         try:
             if identity(repo, base) != (head, base_oid, records):
                 raise Pending("검증 대기 중 커밋·base·결정 기록이 바뀌었습니다")
-        except (RuntimeError, OSError, subprocess.SubprocessError):
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            if record["backend"] == "ci" and not isinstance(exc, Pending) and transport(exc):
+                raise TransientPending(str(exc)) from exc
             if dispatch and record["backend"] == "local":
                 record.update(status="incomplete", reason="검증 뒤 커밋·base를 확인하지 못했습니다")
                 record.pop("proof", None)
@@ -724,7 +760,7 @@ def verdict(project, repo, base, command, halt, noted=None, local_only=False, re
                   "tail": "VERIFY_PROOF " + json.dumps(proof)}
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         result = {"ok": False, "head": "", "code": 1, "reason": str(exc), "tail": str(exc),
-                  "pending": not isinstance(exc, Failure), "backend": backend_name}
+                  "pending": not isinstance(exc, Failure), "backend": backend_name, "ci_retryable": isinstance(exc, TransientPending)}
     return {**result, "elapsed_seconds": round(time.monotonic() - started, 3)}
 
 

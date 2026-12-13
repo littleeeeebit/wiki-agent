@@ -299,7 +299,7 @@ def test_ci_wait_preserves_click_and_poll_resumes_merge(world, monkeypatch):
     request = {"head": spec["pr"]["head"], "base": "main", "rev": spec["rev"], "pr": 7}
     specs.update("proj", spec["id"], merge_request=request)
     with patch.object(specs.verify, "verdict", return_value={
-            "ok": False, "pending": True, "reason": "timeout", "tail": "", "backend": "ci"}):
+            "ok": False, "pending": True, "reason": "timeout", "tail": "", "backend": "ci", "ci_retryable": True}):
         stopped = looped(spec["id"])
     assert stopped["stopped"]["reason"] == loop.Why.CI.value
     assert stopped["merge_request"] == request and stopped["merge_progress"]["state"] == "waiting_review"
@@ -315,10 +315,103 @@ def test_ci_wait_preserves_click_and_poll_resumes_merge(world, monkeypatch):
     thread = threading.Thread(target=loop.poll, args=(halt,), daemon=True)
     thread.start()
     try:
-        waited(lambda: specs.load("proj", spec["id"])["state"] == "머지됨")
+        waited(lambda: not loop._loops and specs.load("proj", spec["id"]).get("cleanup_complete"))
+        assert specs.load("proj", spec["id"])["state"] == "머지됨"
     finally:
         halt.set()
         thread.join(30)
+
+
+@pytest.fixture
+def approved_ci(tmp_path, monkeypatch):
+    task = {"id": "t1", "repo": "proj", "state": "리뷰 R1", "history": [{"ts": 1.0}], "worktree": str(tmp_path),
+            "rounds": [{"n": 1, "verdict": "allow", "head": "h", "base": "main"}], "gate": {"head": "h"},
+            "pr": {"number": 7}, "merge_request": {"head": "h", "base": "main", "rev": 1, "pr": 7}}
+    monkeypatch.setattr(specs, "load", lambda *_: task)
+    monkeypatch.setattr(specs, "save", lambda *_: None)
+    monkeypatch.setattr(specs, "merge_progress", lambda *_: None)
+    monkeypatch.setattr(loop.errorlog, "record", lambda *a, **kw: None)
+    return task
+
+
+def test_ci_backoff_becomes_manual_at_limit(approved_ci, monkeypatch):
+    monkeypatch.setattr(loop, "time", SimpleNamespace(time=lambda: 100))
+    for minutes in (3, 5, 10, 15, 15, 15, 15, 15, None):
+        approved_ci["state"] = "리뷰 R1"
+        loop.stop(None, "proj", "t1", loop.Why.CI)
+        stopped = approved_ci["stopped"]
+        assert approved_ci["merge_request"] and not loop.ci_due(approved_ci)
+        if minutes:
+            assert stopped["retry_at"] == 100 + minutes * 60
+        else:
+            assert "retry_at" not in stopped and "한도" in stopped["detail"]
+
+
+def test_halt_cancels_scheduled_ci_resume(approved_ci, monkeypatch):
+    repo = Path("proj")
+    monkeypatch.setattr(loop, "mine", lambda _: (repo, approved_ci))
+    monkeypatch.setattr(specs, "view", lambda _, task: task)
+    loop.stop(None, "proj", "t1", loop.Why.CI)
+    approved_ci["stopped"]["retry_at"] = 0
+    assert loop.ci_due(approved_ci)
+    stopped = loop.halt("t1")
+    assert stopped["stopped"]["reason"] == loop.Why.PERSON.value
+    assert not loop.ci_due(stopped) and not stopped["merge_request"]
+
+
+@pytest.mark.parametrize("read,error", [("pr_head", RuntimeError("proxyconnect tcp: refused")),
+                                        ("merge_preview", ValueError("HTTP 503")),
+                                        ("merge_preview", subprocess.TimeoutExpired("git fetch", 120))])
+def test_remote_failure_on_ci_resume_keeps_merge(approved_ci, tmp_path, monkeypatch, read, error):
+    approved_ci["ci_retries"] = 1
+    monkeypatch.setattr(loop.channels, "repo_for", lambda _: tmp_path)
+    monkeypatch.setattr(loop, "worktrees", lambda *a, **kw: [{"path": tmp_path.resolve()}])
+    monkeypatch.setattr(loop, "shipped", lambda *_: True)
+    monkeypatch.setattr(loop, "pr_head", lambda *_: ("h", "main"))
+    with patch.object(loop, read, side_effect=error):
+        assert not loop.step(loop.Loop("proj", "t1"))
+    assert approved_ci["stopped"]["reason"] == loop.Why.CI.value
+    assert approved_ci["ci_retries"] == 2 and approved_ci["merge_request"]["head"] == "h"
+
+
+@pytest.mark.parametrize("stage", ["pr_head", "merge_preview", "confirm", "refused"])
+def test_queued_merge_defers_only_transient_reads(approved_ci, monkeypatch, stage):
+    from fastapi import HTTPException
+
+    approved_ci.update(state="머지 가능", rev=1, validation={"final": {"verification": {"backend": "ci"}}})
+    monkeypatch.setattr(specs, "current_merge_base", lambda *_: "b")
+    monkeypatch.setattr(specs, "proven", lambda *_: "")
+    monkeypatch.setattr(specs, "required", lambda *_: "check")
+    monkeypatch.setattr(specs, "local_required", lambda *_: "check")
+    monkeypatch.setattr(specs, "digest", lambda *_: "digest")
+    monkeypatch.setattr(loop.review_contract, "merge_problem", lambda *_: "")
+    monkeypatch.setattr(loop, "pr_head", lambda *_: ("h", "main"))
+    monkeypatch.setattr(loop, "merge_preview", lambda *_: {"ok": True})
+    monkeypatch.setattr(loop, "hold", lambda *a, **kw: lambda: None)
+    if stage in ("confirm", "refused"):
+        target, name = specs.verify, "confirm"
+        error = specs.verify.Pending("HTTP 401") if stage == "refused" else specs.verify.TransientPending("timeout")
+    else:
+        target, name, error = loop, stage, RuntimeError("HTTP 502")
+    with patch.object(target, name, side_effect=error), pytest.raises(HTTPException) as caught:
+        loop._merge_spec(Path("proj"), approved_ci, loop.Merge(head="h"), prepare=False)
+    if stage == "refused":
+        assert not isinstance(caught.value, loop.Deferred) and approved_ci["state"] == "머지 가능"
+    else:
+        assert isinstance(caught.value, loop.Deferred) and approved_ci["merge_request"]
+        assert approved_ci["stopped"]["reason"] == loop.Why.CI.value
+
+
+def test_permanent_hosted_pending_does_not_auto_resume(approved_ci, tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "merge_preview", lambda *_: {"ok": True})
+    monkeypatch.setattr(specs, "current_merge_base", lambda *_: "b")
+    monkeypatch.setattr(specs, "digest", lambda *_: "digest")
+    monkeypatch.setattr(specs, "required", lambda *_: "check")
+    monkeypatch.setattr(loop, "finalized", lambda *_: {
+        "ok": False, "pending": True, "backend": "ci", "reason": "HTTP 422", "ci_retryable": False})
+    loop.allowed(loop.Loop("proj", "t1"), approved_ci, tmp_path, tmp_path, None, 1, "h", "main")
+    assert approved_ci["stopped"]["reason"] == loop.Why.PREPARATION.value
+    assert "retry_at" not in approved_ci["stopped"] and not approved_ci["merge_request"]
 
 
 def test_cleanup_poll_backs_off_and_accepts_a_removed_tree(tmp_path, monkeypatch):

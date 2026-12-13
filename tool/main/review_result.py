@@ -74,6 +74,47 @@ def disputed(before: list[dict] | None, now: list[dict] | None) -> str:
                  and any(one(d, o) for o in old)), "")
 
 
+def _norm(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def _named(finding: str, items: list[dict]) -> list[dict]:
+    """Prefer the complete caption before falling back to a shared location."""
+
+    exact = [f for f in items if _norm(finding) == _norm(f["head"])]
+    return exact or [f for f in items if same(finding, f["head"])]
+
+
+def vouched(disposition: list[dict] | None, items: list[dict]) -> list[dict] | None:
+    """The fixing side's disposition with each `id` kept only when this round
+    gave it — to one of the findings the entry's text names, when it names
+    any. A complete caption identifies its own finding even when another
+    shares its location. A made-up or misplaced id is dropped."""
+
+    if disposition is None:
+        return None
+    given = {f["id"] for f in items if f.get("id")}
+    out = []
+    for d in disposition:
+        named = {f.get("id") for f in _named(d["finding"], items)}
+        ok = d.get("id") in given and (not named or d.get("id") in named)
+        out.append({**d, "id": d.get("id") if ok else None})
+    return out
+
+
+def settled(items: list[dict], disposition: list[dict] | None) -> list[dict]:
+    """Each finding's action; an entry without an id must name exactly one."""
+
+    actions = {}
+    for d in disposition or []:
+        named = ([f for f in items if f.get("id") == d["id"]]
+                 if d.get("id") else _named(d["finding"], items))
+        if d.get("id") or len(named) == 1:
+            for f in named:
+                actions.setdefault(id(f), d["action"])
+    return [{**f, "disposition": actions.get(id(f))} if f["grade"] != "P2" else f for f in items]
+
+
 class QuotaReached(Exception):
     """Bypass retries and optional-answer fallbacks until the loop pauses."""
 

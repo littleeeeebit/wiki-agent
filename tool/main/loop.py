@@ -33,7 +33,7 @@ from . import (channels, connect, decisions, knowledge, maintenance, oneshot_pro
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .review_result import (  # noqa: F401 -- preserve the loop protocol API
     FIRST, FINDING, FENCE, META, Why, QuotaReached, bare, parse, described, block, disposed,
-    _key, same, one, disputed,
+    _key, same, one, disputed, _norm, _named, vouched, settled,
 )
 
 REVIEW = RAW / "review"
@@ -113,10 +113,6 @@ def seen(spec: dict) -> dict[str, list[int]]:
     return out
 
 
-def _norm(text: str) -> str:
-    return " ".join(text.split()).lower()
-
-
 def identified(spec: dict, findings: list[dict]) -> list[dict]:
     """Match validated ids, then component/invariant; retain possible matches.
     Equal counts never merge identities; findings without metadata have no id."""
@@ -141,43 +137,6 @@ def identified(spec: dict, findings: list[dict]) -> list[dict]:
         known[fid] = item
         out.append(item)
     return out
-
-
-def _named(finding: str, items: list[dict]) -> list[dict]:
-    """Prefer the complete caption before falling back to a shared location."""
-
-    exact = [f for f in items if _norm(finding) == _norm(f["head"])]
-    return exact or [f for f in items if same(finding, f["head"])]
-
-
-def vouched(disposition: list[dict] | None, items: list[dict]) -> list[dict] | None:
-    """The fixing side's disposition with each `id` kept only when this round
-    gave it — to one of the findings the entry's text names, when it names
-    any. A complete caption identifies its own finding even when another
-    shares its location. A made-up or misplaced id is dropped."""
-
-    if disposition is None:
-        return None
-    given = {f["id"] for f in items if f.get("id")}
-    out = []
-    for d in disposition:
-        named = {f.get("id") for f in _named(d["finding"], items)}
-        ok = d.get("id") in given and (not named or d.get("id") in named)
-        out.append({**d, "id": d.get("id") if ok else None})
-    return out
-
-
-def settled(items: list[dict], disposition: list[dict] | None) -> list[dict]:
-    """Each finding's action; an entry without an id must name exactly one."""
-
-    actions = {}
-    for d in disposition or []:
-        named = ([f for f in items if f.get("id") == d["id"]]
-                 if d.get("id") else _named(d["finding"], items))
-        if d.get("id") or len(named) == 1:
-            for f in named:
-                actions.setdefault(id(f), d["action"])
-    return [{**f, "disposition": actions.get(id(f))} if f["grade"] != "P2" else f for f in items]
 
 
 # -- The profile a round is reviewed under -------------------------------------------
@@ -681,6 +640,8 @@ def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None
                     or ci_due(spec)))):
             return  # A user stop or blocker may have won since recovery/poll read it.
         if spec["state"] != "리뷰 대기" or spec.get("stopped"):
+            if not automatic:
+                spec.pop("ci_retries", None)
             # A fault is the work stage's; in the loop it only misleads.
             specs.save(specs.moved(spec, "리뷰 대기", stopped=None, fault=None))
     loop = Loop(repo, sid)
@@ -766,6 +727,9 @@ def change(loop: Loop, state: str | None = None, **fields) -> dict | None:
 WAITING = re.compile(r"머지 대기")
 
 
+CI_RETRY_MINUTES = (3, 5, 10, 15, 15, 15, 15, 15)
+
+
 def stop(loop: Loop | None, repo: str, sid: str, why: Why, detail: str = "", source: re.Pattern = LOOPING) -> bool:
     """`멈춤`, for a reason of the table, from a state `source` matches —
     running states unless said otherwise. Always `False`, for `return stop(…)`.
@@ -785,11 +749,19 @@ def stop(loop: Loop | None, repo: str, sid: str, why: Why, detail: str = "", sou
         if spec is not None and source.fullmatch(spec["state"]):
             stopped = {"reason": why.value, "detail": detail}
             if why is Why.CI:
-                stopped["retry_at"] = time.time() + 180
+                count = spec.get("ci_retries", 0)
+                if count < len(CI_RETRY_MINUTES):
+                    minutes = CI_RETRY_MINUTES[count]
+                    stopped["retry_at"] = time.time() + 60 * minutes
+                    spec["ci_retries"] = count + 1
+                else:
+                    stopped["detail"] += " · 자동 재시도 한도 도달 — 직접 재개하세요"
+            elif why is not Why.RESTART:
+                spec.pop("ci_retries", None)
             specs.save(specs.moved(spec, "멈춤", stopped=stopped,
                                    merge_request=spec.get("merge_request") if why in (Why.RESTART, Why.CI) else None))
-            if why is Why.CI and spec.get("merge_request"):
-                specs.merge_progress(repo, sid, "CI 검증 대기 · 3분 후 자동 재개", "waiting_review")
+            if "retry_at" in stopped and spec.get("merge_request"):
+                specs.merge_progress(repo, sid, f"CI 검증 대기 · {minutes}분 후 자동 재개", "waiting_review")
             elif spec.get("merge_progress"):
                 specs.merge_progress(repo, sid, f"머지 진행 중단 — {why.value}", "blocked")
             if why not in (Why.PERSON, Why.RESTART):
@@ -1256,10 +1228,20 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
     record["pending"] = verdict.get("pending", False)
     if verdict.get("backend"):
         record["backend"] = verdict["backend"]
+        record["ci_retryable"] = verdict.get("ci_retryable", False)
     if ok:
         record["verification"] = verdict["verification"]
     specs.validate(loop.repo, loop.sid, loop.born, phase=None, final=record)
     return None if loop.halt.is_set() else {**record, "tail": verdict["tail"]}
+
+
+def review_read(spec: dict, read, *args):
+    try:
+        return read(*args)
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        if (spec.get("ci_retries") or specs.approved(spec)) and specs.verify.transport(exc):
+            raise specs.verify.TransientPending(str(exc)) from exc
+        raise
 
 
 def allowed(loop: Loop, spec: dict, repo: Path, path: Path, chat: ChatSession | Callable[[], ChatSession | None],
@@ -1269,7 +1251,7 @@ def allowed(loop: Loop, spec: dict, repo: Path, path: Path, chat: ChatSession | 
     commit gets its round checks and a new review. No new commit stops. A
     final result that already stands for this identity is not run again."""
 
-    preview = merge_preview(path, head, base)
+    preview = review_read(spec, merge_preview, path, head, base)
     if not preview["ok"]:
         return resolve_merge(loop, spec, repo, path, preview, base)
     stands = not specs.proven(spec, head, specs.current_merge_base(path, base, head),
@@ -1282,7 +1264,7 @@ def allowed(loop: Loop, spec: dict, repo: Path, path: Path, chat: ChatSession | 
                                                specs.current_merge_base(path, base, head))
         if problem:
             return stop(loop, loop.repo, loop.sid, Why.PREPARATION, problem)
-        preview = merge_preview(path, head, base)
+        preview = review_read(spec, merge_preview, path, head, base)
         if not preview["ok"]:
             return resolve_merge(loop, spec, repo, path, preview, base)
         deferred = spec.get("deferred") or []
@@ -1300,11 +1282,11 @@ def allowed(loop: Loop, spec: dict, repo: Path, path: Path, chat: ChatSession | 
                 return True   # revised since the final gate: the next step judges the revision
             if not verification.cloud(spec) and (spec.get("review_contract") or {}).get("flows"):
                 problem = review_contract.merge_problem(repo, path, fresh, head, specs.current_merge_base(path, base, head))
-                if problem or pr_head(repo, spec["pr"]["number"]) != (head, base):
+                if problem or review_read(spec, pr_head, repo, spec["pr"]["number"]) != (head, base):
                     return stop(loop, loop.repo, loop.sid, Why.PREPARATION, problem or "검증 뒤 PR 커밋·base 가 바뀌었다")
             if verification.cloud(spec):
                 problem = verification.proven(repo, path, fresh, head, specs.current_merge_base(path, base, head))
-                if problem or pr_head(repo, spec["pr"]["number"]) != (head, base):
+                if problem or review_read(spec, pr_head, repo, spec["pr"]["number"]) != (head, base):
                     return cloud_stop(loop, repo, fresh, head, problem or "검증 뒤 PR 커밋·base 가 바뀌었다")
             if verification.cloud(spec) or verification.enabled(repo):
                 try:
@@ -1321,7 +1303,7 @@ def allowed(loop: Loop, spec: dict, repo: Path, path: Path, chat: ChatSession | 
         finally:
             release()
     if final.get("pending"):
-        why = Why.CI if final.get("backend") == "ci" else Why.PREPARATION
+        why = Why.CI if final.get("backend") == "ci" and final.get("ci_retryable") else Why.PREPARATION
         return stop(loop, loop.repo, loop.sid, why, final["reason"])
     if verification.cloud(spec):
         verification.return_to_cloud(repo, spec, head, final["reason"] + "\n" + final["tail"], ["offline/final"])
@@ -1525,6 +1507,8 @@ def step(loop: Loop) -> bool:
 
     try:
         return stepped(loop)
+    except specs.verify.TransientPending as exc:
+        return stop(loop, loop.repo, loop.sid, Why.CI, str(exc))
     except QuotaReached as exc:
         return stop(loop, loop.repo, loop.sid, Why.QUOTA, str(exc))
     except Halted:
@@ -1561,7 +1545,7 @@ def stepped(loop: Loop) -> bool:
         return handed(loop, spec, path, spec["handoff_owed"])
     rounds, pr = counted(spec), spec["pr"]["number"]
     n = len(rounds) + 1
-    head, base = pr_head(repo, pr)
+    head, base = review_read(spec, pr_head, repo, pr)
     pending = rounds[-1] if rounds else {}
     incomplete = (pending.get("disposition") is None or any(
         f["grade"] != "P2" and not f.get("disposition")
@@ -1577,10 +1561,12 @@ def stepped(loop: Loop) -> bool:
         from . import prerequisite_review
 
         try:
-            head, base = pr_head(repo, pr)
+            head, base = review_read(spec, pr_head, repo, pr)
             if (spec.get("gate") or {}).get("head") != head:
                 return True
             pending = prerequisite_review.advance(loop, spec, repo, path, head, base)
+        except specs.verify.TransientPending:
+            raise
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             return stop(loop, loop.repo, loop.sid, Why.PREPARATION, str(exc))
         if pending is not None:
@@ -1591,10 +1577,10 @@ def stepped(loop: Loop) -> bool:
     with runtime.verification_scope(loop.halt, budget=inspection_budget):
         from . import review_inspection
         try:
-            head, base = pr_head(repo, pr)
+            head, base = review_read(spec, pr_head, repo, pr)
             if (spec.get("gate") or {}).get("head") != head:
                 return True
-            preview = merge_preview(path, head, base)
+            preview = review_read(spec, merge_preview, path, head, base)
             if not preview["ok"]:
                 return resolve_merge(loop, spec, repo, path, preview, base)
             if verification.cloud(spec):
@@ -1606,6 +1592,8 @@ def stepped(loop: Loop) -> bool:
             profile = effective(spec, paths)
             contract = review_contract.select(repo, path, spec, profile, paths, head, base_oid)
             spec, contract = review_inspection.prepare(repo, path, spec, contract, loop.halt)
+        except specs.verify.TransientPending:
+            raise
         except (OSError, ValueError, RuntimeError, Cancelled, Exhausted, subprocess.SubprocessError) as exc:
             return stop(loop, loop.repo, loop.sid, Why.PREPARATION, str(exc))
         observation = {"status": "not_asked", "reason": "active_inspection"} if contract["flows"] else review_contract.observe_shadow(repo, path, spec, paths, contract, loop.halt)
@@ -1651,7 +1639,7 @@ def stepped(loop: Loop) -> bool:
                 return False
             try:
                 with runtime.verification_scope(loop.halt, budget=inspection_budget):
-                    if pr_head(repo, spec["pr"]["number"]) != (head, base) \
+                    if review_read(spec, pr_head, repo, spec["pr"]["number"]) != (head, base) \
                             or review_contract.signature(specs.load(loop.repo, loop.sid) or {}) != contract["spec_signature"]:
                         return True
                     if problem := verification.checkout_proven(path, head):
@@ -1819,7 +1807,7 @@ def stepped(loop: Loop) -> bool:
     record["said"] = parsed["said"]
     if verification.cloud(spec) or contract["flows"]:
         record["local_verification_digest"] = verification.evidence_identity(spec)
-    moved = pr_head(repo, pr)
+    moved = review_read(spec, pr_head, repo, pr)
     with specs._files:
         refreshed = review_contract.store(repo, path, spec, contract)
         if moved != (head, base) or refreshed is None:
@@ -2340,7 +2328,7 @@ def on_task(repo: str, spec: dict, **fields) -> dict | None:
 def ci_due(spec: dict) -> bool:
     stopped = spec.get("stopped") or {}
     return (spec["state"] == "멈춤" and stopped.get("reason") == Why.CI.value
-            and time.time() >= stopped.get("retry_at", 0))
+            and "retry_at" in stopped and time.time() >= stopped["retry_at"])
 
 
 def poll(halt: threading.Event | None = None) -> None:
@@ -2484,6 +2472,17 @@ def merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) -> 
             raise
 
 
+def defer_ci(repo: Path, spec: dict, exc: Exception) -> None:
+    sid = spec["id"]
+    with specs._files:
+        current = specs.load(repo.name, sid)
+        if (current and born(current) == born(spec) and current["state"] == "머지 가능"
+                and current["rev"] == spec["rev"] and current.get("merge_request") == spec.get("merge_request")):
+            specs.validate(repo.name, sid, born(spec), final=None)
+            stop(None, repo.name, sid, Why.CI, str(exc), re.compile("머지 가능"))
+    raise Deferred(409, str(exc)) from exc
+
+
 def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) -> dict:
     sid = spec["id"]
     if spec["state"] != "머지 가능":
@@ -2525,7 +2524,9 @@ def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) ->
         raise HTTPException(409, f"{unproven} — 최종 게이트를 다시 돌린다")
     try:
         _, base = pr_head(repo, n)
-    except (RuntimeError, ValueError) as exc:
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        if not prepare and specs.verify.transport(exc):
+            defer_ci(repo, spec, exc)
         raise HTTPException(502, str(exc)) from exc
     if base != allowed["base"]:
         if verification.cloud(spec):
@@ -2535,7 +2536,9 @@ def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) ->
         raise HTTPException(409, "리뷰 뒤 base 변경 — 새 라운드를 받는다")
     try:
         preview = merge_preview(path, allowed["head"], base)
-    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        if not prepare and specs.verify.transport(exc):
+            defer_ci(repo, spec, exc)
         raise HTTPException(409, str(exc)) from exc
     if not preview["ok"]:
         kick(repo.name, sid)
@@ -2579,14 +2582,8 @@ def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) ->
                 specs.verify.confirm(repo, path, base, specs.local_required(repo, spec), spec["validation"]["final"]["verification"],
                                      local_only=bool(review_contract.preservation_command(spec)))
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
-                if isinstance(exc, specs.verify.Pending) and spec["validation"]["final"]["verification"].get("backend") == "ci":
-                    with specs._files:
-                        current = specs.load(repo.name, sid)
-                        if (current and born(current) == born(spec) and current["state"] == "머지 가능"
-                                and current["rev"] == spec["rev"] and current.get("merge_request") == spec.get("merge_request")):
-                            specs.validate(repo.name, sid, born(spec), final=None)
-                            stop(None, repo.name, sid, Why.CI, str(exc), re.compile("머지 가능"))
-                    raise Deferred(409, str(exc)) from exc
+                if isinstance(exc, specs.verify.TransientPending) and spec["validation"]["final"]["verification"].get("backend") == "ci":
+                    defer_ci(repo, spec, exc)
                 raise HTTPException(409, f"최종 검증 결과 확인 실패 — {exc}") from exc
         local = specs.sh(["git", "rev-parse", "HEAD"], path)
         if local.returncode or local.stdout.strip() != allowed["head"] or specs.dirty(path):
@@ -2855,9 +2852,14 @@ def rereview(repo: str, spec: dict) -> None:
 def halt(sid: str) -> dict:
     """`[멈춤]` of a running loop: the turn it waits on is stopped too."""
 
-    repo, spec = mine(sid)
-    if not LOOPING.fullmatch(spec["state"]):
-        raise HTTPException(409, "도는 루프가 아니다")
+    with specs._files:
+        repo, spec = mine(sid)
+        stopped = spec.get("stopped") or {}
+        if spec["state"] == "멈춤" and stopped.get("reason") == Why.CI.value and "retry_at" in stopped:
+            stop(None, repo.name, sid, Why.PERSON, source=re.compile("멈춤"))
+            return specs.view(repo, specs.load(repo.name, sid))
+        if not LOOPING.fullmatch(spec["state"]):
+            raise HTTPException(409, "도는 루프가 아니다")
     halt_loop(repo.name, sid)
     spec = specs.load(repo.name, sid)
     if spec["state"] != "멈춤":
