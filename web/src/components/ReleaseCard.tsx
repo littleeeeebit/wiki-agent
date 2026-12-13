@@ -19,6 +19,7 @@ type Candidate = { id: string; platform: Platform; notes: string; folder: string
 type Choice = Bump | 'first'
 /** `tool/main/release_api.py`: what a press would publish, read from origin's main and GitHub. */
 type Card = {
+  deferred?: boolean
   remote?: string; sha?: string; last?: string | null; ahead?: number | null; versions?: Partial<Record<Choice, string>>
   unconfigured?: boolean; guide?: string
   package?: string; unavailable?: string; candidate?: Candidate
@@ -33,13 +34,14 @@ type Card = {
 type Press = {
   state: 'none' | 'running' | 'ended'; version?: string; rev: number; boot: string; started?: number; tag?: string
   outcome?: Attempt['state']; error?: string; preparing?: boolean
+  stage?: 'checking' | 'building' | 'verifying'; platform?: Platform
 }
 /** What the publish button's first press confirmed: the second press sends exactly this, and only while the card still shows it. */
 type Armed = { version: string; bump: Bump | null; remote: string; sha: string; windowsOnly: boolean }
 
-// Every request is bounded, so no answer that never comes can hold the card. A card read fetches `main` and
-// reads GitHub, so it gets longer.
-const CARD_MS = 60_000
+// A preview can outlast a minute even on a healthy build. Allow the server's git fetch budget
+// (release.pin) and keep the local state poll independent of it.
+const CARD_MS = 300_000
 const STATE_MS = 10_000
 const ACTION_MS = 15_000
 const at = (name: string) => `/api/release/${encodeURIComponent(name)}`
@@ -109,6 +111,9 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
     setRun((cur) => newer(cur, r))
   }, [])
   const [fault, setFault] = useState('')
+  const [previewFault, setPreviewFault] = useState('')
+  const [disconnected, setDisconnected] = useState(false)
+  const [checkedAt, setCheckedAt] = useState(0)
   const [busy, setBusy] = useState<number | null>(null)   // the era of the start or stop awaiting its answer
   const [picked, setPicked] = useState<Bump | null>(null)
   const [armed, setArmed] = useState<Armed | null>(null)   // the publish button's first press; the second publishes
@@ -137,11 +142,21 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   // card again, so its attempt comes from the ledger.
   const [press, setPress] = useState<Press | null>(null)
   const pressNow = useRef<Press | null>(null)
-  const takePress = useCallback((p: Press | undefined, boot: string) => {
+  const takePress = useCallback((p: Press | undefined, boot: string, preview = false) => {
     if (!p || boot !== era.current.boot) return
     const cur = pressNow.current
     if (cur && cur.rev > p.rev) return
-    if (p.state === 'ended' && (cur?.state !== 'ended' || cur.rev !== p.rev)) setAgain((n) => n + 1)
+    setDisconnected(false)
+    if (p.state === 'running') {
+      setCheckedAt(Date.now() / 1000)
+      if (cur?.rev !== p.rev) setFault('')
+    }
+    if (p.state === 'running' || (p.state === 'ended' && cur?.rev !== p.rev)) {
+      // Never re-enable a pre-build candidate while the new preview is still in flight.
+      setCard(null)
+      setPreviewFault('')
+      if (p.state === 'ended' && !preview) setAgain((n) => n + 1)
+    }
     pressNow.current = p
     setPress(p)
   }, [])
@@ -149,6 +164,8 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   const dropPress = useCallback(() => {
     pressNow.current = null
     setPress(null)
+    setPreviewFault('')
+    setDisconnected(false)
   }, [])
   // A running build that a start or stop of the person's own answered, while the card could not yet place
   // that answer's server: Stop stays on it, since the server refuses a stop for any build but its current one.
@@ -226,19 +243,29 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   // reads again once it settles.
   const reading = useRef(false)
   const read = useCallback(() => {
-    if (reading.current) return
+    if (reading.current || pressNow.current?.state === 'running') return
     reading.current = true
     const t = ticket()
     getCard(name)
       .then((c) => {
         const taken = adopt(c.rehearsal, t)
-        takePress(c.press, c.rehearsal.boot)
-        if (!taken) return
+        // A press may have finished while GitHub was answering. Its preview predates that result.
+        const current = taken && !c.deferred && c.press.rev <= c.read
+        takePress(c.press, c.rehearsal.boot, current)
+        if (!taken || pressNow.current?.state === 'running') return
+        if (!current || (pressNow.current && c.press.rev < pressNow.current.rev)) {
+          setAgain((n) => n + 1)
+          return
+        }
+        setPreviewFault('')
         settledRead.current = c.settled
         setCard(c)
         if (c.sha && !c.error) setGood({ read: c.read })
       })
-      .catch((err) => { if (t.n === era.current.n) setFault(String(err instanceof Error ? err.message : err)) })
+      .catch(() => {
+        if (t.n !== era.current.n || pressNow.current?.state === 'running') return
+        setPreviewFault('main과 GitHub 배포 정보를 읽지 못했습니다. 잠시 후 자동으로 다시 확인합니다.')
+      })
       .finally(() => {
         reading.current = false
         if (t.n !== era.current.n) setAgain((n) => n + 1)
@@ -262,7 +289,9 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
         if (r.rehearsal.boot === era.current.boot && settledRead.current !== null && r.settled > settledRead.current) {
           setAgain((n) => n + 1)
         }
-      }).catch(() => {}).finally(() => { out = false })
+      }).catch(() => {
+        if (t.n === era.current.n && pressNow.current?.state === 'running') setDisconnected(true)
+      }).finally(() => { out = false })
     }, 5000)
     return () => clearInterval(timer)
   }, [name, adopt, ticket, takePress])
@@ -277,7 +306,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
     const timer = setInterval(read, 15000)
     return () => clearInterval(timer)
   }, [stale, read])
-  const unread = (!card && !!fault) || !!card?.error || card?.unconfigured
+  const unread = !!previewFault || !!card?.error || card?.unconfigured
 
   // A refused stop's answer: the server that just answered the person's own stop has this build state, so the
   // card follows it whatever it was following, in whichever era, and drops any hold. However the answers
@@ -349,13 +378,13 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   const own = mine ? newer(run, mine) : run
   const other = held.filter((h) => h.run.boot !== run?.boot).reduce<Hold | null>((a, h) => (a && a.at > h.at ? a : h), null)
   const shown = own?.state === 'running' || !other ? own : other.run
-  // A press that runs, or an attempt the ledger holds pending, is read again every fifteen seconds until it ends.
+  // The local state poll follows this server's worker. Only an outstanding ledger entry elsewhere needs a preview.
   const publishing = press?.state === 'running' || card?.attempt?.state === 'pending' || card?.attempt?.state === 'preparing'
   useEffect(() => {
-    if (!publishing) return
+    if (press?.state === 'running' || (!publishing && !previewFault)) return
     const timer = setInterval(read, 15000)
     return () => clearInterval(timer)
-  }, [publishing, read])
+  }, [publishing, press?.state, previewFault, read])
   const first = card?.versions?.first
   const bump = picked ?? BUMPS.find((b) => card?.versions?.[b.bump])?.bump ?? 'patch'
   const next = first ?? card?.versions?.[bump]
@@ -381,10 +410,12 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
       const { press: p } = await within(call(), ACTION_MS)
       takePress(p, p.boot)
     } catch (err) {
-      setFault(String(err instanceof Error ? err.message : err))
+      if (n === era.current.n && pressNow.current?.state !== 'running') {
+        setFault(String(err instanceof Error ? err.message : err))
+      }
     } finally {
       setBusy((b) => (b === n ? null : b))
-      setAgain((k) => k + 1)   // the attempt it reserved is read from the ledger
+      if (pressNow.current?.state !== 'running') setAgain((k) => k + 1)
     }
   }
   return (
@@ -397,18 +428,19 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
           // another server's, and a stop the live server refuses brings back the build it has.
           ? <Btn tone="danger" disabled={busy !== null || !shown.id} onClick={() => void act(() => stopRehearsal(name, shown.id ?? ''))}
               title={shown.repairing ?'수정 작업을 이미 만들기 시작해서 멈출 수 없다' : undefined}>시험 빌드 멈춤</Btn>
-          : !card?.unconfigured && !card?.package && !windowsOnly && <Btn disabled={busy !== null || stale || !card?.sha || !!card.error || publishing} onClick={() => void act(() => startRehearsal(name, card?.sha))}
+          : card && !card.unconfigured && !card.package && !windowsOnly && <Btn disabled={busy !== null || stale || !card.sha || !!card.error || publishing} onClick={() => void act(() => startRehearsal(name, card?.sha))}
               title="main 을 두 번 빌드하고 일회용 시험 키로 서명해 검사한다. 아무것도 올리지 않는다">시험 빌드</Btn>}
         {stuck
           ? <Btn tone="primary" disabled={busy !== null || shown?.state === 'running'} onClick={() => card?.remote && card.attempt && void send(() => resumePublish(name, card.remote ?? '', card.attempt?.id ?? ''))}
               title="멈춘 게시를 남은 것부터 이어 간다. 새로 빌드하지 않는다">게시 이어 가기</Btn>
-          : !card?.unconfigured && !card?.package && <Btn tone={live ? 'danger' : 'primary'} disabled={blocked}
+          : card && !card.unconfigured && !card.package && <Btn tone={live ? 'danger' : 'primary'} disabled={blocked}
               onClick={() => (live && armed ? void send(() => pressPublish(name, armed))
                 : next && card?.sha && card.remote && setArmed({ version: next, bump: choice, sha: card.sha, remote: card.remote, windowsOnly }))}
               title="선택한 설치 파일을 빌드하고 검사한 뒤 GitHub에 게시한다">{live ? `v${next} 정말 게시` : next ? `v${next} 게시` : '게시'}</Btn>}
       </>
     )}>
-      {!card && !fault && <p className="text-muted-foreground">origin 의 main 과 GitHub 릴리스를 읽는 중…</p>}
+      {!card && !previewFault && press?.state !== 'running' && <p className="text-muted-foreground">origin 의 main 과 GitHub 릴리스를 읽는 중…</p>}
+      {previewFault && <p role="status" className="mb-3 text-wait">{previewFault}</p>}
       {fault && <p role="alert" className="mb-3 whitespace-pre-wrap text-destructive">{fault}</p>}
       {card?.error && <p role="alert" className="mb-3 whitespace-pre-wrap text-destructive">{card.error}</p>}
       {card && !card.error && (
@@ -471,7 +503,15 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
         </p>
       )}
       {press?.state === 'running' && (
-        <p className="mb-2 animate-pulse text-[12.5px]">v{press.version} {press.preparing ? '설치 파일 준비 중… 아직 게시하지 않습니다.' : '게시 중…'} 수십 분 걸릴 수 있습니다.</p>
+        <p role="status" className="mb-2 text-[12.5px]">
+          {disconnected && '서버 응답이 늦어 다시 확인 중입니다. 마지막으로 확인한 상태는 '}
+          v{press.version} {press.preparing ? '설치 파일 준비 중… 아직 게시하지 않습니다.' : '게시 중…'}
+          {press.stage && <span className="block">{press.platform && PLATFORMS[press.platform]} · {STAGES[press.stage]}</span>}
+          {!disconnected && press.started && ` 시작 후 ${Math.max(0, Math.floor((checkedAt - press.started) / 60))}분 경과`}
+        </p>
+      )}
+      {press?.state === 'ended' && press.outcome && !card?.sha && (
+        <p role="status" className="mb-2">v{press.version} · {STATE[press.outcome]}</p>
       )}
       {press?.error && <p className="mb-2 whitespace-pre-wrap text-[12.5px] text-destructive">v{press.version} 를 게시하지 못했다 — {press.error}</p>}
       {stuck && (
@@ -500,6 +540,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
 }
 
 const PLATFORMS = { windows: 'Windows만', android: 'Android만', both: 'Windows와 Android' }
+const STAGES = { checking: '소스와 이전 배포 확인 중', building: '설치 파일 빌드 중', verifying: '버전과 파일 무결성 검증 중' }
 
 function PackageRelease({ name, version, remote, sha, candidate, unavailable, disabled, send }: {
   name: string; version: string; remote: string; sha: string; candidate?: Candidate; unavailable?: string; disabled: boolean
