@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from agent import chat_local
+from agent import chat_local, chat_session
 from agent.chat_local import quota_windows
 from agent.chat_session import ChatSession, Event
 from main import specs, work
@@ -18,7 +18,6 @@ from main import specs, work
 
 @pytest.fixture(autouse=True)
 def no_live_claude_quota(monkeypatch):
-    from agent import chat_session
     def unavailable(**_kwargs):
         raise RuntimeError("No live provider in fixture checks")
     monkeypatch.setattr(chat_session, "claude_usage", unavailable)
@@ -116,6 +115,26 @@ def test_provider_events_capture_usage_and_reset_without_ending_turn(tmp_path):
     assert codex.usage["scope"] == "thread" and codex.usage["input_tokens"] == 100
 
 
+@pytest.mark.parametrize("model, reader, interval", [
+    ("opus", "claude_usage", 300),
+    ("codex:test", "codex_usage", 60),
+])
+def test_first_quota_poll_is_immediate_then_throttled(tmp_path, monkeypatch, model, reader, interval):
+    now = 0.0
+    polls = []
+
+    def usage(**_kwargs):
+        polls.append(now)
+        return []
+
+    monkeypatch.setattr(chat_session, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(chat_session, reader, usage)
+    session = ChatSession(tmp_path, model=model)
+    for now in (0, interval - 1, interval):
+        session.status()
+    assert polls == [0, interval]
+
+
 def test_claude_quota_uses_login_caches_results_and_keeps_missing_stream_utilization(tmp_path, monkeypatch):
     from io import BytesIO
     from agent import chat_local
@@ -176,8 +195,6 @@ def test_codex_failed_initialization_reaps_process(tmp_path, monkeypatch):
 
 def test_the_server_going_down_ends_a_hung_codex_app_server_and_starts_none(tmp_path, monkeypatch):
     """A routine read's `app-server` may sit minutes before its deadline, and on Windows it outlives the server."""
-
-    from agent import chat_session
 
     monkeypatch.setattr(chat_local, "cli_command", lambda _: [sys.executable, "-c", "import time; time.sleep(60)"])
     failed = []

@@ -1,6 +1,6 @@
-"""After bootstrap, the spec's `oneshot` field owns the run, glossary, conversation, design and R1 decisions.
-Stages advance from `spec → design → r1` to the backend build at `tests`. See `docs/plans/oneshot/3-spec-backend.md`.
-`oneshot_sheet.requirements` checks the spec's separate `requirements` field."""
+"""Guide the conversation and backend design through R1 before the build starts at `tests`.
+The spec keeps the run, glossary, conversation, design and R1 decisions in `oneshot`. The separate
+`requirements` field is checked by `oneshot_sheet.requirements`. See `docs/plans/oneshot/3-spec-backend.md`."""
 
 from __future__ import annotations
 
@@ -770,7 +770,7 @@ def decide(repo: str, body: Decisions) -> dict:
 
 @router.post("/api/oneshot/spec/{repo}/resume")
 def resume(repo: str) -> dict:
-    from . import oneshot_build   # it imports this module
+    from . import oneshot_build, oneshot_stuck
     oneshot_build.unstuck(repo)   # a turn gone without clearing its marks never holds `[재개]`
     with oneshot._lock:
         spec = spec_of(repo)
@@ -781,11 +781,10 @@ def resume(repo: str) -> dict:
         from . import oneshot_reference_result as terminal
         if o["stopped"].get("reason") in ("result_kept", "design_input"):
             return view(spec)
-        if o["stopped"].get("reason") == "maintenance":
-            from . import update
-            if update.STARTED and update.STARTED == o["stopped"].get("server"):
-                raise HTTPException(409, "이 서버에서 필요한 기능이 확인되지 않았습니다. 유지보수 변경을 적용한 뒤 재개하세요.")
-        from . import oneshot_stuck
+    maintenance = oneshot_stuck.maintenance_handoff(spec)   # never hold the shared lock during a probe
+    with oneshot._lock:
+        if spec != spec_of(repo):
+            raise HTTPException(409, "재개 확인 중 실행 상태가 바뀌었습니다. 다시 확인하세요.")
         if (oneshot_stuck.proposal(spec) or {}).get("blocks_resume"):
             raise HTTPException(409, "같은 빌드 지시가 반복됩니다. 제안을 적용하거나 수정 지시를 입력하세요.")
         o = waiting(repo, o)
@@ -824,7 +823,6 @@ def resume(repo: str) -> dict:
                 return view(spec_of(repo))
             # The cap stopped it on a refused HEAD: the findings go to the build, the refusals counted afresh.
             o = saved(repo, oneshot={"stage": "build", "refused": 0, "fix": "review"})["oneshot"]
-        maintenance = o["stopped"].get("detail") if stage == "build" and o["stopped"]["reason"] == "maintenance" else None
         saved(repo, oneshot={"working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
     oneshot_build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
     return view(spec_of(repo))

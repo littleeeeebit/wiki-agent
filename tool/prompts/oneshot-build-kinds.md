@@ -16,19 +16,13 @@ endpoints. No kind's screens, packaging or installer belong to this turn; each
 kind's own build comes later.
 
 {tools}
-## When this turn ends
+## Completion
 
-The server checks, in order:
-
-1. The `done-report` covers every item of the spec's `done`, each passing.
-2. Every pinned file is unchanged since `{tests_head}`.
-3. The gate `{gate}` passes on a clean, committed HEAD.
-4. In a run of the pinned test command, every case pinned at `{tests_head}`,
-   by its class and name, runs and passes. Skipped or absent counts as
-   failing, whatever the gate said, and a test of the same name elsewhere
-   does not stand in for it.
-
-A refusal comes back with the reason, at most three times in all.
+Report every `done` item with passing evidence. After your `done-report`
+the server runs `{gate}` on a clean, committed HEAD.
+Each pinned case must appear once under its original file, class and name.
+The gate requires approved measurement-only cases to skip until their
+episode and all other cases to pass.
 
 ## In this turn
 
@@ -38,13 +32,11 @@ A refusal comes back with the reason, at most three times in all.
 
 {needs}
 
-  Your shell and the server's gate both have each secret's environment
-  variable, so a test that needs one runs and must pass when you run it too —
-  except a secret the list marks as the gate's alone: it is not in your shell,
-  so its test is left to the gate, which runs it live.
+  Use the supplied environment variables for local checks. Leave tests
+  requiring gate-only secrets to the server. Report that limitation without
+  claiming a local pass.
   Never print a secret's value, and never write it into a file, a commit or
-  your answer. The server refuses a turn whose answer, commits since the
-  design commit or uncommitted files hold one, naming only the need.
+  your answer. Refer to it only by need ID.
   The screen check starts the web and PC apps with each secret's variable set,
   as the gate does. On the emulator and the owner's phone the Android app gets
   each secret in a file instead: `oneshot-secrets.json` under

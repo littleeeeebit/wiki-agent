@@ -31,6 +31,3 @@ What goes wrong. The review spends its attention on rows nobody wrote, and the
 result file conflicts or churns on every run. A number kept only in a JSON
 nobody opens is not evidence either — the figure that decides something
 belongs in the prose that decides it.
-
-The check. `lint` reports any tracked file under `eval/` that sits in a
-`results/` folder or is a JSON named by a date or UTC stamp.

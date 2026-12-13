@@ -1,0 +1,9 @@
+created: 2026-12-12T22:04:59.141Z
+updated: 2026-12-12T22:05:00.337Z
+update_count: 2
+last_field: constraint
+kind: nested-class
+title: health
+children: []
+parentPath:
+  - repository

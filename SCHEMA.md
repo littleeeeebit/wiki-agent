@@ -160,8 +160,8 @@ that works erases its own trace.
 
 ## A contradiction is not necessarily a fault
 
-Two pages saying different things is one of three cases. Telling them apart is
-`lint`'s job, and **fixing before telling them apart erases information.**
+When two hub pages disagree, decide which case applies before editing either.
+Changing one too soon can erase the reason for the difference.
 
 | What | Meaning | What to do |
 | --- | --- | --- |
@@ -169,7 +169,9 @@ Two pages saying different things is one of three cases. Telling them apart is
 | An intended split | Different questions that look alike | Do not fix it, record it |
 | Unresolved | Which one is right is not known yet | Keep both and write that it is unknown |
 
-So a page declares the split. A declared split is not raised by `lint` again.
+Declare the split between the two hub pages with `conflicts_with`. Use the
+other page's full name. Lint lists the pair under `선언된 갈림` and suppresses
+the missing-link warning (`빠진 연결`) when the pages share a trigger.
 
 ```yaml
 ---
@@ -181,11 +183,9 @@ conflicts_with:
 ---
 ```
 
-`kind: unresolved` is a declaration that it is not yet known. That is a record
-too — better than unifying something unknown as though it were known.
-
-`lint` raises only values that differ with no declaration. The declaration is
-written by a person, from judgement.
+Use `unresolved` while the reason for the split is uncertain. A person
+decides the kind and explains why. Comparisons of slot values across project
+adapters are independent of page declarations.
 
 ## The workflows
 
