@@ -39,10 +39,10 @@ def main_raw(tmp_path, monkeypatch):
 
 def test_maintenance_stop_is_visible_without_other_run_data(main_raw):
     path = main_raw / "specs/budget/fix-total.json"
-    stop = dict(reason="maintenance", target="service", detail="change host", server="rev")
+    stop = dict(reason="maintenance", target="service", detail="change host" * 1500, server="rev")
     spec = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(json.dumps({**spec, "oneshot": {"stopped": stop, "private": "hidden"}}), encoding="utf-8")
-    assert intake.listing()["repos"][0]["tasks"][0]["oneshot"] == {"stopped": stop}
+    assert intake.listing()["repos"][0]["tasks"][0]["oneshot"] == {"stopped": {**stop, "detail": stop["detail"][:500]}}
     text = intake.context("budget", "fix-total", 60)
     assert all(v in text for v in stop.values()) and "hidden" not in text
 

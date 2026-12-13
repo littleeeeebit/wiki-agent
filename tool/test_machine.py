@@ -50,6 +50,14 @@ def test_floor_holds_on_either_adapter_or_ram_and_not_on_what_was_not_read():
     assert "needs 5 GB" in machine.floor({"gpus": [{"total": 8192, "used": 4096}]}, vram_gb=5)
 
 
+def test_explicit_memory_can_skip_both_percentage_floors():
+    found = {"ram": (29, 32), "gpus": [{"total": 10240, "used": 10000}]}
+    assert machine.floor(found, ram_gb=3)
+    assert not machine.floor(found, ram_gb=3, default_floor=False)
+    assert "needs 4 GB" in machine.floor(found, ram_gb=4, default_floor=False)
+    assert "needs 1 GB" in machine.floor(found, vram_gb=1, default_floor=False)
+
+
 def test_a_test_machine_reads_its_load_from_a_file(tmp_path, monkeypatch):
     given = tmp_path / "load.json"
     given.write_text(json.dumps({"cpu": 1.0, "ram": [1, 2], "gpus": None, "holders": None}), encoding="utf-8")

@@ -72,12 +72,15 @@ def spec_files(raw: Path, repo: str) -> list[Path]:
     return sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
 
 
-def maintenance(spec: dict) -> dict:
+def maintenance(spec: dict, *, preview=False) -> dict:
     stop = (spec.get("oneshot") or {}).get("stopped") or {}
     if stop.get("reason") != "maintenance":
         return {}
     fields = ("reason", "detail", "target", "server", "kind", "handoff_id")
-    return {"oneshot": {"stopped": {k: stop[k] for k in fields if k in stop}}}
+    shown = {k: stop[k] for k in fields if k in stop}
+    if preview and isinstance(shown.get("detail"), str):
+        shown["detail"] = shown["detail"][:500]
+    return {"oneshot": {"stopped": shown}}
 
 
 @router.get("/api/intake/main")
@@ -94,7 +97,7 @@ def listing() -> dict:
             except (OSError, ValueError):
                 continue   # a spec being written, or one a power loss zeroed: not offered
             tasks.append({"id": spec.get("id", path.stem), "state": spec.get("state", ""),
-                          "goal": spec.get("goal", ""), "at": path.stat().st_mtime, **maintenance(spec)})
+                          "goal": spec.get("goal", ""), "at": path.stat().st_mtime, **maintenance(spec, preview=True)})
         repos.append({"repo": folder.name, "tasks": tasks})
     return {"repos": repos}
 
@@ -110,6 +113,7 @@ def work_log(raw: Path, spec: dict) -> Path | None:
 
 def context(repo: str, task: str | None, minutes: int) -> str:
     raw = main_raw()
+    limit = LIMIT
     since = time.time() - minutes * 60
     parts = [f"## 메인 앱 기록 — {repo}{' / ' + task if task else ''}, 최근 {minutes}분"]
     spec = None
@@ -122,7 +126,11 @@ def context(repo: str, task: str | None, minutes: int) -> str:
         except (OSError, ValueError) as exc:
             raise HTTPException(409, f"메인의 {repo}/{task} 명세를 읽지 못했다 — {exc}") from exc
         summary = {k: spec[k] for k in ("id", "state", "goal", "done", "stopped", "fault") if spec.get(k)}
-        parts.append("### 명세\n" + json.dumps({**summary, **maintenance(spec)}, ensure_ascii=False, indent=1))
+        handoff = maintenance(spec)
+        if handoff:
+            # Keep the full handoff ahead of the bounded task and log excerpts.
+            limit += len(json.dumps(handoff, ensure_ascii=False, indent=1))
+        parts.append("### 명세\n" + json.dumps({**handoff, **summary}, ensure_ascii=False, indent=1))
         log = work_log(raw, spec)
         turns = [r for r in rows(log, since) if r.get("role") in ("user", "assistant")] if log else []
         if turns:
@@ -140,7 +148,7 @@ def context(repo: str, task: str | None, minutes: int) -> str:
     if len(parts) == (2 if spec else 1):
         parts.append("이 시간 범위에 남은 오류나 작업 기록이 없다.")
     text = "\n\n".join(parts)
-    return text if len(text) <= LIMIT else text[:LIMIT] + "\n…(잘림)"
+    return text if len(text) <= limit else text[:limit] + "\n…(잘림)"
 
 
 @router.get("/api/intake/main/context")

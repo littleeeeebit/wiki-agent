@@ -358,8 +358,8 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
                 key.append(update.STARTED)
                 cleared = max((c["ts"] for c in o.get("maintenance_confirmations") or []
                                if c["target"] == value["target"]), default=0)
-                prior = next((e for e in reversed(past) if e.get("ts", 0) > cleared
-                              and (old := e.get("conflict_key") or [])[:2] == key[:2] and old[7:] == key[7:]
+                prior = next((e for e in reversed(past) if update.STARTED and e.get("ts", 0) > cleared
+                              and (old := e.get("conflict_key") or [])[:2] == key[:2] and old[3:] == key[3:]
                               and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
             else:
                 prior = next((e for e in reversed(past) if e.get("conflict_key") == key

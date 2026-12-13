@@ -233,7 +233,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         sequence = oneshot_measure_episodes.sequence(o, plan, how)
         ram = max((e.get("resources", {}).get("ram_gb", 0) for e in sequence), default=0)
         try:
-            with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=ram or None,
+            with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None if how == "owner" else ram or None,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
                     product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
                                     (passed or {}).get("build"), holder=holder) as build:

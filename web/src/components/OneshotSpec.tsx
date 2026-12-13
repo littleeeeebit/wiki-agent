@@ -164,10 +164,12 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     </>}
     {view.stopped?.reason === 'maintenance' && !maintenance?.can_resume ? <>
       {maintenance?.reason && <p role="status">{maintenance.reason}</p>}
+      {maintenance?.needs_server_update && maintenance.can_confirm_ready &&
+        <p>서버 변경이 필요하다고 보고됐습니다. 업데이트 없이 재개하면 같은 문제가 반복될 수 있습니다.</p>}
       {maintenance?.can_check && <Btn disabled={busy} onClick={() => void act(() => api.resume(repo))}>환경 검사 후 재개</Btn>}
       {maintenance?.can_confirm_ready && <Btn tone="wait" className={GO} disabled={busy}
         onClick={() => void act(() => api.resume(repo, { confirm_ready: true, handoff_id: maintenance.handoff_id }))}>
-        환경 조치 완료 · 빌드 재개</Btn>}
+        {maintenance.needs_server_update ? '서버 업데이트 없이 강제 재개' : '환경 조치 완료 · 재개'}</Btn>}
     </> : !view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'result_kept', 'design_input'].includes(view.stopped?.reason ?? '') && (
       <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}
     {switching}
@@ -233,7 +235,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   if (owns(view) && !view.design_review && !view.proposal && view.stopped?.reason !== 'maintenance' && view.stopped?.reason !== 'result_kept') return <>{faulted}{needs}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
     return (
-      <Track view={view} {...told} act={act} halt={<>
+      <Track view={view} {...told} act={act} busy={busy} halt={<>
         {view.phone_owned?.length || unposted || leaked ? faulted : <Fault text={fault} />}
         <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{resume}</Halt>
         {view.stage === 'r3' && o.pc?.results ? <PcResults title="주인 화면 회차 — 통과" results={o.pc.results} /> : null}

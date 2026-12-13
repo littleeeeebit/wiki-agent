@@ -120,6 +120,8 @@ def given(key=KEY, url="https://example.test/live"):
 
 
 def test_ram_defaults_and_overrides(at_measure):
+    from main import oneshot_smoke
+    from test_oneshot_build import Turn
     tree, _ = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
     s = spec()
@@ -130,6 +132,13 @@ def test_ram_defaults_and_overrides(at_measure):
     plan["smoke"]["resources"] = {"ram_gb": 8}
     checked = measure.checked(plan, s, tree)
     assert checked["episodes"][0]["resources"]["ram_gb"] == 24.5 and checked["smoke"]["resources"]["ram_gb"] == 8
+    given()
+    with patch.object(measure, "planned", return_value=checked), \
+            patch.object(measure.gpu_queue, "launched", side_effect=ValueError("cut before launch")) as launch:
+        assert measure.serve_check(tree, Turn(), s) == "cut before launch"
+        assert oneshot_smoke.smoked(tree, Turn(), s) == "cut before launch"
+        measure.measure("budget", "auto")
+        assert [c.kwargs["ram_gb"] for c in launch.call_args_list] == [20, 8, 24.5]
     for source in (plan, plan["smoke"], plan["episodes"][0]):
         for bad in (None, [], {}, *({"ram_gb": v} for v in (0, -1, True, "1", float("inf"), float("nan")))):
             source["resources"] = bad
@@ -206,7 +215,12 @@ def test_a_measurement_runs_the_backend_and_its_script_with_the_inputs_and_the_o
     with pytest.raises(HTTPException, match="M1, M2"):
         measure.start("budget", measure.Start(head=o()["built_head"]))
     given()
-    measure.measure("budget", "owner")
+    plan = measure.planned(tree, spec(), o()["built_head"])
+    plan["episodes"][0]["resources"] = {"ram_gb": 1000}
+    with patch.object(measure, "planned", return_value=plan), \
+            patch.object(measure.gpu_queue, "launched", wraps=measure.gpu_queue.launched) as launch:
+        measure.measure("budget", "owner")
+    assert launch.call_args.kwargs["ram_gb"] is None and not launch.call_args.kwargs["floor"]
     run = o()["measures"][-1]
     assert run["status"] == "owner" and run["metrics"][0]["ok"] and run["clips"] == ["sample.wav"]
     assert KEY not in json.dumps(o(), ensure_ascii=False) and f"[{ENV}]" in run["notes"]
@@ -339,6 +353,9 @@ def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(a
         measure_fails=1, fix="measure", stopped={"reason": "block"}, told=[]))
     given()
     oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=2))
+    assert not oneshot_stuck.maintenance_state(spec())["can_confirm_ready"]
+    with pytest.raises(HTTPException, match="유지보수"):
+        oneshot_spec.resume("budget", oneshot_spec.Resume(confirm_ready=True))
     with pytest.raises(HTTPException, match="유지보수"):
         oneshot_spec.resume("budget")
     with patch.object(update, "STARTED", "updated"):

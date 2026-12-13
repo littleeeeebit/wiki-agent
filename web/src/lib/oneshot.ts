@@ -207,6 +207,7 @@ export type SpecView = SpecSummary & {
   maintenance?: { can_resume: boolean; can_check: boolean; can_confirm_ready: boolean; needs_server_update: boolean
     reason: string; target: string; handoff_id?: number | null } | null
   proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; pin_conflict?: boolean; condition: string; scope?: string
+    kind?: string; requires_update?: boolean
     editing?: 'needed' | 'running' | 'ready' | 'failed'; original?: string; edit_error?: string; pin_details?: string } | null
   /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
   switchable?: boolean

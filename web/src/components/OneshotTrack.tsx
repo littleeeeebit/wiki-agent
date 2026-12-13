@@ -14,8 +14,8 @@ import { cn } from '@/lib/utils'
  *  run shows the same, under its reason and `[재개]`, so why it stopped is read off what happened. */
 type Act = (fn: () => Promise<SpecView>) => Promise<boolean>
 
-export function Track({ view, halt, post, apply, act }: {
-  act?: Act
+export function Track({ view, halt, post, apply, act, busy = false }: {
+  act?: Act; busy?: boolean
   view: SpecView; halt?: ReactNode; post?: (text: string, asked?: Answered[], turn?: string, defect?: boolean) => Promise<boolean>
   apply?: () => Promise<boolean>
 }) {
@@ -43,8 +43,9 @@ export function Track({ view, halt, post, apply, act }: {
           key={view.stopped.review_key ?? view.stopped.detail} value={view.stopped.choices} korean={false}
           busy={sending || !!o.tell_pending?.length || !!view.working || !canTell} onSay={answer} />}
         {fault && <p role="alert" className="text-destructive">{fault}</p>}
-        {view.proposal && act && <Proposal key={view.repo + view.proposal.ts} repo={view.repo} proposal={view.proposal} act={act} />}
-        {view.stopped && canTell && view.stage === 'build' && !!o.defects_pending?.length &&
+        {view.proposal && act && <Proposal key={view.repo + view.proposal.ts} repo={view.repo} proposal={view.proposal} act={act} busy={busy} />}
+        {view.stopped && canTell && !!o.defects_pending?.length &&
+          (['build', 'build-front'].includes(view.stage) || (view.stage === 'measure' && o.fix)) &&
           <p role="status">결함 보고를 저장했습니다. [재개]를 누르면 다음 빌드에서 처리합니다.</p>}
         {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
@@ -64,7 +65,7 @@ export const TELLS = ['tests', 'build', 'measure', 'review', 'conflict', 'split'
 const WAITS = ['split', 'board', 'frontend', 'r2']
 const PARKED = ['measure', 'conflict', 'phone', 'pc', 'r3']
 const FRONT = ['build-front', 'critique', 'phone', 'pc', 'r3', 'pr', 'done']
-const HARD = ['kind', 'rekind', 'fake']
+const HARD = ['kind', 'rekind', 'fake', 'maintenance']
 
 /** The owner's words to the build agent, any time it builds: said into the turn that runs, and the design rewritten
  *  from them before the next step, which carries on from the code as it is. `post` sends them; an idle screen
@@ -172,23 +173,25 @@ function useSince(from: number) {
 
 /** A higher model's design change the run stopped on: `[재개]` alone resends the same build turn, so the owner
  *  reads it here and `[제안 적용]` sends it as a design word that also reaches the contract tests. */
-function Proposal({ repo, proposal, act }: { repo: string; proposal: NonNullable<SpecView['proposal']>; act: Act }) {
+function Proposal({ repo, proposal, act, busy }: { repo: string; proposal: NonNullable<SpecView['proposal']>; act: Act; busy: boolean }) {
   const [draft, setDraft] = useState<string | null>(null)
   const text = draft ?? proposal.text
   const length = Array.from(text.trim()).length
   const limit = proposal.limit ?? 12000 // Older servers enforced this limit without advertising it.
-  const [busy, setBusy] = useState(false)
   const [fault, setFault] = useState('')
   const editing = proposal.editing
-  const destination = proposal.scope ?? (proposal.fixtures_only ? 'fixtures' : 'design')
+  const destination = proposal.scope === 'maintenance' || text.trim() === proposal.text
+    ? (proposal.scope ?? (proposal.fixtures_only ? 'fixtures' : 'design')) : 'design'
   const disabled = busy || !length || length > limit
   const submit = (mode?: 'maintenance' | 'build') => {
-    setBusy(true)
     setFault('')
-    void act(() => api.proposalApply(repo, proposal.ts, text.trim(), mode)).finally(() => setBusy(false))
+    void act(() => api.proposalApply(repo, proposal.ts, text.trim(), mode))
   }
   const route = ({
-    maintenance: ['유지보수 또는 환경 확인이 필요합니다', '유지보수 앱에서 확인할 수 있도록 기록하거나, 환경 조치를 마쳤다면 제안 내용을 빌드에 바로 전달하세요.'],
+    maintenance: ['유지보수 또는 환경 확인이 필요합니다', proposal.requires_update
+      ? '유지보수 대기로 기록한 뒤 서버 변경을 적용하고 재개하세요.'
+      : proposal.kind === 'server' ? '서버 변경이 필요하다고 보고됐습니다. 업데이트 없이 재개하면 같은 문제가 반복될 수 있습니다.'
+        : '유지보수 앱에서 확인할 수 있도록 기록하거나, 환경 조치를 마쳤다면 현재 단계를 재개하세요.'],
     plan: ['프로젝트 실측 계획 수정', '적용하면 빌드 단계에서 실측 계획과 출력을 고칩니다.'],
     timing: ['계약 검사 실행 시점 변경', '표시된 검사를 해당 에피소드의 실측 뒤에 실행합니다.'],
     fixtures: ['상위 모델이 계약 테스트 수정을 제안했다', '승인된 설계를 기준으로 테스트 데이터를 고칩니다.'],
@@ -225,7 +228,8 @@ function Proposal({ repo, proposal, act }: { repo: string; proposal: NonNullable
       <span className="flex flex-wrap gap-2">
         {destination === 'maintenance' ? <>
           <Btn disabled={disabled} onClick={() => submit('maintenance')}>유지보수 대기로 기록</Btn>
-          <Btn disabled={disabled} onClick={() => submit('build')}>환경 확인됨 · 바로 빌드</Btn>
+          {!proposal.requires_update && <Btn disabled={disabled} onClick={() => submit('build')}>
+            {proposal.kind === 'server' ? '서버 업데이트 없이 강제 재개' : '환경 확인됨 · 바로 재개'}</Btn>}
         </> : <Btn disabled={disabled} onClick={() => submit()}>제안 적용</Btn>}
       </span>
       {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}

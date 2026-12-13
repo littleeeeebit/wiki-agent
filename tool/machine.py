@@ -245,7 +245,8 @@ def sample(fresh: bool = False) -> dict:
     return found
 
 
-def floor(found: dict, *, ram_gb: float | None = None, vram_gb: float | None = None) -> str:
+def floor(found: dict, *, ram_gb: float | None = None, vram_gb: float | None = None,
+          default_floor: bool = True) -> str:
     """Unread counters cannot satisfy an explicit reservation."""
 
     short = []
@@ -255,14 +256,14 @@ def floor(found: dict, *, ram_gb: float | None = None, vram_gb: float | None = N
         free = (gpu["total"] - gpu["used"]) / 1024
         if vram_gb and free < vram_gb:
             short.append(f"GPU {i} VRAM free {free:.1f} GB (needs {vram_gb:g} GB)")
-        elif gpu["total"] and (gpu["total"] - gpu["used"]) / gpu["total"] < VRAM_FLOOR:
+        elif default_floor and gpu["total"] and (gpu["total"] - gpu["used"]) / gpu["total"] < VRAM_FLOOR:
             short.append(f"GPU {i} VRAM free {(gpu['total'] - gpu['used']) / 1024:.1f}/{gpu['total'] / 1024:.1f} GB "
                          f"(needs {VRAM_FLOOR:.0%})")
     if ram := found.get("ram"):
         used, total = ram
         if ram_gb and total - used < ram_gb:
             short.append(f"RAM free {total - used:.1f} GB (needs {ram_gb:g} GB)")
-        elif total and (total - used) / total < RAM_FLOOR:
+        elif default_floor and total and (total - used) / total < RAM_FLOOR:
             short.append(f"RAM free {total - used:.1f}/{total:.1f} GB (needs {RAM_FLOOR:.0%})")
     elif ram_gb:
         short.append(f"RAM unavailable (needs {ram_gb:g} GB)")

@@ -206,6 +206,18 @@ def test_ram_reservation_waits_even_above_the_percentage_floor(queue, tmp_path):
     assert order == ["reserved"] and not raised
 
 
+def test_explicit_only_floor_and_impossible_requests_release_the_lease(queue, tmp_path):
+    (tmp_path / "load.json").write_text(json.dumps({"ram": [29, 32], "gpus": [
+        {"total": 10240, "used": 10000}]}), encoding="utf-8")
+    with patch.object(gpu_queue.Holder, "_pause", side_effect=AssertionError("unexpected wait")):
+        for limits in ({"ram_gb": 32}, {"ram_gb": 33}, {"vram_gb": 10}):
+            with pytest.raises(gpu_queue.Refused, match="RAM request"):
+                with gpu_queue.held("impossible", floor=False, **limits):
+                    pytest.fail("impossible reservation admitted")
+        with gpu_queue.held("explicit", floor=False, ram_gb=3):
+            pass
+
+
 def test_the_floor_holds_the_head_until_there_is_room(queue, tmp_path):
     free(tmp_path, used=9800)
     lines, order = Lines(), []
@@ -655,7 +667,17 @@ def alive(pid: int) -> bool:
     return native_process.identity(pid) is not None
 
 
-def test_the_runner_passes_the_output_and_the_exit_code_and_leaves_nothing(queue):
+@pytest.mark.parametrize("value", ["nan", "inf", "0", "-1", "invalid", "32.5"])
+def test_runner_checks_declared_ram_before_launch(queue, monkeypatch, value):
+    monkeypatch.setenv("WIKI_AGENT_GPU_RAM_GB", value)
+    run = runner(queue, "Write-Output launched", os.getpid())
+    text, _ = run.communicate(timeout=60)
+    reason = "32.5 GB" if value == "32.5" else "finite positive"
+    assert run.returncode != 0 and reason in text and "launched" not in text, text
+
+
+def test_the_runner_passes_the_output_and_the_exit_code_and_leaves_nothing(queue, monkeypatch):
+    monkeypatch.setenv("WIKI_AGENT_GPU_RAM_GB", "12.5")
     run = runner(queue, f"& '{sys.executable}' -c \"print('hello'); raise SystemExit(3)\"", os.getpid())
     text, _ = run.communicate(timeout=60)
     assert "hello" in text and "[gpu queue] running" in text and run.returncode == 3, text

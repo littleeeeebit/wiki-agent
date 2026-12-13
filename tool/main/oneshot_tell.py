@@ -198,13 +198,15 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
             if asked and stop.get("detail"):
                 word["context"] = stop["detail"]
             word["contract"] = True
-        o = oneshot_spec.saved(repo, oneshot={**transition, "told": [*(o.get("told") or []), said],
-                                              "tell_pending": [*(o.get("tell_pending") or []), word]})["oneshot"]
+        spec = oneshot_spec.saved(repo, oneshot={**transition, "told": [*(o.get("told") or []), said],
+                                                 "tell_pending": [*(o.get("tell_pending") or []), word]})
+        o = spec["oneshot"]
         if (cut := _cuts.get(repo)) is not None and word in taken(o):   # a rewrite runs: it begins again with this
             cut.set()
         if steered(spec, text, asked):   # a save that fails never leaves the turn told and the design not
             try:   # accepted and heard either way: only the mark may be missing, never a second copy on a retry
-                o = oneshot_spec.saved(repo, oneshot={"told": [*o["told"][:-1], {**said, "into_turn": True}]})["oneshot"]
+                spec = oneshot_spec.saved(repo, oneshot={"told": [*o["told"][:-1], {**said, "into_turn": True}]})
+                o = spec["oneshot"]
             except Exception as exc:
                 errorlog.record("tell-heard", exc, repo=repo)
         if o.get("working") == "measure":   # the build goes back to work at once: the measurement stops
