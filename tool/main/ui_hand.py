@@ -76,12 +76,13 @@ def referenced(rid: str, body: Reference) -> dict:
     [shot] = ui_candidates.referenced(worker, [{"references": [{"url": body.url, "take": ""}]}], folder)
     ref = {**shot["references"][0], "added": True}
     if not ref["shots"]:
-        raise HTTPException(422, f"참고 사이트를 찍지 못했다 — {ref.get('fault', '')}")
+        reason = ref.get("fault") or ", ".join(ref.get("issues") or [])
+        raise HTTPException(422, f"참고 사이트를 찍지 못했다 — {reason}")
     with ui_improve._files:   # it may have moved on meanwhile: asked again, or added to by another request
         run, c = directing(repo, rid)
         if room(run, c, body) != name:
             raise HTTPException(409, "그사이 구성이 다시 만들어졌다 — 새 구성에 다시 더한다")
-        concepts = [{**k, "references": [*k["references"], ref]} if n == body.concept else k
+        concepts = [{**k, "references": [*(k.get("references") or []), ref]} if n == body.concept else k
                     for n, k in enumerate(c["concepts"])]
         return ui_improve.update(repo.name, rid, candidates={**c, "concepts": concepts})
 
@@ -92,7 +93,8 @@ def room(run: dict, c: dict, body: Reference) -> str:
     if body.concept >= len(c["concepts"]):
         raise HTTPException(400, "있는 구성에만 더한다")
     concept = c["concepts"][body.concept]
-    if len(concept["references"]) >= REFERENCES or body.url in {r["url"] for r in concept["references"]}:
+    refs = concept.get("references") or []
+    if len(refs) >= REFERENCES or body.url in {r["url"] for r in refs}:
         raise HTTPException(409, f"한 구성의 참고 사이트는 서로 다른 {REFERENCES}개까지다")
     return concept["name"]
 
