@@ -118,6 +118,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   const [picked, setPicked] = useState<Bump | null>(null)
   const [armed, setArmed] = useState<Armed | null>(null)   // the publish button's first press; the second publishes
   const [onlyWindows, setOnlyWindows] = useState(false)
+  const [target, setTarget] = useState<{ sha: string; remote: string; platform: Platform } | null>(null)
   // The last preview that read a commit, and the runs' `rev` when its reading began. A card that came back with
   // an error never counts as one.
   const [good, setGood] = useState<{ read: number } | null>(null)
@@ -162,6 +163,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   }, [])
   const settledRead = useRef<number | null>(null)
   const dropPress = useCallback(() => {
+    setTarget(null)
     pressNow.current = null
     setPress(null)
     setPreviewFault('')
@@ -491,6 +493,8 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
       )}
       {card?.package && card.remote && card.sha && !card.error && (
         <PackageRelease key={card.sha} version={card.package} candidate={card.candidate} unavailable={card.unavailable}
+          platform={target?.sha === card.sha && target.remote === card.remote ? target.platform : card.candidate?.platform ?? 'both'}
+          setPlatform={(platform) => setTarget({ sha: card.sha!, remote: card.remote!, platform })}
           remote={card.remote} sha={card.sha} name={name} disabled={busy !== null || stale || publishing || shown?.state === 'running'} send={send} />
       )}
       {!!ships.length && <p className="mb-2 text-muted-foreground">
@@ -542,11 +546,11 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
 const PLATFORMS = { windows: 'Windows만', android: 'Android만', both: 'Windows와 Android' }
 const STAGES = { checking: '소스와 이전 배포 확인 중', building: '설치 파일 빌드 중', verifying: '버전과 파일 무결성 검증 중' }
 
-function PackageRelease({ name, version, remote, sha, candidate, unavailable, disabled, send }: {
+function PackageRelease({ name, version, remote, sha, candidate, unavailable, disabled, send, platform, setPlatform }: {
+  platform: Platform; setPlatform: (platform: Platform) => void
   name: string; version: string; remote: string; sha: string; candidate?: Candidate; unavailable?: string; disabled: boolean
   send: (call: () => Promise<{ press: Press }>) => Promise<void>
 }) {
-  const [platform, setPlatform] = useState<Platform>(candidate?.platform ?? 'both')
   const [confirmed, setConfirmed] = useState('')
   if (unavailable) return <p className="mb-3 text-wait">{unavailable}</p>
   const submit = (approve: boolean) => {
