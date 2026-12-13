@@ -46,7 +46,7 @@ def test_two_concepts_differ_hold_the_purposes_and_a_candidate_answers_known_fin
     assert [c["name"] for c in got["concepts"]] == ["Split", "Feed"] and got["purposes"][0]["purpose"] == "find an order"
     for bad in ({**good, "concepts": [one]}, {**good, "concepts": [one, one]},   # two, and different
                 {**good, "purposes": []}, {**good, "label": ""},
-                {**good, "concepts": [one, {**one, "name": "Feed", "references": []}]},
+                {**good, "concepts": [one, {**one, "name": "Feed", "references": None}]},
                 {**good, "concepts": [one, {**one, "name": "Feed", "references": [{"url": "file:///x", "take": "t"}]}]},
                 {**good, "concepts": [one, {**one, "name": "Feed", "phone": ""}]}):   # each says its phone layout
         with pytest.raises(ValueError):

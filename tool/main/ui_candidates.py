@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from common import worktree_home
 
-from . import refactor, specs, ui_actions, ui_improve, ui_refine
+from . import refactor, specs, ui_actions, ui_improve, ui_references, ui_refine
 from .query import ROOT, current_repo
 from .ui_concepts import CONCEPTS, concept_limits, concept_shape
 from .ui_verification import checked, local_repair, missing as missing, repair_text
@@ -52,7 +52,6 @@ MAX_KEPT_REPAIRS = 8
 MAX_STALLED_REPAIRS = 2
 TESTS = re.compile(r"(^|/)(tests?|__tests__|e2e|specs?)/|\.(test|spec)\.[^/]+$")
 BUILDER = (ROOT / "tool/prompts/ui-builder.md").read_text(encoding="utf-8") + "\n\n" + ui_improve.GUIDES
-SIZES = {"1920": (1920, 1080), "375": (375, 812)}   # a reference page at PC and phone, one screenful each
 
 
 def depth_of(name: str) -> str:
@@ -108,8 +107,10 @@ def actions_listed(screens: list[dict]) -> str:
                      for s in screens for a in ui_actions.of(s)) or "(none)"
 
 
-def where(screens: list[dict]) -> str:
+def where(screens: list[dict], *, selected: bool = False) -> str:
     names = ", ".join(f"`{s['name']}` at `{s['path']}`" for s in screens)
+    if selected:
+        return f"the screen {names}" if len(screens) == 1 else f"the screens {names}, changed together"
     return ((f"the screen {names}, attached as it is now at " if len(screens) == 1 else
              f"the screens {names}, changed together, each attached as it is now at ")
             + " and ".join(f"{w}px" for w in ui_improve.SEEN))
@@ -126,6 +127,11 @@ def verdicts(screens: list[dict]) -> str:
 
 def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
     limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(screens)).items())
+    axes = "" if depth == "polish" else (
+        "1. Craft-Native Evolution: perfect the native interaction with clear spatial hierarchy, controlled "
+        "density and less noise. 2. Cross-Domain Structural Transfer: find an unrelated field solving the same "
+        "cognitive task. Borrow its spatial grammar, rhythm and hierarchy. Consider field guides, precision "
+        "instruments, maps or archives as starting points only. Use distinct analogy_domain values.\n\n")
     return (f"Read {where(screens)}, and the source in this worktree. Depth `{depth}`: {DEPTHS[depth]}.\n\n"
             "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
             "depth holds, with its values — at `polish` the look (the palette, the type scale, the components), at "
@@ -140,10 +146,17 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
                "type, density and grouping together, within the hold. ")
             + "Each states its PC layout and its phone layout on their own, by the PC and phone guides in your "
             "instructions, never one scaled down to the other.\n\n"
-            "Find each concept's references on the web: search for real products' screens that serve the same "
-            "purpose well and open them. Name one or two original pages per concept, by an address that shows the "
-            "screen without signing in (the server opens it and shoots it at PC and phone width), and what the "
-            "concept takes from each: its structure, never its brand or text.\n\n"
+            "Before choosing concepts, infer the interaction archetype (such as dense triage or progressive "
+            "comparison). Search by interaction mechanism, layout grammar, typography and visual craft, avoiding "
+            "industry and tech stack keywords.\n\n" + axes +
+            "Anti-cliché: reject the default reflex (code host, chat bubbles, generic document template) unless "
+            "a specific mechanism beats the cross-domain alternative.\n\n"
+            "Look for excellent public product tours, feature showcases, interactive demos, design systems, "
+            "component showcases, curated galleries, full-screen case studies, apps or publications. Check "
+            "access and composition with WebFetch. Exclude login and consent walls, empty inputs, simple "
+            "playgrounds and dated bare API docs. The server captures PC and phone screenshots for visual review. "
+            "Describe the structure to borrow, never branding or text. References: 0 to 2 items (empty [] allowed "
+            'when principle-driven). Return "references": [] unless both craft and structural fit are strong.\n\n'
             "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
             + "\n\nThe diagnosis's findings:\n\n" + numbered(screens)
             + ("\n\nWhat a person can do on these screens, by number:\n\n" + actions_listed(screens)
@@ -155,7 +168,9 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
             + '\n\nEnd with a fenced block labelled `ui-concepts`: {"purposes": [{"screen": "<name>", "purpose": '
             '"..."}, one per screen], "hold": "...", "label": "...", "concepts": [{"name": "a short name", "label": '
             '"...", "line": "the idea in one or two sentences", "pc": "the PC layout", "phone": "the phone layout", '
-            '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}]"
+            + ("" if depth == "polish" else '"interaction_archetype": "...", "analogy_domain": "...", '
+               '"structural_transfer": "...", ')
+            + '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}]"
             + (', "marks": {"<number>": "keep | hide | drop", one per action}}. ' if marked else "}. ")
             + ui_improve.LABELLED + f"\nMaximum characters per string, including spaces: {limits}. "
             "These are totals across all selected screens for each layout and hold. State shared rules once, "
@@ -173,13 +188,20 @@ def aim(item: dict, attached: bool = False) -> str:
     turn carries the reference pictures, as only the first build's does."""
 
     if c := item.get("concept"):
-        return (f"Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
-                + ("References, attached as pictures where the page could be shot: " if attached else "References: ")
-                + "; ".join(f"{r['url']} — {r['take']}" for r in c["references"]))
+        idea = (f"Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
+                + "".join(f"{key.replace('_', ' ').capitalize()}: {c[key]}\n"
+                          for key in ("interaction_archetype", "analogy_domain", "structural_transfer") if c.get(key)))
+        refs = c.get("references") or []
+        if not refs:
+            return idea + ("References: none — compose from first principles using the concept's interaction "
+                           "archetype, analogy domain, and structural transfer without external template constraints.")
+        return (idea + ("References, attached as pictures where the page could be shot: " if attached else "References: ")
+                + "; ".join(f"{r['url']} — {r['take']}" for r in refs))
     if item["preset"] in ("mix", "compose"):
         return item["brief"] + (item.get("diffs", "") if attached else "")   # the changes, for its first build only
     if item["preset"] == "concept":   # asked for with `[다른 구성 하나 더]`: the builder finds it
-        return "A concept of your own, different from every earlier candidate; name it in the summary."
+        return ("A concept of your own, different from every earlier candidate; name it in the summary. "
+                "Explore a new spatial metaphor and structural principle from an unrelated domain.")
     return f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item.get("brief") or "")
 
 
@@ -208,9 +230,11 @@ BLOCK = ('End with a fenced block labelled `ui-candidate`: {"answers": [the numb
 def build_text(run: dict, screens: list[dict], item: dict, kept: dict, earlier: list[dict] = ()) -> str:
     c = run["candidates"]
     depth = depth_of(c["depth"])
-    return (f"Build candidate {item['id']} for {where(screens)}.\n\n"
+    manifest = ui_references.attachment_manifest(screens, item, earlier)
+    return (f"Build candidate {item['id']} for {where(screens, selected=bool(manifest))}.\n\n"
             f"What it keeps: {c['identity']}\n\nDepth `{depth}`: {DEPTHS[depth]}.\n\n" + aim(item, True) + "\n\n"
-            + ("Earlier candidates, attached last, after the screens as they are now and the references: "
+            + manifest
+            + ("Earlier candidates (available images come last): "
                + "; ".join(f"candidate {e['id']} ({took(e)}): "
                            f"{e.get('summary', '')}" for e in earlier)
                + (".\n\n" if item["preset"] == "mix" else
@@ -284,43 +308,7 @@ def put(w: ui_improve.Worker, run: dict, item: dict, **fields) -> tuple[dict, di
 
 
 def referenced(w: ui_improve.Worker, concepts: list[dict], folder: Path) -> list[dict]:
-    """Each concept's reference pages, opened and shot one screenful at PC and phone width into `folder`; a page that
-    refuses or times out keeps its fault instead of its pictures, and the run goes on."""
-
-    import os
-
-    from playwright.sync_api import sync_playwright
-
-    folder.mkdir(parents=True, exist_ok=True)
-    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")   # the download cap's, when it runs
-    out = []
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False, **({"proxy": {"server": proxy}} if proxy else {}))
-        try:
-            for n, concept in enumerate(concepts, 1):
-                refs = []
-                for k, ref in enumerate(concept["references"], 1):
-                    shots, faults = {}, []
-                    for width, (x, y) in SIZES.items():
-                        if w.halt.is_set():   # a stop or a restart: no further outside page is opened
-                            raise refactor.Stop("cancelled")
-                        w.phase = f"reference {ref['url']} {width}"
-                        page = browser.new_page(viewport={"width": x, "height": y}, is_mobile=x < 768)
-                        try:
-                            page.goto(ref["url"], wait_until="load", timeout=30_000)
-                            page.wait_for_timeout(1500)   # a page that paints after load
-                            page.screenshot(path=str(folder / f"{n}-{k}-{width}.png"))
-                            shots[width] = str(folder / f"{n}-{k}-{width}.png")
-                        except Exception as exc:   # an outside site: its failure is the reason shown, never a stop
-                            faults.append(f"{width}px — {type(exc).__name__}: "
-                                          f"{(str(exc).splitlines() or [''])[0][:200]}")
-                        finally:
-                            page.close()
-                    refs.append({**ref, "shots": shots, **({"fault": " · ".join(faults)} if faults else {})})
-                out.append({**concept, "references": refs})
-        finally:
-            browser.close()
-    return out
+    return ui_references.shoot_references(w, concepts, folder)
 
 
 def identified(w: ui_improve.Worker, run: dict) -> dict:
@@ -332,12 +320,14 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
     marked = ui_actions.marked(screens, kept)   # a run diagnosed before the actions has none to mark
     actions = ui_actions.everyone(screens) if marked else None
     value = ui_improve.asked(w, run, "identity", concept_text(screens, depth, marked), "ui-concepts",
-                             lambda v: concept_shape(v, [s["name"] for s in screens], actions),
+                             lambda v: concept_shape(v, [s["name"] for s in screens], actions, depth=depth),
                              seen(screens), tools=SEARCH)
-    ui_improve.removed(w.repo, w.rid)
-    concepts = referenced(w, value["concepts"], ui_improve.folder_of(w.repo.name, w.rid) / "references")
+    folder = ui_improve.folder_of(w.repo.name, w.rid) / "references"
+    concepts = referenced(w, value["concepts"], folder)
     if w.halt.is_set():   # a stop during the last page: the run stops rather than waiting at the question
         raise refactor.Stop("cancelled")
+    concepts = ui_references.curate_references(w, run, screens, concepts, folder, depth, shoot=referenced)
+    ui_improve.removed(w.repo, w.rid)
     identity = identity_of(value["purposes"], value["hold"])
     return w.note(candidates={**c, "depth": depth, "identity": identity, "label": value["label"], "items": [],
                               "purposes": value["purposes"], "hold": value["hold"], "concepts": concepts,
@@ -357,12 +347,7 @@ def before(run: dict, item: dict) -> list[dict]:
 
 
 def shown(screens: list[dict], item: dict, earlier: list[dict]) -> tuple[Path, ...]:
-    """A build's pictures: the screens as they are now, the concept's reference pages, then the earlier candidates,
-    at most `ui_improve.MAX_IMAGES`."""
-
-    refs = [Path(p) for r in (item.get("concept") or {}).get("references", []) for p in r.get("shots", {}).values()]
-    them = [Path(v["shots"][str(width)]) for e in earlier for v in views(e, screens).values() for width in ui_improve.SEEN]
-    return (*seen(screens), *refs, *them)[:ui_improve.MAX_IMAGES]
+    return ui_references.allocate_images(screens, item, earlier)[0]
 
 
 def checkout(w: ui_improve.Worker, run: dict, item: dict) -> Path:
