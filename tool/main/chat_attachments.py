@@ -31,10 +31,10 @@ def directory(base, *names):
     return path
 
 
-def home(cid):
+def home(repo: Path, cid):
     from . import query
     query.known(cid)
-    return directory(RAW, "chat-attachments", query.current_repo().name, cid)
+    return directory(RAW, "chat-attachments", repo.name, cid)
 
 
 def batch(root, bid):
@@ -58,7 +58,8 @@ def manifest(path):
 
 @router.post("/api/attachments/{cid}")
 async def upload(cid: str, request: Request):
-    root = home(cid)
+    from . import query
+    root = home(query.current_repo(), cid)
     length = request.headers.get("content-length", "")
     if not re.fullmatch(r"[0-9]{1,9}", length) or not 0 < int(length) <= MAX + 200_000:
         raise HTTPException(413, "한 번에 32 MB까지 첨부할 수 있습니다")
@@ -107,7 +108,8 @@ def stage(root, files, names, excluded=0):
 
 @router.delete("/api/attachments/{cid}/{bid}")
 def remove(cid: str, bid: str):
-    path = batch(home(cid), bid)
+    from . import query
+    path = batch(home(query.current_repo(), cid), bid)
     if path.is_dir():
         shutil.rmtree(path)
     return {"ok": True}
@@ -116,12 +118,13 @@ def remove(cid: str, bid: str):
 @router.get("/api/attachment-preview/{scope}/{bid}/{rel:path}")
 def preview(scope: str, bid: str, rel: str):
     from . import specs, query
+    repo = query.current_repo()
     if scope.startswith("spec-"):
-        root = specs.attachment_dir(specs.load(query.current_repo().name, scope[5:]))
+        root = specs.attachment_dir(specs.load(repo.name, scope[5:]))
         if not root:
             raise HTTPException(404)
     else:
-        root = home(scope)
+        root = home(repo, scope)
         if not batch(root, bid).is_dir():
             root = directory(root, "sent")
     path = batch(root, bid)
@@ -131,8 +134,8 @@ def preview(scope: str, bid: str, rel: str):
     return Response(data, media_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
-def submit(cid, ids):
-    root = home(cid)
+def submit(repo: Path, cid, ids):
+    root = home(repo, cid)
     dest = directory(root, "sent")
     dest.mkdir(parents=True, exist_ok=True)
     paths = [batch(root, bid) for bid in dict.fromkeys(ids)]
@@ -144,12 +147,12 @@ def submit(cid, ids):
     return rows
 
 
-def delivery(cid, rows):
+def delivery(repo: Path, cid, rows):
     if not rows:
         return "", {}
     images, audio, tree, excerpts = [], [], [], []
     for row in rows:
-        path = batch(directory(home(cid), "sent"), row["id"])
+        path = batch(directory(home(repo, cid), "sent"), row["id"])
         for item in row["items"]:
             tree.append([str(path), item])
             if "text" in item:
@@ -167,8 +170,8 @@ def delivery(cid, rows):
             dict(images=tuple(images), audio=tuple(audio)))
 
 
-def promote(base, repo, sid, cid, rows):
-    dest = directory(base, repo, sid, "attachments")
+def promote(base, repo: Path, sid, cid, rows):
+    dest = directory(base, repo.name, sid, "attachments")
     dest.mkdir(parents=True, exist_ok=True)
     for row in rows:
         target = batch(dest, row["id"])
@@ -176,7 +179,7 @@ def promote(base, repo, sid, cid, rows):
             if manifest(target) != row:
                 raise ValueError("첨부 기록이 일치하지 않습니다")
             continue
-        src = batch(directory(home(cid), "sent"), row["id"])
+        src = batch(directory(home(repo, cid), "sent"), row["id"])
         tmp = dest / uuid4().hex
         tmp.mkdir()
         try:
@@ -199,8 +202,8 @@ def promote(base, repo, sid, cid, rows):
     return summary
 
 
-def clear(cid):
-    path = home(cid)
+def clear(repo: Path, cid):
+    path = home(repo, cid)
     if path.is_dir():
         shutil.rmtree(path)
 
@@ -216,15 +219,15 @@ def attachment_dir(spec):
         return None
 
 
-def snapshot(repo, sid, source):
+def snapshot(repo: Path, sid, source):
     from . import query, specs
     cid = source.get("focus")
-    if cid not in ("next", "refactor") or query.current_repo().resolve() != repo.resolve():
+    if cid not in ("next", "refactor"):
         return {}
-    rows = [a for row in query.recall(cid, whole=True) if row.get("role") == "user" for a in row.get("attachments", [])]
+    rows = [a for row in query.recall(cid, whole=True, repo=repo) if row.get("role") == "user" for a in row.get("attachments", [])]
     if not rows:
         return {}
-    return {"attachments": promote(specs.SPECS, repo.name, sid, cid, rows)}
+    return {"attachments": promote(specs.SPECS, repo, sid, cid, rows)}
 
 
 def refined(repo, block, source, refine):

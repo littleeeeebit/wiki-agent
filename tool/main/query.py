@@ -240,7 +240,7 @@ def session(cid: str) -> ChatSession:
             repo = current_repo()
             tools, system = focus_prompt(cid, repo)
             # The web too: "search deeply" about a model, a library or a paper had nothing to search with.
-            sent = chat_attachments.directory(chat_attachments.home(cid), "sent")
+            sent = chat_attachments.directory(chat_attachments.home(repo, cid), "sent")
             sent.mkdir(parents=True, exist_ok=True)
             hub = channels.WIKI.resolve() if repo.resolve() != channels.WIKI.resolve() else None
             chat = ChatSession(repo, tools=tools, local_reads=True,
@@ -334,20 +334,20 @@ def remember(cid: str, role: str, text: str, error: str = "", repo: Path | None 
     work.feed.put({"kind": "conversation", "cid": cid})
 
 
-def recall(cid: str, legacy: bool = False, include_context: bool = False, whole: bool = False) -> list[dict]:
+def recall(cid: str, legacy: bool = False, include_context: bool = False, whole: bool = False, *, repo: Path | None = None) -> list[dict]:
     """This project's rows since the last clear. A cleared conversation came
     back on the next switch of focus when this read the whole file."""
 
     path = LOGS / f"{cid}.jsonl"
     if not path.exists():
         return []
-    rows, repo = [], str(current_repo())   # once: resolved per row, it was most of a read of a long log
+    rows, owner = [], str(repo or current_repo())   # once: resolved per row, it was most of a read of a long log
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if (not row.get("repo")) if legacy else row.get("repo") == repo:
+        if (not row.get("repo")) if legacy else row.get("repo") == owner:
             rows.append(row)
     rows = memory.since_clear(rows)
     if not include_context:
@@ -806,7 +806,7 @@ def reset(cid: str, body: Clear) -> dict:
         if session_key(cid) in _busy:
             raise HTTPException(409, "답변 생성이 끝난 뒤 대화를 초기화해 주세요")
         repo, cfg = current_repo(), dict(config(cid))
-        chat_attachments.clear(cid)
+        chat_attachments.clear(repo, cid)
         rows = memory.clear(LOGS / f"{cid}.jsonl", lambda r: r.get("repo") == str(repo),
                             {"ts": time.time(), "role": "context", "text": memory.CLEARED, "repo": str(repo)},
                             body.keep == "delete")
@@ -852,7 +852,7 @@ def say(cid: str, body: Say) -> StreamingResponse:
     try:
         repo = current_repo()
         if body.attachments:
-            cfg["uploads"] = chat_attachments.submit(cid, body.attachments)
+            cfg["uploads"] = chat_attachments.submit(repo, cid, body.attachments)
         # What Jev leaves uncertain goes to the model this conversation answers with.
         run = Run(repo, cid, text or "(후보 요청)", dataclasses.replace(decision.config(repo), host=cfg["model"] or ""))
         # The thread reads the project this request was checked against.
@@ -910,7 +910,7 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
         if uploads := cfg.get("uploads"):
             flags["attachments"] = uploads
         keep(cid, "user", sent, repo=run.repo, run_id=run.id, **flags)
-        note, media = chat_attachments.delivery(cid, uploads)
+        note, media = chat_attachments.delivery(run.repo, cid, uploads)
         sent += note
         jev = run.cfg
         dossier = None

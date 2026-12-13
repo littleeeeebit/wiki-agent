@@ -121,8 +121,11 @@ def test_attachment_round_trip(tmp_path, monkeypatch):
         assert media["audio"]
     assert web.get("/api/log/next").json()[0]["attachments"] == [row]
     repo = query.current_repo()
-    sid = made(repo, spec_block())[0]["id"]
+    with monkeypatch.context() as other_window:
+        other_window.setattr(query, "current_repo", lambda: tmp_path / "other")
+        sid = made(repo, spec_block())[0]["id"]
     spec = specs.load(repo.name, sid)
+    assert spec["original"] == str(external)
     assert spec["attachments"][0]["id"] == bid and "media" not in spec["attachments"][0]["items"][2]
     assert made(repo, spec_block())[0]["id"] == sid
     assert "Spec Attachments" in files.spec_note(spec)
@@ -308,8 +311,8 @@ def test_mobile_multipart_and_delete(tmp_path, monkeypatch):
                           files={"files": ("note.txt", b"paired")})
     assert response.is_success, response.text
     bid = response.json()["id"]
-    assert (files.home("next") / bid / "0/text.txt").read_bytes() == b"paired"
+    assert (files.home(tmp_path / "repo", "next") / bid / "0/text.txt").read_bytes() == b"paired"
     with phone.websocket_connect("wss://fixture.trycloudflare.com/api/mobile/request") as ws:
         ws.send_json({"url": f"/api/attachments/next/{bid}", "method": "DELETE", "project": "fixture"})
         assert ws.receive_json()["status"] == 200
-    assert not (files.home("next") / bid).exists()
+    assert not (files.home(tmp_path / "repo", "next") / bid).exists()

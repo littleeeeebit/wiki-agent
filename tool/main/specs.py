@@ -677,7 +677,7 @@ def answered(repo: Path, found: list[dict], source: dict, accepted: dict | None 
     gate = gate_of(repo)
     # The person's words, verbatim and in order, kept on the card and never revised (`save`, `REVISABLE`).
     original = "\n\n".join(r.get("said", r.get("text", "")) for r in query.recall(
-        source.get("focus") or "next", whole=True) if r.get("role") == "user") \
+        source.get("focus") or "next", whole=True, repo=repo) if r.get("role") == "user") \
         if any(b["name"] == "spec" for b in found) else ""
     out = []
     for block in found:
