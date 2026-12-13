@@ -557,7 +557,10 @@ function PackageRelease({ name, version, remote, sha, candidate, unavailable, di
     setConfirmed('')
     const params = new URLSearchParams({ version, remote, sha })
     if (approve && candidate) params.set('attempt', candidate.id)
-    else params.set('platform', platform)
+    else {
+      setPlatform(platform)
+      params.set('platform', platform)
+    }
     void send(() => post(`${at(name)}/${approve ? 'approve' : 'prepare'}?${params}`)
       .then((r) => json<{ press: Press }>(r, '배포')))
   }
