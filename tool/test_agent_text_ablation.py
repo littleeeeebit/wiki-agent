@@ -156,6 +156,14 @@ def stream():
     return b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in events)
 
 
+def assert_rejected(request, status):
+    with pytest.raises(urllib.error.HTTPError) as denied:
+        urllib.request.urlopen(request, timeout=10)
+    with denied.value as response:
+        assert response.code == status
+        assert len(response.read()) == int(response.headers["Content-Length"])
+
+
 def test_proxy_and_ledger(tmp_path, monkeypatch):
     calls = []
 
@@ -194,8 +202,10 @@ def test_proxy_and_ledger(tmp_path, monkeypatch):
     with a.proxy(ledger, "private", "policy", tmp_path) as route:
         assert "private" not in str(route)
         url = route["ANTHROPIC_BASE_URL"] + "/v1/messages"
-        with pytest.raises(urllib.error.HTTPError):
-            urllib.request.urlopen(urllib.request.Request(url, b"{}"))
+        # Exercise both a single packet and a body larger than the socket buffer.
+        for body in (b"{}", b"x" * 2_000_000):
+            assert_rejected(urllib.request.Request(url, body), 403)
+        assert not calls and not ledger.rows and not ledger.halted
         req = urllib.request.Request(url, b'{"stream":true}', {"x-api-key": route["ANTHROPIC_API_KEY"]})
         with urllib.request.urlopen(req) as r:
             assert r.read() == stream()
@@ -306,11 +316,9 @@ def test_last_call_is_for_judge(tmp_path, monkeypatch):
         ledger.rows.extend(dict(cell=ledger.cell, role="implementer", counts=[10, 0, 1], nano=2100)
                            for _ in range(49))
         url = env["ANTHROPIC_BASE_URL"] + "/v1/messages"
-        for _ in range(2):
-            request = urllib.request.Request(url, b'{}', {"x-api-key": env["ANTHROPIC_API_KEY"]})
-            with pytest.raises(urllib.error.HTTPError) as denied:
-                urllib.request.urlopen(request)
-            assert denied.value.code == 429
+        for body in (b"{}", b"x" * 2_000_000):
+            request = urllib.request.Request(url, body, {"x-api-key": env["ANTHROPIC_API_KEY"]})
+            assert_rejected(request, 429)
         return a.subprocess.CompletedProcess(args, 1)
 
     def judge(task, diff, built, checks, ledger, folder):

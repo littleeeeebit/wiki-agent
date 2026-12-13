@@ -293,18 +293,38 @@ def proxy(ledger, key, system, folder):
     errors = []
 
     class Handler(BaseHTTPRequestHandler):
+        max_body = 4_000_000
+
         def log_message(self, *args):
             pass
+
+        def reject(self, status):
+            # Closing with unread POST data can reset the Windows socket before
+            # the client sees the rejection. Discard bounded input without parsing it.
+            length = self.headers.get("Content-Length", "")
+            if re.fullmatch(r"[0-9]{1,7}", length) and int(length) <= self.max_body:
+                remaining = int(length)
+                deadline = time.monotonic() + 5
+                while remaining and (left := deadline - time.monotonic()) > 0:
+                    self.connection.settimeout(left)
+                    try:
+                        chunk = self.rfile.read1(min(remaining, 65536))
+                    except TimeoutError:
+                        break
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            self.send_error(status)
 
         def do_POST(self):
             if (self.path.split("?")[0] != "/v1/messages"
                     or not secrets.compare_digest(self.headers.get("x-api-key", ""), token)):
-                return self.send_error(403)
+                return self.reject(403)
             if ledger.cap_exhausted:
-                return self.send_error(429)
+                return self.reject(429)
             try:
                 size = int(self.headers["Content-Length"])
-                if not 0 < size <= 4000000:
+                if not 0 < size <= self.max_body:
                     raise ValueError("Unexpected payload size")
                 original = json.loads(self.rfile.read(size))
                 payload = {k: original[k] for k in ("messages", "tools", "stream") if k in original}
