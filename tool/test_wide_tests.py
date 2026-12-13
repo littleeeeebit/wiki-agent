@@ -63,9 +63,14 @@ def test_joining_a_long_command_takes_time_in_proportion_to_its_length():
     line = "A configuration example with a 'quoted value'.\n"
     took = []
     for n in (2048, 8192):
-        start = time.perf_counter()
-        joined(f"cat <<'DOC'\n{line * n}DOC\n", True)
-        took.append(time.perf_counter() - start)
+        command = f"cat <<'DOC'\n{line * n}DOC\n"
+        samples = []
+        for _ in range(3):
+            start = time.perf_counter()
+            result = joined(command, True)
+            samples.append(time.perf_counter() - start)
+            assert result == command
+        took.append(sorted(samples)[1])
     assert took[1] < took[0] * 12, took   # four times the text, well under sixteen times the work
 
 

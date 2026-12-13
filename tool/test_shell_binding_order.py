@@ -5,7 +5,7 @@ import pytest
 from common import shell
 from test_shell_functions import BODY, native
 from test_shell_round_five import native_commands
-from test_shell_round_six import hosts, ps5  # noqa: F401 -- shared pytest fixtures
+from test_shell_round_six import assert_modernized, hosts, ps5  # noqa: F401 -- shared pytest fixtures
 
 pytestmark = pytest.mark.usefixtures("ps5")
 RESOLVED_CALLS = [
@@ -140,19 +140,14 @@ def test_literal_bound_provider_paths_preserve_the_created_function(monkeypatch,
 
 @pytest.mark.parametrize("operation", ["Remove-Item", "Clear-Item", "ri", "cli"])
 def test_bound_provider_removals_restore_the_external_identity(monkeypatch, operation):
-    import command_repair
-    monkeypatch.setattr(shell, "_detected", (shell.PowerShell("fixture-shell", "7.1", 7),))
-    source = "function powershell { " + BODY + " }; $path='Function:powershell'; " + operation + " $path; powershell -Command 'Write-Output ok'"
-    assert command_repair._pwsh(source, "ps").endswith("; pwsh -NoProfile -Command 'Write-Output ok'")
+    prefix = "function powershell { " + BODY + " }; $path='Function:powershell'; " + operation + " $path; "
+    assert_modernized(monkeypatch, prefix)
 
 
 @pytest.mark.parametrize("prefix", ["$path='outside/target.txt'; Set-Item $path value",
                                     "$path='outside/target.txt'; New-Item -Path $path -Value value"])
 def test_proved_file_provider_paths_do_not_invent_function_bindings(monkeypatch, prefix):
-    import command_repair
-    monkeypatch.setattr(shell, "_detected", (shell.PowerShell("fixture-shell", "7.1", 7),))
-    source = prefix + "; powershell -Command 'Write-Output ok'"
-    assert command_repair._pwsh(source, "ps").endswith("; pwsh -NoProfile -Command 'Write-Output ok'")
+    assert_modernized(monkeypatch, prefix + "; ")
 
 
 @pytest.mark.parametrize("setup,command", [("Set-Alias write Set-Item; ", "write"), ("$writer='Set-Item'; ", "& $writer")])
@@ -286,10 +281,7 @@ def test_generated_bindings_are_preserved_and_possible_classic_children_checked(
                                     "function Invoke-Expression { param($Command) Write-Output ok }; Invoke-Expression 'Write-Output ok'",
                                     "Set-Item -LiteralPath Alias:iex -Value Write-Output -Force; iex 'Write-Output ok'"])
 def test_generator_names_in_data_or_unexecuted_code_do_not_change_root_bindings(monkeypatch, prefix):
-    import command_repair
-    monkeypatch.setattr(shell, "_detected", (shell.PowerShell("fixture-shell", "7.1", 7),))
-    source = prefix + "; powershell -Command 'Write-Output ok'"
-    assert command_repair._pwsh(source, "ps").endswith("; pwsh -NoProfile -Command 'Write-Output ok'")
+    assert_modernized(monkeypatch, prefix + "; ")
 
 
 @pytest.mark.parametrize("major", [5, 7])

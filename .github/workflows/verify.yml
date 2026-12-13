@@ -74,11 +74,11 @@ jobs:
   python:
     needs: identity
     runs-on: windows-2025
-    # Recent full runs took 44–52 minutes and one hit 60. Split modules across runners for headroom.
+    # Each shard is independently retryable. All read the same reviewed cost snapshot.
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2, 3]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -94,13 +94,21 @@ jobs:
       - name: Full Windows suite, including owned native fixtures
         env:
           PYTEST_SHARD: ${{ matrix.shard }}
+          PYTEST_SHARDS: ${{ strategy.job-total }}
         run: ./.github/scripts/windows-suite.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: pytest-windows-${{ matrix.shard }}
+          name: pytest-windows-${{ matrix.shard }}-${{ github.run_attempt }}
           path: pytest-windows.xml
           retention-days: 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-costs-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: pytest-costs.json
+          if-no-files-found: error
+          retention-days: 90
 
   laya:
     needs: identity

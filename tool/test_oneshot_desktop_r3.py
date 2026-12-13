@@ -14,15 +14,12 @@ import pytest
 
 from main import oneshot_brief as brief, oneshot_critique as critique, oneshot_desktop_look, oneshot_pc as pc, \
     oneshot_spec
+from oneshot_fixtures import shot
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_oneshot_pc import BUILD, approval, held  # noqa: F401 — `held` is a fixture
+from test_oneshot_pc import BUILD, held  # noqa: F401 — `held` is a fixture
 from test_oneshot_spec import o, world  # noqa: F401 — `world` is a fixture
 
 PNG = b"\x89PNG\r\n\x1a\n"
-
-
-def shot(n, name):
-    return f"/look/{n}/{name}"
 
 
 def looked(n: int, findings=()) -> dict:

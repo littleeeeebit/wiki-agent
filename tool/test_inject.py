@@ -72,7 +72,12 @@ def build(decisions: int, rule_budget: int | None, repo_budget: int | None,
     """Stand up a throwaway wiki and repository, run the hook once, return what
     it injected."""
 
-    root = Path(tempfile.mkdtemp())
+    with tempfile.TemporaryDirectory() as folder:
+        return run_hook(Path(folder), decisions, rule_budget, repo_budget, rendered)
+
+
+def run_hook(root: Path, decisions: int, rule_budget: int | None, repo_budget: int | None,
+             rendered: str | None) -> str:
     wiki, project = root / "wiki", root / "project"
     (wiki / "craft").mkdir(parents=True)
     (wiki / "craft" / "big.md").write_text(RULE, encoding="utf-8")
@@ -377,7 +382,7 @@ def test_every_rule_sentence_lands_inside_the_2kb_preview():
     assert match.rule_index([("contract", "# plan\n\nno rule\n", Path(".wiki/p.md"))]) == ""
 
 
-def test_the_rendering_goes_out_even_when_no_rule_matched():
+def test_the_rendering_goes_out_even_when_no_rule_matched(tmp_path):
     """`if not parts: return 0` used to swallow the utterance translation here.
 
     The utterance is agent input on every turn. Hanging it off the triggers
@@ -385,13 +390,13 @@ def test_the_rendering_goes_out_even_when_no_rule_matched():
     — the turns where the wiki has nothing else to offer.
     """
 
-    context = turn(stage(), prompt="아무 규칙도 안 걸리는 말",
+    context = turn(stage(tmp_path), prompt="아무 규칙도 안 걸리는 말",
                    translator=lambda texts, direction=None, deadline=None: ["EN:" + t for t in texts])
     assert "wiki:english-rendering" in context and "EN:" in context, context
     assert "Below is what the wiki" not in context, "a rule matched: the test measures nothing"
 
 
-def test_a_page_that_eats_the_deadline_does_not_starve_the_rendering():
+def test_a_page_that_eats_the_deadline_does_not_starve_the_rendering(tmp_path):
     """The utterance is translated before the pages, not after.
 
     Measured on 2026-09-23 in ai-nara-shop: `plan-active`, 28,000 characters,
@@ -405,7 +410,7 @@ def test_a_page_that_eats_the_deadline_does_not_starve_the_rendering():
     import inject
     import translate
 
-    root = Path(tempfile.mkdtemp())
+    root = tmp_path
     (root / ".wiki").mkdir()
     (root / ".wiki" / "big.md").write_text(
         f'---\nseverity: contract\ntriggers: ["{WORD}"]\n---\n\n규칙. 긴 계획\n',
@@ -437,7 +442,7 @@ def test_a_page_that_eats_the_deadline_does_not_starve_the_rendering():
     )
 
 
-def test_the_record_carries_what_was_sent_and_a_quiet_turn_too():
+def test_the_record_carries_what_was_sent_and_a_quiet_turn_too(tmp_path):
     """`sent` is the bytes of the whole `additionalContext`, `full` the pages
     that went out untrimmed. A turn that matched nothing and sent nothing is
     still a row — that turn is where a miss hides."""
@@ -445,7 +450,7 @@ def test_the_record_carries_what_was_sent_and_a_quiet_turn_too():
     import trajectory
     from wiki import match
 
-    root = Path(tempfile.mkdtemp())
+    root = tmp_path
     wiki, project = root / "wiki", root / "project"
     (wiki / "craft").mkdir(parents=True)
     (wiki / "craft" / "big.md").write_text(RULE, encoding="utf-8")
@@ -510,8 +515,7 @@ Rule. Declares nothing, so it goes out in full every time.
 PARAGRAPH = "Rule. The first binding sentence. The second binding sentence\nwraps onto this line and must survive whole."
 
 
-def stage(why: str = "short") -> Path:
-    root = Path(tempfile.mkdtemp())
+def stage(root: Path, why: str = "short") -> Path:
     (root / "wiki" / "operator").mkdir(parents=True)
     (root / "wiki" / "craft").mkdir()
     (root / "wiki" / "operator" / "rep.md").write_text(REPEAT.format(why=why), encoding="utf-8")
@@ -557,8 +561,13 @@ def is_repeated(context: str) -> bool:
     return "operator/rep (contract, repeated)" in context
 
 
-def test_the_second_turn_carries_the_rule_paragraph_whole_instead_of_the_page():
-    root = stage()
+def assert_full_page(context: str) -> None:
+    assert PARAGRAPH in context and "What goes wrong. short" in context
+    assert not is_repeated(context)
+
+
+def test_the_second_turn_carries_the_rule_paragraph_whole_instead_of_the_page(tmp_path):
+    root = stage(tmp_path)
     first, second = turn(root), turn(root)
     assert not is_repeated(first) and "What goes wrong. short" in first
     assert is_repeated(second), second
@@ -568,26 +577,26 @@ def test_the_second_turn_carries_the_rule_paragraph_whole_instead_of_the_page():
     assert "Loaded in full earlier this session: `operator/rep.md`" in second
 
 
-def test_a_page_without_the_declaration_goes_out_in_full_every_turn():
-    root = stage()
+def test_a_page_without_the_declaration_goes_out_in_full_every_turn(tmp_path):
+    root = stage(tmp_path)
     for _ in range(3):
         context = turn(root)
     assert "Declares nothing, so it goes out in full every time." in context
     assert "craft/plain (contract, repeated)" not in context
 
 
-def test_a_turn_over_the_host_ceiling_sends_rule_paragraphs_and_sees_nothing():
+def test_a_turn_over_the_host_ceiling_sends_rule_paragraphs_and_sees_nothing(tmp_path):
     """Past the ceiling the host shows a 2 KB preview, so a full page is not
     read there. Declaring pages go as their paragraph; the rest stays whole;
     and nothing counts as seen, so the tail must not claim it was."""
 
-    root = stage(why="x" * 12000)
+    root = stage(tmp_path, why="x" * 12000)
     first = turn(root)
     assert "operator/rep (contract, rule only)" in first, first[:600]
     assert PARAGRAPH in first and "x" * 100 not in first
     assert "Declares nothing, so it goes out in full every time." in first
     assert "Loaded in full earlier" not in first
-    assert not is_repeated(turn(root)), "a squeezed turn delivered no full text"
+    assert "operator/rep (contract, rule only)" in turn(root)
 
     # A row the hook before `--host` wrote: over the ceiling with the page
     # listed whole. The host filed that injection, so it was never read.
@@ -597,10 +606,10 @@ def test_a_turn_over_the_host_ceiling_sends_rule_paragraphs_and_sees_nothing():
     assert remembered([{"sent": 9000, "full": [["operator/rep", "t"]]}], 9800) == {("operator/rep", "t")}
 
 
-def test_the_rule_index_rides_only_on_a_turn_still_over_the_ceiling():
+def test_the_rule_index_rides_only_on_a_turn_still_over_the_ceiling(tmp_path):
     """The index is for the 2 KB preview; under the ceiling there is none."""
 
-    root = stage()
+    root = stage(tmp_path)
     assert "wiki:rule-index" not in turn(root)
 
     # A page that did not declare `repeat` cannot be squeezed, so this turn
@@ -612,8 +621,8 @@ def test_the_rule_index_rides_only_on_a_turn_still_over_the_ceiling():
     assert "operator/rep (contract, rule only)" in context
 
 
-def test_an_edited_page_goes_out_in_full_once_more():
-    root = stage()
+def test_an_edited_page_goes_out_in_full_once_more(tmp_path):
+    root = stage(tmp_path)
     turn(root)
     page = root / "wiki" / "operator" / "rep.md"
     page.write_text(REPEAT.format(why="edited mid-session"), encoding="utf-8")
@@ -622,99 +631,103 @@ def test_an_edited_page_goes_out_in_full_once_more():
     assert is_repeated(turn(root))
 
 
-def test_turns_without_a_session_id_are_never_joined():
-    root = stage()
+def test_turns_without_a_session_id_are_never_joined(tmp_path):
+    root = stage(tmp_path)
     turn(root, session="")
-    assert not is_repeated(turn(root, session=""))
+    assert_full_page(turn(root, session=""))
 
 
-def test_a_compact_in_one_session_resets_only_that_session():
-    root = stage()
+def test_a_compact_in_one_session_resets_only_that_session(tmp_path):
+    root = stage(tmp_path)
     for session, transcript in (("s1", "t1.jsonl"), ("s2", "t2.jsonl")) * 2:
         turn(root, session, transcript)
     with (root / "t1.jsonl").open("a", encoding="utf-8") as handle:
         handle.write('{"type":"system","subtype":"compact_boundary"}\n')
-    assert not is_repeated(turn(root, "s1", "t1.jsonl")), "s1 compacted and must reload"
+    assert_full_page(turn(root, "s1", "t1.jsonl"))
     assert is_repeated(turn(root, "s2", "t2.jsonl")), "s2 did not compact"
     assert is_repeated(turn(root, "s1", "t1.jsonl")), "after the reload, s1 has seen it again"
 
 
-def test_what_was_seen_before_a_compact_stays_forgotten_after_it():
+def test_what_was_seen_before_a_compact_stays_forgotten_after_it(tmp_path):
     """The turn right after a compact may not match the page. The one after
     that reads every row of the session, and the rows from before the
     compact must not count — the reset row is where they stop."""
 
-    root = stage()
+    root = stage(tmp_path)
     turn(root)
     with (root / "t1.jsonl").open("a", encoding="utf-8") as handle:
         handle.write('{"type":"system","subtype":"compact_boundary"}\n')
     turn(root, prompt="아무 규칙도 안 걸리는 말")
-    assert not is_repeated(turn(root)), "the compact wiped the page from context"
+    assert_full_page(turn(root))
 
 
-def test_a_codex_compact_resets_too():
+def test_a_codex_compact_resets_too(tmp_path):
     """The copy's review round 1: the transcript tail was read once per
     marker, so the second marker — Codex's — only ever saw empty bytes. A
     test that wrote Claude's marker alone could not see it."""
 
-    root = stage()
+    root = stage(tmp_path)
     turn(root)
     with (root / "t1.jsonl").open("a", encoding="utf-8") as handle:
         handle.write('{"timestamp":"2026-09-25T00:00:00Z","type":"compacted","payload":{}}\n')
-    assert not is_repeated(turn(root)), "Codex compacted and must reload"
+    assert_full_page(turn(root))
 
 
-def test_a_compact_word_inside_a_message_is_not_a_compact():
-    root = stage()
+def test_a_compact_word_inside_a_message_is_not_a_compact(tmp_path):
+    root = stage(tmp_path)
     turn(root)
     with (root / "t1.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"type": "user", "text": '"subtype":"compact_boundary"'}) + "\n")
     assert is_repeated(turn(root))
 
 
-def test_a_new_transcript_path_or_a_shrunk_transcript_resets():
-    root = stage()
+def test_a_new_transcript_path_or_a_shrunk_transcript_resets(tmp_path):
+    root = stage(tmp_path)
     turn(root)
-    assert not is_repeated(turn(root, transcript="t2.jsonl")), "the path changed"
+    assert_full_page(turn(root, transcript="t2.jsonl"))
     assert is_repeated(turn(root, transcript="t2.jsonl"))
     (root / "t2.jsonl").write_text("", encoding="utf-8")
-    assert not is_repeated(turn(root, transcript="t2.jsonl")), "the transcript shrank"
+    assert_full_page(turn(root, transcript="t2.jsonl"))
 
 
-def test_a_turn_that_died_writing_its_output_is_not_recorded_as_seen():
+def test_a_turn_that_died_writing_its_output_is_not_recorded_as_seen(tmp_path):
     import io
 
+    attempted = []
+
     class Dead(io.TextIOWrapper):
-        def write(self, _text):
+        def write(self, text):
+            attempted.append(text)
             raise OSError("pipe closed")
 
-    root = stage()
+    root = stage(tmp_path)
     try:
         turn(root, stdout=Dead(io.BytesIO(), encoding="utf-8"))
-    except OSError:
-        pass
+    except OSError as error:
+        assert str(error) == "pipe closed"
+    assert attempted and "What goes wrong. short" in "".join(attempted)
     assert not (root / "project" / ".wiki" / "trajectory.jsonl").exists()
-    assert not is_repeated(turn(root)), "the failed turn delivered nothing"
+    assert_full_page(turn(root))
 
 
-def test_no_project_no_transcript_or_a_broken_row_sends_everything():
-    root = stage()
+def test_no_project_no_transcript_or_a_broken_row_sends_everything(tmp_path):
+    root = stage(tmp_path)
     turn(root, project=False)
-    assert not is_repeated(turn(root, project=False))
+    assert_full_page(turn(root, project=False))
 
-    root = stage()
+    root = stage(tmp_path / "no-transcript")
     turn(root, transcript=None)
-    assert not is_repeated(turn(root, transcript=None))
+    assert_full_page(turn(root, transcript=None))
 
-    root = stage()
+    root = stage(tmp_path / "broken-row")
     turn(root)
     with (root / "project" / ".wiki" / "trajectory.jsonl").open("a", encoding="utf-8") as handle:
         handle.write('{"session": "s1", "full": [["operator/rep"\n')
-    assert not is_repeated(turn(root))
+    assert_full_page(turn(root))
 
 
-def test_a_korean_repo_page_repeats_its_korean_rule_paragraph():
-    root = stage()
+def test_a_korean_repo_page_repeats_its_korean_rule_paragraph(tmp_path):
+    root = stage(tmp_path)
     (root / "project" / ".wiki" / "gate.md").write_text(
         f'---\nseverity: contract\nrepeat: rule\ntriggers: ["{WORD}"]\n---\n\n'
         "# 게이트\n\n규칙. 머지 전에 게이트를 돌린다. 둘째 문장도\n문단 안이다.\n\n왜. 길다.\n",

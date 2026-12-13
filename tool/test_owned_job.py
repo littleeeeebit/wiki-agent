@@ -438,7 +438,8 @@ def test_a_root_that_ends_between_two_reads_is_never_reported_as_zero_left(job, 
 
     proof = job.end(0)
 
-    assert not any(reason.startswith("0 root(s)") for reason in proof["reasons"])
+    assert not proof["clean"] and proof["strays"] == 1
+    assert proof["reasons"] == ["1 root(s) refused at start not proven ended"]
 
 
 def test_reading_members_handles_every_ready_batch(job, monkeypatch):

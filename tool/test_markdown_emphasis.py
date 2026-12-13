@@ -98,7 +98,7 @@ def test_bold_holding_a_line_break_is_refused() -> None:
     assert why and "줄바꿈을 품은" in why
 
 
-def test_a_code_span_cannot_hide_the_line_break(tmp_path: Path) -> None:
+def test_a_code_span_cannot_hide_the_line_break() -> None:
     """A newline folded into a code span is still a newline inside the bold.
 
     `code_inline` content has its newlines replaced by spaces, so the token
@@ -121,7 +121,7 @@ def test_a_code_span_cannot_hide_the_line_break(tmp_path: Path) -> None:
     assert blocked("**one** here\n\nand **two** there\n") is None
 
 
-def test_an_inline_tag_is_not_part_of_the_label(tmp_path: Path) -> None:
+def test_an_inline_tag_is_not_part_of_the_label() -> None:
     """The label is what the reader sees, so a tag's source is not in it.
 
     Joining every child's content put `<span>` into the text `LABEL` matched
@@ -171,7 +171,7 @@ def test_a_character_reference_is_not_a_line_break() -> None:
     assert markdown_emphasis.scan("**![alt\ntext](x)** 뒤.")[1] == 1
 
 
-def test_a_code_span_outside_the_bold_does_not_convict_it(tmp_path: Path) -> None:
+def test_a_code_span_outside_the_bold_does_not_convict_it() -> None:
     """Folding is owned only by a bold that holds every code span in the block.
 
     The block knows how many lines vanished but not into which span. Charging
@@ -218,7 +218,7 @@ def test_a_code_span_outside_the_bold_does_not_convict_it(tmp_path: Path) -> Non
     assert findings(apart, whole=False) == []
 
 
-def test_fragments_are_not_stitched_into_a_paragraph(tmp_path: Path) -> None:
+def test_fragments_are_not_stitched_into_a_paragraph() -> None:
     """Two edits are two fragments; whatever separates them is not in the call.
 
     Joining a `MultiEdit`'s edits with a newline — and a patch's hunks the same

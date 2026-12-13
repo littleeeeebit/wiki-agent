@@ -453,7 +453,7 @@ def test_a_round_that_fails_after_its_build_still_removes_its_checkout_and_keeps
     assert logged == ["release-rehearsal-cleanup"]
 
 
-def test_a_stop_ends_a_running_command_at_once_and_without_it_nothing_changes(tmp_path):
+def test_a_stop_ends_a_running_command_at_once_and_without_it_nothing_changes():
     import sys
     import threading
     import time
