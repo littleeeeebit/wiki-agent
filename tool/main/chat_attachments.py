@@ -229,7 +229,8 @@ def preview(scope: str, bid: str, rel: str):
     else:
         if scope.startswith("work-"):
             from . import work
-            path = next((r["path"] for r in work.worktrees(repo) if "work-" + work_key(r["path"]) == scope), None)
+            trees = work.worktrees(repo, details=False, kept=True)
+            path = next((r["path"] for r in trees if "work-" + work_key(r["path"]) == scope), None)
             if path is None:
                 raise HTTPException(404)
             root = work_home(repo, path)

@@ -439,7 +439,8 @@ class Policy:
                 return {"jsonrpc": "2.0", "id": rid, "result": {
                     "content": [{"type": "text", "text": body}], "isError": code != 0}}
         except (OSError, ValueError, RuntimeError) as exc:
-            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": str(exc)}}
+            reason = str(exc) if isinstance(exc, ValueError) else "명령 실행 또는 권한 검증에 실패했습니다"
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": reason}}
 
     def _run_command(self, job, data, prepared):
         # A slice may close its socket. Each new request authenticates the peer again.
@@ -470,7 +471,8 @@ class Policy:
             item_id = uuid.uuid4().hex
 
             def on_output(chunk: str):
-                job.output = (job.output + chunk)[:antigravity_commands.MAX_OUTPUT]
+                with self._approval:
+                    job.output = (job.output + chunk)[:antigravity_commands.MAX_OUTPUT]
                 self.last_activity = time.monotonic()
                 if self._report:
                     self._report(Event("tool", chunk[:4000], {"tool": "commandExecution", "item_id": item_id}))
@@ -576,11 +578,10 @@ class Policy:
     def retire(self) -> None:
         with self._approval:
             self._retired.set()
-            job = self._command
+            if self._command:
+                self._command.cancel.set()
             self._waiting = self._answer = None
             self._approval.notify_all()
-        if job and job.thread is not threading.current_thread():
-            job.thread.join()
         try:
             self.path.unlink(missing_ok=True)
         except OSError:
@@ -598,6 +599,9 @@ class Policy:
             server.shutdown()
             server.server_close()
             thread.join()
+        job = self._command
+        if job and job.thread is not threading.current_thread():
+            job.thread.join()
         if proc is not None:
             proc.close()
         self.folder.cleanup()

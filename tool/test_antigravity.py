@@ -1108,6 +1108,16 @@ def test_coding_accepts_embedded_python(tmp_path, monkeypatch):
     assert coding.python_source() == tmp_path
 
 
+@pytest.mark.parametrize("failure", [OSError, RuntimeError])
+def test_command_errors_hide_host_details(tmp_path, monkeypatch, failure):
+    with antigravity.Policy(tmp_path, "Bash", False, None) as policy:
+        def fail(*args):
+            raise failure(str(tmp_path))
+        monkeypatch.setattr(policy, "_grant", fail)
+        response = policy._command_response(1, policy.data, {}, None, None, "repo_command")
+        assert response["error"]["message"] == "명령 실행 또는 권한 검증에 실패했습니다"
+
+
 def test_questions_end_the_turn_and_commands_can_be_polled(tmp_path, http_client, monkeypatch):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     wired(tmp_path)
@@ -1124,6 +1134,9 @@ def test_questions_end_the_turn_and_commands_can_be_polled(tmp_path, http_client
 
         def run(data, command, cwd, timeout, *, permit, on_output, **kwargs):
             on_output("partial")
+            if command == "hold":
+                finish.wait(5)
+                permit()
             while not finish.wait(0.01):
                 permit()
             return 0, "partial done"
@@ -1143,9 +1156,13 @@ def test_questions_end_the_turn_and_commands_can_be_polled(tmp_path, http_client
         finish.clear()
         pending = call("repo_command", command="test")["result"]["structuredContent"]
         assert "error" in call("repo_command_poll", command_id=pending["command_id"], cancel=True)
-        call("repo_command", command="test")
+        call("repo_command", command="hold")
+        job = policy._command
         policy.retire()
-        assert not policy._command.thread.is_alive()
+        assert job.cancel.is_set() and job.thread.is_alive()
+        finish.set()
+        policy.close()
+        assert not job.thread.is_alive() and not Path(policy.folder.name).exists()
     finally:
         chat.close()
 

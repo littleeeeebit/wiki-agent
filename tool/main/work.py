@@ -33,7 +33,7 @@ from common.process import Halt, background_options
 from common.paths import RAW
 from common import Veil, build_cache, errorlog, masked
 from secrets_held import SECRETS_HELD
-from workspace import remove, worktrees
+from workspace import checkout, remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
@@ -537,8 +537,8 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
 
     spec = specs.owner(path)
     repo = Path(spec["repo"]) if spec else path
-    if not spec and path.parent.name.endswith("-worktrees") and (path / ".git").is_file():
-        repo = Path(path.parent.name.removesuffix("-worktrees"))
+    if not spec and (path / ".git").exists():
+        repo = Path(checkout(path)[1] or path)
     sent = chat_attachments.work_sent_dir(repo, path)
     read_roots = tuple(p for p in (ui_adopt.adopted_dir(spec), specs.attachment_dir(spec), sent) if p)
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).

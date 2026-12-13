@@ -158,6 +158,40 @@ def test_attachment_round_trip(tmp_path, monkeypatch):
 
 
 @pytest.mark.usefixtures("project_repo")
+def test_external_worktree_uses_the_uploading_projects_sent_directory(tmp_path, monkeypatch):
+    from test_main import Agent
+    repo, tree = query.current_repo(), tmp_path / "external" / "dolphin"
+    subprocess.run(["git", "worktree", "add", "--detach", str(tree)], cwd=repo, check=True)
+    seen = []
+
+    class Host(Agent):
+        def say(self, text, halt=None, **media):
+            seen.append(media["images"][0])
+            yield Event("done", "answer", {"session_id": "session", "error": False})
+
+    requests = []
+
+    def listed(project, **options):
+        assert project == repo
+        requests.append(options)
+        return [{"path": tree}]
+
+    # Admit this externally managed checkout without changing the production ownership boundary.
+    monkeypatch.setattr(work, "worktrees", listed)
+    monkeypatch.setattr(work, "ChatSession", Host)
+    web = client()
+    assert specs.owner(tree) is None
+    row = web.post("/api/work/attachments", data={"path": str(tree), "paths": "shot.png"},
+                   files={"files": ("shot.png", picture())}).json()
+    assert web.get(row["items"][0]["preview"]).is_success
+    assert requests[-1] == {"details": False, "kept": True}
+    assert web.post("/api/work/say", json={"path": str(tree), "attachments": [row["id"]]}).is_success
+    sent = files.work_sent_dir(repo, tree)
+    assert seen[0].is_relative_to(sent)
+    assert work.session(tree, "", "").read_roots == (sent,)
+
+
+@pytest.mark.usefixtures("project_repo")
 def test_work_upload_and_spec_sharing(monkeypatch, tmp_path):
     from test_main import Agent
     seen = []
@@ -403,7 +437,7 @@ def test_mobile_multipart_and_delete(tmp_path, monkeypatch):
     assert not (files.home(tmp_path / "repo", "next") / bid).exists()
     repo = tmp_path / "repo"
     monkeypatch.setattr(work, "current_repo", lambda: repo)
-    monkeypatch.setattr(work, "worktrees", lambda _: [{"path": repo}])
+    monkeypatch.setattr(work, "worktrees", lambda _, **kw: [{"path": repo}])
     response = phone.post("/api/work/attachments", headers=headers, data={"paths": "shot.png", "path": str(repo)},
                           files={"files": ("shot.png", picture())})
     assert response.is_success, response.text
