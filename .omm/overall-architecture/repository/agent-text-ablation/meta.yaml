@@ -1,0 +1,14 @@
+created: 2026-12-13T11:10:54.722Z
+updated: 2026-12-13T11:10:55.360Z
+update_count: 4
+last_field: note
+kind: nested-class
+title: agent-text-ablation
+children:
+  - audit
+  - checkout
+  - manifest
+  - provider
+  - scoring
+parentPath:
+  - repository

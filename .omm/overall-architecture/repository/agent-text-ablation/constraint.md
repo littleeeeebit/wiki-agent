@@ -1,0 +1,1 @@
+This experiment computes pruning recommendations without deleting guidance. Its two historical tasks and three replicates per condition do not establish that operational contracts or application prompts can safely be removed.

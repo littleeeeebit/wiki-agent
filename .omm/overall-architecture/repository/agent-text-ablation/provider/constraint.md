@@ -1,0 +1,1 @@
+run requires the pinned CLI, local DeepSeek credentials and OPENAI_API_KEY. Implementation requests require the preregistered Sunday timing. Prior runs contribute only digest-pinned, validated settled usage, and an existing ledger cannot be reopened.

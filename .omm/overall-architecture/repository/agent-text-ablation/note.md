@@ -1,0 +1,1 @@
+The report records equal pooled medians of 100 and selection of minimal condition C by the two-point rule. A and B passed both probes in six of six cells; C passed in four of six. The report retains the original judge scores after a later metadata-filter correction and states that model calls were not repeated.
