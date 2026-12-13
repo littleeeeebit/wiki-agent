@@ -24,7 +24,19 @@ KEPT = """() => {
   const said = e => (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\\s+/g, ' ').trim();
   const key = (e, i, ...own) => own.find(Boolean) || e.id || '#' + (i + 1);
   const lines = (document.body ? document.body.innerText : '').split('\\n').map(l => l.trim()).filter(Boolean);
+  let theme = 'light';
+  for (const el of [document.body, document.documentElement]) {
+    if (!el) continue;
+    const color = getComputedStyle(el).backgroundColor;
+    if (!color.startsWith('rgb')) continue;
+    const [r, g, b, alpha = 1] = color.match(/[\\d.]+/g).map(Number);
+    if (alpha > 0) {
+      theme = 0.2126*r + 0.7152*g + 0.0722*b < 128 ? 'dark' : 'light';
+      break;
+    }
+  }
   return {
+    theme,
     links: all('a[href]').map(a => [a.getAttribute('href'), !!said(a)]),
     fields: all('input, select, textarea').map((e, i) => [key(e, i, e.name), !!e.value]),
     buttons: all('button, [role=button], input[type=submit]').map((e, i) =>
