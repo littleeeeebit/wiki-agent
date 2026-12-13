@@ -624,7 +624,7 @@ def test_a_stop_writes_nothing_more_to_github(press, monkeypatch, where):
     assert rp.finish("github.com/o/r", record["id"])["state"] == "published"   # carried on from where it stopped
 
 
-def test_a_press_for_another_origin_or_a_moved_main_reserves_nothing(press, monkeypatch):
+def test_a_press_for_another_origin_or_a_moved_main_reserves_nothing(press):
     fake, repo, _ = press
     with pytest.raises(ValueError, match="origin"):
         rp.publish(repo, "0.1.0", None, remote="github.com/o/other")

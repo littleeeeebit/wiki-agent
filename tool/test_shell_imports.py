@@ -9,7 +9,7 @@ import pytest
 from common import shell
 from test_shell_round_eight import MODES
 from test_shell_round_five import native_commands
-from test_shell_round_six import hosts, ps5  # noqa: F401 -- shared pytest fixtures
+from test_shell_round_six import assert_modernized, hosts, ps5  # noqa: F401 -- shared pytest fixtures
 
 pytestmark = pytest.mark.usefixtures("ps5")
 LOADS = [". ./startup.ps1", ". './startup.ps1'", '. "./startup.ps1"', ". ('./startup.ps1')",
@@ -83,10 +83,7 @@ def test_deferred_calls_cannot_use_namespace_proofs_from_before_an_import(monkey
                                     "function Import-Module { Write-Output ok }; Import-Module ./startup.psm1",
                                     "Set-Alias ipmo Write-Output; ipmo ./startup.psm1"])
 def test_data_nonloaders_and_uncalled_bodies_do_not_disable_external_modernization(monkeypatch, prefix):
-    import command_repair
-    monkeypatch.setattr(shell, "_detected", (shell.PowerShell("fixture-shell", "7.1", 7),))
-    source = prefix + "; powershell -Command 'Write-Output ok'"
-    assert command_repair._pwsh(source, "ps").endswith("; pwsh -NoProfile -Command 'Write-Output ok'")
+    assert_modernized(monkeypatch, prefix + "; ")
 
 
 @pytest.mark.parametrize("major", [5, 7])
@@ -115,10 +112,7 @@ def test_module_directives_invalidate_namespace_proofs_before_execution(monkeypa
                                  "<# outer <# nested #>\n#Requires -Modules Startup\n#>",
                                  "Write-Output @'\n#Requires -Modules Startup\n'@", "# a comment containing <#\nWrite-Output ok"])
 def test_requirement_spelling_in_data_and_comments_does_not_import_commands(monkeypatch, data):
-    import command_repair
-    monkeypatch.setattr(shell, "_detected", (shell.PowerShell("fixture-shell", "7.1", 7),))
-    source = data + "\npowershell -Command 'Write-Output ok'"
-    assert command_repair._pwsh(source, "ps").endswith("pwsh -NoProfile -Command 'Write-Output ok'")
+    assert_modernized(monkeypatch, data + "\n")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows imported-function fixture")

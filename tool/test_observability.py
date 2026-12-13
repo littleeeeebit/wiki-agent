@@ -356,7 +356,7 @@ def test_no_row_the_record_keeps_carries_the_key(tmp_path, isolated, active, mod
     assert "[redacted]" in stored and ("fallback" in stored or mode == "off")
 
 
-def test_a_run_the_server_went_down_with_ends_interrupted(tmp_path, active):
+def test_a_run_the_server_went_down_with_ends_interrupted(active):
     run = knowledge.Run(chat.current_repo(), "wiki", "q", decision.config())   # down before its first step
     knowledge.LIVE.clear()
     screen = web()

@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from main import (oneshot, oneshot_brief as brief, oneshot_build, oneshot_front as front, oneshot_screens as screens, oneshot_sheet as sheet,
                   oneshot_spec, query, specs, work)
+from oneshot_fixtures import o, playwright_or_skip
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_spec import DESIGN, fenced, world  # noqa: F401 — `world` is a fixture
 
@@ -74,19 +75,6 @@ def replies(*texts):
         return queue.pop(0), {"cost_usd": 0.1}, False
 
     return heard, patch.object(oneshot, "ask", ask)
-
-
-def o() -> dict:
-    return specs.load("budget", oneshot.BRANCH)["oneshot"]
-
-
-def playwright_or_skip():
-    try:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as p:
-            p.chromium.launch().close()
-    except Exception as exc:   # no package or no browser on this machine: the shooting tests cannot run
-        pytest.skip(f"Playwright 가 없다 — {exc}")
 
 
 @pytest.fixture

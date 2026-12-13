@@ -6,6 +6,7 @@ stand-ins; Git runs in a temporary worktree.
 
 import json
 import os
+import shutil
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 import owner_data
 from main import handoff, oneshot, oneshot_owner_data, oneshot_profile, oneshot_sheet as sheet, oneshot_spec, specs
+from oneshot_fixtures import o
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 
 PROFILE = {"auth": "none", "visibility": "private", "docs_language": "ko"}
@@ -71,14 +73,10 @@ def owner_profile(tmp_path):
 
 
 @pytest.fixture
-def world(tmp_path):
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    identity = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
-                for what, value in (("NAME", "Oneshot test"), ("EMAIL", "oneshot@example.test"))}
+def world(tmp_path, oneshot_base):
+    base, identity = oneshot_base
+    tree = shutil.copytree(base, tmp_path / "tree")
     with patch.dict(os.environ, identity):
-        for args in (["init", "-b", oneshot.BRANCH], ["commit", "--allow-empty", "-m", "base"]):
-            subprocess.run(["git", *args], cwd=tree, check=True, capture_output=True)
         specs.save({"id": oneshot.BRANCH, "repo": "budget", "rev": 1, "goal": "가계부", "out": [], "done": [],
                     "state": "작업 중", "worktree": str(tree), "history": [{"ts": 1, "state": "작업 중"}],
                     "oneshot": {"version": oneshot.VERSION, "run": "0123456789abcdef", "stage": "spec", "spend": oneshot.ledger(None),
@@ -94,10 +92,6 @@ def world(tmp_path):
 def replies(*texts):
     queue = list(texts)
     return patch.object(oneshot, "ask", lambda *a: (queue.pop(0), {"cost_usd": 0.1}, False))
-
-
-def o() -> dict:
-    return specs.load("budget", oneshot.BRANCH)["oneshot"]
 
 
 def on_sheet(**fields) -> oneshot_spec.Decisions:
@@ -738,7 +732,7 @@ def test_a_worker_whose_thread_cannot_start_leaves_the_run_stopped_and_startable
     oneshot._workers[store.key].join()
 
 
-def test_a_first_turn_the_hand_over_never_started_is_left_resumable(world, tmp_path):
+def test_a_first_turn_the_hand_over_never_started_is_left_resumable(world):
     oneshot.RUNS.mkdir(parents=True, exist_ok=True)
     oneshot_spec.recover()
     assert not o().get("stopped")   # the run's commit point is not written: the bootstrap still owns it

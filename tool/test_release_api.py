@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import threading
 
@@ -26,15 +27,20 @@ def commit(repo, n):
     return git(repo, "rev-parse", "HEAD")
 
 
-@pytest.fixture
-def project(monkeypatch, tmp_path):
-    """A connected project whose `main` has three commits, a fake GitHub and the release reads around them."""
-
-    repo = tmp_path / "app"
-    repo.mkdir()
+@pytest.fixture(scope="module")
+def release_history(tmp_path_factory):
+    repo = tmp_path_factory.mktemp("release-history")
     git(repo, "init", "-q", "-b", "main")
     first = commit(repo, 1)
-    head = commit(repo, 2)
+    return repo, first, commit(repo, 2)
+
+
+@pytest.fixture
+def project(monkeypatch, tmp_path, release_history):
+    """Give every card its own writable copy of the three real commits."""
+
+    template, first, head = release_history
+    repo = shutil.copytree(template, tmp_path / "app")
     fake = FakeGitHub("o/r", main=head).install(monkeypatch)
     monkeypatch.setattr(rp, "LEDGER", tmp_path / "ledger")
     monkeypatch.setattr(release_api.channels, "repo_for", lambda name: repo if name == "app" else None)

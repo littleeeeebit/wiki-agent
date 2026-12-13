@@ -214,7 +214,7 @@ def test_a_dependency_keeps_its_direction(world, jev):
     index.close()
 
 
-def test_the_same_module_name_in_two_repositories_is_two_entities(world, tmp_path, monkeypatch, jev):
+def test_the_same_module_name_in_two_repositories_is_two_entities(world, tmp_path, jev):
     hub, repo = world
     other = tmp_path / "other"
     (other / "docs").mkdir(parents=True)
@@ -484,7 +484,7 @@ def test_retiring_semantics_keeps_structure_and_running_again_reuses_the_cache(w
     index.close()
 
 
-def test_another_prompt_or_model_reuses_nothing(world, jev, monkeypatch):
+def test_another_prompt_or_model_reuses_nothing(world, jev):
     hub, repo = world
     calls = []
     knowledge.extract_graph(repo, cfg=ACTIVE, proposer=proposer(calls))
@@ -674,7 +674,7 @@ def test_an_extraction_kept_while_a_rebuild_was_deriving_is_not_hidden_by_it(wor
     index.close()
 
 
-def test_the_map_shows_another_kind_on_a_pair_it_already_links(world, tmp_path):
+def test_the_map_shows_another_kind_on_a_pair_it_already_links(world):
     hub, repo = world
     new, old = ".wiki/decisions/2026-02-01-002-ports.md", ".wiki/decisions/2026-01-01-001-ports.md"
     page = repo / new

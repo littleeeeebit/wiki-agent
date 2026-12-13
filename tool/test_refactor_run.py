@@ -855,8 +855,8 @@ def contracted(repo: Path, new: str | None, *declared: str, old: str = OLD_TESTS
     (None, ("tests/test_guard.py::test_guard", "tests/test_guard.py::test_other"), "파일 단위로 선언한다"),
     (OLD_TESTS + "\n\ndef test_new():\n    assert True\n", ("tests/test_guard.py::test_gone",), "시작 커밋에 없다"),
 ])
-def test_a_test_contract_frees_only_what_it_names(surveyed, new, declared, why):
-    found = contracted(surveyed, new, *declared)
+def test_a_test_contract_frees_only_what_it_names(repo, new, declared, why):
+    found = contracted(repo, new, *declared)
     assert (why in found) if why else found == "", found
 
 
@@ -992,8 +992,8 @@ UNFAKED = FAKED.replace(", *, generation)", ")").replace("*, generation, ", "*, 
     # A changed statement no name holds explains nothing a person could declare by name.
     (FAKED.replace("LIMIT = 1", "LIMIT = 2"), (), "기존 테스트 변경 (명세"),
 ])
-def test_a_changed_test_double_is_offered_to_the_person_by_name(surveyed, new, declared, why):
-    found = contracted(surveyed, new, *declared, old=FAKED)
+def test_a_changed_test_double_is_offered_to_the_person_by_name(repo, new, declared, why):
+    found = contracted(repo, new, *declared, old=FAKED)
     assert (why in found) if why else found == "", found
 
 
@@ -1159,9 +1159,9 @@ def test_a_file_whose_worktree_bytes_are_not_its_commit_is_refused_before_approv
     assert refused.value.status_code == 409
 
 
-def test_a_type_comment_is_part_of_the_test_contract(surveyed):
+def test_a_type_comment_is_part_of_the_test_contract(repo):
     typed = OLD_TESTS + "\nvalue = []  # type: list[int]\n"
-    assert "기존 테스트 변경" in contracted(surveyed, OLD_TESTS + "\nvalue = []\n", old=typed)
+    assert "기존 테스트 변경" in contracted(repo, OLD_TESTS + "\nvalue = []\n", old=typed)
 
 
 @pytest.mark.parametrize("quiet", [True, False])

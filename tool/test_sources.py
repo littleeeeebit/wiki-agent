@@ -18,6 +18,7 @@ import search
 from main import knowledge
 from search import evidence, providers, sources
 from search import daemon as searchd
+from http_fixture import serving
 
 FEED = b"""<?xml version='1.0' encoding='UTF-8'?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -228,7 +229,6 @@ def site(monkeypatch):
     The address check is narrowed to exactly that address, not switched off."""
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
     real = socket.getaddrinfo
     lookups = []
@@ -243,9 +243,8 @@ def site(monkeypatch):
     monkeypatch.setattr(providers, "SCHEMES", ("http",))
     monkeypatch.setattr(providers, "public", lambda address: address == "127.0.0.1")
     Site.routes, Site.seen = {}, []
-    yield f"http://site.test:{port}", lookups
-    server.shutdown()
-    server.server_close()
+    with serving(server):
+        yield f"http://site.test:{port}", lookups
 
 
 def test_the_connection_goes_to_the_address_that_was_checked(site):

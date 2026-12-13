@@ -1,4 +1,5 @@
-param([string]$Workspace, [string]$Stage, [string]$Python, [string]$Commit, [string]$Shard)
+param([string]$Workspace, [string]$Stage, [string]$Python, [string]$Commit, [string]$Shard, [string]$Shards,
+      [string]$RunId, [string]$Attempt)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
@@ -17,6 +18,10 @@ if ($Workspace) {
     $env:RUNNER_ENVIRONMENT = 'github-hosted'
     $env:PYTHONUTF8 = '1'
     $env:PYTEST_SHARD = $Shard
+    $env:PYTEST_SHARDS = $Shards
+    $env:PYTEST_COMMIT = $Commit
+    $env:GITHUB_RUN_ID = $RunId
+    $env:GITHUB_RUN_ATTEMPT = $Attempt
     $env:WIKI_SEARCH = $env:WIKI_JEV_FALLBACK = 'off'
     git config --global --add safe.directory ($Workspace.Replace('\', '/'))
     git clone --no-local --quiet $Workspace "$Stage\repo"
@@ -48,7 +53,8 @@ try {
     $login = [pscredential]::new("$env:COMPUTERNAME\$name", $password)
     $argsForSuite = @('-NoProfile', '-File', ('"{0}"' -f $PSCommandPath), '-Workspace', ('"{0}"' -f $env:GITHUB_WORKSPACE),
         '-Stage', ('"{0}"' -f $stage), '-Python', ('"{0}"' -f (Get-Command python).Source), '-Commit', (git rev-parse HEAD),
-        '-Shard', $env:PYTEST_SHARD)
+        '-Shard', $env:PYTEST_SHARD, '-Shards', $env:PYTEST_SHARDS,
+        '-RunId', $env:GITHUB_RUN_ID, '-Attempt', $env:GITHUB_RUN_ATTEMPT)
     $start = @{
         FilePath = (Get-Command pwsh).Source
         ArgumentList = $argsForSuite
@@ -67,6 +73,9 @@ try {
         Copy-Item -LiteralPath "$stage\repo\pytest-windows.xml" -Destination "$env:GITHUB_WORKSPACE\pytest-windows.xml"
     } elseif ($child.ExitCode -eq 0) {
         throw 'The test process exited without a JUnit report'
+    }
+    if (Test-Path -LiteralPath "$stage\repo\pytest-costs.json") {
+        Copy-Item -LiteralPath "$stage\repo\pytest-costs.json" -Destination "$env:GITHUB_WORKSPACE\pytest-costs.json"
     }
     if ($null -eq $child.ExitCode) { throw 'Missing Windows suite exit code' }
     exit $child.ExitCode

@@ -875,7 +875,7 @@ def test_a_round_uses_its_approval_up_so_the_same_screen_pressed_again_is_refuse
     assert after["pc"]["last"]["status"] == "waiting"
 
 
-def test_a_stop_accepted_before_the_rounds_outcome_is_saved_never_passes(held, monkeypatch):
+def test_a_stop_accepted_before_the_rounds_outcome_is_saved_never_passes(held):
     pc.approve("budget", approval())
     pc.stop("budget")   # after the round's last check of its own halt, before its outcome is applied
     pc.settled("budget", pc.outcome(o(), {"O2": {"status": "passed"}, "O3": {"status": "passed"}}))

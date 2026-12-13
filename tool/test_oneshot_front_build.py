@@ -7,7 +7,6 @@ check. Git, the gate, the guard, the app and Playwright run for real.
 
 import json
 import os
-import subprocess
 import sys
 import threading
 from types import SimpleNamespace
@@ -18,6 +17,7 @@ import pytest
 import guard_grant
 from guard import verdict
 from main import oneshot, oneshot_build, oneshot_front_build as front_build, oneshot_sheet as sheet, oneshot_spec, specs, work
+from oneshot_fixtures import git, o, playwright_or_skip, spec, write
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_look import FIRST, INDEX, MAIN, OPS, SERVE
 from test_oneshot_spec import DESIGN, PROFILE, fenced, owner_profile, world  # noqa: F401 — `world` is a fixture
@@ -51,25 +51,8 @@ class Run:
         self.events.append(payload)
 
 
-def git(tree, *args):
-    return subprocess.run(["git", *args], cwd=tree, check=True, capture_output=True, text=True).stdout.strip()
-
-
-def write(tree, name, text):
-    (tree / name).parent.mkdir(parents=True, exist_ok=True)
-    (tree / name).write_text(text, encoding="utf-8")
-
-
 def adapter(gate=GATE, live=LIVE) -> str:
     return f"[slots]\ngate_cmd = {json.dumps(gate)}\nlive_cmd = {json.dumps(live)}\n"
-
-
-def o() -> dict:
-    return specs.load("budget", oneshot.BRANCH)["oneshot"]
-
-
-def spec() -> dict:
-    return specs.load("budget", oneshot.BRANCH)
 
 
 @pytest.fixture
@@ -102,15 +85,6 @@ def report() -> str:
 
 def check(tree):
     return oneshot_build.checked(tree, Run(), spec(), report())
-
-
-def playwright_or_skip():
-    try:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as p:
-            p.chromium.launch().close()
-    except Exception as exc:   # no package or no browser on this machine
-        pytest.skip(f"Playwright 가 없다 — {exc}")
 
 
 # -- The check -------------------------------------------------------------------------

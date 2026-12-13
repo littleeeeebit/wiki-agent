@@ -20,7 +20,7 @@ import pytest
 from agent.chat_events import Event
 from agent.chat_session import ChatSession
 from main import loop, recovery, specs, work
-from test_loop import (CLEANED, GATE, Reviewer, allow, commit, denied, fixed, git, meta, pr_spec, template,  # noqa: F401
+from test_loop import (Reviewer, allow, commit, denied, fixed, git, meta, pr_spec, template,  # noqa: F401
                        waited, world)
 from test_main import client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_planning import SOURCE, Host

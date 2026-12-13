@@ -108,7 +108,7 @@ def test_caught_task_check_failure_keeps_the_exception_traceback(monkeypatch, tm
     assert "RuntimeError: fixture task check failed" in row["traceback"]
 
 
-def test_broken_task_file_is_logged_while_missing_task_is_ordinary(tmp_path):
+def test_broken_task_file_is_logged_while_missing_task_is_ordinary():
     assert specs.load("fixture", "absent") is None
     assert not errorlog.FILE.exists()
     file = specs.file_of("fixture", "broken")
