@@ -717,11 +717,16 @@ def test_another_provider_is_a_new_conversation():
 def test_gemini_switch_keeps_only_its_own_transcript_tokens_and_quota():
     session = ChatSession(".", model="opus")
     session.session_id, session.usage = "claude-history", {"input_tokens": 17}
-    session.reconfigure("agy:gemini-fixture", None)
-    assert session.session_id is None and not session.usage and deepseek.of(session) == "agy"
     groups = [{"name": "Gemini", "buckets": [{"name": "weekly", "remaining_fraction": 0.75, "window": "weekly"}]}]
-    with patch.object(chat_session.antigravity_cli, "account", return_value=groups), \
-         patch.object(chat_session, "claude_usage") as claude:
+    with patch.object(chat_session, "time", wraps=time) as clock, \
+         patch.object(chat_session.antigravity_cli, "configured_path", return_value=None), \
+         patch.object(chat_session.antigravity_cli, "account", return_value=groups), \
+         patch.object(chat_session, "claude_usage", return_value=[{"name": "5h"}]) as claude:
+        clock.monotonic.return_value = 0.0
+        assert session.status()["quota"] == [{"name": "5h"}]
+        claude.reset_mock()
+        session.reconfigure("agy:gemini-fixture", None)
+        assert session.session_id is None and not session.usage and deepseek.of(session) == "agy"
         assert session.status()["quota"] == [{"name": "Gemini · weekly", "used_percent": 25,
                                              "window_minutes": 10080, "resets_at": None}]
         claude.assert_not_called()

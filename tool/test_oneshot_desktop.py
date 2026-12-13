@@ -471,6 +471,9 @@ def test_the_pc_app_s4_prompts_name_its_tools_and_a_run_without_one_gets_none(de
     for text in (oneshot_build.tests_text(spec), oneshot_build.build_text(spec)):
         assert "Windows program" in text and "- `cargo`\n- `npm`" in text and "{tools}" not in text
         assert "Android" not in text and "{toolchain}" not in text
+    rendered = " ".join(oneshot_build.build_text(spec).split())
+    assert "Use bare names for declared host tools" in rendered and "server resolves their paths" in rendered
+    assert "Use the declared tool paths" not in rendered
     several = {**spec, "oneshot": {**spec["oneshot"], "intent": {"kind": "webapp", "kinds": ["webapp", "android"]}}}
     assert "{tools}" not in oneshot_build.tests_text(several) and "host programs" not in oneshot_build.tests_text(several)
     mixed = {**spec, "oneshot": {**several["oneshot"], "intent": {"kind": "webapp", "kinds": ["webapp", "desktop"]},

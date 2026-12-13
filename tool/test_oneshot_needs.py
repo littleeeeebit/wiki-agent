@@ -377,10 +377,49 @@ def test_every_gate_the_run_runs_has_each_given_secret_and_the_prompts_name_only
 def test_a_run_whose_calls_need_nothing_is_told_so():
     assert needs.told({"repo": "budget", "oneshot": {"design": sheet.parsed(DESIGN, "android")}}) == \
         "- none: no outside call needs anything from the owner"
+
+
+@pytest.fixture(params=[["webapp"], ["android"], ["desktop"], ["webapp", "desktop"]],
+                ids=["web", "android", "desktop", "mixed"])
+def core_spec(request, monkeypatch):
+    kinds = request.param
+    monkeypatch.setattr(build, "toolchain_text", lambda spec: "Android toolchain")
+    monkeypatch.setattr(build.oneshot_owner_data, "resources_text", lambda spec: "")
+    return {"oneshot": {"intent": {"kind": kinds[0], "kinds": kinds}, "profile": {},
+                        "design": {"tests": []}, "contract": ["tests/sample.py"], "gate": "run checks"}}
+
+
+def test_gate_only_checks_follow_the_build_report(core_spec):
+    core_spec["oneshot"]["tests_head"] = "abc"
     # A launch name the agent's shell never has is told as the gate's alone.
     gate_only = {"N1": ({"id": "N1", "what": "a key", "kind": "secret", "env": "ANTHROPIC_API_KEY"}, [{"id": "X1"}])}
     with patch.object(needs, "owed", lambda design: gate_only):
-        assert "server's gate alone has: it is not in your shell" in needs.told({"repo": "budget", "oneshot": {}})
+        text = " ".join(build.build_text(core_spec).split())
+    assert "server's gate alone has: it is not in your shell" in text
+    assert "After your `done-report` the server runs `run checks`" in text
+    assert "Pass `run checks`" not in text and "No skips" not in text
+    assert "Leave tests requiring gate-only secrets to the server" in text
+    assert "approved measurement-only cases to skip" in text
+
+
+@pytest.mark.parametrize("revision", [False, True])
+def test_runner_instructions_match_workspace_and_deferred_results(core_spec, revision):
+    from main import oneshot_contract
+
+    run = core_spec["oneshot"]
+    if revision:
+        run["tests_head"] = "abc"
+    binding = {"classname": "Sample", "file": "tests/sample.py", "episode": "sample"}
+    run["design"]["tests"] = [{"test_name": "ordinary"}, {"test_name": "later", "after_measure": binding}]
+    text = " ".join(build.tests_text(core_spec).split())
+    assert "Approved measurement-only cases" in text and "report each exact case as skipped" in text
+    assert "nothing may skip" not in text and "Fix skips and premature passes" not in text
+    assert "Initially each workspace case must fail or error" in text
+    assert "On a design revision it may already pass" in text
+    assert "Skip only approved measurement-only cases" in text
+    results = [("Sample", "ordinary", "tests/sample.py", "passed" if revision else "failure"),
+               ("Sample", "later", "tests/sample.py", "skipped")]
+    assert not oneshot_contract.red(core_spec, results, again=revision)
 
 
 REPORTER = """import os, sys

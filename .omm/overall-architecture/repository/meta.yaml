@@ -4,5 +4,6 @@ update_count: 1
 last_field: description
 kind: nested-class
 title: repository
-children: []
+children:
+  - health
 parentPath: []

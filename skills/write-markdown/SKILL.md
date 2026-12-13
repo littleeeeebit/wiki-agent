@@ -10,68 +10,35 @@ description: >-
 
 # Writing a Markdown document
 
-The rule behind this skill is `craft/emphasis-is-scarce`. Why it matters is on
-that page; only how to do it is written here.
-
-`tool/markdown_emphasis.py` refuses a `.md` write that breaks the mechanical
-parts. This skill covers the rest, which is most of it.
-
-## The one idea
-
-Formatting is a claim about the text under it. Bold claims this phrase outranks
-its neighbours. A heading claims a new subject starts here. A list claims these
-items are parallel. Make a claim that is not true and the reader learns to stop
-believing the others.
-
-That is why emphasis gets scarce rather than tidy. Two bolds in a document are
-two claims a reader will check. Twenty are wallpaper.
+Mechanical constraints (paragraph bold counts, line breaks in bold, bolded
+labels, >15% ratio) are enforced by `craft/emphasis-is-scarce`
+(`tool/markdown_emphasis.py`, `lint.loud_emphasis`). This skill covers the
+formatting judgement.
 
 ## Before writing
 
-Decide what the document is, because it sets everything else.
-
-| Kind | What carries the structure |
+| Kind | Structure |
 | --- | --- |
-| A rule or a decision | The rule sentence first, then why, then what breaks |
-| A procedure | Numbered steps, one action each |
-| A reference | Tables and lists; prose only where a table would lie |
-| An explanation | Paragraphs. Resist the urge to bullet an argument |
+| Rule or decision | Rule sentence first, then why, then what breaks |
+| Procedure | Numbered steps, one action each |
+| Reference | Tables and lists; prose only where a table would lie |
+| Explanation | Connected paragraphs; resist bulleting an argument |
 
 ## While writing
 
-Reach for structure before emphasis. They compete, and structure wins.
+Reach for structure before emphasis:
 
-- A heading beats a bolded lead-in. It shows up in the outline; the bold does not.
-- A table beats a paragraph full of bolded field names.
-- A code span beats bold for anything literal: a command, a path, an identifier,
-  a filename, a status value, a flag. `--ff-only`, not **--ff-only**.
-- A rewritten sentence beats emphasis inside a weak one. If a clause needs bold
-  to land, the sentence is usually the problem.
-
-Paragraph labels stay plain. This repo writes `규칙.`, `어겼을 때.`, `목표.` with
-no bold, and the hook enforces that. The label is scaffolding; bolding it puts
-the emphasis on the frame instead of the picture.
-
-Keep bold to phrases, never whole sentences and never across a line break. A
-bold run that wraps is unreadable in the source, which is where it gets edited.
-
-Italics are for a term being introduced or a word used as a word. They are not
-a weaker bold; reaching for them because bold felt like too much is a sign the
-sentence needs work instead.
+- Use headings instead of bolded lead-ins, and tables instead of bolded field
+  names.
+- Use backticks for literals (`--ff-only`, paths, identifiers, status values),
+  not bold.
+- Rewrite a weak sentence rather than bolding a clause to make it land.
+- Keep italics for a term being introduced or a word used as a word, not as a
+  weaker bold.
 
 ## Before saving
 
-Read the document once looking only at what is marked up.
-
-1. Count the bolds. More than two or three in a page, and cut until the ones
-   left are the ones you would defend.
-2. For each survivor, ask what goes wrong if it is plain. No answer means cut it.
-3. Check every literal — command, path, identifier, filename — is in backticks
-   rather than bold.
-4. Check the headings alone read as an outline of the document.
-
-## What this skill does not do
-
-- It does not police prose style, only what the formatting claims.
-- It does not apply to generated output, logs, or data files that happen to end
-  in `.md`.
+1. Count the bolds: cut until each survivor would make the sentence read wrong
+   if plain.
+2. Verify every literal is in backticks and the headings alone read as an
+   outline.

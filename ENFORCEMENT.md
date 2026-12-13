@@ -3,9 +3,6 @@
 `SCHEMA.md` says "turn the rules that can be into checks". This document is
 the how.
 
-That rule is now layer 4 — `operator/edit-files-as-diffs`,
-`tool/edit_as_diff.py`.
-
 ## The ladder — cheapest first, stop at the first rung that holds
 
 | Layer | What | When | Cost |
@@ -133,18 +130,9 @@ wrong instead.
 
 ## A census cannot see a rule that works
 
-A census counts the instructions a user retyped, so a rule already enforced
-produces no retyping and therefore reads as zero.
-
-So there are two doors into a page.
-
-| Door | Grounds | Example |
-| --- | --- | --- |
-| Repetition | It was retyped in two or more repositories | The review loop · post-merge cleanup |
-| Enforcement | It already stands as a check or a block somewhere, and it travels | Blocking `git reset --hard` |
-
-Without the second door, layer 1 never gains anything. What
-`permissions.deny` blocks leaves not one line in a census.
+Because an enforced rule produces zero retypings in a census, pages also enter
+when a working check or block travels across projects — see
+[Schema](SCHEMA.md#there-are-two-doors-into-a-page).
 
 ## What is not done
 

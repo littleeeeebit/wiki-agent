@@ -391,7 +391,9 @@ DOCUMENTED = (
     'python tool/translate --usage',
     'python tool/translate.py --check',
     'python tool/translate.py --check --manifest docs/translation-baseline.json operator/ craft/ docs/ *.md',
-    'python tool/trigger_audit.py "raw/census-*.jsonl" --project .',
+    'python tool/trigger_audit.py "raw/census-*.jsonl" --project .',  # Historical English mirror replay.
+    'python tool/trigger_audit.py raw/census-*.jsonl',
+    'python tool/trigger_audit.py raw/census-<name>.jsonl --project ~/PycharmProjects/<name>',
     'python tool/verify.py final --base main',
     'python tool/verify.py status --base main',
     'python web/tests/focus_switch_browser.py',
