@@ -16,7 +16,7 @@ from agent import ChatSession, Event, antigravity, read_tools
 from agent.antigravity_acp import Session
 from common import paths
 from common import attachment_ingest as ingest
-from main import chat_attachments as files, query, specs
+from main import chat_attachments as files, query, specs, work
 from test_mobile import browsers, companion, pair  # noqa: F401
 from test_main import client, no_machine_settings  # noqa: F401
 from test_specs import made, repo as project_repo, spec_block  # noqa: F401
@@ -155,6 +155,76 @@ def test_attachment_round_trip(tmp_path, monkeypatch):
     assert read_tools.image(repo, {"path": str(root / bid / row["items"][1]["images"][0])}, **opts)
     if media["audio"]:
         assert read_tools.audio(repo, {"path": str(root / bid / row["items"][2]["audio"][0])}, **opts)
+
+
+@pytest.mark.usefixtures("project_repo")
+def test_work_upload_and_spec_sharing(monkeypatch, tmp_path):
+    from test_main import Agent
+    seen = []
+
+    class Host(Agent):
+        def say(self, text, halt=None, **media):
+            seen.append((text, media))
+            yield Event("done", "answer", {"session_id": "session", "error": False})
+
+    monkeypatch.setattr(work, "ChatSession", Host)
+    repo, web = query.current_repo(), client()
+    path = str(repo)
+    inputs = [("files", ("image.png", picture())), ("files", ("tone.wav", sound()))]
+    form = {"path": path, "paths": ["image.png", "tone.wav"]}
+    assert web.post("/api/work/attachments", files=inputs, data={**form, "path": str(tmp_path)}).status_code == 404
+    row = web.post("/api/work/attachments", files=inputs, data=form).json()
+    url = row["items"][0]["preview"]
+    assert web.get(url).is_success
+    assert web.post("/api/work/say", json={"path": path, "text": "", "attachments": [row["id"]]}).is_success
+    sent = files.work_sent_dir(repo, repo)
+    chat = work._sessions[path]
+    assert sent in chat.read_roots and "<untrusted-attachments>" in seen[0][0]
+    media = seen[0][1]
+    assert media["audio"] and read_tools.image(repo, {"path": str(media["images"][0])}, read_roots=chat.read_roots)
+    saved = web.get("/api/work/log", params={"path": path}).json()["rows"][0]
+    assert saved["attachments"] == [row] and "<untrusted" not in saved["text"]
+    run = work.Run(chat)
+    work._runs[path] = run
+    extra = web.post("/api/work/attachments", files=inputs, data=form).json()
+    assert web.post("/api/work/queue", json={"path": path, "turn": run.turn, "text": "later",
+                                             "attachments": [extra["id"]]}).is_success
+    assert web.get("/api/work/log", params={"path": path}).json()["queued_attachments"] == [extra]
+    run.finish()
+    work.dispatch(repo, run)
+    for thread in list(work._turns):
+        thread.join(10)
+    assert work._sessions[path] is chat and seen[1][1]["images"]
+    sid = made(repo, spec_block())[0]["id"]
+    subprocess.run(["git", "switch", "-c", sid], cwd=repo, check=True)
+    specs.update(repo.name, sid, state="작업 중", worktree=path, branch=sid)
+    added = web.post(f"/api/specs/{sid}/attachments", files=inputs, data=form).json()
+    preview = added["items"][0]["preview"]
+    assert web.get(preview).is_success
+    spec = specs.load(repo.name, sid)
+    root = specs.attachment_dir(spec)
+    assert files.manifest(root) == spec["attachments"]
+    roots, note = files.shared(spec, repo)
+    assert root in roots and sent in roots and str(sent) in note
+    assert root in work.session(repo, "", "").read_roots
+    assert web.post("/api/work/reset", json={"path": path, "keep": "delete"}).is_success
+    assert web.get(url).status_code == 404 and web.get(preview).is_success
+
+
+@pytest.mark.parametrize("model", ["opus", "agy:gemini-fixture"])
+def test_worker_media_without_local_browsing(model, tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "sent").mkdir()
+    chat = ChatSession(tmp_path, model=model, write=True, read_roots=(tmp_path / "sent",))
+    monkeypatch.setattr(chat, "_ensure_turn", lambda halt: None)
+    monkeypatch.setattr(chat, "_say_cli", lambda text, again, images, audio: [(text, images, audio)])
+    monkeypatch.setattr(chat, "_say_agy", lambda text, halt, again, images, timeout, audio: [(text, images, audio)])
+    text, images, audio = next(chat._say("inspect", images=("image",), audio=("clip",)))
+    assert images == ("image",)
+    if chat.is_agy:
+        assert audio == ("clip",)
+    else:
+        assert not audio and "Direct audio is unavailable" in text
 
 
 def test_local_hub_and_diagnostics(tmp_path):
@@ -331,3 +401,17 @@ def test_mobile_multipart_and_delete(tmp_path, monkeypatch):
         ws.send_json({"url": f"/api/attachments/next/{bid}", "method": "DELETE", "project": "fixture"})
         assert ws.receive_json()["status"] == 200
     assert not (files.home(tmp_path / "repo", "next") / bid).exists()
+    repo = tmp_path / "repo"
+    monkeypatch.setattr(work, "current_repo", lambda: repo)
+    monkeypatch.setattr(work, "worktrees", lambda _: [{"path": repo}])
+    response = phone.post("/api/work/attachments", headers=headers, data={"paths": "shot.png", "path": str(repo)},
+                          files={"files": ("shot.png", picture())})
+    assert response.is_success, response.text
+    batch = response.json()
+    assert phone.get(batch["items"][0]["preview"], headers=headers).is_success
+    from urllib.parse import urlencode
+    with phone.websocket_connect("wss://fixture.trycloudflare.com/api/mobile/request") as ws:
+        ws.send_json({"url": f"/api/work/attachments/{batch['id']}?" + urlencode({"path": str(repo)}),
+                      "method": "DELETE", "project": "fixture"})
+        assert ws.receive_json()["status"] == 200
+    assert not (files.work_home(repo, repo) / batch["id"]).exists()

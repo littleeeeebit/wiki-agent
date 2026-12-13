@@ -252,7 +252,7 @@ class AntigravitySession:
             if audio and not getattr(session, "audio", False):
                 text += "\nDirect audio unavailable. Use repo_read_audio for the untrusted attachments."
                 audio = ()
-            if images and not session.images and self.local_reads:
+            if images and not session.images and (self.local_reads or self.read_roots):
                 text += "\nDirect images unavailable. Use repo_read_image for the untrusted attachments."
                 images = ()
             if images and not session.images:

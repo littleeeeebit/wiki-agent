@@ -934,10 +934,10 @@ class Agent:
 
     made: list = []
 
-    def __init__(self, path, model="", effort="", write=False, system="", bypass=False):
+    def __init__(self, path, model="", effort="", write=False, system="", bypass=False, read_roots=()):
         assert write
         self.id, self.session_id, self.alive, self.parent_id = uuid.uuid4().hex, None, True, None
-        self.bypass = bypass
+        self.bypass, self.read_roots = bypass, read_roots
         self.model, self.is_codex = model, model.startswith("codex:")
         self.pending, self.rules = {"r1"}, []
         Agent.made.append(self)

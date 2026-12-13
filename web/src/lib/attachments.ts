@@ -4,7 +4,7 @@ import { json, scoped } from './api'
 export type Attachment = {
   id: string
   skipped: number
-  items: { path: string; size: number; kind: string; images: string[]; notice?: string }[]
+  items: { path: string; size: number; kind: string; images: string[]; preview?: string; notice?: string }[]
 }
 type Pick = { file: File; path: string }
 
@@ -39,9 +39,11 @@ export async function dropped(transfer: DataTransfer) {
   return result
 }
 
-export async function upload(cid: string, picks: Pick[]) {
-  const url = '/api/attachments/' + cid
+export async function upload(cid: string, picks: Pick[], workPath?: string) {
+  const url = workPath ? '/api/work/attachments' : cid.startsWith('spec-')
+    ? '/api/specs/' + cid.slice(5) + '/attachments' : '/api/attachments/' + cid
   const body = new FormData()
+  if (workPath) body.append('path', workPath)
   const files = picks.filter(p => allowed(p.path))
   if (!files.length) throw Error('첨부할 파일이 없습니다. 비공개 파일과 제외 폴더는 건너뜁니다.')
   if (files.length > 100 || files.reduce((n, p) => n + p.file.size, 0) > 32_000_000)

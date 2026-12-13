@@ -25,7 +25,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, PrivateAttr
 
 from agent import OUTPUT_LIMIT, antigravity_cli, claude_usage, codex_usage, deepseek, output_of
 from .agent_session import ChatSession
@@ -37,7 +37,7 @@ from workspace import remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
-from . import memory, runtime
+from . import chat_attachments, memory, runtime
 from .query import _lock, current_repo, hold, keep, project, resumable, sse, streaming
 
 LOGS = RAW / "work"
@@ -461,6 +461,7 @@ def _clear(body: Removal, repo: Path) -> dict:
             raise HTTPException(409, str(exc)) from exc
         from . import specs  # `specs` imports this module
 
+        chat_attachments.clear_work(repo, path)
         specs.forsaken(path)
         # The same task name makes the same path again, and the record is
         # keyed by it: a new `t1` came up with the old one's conversation, and
@@ -511,8 +512,10 @@ def forget(path: Path) -> None:
 # -- The agent --------------------------------------------------------------
 
 class Order(BaseModel):
+    attachments: list[str] = Field(default_factory=list, max_length=20)
+    _uploads: tuple | None = PrivateAttr(default=None)
     path: str
-    text: str
+    text: str = ""
     model: str = ""
     effort: str = ""
     fast: bool = False
@@ -529,19 +532,15 @@ class Answer(BaseModel):
 
 
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None) -> ChatSession:
-    """The worktree's write session, started if there is none.
-
-    Another model of the same CLI reconnects with `--resume`. Another CLI is
-    a new conversation — neither can resume the other's. A worktree a spec
-    owns gets the spec as its system prompt, every time a session is made.
-    `role` is its `WIKI_AGENT_ROLE` (`build` from a oneshot build's send); a
-    cached CLI of another role starts again, as for changed secrets.
-    """
-
+    """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
     from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
 
     spec = specs.owner(path)
-    read_roots = tuple(p for p in (ui_adopt.adopted_dir(spec), specs.attachment_dir(spec)) if p)
+    repo = Path(spec["repo"]) if spec else path
+    if not spec and path.parent.name.endswith("-worktrees") and (path / ".git").is_file():
+        repo = Path(path.parent.name.removesuffix("-worktrees"))
+    sent = chat_attachments.work_sent_dir(repo, path)
+    read_roots = tuple(p for p in (ui_adopt.adopted_dir(spec), specs.attachment_dir(spec), sent) if p)
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec)
     env = {**release_repair.unshared(spec).get("env", {}), **secrets, **({SECRETS_HELD: "1"} if hide else {}),
@@ -567,7 +566,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
             chat = None
         if chat is None:
             chat = ChatSession(path, model=model, effort=effort, write=True, system=prompt,
-                               bypass=bypass, **({"read_roots": read_roots} if read_roots else {}),
+                               bypass=bypass, read_roots=read_roots,
                                **({"env": env} if env else {}))
             chat._spec_system, chat._spec_env = prompt, env
             chat.settled = SETTLING.search
@@ -622,10 +621,12 @@ def log(path: str) -> dict:
     where = known(path)
     chat = _sessions.get(path)
     run = _runs.get(path)
+    queued = _queued.get(path)
     return {"rows": [shown(r) for r in recall(where) if r.get("role") in ("user", "assistant")],
             "session_id": chat.id if chat else "", "busy": path in _busy,
             "rules": chat.rules if chat else [],
-            "queued": _queued[path].text if path in _queued else None,
+            "queued": queued.text if queued else None,
+            **({"queued_attachments": queued._uploads[1]} if queued and queued._uploads else {}),
             "running": None if run is None or run.done else
             {"turn": run.turn, "session_id": run.session_id, "seq": len(run.events) - 1}}
 
@@ -646,6 +647,8 @@ def reset(body: Clearing) -> dict:
         with _lock:
             chat = _sessions.pop(body.path, None)
             _runs.pop(body.path, None)
+            _queued.pop(body.path, None)
+        chat_attachments.clear_work(repo, path)
         rows = memory.clear(record(path), lambda r: r.get("path") == str(path),
                             {"ts": time.time(), "role": "context", "text": memory.CLEARED, "path": str(path)},
                             body.keep == "delete")
@@ -820,7 +823,7 @@ def shown(row: dict) -> dict:
     return row
 
 
-def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, replay: str | None = None) -> None:
+def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, replay: str | None = None, uploads=None) -> None:
     """One turn, to its end, whoever is watching. The hold and the record are
     let go here, so a turn nobody watched is still on record.
 
@@ -856,7 +859,8 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
             else:
                 text = sent
                 remember(path, "user", text, provider=deepseek.of(chat))
-        for ev in chat.say(text, run.halt) if events is None else events:
+        note, media = chat_attachments.delivery_work(uploads[0], path, uploads[1]) if uploads else ("", {})
+        for ev in chat.say(text + note, run.halt, **media) if events is None else events:
             if ev.kind == "compaction" and ev.meta.get("phase") == "completed":
                 restate(path, run)
             if ev.kind == "context":   # the CLI's conversation could not be resumed
@@ -961,7 +965,7 @@ def dispatch(path: Path, ended: Run) -> None:
         release = hold(_busy, _lock, key, "", kind="turn")
     try:
         chat = session(path, order.model, order.effort, order.fast)
-        begin(path, chat, order.text, release, Run(chat, person=True))   # a queued order is a person's
+        begin(path, chat, order.text, release, Run(chat, person=True), uploads=order._uploads)   # a queued order is a person's
     except Exception as exc:
         # Nobody's request is waiting on this thread: the failure and the
         # instruction itself go on record, and screens read it again.
@@ -990,14 +994,8 @@ def attached(path: str) -> Run:
 
 @router.post("/api/work/say")
 def say(body: Order) -> StreamingResponse:
-    """One instruction to the worktree's agent. The turn runs on its own; the
-    response is a tail of its events.
-
-    Every payload carries the session's own `session_id` beside the event, so
-    the screen can drop a late one and an approval can name who asked.
-    """
-
-    text = body.text.strip()
+    """Start a turn and stream its session-tagged events to this window."""
+    text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
     if not text:
         raise HTTPException(400, "빈 지시")
     # Held from acceptance, and before the path is checked: from here the
@@ -1012,7 +1010,8 @@ def say(body: Order) -> StreamingResponse:
     try:
         path = ours(body.path, repo)
         chat = session(path, body.model, body.effort, body.fast)
-        run = begin(path, chat, text, release, Run(chat, person=True))
+        uploads = (repo, chat_attachments.submit_work(repo, path, body.attachments)) if body.attachments else None
+        run = begin(path, chat, text, release, Run(chat, person=True), uploads=uploads)
     except BaseException:
         release()
         raise
@@ -1020,7 +1019,7 @@ def say(body: Order) -> StreamingResponse:
 
 
 def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = None, decide: bool = False,
-          replay: str | None = None) -> Run:
+          replay: str | None = None, uploads=None) -> Run:
     """Start one turn of `chat` on its own thread, which owns `release` from
     here. The caller holds the worktree already. `run` is one the caller made
     first, so a stop could reach it before the thread starts. `decide`: the
@@ -1044,11 +1043,11 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
         pass  # The diff endpoint reports its failure; the agent still runs.
     if not decide and replay is None:
         remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat),   # whose turn, before any answer
-                 **({"person": True} if run.person else {}))   # a window's send vs its record
+                 **({"attachments": uploads[1]} if uploads else {}), **({"person": True} if run.person else {}))   # a window's send vs its record
 
     def execute():
         try:
-            run_turn(path, run, text, release, decide, replay)
+            run_turn(path, run, text, release, decide, replay, uploads)
         finally:
             with _lock:
                 _turns.pop(threading.current_thread(), None)
@@ -1134,21 +1133,14 @@ def steer(body: Steer) -> dict:
     return {"ok": True}
 
 
-class Queued(Steer):
-    model: str = ""
-    effort: str = ""
-    fast: bool = False
+class Queued(Order):
+    turn: str
 
 
 @router.post("/api/work/queue")
 def queue(body: Queued) -> dict:
-    """The next instruction, written after the answer while the run still
-    holds the worktree — the gate. The agent reads nothing more in this turn,
-    so it is not steered: `dispatch` sends it once the worktree is let go. One
-    waits per worktree; a second is refused, not put in its place — the
-    first was already told it would go."""
-
-    text = body.text.strip()
+    """Keep one next turn per worktree. Binary input cannot steer a running turn."""
+    text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
     if not text:
         raise HTTPException(400, "빈 지시")
     # A new instruction, as `say` takes one: only in the selected project's
@@ -1166,7 +1158,10 @@ def queue(body: Queued) -> dict:
         with _lock:
             if body.path in _queued:
                 raise HTTPException(409, "기다리는 지시가 이미 있다. 그것을 취소하고 다시 보내라")
-            _queued[body.path] = Order(path=body.path, text=text, model=body.model, effort=body.effort, fast=body.fast)
+            body.text = text
+            if body.attachments:
+                body._uploads = (repo, chat_attachments.submit_work(repo, Path(body.path), body.attachments))
+            _queued[body.path] = body
     feed.put({"kind": "work-state", "path": body.path})
     return {"ok": True}
 

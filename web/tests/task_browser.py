@@ -107,7 +107,7 @@ def main():
             return {"texts": [mapping.get(text, text) for text in data["texts"]], "statuses": ["translated"] * len(data["texts"])}
         if path.startswith("log/") and path.split("/")[1] in conversation_records:
             return [] if request.query_params.get("legacy") == "true" else conversation_records[path.split("/")[1]]
-        if path.startswith("attachments/"):
+        if path.startswith(("attachments/", "work/attachments")):
             if request.method == "DELETE":
                 return {"ok": request.headers.get("x-project") == "fixture"}
             return task_attachments.sample((await request.form())["paths"])
@@ -434,11 +434,13 @@ def main():
             print(json.dumps({"fast_palette": palette}))
             page.screenshot(path=str(ROOT / "artifacts" / "task-features-fixture.png"))
             composer = page.get_by_label("에이전트 세션", exact=True).get_by_role("textbox", name="질문 또는 지시")
+            task_attachments.stage_work(page)
             composer.fill("Synthetic FAST enabled instruction")
             composer.press("Enter")
             fast.wait_for(state="visible")
             page.wait_for_function("!document.querySelector('[aria-label=\"FAST 모드\"]').disabled")
             assert fast_requests[-1]["fast"] is True
+            task_attachments.check_work(page, fast_requests[-1])
             # Switching to an unsupported identity clears an enabled preference.
             model_picker.click()
             page.get_by_role("option", name="sonnet", exact=True).click()
