@@ -43,7 +43,8 @@ WAIT = STAGE_ORDER[STAGE_ORDER.index("split"):STAGE_ORDER.index("build-front")]
 FRONT = STAGE_ORDER[STAGE_ORDER.index("build-front"):]
 # Stages a run rests at with no worker, waiting for the owner: the measurement, the conflicts, the rounds, R3.
 PARKED = ("measure", "conflict", "phone", "pc", "r3")
-HARD = ("kind", "rekind", "fake")   # stops `[재개]` refuses (`oneshot_spec.resume`): the owner's words never clear them
+HARD = ("kind", "rekind", "fake", "maintenance")
+MAINTENANCE = "유지보수 대기 중입니다. 환경 조치를 확인하고 빌드를 재개한 뒤 보내 주세요."
 STEERED = ("The owner says this to you now, while you work, in their own words:\n\n{text}\n\nAct on it in this "
            "turn. Where it changes a requirement or the design (a behaviour, a component, the model a part runs), "
            "build toward what they said rather than the design you were given: when this turn ends the server "
@@ -162,6 +163,12 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
         spec = oneshot_spec.spec_of(repo)
         o = spec["oneshot"]
         oneshot_spec.supported(o)
+        transition = {}
+        if (o.get("stopped") or {}).get("reason") == "maintenance":
+            from . import oneshot_stuck
+            if not fixtures_only or text != oneshot_stuck.approved_fixture_transition(spec):
+                raise HTTPException(409, MAINTENANCE)
+            transition = {"stopped": {**o["stopped"], "reason": "restart"}}
         if (o.get("stopped") or {}).get("reason") == "result_kept":
             raise HTTPException(409, "현재 결과로 종료한 실행입니다.")
         if o.get("stage") not in OPEN:
@@ -191,13 +198,15 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
             if asked and stop.get("detail"):
                 word["context"] = stop["detail"]
             word["contract"] = True
-        o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],   # kept for the rewrite first:
-                                              "tell_pending": [*(o.get("tell_pending") or []), word]})["oneshot"]
+        spec = oneshot_spec.saved(repo, oneshot={**transition, "told": [*(o.get("told") or []), said],
+                                                 "tell_pending": [*(o.get("tell_pending") or []), word]})
+        o = spec["oneshot"]
         if (cut := _cuts.get(repo)) is not None and word in taken(o):   # a rewrite runs: it begins again with this
             cut.set()
         if steered(spec, text, asked):   # a save that fails never leaves the turn told and the design not
             try:   # accepted and heard either way: only the mark may be missing, never a second copy on a retry
-                o = oneshot_spec.saved(repo, oneshot={"told": [*o["told"][:-1], {**said, "into_turn": True}]})["oneshot"]
+                spec = oneshot_spec.saved(repo, oneshot={"told": [*o["told"][:-1], {**said, "into_turn": True}]})
+                o = spec["oneshot"]
             except Exception as exc:
                 errorlog.record("tell-heard", exc, repo=repo)
         if o.get("working") == "measure":   # the build goes back to work at once: the measurement stops
@@ -399,6 +408,8 @@ def defects(repo: str, change) -> dict:
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
         oneshot_spec.supported(spec["oneshot"])
+        if (spec["oneshot"].get("stopped") or {}).get("reason") == "maintenance":
+            raise HTTPException(409, MAINTENANCE)
         if spec["oneshot"].get("stage") not in OPEN:
             raise HTTPException(409, "설계를 승인한 뒤부터 주인 화면 회차(R3)까지 구현 에이전트에게 말할 수 있다")
         if (spec["oneshot"].get("stopped") or {}).get("reason") in ("result_kept", "design_input"):

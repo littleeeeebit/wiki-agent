@@ -204,7 +204,10 @@ export type SpecView = SpecSummary & {
   /** The server's caps on a stage's tries. */
   limits?: { attempts: number; refusals: number; critiques: number }
   /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
+  maintenance?: { can_resume: boolean; can_check: boolean; can_confirm_ready: boolean; needs_server_update: boolean
+    reason: string; target: string; handoff_id?: number | null } | null
   proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; pin_conflict?: boolean; condition: string; scope?: string
+    kind?: string; requires_update?: boolean
     editing?: 'needed' | 'running' | 'ready' | 'failed'; original?: string; edit_error?: string; pin_details?: string } | null
   /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
   switchable?: boolean
@@ -297,7 +300,8 @@ export const api = {
   // A stuck run (`oneshot_stuck`): its running work turn stopped, and a held proposal put into the design.
   // `turn`: the work turn the screen shows (`inflight.turn`); the server refuses a later one on the same tree.
   stop: (repo: string, turn: string) => post(`${base(repo)}/stop`, { turn }).then(answer),
-  proposalApply: (repo: string, ts: number, text: string) => post(`${base(repo)}/proposal/apply`, { ts, text }).then(answer),
+  proposalApply: (repo: string, ts: number, text: string, mode?: 'maintenance' | 'build') =>
+    post(`${base(repo)}/proposal/apply`, { ts, text, mode }).then(answer),
   proposalShorten: (repo: string, ts: number, retry = false) => post(`${base(repo)}/proposal/shorten`, { ts, retry })
     .then(r => json<Pick<SpecView, 'proposal'>>(r, '제안 수정')),
   // A deep search (`oneshot_research`): asked, resumed after a stop, and its answer put into the design.
@@ -310,7 +314,8 @@ export const api = {
   // A PC app's build part, confirmed exactly as offered (`oneshot_spec.confirm_build`).
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),
-  resume: (repo: string) => post(`${base(repo)}/resume`, {}).then(answer),
+  resume: (repo: string, options?: { confirm_ready: boolean; handoff_id?: number | null }) =>
+    post(`${base(repo)}/resume`, options ?? {}).then(answer),
   designReview: (repo: string, key: string, keep = false) =>
     post(`${base(repo)}/design-review`, { key, keep }).then(answer),
   // A stopped run's models (plan 21a): the next turn of each changed role starts from the server's handoff.
@@ -380,6 +385,7 @@ export const stagesOf = <T extends { id: string; label: string }>(stages: readon
   stages.filter((s) => (s.id !== 'phone' || kinds.includes('android')) && (s.id !== 'pc' || kinds.includes('desktop')))
     .map((s) => ({ ...s, label: (cored(kinds) && CORE_LABELS[s.id]) || s.label }))
 export const STOP: Record<string, string> = {
+  maintenance: '유지보수 또는 환경 확인이 필요합니다',
   disk: '디스크 여유 공간이 부족하거나 비정상적인 대용량 쓰기가 감지되어 멈췄다',
   block: '모델 답을 쓸 수 없었다', restart: '서버가 다시 켜져 멈췄다', tests: '계약 테스트를 쓰지 못했다',
   gate: '빌드가 검사를 통과하지 못했다', review: '백엔드 리뷰가 라운드 상한까지 거절했다', critique: '화면 비평이 멈췄다',

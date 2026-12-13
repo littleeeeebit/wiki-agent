@@ -469,6 +469,8 @@ def tests_text(spec: dict) -> str:
     text = oneshot.prompt("tests", kind).replace("{tests}", json.dumps(planned(spec), ensure_ascii=False, indent=2)) \
         .replace("{profile}", environment(spec["oneshot"])).replace("{tools}", tools_text(spec["oneshot"])) \
         .replace("{needs}", oneshot_needs.told(spec))
+    if handoff := spec.get("maintenance_handoff"):
+        text += "\n\nMaintenance handoff for this tests turn:\n" + handoff
     return owner().tests_told(spec["oneshot"], text.replace("{toolchain}", toolchain_text(spec)) if kind == "android"
                               else text) + evidence_contract(spec["oneshot"]) + oneshot_owner_data.resources_text(spec)
 

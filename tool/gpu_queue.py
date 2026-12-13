@@ -255,7 +255,9 @@ class Holder:
     the card: the count of places in front, a short reason once at the head (the lease, a note, the floor), and
     `None` only when the launch may go."""
 
-    def __init__(self, label: str, watch=(), halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None):
+    def __init__(self, label: str, watch=(), halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None,
+                 ram_gb: float | None = None, vram_gb: float | None = None):
+        self.ram_gb, self.vram_gb = ram_gb, vram_gb
         if why := joinable():
             raise Refused(why)
         self.label, self.watch, self.halt, self.use_floor = label, list(watch), halt, floor
@@ -418,7 +420,7 @@ class Holder:
             raise
         self.lease = mutex
         self._settle_note()
-        if self.use_floor:
+        if self.use_floor or self.ram_gb is not None or self.vram_gb is not None:
             self._floor()
         self._write_note([self.me])
         self._waiting(None)
@@ -453,7 +455,14 @@ class Holder:
     def _floor(self) -> None:
         shown = None
         while True:
-            short = machine.floor(machine.sample(fresh=True))
+            found = machine.sample(fresh=True)
+            if self.ram_gb and (ram := found.get("ram")) and self.ram_gb >= ram[1]:
+                raise Refused(f"RAM request {self.ram_gb:g} GB must be below physical RAM {ram[1]:g} GB")
+            if self.vram_gb and (gpus := found.get("gpus")):
+                capacity = max(g["total"] for g in gpus) / 1024
+                if self.vram_gb >= capacity:
+                    raise Refused(f"VRAM request {self.vram_gb:g} GB must be below GPU capacity {capacity:g} GB")
+            short = machine.floor(found, ram_gb=self.ram_gb, vram_gb=self.vram_gb, default_floor=self.use_floor)
             if not short:
                 return
             line = f"GPU job waits for free memory: {short}"
@@ -590,11 +599,12 @@ def probe(path: Path) -> str:
 
 
 @contextmanager
-def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None):
+def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None,
+         ram_gb: float | None = None, vram_gb: float | None = None):
     """A place, its turn and the lease for the block, on this thread; the holder for the block to report its root
     and its end proof to. Leaves the note and the place settled however the block ends."""
 
-    holder = Holder(label, halt=halt, floor=floor, say=say, ahead=ahead, who=who)
+    holder = Holder(label, halt=halt, floor=floor, say=say, ahead=ahead, who=who, ram_gb=ram_gb, vram_gb=vram_gb)
     try:
         holder.take()
         holder.lead()
@@ -605,7 +615,8 @@ def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: 
 
 
 @contextmanager
-def launched(label: str, halt, floor: bool = True, ahead=None, say=lambda line: None):
+def launched(label: str, halt, floor: bool = True, ahead=None, say=lambda line: None,
+             ram_gb: float | None = None, vram_gb: float | None = None):
     """`held` for the server's own launches, on the worker thread that runs them: the place and the lease before
     the launch and its deadlines start, kept until the program has ended. A halt while waiting is the owner's
     stop (`ValueError`); a queue the server cannot join is the owner's to see to (`RuntimeError`). Off Windows
@@ -615,7 +626,7 @@ def launched(label: str, halt, floor: bool = True, ahead=None, say=lambda line: 
         yield None
         return
     try:
-        with held(label, halt=halt, floor=floor, say=say, ahead=ahead) as holder:
+        with held(label, halt=halt, floor=floor, say=say, ahead=ahead, ram_gb=ram_gb, vram_gb=vram_gb) as holder:
             yield holder
     except Stopped:
         raise ValueError("사람이 멈췄다") from None

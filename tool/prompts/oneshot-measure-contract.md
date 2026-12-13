@@ -1,5 +1,13 @@
 ## The real measurement this build must be ready for
 
+For minimum free system RAM in GiB, add `"resources": {"ram_gb": 20}` to
+`.wiki/measure.json`. Use a finite positive number. Override it on `smoke`
+or individual episodes. Automatic measurement waits for the largest requirement
+in its episode sequence. The owner's run skips the memory check. For agent GPU
+jobs set `WIKI_AGENT_GPU_RAM_GB` in the wrapper's parent environment. An inline
+assignment inside the wrapped command takes effect too late. Never kill existing
+processes to free memory.
+
 After the gate passes, the server opens the run's first pull request as a
 draft. Then it runs the product on the owner's PC against the real services,
 with the real accounts and addresses the owner gives. The review reads that

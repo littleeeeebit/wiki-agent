@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 from common import is_junction
 
@@ -768,12 +768,24 @@ def decide(repo: str, body: Decisions) -> dict:
     return view(spec_of(repo))
 
 
+class Resume(BaseModel):
+    confirm_ready: StrictBool = False
+    handoff_id: float | None = None
+
+
 @router.post("/api/oneshot/spec/{repo}/resume")
-def resume(repo: str) -> dict:
-    from . import oneshot_build, oneshot_stuck
+def resume(repo: str, body: Resume | None = None) -> dict:
+    from . import oneshot_build
     oneshot_build.unstuck(repo)   # a turn gone without clearing its marks never holds `[재개]`
     with oneshot._lock:
         spec = spec_of(repo)
+    return resume_run(repo, body, spec)
+
+
+def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | None = None) -> dict:
+    """For direct application, spec includes the proposed approval and expected is the unchanged record."""
+    from . import oneshot_build, oneshot_stuck
+    with oneshot._lock:
         o = spec["oneshot"]
         supported(o)
         if not o.get("stopped") or o.get("working"):
@@ -781,13 +793,23 @@ def resume(repo: str) -> dict:
         from . import oneshot_reference_result as terminal
         if o["stopped"].get("reason") in ("result_kept", "design_input"):
             return view(spec)
-    maintenance = oneshot_stuck.maintenance_handoff(spec)   # never hold the shared lock during a probe
+        confirm = bool(body and body.confirm_ready)
+        if expected is not None:
+            if o.get("inflight") or held(o) or (o.get("desktop_build") and not standing(repo, o["desktop_build"])):
+                raise HTTPException(409, "진행 중인 턴이나 현재 빌드 상태를 확인한 뒤 다시 시도하세요.")
+            if turn_stage(o) not in (*RUNNING, *TURNS, *SHEETS, "review", "board"):
+                raise HTTPException(409, "지금은 이 단계를 재개할 수 없습니다.")
+        if confirm and (o["stopped"]["reason"] != "maintenance" or
+                        body.handoff_id is not None and body.handoff_id != o["stopped"].get("handoff_id")):
+            raise HTTPException(409, "유지보수 요청이 바뀌었습니다. 다시 확인하세요.")
+    maintenance = oneshot_stuck.maintenance_handoff(spec, confirm)   # never hold the shared lock during a probe
     with oneshot._lock:
-        if spec != spec_of(repo):
+        if (expected or spec) != spec_of(repo):
             raise HTTPException(409, "재개 확인 중 실행 상태가 바뀌었습니다. 다시 확인하세요.")
-        if (oneshot_stuck.proposal(spec) or {}).get("blocks_resume"):
+        if expected is None and (oneshot_stuck.proposal(spec) or {}).get("blocks_resume"):
             raise HTTPException(409, "같은 빌드 지시가 반복됩니다. 제안을 적용하거나 수정 지시를 입력하세요.")
-        o = waiting(repo, o)
+        if expected is None:
+            o = waiting(repo, o)
         # The kind's next stage is not in this version, or the owner kept a requirement the kind cannot meet.
         if o["stopped"]["reason"] in ("kind", "rekind", "fake"):
             raise HTTPException(409, o["stopped"]["detail"])
@@ -809,20 +831,28 @@ def resume(repo: str) -> dict:
         if fixtures := oneshot_stuck.approved_fixture_transition(spec):
             from . import oneshot_tell
             return oneshot_tell.take(repo, fixtures, contract=True, fixtures_only=True)
+        fields = {"told": o["told"]} if expected is not None else {}
+        state = oneshot_stuck.maintenance_state(spec)
+        if confirm or state.get("can_check"):
+            confirmation = {"target": state["target"], "handoff_id": state["handoff_id"], "ts": time.time()}
+            fields["maintenance_confirmations"] = [*(o.get("maintenance_confirmations") or []), confirmation]
         if (stage := turn_stage(o)) not in (*RUNNING, *TURNS, *SHEETS, "review", "board"):   # a repair resumes
             raise HTTPException(409, f"`{o['stage']}` 단계는 다음 단계에서 이어진다")
         if stage in SHEETS or stage == "board":
-            return view(saved(repo, oneshot={"stopped": None}))
+            return view(saved(repo, oneshot={**fields, "stopped": None}))
         if o["stage"] in RUNNING:
-            start(repo, RUNNING[o["stage"]])
+            start(repo, RUNNING[o["stage"]], **fields)
             return view(spec_of(repo))
         if o["stage"] == "review":   # a worker, started under the lock like the stages above
             from . import oneshot_review   # it imports this module
             if not oneshot_review.capped(o):
+                if fields:
+                    saved(repo, oneshot=fields)
                 oneshot_review.resume(repo)
                 return view(spec_of(repo))
             # The cap stopped it on a refused HEAD: the findings go to the build, the refusals counted afresh.
-            o = saved(repo, oneshot={"stage": "build", "refused": 0, "fix": "review"})["oneshot"]
-        saved(repo, oneshot={"working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
+            fields.update(stage="build", refused=0, fix="review")
+            o = {**o, **fields}
+        saved(repo, oneshot={**fields, "working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
     oneshot_build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
     return view(spec_of(repo))

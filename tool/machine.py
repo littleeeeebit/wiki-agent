@@ -245,19 +245,28 @@ def sample(fresh: bool = False) -> dict:
     return found
 
 
-def floor(found: dict) -> str:
-    """Why the queue's head may not start yet: free VRAM under `VRAM_FLOOR` on an adapter, or free RAM under
-    `RAM_FLOOR`; "" when it may. A part that was not read applies no floor."""
+def floor(found: dict, *, ram_gb: float | None = None, vram_gb: float | None = None,
+          default_floor: bool = True) -> str:
+    """Unread counters cannot satisfy an explicit reservation."""
 
     short = []
+    if vram_gb and not found.get("gpus"):
+        short.append(f"VRAM unavailable (needs {vram_gb:g} GB)")
     for i, gpu in enumerate(found.get("gpus") or []):
-        if gpu["total"] and (gpu["total"] - gpu["used"]) / gpu["total"] < VRAM_FLOOR:
+        free = (gpu["total"] - gpu["used"]) / 1024
+        if vram_gb and free < vram_gb:
+            short.append(f"GPU {i} VRAM free {free:.1f} GB (needs {vram_gb:g} GB)")
+        elif default_floor and gpu["total"] and (gpu["total"] - gpu["used"]) / gpu["total"] < VRAM_FLOOR:
             short.append(f"GPU {i} VRAM free {(gpu['total'] - gpu['used']) / 1024:.1f}/{gpu['total'] / 1024:.1f} GB "
                          f"(needs {VRAM_FLOOR:.0%})")
     if ram := found.get("ram"):
         used, total = ram
-        if total and (total - used) / total < RAM_FLOOR:
+        if ram_gb and total - used < ram_gb:
+            short.append(f"RAM free {total - used:.1f} GB (needs {ram_gb:g} GB)")
+        elif default_floor and total and (total - used) / total < RAM_FLOOR:
             short.append(f"RAM free {total - used:.1f}/{total:.1f} GB (needs {RAM_FLOOR:.0%})")
+    elif ram_gb:
+        short.append(f"RAM unavailable (needs {ram_gb:g} GB)")
     if short:
         names = ", ".join(f"{h['name'] or '?'} {h['pid']}" for h in found.get("holders") or [])
         return "; ".join(short) + (f" — on the GPU: {names}" if names else "")

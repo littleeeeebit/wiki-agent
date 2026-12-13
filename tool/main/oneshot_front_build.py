@@ -94,7 +94,10 @@ def build_front_text(spec: dict) -> str:
     """The frontend build's turn, then what the backend review left to the kinds' own builds (`later`)."""
 
     from . import oneshot_review   # it imports this module's neighbours
-    return oneshot_build.owner().told(spec["oneshot"], front_text(spec) + oneshot_review.later_text(
+    text = front_text(spec)
+    if handoff := spec.get("maintenance_handoff"):
+        text += "\n\nMaintenance handoff for this build:\n" + handoff
+    return oneshot_build.owner().told(spec["oneshot"], text + oneshot_review.later_text(
         spec["oneshot"], kinds_of(spec["oneshot"]))) + oneshot_owner_data.resources_text(spec)
 
 
