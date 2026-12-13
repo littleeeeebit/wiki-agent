@@ -191,7 +191,8 @@ PAGE = """<!doctype html><html><body style="margin:0">
 
 @pytest.mark.parametrize("only_last", [False, True])
 def test_rebase_uses_diagnosis_order_with_picked_picture_paths(verification_run, monkeypatch, only_last):  # noqa: F811 — fixture
-    worker, run, state, _ = verification_run
+    worker, run, state, records = verification_run
+    records["Again"]["theme"] = "dark"
     if only_last:
         run["candidates"]["screens"] = ["Again"]
     run["stale"] = {"tip": run["base"]}
@@ -204,6 +205,7 @@ def test_rebase_uses_diagnosis_order_with_picked_picture_paths(verification_run,
     assert [e[:3] for e in state.events] == [
         ("prepare" if only_last else "shot", 1, "Orders"), ("shot", 1, "Again")]
     assert [s["name"] for s in rebased["screens"]] == ["Orders", "Again"]
+    assert rebased["screens"][1]["theme"] == "dark"
     assert rebased["candidates"]["screens"] == (["Again"] if only_last else ["Again", "Orders"])
     assert rebased["candidates"]["items"][0]["state"] == "rebuild" and rebased["stale"] is None
 

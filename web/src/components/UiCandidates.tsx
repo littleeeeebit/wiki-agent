@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
-import { Compare, measured } from '@/components/UiCompare'
+import { Compare, diffTitle, measured } from '@/components/UiCompare'
 import { DEPTH_NAME, tierCounts, type Run, type Screen as Diagnosed } from '@/components/UiImprove'
 import { ProblemNote, Progress, Seg, ShotButton, Spinner, card, heading, type Shot, type Step } from '@/components/UiKit'
 import { type Variants } from '@/components/UiLive'
@@ -358,7 +358,7 @@ function Apply({ run, item, screens, working, onAct, t, onOpen }: {
       <div className="mt-2 grid grid-cols-2 gap-3">{group.map((_, i) => <div key={i} className="min-w-0">
         <div className="mb-1 text-muted-foreground">{i ? `후${last ? ` · ${last.n}회차` : ''}` : '전'}</div>
         <ShotButton group={group} index={i} width={PC} size={screen.size} /></div>)}</div>
-      <p className="mt-3 text-muted-foreground">바뀐 정도 {measured(share)}{view?.fates && ` · 뺌 ${view.fates.dropped.length} · 접음 ${view.fates.folded.length}`}</p>
+      <p className="mt-3 text-muted-foreground"><span title={diffTitle(share)}>바뀐 정도 {measured(share)}</span>{view?.fates && ` · 뺌 ${view.fates.dropped.length} · 접음 ${view.fates.folded.length}`}</p>
     </div>
   </div>
 }

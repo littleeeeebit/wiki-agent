@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Said, asked, letter, named, viewOf, type Item } from '@/components/UiCandidates'
-import { Making, Menu, TargetRows, broken, entry, measured, reach } from '@/components/UiCompare'
+import { Making, Menu, TargetRows, broken, diffTitle, entry, measured, reach } from '@/components/UiCompare'
 import type { Run, Screen } from '@/components/UiImprove'
 import { ProblemNote, RatioSeg, Seg, ShotButton, card, useGrace, type Shot } from '@/components/UiKit'
 import { Frame, LiveView, VariantPanel, type VariantElement } from '@/components/UiLive'
@@ -173,7 +173,7 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
             <ShotButton group={group} index={0} width={width} size={screen.size} /></div> : <div />}
           <div className="min-w-0 space-y-2">
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
-              <dt className="text-muted-foreground">바뀐 정도</dt><dd><b>{measured(share)}</b> · 전 대비</dd>
+              <dt className="text-muted-foreground">바뀐 정도</dt><dd title={diffTitle(share)}><b>{measured(share)}</b> · 전 대비</dd>
               <dt className="text-muted-foreground">뺀 것 / 접은 것</dt><dd>뺌 {fates?.dropped.length ?? '—'} · 접음 {fates?.folded.length ?? '—'}
                 {r.all > 0 && <span className={r.reached === r.all ? '' : ' text-destructive'}> · 할 수 있는 일 {r.reached}/{r.all} 닿음</span>}</dd>
               {widths.length > 0 && <><dt className="text-muted-foreground">폭 검사</dt>

@@ -24,7 +24,36 @@ KEPT = """() => {
   const said = e => (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\\s+/g, ' ').trim();
   const key = (e, i, ...own) => own.find(Boolean) || e.id || '#' + (i + 1);
   const lines = (document.body ? document.body.innerText : '').split('\\n').map(l => l.trim()).filter(Boolean);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d', {willReadFrequently: true});
+  const paint = color => {
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+  };
+  const layers = [document.documentElement, document.body].filter(Boolean).map(el => getComputedStyle(el));
+  const dark = layers.some(({colorScheme}) => colorScheme.includes('dark') &&
+    (!colorScheme.includes('light') || matchMedia('(prefers-color-scheme: dark)').matches));
+  for (const layer of layers) paint(layer.backgroundColor);
+  if (document.body && !ctx.getImageData(0, 0, 1, 1).data[3]) {
+    for (const el of document.body.children) {
+      const rect = el.getBoundingClientRect();
+      if (Math.min(rect.right, innerWidth) - Math.max(rect.left, 0) < innerWidth * 0.8 ||
+          Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0) < innerHeight * 0.8) continue;
+      const style = getComputedStyle(el);
+      if (style.visibility !== 'visible') continue;
+      ctx.globalAlpha = Number(style.opacity);
+      paint(style.backgroundColor);
+    }
+  }
+  // Paint the browser backdrop last so the wrapper check sees the combined page alpha.
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'destination-over';
+  paint(dark ? '#121212' : '#ffffff');
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  const theme = 0.2126*r + 0.7152*g + 0.0722*b < 128 ? 'dark' : 'light';
   return {
+    theme,
     links: all('a[href]').map(a => [a.getAttribute('href'), !!said(a)]),
     fields: all('input, select, textarea').map((e, i) => [key(e, i, e.name), !!e.value]),
     buttons: all('button, [role=button], input[type=submit]').map((e, i) =>
