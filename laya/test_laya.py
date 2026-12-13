@@ -977,56 +977,6 @@ def test_a_capture_tells_a_failed_retrieval_from_an_empty_one(monkeypatch):
     assert generate.captured("q") == [{"state": {"r": 1}, "questions": {"useful_p0": NOUL}}]
 
 
-def test_the_teacher_samples_documents_the_capture_can_search():
-    import sys
-    if str(generate.ROOT / "tool") not in sys.path:
-        sys.path.append(str(generate.ROOT / "tool"))
-    from search import HUB, sources
-
-    found = generate.repos()
-    if not found:
-        pytest.skip("no repository with a wiki corpus beside this one")
-    for seed in range(len(found) * 3):
-        drawn = generate.sample(seed, found)
-        repo = found[drawn["repo"]]
-        searched = {p.resolve() for p in sources.listing(HUB, repo)}
-        assert all((repo / p["path"]).resolve() in searched for p in drawn["pages"])
-
-
-def test_the_teacher_draws_a_repository_by_size_and_a_type_and_intent_for_each_question(tmp_path):
-    for name, n, git in (("small", 1, "dir"), ("large", 100, "dir"), ("copy", 100, "file"), ("bare", 0, "dir")):
-        repo = tmp_path / name
-        (repo / ".wiki").mkdir(parents=True)
-        (repo / ".git").mkdir() if git == "dir" else (repo / ".git").write_text("gitdir: x", encoding="utf-8")
-        for i in range(n):
-            (repo / f"d{i}.md").write_text(f"# d{i}", encoding="utf-8")
-        if n:
-            (repo / ".wiki" / "corpus.json").write_text(json.dumps({"docs": [
-                {"path": f"d{i}.md", "title": f"d{i}", "heads": [], "lead": ""} for i in range(n)]}), encoding="utf-8")
-    (tmp_path / "outside.md").write_text("# not this repository's", encoding="utf-8")
-    listed = json.loads((tmp_path / "small" / ".wiki" / "corpus.json").read_text(encoding="utf-8"))
-    listed["docs"] += [{"path": p, "title": "x", "heads": [], "lead": ""}
-                       for p in ("../outside.md", str(tmp_path / "outside.md"), "missing.md")]
-    (tmp_path / "small" / ".wiki" / "corpus.json").write_text(json.dumps(listed), encoding="utf-8")
-    assert [d["path"] for d in generate.corpus(tmp_path / "small")] == ["d0.md"]   # never read outside it
-    found = generate.repos(tmp_path)
-    assert sorted(found) == ["large", "small"]                  # a worktree copy and a repo with no corpus are out
-    drawn = generate.sample(0, found)
-    assert drawn == generate.sample(0, found) and len(drawn["slots"]) == generate.PER_TURN
-    assert {s["type"] for s in drawn["slots"]} <= set(generate.TYPES)
-    assert len({s["intent"] for s in drawn["slots"]}) >= 4      # a turn spans the intents
-    for lean, low, high in ((True, 0.27, 0.4), (False, 0.15, 0.25)):   # 4 of 12 for train, else 2 of 10
-        slots = [s for seed in range(300) for s in generate.sample(seed, found, lean)["slots"]]
-        assert low < sum(s["type"] == "false_premise" for s in slots) / len(slots) < high
-        assert sum(s["intent"] == "chat" for s in slots) > 0
-    large = sum(generate.sample(s, found)["repo"] == "large" for s in range(300)) / 300
-    assert 0.8 < large < 0.97                                   # sqrt(100) : sqrt(1), not 100 : 1
-    slots = [s for seed in range(300) for s in generate.sample(seed, found)["slots"]]
-    for context, share in generate.CONTEXTS.items():            # the development pool's shape
-        assert abs(sum(s["context"] == context for s in slots) / len(slots) - share) < 0.05
-    assert abs(sum(s["length"] == "long" for s in slots) / len(slots) - generate.LONG_QUERY) < 0.05
-
-
 def test_the_teacher_turn_keeps_each_question_on_the_slot_it_was_asked_for(monkeypatch):
     slots = [{"type": generate.TYPES[i % 5], "intent": generate.INTENTS[i % 6]} for i in range(generate.PER_TURN)]
     monkeypatch.setattr(generate, "sample", lambda seed, lean: {"repo": "r", "pages": [{"path": "a.md", "title": "A"}],

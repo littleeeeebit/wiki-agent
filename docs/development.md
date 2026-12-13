@@ -50,6 +50,25 @@ separately; avoid simultaneous full suites competing for the same machine.
 See [verification runtime diagnosis](research/verification-runtime.md) for the
 measured regression and the review runner's shared deadline.
 
+## Reviewing a regression test
+
+Trace the input through the product call to the observable result. Name a
+specific defect that should fail the check. For a suspected ineffective test,
+reproduce that defect locally with a temporary substitution. Check where the
+test fails, then restore the real implementation and check that it passes.
+A collection count, duration or passing run cannot establish this.
+
+- When checking absence, also check what must survive. A redacted log should
+  still contain the surrounding output and the replacement label.
+- For a batch, account for the expected inputs before checking each result.
+  For a callback, verify that the caller actually invoked it. Join workers and
+  check their results in the test. Unhandled thread exceptions fail pytest.
+- For a refusal, verify the attempted operation and the specific error. An
+  earlier setup failure must fail the test.
+- Compare the inputs and observable effects before consolidating two tests.
+  Keep different boundary cases, share the repeated check, and start expensive
+  scenarios at the earliest state the contract actually needs.
+
 ## Test costs
 
 The Windows job assigns each discovered test module once, largest estimate

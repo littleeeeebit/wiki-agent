@@ -353,11 +353,14 @@ def test_scan_sees_the_prepared_tab_while_the_feed_remains_open(survey, monkeypa
                 self.wfile.write(b"<title>Initial</title><main>Home</main><script>"
                                  b"window.feed = fetch('/events')</script>")
 
+    inspected = []
+
     def check(path, port, width, halt):
         with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as reply:
             tabs = [t for t in json.load(reply) if t["type"] == "page"]
         assert len(tabs) == 1 and tabs[0]["title"] == "Dialog"
         assert not release.is_set() and requests.count("/") == requests.count("/events") == 1
+        inspected.append(width)
         return []
 
     monkeypatch.setattr(ui, "detected", check)
@@ -367,7 +370,10 @@ def test_scan_sees_the_prepared_tab_while_the_feed_remains_open(survey, monkeypa
         browser = ui_scan.browser(p.chromium)
         try:
             route = {"name": "Dialog", "path": "/", "ready": "await window.feed; document.title = 'Dialog'"}
-            ui.taken(w, browser, f"http://127.0.0.1:{server.server_port}", tmp_path, route, lambda _: tmp_path / "a.png")
+            picture = tmp_path / "a.png"
+            shots, _, _ = ui.taken(w, browser, f"http://127.0.0.1:{server.server_port}", tmp_path, route, lambda _: picture)
+            assert inspected == [375] and shots == {"375": str(picture)}
+            assert picture.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
             assert not browser.contexts
         finally:
             release.set()

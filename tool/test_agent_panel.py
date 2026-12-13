@@ -214,7 +214,7 @@ def test_a_thread_pinned_to_an_ended_lifespan_starts_no_codex(tmp_path, monkeypa
     """A background check the old lifespan began finds the gate reopened for the next one, and still starts none."""
 
     monkeypatch.setattr(chat_local, "cli_command", lambda _: [sys.executable, "-c", "import time; time.sleep(60)"])
-    refused = []
+    refused, pinned = [], []
 
     def old_check(epoch):
         try:
@@ -222,7 +222,7 @@ def test_a_thread_pinned_to_an_ended_lifespan_starts_no_codex(tmp_path, monkeypa
                 chat_local.CodexServer(cwd=tmp_path)
         except RuntimeError as exc:
             refused.append(str(exc))
-        assert not hasattr(chat_local._pinned, "epoch"), "끝나면 고정을 푼다"
+        pinned.append(hasattr(chat_local._pinned, "epoch"))
 
     epoch = chat_local.server_epoch()
     chat_local.end_servers()
@@ -230,6 +230,7 @@ def test_a_thread_pinned_to_an_ended_lifespan_starts_no_codex(tmp_path, monkeypa
     checking = threading.Thread(target=old_check, args=(epoch,))
     checking.start()
     checking.join(10)
+    assert not checking.is_alive() and pinned == [False]
     assert refused and "꺼지는 중" in refused[0] and not chat_local._servers
 
 

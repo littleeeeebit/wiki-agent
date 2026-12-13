@@ -1266,9 +1266,7 @@ def test_a_forced_delete_stays_with_the_project_it_checked(tmp_path):
 
 
 def test_a_switch_waits_for_neither_a_short_request_nor_a_turn(tmp_path):
-    """Making, removing and resetting read the project partway through, from
-    their own request's `X-Project`, so a switch in a window changes nothing
-    they read. A turn's session keeps its approvals reachable."""
+    """A switch leaves requests bound to their own X-Project and turns to their sessions."""
 
     repos = {name: tmp_path / name for name in ("a", "b")}
     for repo in repos.values():
@@ -1276,11 +1274,14 @@ def test_a_switch_waits_for_neither_a_short_request_nor_a_turn(tmp_path):
     web = client()
     with patch.object(chat_channels, "repo_for", side_effect=repos.get):
         web.post("/api/config/wiki", json={"repo": "a"}).raise_for_status()
-        with patch.object(work, "_busy", {str(repos["a"] / "x"): chat.Held("short")}):
-            web.post("/api/config/wiki", json={"repo": "b"}).raise_for_status()
-            web.post("/api/config/wiki", json={"repo": "a", "effort": "high"}).raise_for_status()
-        with patch.object(work, "_busy", {str(repos["a"] / "x"): chat.Held("turn")}):
-            web.post("/api/config/wiki", json={"repo": "b"}).raise_for_status()
+        path = str(repos["a"] / "x")
+        for kind in ("short", "turn"):
+            held = chat.Held(kind)
+            with patch.object(work, "_busy", {path: held}):
+                web.post("/api/config/wiki", json={"repo": "b"}).raise_for_status()
+                assert chat.project() == "b" and work._busy.get(path) is held
+                web.post("/api/config/wiki", json={"repo": "a", "effort": "high"}).raise_for_status()
+                assert chat.project() == "a" and work._busy.get(path) is held
 
 
 def test_an_accepted_instruction_holds_its_worktree_before_its_body_starts(tmp_path):
@@ -1344,25 +1345,24 @@ def test_a_collected_body_releases_even_inside_the_lock():
     `configure` that only showed up under a mutation run."""
 
     import gc
-    import threading
 
-    def body():
-        yield ""
+    released = []
 
     def collect_inside_the_lock():
         for module in (chat, work):
             release = chat.hold(module._busy, module._lock, "k", "busy")
-            events = body()
+            events = (chunk for chunk in ("",))
             response = chat.held(events, release)
             with module._lock:
                 del response, events
                 gc.collect()
-            assert "k" not in module._busy
+            released.append("k" not in module._busy)
 
     worker = threading.Thread(target=collect_inside_the_lock, daemon=True)
     worker.start()
     worker.join(timeout=10)
     assert not worker.is_alive(), "해제가 자기 잠금을 기다린다"
+    assert released == [True, True]
 
 
 def test_a_focus_whose_settings_fail_is_not_left_held():

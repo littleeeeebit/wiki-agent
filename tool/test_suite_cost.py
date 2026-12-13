@@ -21,6 +21,16 @@ def test_plan_is_stable_balanced_and_includes_new_modules():
             cost.distribute(files, weights, invalid)
 
 
+def test_discovery_keeps_both_pytest_patterns_in_nested_packages(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    expected = {"tool/test_first.py", "tool/nested/second_test.py"}
+    for name in expected | {"tool/nested/helper.py", "laya/test_other.py"}:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    assert cost.modules() == expected
+
+
 def test_windows_snapshot_distributes_the_current_suite_once(monkeypatch):
     monkeypatch.chdir(cost.SNAPSHOT.parents[2])
     files, weights = cost.modules(), cost.baseline()
@@ -33,7 +43,11 @@ def test_windows_snapshot_distributes_the_current_suite_once(monkeypatch):
 def test_cost_growth_accounts_for_runner_speed_and_new_files():
     weights = {str(i): [100, 2] for i in range(8)}
     files = {k: {"seconds": 140, "count": 2} for k in weights}
-    assert not cost.comparison(files, weights)["over_budget"]
+    result = cost.comparison(files, weights)
+    assert not result["over_budget"] and result["scale"] == 1.4 and result["normalized"] == 800
+    slow = {k: {"seconds": 210, "count": 2} for k in weights}
+    capped = cost.comparison(slow, weights)
+    assert capped["scale"] == 1.5 and capped["over_budget"]
     files["extra"] = {"seconds": 560, "count": 1}
     result = cost.comparison(files, weights)
     assert result["over_budget"] and result["largest_increases"][0] == ("extra", 400)
@@ -60,8 +74,9 @@ def test_refresh_rejects_incomplete_or_mixed_runs_and_uses_median(monkeypatch):
     assert cost.snapshot([files, files, {"a": {"seconds": 100, "count": 6}}]) == {"a": [2, 6]}
 
 
-@pytest.mark.parametrize("status", [0, 1, 2])
-def test_reports_count_cases_once_and_keep_prior_failures(tmp_path, monkeypatch, status):
+@pytest.mark.parametrize("status, seconds, expected", [(0, 5, 0), (0, 400, 1), (1, 5, 1), (2, 400, 2)])
+def test_reports_count_cases_once_and_keep_prior_failures(tmp_path, monkeypatch, status, seconds, expected):
+    monkeypatch.setattr(cost, "baseline", lambda: {})
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("PYTEST_SHARD", "0")
     monkeypatch.setenv("PYTEST_SHARDS", "4")
@@ -69,13 +84,19 @@ def test_reports_count_cases_once_and_keep_prior_failures(tmp_path, monkeypatch,
     timings = cost.Timings(path)
     session = SimpleNamespace(config=SimpleNamespace(pluginmanager=SimpleNamespace(get_plugin=lambda _: None)),
                               exitstatus=status)
-    for stage, seconds in [("setup", 2), ("call", 400), ("teardown", 1)]:
-        timings.pytest_runtest_logreport(SimpleNamespace(nodeid="tool/test_new.py::test_example", when=stage,
-                                                        duration=seconds, failed=False, skipped=False))
+    node = "tool/test_new.py::test_example"
+    for stage, duration in [("setup", 2), ("call", seconds), ("teardown", 1)]:
+        failed = status == 1 and stage == "call"
+        timings.pytest_runtest_logreport(SimpleNamespace(nodeid=node, when=stage, duration=duration, failed=failed,
+                                                        skipped=False, outcome="failed" if failed else "passed"))
     timings.pytest_sessionfinish(session, status)
     result = json.loads(path.read_bytes())
-    assert result["files"] == {"tool/test_new.py": {"count": 1, "seconds": 403}}
-    assert result["exit"] == session.exitstatus == (status or 1)
+    assert result["files"] == {"tool/test_new.py": {"count": 1, "seconds": seconds + 3}}
+    assert result["tests"][node]["call"] == seconds
+    if status == 1:
+        assert result["tests"][node]["outcome"] == "failed"
+    assert result["budget"]["over_budget"] == (seconds == 400)
+    assert result["exit"] == session.exitstatus == expected
 
 
 def test_candidate_requires_distinct_runs_and_keeps_commit_outcomes_separate(tmp_path, monkeypatch, capsys):

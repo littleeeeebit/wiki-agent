@@ -24,7 +24,7 @@ from fastapi import HTTPException
 from main import oneshot_logs, oneshot_measure as measure, oneshot_measure_app as product, oneshot_publish, oneshot_spec
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
-from test_oneshot_measure import ENV, KEY, SCRIPT, at_measure, given  # noqa: F401 — `at_measure` is a fixture
+from test_oneshot_measure import ENV, KEY, SCRIPT, at_measure, given, plan_only  # noqa: F401 — fixtures
 from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
 from http_fixture import serving
 
@@ -635,22 +635,22 @@ def test_a_stop_accepted_before_the_outcome_is_saved_holds(with_person):
     assert len(o().get("measures") or []) == before and o()["stopped"]["reason"] == "measure"
 
 
-def test_a_value_the_server_holds_under_a_credentials_name_is_masked(at_measure):  # noqa: F811 — the imported fixture
-    tree, _ = at_measure
-    given()
-    plan = measure.planned(tree, spec(), "HEAD")
-    with patch.dict(os.environ, {"UNRELATED_API_TOKEN": "tok-unrelated-123456"}):
-        env, hide = measure.env_of(spec(), plan)
-    assert "tok-unrelated-123456" not in measure.masked(f"env: {env.get('UNRELATED_API_TOKEN')}", hide)
+def test_a_value_the_server_holds_under_a_credentials_name_is_masked():
+    key, token = "UNRELATED_API_TOKEN", "tok-unrelated-123456"
+    current = {"oneshot": {"intent": {"kind": "webapp"}, "design": {}}}
+    with patch.dict(os.environ, {key: token}), patch.object(measure.colab_runner, "env_vars", return_value={}):
+        env, hide = measure.env_of(current, {"inputs": []})
+    assert env[key] == token
+    assert measure.masked(f"env: {env[key]}", hide) == f"env: [{key}]"
 
 
-def test_the_measurement_mode_is_never_a_design_secrets_name(at_measure):  # noqa: F811 — the imported fixture
-    tree, _ = at_measure
-    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+def test_the_measurement_mode_is_never_a_design_secrets_name(plan_only):  # noqa: F811 — the imported fixture
+    tree, plan, current = plan_only
+    measure.checked(plan, current, tree)
     assert measure.oneshot_needs.STARTED.fullmatch("ONESHOT_MEASURE")   # refused at R1 for a new design
     with patch.object(measure.oneshot_needs, "secret_needs", lambda s: [("N9", {"env": "ONESHOT_MEASURE", "kind": "secret"})]), \
             pytest.raises(ValueError, match="ONESHOT_MEASURE"):   # a design saved before: its plan names the clash
-        measure.checked(plan, spec(), tree)
+        measure.checked(plan, current, tree)
 
 
 def drained(captured, part):
@@ -658,6 +658,9 @@ def drained(captured, part):
     deadline = time.monotonic() + 10
     while part not in captured.text() and time.monotonic() < deadline:
         time.sleep(0.01)
+    if part not in captured.text():
+        captured.writer.close()
+        pytest.fail(f"reader never showed {part!r} while the pipe was open")
 
 
 def test_a_value_the_program_prints_with_windows_line_endings_is_masked():
@@ -669,14 +672,16 @@ def test_a_value_the_program_prints_with_windows_line_endings_is_masked():
 
 def test_no_piece_of_a_value_survives_the_cut_that_trims_the_output():
     secret = "AAAA-first-line\nBBBB-second-line"
-    for offset in range(0, 260, 11):
-        with patch.object(product.Captured, "LIMIT", 64):
+    # Move the cut through every character of the original secret. Moving the prefix
+    # alone leaves the same suffix in the ring even if masking is entirely disabled.
+    with patch.object(product.Captured, "LIMIT", 64):
+        for tail in range(64 - len(secret) - 1, 66):
             captured = product.Captured({secret: "[M4]"})
-            data = ("x" * offset + secret + "y" * 300).encode()
-            for i in range(0, len(data), 7):   # chunks the cut can fall between
+            prefix, suffix = "x" * (64 + tail % 7), "y" * tail
+            data = (prefix + secret + suffix).encode()
+            for i in range(0, len(data), 7):
                 captured.writer.write(data[i:i + 7])
-            got = captured.text(5)
-        assert not any(piece in got for piece in ("AAAA", "BBBB", "first-line", "second-line")), (offset, got)
+            assert captured.text(5) == (prefix + "[M4]" + suffix)[-64:], tail
 
 
 def test_a_look_while_the_program_still_writes_leaves_out_a_half_written_value():
