@@ -17,6 +17,20 @@ For local revisions (scope=current), preserve tokens and shell styles unless the
 requests changes to colors, typography or navigation.
 Use Grid/Flexbox, custom properties, clear typographic hierarchy, concentric radii and surface depth.
 
+Style native controls explicitly, preserving keyboard and accessible semantics. Use appearance: none,
+inline SVG arrows and check marks, deliberate padding, height, radius, border and surface for selects,
+inputs, checkboxes and radios. Style textareas with resize: vertical or none. Include :focus-visible
+rings and distinguish hover, active, disabled, checked and selected states.
+Set --ui-font-sans to 'IBM Plex Sans KR', 'Pretendard', 'Noto Sans KR', 'Apple SD Gothic Neo',
+'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif and --ui-font-mono to 'IBM Plex Mono',
+'JetBrains Mono', 'Cascadia Mono', ui-monospace, monospace. Scale page titles to at least 1.5x body
+size. Tune line height and tracking, and use font-variant-numeric: tabular-nums for aligned numbers.
+Balance panels, sidebar and workspace at 1920px. Avoid a phone column leaving 70% of desktop empty.
+Layer --ui-bg, --ui-surface and --ui-surface-2 with 1px hairlines. For empty states, frame the first
+action with source-confirmed features, domain terms and context panels. Never invent statistics.
+Meet AA contrast on every surface (4.5:1 text, 3:1 large type and control boundaries). Avoid faint
+gray on color. At 375px use at least 44px target height, 16px inputs and no horizontal scrolling.
+
 There are zero external network dependencies: no CDN scripts/styles, external image URLs or fetch calls.
 Render deterministically offline in under 50ms, with populated UI states based on real domain copy.
 Do not invent product copy, brands or legal text. Keep terms/consent wording and links unchanged.

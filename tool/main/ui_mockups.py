@@ -5,14 +5,13 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, Response
 
 from common import worktree_home
-from . import refactor, ui_actions, ui_consistency, ui_improve, ui_refine
+from . import refactor, ui_actions, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine
 from .query import current_repo
 
 LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree. Use read and edit tools without "
@@ -174,14 +173,32 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
             parent.absorb(w)
 
 
+OFFLINE_FONT_ORIGIN = "http://ui-fonts.local"
+
+
+def _offline(route):
+    url = route.request.url
+    if not url.startswith(OFFLINE_FONT_ORIGIN + "/"):
+        return route.abort()
+    font = ui_fonts.font_response(url.removeprefix(OFFLINE_FONT_ORIGIN + "/"))
+    if not font:
+        return route.fulfill(status=404)
+    data, mime = font
+    route.fulfill(status=200, body=data, content_type=mime, headers={"Access-Control-Allow-Origin": "*"})
+
+
 @contextlib.contextmanager
 def _loaded(browser, screen, html_file, vw, vh):
-    page = browser.new_page(viewport={"width": vw, "height": vh})
+    page = browser.new_page()
     try:
-        page.route("http://**", lambda r: r.abort())
-        page.route("https://**", lambda r: r.abort())
+        page.set_viewport_size({"width": vw, "height": vh})
+        page._ui_errors = []
+        page.on("pageerror", lambda error: page._ui_errors.append(str(error)))
+        page.route(re.compile(r"^https?://"), _offline)
         def load():
             page.goto(html_file.resolve().as_uri(), wait_until="load", timeout=5000)
+            if css := ui_fonts.offline_css(OFFLINE_FONT_ORIGIN):
+                page.add_style_tag(content=css)
             page.evaluate("() => Promise.race([document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))), new Promise(r => setTimeout(r, 1000))])")
         load()
         # Host-populated mockups already carry their state; only call a host function when present.
@@ -211,7 +228,7 @@ def measure_reference(w, screen, path, widths):
 
 
 def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None,
-                  reference_view: dict | None = None) -> dict:
+                  reference_view: dict | None = None, *, draft: str = "", audit: bool = False) -> dict:
     from . import ui_browser, ui_candidates as c
 
     all_screens = c.screens_of(run)
@@ -219,16 +236,17 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
     kept_file = ui_improve.folder_of(w.repo.name, w.rid) / "kept.json"
     baseline = json.loads(kept_file.read_text(encoding="utf-8")) if kept_file.is_file() else {}
     each = dict(item.get("views") or {})
-    if len(all_screens) > 1 and any(not each.get(s["name"], {}).get("fingerprint") for s in all_screens if s not in screens):
+    if not draft and len(all_screens) > 1 and any(not each.get(s["name"], {}).get("fingerprint") for s in all_screens if s not in screens):
         screens = all_screens
     def capture(browser):
             for screen in screens:
                 name = screen["name"]
                 index = next(n for n, s in enumerate(all_screens, 1) if s["name"] == name)
-                sub = folder if index == 1 else folder / f"screen-{index}"
+                sub = folder if draft or index == 1 else folder / f"screen-{index}"
                 sub.mkdir(parents=True, exist_ok=True)
                 html_file = Path(item["mockups"][name])
                 shots, records, findings, fingerprints = {}, {}, [], {}
+                audits = {}
                 html = html_file.read_text(encoding="utf-8")
                 for width in (ui_improve.SEEN[:1] if screen.get("size") else ui_improve.SEEN):
                     if w.halt.is_set():
@@ -239,22 +257,33 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         record = page.evaluate(ui_improve.KEPT)
                         scroll_h = page.evaluate("document.documentElement.scrollHeight")
                         wide = page.evaluate("document.documentElement.scrollWidth") > vw
-                        picture = sub / f"{width}.png"
+                        picture = sub / f"{draft}{width}.png"
                         page.screenshot(path=str(picture), full_page=not screen.get("size") and scroll_h > vh)
                         fingerprints[str(width)] = ui_consistency.fingerprint(page, html)
-                        ui_refine.boxed(page, picture)
+                        if audit:
+                            result = ui_mockup_audit.audit_page(page, screen, width, html=html, page_errors=page._ui_errors)
+                            audits[str(width)] = result
+                        if not draft:
+                            ui_refine.boxed(page, picture)
                         ids = {a["id"] for a in ui_actions.of(screen)}
                         openers = [f["opener"] for f in item.get("folded") or [] if f["action"] in ids]
                         if openers:
                             record["reached"] = ui_actions.reacher(openers, ui_improve.KEPT,
                                                                   lambda p: p.wait_for_timeout(50))(page, load)
                         records[str(width)], shots[str(width)] = record, str(picture)
-                        if wide:
+                        if audit:
+                            if marks := run["candidates"].get("marks"):
+                                ui_mockup_audit.check_actions(result, screen, width, marks,
+                                                             {**record, "folded": item.get("folded", [])})
+                            findings.extend(result["floor"])
+                        elif wide:
                             findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
                 if screen.get("size"):
                     records["375"], shots["375"] = records["1920"], shots["1920"]
                 view = {"fingerprint": fingerprints, "mockup": str(html_file), "shots": shots, "findings": findings,
                         "kept": ui_improve.counts(records["1920"])}
+                if audit:
+                    view.update(audits=audits, findings=ui_improve.merged(findings))
                 if "marks" in run["candidates"]:
                     before = baseline.get(name, {})
                     # Old diagnoses used 1440 as PC: their text remains useful for informative fates.
@@ -262,6 +291,8 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                     view["fates"] = ui_refine.fates(ui_actions.of(screen), item.get("folded") or [], before, records)
                 each[name] = view
     ui_browser.run(capture)
+    if draft:
+        return each[screens[0]["name"]]
     top = each[all_screens[0]["name"]]
     anchor = item.get("sync_anchor") or (item.get("consistency") or {}).get("anchor")
     return {"consistency": ui_consistency.audit(all_screens, each, anchor, reference_view),
@@ -316,38 +347,29 @@ def built(w, run: dict) -> dict:
         if item.get("preset") == "compose" and not item.get("mockups"):
             return ui_compose.build_compose(w, run, item)
         child = w.child(run)
-        path = (ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) if item.get("mockups")
-                else worktree_home(w.repo) / f"ui-mock-{w.rid}-{item['id']}")
+        path = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"])
         try:
             latest = ui_improve.load(w.repo.name, w.rid)
             if item["state"] == "built" and item.get("mockups"):
                 targets = [s for s in c.screens_of(latest) if s["name"] in (item.get("mockup_screens") or item["mockups"])]
                 save_round(child, latest, item, read_mockups(item), targets)
                 return
-            if item.get("mockups"):
-                path.mkdir(parents=True, exist_ok=True)
-            else:
-                bare_checkout(w.repo, path, run["base"])
+            path.mkdir(parents=True, exist_ok=True)
             if item["state"] == "variants":
                 ui_variants.varied(child, latest, item, path)
                 return
             screens = c.screens_of(latest)
-            targets = selected(screens, item) if item.get("mockups") else screens
+            targets = selected(screens, item)
             baseline = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
             kept = {s["name"]: baseline[s["name"]][str(ui_improve.KEPT_AT)] for s in targets}
-            if item.get("mockups"):
-                request = item.get("request") or {}
-                if request.get("pins") and not request.get("drawn"):
-                    folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(len(item.get("rounds", [])))
-                    folder.mkdir(parents=True, exist_ok=True)
-                    latest, item = c.put(child, latest, item, request={**request, "drawn": c.drawn(child, screens, item, folder)})
-                    request = item["request"]
-                images = tuple(map(Path, [*(request.get("drawn") or ()), *((request.get("take") or {}).get("shots") or ())]))[:ui_improve.MAX_IMAGES]
-                task, tools = c.revise_text(latest, targets, item, kept), ""
-            else:
-                earlier = c.before(latest, item)
-                task = c.build_text(latest, targets, item, kept, earlier)
-                images, tools = c.shown(targets, item, earlier), "Read,Glob,Grep"
+            request = item.get("request") or {}
+            if request.get("pins") and not request.get("drawn"):
+                folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(len(item.get("rounds", [])))
+                folder.mkdir(parents=True, exist_ok=True)
+                latest, item = c.put(child, latest, item, request={**request, "drawn": c.drawn(child, screens, item, folder)})
+                request = item["request"]
+            images = tuple(map(Path, [*(request.get("drawn") or ()), *((request.get("take") or {}).get("shots") or ())]))[:ui_improve.MAX_IMAGES]
+            task, tools = c.revise_text(latest, targets, item, kept), ""
             value = generated(child, latest, item, targets, task, path, images, tools)
             changed_html = value.pop("html")
             changed_targets = [s for s in targets if s["name"] in changed_html]
@@ -360,26 +382,25 @@ def built(w, run: dict) -> dict:
             save_round(child, latest, {**item, **value}, html, changed_targets)
         finally:
             w.collect(child)
-            try:
-                w.note()
-            finally:
-                if not item.get("mockups"):
-                    ui_improve.dropped(w.repo, path)
+            w.note()
 
-    queued = [i for i in pending if i["state"] == "queued" and i.get("preset") != "compose"]
+    queued = [i for i in pending if i["state"] == "queued" and not mockup_paths(i) and i.get("preset") != "compose"]
     if queued:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(build, item) for item in queued]
-            try:
-                for future in as_completed(futures):
-                    future.result()
-            except BaseException:
-                w.cancel()
-                raise
+        from . import ui_mockup_studio
+        ui_mockup_studio.build_queued(w, run, queued)
     for item in pending:
         if item not in queued:
             build(item)
     return ui_improve.load(w.repo.name, w.rid)
+
+
+@ui_improve.router.get("/api/ui/fonts/{slug}")
+def font(slug: str) -> Response:
+    if not (entry := ui_fonts.font_response(slug)):
+        raise HTTPException(404, "폰트가 없다")
+    data, mime = entry
+    return Response(data, media_type=mime, headers={"Cache-Control": "public, max-age=3600",
+                                                   "Access-Control-Allow-Origin": "*"})
 
 
 @ui_improve.router.get("/api/ui/pick.js")
@@ -413,10 +434,13 @@ def mockup(rid: str, cid: int, repo: str | None = None, screen: str = "", round:
     if not path.is_relative_to(ui_improve.folder_of(base.name, rid).resolve()) or path.suffix != ".html" or not path.is_file():
         raise HTTPException(404, "이 실행의 목업이 아니다")
     html = path.read_text(encoding="utf-8")
+    css = ui_fonts.offline_css("/api/ui/fonts")
+    script = '<style id="ui-offline-fonts">' + css + '</style>' if css else ""
     if pick:
-        script = '<script src="/api/ui/pick.js"></script>'
+        script += '<script src="/api/ui/pick.js"></script>'
+    if script:
         html = re.sub(r"</head\s*>", lambda m: script + m[0], html, count=1, flags=re.I) if re.search(
             r"</head\s*>", html, re.I) else script + html
     return HTMLResponse(html, headers={"Cache-Control": "no-store", "Content-Security-Policy":
                         "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'self'; "
-                        "style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'"})
+                        "style-src 'unsafe-inline'; img-src data:; font-src 'self' data:; connect-src 'none'; form-action 'none'"})
