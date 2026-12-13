@@ -1138,9 +1138,11 @@ def test_questions_end_the_turn_and_commands_can_be_polled(tmp_path, http_client
         assert "error" in call("repo_command_poll", command_id="wrong")
         finish.set()
         result = call("repo_command_poll", command_id=pending["command_id"])
-        assert result["result"]["content"][0]["text"] == "exit_code: 0\npartial done"
+        assert result["result"]["content"][0]["text"] == "exit_code: 0\n done"
         assert "structuredContent" not in call("repo_command", command="test")["result"]
         finish.clear()
+        pending = call("repo_command", command="test")["result"]["structuredContent"]
+        assert "error" in call("repo_command_poll", command_id=pending["command_id"], cancel=True)
         call("repo_command", command="test")
         policy.retire()
         assert not policy._command.thread.is_alive()

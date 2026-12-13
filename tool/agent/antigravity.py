@@ -44,7 +44,9 @@ class Command:
         self.id = uuid.uuid4().hex
         self.cancel = threading.Event()
         self.output = ""
+        self.sent = 0
         self.result = None
+        self.error = "Command failed"
         self.thread = None
 
 
@@ -183,7 +185,6 @@ class Policy:
         self._command_env = dict(command_env or {})
         self._results = results
         self._approval = threading.Condition()
-        self._prompt_slot = threading.Lock()
         self._waiting = None
         self._command = None
         self._answer = None
@@ -423,14 +424,20 @@ class Policy:
             with self._approval:
                 self._grant(peer, port)
                 if job.thread.is_alive():
-                    status = {"status": "running", "command_id": job.id, "output": job.output}
+                    output = job.output
+                    status = {"status": "running", "command_id": job.id, "output": output[job.sent:]}
+                    job.sent = len(output)
                     return {"jsonrpc": "2.0", "id": rid, "result": {"structuredContent": status,
                             "content": [{"type": "text", "text": json.dumps(status, ensure_ascii=False)}]}}
                 if self._command is job:
                     self._command = None
-                if not job.result:
-                    raise ValueError("Command failed")
-                return {**job.result, "id": rid}
+                if job.result is None:
+                    raise ValueError(job.error)
+                code, output = job.result
+                remaining = output.removeprefix(job.output[:job.sent])
+                body = f"exit_code: {code}" + ("\n" + remaining if remaining else "")
+                return {"jsonrpc": "2.0", "id": rid, "result": {
+                    "content": [{"type": "text", "text": body}], "isError": code != 0}}
         except (OSError, ValueError, RuntimeError) as exc:
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": str(exc)}}
 
@@ -452,7 +459,7 @@ class Policy:
             key = uuid.uuid4().hex
             meta = {"id": key, "tool": "Bash", "input": {"command": command, "cwd": str(cwd)}, "session": False}
             text = f"Bash · $ {command.strip()[:160]}"
-            with self._prompt_slot, self._approval:
+            with self._approval:
                 live()
                 if data["write"] or data["verification"]:
                     if self._report is None:
@@ -474,17 +481,17 @@ class Policy:
             body = f"exit_code: {code}\n{output}" if output else f"exit_code: {code}"
             if self._results is not None:
                 self._results.append(body)
-            job.result = {"jsonrpc": "2.0", "result": {
-                "content": [{"type": "text", "text": body}], "isError": code != 0}}
+            job.result = (code, output)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-            reason = str(exc) if isinstance(exc, ValueError) else "명령 실행 또는 권한 검증에 실패했습니다"
-            job.result = {"jsonrpc": "2.0", "error": {"code": -32000, "message": reason}}
+            job.error = str(exc) if isinstance(exc, ValueError) else "명령 실행 또는 권한 검증에 실패했습니다"
 
     def _approve_change(self, data, text, meta, check, declined):
         if data["verification"] or data["bypass"]:
             self._report(Event("approval", text, {**meta, "answer": "allow",
                                "by": "verification" if data["verification"] else "session"}))
         else:
+            if self._waiting is not None:
+                raise ValueError("이미 승인을 기다리는 작업이 있습니다")
             self._waiting, self._answer = meta["id"], None
             try:
                 self._report(Event("approval", text, meta))
@@ -512,7 +519,7 @@ class Policy:
             key = uuid.uuid4().hex
             meta = {"id": key, "tool": tool, "input": {**args, "file_path": str(change.path)}, "session": False}
             text = f"{tool} · {change.path}"
-            with self._prompt_slot, self._approval:
+            with self._approval:
                 self._grant(peer, port)
                 if self._report is None:
                     raise ValueError("파일 작업을 표시할 승인 화면이 없습니다")
