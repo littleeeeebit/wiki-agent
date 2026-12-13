@@ -178,3 +178,137 @@ def test_optional_detector_stays_offline_and_honors_stop(tmp_path):
         with pytest.raises(refactor.Stop) as stopped:
             audit.optional_impeccable_detect(tmp_path, None, {}, [1920], halt)
         assert stopped.value.reason == "cancelled"
+
+
+def test_spread_cancels_running_and_queued_siblings(mockup_run, monkeypatch):
+    w, run = setup_studio(mockup_run, 3)
+    job = studio.Studio(w, run, run["candidates"]["items"][0])
+    job.state.update(keystone_shots={}, contract={"tokens": "", "shell_styles": "", "shell": {}})
+    monkeypatch.setattr(studio, "FANOUT_WORKERS", 2)
+    started = threading.Event()
+    calls = []
+
+    def turn(phase, screen, *args):
+        calls.append(screen["name"])
+        if screen["name"] == "Home":
+            assert started.wait(5)
+            raise RuntimeError("failed")
+        started.set()
+        assert w.halt.wait(5)
+        raise refactor.Stop("cancelled")
+
+    monkeypatch.setattr(job, "turn", turn)
+    with pytest.raises(RuntimeError, match="failed"):
+        job.spread(job.screens)
+    assert sorted(calls) == ["Home", "Settings"] and w.halt.is_set()
+
+
+def test_resume_gate_preserves_repaired_keystone_and_rebuilds_missing_shots(mockup_run, monkeypatch):
+    w, run = setup_studio(mockup_run, 2)
+    monkeypatch.setattr(studio, "FANOUT_WORKERS", 1)
+    broken = GOOD.replace("margin:0", "margin:0;width:2300px")
+    calls = []
+
+    def turn(child, run, text, system, where, images, **opts):
+        name = text.split("Design only ")[1].split(" at ")[0]
+        if child.phase != "studio:gate-repair":
+            return mockup_reply([name], broken)
+        calls.append(name)
+        if name == "Home":
+            assert len(images) == 2
+            return mockup_reply([name], GOOD).replace("Clear orders", "Repaired home")
+        if len(calls) == 2:
+            raise RuntimeError("pause")
+        assert len(images) == 4 and all(path.is_file() for path in images)
+        return mockup_reply([name], GOOD)
+
+    with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]):
+        with pytest.raises(RuntimeError, match="pause"):
+            mock.built(w, run)
+        assert w.halt.is_set()
+        saved = ui_improve.load(w.repo.name, w.rid)
+        checkpoint = saved["candidates"]["items"][0]["studio"]
+        assert checkpoint["repaired_screens"] == ["Home"]
+        checkpoint["keystone_shots"] = {}
+        done = mock.built(ui_improve.Worker(w.repo, saved), saved)
+    item = done["candidates"]["items"][0]
+    assert calls == ["Home", "Settings", "Settings"]
+    assert item["label"] == "Repaired home" and item["state"] == "done"
+
+
+def test_font_priority_variable_weights_and_latin_aliases(tmp_path, monkeypatch):
+    user, system = tmp_path / "user", tmp_path / "system"
+    user.mkdir()
+    system.mkdir()
+    monkeypatch.setattr(ui_fonts, "roots", lambda: (user, system))
+    for name in ("segoeui.ttf", "CascadiaMono.ttf", "Pretendard-Regular.woff2"):
+        (system / name).touch()
+    (user / "Pretendard-Regular.ttf").touch()
+    (user / "JetBrainsMono.ttf").write_bytes(bytes(5) + b"\x01" + bytes(6) + b"fvar" + bytes(12))
+    ui_fonts.registry.cache_clear()
+    try:
+        fonts = ui_fonts.registry()
+        assert fonts["sans"].path == user / "Pretendard-Regular.ttf"
+        assert fonts["mono"].path.parent == user and fonts["mono"].weight == "100 900"
+        (user / "Pretendard-Regular.woff2").touch()
+        ui_fonts.registry.cache_clear()
+        assert ui_fonts.registry()["sans"].path == user / "Pretendard-Regular.woff2"
+        for path in [*user.iterdir(), system / "Pretendard-Regular.woff2"]:
+            path.unlink()
+        ui_fonts.registry.cache_clear()
+        fonts = ui_fonts.registry()
+        assert fonts["mono"].weight == "100 900"
+        assert fonts["sans"].families == ("UI Sans",)
+    finally:
+        ui_fonts.registry.cache_clear()
+
+
+def test_audit_compact_forms_nontext_controls_and_complex_backgrounds():
+    def check(browser):
+        page = browser.new_page(viewport={"width": 375, "height": 812})
+        try:
+            page.set_content("""<body style="font-size:16px"><label style="display:block;height:44px">
+                <input type="checkbox" style="appearance:none;height:16px;width:16px;font-size:8px;background:black">
+                Remember this account</label>
+                <button style="height:44px;font-size:16px;color:white;background:linear-gradient(black,navy)">
+                <span>Continue</span></button><p style="color:transparent">Masked</p></body>""")
+            metrics = audit.audit_page(page, dict(name="Form"), 375)["metrics"]
+            assert not any(metrics[k] for k in ("undersized_targets", "undersized_text", "low_contrast_count"))
+            page.set_viewport_size({"width": 1920, "height": 1080})
+            page.set_content('<main style="width:300px;margin:auto">' + "Account details " * 8 +
+                             '<input><button>Confirm</button></main>')
+            result = audit.audit_page(page, dict(name="Form"), 1920)
+            assert result["metrics"]["content_coverage"] < .15
+            assert "blank-canvas" not in {i["rule"] for i in result["floor"]}
+            page.set_content("<body>Done</body>")
+            result = audit.audit_page(page, dict(name="Dialog", size=[300, 200]), 1920)
+            assert "blank-canvas" not in {i["rule"] for i in result["floor"]}
+        finally:
+            page.close()
+    ui_browser.run(check)
+
+
+def test_actions_respect_baseline_and_protected_keys():
+    screen = dict(name="Home", composition={"actions": [
+        dict(id=1, do="desktop", keys=["id:desktop"]), dict(id=2, do="hidden", keys=["id:hidden"])]})
+    result = {"floor": []}
+    record = {"elements": [(["id:hidden"], False)]}
+    marks = {"1": "keep", "2": "hide"}
+    audit.check_actions(result, screen, 375, marks, record, record)
+    assert not result["floor"]
+    before = {"elements": [(["testid:terms", "href:/privacy", "text:Privacy"], True)]}
+    audit.check_actions(result, screen, 375, marks, record, before)
+    message = result["floor"][0]["what"]
+    assert "testid:terms" in message and "href:/privacy" in message
+
+
+def test_studio_theme_contract_and_missing_baseline(mockup_run):
+    w, run = setup_studio(mockup_run, 1)
+    (ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").unlink()
+    screen = run["screens"][0]
+    screen["theme"] = "dark"
+    job = studio.Studio(w, run, run["candidates"]["items"][0])
+    with patch.object(refactor, "turn", return_value=mockup_reply(["Home"], GOOD)) as turn:
+        job.turn("keystone", screen, "Build", [])
+    contract = ui_candidates.theme_contract([screen], "recompose")
+    assert contract and contract in turn.call_args.args[2]

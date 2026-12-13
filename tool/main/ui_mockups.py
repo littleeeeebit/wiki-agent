@@ -258,6 +258,9 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
             for screen in screens:
                 name = screen["name"]
                 scheme = _scheme(run, screen, baseline)
+                records_before = baseline.get(name, {})
+                before = {str(k): records_before.get(str(k), records_before.get("1440", {}) if k == 1920 else {})
+                          for k in ui_improve.SEEN}
                 index = next(n for n, s in enumerate(all_screens, 1) if s["name"] == name)
                 sub = folder if draft or index == 1 else folder / f"screen-{index}"
                 sub.mkdir(parents=True, exist_ok=True)
@@ -289,9 +292,10 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                                                                   lambda p: p.wait_for_timeout(50))(page, load)
                         records[str(width)], shots[str(width)] = record, str(picture)
                         if audit:
-                            if marks := run["candidates"].get("marks"):
+                            if (marks := run["candidates"].get("marks")) is not None:
                                 ui_mockup_audit.check_actions(result, screen, width, marks,
-                                                             {**record, "folded": item.get("folded", [])})
+                                                             {**record, "folded": item.get("folded", [])},
+                                                             before[str(width)])
                             findings.extend(result["floor"])
                         elif wide:
                             findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
@@ -302,9 +306,6 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                 if audit:
                     view.update(audits=audits, findings=ui_improve.merged(findings))
                 if "marks" in run["candidates"]:
-                    before = baseline.get(name, {})
-                    # Old diagnoses used 1440 as PC: their text remains useful for informative fates.
-                    before = {str(k): before.get(str(k), before.get("1440", {})) for k in ui_improve.SEEN}
                     view["fates"] = ui_refine.fates(ui_actions.of(screen), item.get("folded") or [], before, records)
                 each[name] = view
     ui_browser.run(capture)

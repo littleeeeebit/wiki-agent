@@ -44,12 +44,12 @@ export function Making({ item, since }: { item: Item; since?: number }) {
   if (studio && (item.state === 'queued' || item.state === 'built')) {
     const { stage, screens_done = 0, screens_total = 1 } = studio
     const current = ['keystone', 'polish', 'fanout', 'gate'].indexOf(stage === 'repair' ? 'gate' : stage)
-    const labels = ['디자인 시스템 · 대표 화면 제작', '렌더링 시각 점검 · 다듬기',
-      '나머지 화면 전개' + (stage === 'fanout' ? ` (${screens_done}/${screens_total})` : ''),
+    const labels = [studio.waiting ? '앞 후보 대표 화면 확정 대기' : '디자인 시스템 · 대표 화면 제작', '렌더링 시각 점검 · 다듬기',
+      '화면별 전개' + (stage === 'fanout' ? ` (${screens_done}/${screens_total})` : ''),
       stage === 'repair' ? '일관성 · 바닥 기준 자동 보정 중' : '일관성 · 품질 검사 및 마무리']
     return <Progress rows={labels.map((label, i) => ({ label,
-      state: i === current ? 'now' as const : i < current || stage === 'done' ? 'done' as const : 'wait' as const,
-      time: i === current && since !== undefined ? clock(Math.max(0, now - since)) : undefined,
+      state: studio.waiting ? 'wait' as const : i === current ? 'now' as const : i < current || stage === 'done' ? 'done' as const : 'wait' as const,
+      time: !studio.waiting && i === current && since !== undefined ? clock(Math.max(0, now - since)) : undefined,
     })).filter((_, i) => i !== 2 || screens_total > 1)} />
   }
   const coding = ['queued', 'revise', 'repair', 'restore', 'rebuild', 'variants', 'sync_system'].includes(item.state)

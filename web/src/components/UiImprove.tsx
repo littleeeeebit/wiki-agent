@@ -191,8 +191,8 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
   const first = building && !building.rounds?.length
   const studio = first && building?.studio
   const detail = studio && {
-    keystone: '대표 화면 제작', polish: '시각 점검·다듬기',
-    fanout: `나머지 화면 전개 (${studio.screens_done ?? 0}/${studio.screens_total ?? 1})`,
+    keystone: studio.waiting ? '앞 후보 대표 화면 확정 대기' : '대표 화면 제작', polish: '시각 점검·다듬기',
+    fanout: `화면별 전개 (${studio.screens_done ?? 0}/${studio.screens_total ?? 1})`,
     gate: '일관성·품질 마무리', repair: '일관성·품질 자동 보정', done: '',
   }[studio.stage]
   const said = run.state === 'running' ? (building?.state === 'sync_system' ? '화면 간 스타일·셸 동기화 중'

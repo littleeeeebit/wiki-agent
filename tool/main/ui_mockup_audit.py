@@ -24,8 +24,14 @@ MEASURE = r"""phone => {
   function background(el) {
     if (!el) return [255,255,255]
     if (!backgrounds.has(el)) {
-      const c = rgb(getComputedStyle(el).backgroundColor)
-      backgrounds.set(el, c.length === 3 ? c : blend(c,background(el.parentElement)))
+      const style = getComputedStyle(el)
+      const c = rgb(style.backgroundColor)
+      if (style.backgroundImage !== 'none') backgrounds.set(el,null)
+      else if ((c[3] ?? 1) === 1) backgrounds.set(el,c.slice(0,3))
+      else {
+        const parent = background(el.parentElement)
+        backgrounds.set(el, parent && blend(c,parent))
+      }
     }
     return backgrounds.get(el)
   }
@@ -36,7 +42,7 @@ MEASURE = r"""phone => {
   let left=innerWidth, top=innerHeight, right=0, bottom=0, samples=0, heading=0
   const m = {scroll_width:root.scrollWidth, inner_width:innerWidth, scroll_height:root.scrollHeight,
     text_chars:body.innerText.trim().length, body_font:base.fontFamily, low_contrast_count:0,
-    native_controls:0, undersized_targets:0, undersized_text:0}
+    native_controls:0, undersized_targets:0, undersized_text:0, controls:0}
   for (const el of [body,...body.querySelectorAll('*')]) {
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) continue
@@ -54,13 +60,19 @@ MEASURE = r"""phone => {
       right=Math.max(right,Math.min(innerWidth,r.right)); bottom=Math.max(bottom,Math.min(innerHeight,r.bottom))
     }
     const size = parseFloat(s.fontSize)
-    if (phone && control && r.height<40) m.undersized_targets++
+    if (control) m.controls++
+    const labelled = el.matches('input[type=checkbox],input[type=radio]') &&
+      el.closest('label')?.getBoundingClientRect().height >= 40
+    if (phone && control && !labelled && r.height<40) m.undersized_targets++
+    if (el.matches('input:is([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden])')) continue
     if ((input || text) && size < (phone ? (input ? 16 : 13) : 11)) m.undersized_text++
     if ((el.matches('select') && s.appearance!=='none') ||
         (el.matches('textarea') && s.resize!=='none' && parseFloat(s.paddingLeft)<=2 &&
          parseFloat(s.borderWidth)<=1 && s.appearance!=='none')) m.native_controls++
     if ((!text && !input && !el.matches('button')) || ++samples>120) continue
-    const bg = background(el), a=lum(bg), b=lum(blend(rgb(s.color),bg))
+    const bg = background(el), fg=rgb(s.color)
+    if (!bg || fg[3]===0) continue
+    const a=lum(bg), b=lum(blend(fg,bg))
     const ratio = Math.max(a/b,b/a)
     if (ratio < (size>=24 || (size>=18.66 && +s.fontWeight>=700) ? 3 : 4.5)) {
       m.low_contrast_count++
@@ -78,10 +90,11 @@ MEASURE = r"""phone => {
 }"""
 
 
-def check_actions(result, screen, width, marks, record):
+def check_actions(result, screen, width, marks, record, before=None):
     actions = [a for a in ui_actions.of(screen) if str(a["id"]) in marks]
-    before = {"elements": [(a["keys"], True) for a in actions]}
-    missing = ui_actions.missed(actions, marks, record.get("folded", []), before, record, set())
+    if not before:
+        before = {"elements": [(a["keys"], True) for a in actions]}
+    missing = ui_actions.missed(actions, marks, record.get("folded", []), before, record, ui_actions.always(before, set()))
     if missing:
         result["floor"].append(dict(rule="missing-keep-actions", tier="floor", source="audit",
                                     what=", ".join(missing), where=screen["name"], widths=[width]))
@@ -99,7 +112,9 @@ def audit_page(page, screen, width, *, html="", page_errors=(), marks=None, kept
         issue("horizontal-overflow", f"Horizontal overflow: {m['scroll_width'] - m['inner_width']}px")
     if page_errors:
         issue("page-error", ", ".join(map(str, page_errors))[:500])
-    if m["text_chars"] < 20 or (width >= 1024 and not screen.get("size") and m["content_coverage"] < .15):
+    compact_form = m["text_chars"] >= 80 and m["controls"] >= 2
+    sparse = width >= 1024 and m["content_coverage"] < .15 and not compact_form
+    if (m["text_chars"] < 3 if screen.get("size") else m["text_chars"] < 20 or sparse):
         issue("blank-canvas", f"{m['text_chars']} characters, {m['content_coverage']:.1%} viewport coverage")
     if m["low_contrast_count"]:
         issue("low-contrast", f"{m['low_contrast_count']} low contrast samples including {m['example']}")
@@ -124,7 +139,7 @@ def audit_page(page, screen, width, *, html="", page_errors=(), marks=None, kept
     return result
 
 
-def optional_impeccable_detect(where, html_file, screen, widths, halt):
+def optional_impeccable_detect(where, html_file, screen, widths, halt, *, color_scheme=None):
     deadline = time.monotonic() + 15
 
     class Deadline:
@@ -137,7 +152,7 @@ def optional_impeccable_detect(where, html_file, screen, widths, halt):
 
         if halt.is_set() or len(ui_scan.engine(ui_improve.IMPECCABLE)) != 1:
             return []
-        with tempfile.TemporaryDirectory() as profile, sync_playwright() as pw:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile, sync_playwright() as pw:
             context = pw.chromium.launch_persistent_context(
                 profile, headless=True, timeout=5000,
                 args=["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"])
@@ -150,8 +165,9 @@ def optional_impeccable_detect(where, html_file, screen, widths, halt):
                 for width in widths:
                     if Deadline().is_set():
                         return []
-                    with _loaded(context, screen, html_file, *ui_improve.viewport(screen, width)):
-                        results.extend(ui_improve.detected(where, port, width, Deadline()))
+                    vw, vh = ui_improve.viewport(screen, width)
+                    with _loaded(context, screen, html_file, vw, vh, color_scheme=color_scheme):
+                        results.extend(ui_improve.detected(where, port, vw, Deadline()))
                 return results
             finally:
                 context.close()

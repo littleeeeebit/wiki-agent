@@ -37,6 +37,7 @@ export type Concept = { name: string; label: string; line: string; pc: string; p
 export type StudioProgress = {
   stage: 'keystone' | 'polish' | 'fanout' | 'gate' | 'repair' | 'done'
   keystone?: string
+  waiting?: boolean
   screens_done?: number
   screens_total?: number
   polished?: boolean

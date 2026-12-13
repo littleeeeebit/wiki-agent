@@ -49,7 +49,7 @@ class Studio:
         self.folder = root / "candidates" / str(item["id"]) / "0"
         self.draft = self.folder.parent / "draft"
         self.path = mock.worktree_home(w.repo) / f"ui-mock-{w.rid}-{item['id']}"
-        self.kept = json.loads((root / "kept.json").read_text(encoding="utf-8"))
+        self.kept = mock._baseline(w)
         self.state = dict(item.get("studio") or {})
         refs = (item.get("concept") or {}).get("references", [])
         self.refs = [Path(r["shots"][k]) for k in ("1920", "375") for r in refs
@@ -66,11 +66,13 @@ class Studio:
         name = screen["name"]
         group = self.run["candidates"]
         depth = c.depth_of(group["depth"])
+        theme = mock._scheme(self.run, screen, self.kept)
         kept = {name: self.kept.get(name, {}).get(str(ui.KEPT_AT), {})}
         purpose = next((p["purpose"] for p in group.get("purposes", []) if p["screen"] == name), "")
         task = (f"Candidate {self.item['id']}. Design only {name} at {screen['path']} "
                 f"({screen.get('size') or 'desktop and phone'}). Purpose: {purpose}\n"
-                f"Identity: {group['identity']}\nDepth {depth}: {c.DEPTHS[depth]}\n{c.aim(self.item, True)}\n"
+                f"Identity: {group['identity']}\nDepth {depth}: {c.DEPTHS[depth]}\n"
+                f"{c.theme_contract([{**screen, 'theme': theme}], depth)}{c.aim(self.item, True)}\n"
                 f"Verdict: {c.verdicts([screen])}\nFindings: {numbered_for(self.screens, [screen])}\n"
                 f"{c.held_each(kept, self.run, [screen])}\n{prompt}\n")
         target = self.item
@@ -96,8 +98,10 @@ class Studio:
     def lock(self, earlier):
         state = self.state
         if state.get("polished") and Path(state["keystone_html"]).is_file():
-            if not all(p.is_file() for p in pictures(state["keystone_shots"])):
-                self.render(Path(state["keystone_html"]), state["keystone_meta"], "keystone-locked-")
+            shots = pictures(state.get("keystone_shots") or {})
+            if not shots or not all(p.is_file() for p in shots):
+                view = self.render(Path(state["keystone_html"]), state["keystone_meta"], "keystone-locked-")
+                self.save(state["stage"], keystone_shots=view["shots"])
             return
         original = pictures(self.key["shots"], self.key.get("size"))
         anchors = [p for e in earlier for p in pictures(e["shots"])]
@@ -117,10 +121,13 @@ class Studio:
             view = self.render(path, meta, "keystone-")
             audit = view["audits"]
             audit["impeccable"] = ui_mockup_audit.optional_impeccable_detect(
-                self.path, path, self.key, ui.SEEN[:1] if self.key.get("size") else ui.SEEN, self.w.halt)
+                self.path, path, self.key, ui.SEEN[:1] if self.key.get("size") else ui.SEEN, self.w.halt,
+                color_scheme=mock._scheme(self.run, self.key, self.kept))
             self.save("polish", draft_html=str(path), draft_shots=view["shots"], draft_audit=audit, keystone_meta=meta)
-        if not all(p.is_file() for p in pictures(state["draft_shots"])):
-            self.render(Path(state["draft_html"]), state["keystone_meta"], "keystone-")
+        shots = pictures(state.get("draft_shots") or {})
+        if not shots or not all(p.is_file() for p in shots):
+            view = self.render(Path(state["draft_html"]), state["keystone_meta"], "keystone-")
+            self.save("polish", draft_shots=view["shots"])
         prompt = (f"Perform {MAX_POLISH_PASSES} visual critique and polish pass on the draft (first images). Compare the original, references "
                   "and earlier design. Fix every floor finding. Replace default form styling, balance whitespace "
                   "with real domain context, clarify title/body/metadata hierarchy, surface layers and hover, focus "
@@ -142,11 +149,11 @@ class Studio:
 
         def build(screen):
             name = screen["name"]
-            anchor = pictures(state["keystone_shots"], screen.get("size"))
+            anchor = [] if name == self.name else pictures(state["keystone_shots"], screen.get("size"))
             prompt = contract_text(state["contract"], screen)
             if repair:
                 view, issues = failing[name]
-                prompt += ("\nRepair only these defects. Images show the failing render then the locked anchor.\n"
+                prompt += ("\nRepair only these defects. The failing render is attached first.\n"
                            + json.dumps(issues, ensure_ascii=False))
                 html, meta = self.turn("gate-repair", screen, prompt, pictures(view["shots"]) + anchor,
                                        Path(view["mockup"]))
@@ -160,14 +167,37 @@ class Studio:
             with ui._files:
                 if repair:
                     meta["answers"] = sorted(set(meta["answers"] + state["screen_meta"][name]["answers"]))
+                    if name == self.name:
+                        state["keystone_meta"] = meta
                     state.setdefault("repaired_screens", []).append(name)
                 state["completed_screens"][name] = str(path)
                 state["screen_meta"][name] = meta
                 self.save("repair" if repair else "fanout")
 
+        # Signal failure before this thread can pick up another queued screen.
+        failed = threading.Event()
+
+        def guarded(screen):
+            if failed.is_set():
+                return
+            try:
+                build(screen)
+            except BaseException:
+                failed.set()
+                raise
+
+        futures = []
         with ThreadPoolExecutor(max_workers=FANOUT_WORKERS) as pool:
-            for future in as_completed([pool.submit(build, s) for s in targets]):
-                future.result()
+            try:
+                for screen in targets:
+                    futures.append(pool.submit(guarded, screen))
+                for future in as_completed(futures):
+                    future.result()
+            except BaseException:
+                self.w.cancel()
+                for future in futures:
+                    future.cancel()
+                raise
 
     def capture(self, views=None, targets=None):
         state = self.state
@@ -219,11 +249,16 @@ def build_queued(w, run, queued):
         try:
             studio = Studio(w, run, item)
             if index:
+                if not studio.state:
+                    studio.save("keystone", waiting=True)
                 while not events[index - 1].wait(.1):
                     if w.halt.is_set():
-                        return
-                if queued[index - 1]["id"] not in anchors or w.halt.is_set():
+                        raise refactor.Stop("cancelled")
+                if w.halt.is_set():
+                    raise refactor.Stop("cancelled")
+                if queued[index - 1]["id"] not in anchors:
                     return
+                studio.state.pop("waiting", None)
             earlier = [dict(id=e["id"], name=studio.name, summary=e.get("summary", ""),
                             shots=c.views(e, studio.screens).get(studio.name, {}).get("shots", {}))
                        for e in c.before(run, item)]
@@ -243,7 +278,11 @@ def build_queued(w, run, queued):
             events[index].set()
 
     if len(queued) == 1:
-        return build(0, queued[0])
+        try:
+            return build(0, queued[0])
+        except BaseException:
+            w.cancel()
+            raise
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(build, i, item) for i, item in enumerate(queued)]
         try:
