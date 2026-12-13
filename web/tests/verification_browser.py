@@ -17,6 +17,7 @@ def main():
     fake, writes = FastAPI(), []
     spec = {"id": "fixture-task", "repo": "fixture", "rev": 1, "goal": "Synthetic native acceptance",
             "done": ["Synthetic check"], "out": [], "state": "멈춤", "worktree": "fixture-task",
+            "stopped": {"reason": "CI 검증 대기", "detail": "", "retry_at": 0},
             "branch": "fixture", "implementation_environment": "claude-cloud", "rounds": [],
             "pr": {"number": 7, "url": "https://example.test/pr/7", "base": "main", "head": "a" * 40}}
     base = {"environment_id": "fixture", "test_scope": "disposable", "env_file": "C:/fixtures/.env",
@@ -43,6 +44,10 @@ def main():
             return {"local": True, "enabled": False, "starting": False, "apk_available": False}
         if path == "specs":
             return {"project": "fixture", "specs": [spec]}
+        if path == "specs/fixture-task/halt":
+            assert request.method == "POST" and request.headers.get("x-project") == spec["repo"]
+            spec["stopped"] = {"reason": "사람이 멈춤", "detail": ""}
+            return spec
         if path == "specs/fixture-task/review/log":
             return {"rows": [], "running": None}
         if path == "verification/config":
@@ -73,6 +78,14 @@ def main():
             except Exception:
                 raise AssertionError({"errors": errors, "screen": page.locator("body").inner_text()}) from None
             page.get_by_role("tab", name="리뷰", exact=True).click()
+            cancel = page.get_by_role("button", name="CI 자동 재개 취소", exact=True)
+            if approved is win32:
+                cancel.click()
+                page.get_by_text("멈춤 — 사람이 멈춤", exact=True).wait_for()
+                spec["stopped"] = {"reason": "CI 검증 대기", "detail": "", "retry_at": None}
+            else:
+                page.get_by_text("멈춤 — CI 검증 대기", exact=True).wait_for()
+            assert cancel.count() == 0
             page.get_by_role("button", name="프로젝트 검증 설정", exact=True).click()
             save = page.get_by_role("button", name="명령 확인 후 설정 저장", exact=True)
             save.click()

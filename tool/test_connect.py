@@ -450,7 +450,7 @@ def test_the_move_writes_the_plan_it_checked_not_one_read_again(tmp_path, home):
     assert not (tmp_path / "unshown.json").exists(), "확인한 뒤에 다시 읽은 계획은 쓰지 않는다"
 
 
-def test_the_digest_binds_the_commands_written_not_only_their_labels(tmp_path, home):
+def test_the_digest_binds_the_commands_written_not_only_their_labels(home):
     """The same lines under another interpreter write other hook commands: a confirmed digest must not cover them."""
 
     with patch.object(connect, "interpreter", return_value="C:/first/python.exe"):
@@ -463,7 +463,7 @@ def test_the_digest_binds_the_commands_written_not_only_their_labels(tmp_path, h
     assert second["python"] == "C:/second/python.exe", "화면에 훅을 실행할 Python 이 보인다"
 
 
-def test_a_move_the_server_going_down_overtook_writes_nothing(tmp_path, home, monkeypatch):
+def test_a_move_the_server_going_down_overtook_writes_nothing(home, monkeypatch):
     from main import runtime
 
     stopping = threading.Event()
@@ -476,7 +476,7 @@ def test_a_move_the_server_going_down_overtook_writes_nothing(tmp_path, home, mo
     assert written == []
 
 
-def test_a_server_going_down_mid_move_writes_no_further_file(tmp_path, home, monkeypatch):
+def test_a_server_going_down_mid_move_writes_no_further_file(home, monkeypatch):
     from main import runtime
 
     stopping, written = threading.Event(), []
@@ -545,7 +545,7 @@ def test_trust_goes_only_to_the_codex_homes_the_confirmation_listed(tmp_path, ho
     assert recorded == shown["homes"], "확인한 목록의 홈에만 신뢰를 쓴다"
 
 
-def test_a_trust_codex_never_confirmed_is_a_refusal_not_a_finished_move(tmp_path, home):
+def test_a_trust_codex_never_confirmed_is_a_refusal_not_a_finished_move(home):
     """Codex listing no wiki hook (hooks switched off), one untrusted, or only some, leaves the trust missing."""
 
     python = connect.interpreter(None)
@@ -1333,7 +1333,7 @@ def test_a_copy_a_person_changed_goes_back_and_the_difference_is_shown(original)
     assert '+gate_cmd = "mine"' in connect.record("proj")["handover"]["reason"]
 
 
-def test_an_empty_merge_commit_waits_and_the_next_listing_finishes_it(original, tmp_path):
+def test_an_empty_merge_commit_waits_and_the_next_listing_finishes_it(original):
     repo, merge, _ = original
     commit = merge()
     head, text = git(repo, "rev-parse", "HEAD"), (repo / ".wiki/adapter.toml").read_bytes()

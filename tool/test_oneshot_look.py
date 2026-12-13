@@ -19,6 +19,8 @@ from unittest.mock import patch
 import pytest
 
 from main import oneshot_look as look
+from oneshot_fixtures import playwright_or_skip
+from http_fixture import serving
 
 MAIN = '''
 import json
@@ -84,14 +86,9 @@ FOLD = '<div style="height:3000px"></div>'
 
 @pytest.fixture
 def app_tree(tmp_path):
-    try:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as p:
-            p.chromium.launch().close()
-    except Exception as exc:   # no package or no browser on this machine
-        pytest.skip(f"Playwright 가 없다 — {exc}")
+    playwright_or_skip()
 
-    def made(first=FIRST, frequency=FREQUENCY, hide=None):
+    def made(first=FIRST, frequency=FREQUENCY, hide=None, *, first_screen=None):
         tree = tmp_path / "tree"
         (tree / "app").mkdir(parents=True, exist_ok=True)
         (tree / "e2e").mkdir(exist_ok=True)
@@ -100,8 +97,19 @@ def app_tree(tmp_path):
         (tree / "app" / "index.html").write_text(INDEX.replace("FIRST", first), encoding="utf-8")
         (tree / "e2e" / "seed.json").write_text(json.dumps([{"method": "POST", "path": "/items", "body": {"name": "커피"}}]),
                                                 encoding="utf-8")
-        found = look.look(tree, f'"{sys.executable}" -m app', FRONT, frequency, OPS, ["desktop"], tmp_path / "shots",
-                          hide=hide)
+        cmd = f'"{sys.executable}" -m app'
+        if first_screen is not None:
+            # Exercise the real page and its click targets once per DOM fault. The clean app
+            # and secret tests below cover orchestration across all twelve pictures.
+            data = tmp_path / "data"
+            data.mkdir()
+            api = look.api_paths(OPS)
+            with look.served(tree, cmd, data) as url:
+                look.seeded(tree, url)
+                found = look.shot(first_screen, url, FRONT["screens"][0], "desktop", "full", api, tmp_path, {})
+                found += look.placement(first_screen, url, FRONT, frequency, "desktop", api)
+            return found, tmp_path
+        found = look.look(tree, cmd, FRONT, frequency, OPS, ["desktop"], tmp_path / "shots", hide=hide)
         return found, tmp_path / "shots"
 
     return made
@@ -126,8 +134,8 @@ def test_a_clean_app_is_shot_in_every_state_with_no_high_finding(app_tree):
     (FIRST.replace('<button data-feature="add">', f'{FOLD}<button data-feature="add">'), "바로 보이지"),
     (FIRST.replace('<a href="/months">', f'{FOLD}<a href="/months">'), "한 번 눌러서"),
 ])
-def test_the_dom_breaks_of_the_owners_map_and_console_errors_are_high(app_tree, first, said):
-    found, _ = app_tree(first)
+def test_the_dom_breaks_of_the_owners_map_and_console_errors_are_high(app_tree, browser, first, said):
+    found, _ = app_tree(first, first_screen=browser)
     assert any(said in what for what in high(found)), found
 
 
@@ -404,15 +412,11 @@ def test_another_program_on_the_apps_port_gets_no_request(tmp_path, launcher, ta
             pass
 
     other = http.server.HTTPServer(("127.0.0.1", 0), Other)   # took the port before the app could bind it
-    threading.Thread(target=other.serve_forever, daemon=True).start()
-    try:
+    with serving(other):
         with patch.object(look, "free_port", lambda: other.server_address[1]), patch.object(look, "READY_SECONDS", 3), \
              patch.object(look, "listeners", table or look.listeners), pytest.raises(look.LaunchFailed) as stopped:
             with look.served(tmp_path, f'"{sys.executable}" -c "{launcher}"', tmp_path) as url:
                 look.seeded(tmp_path, url)
-    finally:
-        other.shutdown()
-        other.server_close()
     assert heard == []
     assert stopped.value.kind == ("timeout" if table is unreadable else "port")
 

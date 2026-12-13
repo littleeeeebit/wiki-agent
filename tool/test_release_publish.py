@@ -149,6 +149,17 @@ def test_windows_only_skips_the_android_key_even_on_a_mixed_project(desktop, mon
     assert [a["name"] for a in fake.release_named("v0.1.0")["assets"]] == ["r-0.1.0-x64-setup.exe"]
 
 
+@pytest.mark.parametrize(("platform", "builds"), [("both", 2), ("windows", 1), ("android", 1)])
+def test_package_budget_counts_builds_and_keeps_the_quiet_limit(tmp_path, monkeypatch, platform, builds):
+    def gate(cmd, src, halt, *, env, timeout, idle):
+        assert env["RELEASE_PLATFORM"] == platform
+        assert timeout == builds * release.BUILD_SECONDS and idle == release.QUIET_SECONDS
+        return 0, "", ""
+
+    monkeypatch.setattr(release_package.specs, "gate", gate)
+    release_package._build(tmp_path, tmp_path, {"build": "package"}, {}, "0.1.11", platform, threading.Event())
+
+
 @pytest.mark.parametrize("platform", ["both", "windows", "android"])
 def test_approval_uses_the_same_files_and_never_rebuilds_or_replaces_keys(desktop, monkeypatch, platform):
     fake, repo, keys, _ = desktop
@@ -182,7 +193,9 @@ def test_approval_uses_the_same_files_and_never_rebuilds_or_replaces_keys(deskto
     halt = threading.Event()
     with pytest.raises(ValueError, match="승인"):
         rp.publish(repo, "0.1.0", None)
-    ready = release_package.prepare(*args, platform, halt)
+    stages = []
+    ready = release_package.prepare(*args, platform, halt, progress=stages.append)
+    assert stages == ["checking", "building", "verifying"]
     assert ready["state"] == "prepared", ready
     assert not rp.recover() and not keys and not fake.rels and not fake.refs
     monkeypatch.setattr(release_package, "_build", lambda *args: pytest.fail("rebuilt after approval"))
@@ -611,7 +624,7 @@ def test_a_stop_writes_nothing_more_to_github(press, monkeypatch, where):
     assert rp.finish("github.com/o/r", record["id"])["state"] == "published"   # carried on from where it stopped
 
 
-def test_a_press_for_another_origin_or_a_moved_main_reserves_nothing(press, monkeypatch):
+def test_a_press_for_another_origin_or_a_moved_main_reserves_nothing(press):
     fake, repo, _ = press
     with pytest.raises(ValueError, match="origin"):
         rp.publish(repo, "0.1.0", None, remote="github.com/o/other")

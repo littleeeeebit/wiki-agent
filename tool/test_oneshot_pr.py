@@ -22,6 +22,7 @@ from main import github_release as gh
 from main import oneshot, oneshot_build, oneshot_critique as critique, oneshot_device, oneshot_pr, oneshot_publish
 from main import oneshot_review, oneshot_spec, pr_text
 from main import release, specs
+from oneshot_fixtures import o, spec
 from test_github_release import FakeGitHub
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_critique import on_r3
@@ -32,14 +33,6 @@ from test_oneshot_spec import PROFILE, fenced, world  # noqa: F401 — `world` i
 from test_specs import SUMMARIZED, Remote
 
 README = "# 가계부\n\n오늘 쓴 돈을 적는다.\n\n## 설치\n\n`uv sync`\n\n## 실행\n\n`uv run python -m app`\n"
-
-
-def o() -> dict:
-    return specs.load("budget", oneshot.BRANCH)["oneshot"]
-
-
-def spec() -> dict:
-    return specs.load("budget", oneshot.BRANCH)
 
 
 @pytest.fixture

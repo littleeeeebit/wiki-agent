@@ -17,9 +17,61 @@ from agent import Event
 from main import loop, specs, sweep, verification, work
 from test_loop import (  # noqa: F401 -- shared fixtures and isolated Git/GitHub world
     ASK, CUT, Reviewer, Worker, allow, client, deny, git, no_machine_settings, pr_spec, template, waited, world,
-    looped, mapped, allowed_spec, round_of, FINAL,
+    looped, mapped, allowed_spec, round_of, final_of, FINAL, commit,
 )
+from test_main import _repo
 from workspace import remove
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_nonconflict_merge_failure_does_not_keep_automatic_retry_pending(world, manual):
+    spec = allowed_spec(world, "refused-merge", 7)
+    specs.validate("proj", spec["id"], final=final_of(world, spec))
+    spec = specs.load("proj", spec["id"])
+    attempts = []
+    real = world.hub
+    def refuse(args, cwd, timeout=60):
+        if args[:3] == ["gh", "pr", "merge"]:
+            attempts.append(args[3])
+            return subprocess.CompletedProcess(args, 1, "", "Repository policy refused merge")
+        return real(args, cwd, timeout)
+    with patch.object(specs, "sh", refuse):
+        if manual:
+            with pytest.raises(loop.HTTPException, match="머지하지 못했다") as refused:
+                loop.merge_spec(world.repo, spec, loop.Merge(head=spec["pr"]["head"]))
+            assert refused.value.status_code == 409 and "Repository policy refused merge" in refused.value.detail
+        else:
+            specs.update("proj", spec["id"], merge_request={"head": spec["pr"]["head"], "base": "main", "rev": 1, "pr": 7})
+            loop.requested_merge(world.repo, specs.load("proj", spec["id"]))
+    assert attempts == ["7"]
+    fresh = specs.load("proj", spec["id"])
+    assert fresh["state"] == "머지 가능" and not fresh["merge_request"]
+    if not manual:
+        assert "요청한 머지 중단" in fresh["fault"] and "Repository policy refused merge" in fresh["fault"]
+
+
+def test_review_file_opens_the_recorded_round_after_the_checkout_changes(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    head = commit(repo, "Answer.svelte", "first\nreviewed\n")
+    current = commit(repo, "Answer.svelte", "first\nchanged\n")
+    spec = {"pr": {"number": 27, "head": current}, "worktree": str(repo),
+            "rounds": [{"n": 1, "head": head}, {"n": 2, "head": current}]}
+    monkeypatch.setattr(loop, "mine", lambda sid: (repo, spec))
+    header = f"Round 1 · PR #27 · {head[:7]}"
+    def read(header=header, path="Answer.svelte", line=2):
+        return client().get("/api/specs/task/review/file", params={"header": header, "path": path, "line": line})
+    assert read().json() == {"path": "Answer.svelte", "line": 2, "start": 1, "total": 2,
+                             "lines": ["first", "reviewed"], "revision": head}
+    assert read(header.replace(head[:7], current[:7])).status_code == 404
+    assert read(header.replace("#27", "#28")).status_code == 404
+    assert read(path="../other.txt").status_code == 400
+    assert read(path="absent.ts").status_code == read(line=3).status_code == 404
+    commit(repo, "a%23b.svelte", "first\nREVIEWED\n")
+    literal_head = commit(repo, "a#b.svelte", "first\nOTHER FILE\n")
+    spec["rounds"].append({"n": 3, "head": literal_head})
+    literal_header = f"Round 3 · PR #27 · {literal_head[:7]}"
+    assert read(literal_header, "a%23b.svelte").json()["lines"][1] == "REVIEWED"
+    assert read(literal_header, "a#b.svelte").json()["lines"][1] == "OTHER FILE"
 
 
 @pytest.mark.parametrize("fails", [1, 2])
@@ -292,6 +344,169 @@ def test_final_preparation_trouble_stops_without_another_test_run_or_worker(worl
     assert result["state"] == "멈춤" and result["stopped"]["reason"] == loop.Why.PREPARATION.value
     assert result["validation"]["final"]["pending"] and not result["validation"]["final"]["ok"]
     assert calls == [["git --version"]] and not Worker.made
+
+
+def test_ci_wait_preserves_click_and_poll_resumes_merge(world, monkeypatch):
+    spec = pr_spec(world, "ci-wait", 7)
+    request = {"head": spec["pr"]["head"], "base": "main", "rev": spec["rev"], "pr": 7}
+    specs.update("proj", spec["id"], merge_request=request)
+    with patch.object(specs.verify, "verdict", return_value={
+            "ok": False, "pending": True, "reason": "timeout", "tail": "", "backend": "ci", "ci_retryable": True}):
+        stopped = looped(spec["id"])
+    assert stopped["stopped"]["reason"] == loop.Why.CI.value
+    assert stopped["merge_request"] == request and stopped["merge_progress"]["state"] == "waiting_review"
+    assert not loop.ci_due(stopped)
+    specs.update("proj", spec["id"], stopped={**stopped["stopped"], "retry_at": 0})
+    halt = threading.Event()
+    monkeypatch.setattr(loop, "POLL", .05)
+    monkeypatch.setattr(specs.verify, "verdict", lambda *a, **kw: {
+        "ok": True, "head": request["head"], "verification": {
+            "backend": "ci", "base_oid": specs.current_merge_base(Path(spec["worktree"]), "main", request["head"])},
+        "reason": "", "tail": ""})
+    monkeypatch.setattr(specs.verify, "confirm", lambda *a, **kw: None)
+    thread = threading.Thread(target=loop.poll, args=(halt,), daemon=True)
+    thread.start()
+    try:
+        waited(lambda: not loop._loops and specs.load("proj", spec["id"]).get("cleanup_complete"))
+        assert specs.load("proj", spec["id"])["state"] == "머지됨"
+    finally:
+        halt.set()
+        thread.join(30)
+
+
+@pytest.fixture
+def approved_ci(tmp_path, monkeypatch):
+    task = {"id": "t1", "repo": "proj", "state": "리뷰 R1", "history": [{"ts": 1.0}], "worktree": str(tmp_path),
+            "rounds": [{"n": 1, "verdict": "allow", "head": "h", "base": "main"}], "gate": {"head": "h"},
+            "pr": {"number": 7}, "merge_request": {"head": "h", "base": "main", "rev": 1, "pr": 7}}
+    monkeypatch.setattr(specs, "load", lambda *_: task)
+    monkeypatch.setattr(specs, "save", lambda *_: None)
+    monkeypatch.setattr(specs, "merge_progress", lambda *_: None)
+    monkeypatch.setattr(loop.errorlog, "record", lambda *a, **kw: None)
+    return task
+
+
+def test_ci_backoff_becomes_manual_at_limit(approved_ci, monkeypatch):
+    monkeypatch.setattr(loop, "time", SimpleNamespace(time=lambda: 100))
+    for minutes in (3, 5, 10, 15, 15, 15, 15, 15, None):
+        approved_ci["state"] = "리뷰 R1"
+        loop.stop(None, "proj", "t1", loop.Why.CI)
+        stopped = approved_ci["stopped"]
+        assert approved_ci["merge_request"] and not loop.ci_due(approved_ci)
+        if minutes:
+            assert stopped["retry_at"] == 100 + minutes * 60
+        else:
+            assert "retry_at" not in stopped and "한도" in stopped["detail"]
+
+
+def test_ci_retries_reset_before_merge_confirmation(approved_ci, tmp_path, monkeypatch):
+    approved_ci.update(rev=1, ci_retries=len(loop.CI_RETRY_MINUTES), validation={"final": {"ok": True}})
+    monkeypatch.setattr(loop, "merge_preview", lambda *_: {"ok": True})
+    monkeypatch.setattr(specs, "current_merge_base", lambda *_: "b")
+    monkeypatch.setattr(specs, "digest", lambda *_: "digest")
+    monkeypatch.setattr(specs, "required", lambda *_: "check")
+    monkeypatch.setattr(specs, "proven", lambda *_: "")
+    monkeypatch.setattr(loop.review_contract, "merge_problem", lambda *_: "")
+    monkeypatch.setattr(verification, "enabled", lambda *_: False)
+    monkeypatch.setattr(loop, "wait_hold", lambda *_: lambda: None)
+    monkeypatch.setattr(loop, "time", SimpleNamespace(time=lambda: 100))
+    loop.allowed(loop.Loop("proj", "t1"), approved_ci, tmp_path, tmp_path, None, 1, "h", "main")
+    assert approved_ci["state"] == "머지 가능" and approved_ci["ci_retries"] == 0
+    with pytest.raises(loop.Deferred):
+        loop.defer_ci(Path("proj"), approved_ci, specs.verify.TransientPending("timeout"))
+    assert approved_ci["ci_retries"] == 1 and approved_ci["stopped"]["retry_at"] == 280
+    assert approved_ci["merge_request"]["head"] == "h"
+
+
+def test_halt_cancels_scheduled_ci_resume(approved_ci, monkeypatch):
+    repo = Path("proj")
+    monkeypatch.setattr(loop, "mine", lambda _: (repo, approved_ci))
+    monkeypatch.setattr(specs, "view", lambda _, task: task)
+    loop.stop(None, "proj", "t1", loop.Why.CI)
+    approved_ci["stopped"]["retry_at"] = 0
+    assert loop.ci_due(approved_ci)
+    stopped = loop.halt("t1")
+    assert stopped["stopped"]["reason"] == loop.Why.PERSON.value
+    assert not loop.ci_due(stopped) and not stopped["merge_request"]
+
+
+@pytest.mark.parametrize("read,error", [("pr_head", RuntimeError("proxyconnect tcp: refused")),
+                                        ("merge_preview", ValueError("HTTP 503")),
+                                        ("merge_preview", subprocess.TimeoutExpired("git fetch", 120))])
+def test_remote_failure_on_ci_resume_keeps_merge(approved_ci, tmp_path, monkeypatch, read, error):
+    approved_ci["ci_retries"] = 1
+    monkeypatch.setattr(loop.channels, "repo_for", lambda _: tmp_path)
+    monkeypatch.setattr(loop, "worktrees", lambda *a, **kw: [{"path": tmp_path.resolve()}])
+    monkeypatch.setattr(loop, "shipped", lambda *_: True)
+    monkeypatch.setattr(loop, "pr_head", lambda *_: ("h", "main"))
+    with patch.object(loop, read, side_effect=error):
+        assert not loop.step(loop.Loop("proj", "t1"))
+    assert approved_ci["stopped"]["reason"] == loop.Why.CI.value
+    assert approved_ci["ci_retries"] == 2 and approved_ci["merge_request"]["head"] == "h"
+
+
+@pytest.mark.parametrize("stage", ["pr_head", "merge_preview", "confirm", "refused"])
+def test_queued_merge_defers_only_transient_reads(approved_ci, monkeypatch, stage):
+    from fastapi import HTTPException
+
+    approved_ci.update(state="머지 가능", rev=1, validation={"final": {"verification": {"backend": "ci"}}})
+    monkeypatch.setattr(specs, "current_merge_base", lambda *_: "b")
+    monkeypatch.setattr(specs, "proven", lambda *_: "")
+    monkeypatch.setattr(specs, "required", lambda *_: "check")
+    monkeypatch.setattr(specs, "local_required", lambda *_: "check")
+    monkeypatch.setattr(specs, "digest", lambda *_: "digest")
+    monkeypatch.setattr(loop.review_contract, "merge_problem", lambda *_: "")
+    monkeypatch.setattr(loop, "pr_head", lambda *_: ("h", "main"))
+    monkeypatch.setattr(loop, "merge_preview", lambda *_: {"ok": True})
+    monkeypatch.setattr(loop, "hold", lambda *a, **kw: lambda: None)
+    if stage in ("confirm", "refused"):
+        target, name = specs.verify, "confirm"
+        error = specs.verify.Pending("HTTP 401") if stage == "refused" else specs.verify.TransientPending("timeout")
+    else:
+        target, name, error = loop, stage, RuntimeError("HTTP 502")
+    with patch.object(target, name, side_effect=error), pytest.raises(HTTPException) as caught:
+        loop._merge_spec(Path("proj"), approved_ci, loop.Merge(head="h"), prepare=False)
+    if stage == "refused":
+        assert not isinstance(caught.value, loop.Deferred) and approved_ci["state"] == "머지 가능"
+    else:
+        assert isinstance(caught.value, loop.Deferred) and approved_ci["merge_request"]
+        assert approved_ci["stopped"]["reason"] == loop.Why.CI.value
+
+
+def test_permanent_hosted_pending_does_not_auto_resume(approved_ci, tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "merge_preview", lambda *_: {"ok": True})
+    monkeypatch.setattr(specs, "current_merge_base", lambda *_: "b")
+    monkeypatch.setattr(specs, "digest", lambda *_: "digest")
+    monkeypatch.setattr(specs, "required", lambda *_: "check")
+    monkeypatch.setattr(loop, "finalized", lambda *_: {
+        "ok": False, "pending": True, "backend": "ci", "reason": "HTTP 422", "ci_retryable": False})
+    loop.allowed(loop.Loop("proj", "t1"), approved_ci, tmp_path, tmp_path, None, 1, "h", "main")
+    assert approved_ci["stopped"]["reason"] == loop.Why.PREPARATION.value
+    assert "retry_at" not in approved_ci["stopped"] and not approved_ci["merge_request"]
+
+
+def test_cleanup_poll_backs_off_and_accepts_a_removed_tree(tmp_path, monkeypatch):
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    spec = {"state": "머지됨", "id": "done", "history": [{"ts": 1}], "merge": {"base": "main"}}
+    monkeypatch.setattr(specs, "SPECS", tmp_path)
+    monkeypatch.setattr(loop.channels, "repo_for", lambda _: repo)
+    monkeypatch.setattr(specs, "listing", lambda _: [spec])
+    times = iter([0, 60, 120, 359, 360, None])
+    calls = []
+    monkeypatch.setattr(loop, "finish", lambda *_: calls.append(now))
+    monkeypatch.setattr(loop, "time", SimpleNamespace(monotonic=lambda: now))
+
+    def wait(_):
+        nonlocal now
+        now = next(times)
+        return now is None
+
+    now = 0
+    loop.poll(SimpleNamespace(wait=wait, is_set=lambda: False))
+    assert calls == [0, 60, 360]
+    monkeypatch.setattr(specs, "sh", lambda *_: SimpleNamespace(returncode=0, stdout=f"worktree {repo}\0"))
+    assert "이미 없다" in loop.cleared(repo, tmp_path / "gone")
 
 
 class Hangs:

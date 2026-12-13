@@ -1,17 +1,26 @@
 """One final verification owner: hosted CI when available, otherwise bounded local work."""
 
 import argparse
+from base64 import b64encode
 from contextlib import ExitStack, contextmanager
+from email.utils import parsedate_to_datetime
 import hashlib
+import http.client
 import json
+import math
 import os
 from pathlib import Path
+import random
 import re
+import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import tomllib
+from urllib.parse import unquote, urlsplit
+from urllib.request import getproxies, proxy_bypass
 
 
 POLICY = "verification.toml"
@@ -21,10 +30,16 @@ POLICY = "verification.toml"
 HARVESTED = (".wiki/decisions/", ".wiki/memory/")
 # Only a ceiling: a stuck local run is cut when its output stops growing (`runtime.IDLE_SECONDS`).
 FINAL_SECONDS = 2 * 60 * 60
+CI_TRANSPORT_GRACE_SECONDS = 15 * 60
+CI_DISPATCH_CONFIRM_SECONDS = 180
 
 
 class Pending(RuntimeError):
     """Preparation or interrupted work needs attention, not an implementation repair."""
+
+
+class TransientPending(Pending):
+    """Hosted work can be checked again without a new user decision."""
 
 
 class Failure(RuntimeError):
@@ -104,10 +119,27 @@ def cached_round(spec, chosen, current, clean):
 
 
 def run(args, repo):
-    done = subprocess.run(args, cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-    if done.returncode:
-        raise RuntimeError((done.stderr or done.stdout).strip() or f"{args[0]} exited {done.returncode}")
-    return done.stdout.strip()
+    remote = args[1] in ("fetch", "ls-remote")
+    env = None
+    if args[:3] == ["gh", "auth", "token"]:
+        # Ask the credential store even when the inherited token expired.
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    for attempt in range(3):
+        try:
+            done = subprocess.run(args, cwd=repo, capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=120 if remote else 60, env=env)
+        except subprocess.TimeoutExpired:
+            if not remote or attempt == 2:
+                raise
+        else:
+            if not done.returncode:
+                return done.stdout.strip()
+            error = (done.stderr or done.stdout).strip() or f"{args[0]} exited {done.returncode}"
+            if not remote or not transport(error):
+                raise RuntimeError(error)
+            if attempt == 2:
+                raise Transient(error)
+        time.sleep(2 ** attempt)
 
 
 @contextmanager
@@ -171,51 +203,235 @@ def dispatchable(path):
     return "workflow_dispatch" in (triggers(path) or ())
 
 
-def backend(repo, cfg):
+def backend(repo, cfg, *, halt=None, deadline=None):
     """Discover once before work starts. Private or unconfigured repositories never dispatch CI."""
     if cfg is None or cfg["mode"] == "local" or not cfg.get("workflow"):
         return "local"
     try:
-        info = json.loads(run(["gh", "repo", "view", "--json", "visibility,nameWithOwner"], repo))
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+        info = discover(repo, "repo", "view", "--json", "visibility,nameWithOwner", halt=halt, deadline=deadline)
+    except FileNotFoundError:
         return "local"
-    if not isinstance(info, dict) or info.get("visibility") != "PUBLIC":
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        if not isinstance(exc, TRANSIENT) and re.search(
+                r"not a git repository|none of the git remotes|no git remotes|could not resolve to a repository|HTTP 404\b",
+                str(exc), re.I):
+            return "local"
+        error = TransientPending if isinstance(exc, TRANSIENT) else Pending
+        raise error(f"CI 저장소 조회 실패 — {exc}") from exc
+    if not isinstance(info, dict) or info.get("visibility") not in ("PUBLIC", "PRIVATE", "INTERNAL"):
+        raise Pending("CI 저장소 응답의 형식이 올바르지 않습니다")
+    if info["visibility"] != "PUBLIC":
         return "local"
     try:
-        workflow = json.loads(run(["gh", "api", f"repos/{info['nameWithOwner']}/actions/workflows/{cfg['workflow']}"], repo))
-        if not isinstance(workflow, dict):
+        workflow = discover(repo, "api", f"repos/{info['nameWithOwner']}/actions/workflows/{cfg['workflow']}",
+                            halt=halt, deadline=deadline)
+        if not isinstance(workflow, dict) or not isinstance(workflow.get("state"), str):
             raise Pending("CI 설정 응답의 형식이 올바르지 않습니다")
-        if workflow.get("state") != "active":
+        if workflow["state"] != "active":
             return "local"
+        if type(workflow.get("id")) is not int or not isinstance(workflow.get("path"), str):
+            raise Pending("CI 워크플로 ID가 없습니다")
+        cfg.update(owner=info["nameWithOwner"], workflow_id=workflow["id"])
         return "ci" if dispatchable(Path(repo) / str(workflow.get("path") or "")) else "local"
+    except TRANSIENT as exc:
+        raise TransientPending(f"CI 설정 조회가 중단됐습니다. 로컬 전체 검사는 시작하지 않습니다 — {exc}") from exc
     except RuntimeError as exc:
-        if re.search(r"\b404\b", str(exc)):
+        if re.search(r"\bHTTP 404\b", str(exc)):
             return "local"
         raise Pending(f"공개 저장소의 CI 설정을 확인하지 못했습니다. 로컬 전체 검사는 시작하지 않습니다 — {exc}") from exc
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         raise Pending("CI 설정 조회가 중단됐습니다. 로컬 전체 검사는 시작하지 않습니다") from exc
 
 
-def latest(repo, workflow, head, base_oid):
-    rows = json.loads(run(["gh", "run", "list", "--workflow", workflow, "--commit", head,
-                           "--limit", "100", "--json",
-                           "databaseId,headSha,displayTitle,status,conclusion,url,attempt"], repo))
-    fields = {"databaseId", "headSha", "displayTitle", "status", "conclusion", "url", "attempt"}
-    if not isinstance(rows, list) or any(not isinstance(r, dict) or not fields <= r.keys() for r in rows):
+class Refused(RuntimeError):
+    """A definitive client error, so a dispatch receipt can be retired."""
+
+
+class Transient(RuntimeError):
+    def __init__(self, message, delay=0):
+        super().__init__(message)
+        self.delay = delay
+
+
+TRANSIENT = (Transient, TimeoutError, ConnectionError, socket.gaierror, subprocess.TimeoutExpired)
+
+
+def discover(repo, *args, halt=None, deadline=None):
+    return json.loads(read_ci(lambda: gh_read(repo, *args), False,
+                              time.monotonic() + 180 if deadline is None else deadline, halt or threading.Event()))
+
+
+def transport(error):
+    return isinstance(error, TRANSIENT) or bool(re.search(
+        r"proxyconnect|timed? ?out|deadline exceeded|connection|failed to connect|could not resolve (host|proxy)|"
+        r"no such host|network (is unreachable|unavailable)|temporary failure|unexpected EOF|TLS handshake|"
+        r"(?:HTTP(?:/\S+)? |returned error: )(?:429|5\d\d)\b", str(error), re.I))
+
+
+def gh_read(repo, *args):
+    try:
+        return run(["gh", *args], repo)
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        if transport(exc):
+            raise Transient(str(exc)) from exc
+        raise
+
+
+def retry_delay(headers):
+    try:
+        value = (headers.get("Retry-After") or "").strip()
+        if not value:
+            delay = float(headers.get("X-RateLimit-Reset", 0)) - time.time()
+        elif re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+            delay = float(value)
+        else:
+            delay = parsedate_to_datetime(value).timestamp() - time.time()
+        return max(0.0, delay) if math.isfinite(delay) else 0.0
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0.0
+
+
+def repository(repo):
+    try:
+        remote = run(["git", "remote", "get-url", "origin"], repo)
+    except RuntimeError:
+        remote = ""
+    found = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://(?:git@)?github\.com(?::22)?/)"
+                         r"([\w.-]+/[\w.-]+?)(?:\.git)?/?", remote, re.I)
+    if found:
+        return found[1]
+    return json.loads(gh_read(repo, "repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
+
+
+def connection():
+    host = "api.github.com"
+    proxies = getproxies()
+    proxy = None if proxy_bypass(host) else proxies.get("https") or proxies.get("all") or proxies.get("http")
+    context = ssl.create_default_context()
+    if not proxy:
+        return http.client.HTTPSConnection(host, timeout=60, context=context)
+    address = urlsplit(proxy if "://" in proxy else "http://" + proxy)
+    if address.scheme != "http" or not address.hostname:
+        raise Pending("GitHub CI 연결에는 HTTP CONNECT 프록시만 지원합니다")
+    headers = {}
+    if address.username is not None:
+        auth = f"{unquote(address.username)}:{unquote(address.password or '')}"
+        headers["Proxy-Authorization"] = "Basic " + b64encode(auth.encode()).decode("ascii")
+    client = http.client.HTTPSConnection(address.hostname, address.port or 80, timeout=60, context=context)
+    client.set_tunnel(host, 443, headers=headers)
+    return client
+
+
+class Actions:
+    def __init__(self, repo, cfg):
+        self.repo = repo
+        self.cfg = cfg
+        self.token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+        self.cached = {}
+        self.bases = {}
+        self.client = None
+
+    def close(self):
+        if self.client:
+            self.client.close()
+            self.client = None
+
+    def exchange(self, url, headers, body):
+        # A stale keep-alive socket can be replaced immediately for reads only.
+        for attempt in range(2):
+            reused = self.client is not None
+            if not reused:
+                self.client = connection()
+            try:
+                self.client.request("GET" if body is None else "POST", url, body=body, headers=headers)
+                response = self.client.getresponse()
+                return response, response.read()
+            except (http.client.HTTPException, OSError) as exc:
+                self.close()
+                if reused and body is None and not attempt and isinstance(exc, http.client.BadStatusLine):
+                    continue
+                raise Transient(str(exc)) from exc
+
+    def request(self, path, payload=None):
+        if "owner" not in self.cfg:
+            self.cfg["owner"] = repository(self.repo)
+        url = f"/repos/{self.cfg['owner']}/actions/{path}"
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "wiki-agent"}
+        body = None
+        if payload is None and path in self.cached:
+            headers["If-None-Match"] = self.cached[path][0]
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload).encode()
+        for attempt in range(2):
+            if not self.token:
+                self.token = gh_read(self.repo, "auth", "token")
+            headers["Authorization"] = f"Bearer {self.token}"
+            response, data = self.exchange(url, headers, body)
+            status = response.status
+            if status != 401 or attempt:
+                break
+            try:
+                refreshed = gh_read(self.repo, "auth", "token")
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                break
+            if not refreshed or refreshed == self.token:
+                break
+            self.token = refreshed
+        if status == 304 and payload is None and path in self.cached:
+            return self.cached[path][1]
+        if payload is not None and 400 <= status < 500:
+            raise Refused(f"HTTP {status}")
+        if status == 429 or status == 403 and ("Retry-After" in response.headers or
+                response.headers.get("X-RateLimit-Remaining") == "0"):
+            raise Transient(f"HTTP {status}", retry_delay(response.headers))
+        if status in (500, 502, 503, 504):
+            raise Transient(f"HTTP {status}")
+        if 400 <= status < 500:
+            raise Refused(f"HTTP {status}")
+        if not 200 <= status < 300:
+            raise RuntimeError(f"HTTP {status}")
+        if payload is not None:
+            return
+        value = json.loads(data)
+        if not isinstance(value, dict):
+            raise Pending("CI 응답의 형식이 올바르지 않습니다")
+        if "etag" in response.headers:
+            self.cached[path] = response.headers["etag"], value
+        else:
+            self.cached.pop(path, None)
+        return value
+
+    def workflow(self):
+        return f"workflows/{self.cfg.get('workflow_id', self.cfg['workflow'])}"
+
+
+def latest(repo, api, head, base_oid):
+    result = api.request(f"{api.workflow()}/runs?head_sha={head}&per_page=100&exclude_pull_requests=true")
+    rows = result.get("workflow_runs")
+    fields = {"id", "head_sha", "display_title", "status", "conclusion", "html_url", "run_attempt"}
+    if not isinstance(rows, list) or any(not isinstance(r, dict) or not fields <= r.keys()
+            or type(r["id"]) is not int or type(r["run_attempt"]) is not int
+            or r["id"] <= 0 or r["run_attempt"] <= 0
+            or not all(isinstance(r[k], str) for k in ("display_title", "head_sha", "status", "html_url"))
+            for r in rows):
         raise Pending("CI 실행 목록 응답의 형식이 올바르지 않습니다")
     matches = []
     for row in rows:
-        title = re.fullmatch(rf"Final {re.escape(head)} ([0-9a-f]{{40}})", row["displayTitle"])
-        if row["headSha"] != head or not title:
+        title = re.fullmatch(rf"Final {re.escape(head)} ([0-9a-f]{{40}})", row["display_title"])
+        if row["head_sha"] != head or not title:
             continue
         declared = title[1]
-        # A first-install label names the base tip; normalize it to the same merge base as dispatch.
-        try:
-            actual = base_oid if declared == base_oid else run(["git", "merge-base", head, declared], repo)
-        except RuntimeError:
-            continue  # An invalid request's title is not evidence against other valid runs.
-        if actual == base_oid:
-            matches.append(row)
+        # First-install runs name the base tip. Resolve each distinct tip only once per session.
+        if declared != base_oid and declared not in api.bases:
+            try:
+                api.bases[declared] = run(["git", "merge-base", head, declared], repo)
+            except RuntimeError:
+                api.bases[declared] = None
+        if declared == base_oid or api.bases[declared] == base_oid:
+            matches.append({"databaseId": row["id"], "headSha": head, "displayTitle": row["display_title"],
+                            "status": row["status"], "conclusion": row["conclusion"], "url": row["html_url"],
+                            "attempt": row["run_attempt"]})
     return max(matches, key=lambda r: r["databaseId"], default=None)
 
 
@@ -225,28 +441,40 @@ def saved(path, value):
     temporary.replace(path)
 
 
-def attested(repo, cfg, row, head, base_oid):
-    view = json.loads(run(["gh", "run", "view", str(row["databaseId"]), "--json",
-                           "attempt,headSha,jobs,status,conclusion"], repo))
-    if not isinstance(view, dict):
-        raise Pending("CI 검사 응답의 형식이 올바르지 않습니다")
-    jobs = view.get("jobs") or []
-    if (view.get("headSha"), view.get("attempt"), view.get("status"), view.get("conclusion")) != (
-        head, row["attempt"], "completed", "success"
-    ) or not isinstance(jobs, list) or not jobs or any(not isinstance(j, dict) or j.get("conclusion") != "success"
-                                                    or j.get("status") != "completed" for j in jobs):
+def attested(api, cfg, row, head, base_oid):
+    path = f"runs/{row['databaseId']}"
+    view = api.request(path)
+    jobs = []
+    page = 1
+    while True:
+        batch = api.request(f"{path}/jobs?per_page=100&page={page}")
+        items = batch.get("jobs")
+        total = batch.get("total_count")
+        if not isinstance(items, list) or type(total) is not int or total < 0:
+            raise Pending("CI 검사 응답의 형식이 올바르지 않습니다")
+        jobs.extend(items)
+        if len(jobs) >= total or len(items) != 100:
+            break
+        page += 1
+    if (view.get("id"), view.get("head_sha"), view.get("run_attempt"), view.get("status"), view.get("conclusion")) != (
+        row["databaseId"], head, row["attempt"], "completed", "success"
+    ) or type(view.get("run_attempt")) is not int or len(jobs) != total or not jobs or any(
+            not isinstance(j, dict) or j.get("conclusion") != "success" or j.get("status") != "completed"
+            or j.get("run_attempt", row["attempt"]) != row["attempt"] for j in jobs):
         raise Pending("CI의 실제 검사 완료 증거가 없습니다. 건너뛴 검사나 변경된 실행은 통과로 처리하지 않습니다")
     return {"head": head, "base_oid": base_oid, "backend": "ci", "run_id": row["databaseId"],
             "attempt": row["attempt"], "url": row["url"], "workflow": cfg["workflow"]}
 
 
-def ci_result(repo, cfg, head, base_oid, record, receipt, dispatch, deadline, halt):
+@contextmanager
+def ci_errors():
     try:
-        return _ci_result(repo, cfg, head, base_oid, record, receipt, dispatch, deadline, halt)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        yield
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         if isinstance(exc, (Failure, Pending)):
             raise
-        raise Pending(f"CI 통신이 중단됐습니다. 로컬로 전환하지 않습니다 — {exc}") from exc
+        error = TransientPending if isinstance(exc, TRANSIENT) else Pending
+        raise error(f"CI 통신이 중단됐습니다. 로컬로 전환하지 않습니다 — {exc}") from exc
 
 
 def requested(common, head, base_oid):
@@ -263,46 +491,85 @@ def requested(common, head, base_oid):
     return False
 
 
-def _ci_result(repo, cfg, head, base_oid, record, receipt, dispatch, deadline, halt):
-    try:
-        row = latest(repo, cfg["workflow"], head, base_oid)
-    except RuntimeError as exc:
-        raise Pending(f"CI 결과 조회 실패 — {exc}") from exc
+def read_ci(read, dispatch, deadline, halt):
+    started = time.monotonic()
+    limit = min(deadline, started + CI_TRANSPORT_GRACE_SECONDS)
+    attempt = 0
+    while not halt.is_set() and time.monotonic() < deadline:
+        try:
+            return read()
+        except TRANSIENT as exc:
+            attempt += 1
+            remaining = limit - time.monotonic()
+            if remaining <= 0 or not dispatch and attempt >= 3:
+                raise
+            delay = min(60, (5 if dispatch else 1) * 2 ** min(attempt - 1, 4) + random.random())
+            delay = max(delay, getattr(exc, "delay", 0))
+            if delay >= remaining or not dispatch and delay > 10:
+                raise
+            print(f"CI 통신 지연 · {exc} · {delay:.0f}초 후 다시 확인", flush=True)
+            if halt.wait(delay) or time.monotonic() >= limit:
+                raise
+    raise TransientPending("CI 대기가 중단됐습니다")
+
+
+def submit(repo, api, head, base_oid, record, receipt, halt, deadline):
+    with locked(receipt.parent / f"wiki-verification-{head}-{base_oid}.lock"):
+        if record.get("requested") or requested(receipt.parent, head, base_oid):
+            raise Pending("CI 요청이 이미 기록돼 있습니다. GitHub에서 기존 요청을 확인하세요")
+        branch = run(["git", "symbolic-ref", "--short", "HEAD"], repo)
+        remote = run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], repo).split()
+        if not remote or remote[0] != head:
+            raise RuntimeError("현재 커밋을 task 브랜치에 게시한 뒤 CI를 요청하세요")
+        if halt.is_set() or time.monotonic() >= deadline:
+            raise Pending("CI 요청 전에 중단됐습니다")
+        record["requested"] = time.time()
+        saved(receipt, record)
+        try:
+            api.request(f"{api.workflow()}/dispatches", {"ref": branch, "inputs": {"head": head, "base_oid": base_oid}})
+        except Refused:
+            receipt.unlink(missing_ok=True)
+            raise
+
+
+def ci_result(repo, api, head, base_oid, record, receipt, dispatch, deadline, halt):
+    def lookup():
+        return latest(repo, api, head, base_oid)
+
+    row = read_ci(lookup, dispatch, deadline, halt)
+    uncertain = None
     if row is None:
         if not dispatch:
             raise Pending("현재 커밋·base의 CI 결과가 없습니다")
-        # Receipts with different signatures can still target the same CI request.
-        with locked(receipt.parent / f"wiki-verification-{head}-{base_oid}.lock"):
-            if record.get("requested") or requested(receipt.parent, head, base_oid):
-                raise Pending("CI 요청이 이미 기록돼 있습니다. GitHub에서 기존 요청을 확인하세요")
-            branch = run(["git", "symbolic-ref", "--short", "HEAD"], repo)
-            remote = run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], repo).split()
-            if not remote or remote[0] != head:
-                raise RuntimeError("현재 커밋을 task 브랜치에 게시한 뒤 CI를 요청하세요")
-            # Persist before sending: an ambiguous timeout cannot safely submit again.
-            record["requested"] = time.time()
-            saved(receipt, record)
-            try:
-                run(["gh", "workflow", "run", cfg["workflow"], "--ref", branch,
-                     "-f", f"head={head}", "-f", f"base_oid={base_oid}"], repo)
-            except RuntimeError as exc:
-                # GitHub's own status is the first one gh names; refused, no request exists and the next try decides afresh.
-                if (status := re.search(r"\bHTTP (\d{3})\b", str(exc))) and status[1].startswith("4"):
-                    receipt.unlink(missing_ok=True)
+        try:
+            submit(repo, api, head, base_oid, record, receipt, halt, deadline)
+        except TRANSIENT as exc:
+            if "requested" not in record:
                 raise
+            uncertain = exc
+            print(f"CI 요청 응답 지연 · 재전송 없이 실행 확인 · {exc}", flush=True)
+    confirm_by = min(deadline, time.monotonic() + CI_DISPATCH_CONFIRM_SECONDS)
+    interval = 15
     while time.monotonic() < deadline and not halt.is_set():
-        row = latest(repo, cfg["workflow"], head, base_oid)
         if row:
+            uncertain = None
             print(f"CI · {row['status']} · {row.get('conclusion') or '진행 중'} · {row['url']}", flush=True)
             if row["status"] == "completed":
                 if row["conclusion"] != "success":
                     error = Failure if row["conclusion"] == "failure" else Pending
                     raise error(f"CI {row['conclusion']} — {row['url']} — 자동 재실행하지 않습니다")
-                return attested(repo, cfg, row, head, base_oid)
+                return read_ci(lambda: attested(api, api.cfg, row, head, base_oid), dispatch, deadline, halt)
         if not dispatch:
-            raise Pending("CI가 아직 완료되지 않았습니다")
-        halt.wait(min(10, max(0, deadline - time.monotonic())))
-    raise Pending("CI 대기가 중단됐습니다. 기존 실행은 유지하며 로컬 전체 검사는 시작하지 않습니다")
+            raise TransientPending("CI가 아직 완료되지 않았습니다")
+        until = confirm_by if uncertain else deadline
+        remaining = until - time.monotonic()
+        if remaining <= 0 or halt.wait(min(interval if row else 5, remaining)) or time.monotonic() >= until:
+            break
+        interval = min(30, interval + 5) if row else 15
+        row = read_ci(lookup, dispatch, until, halt)
+    if uncertain:
+        raise uncertain
+    raise TransientPending("CI 대기가 중단됐습니다. 기존 실행은 유지하며 로컬 전체 검사는 시작하지 않습니다")
 
 
 def local_result(repo, command, record, receipt, dispatch, deadline, halt, judge):
@@ -386,7 +653,14 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
         local_command = " && ".join(filter(None, [gate, debt.command(base)])) if gate else ""
     halt = halt or threading.Event()
     deadline = time.monotonic() + seconds
-    head, base_oid, records = identity(repo, base)
+    try:
+        head, base_oid, records = identity(repo, base)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        if local_only or not cfg or cfg["mode"] == "local" or not cfg["workflow"] or not transport(exc):
+            raise
+        if noted:
+            noted("ci")
+        raise TransientPending(str(exc)) from exc
     common = Path(run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], repo))
     inputs = environment_digest(project, Path(repo), local_command,
                                 ("requirements*.txt", "pyproject.toml", "pytest.ini", "web/package-lock.json"))
@@ -395,9 +669,16 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
     receipt = common / f"wiki-verification-{head}-{base_oid}-{signature}.json"
     with locked(receipt.with_suffix(".lock")), ExitStack() as locks:
         record = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else \
-            carried(repo, common, head, base_oid, signature) or {
-            "head": head, "base_oid": base_oid, "environment_digest": signature,
-            "backend": "local" if local_only else backend(repo, cfg)}
+            carried(repo, common, head, base_oid, signature)
+        if record is None and not receipt.is_file():
+            try:
+                owner = "local" if local_only else backend(repo, cfg, halt=halt, deadline=deadline)
+            except Pending:
+                if noted:
+                    noted("ci")
+                raise
+            record = {"head": head, "base_oid": base_oid, "environment_digest": signature,
+                      "backend": owner, **{k: cfg[k] for k in ("owner", "workflow_id") if cfg and k in cfg}}
         if not isinstance(record, dict) or (record.get("head"), record.get("base_oid"), record.get("environment_digest")) != (
             head, base_oid, signature
         ) or record.get("backend") not in ("ci", "local"):
@@ -405,11 +686,18 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
         # A request recorded for a workflow whose file names no dispatch trigger was refused by GitHub, so none
         # waits there; receipts written before `backend` read the trigger stopped at "already requested" for good.
         # Only the file read says so, never a failed lookup; the mark stays, so the same head never sends again.
+        if record["backend"] == "ci":
+            if noted:
+                noted("ci")
+            cfg.update({k: record[k] for k in ("owner", "workflow_id") if k in record})
+            api = Actions(repo, cfg)
+            locks.callback(api.close)
         events = triggers(Path(repo) / ".github" / "workflows" / cfg["workflow"]) if record["backend"] == "ci" else None
-        if dispatch and not local_only and record.get("requested") and events is not None \
-                and "workflow_dispatch" not in events and latest(repo, cfg["workflow"], head, base_oid) is None:
-            record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local",
-                      "requested": record["requested"]}
+        if dispatch and not local_only and record.get("requested") and events is not None and "workflow_dispatch" not in events:
+            with ci_errors():
+                if read_ci(lambda: latest(repo, api, head, base_oid), dispatch, deadline, halt) is None:
+                    record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local",
+                              "requested": record["requested"]}
         if record["backend"] == "local":
             locks.enter_context(locked(common / "wiki-verification.lock"))
         # A run cut short — over its time, stopped, or left `running` by a dead
@@ -428,12 +716,13 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
                       **({"requested": record["requested"]} if record.get("requested") else {})}
         if halt.is_set() or time.monotonic() >= deadline:
             raise Pending("최종 검사 시작 전에 중단됐습니다")
-        if noted:
-            noted(record["backend"])
+        if noted and record["backend"] == "local":
+            noted("local")
         if dispatch:
             saved(receipt, record)
         if record["backend"] == "ci":
-            proof = ci_result(repo, cfg, head, base_oid, record, receipt, dispatch, deadline, halt)
+            with ci_errors():
+                proof = ci_result(repo, api, head, base_oid, record, receipt, dispatch, deadline, halt)
         else:
             proof = local_result(repo, local_command, record, receipt, dispatch, deadline, halt, judge)
         if not isinstance(proof, dict) or (proof.get("head"), proof.get("base_oid"), proof.get("backend")) != (
@@ -443,7 +732,9 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
         try:
             if identity(repo, base) != (head, base_oid, records):
                 raise Pending("검증 대기 중 커밋·base·결정 기록이 바뀌었습니다")
-        except (RuntimeError, OSError, subprocess.SubprocessError):
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            if record["backend"] == "ci" and not isinstance(exc, Pending) and transport(exc):
+                raise TransientPending(str(exc)) from exc
             if dispatch and record["backend"] == "local":
                 record.update(status="incomplete", reason="검증 뒤 커밋·base를 확인하지 못했습니다")
                 record.pop("proof", None)
@@ -454,14 +745,22 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
 
 def verdict(project, repo, base, command, halt, noted=None, local_only=False, retry_reason="", again=()):
     started = time.monotonic()
+    backend_name = None
+
+    def observe(name):
+        nonlocal backend_name
+        backend_name = name
+        if noted:
+            noted(name)
+
     try:
-        proof = final(repo, base, project=project, local_command=command, halt=halt, noted=noted,
+        proof = final(repo, base, project=project, local_command=command, halt=halt, noted=observe,
                       local_only=local_only, retry_reason=retry_reason, again=again)
         result = {"ok": True, "head": proof["head"], "code": 0, "reason": "", "verification": proof,
                   "tail": "VERIFY_PROOF " + json.dumps(proof)}
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         result = {"ok": False, "head": "", "code": 1, "reason": str(exc), "tail": str(exc),
-                  "pending": not isinstance(exc, Failure)}
+                  "pending": not isinstance(exc, Failure), "backend": backend_name, "ci_retryable": isinstance(exc, TransientPending)}
     return {**result, "elapsed_seconds": round(time.monotonic() - started, 3)}
 
 

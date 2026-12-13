@@ -101,7 +101,7 @@ def test_the_server_lists_both_form_points_with_operations_baseline_and_provisio
     assert decisions.ACTIVATED == frozenset(), "the active path stays off in this change"
 
 
-def test_an_unregistered_form_is_refused_and_an_unoffered_answer_never_runs(jev, tmp_path):
+def test_an_unregistered_form_is_refused_and_an_unoffered_answer_never_runs(jev):
     with pytest.raises(ValueError, match="unregistered form"):
         decisions.choose_form("pr.form", {}, "chore", log=("r", "s"), occasion="o", cfg=cfg("active"))
     jev(lambda state, options: "chore")   # an answer outside the forms offered

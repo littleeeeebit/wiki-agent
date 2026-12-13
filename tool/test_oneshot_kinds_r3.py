@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from main import oneshot_brief as brief, oneshot_build, oneshot_critique as critique, oneshot_pr, oneshot_spec
+from oneshot_fixtures import shot
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_critique import LOW, o
 from test_oneshot_kinds_critique import kinds, look  # noqa: F401 — `kinds` is a fixture
@@ -23,10 +24,6 @@ DROID_LEFT = {**LOW, "route": "S1", "viewport": "phone", "what": "단추 그림�
 PHONE = {"status": "passed", "round": 1, "model": "SM-G991N", "size": {"width": 1080, "height": 2400, "dpi": 420},
          "timing": {"frames": 120, "janky": 2, "janky_percent": 1.6, "p50_ms": 8, "p90_ms": 12, "p99_ms": 20},
          "memory_kb": 81920, "findings": []}
-
-
-def shot(n, name):
-    return f"/look/{n}/{name}"
 
 
 def phone_shot(n, name):

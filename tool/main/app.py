@@ -170,6 +170,7 @@ def ended_first(server) -> None:
 
 app = FastAPI(title="wiki-agent", lifespan=lifespan)
 app.include_router(query.router)
+app.include_router(query.chat_attachments.router)
 app.include_router(architecture.router)
 app.include_router(suite.router)
 app.include_router(work.router)

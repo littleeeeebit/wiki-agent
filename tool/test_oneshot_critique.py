@@ -14,6 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import oneshot, oneshot_brief as brief, oneshot_build, oneshot_critique as critique, oneshot_spec, specs
+from oneshot_fixtures import o
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_front_build import FEATURES, FREQUENCY, FRONT
 from test_oneshot_review import git
@@ -24,10 +25,6 @@ HIGH = {"severity": "high", "route": "/", "viewport": "desktop", "state": "full"
         "fix": "합계를 맨 위에 크게 둔다"}
 LOW = {**HIGH, "severity": "low", "what": "여백이 좁다", "fix": "여백을 16px 로"}
 SHOT_WITH = {"budget": (1, {"key-9f2": "[N1]"})}   # what round 1's web app carried, as its look recorded it
-
-
-def o() -> dict:
-    return specs.load("budget", oneshot.BRANCH)["oneshot"]
 
 
 def on_r3(**fields) -> critique.Decisions:

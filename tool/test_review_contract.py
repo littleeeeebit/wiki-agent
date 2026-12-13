@@ -15,9 +15,22 @@ import pytest
 import refactor_profile
 from main import knowledge, loop, refactor, review_contract as contract, specs, verification
 from test_loop import (  # noqa: F401 — shared temporary Git/GitHub fixtures
-    Reviewer, Worker, client, commit, git, looped, no_machine_settings, order, pr_spec, template, world,
+    Reviewer, Worker, commit, git, looped, no_machine_settings, order, pr_spec, template, world,
 )
 from test_local_verification import cloud_spec, cloud_world, git_world  # noqa: F401 — local API fixtures
+
+
+DECLARATIONS = [{"flows": ["health"]}, {"evidence": ["api"]}, {"evidence": ["browser"]}, {"evidence": ["desktop"]}]
+
+
+@pytest.mark.parametrize("owner", [None, "local", "external"])
+@pytest.mark.parametrize("review", DECLARATIONS)
+def test_non_cloud_contract_selects_evidence_without_registered_execution(tmp_path, owner, review):
+    spec = {"implementation_environment": owner, "review": review}
+    selection = contract.select(tmp_path, tmp_path, spec, "code", ["change.py"], "a" * 40, "b" * 40)
+    expected = {"offline", *review.get("evidence", [])} | ({"api"} if "browser" in review.get("evidence", []) else set())
+    assert selection["evidence"] == sorted(expected)
+    assert not selection["flows"] and not selection["registered_runtime"] and not selection["problems"]
 
 
 def selected(world, spec):

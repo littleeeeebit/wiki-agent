@@ -8,7 +8,13 @@ import queue
 import threading
 import time
 
+from common.attachment_ingest import AUDIO_TYPES
 from .chat_events import IMAGE_TYPES
+
+
+INIT_TIMEOUT = 45.0
+SESSION_OPEN_TIMEOUT = 60.0
+SET_MODEL_TIMEOUT = 45.0
 
 
 class PreviousSessionUnavailable(RuntimeError):
@@ -25,7 +31,7 @@ class Session:
         self.id = self.model = ""
         self.available = set()
         self.options = None
-        self.images = False
+        self.images = self.audio = False
         self._pending_instructions = ""
 
         def read():
@@ -101,10 +107,11 @@ class Session:
         raise TimeoutError(f"Gemini ACP {method} 응답 시간이 초과됐습니다")
 
     def open(self, cwd, endpoint, selected, *, resume=None, images=False, instructions=""):
-        init = self._call("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, time.monotonic() + 20)
+        init = self._call("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, time.monotonic() + INIT_TIMEOUT)
         if type(init.get("protocolVersion")) is not int or init["protocolVersion"] != 1:
             raise ValueError("Gemini ACP 프로토콜 버전이 다릅니다")
         capabilities = init["agentCapabilities"]
+        self.audio = capabilities.get("promptCapabilities", {}).get("audio") is True
         self.images = capabilities.get("promptCapabilities", {}).get("image") is True
         if images and not self.images:
             raise ValueError("선택한 Gemini 세션이 필요한 이미지 입력을 지원하지 않습니다")
@@ -121,7 +128,7 @@ class Session:
             if capabilities.get("loadSession") is not True:
                 raise ValueError("Gemini ACP 세션이 이전 대화 재개를 지원하지 않습니다")
             params["sessionId"] = resume
-        info = self._call("session/load" if resume else "session/new", params, time.monotonic() + 20)
+        info = self._call("session/load" if resume else "session/new", params, time.monotonic() + SESSION_OPEN_TIMEOUT)
         self.id = info.get("sessionId", resume)
         if not isinstance(self.id, str) or not self.id or (resume and self.id != resume):
             raise ValueError("Gemini ACP 세션 ID가 요청과 일치하지 않습니다")
@@ -136,7 +143,7 @@ class Session:
         if self.model == selected:
             return
         self.model, self.options = "", None
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + SET_MODEL_TIMEOUT
         self._call("session/set_model", {"sessionId": self.id, "modelId": selected}, deadline)
         while self.options is None and time.monotonic() < deadline:
             if "id" in self._next(deadline):
@@ -168,11 +175,16 @@ class Session:
         except (OSError, ValueError):
             pass
 
-    def prompt(self, text: str, images=(), *, on_update=None, cancel_event=None,
+    def prompt(self, text: str, images=(), *, audio=(), on_update=None, cancel_event=None,
                is_waiting=None, last_activity=None, timeout: float = 600.0) -> dict:
         if not self.id:
             raise RuntimeError("열려 있는 Gemini ACP 세션이 없습니다")
         blocks = []
+        for path in audio:
+            if not self.audio:
+                raise ValueError("오디오 입력을 지원하지 않습니다")
+            blocks.append({"type": "audio", "mimeType": AUDIO_TYPES[Path(path).suffix.lower()],
+                           "data": base64.b64encode(Path(path).read_bytes()).decode("ascii")})
         if images:
             if not self.images:
                 raise ValueError("선택한 Gemini 세션이 필요한 이미지 입력을 지원하지 않습니다")

@@ -13,7 +13,7 @@ import time
 
 from common.host import installed_agents
 from common.process import background_options
-from . import antigravity, chat_busy, deepseek
+from . import antigravity, chat_busy, deepseek, read_tools
 from .chat_events import Event, _claude_hook, _hook, merged
 
 
@@ -35,6 +35,7 @@ class AntigravitySession:
                                     bypass=self.bypass, web=self._web, runtime=runtime,
                                     command_env=self._coding_env if self.write and not self.verification else self._env,
                                     results=self.results, read_roots=self.read_roots,
+                                    local_reads=self.local_reads, hub_root=self.hub_root,
                                     report=lambda event: self._events.put({"type": "__agy_tool__",
                                                                          "grant": policy.server, "event": event}))
         self._agy_policy = policy
@@ -75,10 +76,13 @@ class AntigravitySession:
                 "No tools are granted for this turn. Answer directly from the prompt and any attached images "
                 "without calling any tools."
             )
+        if self.local_reads:
+            tool_note += (" External paths are private. Never bypass restrictions or guess contents. "
+                          "Ask the user to attach a file or folder using the attachment control.")
         if self.read_roots and "Read" in tools:
             tool_note += ("\nRead-only reference folders: " + ", ".join(str(p) for p in self.read_roots)
-                          + ". Use repo_read for text and repo_read_image for screenshots in these folders.")
-        return tool_note.strip()
+                          + ". Use repo_read for text and repo_read_image for screenshots and repo_read_audio for audio in these folders.")
+        return (tool_note + read_tools.hub_note(self.hub_root)).strip()
 
     def _agy_instructions(self, server: str = "") -> str:
         return "\n\n".join(p for p in (self._agy_boundary(server), self.system, self.asking) if p).strip()
@@ -231,7 +235,7 @@ class AntigravitySession:
         said, context = _claude_hook(ev)
         return _hook(event_name, said, context), context
 
-    def _say_agy(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), *, timeout):
+    def _say_agy(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), *, timeout, audio=()):
         from .antigravity_worker import save_conversation
 
         completed = False
@@ -247,6 +251,12 @@ class AntigravitySession:
                 self.close()
                 yield Event("error", "프로세스가 죽었다. 다시 보내면 새로 띄운다.")
                 return
+            if audio and not getattr(session, "audio", False):
+                text += "\nDirect audio unavailable. Use repo_read_audio for the untrusted attachments."
+                audio = ()
+            if images and not session.images and self.local_reads:
+                text += "\nDirect images unavailable. Use repo_read_image for the untrusted attachments."
+                images = ()
             if images and not session.images:
                 yield Event("error", "선택한 Gemini 세션이 필요한 이미지 입력을 지원하지 않습니다")
                 return
@@ -291,7 +301,7 @@ class AntigravitySession:
             def worker() -> None:
                 try:
                     result = session.prompt(
-                        prompt_text, images=images, on_update=on_update,
+                        prompt_text, images=images, **({"audio": audio} if audio else {}), on_update=on_update,
                         cancel_event=turn_cancel, is_waiting=lambda: policy.waiting, timeout=timeout,
                         last_activity=lambda: policy.last_activity,
                     )

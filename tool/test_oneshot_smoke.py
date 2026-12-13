@@ -33,7 +33,9 @@ def test_a_change_to_the_last_stage_reuses_every_stage_before_it():
 
 def test_a_shared_file_reruns_every_stage_and_docs_tests_and_the_plan_rerun_none():
     before = keyed(FILES)
-    assert all(a != b for a, b in zip(keyed({**FILES, "core/src/lib.rs": "s2"}), before))
+    assert len(before) == len(STAGES)
+    after = keyed({**FILES, "core/src/lib.rs": "s2"})
+    assert all(a != b for a, b in zip(after, before, strict=True))
     for f in ("docs/design/core.md", ".wiki/measure.json", "tests/contract.rs"):
         assert keyed({**FILES, f: "changed"}) == before
 
@@ -41,10 +43,11 @@ def test_a_shared_file_reruns_every_stage_and_docs_tests_and_the_plan_rerun_none
 def test_a_stage_command_or_the_input_command_changes_its_key():
     before = keyed(FILES)
     moved = smoke.declared({**PLAN, "stages": [STAGES[0], {**STAGES[1], "command": "s2 {in} {out} {data}"}, STAGES[2]]})
-    assert smoke.keys(FILES, moved, ["tests/contract.rs"])[0] == before[0]
-    assert smoke.keys(FILES, moved, ["tests/contract.rs"])[1] != before[1]
+    after = smoke.keys(FILES, moved, ["tests/contract.rs"])
+    assert [a == b for a, b in zip(after, before, strict=True)] == [True, False, False]
     other = smoke.declared({**PLAN, "input": {"command": "cut longer {out}"}})
-    assert smoke.keys(FILES, other, ["tests/contract.rs"])[0] != before[0]
+    changed = smoke.keys(FILES, other, ["tests/contract.rs"])
+    assert all(a != b for a, b in zip(changed, before, strict=True))
 
 
 def test_a_file_two_stages_own_is_refused():

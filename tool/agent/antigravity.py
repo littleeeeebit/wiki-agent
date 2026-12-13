@@ -31,7 +31,7 @@ FILE = ".agents/hooks.json"
 POLICY = "WIKI_AGY_POLICY"
 DIGEST = "WIKI_AGY_POLICY_SHA256"
 GUARD = Path(__file__).resolve().parents[1] / "agy_guard.py"
-READ_GRANTS = {"repo_read": "Read", "repo_read_image": "Read", "repo_glob": "Glob", "repo_grep": "Grep", "pr_diff": "Read"}
+READ_GRANTS = {"repo_read": "Read", "repo_read_audio": "Read", "repo_read_image": "Read", "repo_glob": "Glob", "repo_grep": "Grep", "pr_diff": "Read"}
 WEB_GRANTS = {"web_search": ("WebSearch", "query"), "web_fetch": ("WebFetch", "url")}
 WEB_SPECS = [{"name": name, "description": description, "inputSchema": {
     "type": "object", "properties": {argument: {"type": "string", "minLength": 1, "maxLength": 4096}},
@@ -180,7 +180,7 @@ class Policy:
                  evidence: dict[str, str] | None = None, *, bypass: bool = False,
                  web: dict[str, Callable] | None = None, report: Callable[[Event], None] | None = None,
                  runtime: Path | None = None, command_env: dict[str, str] | None = None,
-                 results: list[str] | None = None, read_roots=()) -> None:
+                 results: list[str] | None = None, read_roots=(), local_reads=False, hub_root=None) -> None:
         self.repo = repo.resolve()
         private_temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if runtime is not None and os.name == "nt" else None
         self.folder = tempfile.TemporaryDirectory(prefix="wiki-agy-policy-", dir=private_temp, ignore_cleanup_errors=True)
@@ -190,6 +190,7 @@ class Policy:
                      "write": write, "bypass": bool(write and bypass),
                      "verification": str(verification.resolve()) if verification else None,
                      "server": self.server, "evidence": evidence or {},
+                     "local_reads": local_reads, "hub_root": str(hub_root) if hub_root else None,
                      "read_roots": [str(Path(p).resolve(strict=True)) for p in read_roots]}
         if runtime is not None:
             self.data["runtime"] = str(runtime.resolve(strict=True))
@@ -645,31 +646,33 @@ def read_response(request: dict, data: dict) -> dict:
             result = {"tools": [{k: v for k, v in spec.items() if k != "type"}
                                 for spec in read_tools.SPECS if spec["name"] in granted]}
             if "repo_read_image" in granted:
-                result["tools"].append(read_tools.IMAGE_SPEC)
+                result["tools"].extend([read_tools.IMAGE_SPEC, read_tools.AUDIO_SPEC])
         elif method == "tools/call" and params.get("name") in granted:
             root = Path(data["repo"])
             roots = tuple(Path(p) for p in data.get("read_roots", ()))
             artifacts = Path(data["verification"]) if data["verification"] else None
-            if params["name"] == "repo_read_image":
-                mime, image = read_tools.image(root, params.get("arguments"), data["evidence"],
+            if params["name"] in ("repo_read_image", "repo_read_audio"):
+                kind = params["name"].split("_")[-1]
+                reader = read_tools.image if kind == "image" else read_tools.audio
+                mime, image = reader(root, params.get("arguments"), data["evidence"],
                                                workspace=data["write"] or not (root / ".git").exists(),
-                                               artifacts=artifacts, read_roots=roots)
+                                               artifacts=artifacts, read_roots=roots, local_reads=data.get("local_reads", False), hub_root=data.get("hub_root"))
                 name = Path(params["arguments"]["path"]).name
-                result = {"content": [{"type": "text", "text": f"Image: {name} ({mime}, {len(image)} bytes)"},
-                                      {"type": "image", "data": base64.b64encode(image).decode("ascii"), "mimeType": mime}],
+                result = {"content": [{"type": "text", "text": f"{kind.title()}: {name} ({mime}, {len(image)} bytes)"},
+                                      {"type": kind, "data": base64.b64encode(image).decode("ascii"), "mimeType": mime}],
                           "isError": False}
             else:
                 text = read_tools.call(root, params["name"], params.get("arguments"), data["evidence"],
                                        workspace=data["write"] or not (root / ".git").exists(),
-                                       artifacts=artifacts, read_roots=roots)
+                                       artifacts=artifacts, read_roots=roots, local_reads=data.get("local_reads", False), hub_root=data.get("hub_root"))
                 result = {"content": [{"type": "text", "text": text}], "isError": False}
         else:
             return {"jsonrpc": "2.0", "id": request["id"],
                     "error": {"code": -32601, "message": "Unsupported executor method"}}
         return {"jsonrpc": "2.0", "id": request["id"], "result": result}
-    except read_tools.BinaryFileError:
+    except read_tools.ReadError as exc:
         return {"jsonrpc": "2.0", "id": request["id"],
-                "error": {"code": -32602, "message": "바이너리 파일은 repo_read로 읽을 수 없다 — 이미지는 repo_read_image를 사용하라"}}
+                "error": {"code": -32602, "message": exc.message}}
     except Exception:
         return {"jsonrpc": "2.0", "id": request["id"],
                 "error": {"code": -32602, "message": "관리 세션 읽기 정책 또는 도구 인수를 확인할 수 없다"}}

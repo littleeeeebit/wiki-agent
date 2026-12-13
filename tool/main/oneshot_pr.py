@@ -1,12 +1,9 @@
 """oneshot S8: the README turn, the final gate, and the first pull request, handed to Review Loop.
 
-`docs/plans/oneshot/5-screen-pr.md` ("S8 — the first pull request") is the design. After R3's approval
-one work turn writes the README (and, for a public repository, the CI workflow); the server checks it
-and runs the adapter's whole gate; then the ordinary pull request path takes over: the worker's
-`pr-summary` (`pr_text`), push and `gh pr create` as the person (`specs.written`, `specs.opened`). An
-Android app's turn also writes the `[release]` table, and one unsigned release build checks it
-(`release_checked`, `docs/plans/release/0-overview.md` step 7).
-From `PR #n` on the spec follows the ordinary cycle, and the run keeps its summary.
+After R3, the worker writes the README and public CI workflow. The server runs the adapter gate.
+Android also checks the [release] table with an unsigned build (release plan step 7).
+The ordinary PR cycle handles the summary, push and creation under the owner's account.
+See `docs/plans/oneshot/5-screen-pr.md` for the handoff and retained summary.
 """
 
 from __future__ import annotations

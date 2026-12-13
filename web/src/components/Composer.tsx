@@ -1,10 +1,15 @@
+import { request } from '@/lib/mobile'
+import { dropped, picked, upload, type Attachment } from '@/lib/attachments'
+import { scoped } from '@/lib/api'
+import { AttachmentTray } from './AttachmentTray'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 
 type Props = {
   busy: boolean
-  onSend: (text: string) => void
+  cid?: string
+  onSend: (text: string, batches?: Attachment[]) => void
   /** Text put in the box from outside — a draft. A new object each time, so the
    *  same draft twice still lands. The person edits it before sending. */
   seed?: { text: string } | null
@@ -13,7 +18,7 @@ type Props = {
   max?: number
 }
 
-export function Composer({ busy, onSend, seed, placeholder, disabled, max = 200 }: Props) {
+export function Composer({ cid, busy, onSend, seed, placeholder, disabled, max = 200 }: Props) {
   const [text, setText] = useState('')
   const box = useRef<HTMLTextAreaElement>(null)
 
@@ -34,16 +39,62 @@ export function Composer({ busy, onSend, seed, placeholder, disabled, max = 200 
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
   }, [text, max])
 
+  const [batches, setBatches] = useState<Attachment[]>([])
+  const [loading, setLoading] = useState(false)
+  const [notice, setNotice] = useState('')
+  async function add(files: Promise<ReturnType<typeof picked>>) {
+    if (!cid || loading || busy || disabled) return
+    setLoading(true)
+    setNotice('')
+    try {
+      const batch = await upload(cid, await files)
+      setBatches(prev => [...prev, batch])
+    } catch (error) {
+      setNotice(String(error))
+    } finally {
+      setLoading(false)
+    }
+  }
+  async function remove(id: string) {
+    const url = `/api/attachments/${cid}/${id}`
+    setBatches(prev => prev.filter(b => b.id !== id))
+    try {
+      if (!(await request(url, { method: 'DELETE', headers: await scoped(url) })).ok) throw Error()
+    } catch { setNotice('서버에서 삭제하지 못했습니다. 대화를 초기화하면 삭제됩니다.') }
+  }
+
   function send() {
-    const value = text.trim()
-    if (!value || busy || disabled) return
-    onSend(value)
+    const value = text.trim() || (batches.length ? '첨부 자료를 검토해 주세요.' : '')
+    if (!value || loading || busy || disabled) return
+    if (cid) onSend(value, batches)
+    else onSend(value)
+    setBatches([])
+    setNotice('')
     setText('')
   }
 
   return (
-    <div className="composer shrink-0 border-t border-border bg-card">
+    <div className="composer shrink-0 border-t border-border bg-card"
+      onDragOver={cid ? e => e.preventDefault() : undefined}
+      onDrop={cid ? e => { e.preventDefault(); void add(dropped(e.dataTransfer)) } : undefined}
+      onPaste={cid ? e => {
+        if (e.clipboardData.files.length) { e.preventDefault(); void add(Promise.resolve(picked(e.clipboardData.files))) }
+      } : undefined}>
+      {cid && <div className="mx-auto max-w-3xl px-5">
+        <AttachmentTray scope={cid} batches={batches} remove={remove} />
+        <div role="status" className="text-xs">{loading ? '첨부 처리 중…' : notice}</div>
+      </div>}
       <div className="mx-auto flex max-w-3xl items-end gap-2 px-5 py-3">
+        {cid && ['파일', '폴더'].map((label, i) => (
+          <label key={label} className="cursor-pointer rounded border px-2 py-2 text-xs whitespace-nowrap focus-within:ring-2">
+            {label}
+            <input type="file" className="sr-only" aria-label={label + ' 첨부'} multiple disabled={busy || disabled || loading}
+              {...(i ? { webkitdirectory: '' } : {})} onChange={e => {
+                if (e.target.files?.length) void add(Promise.resolve(picked(e.target.files)))
+                e.target.value = ''
+              }} />
+          </label>
+        ))}
         <Textarea
           ref={box}
           rows={1}
@@ -63,7 +114,7 @@ export function Composer({ busy, onSend, seed, placeholder, disabled, max = 200 
           style={{ maxHeight: max }}
           className="min-h-9 resize-none bg-background text-[13.5px]"
         />
-        <Button onClick={send} disabled={busy || disabled || !text.trim()} className="h-9 text-[12.5px] font-normal">
+        <Button onClick={send} disabled={busy || disabled || loading || (!text.trim() && !batches.length)} className="h-9 text-[12.5px] font-normal">
           보내
         </Button>
       </div>

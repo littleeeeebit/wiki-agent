@@ -541,7 +541,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
 
     spec = specs.owner(path)
-    read_roots = (adopted,) if (adopted := ui_adopt.adopted_dir(spec)) else ()
+    read_roots = tuple(p for p in (ui_adopt.adopted_dir(spec), specs.attachment_dir(spec)) if p)
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec)
     env = {**release_repair.unshared(spec).get("env", {}), **secrets, **({SECRETS_HELD: "1"} if hide else {}),

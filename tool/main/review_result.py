@@ -26,9 +26,93 @@ class Why(str, enum.Enum):
     WRONG_BASE = "검토하지 않은 base 에 머지됨"
     LEFT_QUEUE = "머지 대기에서 빠짐"
     PREPARATION = "로컬 검증 준비"
+    CI = "CI 검증 대기"
     EXTERNAL = "외부 수정 대기"
     RECOVERY = "반복 발견 재조사"   # `recovery`: research owed before another fix
     ASKED = "작업 에이전트의 질문"   # a turn ended on a `choices` block; `answered` goes on after the person's turn
+
+
+# -- A round's result --------------------------------------------------------
+
+def _key(text: str) -> tuple[str, str, str]:
+    """A finding as `(path, line, what)`: the fixing side copies its first
+    line, more or less as written."""
+
+    text = re.sub(r"^\s*\[P\d\]\s*", "", text)
+    place = re.search(r"(\S+):(\d+)", text)
+    what = text[place.end():] if place else text
+    what = " ".join(what.strip(" —-:").split()).lower()
+    return (place[1], place[2], what) if place else ("", "", what)
+
+
+def same(a: str, b: str) -> bool:
+    """Two mentions of one finding: the same file, and the same line or the
+    same words.
+
+    ponytail: a reviewer that rewords a finding and moves its line gets past
+    this, and the loop goes on to its cap instead of stopping at the dispute.
+    Only the fallback now: a finding with a server id is matched by it (`one`)."""
+
+    ka, kb = _key(a), _key(b)
+    return ka[0] == kb[0] and (ka[1] == kb[1] or (bool(ka[2]) and ka[2] == kb[2]))
+
+
+def one(a: dict, b: dict) -> bool:
+    """Two dispositions of one finding: by id when both carry one — two ids
+    are two findings, whatever their words — else by `same`."""
+
+    if a.get("id") and b.get("id"):
+        return a["id"] == b["id"]
+    return same(a["finding"], b["finding"])
+
+
+def disputed(before: list[dict] | None, now: list[dict] | None) -> str:
+    """A finding the fixing side disagreed with two rounds in a row, or ``""``."""
+
+    old = [d for d in before or [] if d["action"] == "disagree"]
+    return next((d["finding"] for d in now or [] if d["action"] == "disagree"
+                 and any(one(d, o) for o in old)), "")
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def _named(finding: str, items: list[dict]) -> list[dict]:
+    """Prefer the complete caption before falling back to a shared location."""
+
+    exact = [f for f in items if _norm(finding) == _norm(f["head"])]
+    return exact or [f for f in items if same(finding, f["head"])]
+
+
+def vouched(disposition: list[dict] | None, items: list[dict]) -> list[dict] | None:
+    """The fixing side's disposition with each `id` kept only when this round
+    gave it — to one of the findings the entry's text names, when it names
+    any. A complete caption identifies its own finding even when another
+    shares its location. A made-up or misplaced id is dropped."""
+
+    if disposition is None:
+        return None
+    given = {f["id"] for f in items if f.get("id")}
+    out = []
+    for d in disposition:
+        named = {f.get("id") for f in _named(d["finding"], items)}
+        ok = d.get("id") in given and (not named or d.get("id") in named)
+        out.append({**d, "id": d.get("id") if ok else None})
+    return out
+
+
+def settled(items: list[dict], disposition: list[dict] | None) -> list[dict]:
+    """Each finding's action; an entry without an id must name exactly one."""
+
+    actions = {}
+    for d in disposition or []:
+        named = ([f for f in items if f.get("id") == d["id"]]
+                 if d.get("id") else _named(d["finding"], items))
+        if d.get("id") or len(named) == 1:
+            for f in named:
+                actions.setdefault(id(f), d["action"])
+    return [{**f, "disposition": actions.get(id(f))} if f["grade"] != "P2" else f for f in items]
 
 
 class QuotaReached(Exception):

@@ -250,7 +250,7 @@ def started(web, sid: str) -> str:
 # -- the checks ----------------------------------------------------------------
 
 
-def test_the_checks_refuse_an_empty_goal_keep_the_gate_first_and_want_an_adapter(repo, tmp_path):
+def test_the_checks_refuse_an_empty_goal_keep_the_gate_first_and_want_an_adapter(repo):
     assert made(repo, spec_block(goal="  "))[0]["error"] == "`goal` 이 비었다"
 
     [entry] = made(repo, spec_block(done=["돌아오는 테스트가 있다", PASS]))

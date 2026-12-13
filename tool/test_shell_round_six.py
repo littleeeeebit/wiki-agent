@@ -30,6 +30,14 @@ PAIRED = [
 ]
 
 
+def assert_modernized(monkeypatch, prefix):
+    """Only the final executable may change. All preceding script text must survive."""
+    import command_repair
+    monkeypatch.setattr(shell, "_detected", (shell.PowerShell("fixture-shell", "7.1", 7),))
+    source = prefix + "powershell -Command 'Write-Output ok'"
+    assert command_repair._pwsh(source, "ps") == prefix + "pwsh -NoProfile -Command 'Write-Output ok'"
+
+
 @pytest.fixture
 def hosts(monkeypatch):
     import command_repair

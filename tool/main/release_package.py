@@ -32,8 +32,9 @@ def _build(src: Path, repo: Path, cfg: dict, kit: dict, version: str, platform: 
     with tempfile.TemporaryDirectory(dir=src.anchor if os.name == "nt" else None, prefix="r") as target:
         env = {**release.environment(kit), "RELEASE_REPO": str(repo), "RELEASE_VERSION": version,
                "RELEASE_PLATFORM": platform, "CARGO_TARGET_DIR": target}
-        code, _, cut = specs.gate(cfg["build"], src, halt, env=env, timeout=release.BUILD_SECONDS,
-                                  idle=release.QUIET_SECONDS)
+        # A single packager can build both targets sequentially. Keep the same quiet limit throughout.
+        budget = release.BUILD_SECONDS * len(PLATFORMS[platform])
+        code, _, cut = specs.gate(cfg["build"], src, halt, env=env, timeout=budget, idle=release.QUIET_SECONDS)
         if code != 0:
             # A project packager can use signing credentials. Its output never reaches the card or a repair.
             raise ValueError(f"설치 파일 준비 실패 ({cut or code}). 빌드 도구와 프로젝트의 배포 설정을 확인하세요.")
@@ -75,7 +76,9 @@ def _checked(src: Path, work: Path, cfg: dict, kit: dict, record: dict, before: 
     return {"notes": notes, "manifest": manifest, "title": record["tag"]}
 
 
-def prepare(repo: Path, remote: str, sha: str, version: str, platform: str, halt: threading.Event) -> dict:
+def prepare(repo: Path, remote: str, sha: str, version: str, platform: str, halt: threading.Event,
+            *, progress=lambda stage: None) -> dict:
+    progress("checking")
     if platform not in PLATFORMS or release.remote(repo) != remote or release.pin(repo) != sha:
         raise ValueError("저장소, main 또는 배포 대상이 바뀌었습니다. 카드를 다시 열어 주세요.")
     cfg = release.settings(repo, sha)
@@ -105,7 +108,9 @@ def prepare(repo: Path, remote: str, sha: str, version: str, platform: str, halt
             src = release.checkout(repo, sha, attempt)
             if (src / "artifacts" / "releases" / version).exists():
                 raise ValueError("빌드 전부터 배포 파일이 있습니다.")
+            progress("building")
             _build(src, repo, cfg["package"], kit, version, platform, halt)
+            progress("verifying")
             checked = _checked(src, work, cfg["package"], kit, record, before)
             release.discard(repo, f"{attempt}/src")
             publish._go(halt)

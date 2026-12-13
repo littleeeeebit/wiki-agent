@@ -55,3 +55,18 @@ def search_note(repo: Path) -> str:
 
     form = shell.chosen().form if sys.platform == "win32" else "ps5"
     return SEARCH_NOTE.format(bash=command("bash"), pwsh=command(form))
+
+
+def focus_prompt(cid, repo):
+    """Only retrospective analysis needs the transcript and search commands."""
+    tools = "Read,Glob,Grep,WebSearch,WebFetch"
+    answer = channels.ANSWER_PROMPT
+    if cid == "retro":
+        tools = "Bash," + tools
+        note = search_note(repo)
+    else:
+        answer = answer.replace("the search command", "the repository search tools")
+        note = ("Use repo_glob to locate files, repo_grep to search for literal text and repo_read to inspect "
+                "numbered lines (Glob, Grep and Read on Claude). Use English and Korean search terms. "
+                "No shell is available. Ask for explicit attachments for external files.")
+    return tools, "\n\n".join((answer, channels.get(cid).preamble, note))

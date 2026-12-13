@@ -5,6 +5,7 @@ the tests start as subprocesses see the same empty home.
 """
 
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -33,12 +34,25 @@ def _no_bare_powershell_left():
         shell._detected = before
 
 
-@pytest.hookimpl(optionalhook=True)
+@pytest.hookimpl(optionalhook=True, tryfirst=True)
 def pytest_xdist_auto_num_workers(config):
     full = any(Path(arg.split("::", 1)[0]).resolve() == Path(__file__).resolve().parent for arg in config.args)
     focused = config.option.keyword or config.option.markexpr or config.getoption("lf", False)
-    ceiling = 2 if os.environ.get("WIKI_FINAL_RUN") == "1" else 4
-    return min(ceiling, os.cpu_count() or 1) if full and not focused else 0
+    if not full or focused:
+        return 0
+    cpus = os.cpu_count() or 1
+    if os.environ.get("WIKI_FINAL_RUN") != "1":
+        return min(4, cpus)
+    # Only the repository's own final command asks for adaptive scheduling.
+    if not getattr(config.option, "suite_report", None):
+        return min(2, cpus)
+    import machine
+
+    cpu, ram = machine._cpu(), machine._ram()
+    if cpu is None or ram is None:
+        return min(2, cpus)
+    available = int(cpus * (1 - cpu / 100))
+    return max(1, min(cpus, 4, available - 1, int((ram[1] - ram[0]) / 2)))
 
 
 # Windows applications can export TMPDIR pointing at their own shared scratch
@@ -90,3 +104,16 @@ for _name in ("TYPESAFE_API_KEY", "WIKI_JEV", "WIKI_JEV_MODE", "WIKI_JEV_MODEL",
 # An uncertain verdict in active mode would start a real host CLI (`knowledge.host_decides`):
 # a test that wants the fallback turns it on and stubs the host.
 os.environ["WIKI_JEV_FALLBACK"] = "off"
+
+
+@pytest.fixture(scope="session")
+def oneshot_base(tmp_path_factory):
+    """Build one immutable base per worker for all modules borrowing the oneshot world."""
+    from main import oneshot
+
+    tree = tmp_path_factory.mktemp("oneshot-base")
+    identity = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
+                for what, value in (("NAME", "Oneshot test"), ("EMAIL", "oneshot@example.test"))}
+    for args in (["init", "-b", oneshot.BRANCH], ["commit", "--allow-empty", "-m", "base"]):
+        subprocess.run(["git", *args], cwd=tree, env={**os.environ, **identity}, check=True, capture_output=True)
+    return tree, identity

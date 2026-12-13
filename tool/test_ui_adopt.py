@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from main import query, release_repair, specs, ui_adopt, ui_candidates, ui_improve, work
+from main import query, release_repair, specs, ui_adopt, ui_candidates, ui_concepts, ui_improve, work
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_candidates import concepts, diagnosed, unshot
 from test_ui_candidates import verification_run  # noqa: F401 — fixture
@@ -253,7 +253,7 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
         return run
 
     with (stood(tmp_path, repo, turn, ui_adopt), patch.object(ui_candidates, "CONCEPTS", 3),
-          patch("main.ui_concepts.CONCEPTS", 3)):
+          patch.object(ui_concepts, "CONCEPTS", 3)):
         ui_improve.improvement.atomic(ui_improve.file_of(repo.name, run["id"]), run)
         w = ui_improve.Worker(repo, run)
         drive(diagnosed(w, repo))
