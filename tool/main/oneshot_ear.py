@@ -133,17 +133,19 @@ def window(key: str, folder: Path, w: dict, prompt: str, hide=None) -> dict:
         p = folder / w[side]
         parts += [{"text": label}, {"inline_data": {"mime_type": LISTEN[p.suffix.lower()],
                                                     "data": base64.b64encode(p.read_bytes()).decode()}}]
+    limit = w.get("duration", WINDOW)
     return oneshot_media.gemini(lambda inputs: ask(key, inputs, schema=SCHEMA), parts,
-                                lambda value: astra_verdict(value, w, w.get("duration", WINDOW), hide),
+                                lambda value: astra_verdict(value, w, limit + 0.1, hide),
                                 PRICE, hide, Deaf, f"귀가 {clock(w['start'])} 창에 판정을 내지 않았다")
 
 
 def verdict(answer: dict, w: dict, hide=None) -> dict:
     found = []
+    limit = w.get("duration", WINDOW)
     for f in answer["findings"]:
         try:
-            a = min(max(float(f.get("start") or 0), 0), 60)
-            b = min(max(float(f.get("end") or a), a), 60)
+            a = min(max(float(f.get("start") or 0), 0), limit)
+            b = min(max(float(f.get("end") or a), a), limit)
         except (TypeError, ValueError):
             a = b = 0.0
         kind = f.get("kind") if f.get("kind") in KINDS else "naturalness"

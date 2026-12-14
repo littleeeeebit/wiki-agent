@@ -501,6 +501,15 @@ def test_ffmpeg_cuts_the_original_over_the_outputs_span_only(tmp_path):
     assert oneshot_ear.seconds(source, stopped) is None and not oneshot_ear.cut(source, tmp_path / "u" / "o", 0, stopped)
 
 
+@pytest.mark.parametrize("window,limit", [({"start": 0}, 30), ({"start": 30, "duration": 2.25}, 2.25)])
+def test_gemini_audio_clamps_encoder_padding_without_retry(tmp_path, window, limit):
+    reply = answered({**LOST, "start": limit + 0.03, "end": limit + 0.05})[0]("key", [])
+    with patch.object(oneshot_ear, "ask", return_value=reply) as ask:
+        result = oneshot_ear.window("key", tmp_path, window, "prompt")
+    finding, = result["findings"]
+    assert ask.call_count == 1 and finding["start"] == finding["end"] == window["start"] + limit
+
+
 def test_gemini_audio_retries_invalid_time_and_names_the_field(tmp_path):
     bad = answered({**LOST, "end": 31})[0]("key", [])
     with patch.object(oneshot_ear, "ask", return_value=bad) as ask, pytest.raises(

@@ -890,6 +890,14 @@ sys.stdin.read()
     assert json.loads(events[-1].text) == {"seen": "ice"}
 
 
+def test_deepseek_omits_claude_json_schema(tree):
+    session = ChatSession(tree, model=chat_session.deepseek.MODEL, tools="", isolated=True,
+                          output_schema={"type": "object"})
+    with patch.object(chat_session.deepseek, "flags", return_value={}):
+        command, events = run(session, CLAUDE_ANSWERS, tree)
+    assert "--json-schema" not in command and events[-1].text == "ran"
+
+
 def test_codex_exec_removes_schema_file_on_spawn_failure(tree):
     session = ChatSession(tree, model="codex:m", isolated=True, output_schema={"type": "object"})
     paths = []
