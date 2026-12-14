@@ -59,6 +59,7 @@ export function Agent({
   onDismiss, rules, onClearRules, onReset, onPeek,
 }: Props) {
   const end = useRef<HTMLDivElement>(null)
+  const [resetCount, setResetCount] = useState(0)
   const [asking, setAsking] = useState(false)
   const [note, setNote] = useState('')
   // Put back in the box only when the person asks: what they type meanwhile is theirs.
@@ -190,6 +191,7 @@ export function Agent({
       ))}
       {/* One waits at a time: a second would only be refused, so it stays in the box. */}
       <Composer
+        key={resetCount}
         cid={row && !foreign ? 'work' : undefined}
         workPath={row?.path} queueNotice={busy} answerRef={answerRef}
         busy={busy && (!last?.turn || !!queued)}
@@ -200,7 +202,12 @@ export function Agent({
         onSend={(text, batches) => (!busy || !last ? onSend(text, batches)
           : last.answered != null || batches?.length ? onQueue(last, text, batches) : onSteer(last, text))}
       />
-      {asking && <ClearAsk onClear={onReset} onClose={(said) => {
+      {asking && <ClearAsk onClear={async (keep) => {
+        const kept = await onReset(keep)
+        setSeed(null)
+        setResetCount((count) => count + 1)
+        return kept
+      }} onClose={(said) => {
         setAsking(false)
         setNote(said)
       }} />}

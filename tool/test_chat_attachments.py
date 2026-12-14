@@ -158,7 +158,8 @@ def test_attachment_round_trip(tmp_path, monkeypatch):
 
 
 @pytest.mark.usefixtures("project_repo")
-def test_external_worktree_uses_the_uploading_projects_sent_directory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("selected_tree", [False, True])
+def test_external_worktree_uses_the_uploading_projects_sent_directory(tmp_path, monkeypatch, selected_tree):
     from test_main import Agent
     repo, tree = query.current_repo(), tmp_path / "external" / "dolphin"
     subprocess.run(["git", "worktree", "add", "--detach", str(tree)], cwd=repo, check=True)
@@ -176,6 +177,10 @@ def test_external_worktree_uses_the_uploading_projects_sent_directory(tmp_path, 
         requests.append(options)
         return [{"path": tree}]
 
+    if selected_tree:
+        repo = tree
+        monkeypatch.setattr(work, "current_repo", lambda: tree)
+        monkeypatch.setattr(query, "current_repo", lambda: tree)
     # Admit this externally managed checkout without changing the production ownership boundary.
     monkeypatch.setattr(work, "worktrees", listed)
     monkeypatch.setattr(work, "ChatSession", Host)
@@ -188,7 +193,8 @@ def test_external_worktree_uses_the_uploading_projects_sent_directory(tmp_path, 
     assert web.post("/api/work/say", json={"path": str(tree), "attachments": [row["id"]]}).is_success
     sent = files.work_sent_dir(repo, tree)
     assert seen[0].is_relative_to(sent)
-    assert work.session(tree, "", "").read_roots == (sent,)
+    assert work._sessions[str(tree)].read_roots == (sent,)
+    assert work.session(tree, "", "", repo=tree if selected_tree else None).read_roots == (sent,)
 
 
 @pytest.mark.usefixtures("project_repo")
@@ -449,3 +455,130 @@ def test_mobile_multipart_and_delete(tmp_path, monkeypatch):
                       "method": "DELETE", "project": "fixture"})
         assert ws.receive_json()["status"] == 200
     assert not (files.work_home(repo, repo) / batch["id"]).exists()
+
+
+@pytest.fixture
+def media_agent(monkeypatch):
+    from test_main import Agent
+
+    class Host(Agent):
+        def say(self, text, halt=None, **media):
+            assert media["images"][0].is_file()
+            yield Event("done", "answer", {"session_id": "session", "error": False})
+
+    monkeypatch.setattr(work, "ChatSession", Host)
+
+
+def work_image(web, repo):
+    return web.post("/api/work/attachments", data={"path": str(repo), "paths": "shot.png"},
+                    files={"files": ("shot.png", picture())}).json()
+
+
+@pytest.mark.usefixtures("project_repo", "media_agent")
+def test_branch_switch_and_reset_preserve_only_the_other_tasks_attachment(monkeypatch):
+    repo, web = query.current_repo(), client()
+
+    def switch(slug):
+        sid = made(repo, spec_block(slug=slug))[0]["id"]
+        subprocess.run(["git", "switch", "-c", sid], cwd=repo, check=True)
+        specs.update(repo.name, sid, state="작업 중", workspace_mode="branch", worktree=str(repo), branch=sid)
+        return specs.owner(repo)
+
+    first = switch("first")
+    row = work_image(web, repo)
+    url = row["items"][0]["preview"]
+    assert web.post("/api/work/say", json={"path": str(repo), "attachments": [row["id"]]}).is_success
+    sent = files.work_sent_dir(repo, repo)
+    assert sent in files.shared(first, repo)[0]
+    assert files.work_key(repo, first) != files.work_key(repo, {**first, "history": [{"ts": 0}]})
+    second = switch("second")
+    assert sent not in work.session(repo, "", "").read_roots
+    assert files.shared(second, repo) == ((), "")
+    assert sent in files.shared(first, repo)[0]
+    other = work_image(web, repo)
+    assert web.post("/api/work/reset", json={"path": str(repo), "keep": "delete"}).is_success
+    assert not web.get(other["items"][0]["preview"]).is_success
+    assert (sent / row["id"]).exists() and web.get(url).is_success
+    monkeypatch.setattr(query, "current_repo", lambda: repo.parent / "other")
+    monkeypatch.setattr(work, "worktrees", lambda *a, **k: [])
+    assert web.get(url).status_code == 404
+
+
+@pytest.mark.usefixtures("project_repo")
+@pytest.mark.parametrize("cancel", ["unqueue", "stop", "halt_all", "rejected"])
+def test_queued_upload_is_private_until_admission(monkeypatch, cancel):
+    from test_main import Agent
+    repo, web = query.current_repo(), client()
+    path = str(repo)
+    monkeypatch.setattr(work, "ChatSession", Agent)
+    run = work.Run(work.session(repo, "", ""))
+    run.chat.stop = lambda halt: run.finish()
+    work._runs[path] = run
+    row = work_image(web, repo)
+    url = row["items"][0]["preview"]
+    turn = {"path": path, "turn": run.turn}
+    assert web.post("/api/work/queue", json={**turn, "attachments": [row["id"]]}).is_success
+    root = files.work_home(repo, repo)
+    assert (root / "queued" / row["id"]).is_dir() and web.get(url).is_success
+    assert not list((root / "sent").iterdir())
+    if cancel == "unqueue":
+        assert web.post("/api/work/unqueue", json={"path": path}).is_success
+    elif cancel == "halt_all":
+        work.halt_all(path, repo)
+    else:
+        if cancel == "stop":
+            assert web.post("/api/work/stop", json=turn).is_success
+        else:
+            monkeypatch.setattr(work, "ADMITS", [reject])
+            run.finish()
+        work.dispatch(repo, run)
+    assert not list((root / "queued").iterdir()) and not list((root / "sent").iterdir())
+    assert files.shared({"repo": repo.name, "id": "test"}, repo) == ((), "")
+    assert web.get(url).status_code == 404
+
+
+def reject(path, run):
+    raise work.HTTPException(409, "rejected")
+
+
+@pytest.mark.usefixtures("project_repo", "media_agent")
+def test_rejected_upload_stays_staged_for_retry(monkeypatch):
+    repo, web = query.current_repo(), client()
+    row = work_image(web, repo)
+    body = {"path": str(repo), "attachments": [row["id"]]}
+    root = files.work_home(repo, repo)
+    with monkeypatch.context() as denied:
+        denied.setattr(work, "ADMITS", [reject])
+        assert web.post("/api/work/say", json=body).status_code == 409
+    assert (root / row["id"]).exists() and not list((root / "sent").iterdir())
+    with monkeypatch.context() as failed:
+        failed.setattr(work.threading.Thread, "start", lambda self: reject(None, None))
+        with pytest.raises(work.HTTPException):
+            work.say(work.Order(**body))
+    assert (root / row["id"]).exists() and not list((root / "sent").iterdir())
+    assert not work.recall(repo)
+    assert web.post("/api/work/say", json=body).is_success
+    assert not work.recall(repo)[-1]["error"]
+    assert (root / "sent" / row["id"]).is_dir()
+
+
+@pytest.mark.usefixtures("project_repo")
+def test_promotion_holds_spec_lock_across_load_and_manifest_write(monkeypatch):
+    repo, web = query.current_repo(), client()
+    sid = made(repo, spec_block())[0]["id"]
+    row = web.post(f"/api/specs/{sid}/attachments", data={"paths": "shot.png"},
+                   files={"files": ("shot.png", picture())}).json()
+    load, write = specs.load, files.write_manifest
+    calls = []
+
+    def locked(fn):
+        def check(*args):
+            assert specs._files._is_owned()
+            calls.append(fn)
+            return fn(*args)
+        return check
+
+    monkeypatch.setattr(specs, "load", locked(load))
+    monkeypatch.setattr(files, "write_manifest", locked(write))
+    assert files.promote(specs.SPECS, repo, sid, "next", []) == files.summary([row])
+    assert calls == [load, write]

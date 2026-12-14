@@ -1487,3 +1487,29 @@ def test_historical_model_attribution_persists_across_provider_switch(tmp_path, 
         ("agy", "gemini-4-neon-high"),
         ("claude", "claude-sonnet-4-6"),
     ]
+
+
+def test_expired_approval_resolves_the_pending_card(tmp_path, monkeypatch):
+    from main import work
+    run = work.Run(SimpleNamespace(id="session"))
+    monkeypatch.setitem(work._runs, str(tmp_path), run)
+    monkeypatch.setattr(work, "notice", lambda *args: None)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(antigravity, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def advance(timeout):
+        assert work.waiting(str(tmp_path))
+        clock.now += timeout
+
+    def report(event):
+        run.put({"kind": event.kind, "meta": event.meta, "text": event.text})
+
+    with antigravity.Policy(tmp_path, "", True, None, report=report) as policy:
+        monkeypatch.setattr(policy._approval, "wait", advance)
+        with policy._approval, pytest.raises(ValueError, match="승인 시간이"):
+            policy._approve_change(policy.data, "write", {"id": "edit"}, lambda: None, "denied")
+        assert clock.now == antigravity.antigravity_commands.MCP_SLICE_SECONDS
+        assert policy._waiting is None
+    assert [event["kind"] for event in run.events] == ["approval", "answered"]
+    assert run.events[-1]["meta"] == {"id": "edit", "allow": False, "by": "timeout"}
+    assert not work.waiting(str(tmp_path))

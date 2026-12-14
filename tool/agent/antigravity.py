@@ -497,11 +497,13 @@ class Policy:
             self._waiting, self._answer = meta["id"], None
             try:
                 self._report(Event("approval", text, meta))
-                deadline = time.monotonic() + 30
+                deadline = time.monotonic() + antigravity_commands.MCP_SLICE_SECONDS
                 while self._answer is None:
-                    if time.monotonic() >= deadline:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        self._report(Event("answered", "", {"id": meta["id"], "allow": False, "by": "timeout"}))
                         raise ValueError("승인 시간이 지났습니다")
-                    self._approval.wait(timeout=1)
+                    self._approval.wait(timeout=min(1, left))
                     check()
                 if not self._answer:
                     raise ValueError(declined)

@@ -75,7 +75,10 @@ def close_all(wait: bool = True) -> list[threading.Thread]:
         alive = list(_sessions.values())
         _sessions.clear()
         turns = list(_turns.items())
+        orders = list(_queued.values())
         _queued.clear()
+    for order in orders:
+        discard_queued(order)
     for _, run in turns:   # flagged, never waited on: a launch resuming ends with its turn's thread, joined after
         run.halt.flag()
         run.chat.stop(run.halt)
@@ -402,7 +405,8 @@ def halt_all(path: str, repo: Path) -> None:
     from . import loop, specs  # both import this module
 
     with _lock:
-        _queued.pop(path, None)
+        order = _queued.pop(path, None)
+    discard_queued(order)
     spec = specs.owner(Path(path))
     if spec and loop.LOOPING.fullmatch(spec["state"]):
         loop.halt_loop(repo.name, spec["id"])
@@ -504,7 +508,8 @@ def forget(path: Path) -> None:
     with _lock:
         chat = _sessions.pop(str(path), None)
         _runs.pop(str(path), None)
-        _queued.pop(str(path), None)
+        order = _queued.pop(str(path), None)
+    discard_queued(order)
     if chat:
         chat.close()
 
@@ -513,12 +518,21 @@ def forget(path: Path) -> None:
 
 class Order(BaseModel):
     attachments: list[str] = Field(default_factory=list, max_length=20)
-    _uploads: tuple | None = PrivateAttr(default=None)
+    _repo: Path | None = PrivateAttr(default=None)
+    _home: Path | None = PrivateAttr(default=None)
+    _rows: list = PrivateAttr(default_factory=list)
     path: str
     text: str = ""
     model: str = ""
     effort: str = ""
     fast: bool = False
+
+
+def discard_queued(order):
+    if order and order._rows:
+        queued = chat_attachments.directory(order._home, "queued")
+        for bid in order.attachments:
+            chat_attachments.discard(queued, bid)
 
 
 class Answer(BaseModel):
@@ -531,15 +545,17 @@ class Answer(BaseModel):
     picks: list[list[int] | None] | None = None   # each question's picked options by index; `None` where typed
 
 
-def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None) -> ChatSession:
+def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,
+            repo: Path | None = None) -> ChatSession:
     """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
     from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
 
     spec = specs.owner(path)
-    repo = Path(spec["repo"]) if spec else path
-    if not spec and (path / ".git").exists():
-        repo = Path(checkout(path)[1] or path)
-    sent = chat_attachments.work_sent_dir(repo, path)
+    if spec:
+        repo = Path(spec["repo"])
+    elif repo is None:
+        repo = Path(checkout(path)[1] or path) if (path / ".git").exists() else path
+    sent = chat_attachments.work_sent_dir(repo, path, spec or {})
     read_roots = tuple(p for p in (ui_adopt.adopted_dir(spec), specs.attachment_dir(spec), sent) if p)
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec)
@@ -626,7 +642,7 @@ def log(path: str) -> dict:
             "session_id": chat.id if chat else "", "busy": path in _busy,
             "rules": chat.rules if chat else [],
             "queued": queued.text if queued else None,
-            **({"queued_attachments": queued._uploads[1]} if queued and queued._uploads else {}),
+            **({"queued_attachments": queued._rows} if queued and queued._rows else {}),
             "running": None if run is None or run.done else
             {"turn": run.turn, "session_id": run.session_id, "seq": len(run.events) - 1}}
 
@@ -647,7 +663,8 @@ def reset(body: Clearing) -> dict:
         with _lock:
             chat = _sessions.pop(body.path, None)
             _runs.pop(body.path, None)
-            _queued.pop(body.path, None)
+            order = _queued.pop(body.path, None)
+        discard_queued(order)
         chat_attachments.clear_work(repo, path)
         rows = memory.clear(record(path), lambda r: r.get("path") == str(path),
                             {"ts": time.time(), "role": "context", "text": memory.CLEARED, "path": str(path)},
@@ -840,6 +857,9 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
     veil = Veil(hide)
     try:
         from . import oneshot_needs   # owed from its start: a turn that never reaches its last scan still holds
+        if uploads:
+            # A failed thread start returns batches to staging without a sent message in the log.
+            remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat), attachments=uploads[1], person=True)
         oneshot_needs.owe(path, run)
         events = None
         if replay is not None:
@@ -859,7 +879,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
             else:
                 text = sent
                 remember(path, "user", text, provider=deepseek.of(chat))
-        note, media = chat_attachments.delivery_work(uploads[0], path, uploads[1]) if uploads else ("", {})
+        note, media = chat_attachments.delivery_work(*uploads) if uploads else ("", {})
         for ev in chat.say(text + note, run.halt, **media) if events is None else events:
             if ev.kind == "compaction" and ev.meta.get("phase") == "completed":
                 restate(path, run)
@@ -955,21 +975,23 @@ def dispatch(path: Path, ended: Run) -> None:
     taken = any([released(path) for released in RELEASED])   # a hook that took the tree's next turn: the queue waits
     key = str(path)
     with _lock:   # the tree's latest turn stopped: the order drops, whichever turn's dispatcher gets here
-        if ended.halt.is_set() or ((latest := _runs.get(key)) is not None and latest.halt.is_set()):
-            _queued.pop(key, None)
+        stopped = ended.halt.is_set() or ((latest := _runs.get(key)) is not None and latest.halt.is_set())
+        if key not in _queued or (not stopped and (taken or key in _busy or any(wait(path) for wait in WAITS))):
             return
-        order = _queued.get(key)
-        if order is None or taken or key in _busy or any(wait(path) for wait in WAITS):
-            return   # held from here, the tree takes no new turn: one still ending can only end
-        del _queued[key]
-        release = hold(_busy, _lock, key, "", kind="turn")
+        order = _queued.pop(key)
+        if not stopped:
+            release = hold(_busy, _lock, key, "", kind="turn")
+    if stopped:
+        discard_queued(order)
+        return
     try:
-        chat = session(path, order.model, order.effort, order.fast)
-        begin(path, chat, order.text, release, Run(chat, person=True), uploads=order._uploads)   # a queued order is a person's
+        chat = session(path, order.model, order.effort, order.fast, None, order._repo)
+        begin(path, chat, order.text, release, Run(chat, person=True), uploads=order if order.attachments else None)   # a queued order is a person's
     except Exception as exc:
         # Nobody's request is waiting on this thread: the failure and the
         # instruction itself go on record, and screens read it again.
         release()
+        discard_queued(order)
         errorlog.record("work-queue", exc, path=key, turn=ended.turn)
         remember(path, "assistant", "", error=f"기다리던 지시를 보내지 못했다 — {type(exc).__name__}: {exc}"
                                                 f"\n지시: {order.text}", provider=deepseek.provider(order.model))
@@ -1009,9 +1031,9 @@ def say(body: Order) -> StreamingResponse:
         release = hold(_busy, _lock, body.path, "이 작업트리의 에이전트가 아직 돌고 있다", kind="turn")
     try:
         path = ours(body.path, repo)
-        chat = session(path, body.model, body.effort, body.fast)
-        uploads = (repo, chat_attachments.submit_work(repo, path, body.attachments)) if body.attachments else None
-        run = begin(path, chat, text, release, Run(chat, person=True), uploads=uploads)
+        chat = session(path, body.model, body.effort, body.fast, repo=repo)
+        body._repo = repo
+        run = begin(path, chat, text, release, Run(chat, person=True), uploads=body if body.attachments else None)
     except BaseException:
         release()
         raise
@@ -1030,7 +1052,8 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
 
     # A plan waiting for its answers has let go of the hold, not of the checkout: a
     # turn here would commit under the planner, which then stops at publish.
-    phase = ((specs.owner(path) or {}).get("planning") or {}).get("phase")
+    spec = specs.owner(path) or {}
+    phase = (spec.get("planning") or {}).get("phase")
     if phase not in (None, "handoff", "stopped"):
         raise HTTPException(409, "계획이 이 작업트리를 쓰고 있다 — 질문은 계획 카드에서 답하고, "
                                  "PR 을 올리거나 멈춘 뒤 지시하라")
@@ -1041,13 +1064,11 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
         run.diff_base = diff_git(path, "rev-parse", "HEAD").strip()
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         pass  # The diff endpoint reports its failure; the agent still runs.
-    if not decide and replay is None:
-        remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat),   # whose turn, before any answer
-                 **({"attachments": uploads[1]} if uploads else {}), **({"person": True} if run.person else {}))   # a window's send vs its record
+    submitted = None
 
     def execute():
         try:
-            run_turn(path, run, text, release, decide, replay, uploads)
+            run_turn(path, run, text, release, decide, replay, submitted)
         finally:
             with _lock:
                 _turns.pop(threading.current_thread(), None)
@@ -1055,6 +1076,15 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
     thread = None
     try:
         thread = threading.Thread(target=execute, daemon=True)
+        if uploads:
+            if runtime.stopping.is_set():
+                raise HTTPException(503, "서버가 종료 중이다. 다시 시작한 뒤 이어가라")
+            root = chat_attachments.work_home(uploads._repo, path, spec)
+            if uploads._home and uploads._home != root:
+                raise HTTPException(409, "첨부한 작업이 바뀌었습니다")
+            submitted = root, chat_attachments.submit_work(root, uploads.attachments, bool(uploads._rows))
+        elif not decide and replay is None:
+            remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat), **({"person": True} if run.person else {}))
         with _lock:
             if runtime.stopping.is_set():
                 raise HTTPException(503, "서버가 종료 중이다. 다시 시작한 뒤 이어가라")
@@ -1064,6 +1094,9 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
     except BaseException as exc:
         with _lock:
             _turns.pop(thread, None)
+        if submitted:
+            dest = chat_attachments.directory(root, "queued") if uploads._rows else root
+            chat_attachments.move_batches(chat_attachments.directory(root, "sent"), dest, uploads.attachments)
         # No thread will end it: ended here, or it reads as running forever
         # and a screen that attaches never sees its stream close.
         run.put({"kind": "error", "text": f"턴을 시작하지 못했다 — {type(exc).__name__}: {exc}", "meta": {},
@@ -1148,8 +1181,12 @@ def queue(body: Queued) -> dict:
     # answered, never given more work.
     with _lock:
         repo = current_repo()
-    ours(body.path, repo)
+    path = ours(body.path, repo)
     run = attached(body.path)
+    body._repo = repo
+    body.text = text
+    if body.attachments:
+        body._home = chat_attachments.work_home(repo, path)
     # Under the run's lock: `finish` takes it too, so an instruction taken
     # here is one `dispatch`, after the finish, finds.
     with run.wake:
@@ -1158,10 +1195,17 @@ def queue(body: Queued) -> dict:
         with _lock:
             if body.path in _queued:
                 raise HTTPException(409, "기다리는 지시가 이미 있다. 그것을 취소하고 다시 보내라")
-            body.text = text
-            if body.attachments:
-                body._uploads = (repo, chat_attachments.submit_work(repo, Path(body.path), body.attachments))
-            _queued[body.path] = body
+        if body.attachments:
+            queued = chat_attachments.directory(body._home, "queued")
+            body._rows = chat_attachments.submit_batches(body._home, body.attachments, queued)
+        with _lock:
+            stopped = run.halt.is_set() or runtime.stopping.is_set() or _runs.get(body.path) is not run
+            if not stopped:
+                _queued[body.path] = body
+        if stopped:
+            if body._rows:
+                chat_attachments.move_batches(queued, body._home, body.attachments)
+            raise HTTPException(409, "턴이 멈췄습니다")
     feed.put({"kind": "work-state", "path": body.path})
     return {"ok": True}
 
@@ -1172,8 +1216,10 @@ def unqueue(body: Where) -> dict:
     yes would hide a turn that is running."""
 
     with _lock:
-        if _queued.pop(body.path, None) is None:
-            raise HTTPException(409, "기다리는 지시가 없다 — 이미 보냈거나 멈춤으로 버려졌다")
+        order = _queued.pop(body.path, None)
+    if order is None:
+        raise HTTPException(409, "기다리는 지시가 없다 — 이미 보냈거나 멈춤으로 버려졌다")
+    discard_queued(order)
     feed.put({"kind": "work-state", "path": body.path})
     return {"ok": True}
 

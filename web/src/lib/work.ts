@@ -732,6 +732,7 @@ export function useWork() {
   const reset = useCallback(async (path: string, keep: api.Keep) => {
     const before = streams.current.get(path)
     const kept = await api.workReset(path, keep)
+    dismiss(path)
     // The server cleared the record and announced it before answering, so a read or an attachment begun
     // meanwhile may predate the clear or follow it: read once more now, after it, and keep only what that shows.
     const now = streams.current.get(path)
@@ -747,7 +748,7 @@ export function useWork() {
     setTurns((all) => ({ ...all, [path]: [] }))
     setRules((all) => ({ ...all, [path]: { session: '', list: [] } }))
     return kept
-  }, [forget, load])
+  }, [dismiss, forget, load])
 
   useEffect(() => {
     reload.current = (path) => {

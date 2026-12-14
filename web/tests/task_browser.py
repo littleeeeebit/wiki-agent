@@ -242,6 +242,10 @@ def main():
                     "totals": {"files": 2, "added": 12_001, "deleted": 12_000, "binary": 0, "unknown": 0},
                     "files": [{"path": "src/app.ts", "added": 12001, "deleted": 12000, "binary": False, "untracked": False},
                               {"path": "assets/binary.bin", "added": None, "deleted": None, "binary": True, "untracked": True}]}
+        if path == "work/queue":
+            return JSONResponse({"detail": "Synthetic refusal"}, status_code=409)
+        if path == "work/reset":
+            return {"ok": True}
         if path == "work/say":
             fast_requests.append(await request.json())
             return StreamingResponse(iter(['data: {"kind":"done","text":"Finished","meta":{},"seq":0,"turn":"fast-turn","session_id":"fixture"}\n\n']), media_type="text/event-stream")
@@ -721,6 +725,10 @@ def main():
             desktop.get_by_text("40 percent", exact=False).wait_for()
             # A running turn keeps its repository; the server does not wait for it, nor does the picker.
             assert desktop.get_by_role("combobox", name="프로젝트", exact=True).is_enabled()
+            task_attachments.stage_work(desktop)
+            agent = desktop.get_by_label("에이전트 세션", exact=True)
+            agent.get_by_role("textbox", name="질문 또는 지시").press("Enter")
+            agent.get_by_text("대기 실패", exact=False).wait_for()
             compact_done.set()
             desktop.get_by_text("문맥 압축 완료", exact=False).wait_for()
             desktop.get_by_text("completed · 10/10", exact=False).wait_for()
@@ -743,8 +751,14 @@ def main():
             desktop.wait_for_function("window.openedUrls.length === 1")
             assert desktop.evaluate("window.openedUrls") == ["https://example.com/pull/7"]
             assert desktop.url == base + "/"
-            desktop.close()
             compacting = False
+            task_attachments.stage_work(desktop)
+            expect(agent.get_by_text("worker.txt", exact=False)).to_have_count(2)
+            agent.get_by_label("문맥 비우기", exact=True).click()
+            desktop.get_by_role("button", name="지우기", exact=True).click()
+            expect(agent.get_by_text("worker.txt", exact=False)).to_have_count(0)
+            expect(agent.get_by_text("대기 실패", exact=False)).to_have_count(0)
+            desktop.close()
             restarted_feed = None
             spec.update(state="머지 가능", approved="a" * 40, unproven="", rounds=[],
                         pr={"number": 7, "url": "https://example.com/pull/7", "base": "main", "head": "a" * 40})

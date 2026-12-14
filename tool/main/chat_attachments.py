@@ -38,16 +38,21 @@ def home(repo: Path, cid):
     return directory(app_paths.RAW, "chat-attachments", repo.name, cid)
 
 
-def work_key(path):
-    return hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:24]
+def work_key(path, spec=None):
+    from . import specs
+    spec = specs.owner(path) if spec is None else spec
+    identity = str(path.resolve())
+    if spec and spec.get("workspace_mode") == "branch":
+        identity = json.dumps([identity, spec["id"], specs.born(spec)])
+    return hashlib.sha256(identity.encode()).hexdigest()[:24]
 
 
-def work_home(repo, path):
-    return directory(app_paths.RAW, "chat-attachments", repo.name, "work", work_key(path))
+def work_home(repo, path, spec=None):
+    return directory(app_paths.RAW, "chat-attachments", repo.name, "work", work_key(path, spec))
 
 
-def work_sent_dir(repo, path):
-    sent = directory(work_home(repo, path), "sent")
+def work_sent_dir(repo, path, spec=None):
+    sent = directory(work_home(repo, path, spec), "sent")
     sent.mkdir(parents=True, exist_ok=True)
     return sent
 
@@ -60,7 +65,7 @@ def clear_work(repo, path):
 
 def shared(spec, path):
     from . import specs, ui_adopt
-    sent = directory(work_home(Path(spec["repo"]), path), "sent")
+    sent = directory(work_home(Path(spec["repo"]), path, spec), "sent")
     roots = [ui_adopt.adopted_dir(spec), specs.attachment_dir(spec)]
     note = spec_note(spec)
     if sent.is_dir():
@@ -231,10 +236,16 @@ def preview(scope: str, bid: str, rel: str):
         if scope.startswith("work-"):
             from . import work
             trees = work.worktrees(repo, details=False, kept=True)
-            path = next((r["path"] for r in trees if "work-" + work_key(r["path"]) == scope), None)
-            if path is None:
+            key = scope[5:]
+            if not any(work_key(r["path"], {}) == key for r in trees) and not any(
+                spec.get("worktree") and spec["repo"] == repo.name and work_key(Path(spec["worktree"]), spec) == key
+                for spec in specs.listing(repo.name)
+            ):
                 raise HTTPException(404)
-            root = work_home(repo, path)
+            root = directory(app_paths.RAW, "chat-attachments", repo.name, "work", key)
+            queued = directory(root, "queued")
+            if batch(queued, bid).is_dir():
+                root = queued
         else:
             root = home(repo, scope)
         if not batch(root, bid).is_dir():
@@ -247,34 +258,41 @@ def preview(scope: str, bid: str, rel: str):
 
 
 def submit(repo: Path, cid, ids):
-    return _submit(home(repo, cid), ids)
+    return submit_batches(home(repo, cid), ids)
 
 
-def submit_work(repo, path, ids):
-    return _submit(work_home(repo, path), ids)
+def submit_work(root, ids, queued=False):
+    return submit_batches(directory(root, "queued") if queued else root, ids, directory(root, "sent"))
 
 
-def _submit(root, ids):
-    dest = directory(root, "sent")
+def submit_batches(root, ids, dest=None):
+    dest = dest or directory(root, "sent")
     dest.mkdir(parents=True, exist_ok=True)
     paths = [batch(root, bid) for bid in dict.fromkeys(ids)]
     rows = [manifest(p) for p in paths]
     if sum(i["size"] for row in rows for i in row["items"]) > MAX:
         raise HTTPException(413, "첨부 용량 초과")
-    for path in paths:
-        path.rename(dest / path.name)
+    move_batches(root, dest, ids)
     return rows
 
 
+def move_batches(source, dest, ids):
+    moved = []
+    try:
+        for bid in dict.fromkeys(ids):
+            batch(source, bid).rename(batch(dest, bid))
+            moved.append(bid)
+    except BaseException:
+        for bid in reversed(moved):
+            batch(dest, bid).rename(batch(source, bid))
+        raise
+
+
 def delivery(repo: Path, cid, rows):
-    return _delivery(home(repo, cid), rows) if rows else ("", {})
+    return delivery_work(home(repo, cid), rows) if rows else ("", {})
 
 
-def delivery_work(repo, path, rows):
-    return _delivery(work_home(repo, path), rows)
-
-
-def _delivery(root, rows):
+def delivery_work(root, rows):
     if not rows:
         return "", {}
     images, audio, tree, excerpts = [], [], [], []
@@ -323,10 +341,11 @@ def promote(base, repo: Path, sid, cid, rows):
             if tmp.exists():
                 shutil.rmtree(tmp)
     from . import specs
-    existing = (specs.load(repo.name, sid) or {}).get("attachments", [])
-    combined = list({r["id"]: r for r in existing + summary(rows)}.values())
-    write_manifest(dest, combined)
-    return combined
+    with specs._files:
+        existing = (specs.load(repo.name, sid) or {}).get("attachments", [])
+        combined = list({r["id"]: r for r in existing + summary(rows)}.values())
+        write_manifest(dest, combined)
+        return combined
 
 
 def summary(rows):
@@ -366,8 +385,9 @@ def snapshot(repo: Path, sid, source):
 def refined(repo, block, source, refine):
     from . import specs
     sid = refine(repo, block, source)
-    if fields := snapshot(repo, sid, source):
-        specs.update(repo.name, sid, **fields)
+    with specs._files:
+        if fields := snapshot(repo, sid, source):
+            specs.update(repo.name, sid, **fields)
     return sid
 
 
