@@ -272,7 +272,7 @@ def test_native_backend_sends_video_reference_intent_and_rubric_and_masks_result
     store, _ = store_at(tmp_path, {"evaluator": {"model": model, "effort": "low"}})
     requests = []
 
-    def ask(key, chosen, effort, parts):
+    def ask(key, chosen, effort, parts, schema=None):
         requests.append((key, chosen, effort, parts))
         return response({**FINDING, "seen": "secret-token in label"})
 
@@ -331,7 +331,7 @@ def test_context_with_an_infrastructure_basename_uses_the_kept_intent_snapshot(t
     store, _ = store_at(tmp_path)
     prompts = []
 
-    def ask(key, model, effort, parts):
+    def ask(key, model, effort, parts, schema=None):
         prompts.append(parts[0]["text"])
         return response()
 
@@ -387,7 +387,8 @@ def test_watch_session_preserves_codex_image_transport_and_otherwise_disables_to
 
     store, _ = store_at(tmp_path, {"evaluator": {"model": model, "effort": ""}})
     with patch.object(oneshot, "ChatSession", Chat):
-        oneshot.ask(store, "watch", "system", "evaluate")
+        oneshot.ask(store, "watch", "system", "evaluate", schema=eye.verdict_schema(WINDOW))
+    assert seen[0]["output_schema"] == eye.verdict_schema(WINDOW)
     assert seen[0]["isolated"] is (not model.startswith("codex:"))
     assert seen[0]["tools"] == (oneshot.TOOLS if model.startswith("codex:") else "")
 
@@ -411,6 +412,11 @@ def test_http_configuration_custom_model_effort_and_refusals_are_safe():
 
     with patch.object(eye.urllib.request, "urlopen", urlopen):
         eye.ask("unit-key", "custom-id", "high", [{"text": "evaluate"}])
+        schema = eye.verdict_schema({"rubric": ("c1", "c2")})
+        eye.ask("unit-key", "custom-id", "high", [], schema=schema)
+        eye.oneshot_ear.ask("unit-key", [], schema=eye.oneshot_ear.SCHEMA)
+    for request, expected in zip(requests[1:], (schema, eye.oneshot_ear.SCHEMA), strict=True):
+        assert json.loads(request.data)["generationConfig"]["responseJsonSchema"] == expected
     req = requests[0]
     assert req.full_url.endswith("/custom-id:generateContent")
     body = json.loads(req.data)
@@ -811,3 +817,40 @@ def test_stop_during_video_preparation_returns_no_verdict(tmp_path):
     halt.set()
     with patch.object(translate, "setting", return_value="unit-key"), patch.object(eye, "prepare_video", return_value=None):
         assert eye.see(tmp_path / "watch", {}, {"watch": PLAN}, store, halt, {}) == {}
+
+
+def test_native_retry_reports_finding_and_counts_both_calls():
+    assert '"scores"' in eye.RUBRIC and '"findings"' in eye.RUBRIC
+    malformed = response({**FINDING, "end": 99, "seen": "private"})
+    args = ("key", eye.MODEL, "", "prompt", {**WINDOW, "text": "sample"}, None, {"private": "***"})
+    with patch.object(eye, "ask", side_effect=[malformed, response()]) as ask:
+        result = eye.native_window(*args)
+    retry = ask.call_args.args[3][-1]["text"]
+    assert "findings[0]" in retry and "end" in retry and "private" not in retry and "***" in retry
+    assert ask.call_args.kwargs["schema"] == eye.verdict_schema(WINDOW)
+    with patch.object(eye, "ask", return_value=response()):
+        assert result["usd"] == 2 * eye.native_window(*args)["usd"] > 0
+    with patch.object(eye, "ask", return_value=malformed) as ask, pytest.raises(eye.Blind, match=r"findings\[0\]"):
+        eye.native_window(*args)
+    assert ask.call_count == 2
+
+
+def test_schema_parsing_does_not_relax_the_block_protocol():
+    name = "oneshot-watch"
+    raw = json.dumps(answer())
+    block = fenced(name, answer())
+    schema = eye.verdict_schema(WINDOW)
+    for reply in (raw, fenced("json", answer()), fenced("", answer())):
+        assert oneshot.checked_answer(reply, reply, name, dict, 0, schema) == (True, answer(), "")
+        assert not oneshot.checked_answer(reply, reply, name, dict, 0)[0]
+    for bad in (block + "\n" + block, "preamble\n" + block, block + "\nafter", fenced("oneshot-intent", answer()),
+                fenced("json", answer()) + "\n" + fenced("", answer()), raw + raw):
+        assert not oneshot.checked_answer(bad, bad, name, dict, 0, schema)[0]
+
+
+def test_null_gemini_token_counts_do_not_retry_a_valid_verdict():
+    reply = response()
+    reply["usageMetadata"] = dict.fromkeys(reply["usageMetadata"])
+    with patch.object(eye, "ask", return_value=reply) as ask:
+        result = eye.native_window("key", eye.MODEL, "", "prompt", {**WINDOW, "text": "sample"}, None)
+    assert ask.call_count == 1 and result["usd"] == 0 and result["scores"] == answer()["scores"]

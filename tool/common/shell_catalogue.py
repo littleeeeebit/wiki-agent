@@ -61,6 +61,7 @@ COMMANDS = {
 # Exact CLI and PowerShell examples in current and historical documentation.
 # These are an inventory, not permission to execute a research example.
 DOCUMENTED = (
+    'python -u tool/eval/agent_text_ablation.py run',
     'adb -s <serial> install -r raw/android/wiki-agent.apk',
     'adb -s emulator-5586 install -r raw/android/wiki-agent.apk',
     'pwsh -File tool/build_android.ps1',

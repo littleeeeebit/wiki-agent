@@ -90,7 +90,7 @@ def repaired(out, ctx, previous, result):
     return req
 
 
-def answer(store, prompt, name, check, halt, hide, images):
+def answer(store, prompt, name, check, halt, hide, images, schema=None):
     if "Reconstruct" in prompt:
         assert not images and "visible_ingredients" not in prompt and "hidden" not in prompt and "시원하다" in prompt and "Brand" not in prompt
         value = {**BRIEF, "events": [{"cut_id": cid, "event": "pour"} for cid in "abcde"],
@@ -129,7 +129,7 @@ def test_native_mismatch_and_seal_survive_a_later_refusal(tmp_path, monkeypatch)
     data = request(out, host.context)
     (out / "inspect-1.json").write_text(json.dumps(data), encoding="utf-8")
 
-    def ask(key, model, effort, parts):
+    def ask(key, model, effort, parts, schema=None):
         if len(parts) > 1:
             assert (host.archive / "1/sealed.json").exists()
             raise service.watch.Blind("unavailable")
@@ -421,16 +421,23 @@ def test_short_plan_can_share_an_adjacent_boundary_only_once(tmp_path):
         service.planned_cuts(expected, cuts, {})
 
 
-def test_unsupported_verification_and_actual_claims_survive(tmp_path, evaluator, monkeypatch):
+RICH_FACT = {"fact": "open can", "source": "label", "rank": 1, "active": True, "tags": ["red"], "note": None,
+             "metadata": {"weight": 0.25, "empty": [], "mixed": [True, 1, "a", 2, {"page": 1}, {"page": 2}]}}
+
+
+@pytest.mark.parametrize("fact", [{"fact": "open can"}, RICH_FACT])
+def test_unsupported_verification_and_actual_claims_survive(tmp_path, evaluator, monkeypatch, fact):
     out = tmp_path / "ad.raw"
     out.mkdir()
     host = service.Inspection(out, {"id": "game"}, {"head": "head"}, None, threading.Event(), {})
     data = request(out, host.context)
-    fact = {"fact": "open can"}
     data["expected"].update(allowed_facts=[fact, "Cold"], excluded_claims=["hidden"])
 
     def review(store, prompt, name, check, *args, **kwargs):
         if "Inspect final" in prompt:
+            shapes = kwargs["schema"]["properties"]["verified_facts"]["items"]["anyOf"]
+            assert service.fact_schema(fact) in shapes
+
             def claims(value):
                 return check(dict(value, verified_facts=["hidden", fact, "unknown"], used_claims=["hidden", "Cold"]))
             return answer(store, prompt, name, claims, *args, **kwargs)
@@ -530,3 +537,130 @@ def test_frame_sheets_keep_partial_last_sheet(tmp_path):
                     "-frames:v", "37", "-threads", "1", str(video)], check=True)
     images, count = service.sheets(video, tmp_path / "frames", threading.Event())
     assert len(images) == 2 and count == 37
+
+
+def test_strict_schema_for_each_stage_and_scenario():
+    def strict(node):
+        assert not {"minimum", "maximum"}.intersection(node)
+        assert not isinstance(node.get("type"), list)
+        if node.get("type") == "object":
+            assert node["additionalProperties"] is False
+            assert node["required"] == list(node["properties"])
+            for field in node["properties"].values():
+                strict(field)
+        if "items" in node:
+            strict(node["items"])
+        for item in node.get("anyOf", []):
+            strict(item)
+
+    def root(schema):
+        strict(schema)
+        assert schema["type"] == "object"
+        assert schema["properties"]["error"] == {"anyOf": [{"type": "null"}, {"type": "string"}]}
+
+    for scenario in SCENARIOS:
+        for stage in ("reconstruction", "feasibility", "sources", "text_free", "final"):
+            schema = service.inspection_schema(stage, scenario, allowed_facts=[RICH_FACT])
+            root(schema)
+            assert service.example(schema)["error"] is None
+            if stage == "final":
+                for flag in service.VISIBILITY.get(scenario, ()):
+                    assert schema["properties"][flag] == {"type": "boolean"}
+                assert ("ingredients" in schema["required"]) == (scenario in service.INGREDIENTS)
+    for schema in (service.watch.verdict_schema({}), service.watch.verdict_schema({"rubric": ("c1", "c2")}),
+                   service.watch.oneshot_ear.SCHEMA):
+        root(schema)
+        for score in schema["properties"]["scores"]["properties"].values():
+            assert score == {"type": "integer", "enum": [1, 2, 3, 4, 5]}
+
+
+def test_verified_fact_shapes_keep_nested_types_and_deduplicate_metadata():
+    allowed = ["plain", {"fact": "base"}, RICH_FACT, dict(reversed(list(RICH_FACT.items())))]
+    schema = service.inspection_schema("final", "game", allowed_facts=allowed)
+    text, base, rich = schema["properties"]["verified_facts"]["items"]["anyOf"]
+    assert text == {"type": "string"} and base == service.oneshot_media.obj(fact=text)
+    assert set(rich["required"]) == set(RICH_FACT)
+    fields = rich["properties"]
+    assert fields["active"]["type"] == "boolean" and fields["rank"]["type"] == "integer"
+    assert fields["tags"] == {"type": "array", "items": text} and fields["note"]["type"] == "null"
+    nested = fields["metadata"]["properties"]
+    assert nested["weight"]["type"] == "number" and nested["empty"] == fields["tags"]
+    assert nested["mixed"]["items"]["anyOf"] == [
+        {"type": "boolean"}, {"type": "integer"}, text, service.oneshot_media.obj(page={"type": "integer"})]
+    assert service.example(schema)["verified_facts"] == ["..."]
+    example = service.example(rich)
+    assert example["note"] is None and example["metadata"]["weight"] == 0.0
+
+
+POINT = {"frame_index": 0, "through": None, "seen": "ice", "expected": "water", "defect": True}
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"frame_index": 1}, "expected 0"), ({"through": 2}, "<= 1"), ({"through": -1}, "must satisfy"),
+    ({"through": True}, ".through"), ({"frame_index": False}, ".frame_index"),
+    ({"seen": ""}, ".seen"), ({"expected": " "}, ".expected"), ({"defect": 1}, ".defect"),
+])
+def test_frame_range_diagnostics(change, reason):
+    assert reason in service.coverage_error([{**POINT, **change}], 2)
+
+
+def test_null_end_gap_overlap_and_incomplete_ranges():
+    assert service.coverage([POINT], 1)
+    for index in (0, 2):
+        assert "observations[1]" in service.coverage_error([POINT, {**POINT, "frame_index": index}], 3)
+    assert "ended at frame 0" in service.coverage_error([POINT], 2)
+
+
+@pytest.mark.parametrize("fenced", [False, True])
+def test_array_rejection_corrects_stateless_turn_and_keeps_masked_copy(tmp_path, monkeypatch, fenced):
+    store, state = store_at(tmp_path)
+    calls = []
+    points = [{**POINT, "seen": "private ice", "through": 123}]
+    assert service.coverage(points, 124)
+
+    def ask(local, role, system, text, where, images, **kwargs):
+        calls.append(text)
+        assert where != local.folder and where.exists()
+        assert kwargs["schema"] == service.inspection_schema("sources")
+        assert '"observations": [{' in text
+        if len(calls) == 1:
+            return json.dumps(points), {}, True
+        reply = json.dumps({"observations": points, "error": None})
+        if fenced:
+            reply = "```oneshot-inspection\n" + reply + "\n```"
+        return reply, {}, True
+
+    monkeypatch.setattr(service.watch, "evaluator", lambda store: ({}, "codex:test", "", None))
+    monkeypatch.setattr(service.oneshot_media.oneshot, "ask", ask)
+    result = service.review(store, threading.Event(), {"private": "***"}, "Inspect sources", "sources", count=124)
+    assert result["observations"][0]["seen"] == "*** ice"
+    assert len(calls) == 2 and "got list" in calls[1] and "<previous-refused-answer>" in calls[1]
+    assert "*** ice" in calls[1] and "private" not in calls[1] and not state.get("stopped")
+    copy, = (tmp_path / "media-refused").glob("refused-*-final.txt")
+    assert "*** ice" in copy.read_text(encoding="utf-8")
+
+
+def test_model_error_preserves_masked_reason_and_existing_path(tmp_path, monkeypatch):
+    store, state = store_at(tmp_path)
+    monkeypatch.setattr(service.watch, "evaluator", lambda store: ({}, "codex:test", "", None))
+    monkeypatch.setattr(service.oneshot_media.oneshot, "ask", lambda *a, **kw: ('{"error":"missing private"}', {}, True))
+    with pytest.raises(service.watch.Blind, match=r"missing \*\*\*") as error:
+        service.review(store, threading.Event(), {"private": "***"}, "Inspect", "sources", count=1)
+    copy, = (tmp_path / "media-refused").glob("refused-watch-2-*-final.txt")
+    assert str(copy) in str(error.value) and "private" not in copy.read_text(encoding="utf-8")
+    assert not state.get("stopped")
+
+
+def test_failed_media_turn_keeps_masked_final_without_stream(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    store, state = store_at(tmp_path, {"evaluator": {"model": "codex:test", "effort": ""}})
+    chat = Mock()
+    chat.say.return_value = [Mock(kind="done", text="failed private", meta={"error": True})]
+    monkeypatch.setattr(service.oneshot_media.oneshot, "ChatSession", lambda *args, **kwargs: chat)
+    with pytest.raises(service.watch.Blind) as error:
+        service.review(store, threading.Event(), {"private": "***"}, "Inspect", "sources", count=1)
+    copy, = (tmp_path / "media-refused").glob("refused-watch-1-*-final.txt")
+    assert copy.read_text(encoding="utf-8") == "failed ***"
+    assert str(copy) in str(error.value) and "private" not in str(error.value)
+    assert not state.get("stopped")

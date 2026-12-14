@@ -1,0 +1,10 @@
+created: 2026-12-13T11:10:56.376Z
+updated: 2026-12-13T11:10:56.377Z
+update_count: 1
+last_field: description
+kind: nested-class
+title: audit
+children: []
+parentPath:
+  - repository
+  - agent-text-ablation

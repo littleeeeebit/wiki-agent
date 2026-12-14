@@ -174,7 +174,8 @@ class ChatSession(AntigravitySession):
                  verification: Path | None = None, env: dict | None = None,
                  fast: bool = False, results: list[str] | None = None, choices: bool = False,
                  web: dict | None = None, read_roots: tuple[Path, ...] | list[Path] = (),
-                 local_reads=False, hub_root=None) -> None:
+                 local_reads=False, hub_root=None, output_schema: dict | None = None) -> None:
+        self.output_schema = output_schema
         self.repo = Path(repo)
         self.local_reads, self.hub_root = local_reads, hub_root
         self.read_roots = tuple(Path(p).resolve(strict=True) for p in read_roots)
@@ -480,6 +481,16 @@ class ChatSession(AntigravitySession):
         self._stderr = deque(maxlen=20)
         prompt = None
         try:
+            if self.output_schema is not None and not self.app and self.model != deepseek.MODEL:
+                if self.is_codex:
+                    # Exec and Claude never share a process. Reuse prompt file cleanup on failure and close.
+                    fd, prompt = tempfile.mkstemp(prefix="wiki-agent-schema-", suffix=".json")
+                    with os.fdopen(fd, "w", encoding="utf-8") as file:
+                        json.dump(self.output_schema, file)
+                    cmd[-1:] = ["--output-schema", prompt, "-"]
+                else:
+                    # Claude injects StructuredOutput even with --tools "" (2.1.339).
+                    cmd += ["--json-schema", json.dumps(self.output_schema, separators=(",", ":"))]
             if (self.system or self.asking) and not self.is_codex:
                 # A spec-sized prompt passes Windows' 32,767-character command line (WinError 206).
                 # One owner-only file per process (`mkstemp`): a shared /tmp hides the spec.
@@ -1020,6 +1031,7 @@ class ChatSession(AntigravitySession):
                 media = [{"type": "localImage", "path": str(Path(p).resolve())} for p in images]
                 media.extend({"type": "localAudio", "path": str(Path(p).resolve())} for p in audio)
                 start = self._request("turn/start", {
+                    **({"outputSchema": self.output_schema} if self.output_schema is not None else {}),
                     "threadId": self.session_id, "input": [*media, {"type": "text", "text": text}],
                     "serviceTier": "priority" if self.fast else "default",
                     **({"approvalPolicy": "never", "sandboxPolicy": {
@@ -1467,6 +1479,8 @@ class ChatSession(AntigravitySession):
                 # Worded to match `work.REFUSED`: never resent, the next turn opens a new conversation.
                 # What the turn went on to answer rides apart, for the review loop to judge; a failed result is no answer (PR #275).
                 answer = str(ev.get("result") or "")
+                if self.output_schema is not None and not ev.get("is_error") and ev.get("structured_output") is not None:
+                    answer = json.dumps(ev["structured_output"], ensure_ascii=False, allow_nan=False)
                 yield Event(
                     "done",
                     ("A response was blocked by our safety systems (stop_reason: refusal); "
