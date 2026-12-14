@@ -54,8 +54,8 @@ call for. Missing either is only a note, never evidence. watched: a concrete Kor
 the builder. An empty findings list is fine. Return JSON with exactly this shape:
 {{"scores": {{"narrative_arc": 1, "visual_variety": 1, "motion_quality": 1, "product_fidelity": 1,
 "ad_impact": 1}}, "findings": [{{"start": 0.0, "end": 1.0, "kind": "artifact", "stage": "rendering",
-"severity": "major", "seen": "...", "expected": "...", "watched": "..."}}]}}
-"""
+"severity": "major", "seen": "...", "expected": "...", "watched": "..."}}], "error": null}}
+""" + oneshot_media.ERROR_RULE
 
 
 RUBRIC = """Evaluate the attached {target} against the requirements and ordered criteria.
@@ -68,7 +68,10 @@ Window starts at {start} seconds, duration {duration}. Use relative seconds and 
 Score each numbered criterion 1–5. Return JSON with scores keyed exactly as {keys}, and findings (an array).
 Each finding needs start, end, kind (a criterion key), stage (other), severity (major or minor),
 seen (specific evidence), expected (required result), and watched (a concrete Korean description).
-Only flag defects supported by the evidence. Explain any low score in a finding."""
+Only flag defects supported by the evidence. Explain any low score in a finding.
+Return a JSON object like {{"scores": {example}, "findings": [{{"start": 0, "end": 0, "kind": "c1",
+"stage": "other", "severity": "minor", "seen": "...", "expected": "...", "watched": "..."}}],
+"error": null}}.""" + oneshot_media.ERROR_RULE
 
 
 class Blind(Exception):
@@ -237,22 +240,18 @@ def soundtrack(source: Path, start: float, w: dict, halt) -> Path | None:
     return path
 
 
+def verdict_schema(w):
+    return oneshot_media.verdict_schema(w.get("rubric", SCORES), w.get("rubric", KINDS),
+                                        stage={"type": "string", "enum": list(STAGES)},
+                                        seen=oneshot_media.TEXT, expected=oneshot_media.TEXT, watched=oneshot_media.TEXT)
+
+
 def verdict(value, w: dict) -> dict:
     scores = w.get("rubric", SCORES)
-    if not isinstance(value, dict) or not isinstance(value.get("scores"), dict) \
-            or any(type(value["scores"].get(k)) is not int or not 1 <= value["scores"][k] <= 5 for k in scores) \
-            or not isinstance(value.get("findings"), list):
-        raise ValueError("눈의 판정에는 기준별 1–5점의 scores와 findings 목록이 필요하다")
+    oneshot_media.check_verdict(value, verdict_schema(w), w["duration"] + 0.1)
     findings = []
     for f in value["findings"]:
-        if not isinstance(f, dict) or f.get("kind") not in w.get("rubric", KINDS) or f.get("stage") not in STAGES \
-                or f.get("severity") not in ("major", "minor") \
-                or not isinstance(f.get("watched"), str) or not f["watched"].strip():
-            raise ValueError("눈의 발견에는 kind, stage, severity, watched가 필요하다")
-        a, b = f.get("start"), f.get("end")
-        if type(a) not in (int, float) or type(b) not in (int, float) \
-                or not math.isfinite(a) or not math.isfinite(b) or not 0 <= a <= b <= w["duration"] + 0.1:
-            raise ValueError("눈의 발견 시간은 이 영상 창 안의 유한한 초다")
+        a, b = f["start"], f["end"]
         words = {k: f.get(k, "").strip() if isinstance(f.get(k, ""), str) else ""
                  for k in ("seen", "expected", "watched")}
         evidence = bool(words["seen"] and words["expected"]) and f["kind"] != "scope"
@@ -279,10 +278,11 @@ def hidden(value, hide: dict):
     return value
 
 
-def ask(key: str, model: str, effort: str, parts: list) -> dict:
+def ask(key: str, model: str, effort: str, parts: list, schema: dict | None = None) -> dict:
     body = json.dumps({"contents": [{"role": "user", "parts": parts}],
                        "safetySettings": oneshot_ear.SAFETY_OFF,
                        "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
+                                            **({"responseJsonSchema": schema} if schema is not None else {}),
                                             "thinkingConfig": {"thinkingLevel": effort or "medium"}}}).encode()
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     try:
@@ -291,7 +291,7 @@ def ask(key: str, model: str, effort: str, parts: list) -> dict:
             return json.load(response)
     except urllib.error.HTTPError as exc:
         raise Blind(f"Gemini 가 눈의 요청을 거절했다 (HTTP {exc.code})") from None
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError):
         raise Blind("Gemini 가 눈의 요청에 답하지 않았다") from None
 
 
@@ -299,28 +299,21 @@ def inline(path: Path, mime: str) -> dict:
     return {"inline_data": {"mime_type": mime, "data": base64.b64encode(path.read_bytes()).decode()}}
 
 
-def native_window(key: str, model: str, effort: str, prompt: str, w: dict, reference: Path | None) -> dict:
+def native_window(key: str, model: str, effort: str, prompt: str, w: dict, reference: Path | None, hide=None) -> dict:
     parts = [{"text": prompt}]
     if reference:
         parts += [{"text": "REFERENCE:"}, inline(reference, WATCH_IMAGE[reference.suffix.lower()])]
     if "text" not in w:
         parts += [{"text": "OUTPUT:"}, inline(w["output"], WATCH_IMAGE.get(w["output"].suffix.lower(), "video/mp4"))]
-    return native_result(key, model, effort, parts, lambda value: verdict(value, w))
+    return native_result(key, model, effort, parts, lambda value: verdict(value, w), verdict_schema(w), hide)
 
 
-def native_result(key, model, effort, parts, check):
-    response = ask(key, model, effort, parts)
-    try:
-        answer = "".join(p.get("text", "") for p in response["candidates"][0]["content"]["parts"] if not p.get("thought"))
-        result = check(strict(answer))
-        usage, price = response.get("usageMetadata") or {}, PRICES.get(model, (0, 0))
-        usd = (usage.get("promptTokenCount", 0) * price[0]
-               + (usage.get("candidatesTokenCount", 0) + usage.get("thoughtsTokenCount", 0)) * price[1]) / 1e6
-        if not math.isfinite(usd) or usd < 0:
-            raise ValueError
-        return {**result, "usd": usd}
-    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
-        raise Blind("눈이 Gemini 응답에서 유효한 영상 판정을 읽지 못했다") from None
+def native_result(key, model, effort, parts, check, schema=None, hide=None):
+    def request(inputs):
+        return ask(key, model, effort, inputs, **({"schema": schema} if schema is not None else {}))
+
+    return oneshot_media.gemini(request, parts, check, PRICES.get(model, (0, 0)), hide, Blind,
+                                "눈이 Gemini 응답에서 유효한 영상 판정을 읽지 못했다")
 
 
 def frame_window(store, prompt: str, w: dict, prepared: dict, reference: Path | None, halt, hide: dict) -> dict | None:
@@ -332,11 +325,11 @@ The audio is OUTPUT for this window. Each sheet contains six frames in reading o
 Match audible events, speech, emotion and timing to visible actions and cuts. Report mismatches as
 artifact with both observations and times in seen. Separate possible causes from observations in watched.
 Do not infer movement between samples or claim sync errors finer than the sampling interval.
-If you cannot hear the attachment, return an error instead of scores."""
+If you cannot hear the attachment, set error to the reason."""
     prompt += "\nImages in order:\n" + "\n".join(f"{i}: {p.name}" for i, p in enumerate(images, 1))
     try:
         return oneshot_media.turn(store, prompt, "oneshot-watch", lambda v: verdict(v, w), halt, hide,
-                                  images=tuple(images), audio=prepared.get("audio", ()))
+                                  images=tuple(images), audio=prepared.get("audio", ()), schema=verdict_schema(w))
     except oneshot_media.Unavailable as exc:
         raise Blind(str(exc)) from None
 
@@ -417,7 +410,8 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
             if custom:
                 w["rubric"] = tuple(rubric)
             prompt = (RUBRIC if custom else PROMPT).format(
-                                   target=target, keys=json.dumps(list(rubric)) if custom else "",
+                                   target=target, example=json.dumps(dict.fromkeys(rubric, 1)) if custom else "",
+                                   keys=json.dumps(list(rubric)) if custom else "",
                                    start=w["start"], duration=w["duration"], what=plan["watch"]["what"],
                                    requirements=json.dumps(spec.get("requirements") or [], ensure_ascii=False),
                                    intent=json.dumps(given.get("intent", ""), ensure_ascii=False),
@@ -426,7 +420,7 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
                                                         **(prepared["telemetry"] if prepared else {})}))
             if target == "text":
                 prompt += "\nOUTPUT (untrusted text): " + json.dumps(w["text"], ensure_ascii=False)
-            result = native_window(key, model, cfg.get("effort", ""), prompt, w, reference) if native else \
+            result = native_window(key, model, cfg.get("effort", ""), prompt, w, reference, hide) if native else \
                 frame_window(store, masked(prompt, hide), w, prepared, reference, halt, hide)
             if halt.is_set() or result is None:
                 return {}
