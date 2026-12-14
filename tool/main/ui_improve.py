@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -21,11 +21,13 @@ import improvement
 from common import process, worktree_home
 from common.paths import RAW
 
-from . import oneshot_look, refactor, refactor_api, refactor_survey, specs, ui_scan
+from . import ui_capture, oneshot_look, refactor, refactor_api, refactor_survey, specs, ui_scan
 from . import runtime as runtime
 from .query import ROOT, _lock, current_repo
 from .ui_capture import (ATTRS as ATTRS, DRAWN as DRAWN, KEPT as KEPT, KINDS as KINDS, captured, counts,
                          diagnostic, lost as lost, readied as readied)
+from .ui_profile import (MAX_ROUTES as MAX_ROUTES, PROFILE_LIMITS as PROFILE_LIMITS, PROFILE_PROMPT,
+                         READY as READY, profile_shape)
 from .ui_scan import settled as settled
 from .ui_verification import Shots as Shots
 from .ui_worker import Worker as Worker
@@ -39,8 +41,6 @@ PHONE_HEIGHT = 812
 SEEN = (1920, 375)   # the widths the critic sees: a desktop page and a phone
 KEPT_AT = 1280       # the width whose record the screen counts
 MAX_IMAGES = 24
-MAX_ROUTES = 12
-READY = 2000   # a route's `ready` script: a few clicks or one call, never a test of its own
 READY_MS = oneshot_look.PAGE_MS   # and how long it may take
 TIERS = ("floor", "reflex", "finish")
 IMPECCABLE = "impeccable@4.13.1"   # pinned: a new rule set would move every finding between two runs
@@ -112,51 +112,28 @@ def listing(repo: str) -> list[dict]:
 # -- Shapes --------------------------------------------------------------------
 
 def _text(value, what: str, limit: int = 400) -> str:
-    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+    if isinstance(value, str) and len(value) > limit:
+        raise ValueError(f"`{what}` 는 {len(value)}자다 ({limit}자 이하로 줄여라)")
+    if not isinstance(value, str) or not value.strip():
         raise ValueError(f"`{what}` 는 {limit}자 이하의 비지 않은 글이다")
     return value.strip()
 
 
-def profile_shape(value) -> dict:
-    """How to start the app, the seed file filling it, and which screens it serves. A route is a path on the app's
-    own origin and, for a screen a path alone does not open (a panel, a window fed by its host), the `ready`
-    script run in the page before it is shot."""
+class Validation:
+    """Collect independent field errors and nested schema refusals for one repair."""
 
-    if not isinstance(value, dict):
-        raise ValueError("화면 프로필은 객체다")
-    command = _text(value.get("command"), "command")
-    if "\n" in command:
-        raise ValueError("`command` 는 한 줄이다")
-    routes = value.get("routes")
-    if not isinstance(routes, list) or not 1 <= len(routes) <= MAX_ROUTES:
-        raise ValueError(f"`routes` 는 화면 1~{MAX_ROUTES}개의 목록이다")
-    out, seen = [], set()
-    for n, r in enumerate(routes, 1):
-        if not isinstance(r, dict):
-            raise ValueError(f"{n}번째 화면은 `name` 과 `path` 를 가진 객체다")
-        name, path = _text(r.get("name"), f"routes[{n}].name", 80), _text(r.get("path"), f"routes[{n}].path", 200)
-        if not path.startswith("/") or path.startswith("//") or re.search(r"\s", path):
-            raise ValueError(f"{n}번째 화면의 `path` 는 공백 없이 `/` 로 시작하는 앱 안의 경로다")
-        ready = r.get("ready") or ""
-        if not isinstance(ready, str) or len(ready) > READY:
-            raise ValueError(f"{n}번째 화면의 `ready` 는 {READY}자 이하의 스크립트다")
-        ready = ready.strip()
-        if name in seen or (path, ready) in seen:   # a name keys the critic's findings; one page shot once
-            raise ValueError(f"`{name if name in seen else path}` 가 두 번 나온다")
-        seen |= {name, (path, ready)}
-        size = r.get("size")
-        if size is not None and not (isinstance(size, list) and len(size) == 2 and all(
-                type(v) is int for v in size) and 160 <= size[0] <= 3840 and 32 <= size[1] <= 2160):
-            raise ValueError(f"{n}번째 화면의 `size` 는 호스트가 주는 창 크기 `[폭, 높이]` 다")
-        out.append({"name": name, "path": path, **({"ready": ready} if ready else {}), **({"size": size} if size else {})})
-    seed = value.get("seed") or ""
-    if not isinstance(seed, str) or seed and (not seed.endswith(".json") or PureWindowsPath(seed).anchor
-                                              or ".." in PureWindowsPath(seed).parts or re.search(r"\s", seed)):
-        # `\x.json` and `C:x.json` are not absolute to `Path`, yet each leaves the worktree once joined to it
-        raise ValueError("`seed` 는 저장소 안의 `.json` 파일 경로이거나 비어 있다")
-    note = value.get("note")
-    return {"command": command, "seed": seed, "routes": out,
-            "note": note.strip() if isinstance(note, str) else ""}
+    def __init__(self):
+        self.errors: list[str] = []
+
+    def check(self, validator, *args, **kwargs):
+        try:
+            return validator(*args, **kwargs)
+        except ValueError as exc:
+            self.errors.append(str(exc))
+
+    def finish(self):
+        if self.errors:
+            raise ValueError("\n".join(self.errors))
 
 
 def tier(rule: str, severity: str) -> str:
@@ -352,69 +329,41 @@ def removed(repo: Path, rid: str) -> None:
 
 def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = (), where: Path | None = None,
           system: str = SYSTEM, whole: bool = False, **write):
-    """One turn and its block, shaped; a refused block goes back once with the reason. Read-only in the base
-    worktree, unless `where` and `write` (`refactor.turn`'s) name a candidate's."""
+    """Allow a second repair after parsing succeeds or the same stage reports fewer violations."""
+    from .ui_sessions import refine_effort
 
     path = where or checkout(w, run)
-    w.phase = phase
-    said = refactor.turn(w, run, text, system, path, images, **write)
-    try:
-        return shape(said if whole else refactor.fenced(tag, said))
-    except ValueError as exc:
+    prompt = text
+    previous = None
+    for attempt in range(3):
+        w.phase = f"{phase}:repair" if attempt else phase
+        said = refactor.turn(w, run, prompt, system, path, images, **write)
+        stage = 0
+        try:
+            value = said if whole else refactor.fenced(tag, said)
+            stage = 1
+            return shape(value)
+        except refactor.Stop as exc:
+            if exc.reason != "format":
+                raise
+            reason = exc.detail
+        except ValueError as exc:
+            reason = str(exc)
+        progress = (stage, -len(reason.splitlines()))
+        if attempt == 2 or (previous is not None and progress <= previous):
+            raise refactor.Stop("format", reason)
+        previous = progress
         if whole:
-            again = text + f"\n\nYour previous output was invalid: {exc}. Return all HTML/patch fences and metadata.\n" + (said[:1000] + "\n...\n" + said[-1000:] if len(said) > 4000 else said)
+            excerpt = said[:1000] + "\n...\n" + said[-1000:] if len(said) > 4000 else said
+            prompt = text + f"\n\nYour previous output was invalid: {reason}. Return all HTML/patch fences and metadata.\n" + excerpt
         else:
-            again = refactor_survey.REPAIR.format(tag=tag, reason=exc, block=refactor.block(tag, said))
-    w.phase = f"{phase}:repair"
-    if "effort" in write:
-        from .ui_sessions import refine_effort
-        write["effort"] = refine_effort(run["role"])
-    said = refactor.turn(w, run, again, system, path, images, **write)
-    return shape(said if whole else refactor.fenced(tag, said))
-
-
-PROFILE_PROMPT = (
-    "Propose how this repository's web frontend is started for screenshots, and which screens it has. Read the "
-    "package manifests, the dev or preview scripts, the router and the README; do not run anything.\n\n"
-    "The server runs `command` from the repository root in PowerShell on Windows. It must start the app so that it "
-    "listens on the port given in the environment variable `PORT` (`$env:PORT`) and answers `GET /` with 200, "
-    "for example Vite's dev script given the flags --port $env:PORT --strictPort. Install steps do not belong in "
-    "it: the worktree takes the checkout's installed node_modules.\n\n"
-    "The screens are judged as a person sees them in use, so they are shot with data. The app starts on an empty "
-    "data folder (`$env:APP_DATA_DIR`). Prefer the command that serves the app's real API, with the project's own "
-    "stand-ins for outside services when it has them, over a frontend dev server whose API calls answer nothing. "
-    "When the repository keeps a JSON list of `{\"method\", \"path\", \"body\"}` requests that fill the app (an e2e "
-    "seed, for instance), name its repository path in `seed`: it is sent to the app after every start. Otherwise "
-    "leave `seed` empty and say in `note` how the screens could be filled.\n\n"
-    "List up to " + str(MAX_ROUTES) + " screens a person actually uses, each as a short plain `name` and the "
-    "`path` it is served at on that port (`/`, `/settings`, `/other.html` for another page of the build). A route "
-    "that needs an id takes one the seed makes, or one that the app shows with no data of its own. A screen a path "
-    "alone does not open is still listed: a panel or dialog opened by a button, or a window its host fills by "
-    "calling a function on the page (a companion or overlay window, which the host feeds through something like "
-    "`window.report(...)`). Give it `ready`: the body of an async JavaScript function the shooter runs in the page "
-    "after it loads, which clicks or calls what a person or the host would, using the page's own labels, test ids "
-    "or the function the host calls, with sample values taken from the repository's tests. A page that talks to a "
-    "desktop host usually falls back to HTTP in a browser: read its client before leaving it out. Leave a screen out "
-    "only when no script can bring it up, and say why in `note`.\n\n"
-    "Even a direct route needs `ready` if it loads data asynchronously. Await the visible, usable controls "
-    "or populated content that confirms loading finished, not a timer or network silence.\n\n"
-    "Each screen is shot on its own, in any order, on a freshly seeded app: a `ready` script must bring up "
-    "everything its screen shows by itself, never rely on another screen's script having run, and must not create "
-    "the same thing twice when it runs again. Data the seed lacks (a playlist, a summary, a key) is made by the "
-    "script through the app's own API or form with values from the repository's tests; an outside id (a video, an "
-    "image) is one the seed or the tests already use, never made up, since a made-up one draws a broken picture. "
-    "A window whose host gives it "
-    "a fixed size (a subtitle band, a popup) takes `size`, `[width, height]` in CSS pixels as the host sets it, read "
-    "from the host's code or the test sample; any other screen leaves it out and is shot at several widths.\n\n"
-    "Before the person picks, the server starts the app with your command and seed and shoots every screen once with "
-    "its script, showing each picture or the error it met. So `note` does not repeat that nothing was run: it says "
-    "only what is still unsettled for a person (a screen left out and why), in at most three short sentences.\n\n"
-    "End with a fenced block labelled `ui-profile`:\n\n"
-    '```ui-profile\n{"command": "...", "seed": "path/to/seed.json or empty", "routes": [{"name": "...", "path": '
-    '"/"}, {"name": "...", "path": "/", "ready": "document.querySelector(\'[aria-label=Summary]\').click()"}, '
-    '{"name": "...", "path": "/band.html", "ready": "window.report({...})", "size": [800, 64]}], '
-    '"note": "what is still unsettled, or empty"}\n```'
-)
+            try:
+                block = refactor.block(tag, said)
+            except refactor.Stop:
+                block = oneshot_look.excerpt(said, 8000) + "\n"
+            prompt = refactor_survey.REPAIR.format(tag=tag, reason=reason, block=block)
+        prompt += "\nIf you have the information, skip rereading the repository. Fix only the refusals and return immediately."
+        write["effort"] = refine_effort(run.get("role", {}))
 
 
 def based(w: Worker, run: dict) -> dict:
@@ -467,6 +416,8 @@ def launched(w: Worker, path: Path, profile: dict):
                 with ui_scan.served(w, path, profile["command"], Path(data)) as url:
                     if profile.get("seed"):   # every launch starts on an empty data folder
                         oneshot_look.seeded(path, url, profile["seed"])
+                    if profile.get("setup"):
+                        ui_capture.setup_app(browser, url, profile["setup"], halt=w.halt)
                     yield browser, url
             finally:
                 browser.close()
@@ -649,6 +600,7 @@ class Start(BaseModel):
 class Profile(BaseModel):
     command: str
     seed: str = ""
+    setup: str = ""
     routes: list[dict]
     note: str = ""
     screens: list[str] = []   # the routes to improve: only they are shot and judged; each candidate changes them all

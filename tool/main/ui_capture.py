@@ -101,7 +101,106 @@ def diagnostic(text: str) -> str:
     return errorlog.redact(text)
 
 
-def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=(), halt=None) -> None:
+SETUP_MS = 60_000
+HELPERS = """
+globalThis.$ui = Object.freeze({
+  sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  async waitFor(fn, ms = 15000, step = 100) {
+    const end = performance.now() + ms;
+    const timeout = new Error('$ui.waitFor timed out after ' + ms + ' ms');
+    let timer;
+    try {
+      const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(timeout), ms); });
+      while (performance.now() < end) {
+        const result = await Promise.race([Promise.resolve().then(fn).catch(() => null), deadline]);
+        if (result) return result;
+        await Promise.race([$ui.sleep(step), deadline]);
+      }
+      throw timeout;
+    } finally { clearTimeout(timer); }
+  },
+  async json(url, opts) {
+    const response = await fetch(url, opts);
+    if (!response.ok) throw new Error(response.status + ' ' + await response.text());
+    return response.status === 204 ? null : response.json();
+  },
+  byText: (selector, text) => [...document.querySelectorAll(selector)].find(el => (el.textContent || '').trim() === text),
+  async clickText(selector, text, ms = 15000) {
+    (await $ui.waitFor(() => $ui.byText(selector, text), ms)).click();
+  },
+  setValue(el, value) {
+    const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype :
+      el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+    for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, {bubbles: true}));
+  }
+});
+"""
+
+
+def _watch(page, url, errors):
+    pending: dict = {}
+    failures: list[str] = []
+
+    def requested(request):
+        if request.resource_type in ("fetch", "xhr") and request.url.startswith(url.rstrip("/") + "/"):
+            pending[request] = f"{request.method} {urlsplit(request.url).path[:160]}"
+
+    def finished(request, failure=""):
+        target = pending.pop(request, None)
+        if target and failure:
+            failures.append(f"API 요청 실패 · {target} ({failure})")
+            del failures[:-5]
+
+    def responded(response):
+        if response.status >= 400:
+            finished(response.request, response.status)
+        elif response.request in pending and response.headers.get("content-type", "").startswith("text/event-stream"):
+            finished(response.request)
+
+    page.on("request", requested)
+    page.on("requestfinished", finished)
+    page.on("response", responded)
+    page.on("requestfailed", lambda r: finished(r, r.failure))
+    # The browser echoes every 4xx as a console error with no address, an API's "none yet" 404 included; what
+    # the page could not draw is recorded from the response instead, with its address.
+    page.on("console", lambda m: m.type == "error" and not m.text.startswith("Failed to load resource")
+            and errors.append(f"콘솔 오류 {diagnostic(m.text)[:200]}"))
+    page.on("response", lambda r: r.status >= 400 and r.request.resource_type in DRAWN
+            and errors.append(f"{DRAWN[r.request.resource_type]}을 불러오지 못했다 ({r.status}) {diagnostic(r.url)[:200]}"))
+    # One that got no answer at all (a refused connection, a name that does not resolve) has no response.
+    page.on("requestfailed", lambda r: r.resource_type in DRAWN
+            and errors.append(f"{DRAWN[r.resource_type]}을 불러오지 못했다 ({diagnostic(r.failure)}) {diagnostic(r.url)[:200]}"))
+    page.on("pageerror", lambda e: errors.append(f"페이지 오류 {diagnostic(str(e))[:200]}"))
+    return pending, failures
+
+
+def setup_app(browser, url: str, script: str, halt=None):
+    """Persist shared data once, before shooting any route in its own browser context."""
+    from playwright.sync_api import Error
+
+    if halt is not None and halt.is_set():
+        raise refactor.Stop("cancelled")
+    try:
+        page = browser.new_page()
+        try:
+            errors = []
+            pending, failures = _watch(page, url, errors)
+            opened = page.goto(url.rstrip("/") + "/", wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
+            if opened is not None and opened.status >= 400:
+                raise oneshot_look.LaunchFailed("setup", f"앱 초기화 주소가 응답하지 않았다 ({opened.status})")
+            readied(page, {"name": "setup", "ready": script}, errors, 0, pending, failures, halt, timeout=SETUP_MS)
+        finally:
+            page.close()
+    except refactor.Stop as exc:
+        if exc.reason != "ready":
+            raise
+        raise oneshot_look.LaunchFailed("setup", exc.detail) from exc
+    except Error as exc:
+        raise oneshot_look.LaunchFailed("setup", diagnostic(str(exc))) from exc
+
+
+def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=(), halt=None, *, timeout=None) -> None:
     """Keep the deadline outside the page so even a script that never yields can be stopped."""
 
     from playwright.sync_api import TimeoutError as Late
@@ -120,18 +219,18 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
         return refactor.Stop("ready", message + ("\n" + context if context else ""))
 
     try:
-        page.evaluate(f"""() => {{ window.__uiReady = null; setTimeout(() => (async () => {{\n{route['ready']}\n}})()
+        page.evaluate(f"""() => {{ window.__uiReady = null; {HELPERS} setTimeout(() => (async () => {{\n{route['ready']}\n}})()
             .then(() => {{ window.__uiReady = true }}, (e) => {{ window.__uiReady = String(e && e.message || e) }}),
             0) }}""")
         # Only an outstanding data request earns more time. Never wait for network silence.
         began = time.monotonic()
-        limit = READY_MS
+        limit = timeout or READY_MS
         while True:
             if halt is not None and halt.is_set():
                 raise refactor.Stop("cancelled")
             remaining = limit - (time.monotonic() - began) * 1000
             if remaining <= 0:
-                if pending and limit == READY_MS:
+                if pending and timeout is None and limit == READY_MS:
                     limit = 3 * READY_MS
                     continue
                 waiting = f" · 응답 대기 {next(iter(pending.values()))}" if pending else ""
@@ -174,39 +273,8 @@ def captured(browser, url: str, route: dict, width: int, picture: Path | None, r
     width, height = viewport(route, width)
     page = browser.new_page(viewport={"width": width, "height": height})
     try:
-        pending: dict = {}
-        failures: list[str] = []
+        pending, failures = _watch(page, url, errors)
 
-        def requested(request):
-            if request.resource_type in ("fetch", "xhr") and request.url.startswith(url.rstrip("/") + "/"):
-                pending[request] = f"{request.method} {urlsplit(request.url).path[:160]}"
-
-        def finished(request, failure=""):
-            target = pending.pop(request, None)
-            if target and failure:
-                failures.append(f"API 요청 실패 · {target} ({failure})")
-                del failures[:-5]
-
-        def responded(response):
-            if response.status >= 400:
-                finished(response.request, response.status)
-            elif response.request in pending and response.headers.get("content-type", "").startswith("text/event-stream"):
-                finished(response.request)
-
-        page.on("request", requested)
-        page.on("requestfinished", finished)
-        page.on("response", responded)
-        page.on("requestfailed", lambda r: finished(r, r.failure))
-        # The browser echoes every 4xx as a console error with no address, an API's "none yet" 404 included; what
-        # the page could not draw is recorded from the response instead, with its address.
-        page.on("console", lambda m: m.type == "error" and not m.text.startswith("Failed to load resource")
-                and errors.append(f"콘솔 오류 {diagnostic(m.text)[:200]}"))
-        page.on("response", lambda r: r.status >= 400 and r.request.resource_type in DRAWN
-                and errors.append(f"{DRAWN[r.request.resource_type]}을 불러오지 못했다 ({r.status}) {diagnostic(r.url)[:200]}"))
-        # One that got no answer at all (a refused connection, a name that does not resolve) has no response.
-        page.on("requestfailed", lambda r: r.resource_type in DRAWN
-                and errors.append(f"{DRAWN[r.resource_type]}을 불러오지 못했다 ({diagnostic(r.failure)}) {diagnostic(r.url)[:200]}"))
-        page.on("pageerror", lambda e: errors.append(f"페이지 오류 {diagnostic(str(e))[:200]}"))
         def load() -> None:
             start = len(errors)
             pending.clear()

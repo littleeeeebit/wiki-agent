@@ -23,7 +23,7 @@ type Capture = { done?: boolean; fault?: string; picture?: string }
 type Previews = { screens: { name: string; picture?: string; pictures?: Record<string, string>; fault?: string
   parts?: Record<string, Capture>
   errors?: string[]; findings?: Finding[] }[]; fault: string }
-type Profile = { command: string; seed?: string; routes: Route[]; note: string }
+type Profile = { command: string; seed?: string; setup?: string; routes: Route[]; note: string }
 export type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number>
   composition?: { wrong: boolean; label: string; why: string; actions?: Action[] } }
 // `at`: when each phase began; `history` and `pr`: the adopted candidate's task, as the apply stage shows it.
@@ -350,7 +350,8 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   // Only names still on a line go: a renamed or deleted line drops its pick.
   const screens = picked.filter((n) => parsed.some((r) => r.name === n))
   const formed = !!command.trim() && parsed.length > 0 && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
-  const profile = { command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note }
+  const profile = { command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note,
+    ...(proposed.setup ? { setup: proposed.setup } : {}) }
   const shown = (name: string) => previews?.screens.find((s) => s.name === name)
   const changed = profile.command !== proposed.command || parsed.length !== proposed.routes.length ||
     parsed.some((r, i) => {
@@ -438,6 +439,10 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
           className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
       {parsed.filter((r) => r.tag).map((r) => <p key={r.name} role="alert" className="mt-2 text-destructive">
         {r.name} — <code>{r.tag}</code> 는 아래 목록에 없는 준비 단계다</p>)}
+      {proposed.setup && <div className="mt-2">
+        <div className="text-faint">앱 초기화 — 앱을 시작할 때마다 한 번 실행한다</div>
+        <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-secondary p-2 font-mono text-[11.5px]">{proposed.setup}</pre>
+      </div>}
       {scripts.map((s, i) => <div key={s} className="mt-2">
         <div className="text-faint">준비 {i + 1} — 찍기 전에 페이지에서 실행한다
           {!parsed.some((r) => r.ready === s) && ' (지금은 어느 화면에도 붙어 있지 않다)'}</div>
