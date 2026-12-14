@@ -13,7 +13,7 @@ import { PictureRoot } from '@/lib/picture'
 import { Btn, ClearAsk } from '@/components/Modal'
 import { Toolbar } from '@/components/Toolbar'
 import type { Choice } from '@/components/Toolbar'
-import type { OpenCitation, ReviewSource, Keep, Kept, Options, Rule, Worktree } from '@/lib/api'
+import type { AnsweredBy, OpenCitation, ReviewSource, Keep, Kept, Options, Rule, Worktree } from '@/lib/api'
 import type { Answered } from '@/lib/oneshot'
 import { useOverlay, useParagraphOverlay } from '@/lib/overlay'
 import { choicesOf } from '@/lib/work'
@@ -386,11 +386,13 @@ function Said({ text }: { text: string }) {
 }
 
 /** How an answered card reads, by who answered it. */
-const ANSWERED: Record<string, [string, string]> = {
+const ANSWERED: Record<AnsweredBy, [string, string]> = {
   person: ['허용함', '거절함'],
   session: ['세션 동안 허용', '거절함'],
   outside: ['허용함', '거절 · 작업트리 밖'],
   read: ['허용함', '거절 · 읽기 세션'],
+  timeout: ['허용함', '시간 초과 · 자동 거절'],
+  verification: ['검증 허용', '거절함'],
 }
 
 /** One write the agent wants to make. What it will do is shown as it will be
@@ -407,7 +409,7 @@ function Ask({ step, turn, onAnswer }: {
     <div className={cn('rounded-md border p-2.5', open ? 'border-wait bg-wait/10' : 'border-border bg-secondary/40')}>
       <div className="flex items-center justify-between gap-2">
         <span className="font-heading text-[11px] font-semibold">
-          {open ? '쓰기 허용?' : ANSWERED[step.by ?? 'person'][step.answer ? 0 : 1]}
+          {open ? '쓰기 허용?' : (ANSWERED[step.by ?? 'person'] ?? ANSWERED.person)[step.answer ? 0 : 1]}
           <span className="ml-1.5 font-mono text-[10.5px] font-normal text-muted-foreground">{step.tool}</span>
         </span>
         {open && (

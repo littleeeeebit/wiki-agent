@@ -989,7 +989,7 @@ export const removeWorktree = (path: string, force = false) =>
 
 /** Who answered an approval: a person, a session rule, or the server itself
  *  refusing a write outside the worktree or anything a read session asks. */
-export type AnsweredBy = 'person' | 'session' | 'outside' | 'read'
+export type AnsweredBy = 'person' | 'session' | 'outside' | 'read' | 'timeout' | 'verification'
 
 /** One event of a worktree's agent. `session_id` is the program's own id for
  *  the session, fixed for its life — what tells a late event from a current

@@ -229,6 +229,9 @@ def main():
             return {"rows": [{"role": "assistant", "text": reply,
                     "steps": [{"kind": "progress", "text": f"Synthetic translation progress {translation_mode}"},
                               {"kind": "tool", "text": f"Synthetic translation tool {translation_mode}"},
+                              {"kind": "approval", "tool": "Write", "text": "Expired", "answer": "deny", "by": "timeout"},
+                              {"kind": "approval", "tool": "Bash", "text": "Verified", "answer": "allow", "by": "verification"},
+                              {"kind": "approval", "tool": "Edit", "text": "Unknown", "answer": "deny", "by": "future"},
                               {"kind": "approval", "id": "translation-choice", "tool": "requestUserInput",
                                "text": "Choose", "answer": "none", "by": "person",
                                "input": {"questions": [{"header": "Choice", "question": f"Synthetic translation question {translation_mode}",
@@ -367,6 +370,9 @@ def main():
             assert screen_errors and screen_errors[0]["message"] == "Synthetic screen failure", screen_errors
             page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(
                 has_text="fixture-task").click()
+            agent = page.get_by_label("에이전트 세션", exact=True)
+            for label in ("시간 초과 · 자동 거절", "검증 허용", "거절함"):
+                expect(agent.get_by_text(label, exact=False)).to_be_visible()
             page.locator(".live-changes > summary").click()
             page.get_by_label("변경된 파일 목록").locator("summary").filter(has_text="src/app.ts").click()
             diff = page.locator('pre[aria-label="src/app.ts diff"]')
