@@ -865,3 +865,41 @@ def test_a_codex_app_turn_carries_its_images_and_audio_before_the_text(tree):
     assert json.loads((tree.parent / "elsewhere.txt").read_text(encoding="utf-8")) == [
         {"type": "localImage", "path": str(shot.resolve())},
         {"type": "localAudio", "path": str((tree / "clip.mp3").resolve())}, {"type": "text", "text": "look"}]
+
+
+@pytest.mark.parametrize("schema", [None, {"type": "object"}])
+def test_codex_turn_optional_output_schema(tree, schema):
+    fixture = CODEX_PICTURES.replace('m["params"]["input"]', 'm["params"]')
+    run(ChatSession(tree, model="codex:m", output_schema=schema), fixture, tree)
+    params = json.loads((tree.parent / "elsewhere.txt").read_text(encoding="utf-8"))
+    assert ("outputSchema" in params) == (schema is not None)
+    assert params.get("outputSchema") == schema
+
+
+def test_claude_structured_result_and_tool_isolation(tree):
+    fixture = '''import json, sys
+sys.stdin.readline()
+print(json.dumps({"type": "result", "result": "fallback", "structured_output": {"seen": "ice"}}), flush=True)
+sys.stdin.read()
+'''
+    schema = {"type": "object", "properties": {"seen": {"type": "string"}}}
+    command, events = run(ChatSession(tree, tools="", isolated=True, output_schema=schema), fixture, tree)
+    assert json.loads(command[command.index("--json-schema") + 1]) == schema
+    for flag in ("--tools", "--allowedTools"):
+        assert command[command.index(flag) + 1] == ""
+    assert json.loads(events[-1].text) == {"seen": "ice"}
+
+
+def test_codex_exec_removes_schema_file_on_spawn_failure(tree):
+    session = ChatSession(tree, model="codex:m", isolated=True, output_schema={"type": "object"})
+    paths = []
+
+    def fail(command, **kwargs):
+        paths.append(Path(command[command.index("--output-schema") + 1]))
+        assert json.loads(paths[0].read_text(encoding="utf-8")) == session.output_schema
+        raise OSError("spawn failed")
+
+    with patch.object(chat_session, "cli_command", return_value=["codex"]), \
+            patch.object(chat_session.subprocess, "Popen", fail), pytest.raises(OSError, match="spawn failed"):
+        session._spawn()
+    assert not paths[0].exists()

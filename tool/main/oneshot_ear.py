@@ -83,9 +83,9 @@ Pitch never tells a speaker's gender, and women with low voices are common: name
 as 화자 A, 화자 B; never by a gender guessed from the voice. Report only what you hear. An empty list is fine.
 
 Answer JSON only:
-{{"scores": {{"naturalness": n, "speaker_match": n, "emotion": n, "timing": n, "completeness": n, "clean": n}},
- "findings": [{{"start": s, "end": s, "kind": "...", "severity": "major|minor", "original": "...",
- "output": "...", "heard": "..."}}]}}"""
+{{"scores": {{"naturalness": 3, "speaker_match": 3, "emotion": 3, "timing": 3, "completeness": 3, "clean": 3}},
+ "findings": [{{"start": 0, "end": 1, "kind": "timing", "severity": "minor", "original": "...",
+ "output": "...", "heard": "..."}}], "error": null}}""" + oneshot_media.ERROR_RULE
 
 
 class Deaf(Exception):
@@ -96,12 +96,17 @@ def clock(t: float) -> str:
     return f"{int(t) // 60}:{int(t) % 60:02d}"
 
 
-def ask(key: str, parts: list) -> dict:
+SCHEMA = oneshot_media.verdict_schema(KINDS[:-1], KINDS, original=oneshot_media.TEXT,
+                                       output=oneshot_media.TEXT, heard=oneshot_media.TEXT)
+
+
+def ask(key: str, parts: list, schema: dict | None = None) -> dict:
     """One `generateContent` call, retried once on a server error or a dropped connection. `Deaf` when the key
     or the request is refused, or no answer comes."""
 
     body = json.dumps({"contents": [{"role": "user", "parts": parts}], "safetySettings": SAFETY_OFF,
                        "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
+                                            **({"responseJsonSchema": schema} if schema is not None else {}),
                                             "thinkingConfig": {"thinkingLevel": "medium"}}}).encode()
     req = urllib.request.Request(URL, data=body, headers={"x-goog-api-key": key, "content-type": "application/json"})
     for attempt in (0, 1):
@@ -128,21 +133,9 @@ def window(key: str, folder: Path, w: dict, prompt: str, hide=None) -> dict:
         p = folder / w[side]
         parts += [{"text": label}, {"inline_data": {"mime_type": LISTEN[p.suffix.lower()],
                                                     "data": base64.b64encode(p.read_bytes()).decode()}}]
-    r = ask(key, parts)
-    u = r.get("usageMetadata") or {}
-    usd = (u.get("promptTokenCount", 0) * PRICE[0]
-           + (u.get("candidatesTokenCount", 0) + u.get("thoughtsTokenCount", 0)) * PRICE[1]) / 1e6
-    try:
-        text = "".join(p.get("text", "") for p in r["candidates"][0]["content"]["parts"] if not p.get("thought"))
-        answer = json.loads(text)
-        # An answer the ear cannot read is no verdict: never taken for "nothing heard" (an empty list is one).
-        if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list) \
-                or not all(isinstance(f, dict) for f in answer["findings"]):
-            raise ValueError
-    except (KeyError, IndexError, TypeError, AttributeError, ValueError):
-        raise Deaf(f"귀가 {clock(w['start'])} 창에 판정을 내지 않았다"
-                   f"{' (' + str(r['promptFeedback'].get('blockReason')) + ')' if r.get('promptFeedback') else ''}") from None
-    return {**verdict(answer, w, hide), "usd": usd}
+    return oneshot_media.gemini(lambda inputs: ask(key, inputs, schema=SCHEMA), parts,
+                                lambda value: astra_verdict(value, w, w.get("duration", WINDOW), hide),
+                                PRICE, hide, Deaf, f"귀가 {clock(w['start'])} 창에 판정을 내지 않았다")
 
 
 def verdict(answer: dict, w: dict, hide=None) -> dict:
@@ -166,16 +159,7 @@ def verdict(answer: dict, w: dict, hide=None) -> dict:
 
 
 def astra_verdict(answer, w: dict, duration: float, hide: dict) -> dict:
-    if not isinstance(answer, dict) or not isinstance(answer.get("scores"), dict) \
-            or not all(type(answer["scores"].get(k)) is int and 1 <= answer["scores"][k] <= 5 for k in KINDS[:-1]) \
-            or not isinstance(answer.get("findings"), list):
-        raise ValueError("소리 판정에는 1–5점의 여섯 scores와 findings 목록이 필요하다")
-    for f in answer["findings"]:
-        if not isinstance(f, dict) or f.get("kind") not in KINDS or f.get("severity") not in ("major", "minor") \
-                or any(type(f.get(k)) not in (float, int) for k in ("start", "end")) \
-                or not 0 <= f["start"] <= f["end"] <= duration \
-                or not all(isinstance(f.get(k), str) for k in ("original", "output", "heard")) or not f["heard"].strip():
-            raise ValueError("소리 판정의 시간이나 근거가 올바르지 않다")
+    oneshot_media.check_verdict(answer, SCHEMA, duration)
     return verdict({**answer, "scores": {k: answer["scores"][k] for k in KINDS[:-1]}}, w, hide)
 
 
@@ -210,7 +194,7 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_
                 duration = w["duration"]
                 prompt += f"\nUse offsets within this OUTPUT window only, from 0 to {duration} seconds."
                 return oneshot_media.turn(astra_store, masked(prompt, hide), "oneshot-listen",
-                                          lambda v: astra_verdict(v, w, duration, hide), halt, hide, audio=audio)
+                                          lambda v: astra_verdict(v, w, duration, hide), halt, hide, audio=audio, schema=SCHEMA)
             return window(key, folder, w, prompt, hide)
         except BaseException:
             failed.set()   # before this thread takes another window: none is asked after a failure
