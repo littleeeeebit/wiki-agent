@@ -61,14 +61,22 @@ def depth_of(name: str) -> str:
 def candidate_shape(value, count: int, marks: dict | None = None) -> dict:
     """The builder's block; with the run's `marks`, also the `hide` actions it folded (`folded`)."""
 
-    if not isinstance(value, dict) or not isinstance(value.get("summary"), str) or not value["summary"].strip():
-        raise ValueError("`summary` 가 있어야 한다")
+    if not isinstance(value, dict):
+        raise ValueError("`ui-candidate` 는 객체다")
+    validation = ui_improve.Validation()
+    if not isinstance(value.get("summary"), str) or not value["summary"].strip():
+        validation.errors.append("`summary` 가 있어야 한다")
     answers = value.get("answers", [])
-    if not isinstance(answers, list) or not all(type(n) is int and 1 <= n <= count for n in answers):
-        raise ValueError(f"`answers` 는 1..{count} 의 발견 번호여야 한다")
-    return {"summary": value["summary"].strip()[:1200], "answers": sorted(set(answers)),
-            "label": ui_improve._text(value.get("label"), "label", ui_improve.LABEL),
-            **({} if marks is None else {"folded": ui_actions.folded_shape(value.get("folded"), marks)})}
+    if not isinstance(answers, list):
+        validation.errors.append("`answers` 는 발견 번호 목록이다")
+    else:
+        for i, n in enumerate(answers, 1):
+            if type(n) is not int or not 1 <= n <= count:
+                validation.errors.append(f"`answers[{i}]` 는 1..{count} 의 발견 번호여야 한다")
+    label = validation.check(ui_improve._text, value.get("label"), "label", ui_improve.LABEL)
+    extra = {} if marks is None else {"folded": validation.check(ui_actions.folded_shape, value.get("folded"), marks)}
+    validation.finish()
+    return {"summary": value["summary"].strip()[:1200], "answers": sorted(set(answers)), "label": label, **extra}
 
 
 # -- The texts -----------------------------------------------------------------
@@ -534,7 +542,7 @@ def legacy_built(w: ui_improve.Worker, run: dict) -> dict:
         except refactor.Stop as exc:
             if w.halt.is_set():
                 raise refactor.Stop("cancelled") from exc
-            if exc.reason != "ready" and not (exc.reason == "app" and exc.kind in ("exited", "seed")):
+            if exc.reason != "ready" and not (exc.reason == "app" and exc.kind in ("exited", "seed", "setup")):
                 raise
             launch_failures += 1
             if launch_failures > MAX_LAUNCH_REPAIRS:

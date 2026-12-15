@@ -46,7 +46,7 @@ from common.paths import PACKAGED, RAW
 from common.host import conda_exe, environment, skill_config
 from workspace import base_branch
 
-from . import channels, powershell, runtime, specs, update, work
+from . import channels, powershell, release_detect, runtime, specs, update, work
 from .adapter_file import adapter_text  # noqa: F401 — its callers name it `connect.adapter_text`
 
 RECORDS = RAW / "connect"
@@ -234,7 +234,7 @@ def status(path: Path, wired: dict[str, bool] | None = None) -> dict:
         broken, table = broken or "adapter 의 slots 가 표가 아니다", {}
     slots = {k: str(v).strip() for k, v in table.items()}
     agents = hosts(data)
-    missing, notes = [], []
+    missing, notes = [], release_detect.notes(path)
     if broken:
         missing.append(broken)
     elif not slots.get("gate_cmd"):

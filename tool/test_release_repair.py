@@ -60,6 +60,7 @@ def test_a_repair_task_starts_at_the_pinned_commit_in_its_own_worktree(repo):
     spec = specs.load("budget", sid)
     tree = worktree_home(repo) / sid
 
+    assert spec["adapter"] == "release"
     assert sid == "release-fix-0-1-1" and spec["worktree"] == str(tree) and begun == [(tree, "Start.", True)]
     assert spec["done"] == ["python -m pytest -q"] and spec["return_branch"] == "main"
     assert git(tree, "rev-parse", "HEAD") == record["sha"] and git(tree, "branch", "--show-current") == sid
@@ -238,3 +239,20 @@ def test_the_repair_session_never_inherits_the_servers_github_tokens(repo, monke
         work._sessions.pop(str(tree), None)
     assert made and not any(k in made[0] for k in host.TOKENS)
     assert "server-token" not in made[0].values()
+
+
+def test_setup_uses_one_pinned_worktree_and_starts_without_tokens(repo, monkeypatch):
+    from main import release_setup
+
+    repo, record, begun = repo
+    monkeypatch.setattr(release_setup.release, "pin", lambda path, ref: record["sha"])
+    monkeypatch.setattr(release_setup.release_detect, "detect", lambda *a: {
+        "mode": "managed", "kinds": ["desktop"], "status": "unconfigured_detectable"})
+    task = release_setup.start(repo, record["sha"])
+    assert task == release_setup.start(repo) and len(begun) == 1
+    spec = specs.load(repo.name, task["id"])
+    assert spec["start_head"] == record["sha"] and spec["adapter"] == "release"
+    assert spec["source"]["focus"] == "release-setup" and "RELEASE_TAURI_CONFIG" in specs.brief(spec)
+    assert release_repair.unshared(spec)["env"] == dict.fromkeys(host.TOKENS)
+    assert git(begun[0][0], "rev-parse", "HEAD") == record["sha"]
+    assert git(repo, "branch", "--show-current") == "feature/unrelated"

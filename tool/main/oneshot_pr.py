@@ -25,6 +25,7 @@ import android_owned
 from common import errorlog, masked
 from wiki import slots_for
 
+from . import adapter_file, release_verify
 from . import github_release, oneshot_build, oneshot_calls, oneshot_ci, oneshot_device, oneshot_needs, oneshot_spec
 from . import oneshot_owner_data, oneshot_publish, pr_text, release, release_desktop, specs
 from .oneshot_ci import ci_gate as ci_gate
@@ -369,13 +370,12 @@ def outside(command: str) -> str:
     return (m := FAR.search(text)) and text[max(m.start() - 10, 0):m.end() + 20].strip() or ""
 
 
-def tauri(o: dict) -> bool:
-    """The PC app is a Tauri app: a choice the owner confirmed for one of its stack's parts (`ui`, `build` and
-    the rest; `desktop.*` among several kinds) names Tauri. Another kind's parts are their own app's."""
-
-    several = len(kinds_of(o)) > 1
+def tauri(o: dict, path: Path | None = None) -> bool:
+    if path and (path / "src-tauri/tauri.conf.json").is_file():
+        return True
+    others = tuple(k + "." for k in kinds_of(o) if k != "desktop")
     return any("tauri" in str(s.get("choice", "")).lower() for s in o.get("stack") or []
-               if not several or str(s.get("part", "")).startswith("desktop."))
+               if not str(s.get("part", "")).startswith(others))
 
 
 def release_checked(path: Path, spec: dict, head: str, halt: threading.Event, frozen: dict | None = None,
@@ -390,96 +390,42 @@ def release_checked(path: Path, spec: dict, head: str, halt: threading.Event, fr
     no `[release.desktop]` gets a record saying why it has none. Every command ends within a second of a stop,
     the checkouts' own included."""
 
-    attempt, kind, made = f"oneshot-{time.time_ns()}", "android", []
-    try:
-        with release.stoppable(halt):
-            try:
-                cfg, later, kit = _declared(path, spec, head)
-            except ValueError as exc:
-                return f"`[release]` 표 — {exc}"
-            if "desktop" in kinds_of(spec["oneshot"]) and "desktop" not in cfg:
-                if tauri(spec["oneshot"]):
-                    return ("`[release.desktop]` 가 없다 — 확정한 PC 앱 스택이 Tauri 다: README 턴이 그 표를 `[release]` 에 쓴다")
-                if frozen is not None:
-                    frozen["installer"] = {"head": head, "error": NO_INSTALLER}
-            approved = (spec["oneshot"].get("desktop_build") or {}).get("head") or head
+    def declare():
+        cfg, later, kit = _declared(path, spec, head)
+        if "desktop" in kinds_of(o) and "desktop" not in cfg:
+            if tauri(o, path):
+                raise ValueError("`[release.desktop]` 가 없다 — 확정한 PC 앱 스택이 Tauri 다: README 턴이 그 표를 `[release]` 에 쓴다")
+            if frozen is not None:
+                frozen["installer"] = {"head": head, "error": NO_INSTALLER}
+        return cfg, later, kit
 
-            def pristine(src: Path, at: str) -> None:   # the bytes checked are of the commit as it is
-                if release.git(src, "rev-parse", "HEAD").strip() != at or release.git(
-                        src, "status", "--porcelain", "--untracked-files=no").strip():
-                    raise release.BuildFailed("빌드가 체크아웃의 커밋된 파일을 바꿨다 — 정식 빌드는 소스를 고치지 않는다")
+    def prepare(src, table):
+        # A PC app's commands start only its confirmed tools or the checkout's own files, as its gate's do:
+        # plain commands joined by `&&` (`chained`), then each program resolved (`run_as`).
+        if oneshot_build.tools(o) is not None and not oneshot_build.chained(table["build"]):
+            raise ValueError(f"`build` 는 {oneshot_build.CHAIN}")
+        if far := outside(table["build"]):   # the checkout is all it reads: no worktree file after R3
+            raise ValueError(f"`build` 가 체크아웃 밖의 경로를 가리킨다 — {far}: 저장소 안의 상대 경로만 쓴다")
+        return {**table, "build": oneshot_build.run_as(table["build"], o, src)}
 
-            # Built without the owner's secrets: no variable a secret need names, and none holding a value the
-            # gate's masks carry. What ships can then hold a secret only from the source, which `publishable` reads.
-            drop = frozenset({n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)} | {
-                k.upper() for k, v in os.environ.items() if any(s and s in v for s in hide or {})})
-            for kind in [k for k in ("android", "desktop") if k in cfg]:
-                at = approved if kind == "desktop" else head
-                made.append(f"{attempt}-{kind}")
-                src = release.checkout(path, at, made[-1])
-                # A PC app's commands start only its confirmed tools or the checkout's own files, as its gate's do:
-                # plain commands joined by `&&` (`chained`), then each program resolved (`run_as`).
-                if oneshot_build.tools(spec["oneshot"]) is not None and not oneshot_build.chained(cfg[kind]["build"]):
-                    raise ValueError(f"`build` 는 {oneshot_build.CHAIN}")
-                if far := outside(cfg[kind]["build"]):   # the checkout is all it reads: no worktree file after R3
-                    raise ValueError(f"`build` 가 체크아웃 밖의 경로를 가리킨다 — {far}: 저장소 안의 상대 경로만 쓴다")
-                table = {**cfg[kind], "build": oneshot_build.run_as(cfg[kind]["build"], spec["oneshot"], src)}
-                if kind == "android":
-                    apk = release.build(src, table, later, kit, halt, drop=drop)
-                    pristine(src, at)
-                    seen = release.badging(release.run([kit["aapt2"], "dump", "badging", apk], release.environment(kit)))
-                    wrong = release.built_wrong(seen, later, cfg[kind])
-                else:
-                    installer = release.build(src, table, later, kit, halt, read=release_desktop.readable, drop=drop)
-                    pristine(src, at)
-                    try:   # the installer and the app EXE the build made: one it does not hold is the build's
-                        seen = release_desktop.facts(installer, release.output(src, cfg[kind], later, "exe"))
-                    except ValueError as exc:
-                        raise release.BuildFailed(f"빌드가 만든 설치 파일이나 앱 EXE 를 읽지 못했다 — {exc}") from exc
-                    wrong = release_desktop.built_wrong(seen, later, cfg[kind])
-                if wrong:
-                    return f"`[release.{kind}]` 의 정식 빌드가 배포 검사에 걸린다 — {'; '.join(wrong)}"
-                if kind == "desktop" and frozen is not None:
-                    copy = kept(spec, head, hide or {}, "installer", installer)
-                    if copy.get("sha256") not in (None, seen["sha256"]):   # the copy must be the bytes checked
-                        shutil.rmtree(staging(spec, "installer"), ignore_errors=True)
-                        copy = {"head": head, "error": "검사한 설치 파일과 복사한 설치 파일이 다르다"}
-                    frozen["installer"] = {**copy, "version": later, "built": at}
-                try:   # this kind's checkout goes before the next one is made, forgotten only once gone
-                    release.discard(path, made[-1])
-                    made.pop()
-                except OSError:   # a file Windows holds for a moment: tried again below
-                    pass
-    except (ValueError, release.Stopped) as exc:   # `BuildFailed` among them
-        return f"`[release.{kind}]` 의 정식 빌드 — {exc}"
-    finally:
-        with release.stoppable(None):   # the cleanup runs even after the stop
-            for name in made:
-                try:
-                    if release.place(path, name).exists():
-                        release.discard(path, name)
-                except OSError as exc:   # recorded, never the check's answer: a leftover folder holds no result
-                    errorlog.record("oneshot-release-checkout", exc, path=str(release.place(path, name)))
-    return ""
+    def freeze(installer, seen, later, at):
+        copy = kept(spec, head, hide or {}, "installer", installer)
+        if copy.get("sha256") not in (None, seen["sha256"]):   # the copy must be the bytes checked
+            shutil.rmtree(staging(spec, "installer"), ignore_errors=True)
+            copy = {"head": head, "error": "검사한 설치 파일과 복사한 설치 파일이 다르다"}
+        frozen["installer"] = {**copy, "version": later, "built": at}
+
+    o = spec["oneshot"]
+    # Built without the owner's secrets: no variable a secret need names, and none holding a value the
+    # gate's masks carry. What ships can then hold a secret only from the source, which `publishable` reads.
+    drop = frozenset({n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)} | {
+        k.upper() for k, v in os.environ.items() if any(s and s in v for s in hide or {})})
+    return release_verify.verify(path, head, halt, declare, desktop=(o.get("desktop_build") or {}).get("head"),
+                                 drop=drop, prepare=prepare, freeze=freeze if frozen is not None else None)
 
 
 def kept_adapter(path: Path, o: dict, head: str, tree: bool = False) -> dict:
-    """The adapter at `head`, parsed, refused (`ValueError`) unless it, and the worktree's with `tree`, is the
-    approved frontend's with at most `[release]` added: the README turn may write that table alone."""
-
-    def rest(text: str) -> dict:
-        return {k: v for k, v in tomllib.loads(text).items() if k != "release"}
-
-    try:
-        was = rest(release.git(path, "show", f"{o.get('front_built_head') or o['tests_head']}:{ADAPTER}"))
-        at = tomllib.loads(release.git(path, "show", f"{head}:{ADAPTER}"))
-        now = [{k: v for k, v in at.items() if k != "release"},
-               *([rest((path / ADAPTER).read_bytes().decode("utf-8"))] if tree else [])]
-    except (ValueError, OSError) as exc:   # a TOML error is a `ValueError`
-        raise ValueError(f"`{ADAPTER}` 를 읽지 못했다 — {exc}") from exc
-    if any(n != was for n in now):
-        raise ValueError(f"`{ADAPTER}` 의 `[release]` 밖이 바뀌었다 — 그 표만 더하고 나머지는 그대로 둔다")
-    return at
+    return adapter_file.kept(path, o.get("front_built_head") or o["tests_head"], head, tree)
 
 
 def _declared(path: Path, spec: dict, head: str) -> tuple[dict, str, dict]:
@@ -501,14 +447,7 @@ def _declared(path: Path, spec: dict, head: str) -> tuple[dict, str, dict]:
     first = release.seed(path, head, cfg["version_source"])
     if "android" in cfg and cfg["android"]["application_id"] != (want := o["device"]["package"]):
         raise ValueError(f"`[release.android]` 의 `application_id` {cfg['android']['application_id']!r} 가 앱의 {want!r} 와 다르다")
-    release.version([], [], None, first, cfg)   # a seed a declared kind cannot carry, refused as the card would
-    # A version a press could publish next: a build that keeps the source's version instead fails on it.
-    for bump in release.BUMPS:   # a patch past what Android carries moves on to the minor, as a person would
-        try:
-            return cfg, release.version([{"tagName": f"v{first}"}], [], bump, first, cfg), release.tools(cfg)
-        except ValueError:
-            if bump == release.BUMPS[-1]:
-                raise
+    return release_verify.next_build(cfg, first)
 
 
 def decisions(o: dict) -> list[str]:
