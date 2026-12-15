@@ -34,3 +34,32 @@ def adapter_text(slots: dict[str, str], old: str = "") -> str:
     if after.pop("slots", None) != slots or {k: v for k, v in before.items() if k != "slots"} != after:
         raise ValueError("`.wiki/adapter.toml` 의 `[slots]` 만 바꾸지 못했다 — 다른 표가 함께 바뀐다")
     return text
+
+
+def kept_outside_release(base_text: str, current_text: str) -> dict:
+    base, current = tomllib.loads(base_text), tomllib.loads(current_text)
+    base.pop("release", None)
+    rest = {k: v for k, v in current.items() if k != "release"}
+
+    def same(a, b):
+        if type(a) is not type(b):  # Python equality alone equates TOML true, 1 and 1.0.
+            return False
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        if isinstance(a, list):
+            return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        return repr(a) == repr(b)
+
+    if not same(base, rest):
+        raise ValueError("`.wiki/adapter.toml` 의 `[release]` 밖이 바뀌었다 — 그 표만 더하고 나머지는 그대로 둔다")
+    return current
+
+
+def kept(path, base, head, tree=False):
+    from . import release
+
+    name = ".wiki/adapter.toml"
+    before = release.git(path, "show", f"{base}:{name}")
+    if tree:
+        kept_outside_release(before, (path / name).read_text(encoding="utf-8"))
+    return kept_outside_release(before, release.git(path, "show", f"{head}:{name}"))

@@ -30,7 +30,7 @@ from fastapi import HTTPException
 
 import setup_agents
 
-from . import channels, connect, loop, query, specs, work
+from . import adapter_file, channels, connect, loop, query, release_detect, release_setup, specs, work
 from .connect import ADAPTER, RECORDS, digest, git, keep, record, tracked
 
 DEFAULTS = {"survey": False, "survey_tokens": 2_000_000, "survey_minutes": 90, "survey_model": "opus",
@@ -157,6 +157,9 @@ def turns(path: Path, mods: list[str]) -> list[tuple[str, str]]:
                 "is done here, `live_cmd` how to see the program run for real, `server_stop` how to stop what "
                 "`live_cmd` starts. Correct what is wrong and fill what the repository establishes; leave empty "
                 "what it does not. Commit the change."))
+    info = release_detect.detect(path)
+    if info["status"] in release_detect.NEEDS_SETUP:
+        out.append(("배포 설정", release_setup.instruction(info)))
     return out
 
 
@@ -304,7 +307,7 @@ def prepare(repo: Path) -> str | None:
     now = time.time()
     specs.save({
         "id": sid, "repo": name, "rev": 1, "goal": "이 저장소의 위키 초기화",
-        "out": ["이미 있는 파일 고치기", "코드 고치기"], "done": [gate(repo)],
+        "out": ["Changes to existing files except adapter settings and essential release version wiring"], "done": [gate(repo)],
         "grounds": {"pages": [], "files": [], "rules": []},
         "decisions": [{"what": "첫 위키를 전수조사로 채운다",
                        "why": "[연결] 에서 조사를 켰다. 이미 있는 파일은 건드리지 않았다", "rejected": ""}],
@@ -373,7 +376,7 @@ def turn(path: Path, spec: dict, text: str, deadline: float | None) -> tuple[str
     return "done", tokens, ""
 
 
-def settle(path: Path, first: str) -> list[str]:
+def settle(path: Path, first: str, release_base: str = '') -> list[str]:
     """After a turn: what it left uncommitted is committed, and what it
     changed outside its bounds — a file that was there before (the adapter
     aside), anything outside `.wiki/` — is put back and committed. The paths
@@ -387,8 +390,25 @@ def settle(path: Path, first: str) -> list[str]:
         git(path, "commit", "-qm", "wiki: 조사 턴이 남긴 것")
     existed = set(git(path, "-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", first).stdout.splitlines())
     changed = git(path, "-c", "core.quotepath=off", "diff", "--name-only", first, "HEAD").stdout.splitlines()
-    bad = [f for f in changed if f != ADAPTER and (f in existed or not f.startswith(".wiki/"))]
-    if not bad:
+    allowed, reverted = {ADAPTER}, []
+    if release_base:
+        try:
+            adapter_file.kept(path, release_base, "HEAD", tree=True)
+        except (ValueError, OSError):
+            restored = git(path, "checkout", release_base, "--", ADAPTER)
+            if restored.returncode:
+                raise ValueError(f"배포 설정 전 어댑터를 복원하지 못했다 — {specs.said(restored)}")
+            reverted.append(ADAPTER)
+        allowed.update(f for f in release_detect.GRADLE if f in existed and (path / f).is_file())
+        if "version.json" not in existed and (path / "version.json").is_file():
+            try:
+                data = json.loads((path / "version.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = None
+            if isinstance(data, dict) and list(data) == ["version"] and isinstance(data["version"], str):
+                allowed.add("version.json")
+    bad = [f for f in changed if f not in allowed and (f in existed or not f.startswith(".wiki/"))]
+    if not bad and not reverted:
         return []
     back = [f for f in bad if f in existed]
     gone = [f for f in bad if f not in existed]
@@ -396,8 +416,10 @@ def settle(path: Path, first: str) -> list[str]:
         git(path, "checkout", first, "--", *back)
     if gone:
         git(path, "rm", "-q", "-f", "--", *gone)
-    git(path, "commit", "-qm", "wiki: 조사 범위 밖의 변경을 되돌림")
-    return bad
+    made = git(path, "commit", "-qm", "wiki: 조사 범위 밖의 변경을 되돌림")
+    if made.returncode:
+        raise ValueError(f"조사 범위 밖의 변경을 되돌리지 못했다 — {specs.said(made)}")
+    return reverted + bad
 
 
 def drive(repo: Path, sid: str, first: str, raw: float, limits: dict) -> None:
@@ -421,6 +443,9 @@ def drive(repo: Path, sid: str, first: str, raw: float, limits: dict) -> None:
                 break
             progress(name, turn=i, turns=len(plan) + 1, label=label, tokens=used)
             lead = LEAD.format(i=i, n=len(plan), schema=channels.WIKI / "SCHEMA.md")
+            if label == "배포 설정":
+                lead = "Only existing Android app build.gradle(.kts) and a new version-only version.json may be " \
+                       "used for version wiring outside the adapter. "
             settled = git(path, "rev-parse", "HEAD").stdout.strip()
             end, tokens, said = turn(path, spec, lead + text, deadline)
             used += tokens
@@ -433,7 +458,7 @@ def drive(repo: Path, sid: str, first: str, raw: float, limits: dict) -> None:
                 git(path, "stash", "push", "-u", "-m", "wiki: 시간 한도에 끊긴 조사 턴")
                 why = said
                 break
-            reverted = settle(path, first)
+            reverted = settle(path, first, settled if label == "배포 설정" else "")
             if reverted:
                 progress(name, reverted=[*(record(name).get("survey") or {}).get("reverted", []), *reverted])
         progress(name, turn=len(plan) + 1, label="완료 보고", tokens=used, why=why)

@@ -1328,7 +1328,7 @@ def rounded(repo: Path, path: Path, spec: dict, base: str, halt: threading.Event
     """The round checks `selected` picks, run by `judge`: the verdict, kept as
     the spec's `gate` for the screens, and `validation.round`."""
 
-    from . import maintenance, refactor_run   # here: they import this module
+    from . import maintenance, refactor_run, release_setup
 
     maintenance.set_aside(path, spec)
     chosen = chosen or for_round(repo, path, spec, base)
@@ -1337,6 +1337,8 @@ def rounded(repo: Path, path: Path, spec: dict, base: str, halt: threading.Event
     clean = status(path)
     if refused := refactor_run.refused(path, spec, chosen, current.stdout.strip()):   # review repairs included
         return refused
+    if why := release_setup.refusal(path, spec, halt):
+        return release_setup.rejected(why, current.stdout.strip(), chosen)
     if reused := verify.cached_round(spec, chosen, current, clean):
         return reused, last
     with gating(spec.get("repo"), spec.get("id"), "round", " && ".join(chosen["commands"])) as gated:
@@ -1774,7 +1776,7 @@ def _check(path: Path, run, final: str):
     if spec.get("planning") and spec["planning"].get("phase") != "handoff" and spec["state"] == "작업 중":
         # A plan goes up through `planning` only; a done report here publishes nothing.
         return None
-    from . import oneshot_build, oneshot_needs, oneshot_owner_data, refactor_run   # they import this module
+    from . import oneshot_build, oneshot_needs, oneshot_owner_data, refactor_run, release_setup
     owns, found, hide = oneshot_build.owns(spec), handoff.found(blocks(final)[1]), getattr(run.chat, "hide", None)
     # Scanned before any block sends or saves: carried secrets, published or not, or an unfinished oneshot's holds.
     if spec.get("oneshot") and (hide or owns) and (found or not owns) and (why := oneshot_needs.leaked(path, spec, hide, final)):
@@ -1907,17 +1909,14 @@ def _check(path: Path, run, final: str):
         return lambda: again(path, run.chat, sweep.PROMPT, spec)
     if refactor_run.surveyed(spec):   # proven against the survey's baseline instead
         return refactor_run.published(repo, path, run, spec)
-    # The checks this change maps to, not the whole gate: that runs once the
-    # review allows the exact head (`loop.finalized`).
     verdict, record = rounded(repo, path, spec, local_base(spec, path), run.halt, lambda text: note(run, text))
     update(spec["repo"], spec["id"], gate=verdict)
     spec = validate(spec["repo"], spec["id"], round=record)
     if not verdict["ok"]:
         return failed(run, spec, f"판정 실패 — {verdict['reason']}")
     note(run, "게이트 통과")
-    # One registered check more, when Jev picks one. The gate already ran: nothing here skips it.
     go, why = extra_check(repo, path, run, spec)
-    if not go:
+    if not go or (why := release_setup.refusal(path, spec, run.halt, verdict.get("head", ""))):
         return failed(run, spec, why)
     return pr_turn(repo, path, run, load(spec["repo"], spec["id"]) or spec)
 

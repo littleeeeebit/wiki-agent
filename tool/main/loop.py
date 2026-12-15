@@ -29,7 +29,7 @@ from common.paths import RAW
 from workspace import adopt, base_branch, checkout, folder_for, holder, merged, remove, worktrees
 
 from . import (channels, connect, decisions, knowledge, maintenance, oneshot_profile, pr_text, prerequisite_review, query,
-               refactor_run, review_contract, runtime, specs, sweep, update, verification, verify_main, work)
+               refactor_run, release_setup, review_contract, runtime, specs, sweep, update, verification, verify_main, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .review_result import (  # noqa: F401 -- preserve the loop protocol API
     FIRST, FINDING, FENCE, META, Why, QuotaReached, bare, parse, described, block, disposed,
@@ -1203,8 +1203,6 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
     if release is None:
         return None
     try:
-        from . import maintenance
-
         maintenance.set_aside(path, spec)
         record = {"head": head, "base_oid": specs.current_merge_base(path, base, head), "command": cmd,
                   "environment_digest": specs.digest(repo, path, cmd), "ok": False, "code": None,
@@ -1216,6 +1214,8 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
                 retry_reason=retry, again=again,
                 local_only=bool(review_contract.preservation_command(spec)),
                 noted=lambda backend: specs.validate(loop.repo, loop.sid, loop.born, final={**record, "verification": {"backend": backend}}))
+            if verdict["ok"] and (why := release_setup.refusal(path, spec, loop.halt, head)):
+                verdict = {**verdict, "ok": False, "reason": why, "tail": why, "code": None}
             gated["ok"] = verdict["ok"] and not (verdict.get("verification") or {}).get("carried_from")   # a carried pass ran nothing
         if verification.cloud(spec):
             verdict = {**verdict, **{k: verification.redact(verdict[k], settings) for k in ("reason", "tail")}}

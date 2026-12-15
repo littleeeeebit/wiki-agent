@@ -283,6 +283,7 @@ def test_a_rehearsal_that_raises_is_shown_and_the_next_press_runs_again(project,
     run = ended(client)
     assert run["state"] == "failed" and "origin" in run["error"]
     assert client.post("/api/release/app/rehearse").status_code == 200
+    assert ended(client)["state"] == "failed"
 
 
 def test_server_shutdown_stops_a_running_test_build_and_waits_for_its_cleanup(project, monkeypatch):
@@ -753,3 +754,41 @@ def test_every_ended_press_or_sweep_is_counted_for_the_card_to_read_again(projec
     release_api.recover()
     release_api._sweep[0]["thread"].join(5)
     assert client.get("/api/release/app/rehearsal").json()["settled"] == before + 2
+
+
+def test_configure_pins_the_card_and_reuses_the_active_task(project, monkeypatch, tmp_path):
+    client, *_ = project
+    repo = tmp_path / "app"
+    setup = release_api.release_setup
+    monkeypatch.setattr(setup.specs, "SPECS", tmp_path / "specs")
+    (repo / "src-tauri").mkdir()
+    for name in ("tauri.conf.json", "Cargo.toml"):
+        (repo / "src-tauri" / name).write_text("{}", encoding="utf-8")
+    git(repo, "add", ".")
+    head = commit(repo, 1)
+    monkeypatch.setattr(release, "pin", lambda repo, ref: head)
+
+    def missing(*args):
+        raise release.NoReleaseSettings()
+
+    monkeypatch.setattr(release, "settings", missing)
+    saved = []
+    (setup.specs.SPECS / repo.name).mkdir(parents=True)
+    monkeypatch.setattr(setup.specs, "load", lambda name, sid: saved[0])
+
+    def pinned(path, sid, at, fields, source, base):
+        assert (path, at, base) == (repo, head, "main")
+        (setup.specs.SPECS / repo.name / (sid + ".json")).touch()
+        saved.append({**fields("check"), "source": source, "id": sid, "state": "작업 중"})
+        return sid
+
+    monkeypatch.setattr(setup.release_repair, "pinned", pinned)
+    url = "/api/release/app"
+    card = client.get(url).json()
+    assert card["detection"]["status"] == "unconfigured_detectable" and not card["setup_task"]
+    assert client.post(url + "/configure?sha=old").status_code == 409
+    task = client.post(url + "/configure?sha=" + head).json()["setup_task"]
+    assert task["id"] == "release-setup" and saved[0]["adapter"] == "release"
+    assert client.post(url + "/configure").json()["setup_task"] == task and len(saved) == 1
+    saved[0]["pr"] = {"number": 7}
+    assert client.get(url).json()["setup_task"]["pr"] == 7

@@ -27,6 +27,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
 from . import channels, release, release_package, release_publish, release_rehearsal, release_repair, runtime
+from . import release_detect, release_setup
 from . import github_release as gh
 
 router = APIRouter()
@@ -68,9 +69,15 @@ def card(repo: Path) -> dict:
 
     name = release.remote(repo)
     sha = release.pin(repo, REF)
+    detection = release_detect.detect(repo, sha)
     try:
         cfg = release.settings(repo, sha)
+        first = release.seed(repo, sha, cfg["version_source"])
     except release.NoReleaseSettings:
+        cfg = None
+    except ValueError:
+        if detection["status"] != "partial_drift":
+            raise
         cfg = None
     slug = gh.slug(name)
     listed = gh.releases(slug)
@@ -87,7 +94,8 @@ def card(repo: Path) -> dict:
     else:
         count = ahead(repo, None, sha)
     attempts = release_publish.ledger(name)["attempts"]
-    info = {"remote": name, "sha": sha, "last": prior and prior["tag_name"], "ahead": count,
+    info = {"detection": detection, "setup_task": public_task(release_setup.active(repo.name)),
+            "remote": name, "sha": sha, "last": prior and prior["tag_name"], "ahead": count,
             "attempt": public_attempt(attempts[-1]) if attempts else None, "key": key(name)}
     if cfg is None:
         guide = "docs/releases/procedure.md"
@@ -95,7 +103,6 @@ def card(repo: Path) -> dict:
             info["guide"] = f"https://{name}/blob/{sha}/{guide}"
         return {**info, "unconfigured": True}
 
-    first = release.seed(repo, sha, cfg["version_source"])
     taken = gh.tags(slug)
     if "package" in cfg:
         info["package"] = first
@@ -128,6 +135,10 @@ def public(text: str | None) -> str | None:
     text = re.sub(r"(?i)\b(basic|bearer|token)\s+[A-Za-z0-9+/=._-]{6,}", r"\1 [redacted]", text)
     return re.sub(r"(?i)((?:^|[^\w.-])[\w.-]*(?:token|jwt|sig|signature|secret|password|key|credential|auth)[\w.-]*=)[^&\s]+",
                   r"\1[redacted]", text)
+
+
+def public_task(task):
+    return {**task, "fault": public(task.get("fault"))} if task else None
 
 
 def public_attempt(record: dict) -> dict:
@@ -250,7 +261,18 @@ def get_rehearsal(name: str) -> dict:
     _repo(name)
     with _lock:
         settled = _settled[0]
-    return {"rehearsal": shown(name), "press": pressed(name), "settled": settled}
+    return {"rehearsal": shown(name), "press": pressed(name), "settled": settled,
+            "setup_task": public_task(release_setup.active(name))}
+
+
+@router.post("/api/release/{name}/configure")
+def configure(name: str, sha: str | None = None) -> dict:
+    if runtime.stopping.is_set():
+        raise HTTPException(503, "서버가 종료 중입니다.")
+    try:
+        return {"setup_task": public_task(release_setup.start(_repo(name), sha))}
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, public(str(exc))) from exc
 
 
 @router.post("/api/release/{name}/rehearse")

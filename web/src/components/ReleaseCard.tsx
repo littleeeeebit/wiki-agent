@@ -18,7 +18,10 @@ type Platform = 'windows' | 'android' | 'both'
 type Candidate = { id: string; platform: Platform; notes: string; folder: string; files: { name: string; sha256: string; size: number }[] }
 type Choice = Bump | 'first'
 /** `tool/main/release_api.py`: what a press would publish, read from origin's main and GitHub. */
+type SetupTask = { id: string; state: string; pr?: number; fault?: string }
 type Card = {
+  detection?: { status: 'configured' | 'unconfigured_detectable' | 'partial_drift' | 'not_applicable'; summary: string }
+  setup_task?: SetupTask | null
   deferred?: boolean
   remote?: string; sha?: string; last?: string | null; ahead?: number | null; versions?: Partial<Record<Choice, string>>
   unconfigured?: boolean; guide?: string
@@ -47,7 +50,7 @@ const ACTION_MS = 15_000
 const at = (name: string) => `/api/release/${encodeURIComponent(name)}`
 const getCard = (name: string) => get(at(name), undefined, AbortSignal.timeout(CARD_MS)).then((r) => json<Card>(r, '배포 카드'))
 const getRehearsal = (name: string) => get(`${at(name)}/rehearsal`, undefined, AbortSignal.timeout(STATE_MS))
-  .then((r) => json<{ rehearsal: Rehearsal; press: Press; settled: number }>(r, '시험 빌드'))
+  .then((r) => json<{ rehearsal: Rehearsal; press: Press; settled: number; setup_task?: SetupTask | null }>(r, '시험 빌드'))
 // The commit the card showed goes with the start: a main that moved since is refused, never built unseen.
 const startRehearsal = (name: string, sha?: string) => post(`${at(name)}/rehearse${sha ? `?sha=${sha}` : ''}`)
   .then((r) => json<{ rehearsal: Rehearsal }>(r, '시험 빌드'))
@@ -284,6 +287,9 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
       out = true
       const t = ticket()
       getRehearsal(name).then((r) => {
+        if (t.n === era.current.n && r.setup_task !== undefined) {
+          setCard((c) => c && (c.setup_task || r.setup_task) ? { ...c, setup_task: r.setup_task } : c)
+        }
         adopt(r.rehearsal, t)
         takePress(r.press, r.rehearsal.boot)
         // A press or a sweep that ended after the shown card began reading changed the ledger and maybe GitHub.
@@ -403,6 +409,22 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   // An attempt the ledger holds pending with no press of this server on it: GitHub stopped answering, or the
   // server stopped it. The person carries it on.
   const stuck = card?.attempt?.state === 'pending' && press?.state !== 'running'
+  const drift = card?.detection?.status === 'partial_drift'
+  async function configure(sha: string) {
+    const n = era.current.n
+    setBusy(n)
+    setFault('')
+    try {
+      const response = await post(`${at(name)}/configure?sha=${encodeURIComponent(sha)}`)
+      const result = await json<{ setup_task: SetupTask }>(response, '배포 설정')
+      if (n === era.current.n) setCard((c) => c && { ...c, setup_task: result.setup_task })
+    } catch (err) {
+      if (n === era.current.n) setFault(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy((b) => b === n ? null : b)
+    }
+  }
+
   async function send(call: () => Promise<{ press: Press }>) {
     setArmed(null)
     setFault('')
@@ -453,15 +475,28 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
             : '아직 없음'}</dd>
           <dt className="text-faint">{card.last ? '이후 main 커밋 수' : 'main 커밋 수'}</dt>
           <dd className="font-mono">{card.ahead ?? '모름'}</dd>
-          {card.unconfigured ? <>
-            <dt className="text-faint">새 버전 게시</dt>
-            <dd className="break-words">
-              main의 <code>.wiki/adapter.toml</code>에 <code>[release]</code> 설정이 없어 여기서 빌드하거나 게시할 수 없습니다.
+          {(card.unconfigured || drift || card.setup_task) && <>
+            <dt className="text-faint">배포 설정</dt>
+            <dd className="space-y-2 break-words">
+              <p className={drift ? 'text-destructive' : undefined}>
+                {drift && '동기화 필요 · '}{card.detection?.summary}
+              </p>
+              {card.setup_task ? <div role="status">
+                {card.setup_task.id} · {card.setup_task.state}
+                {card.setup_task.pr && card.remote && <> · <a className="text-primary underline"
+                  href={`https://${card.remote}/pull/${card.setup_task.pr}`} target="_blank" rel="noreferrer">PR #{card.setup_task.pr}</a></>}
+                {card.setup_task.fault && <p className="text-destructive">{card.setup_task.fault}</p>}
+              </div> : (drift || card.detection?.status === 'unconfigured_detectable') &&
+                <Btn disabled={busy !== null || stale || !card.sha || publishing || shown?.state === 'running'}
+                  onClick={() => card.sha && void configure(card.sha)}>
+                  {drift ? '배포 설정 동기화 PR 만들기' : '배포 설정 PR 만들기'}
+                </Btn>}
               {card.guide
                 ? <> <a className="text-primary underline" href={card.guide} target="_blank" rel="noreferrer">프로젝트 배포 절차 보기</a></>
-                : ' 이 화면에서 게시하려면 프로젝트의 빌드 명령과 설치 파일 경로를 설정해 main에 반영하세요.'}
+                : !card.detection && 'main의 .wiki/adapter.toml에 [release] 설정이 필요합니다.'}
             </dd>
-          </> : !card.package && <>
+          </>}
+          {!card.unconfigured && !card.package && <>
           <dt className="text-faint">올리는 것</dt>
           <dd>{ships.map((k) => SHIPS[k]).join(' · ') || '모름'}
             {mixed && <label className="mt-1 flex items-center gap-2">
