@@ -36,6 +36,7 @@ from pathlib import Path
 
 from common import settings
 from common.budget import PROBE, QUESTION, Budget
+from .policy import GEMINI, MODEL, MODELS
 
 __all__ = ("Config", "JevError", "MODELS", "MODES", "choice", "config", "env_file", "evaluate", "noul", "probe", "score",
            "DEFER", "STATUSES", "UNSURE", "Cache", "request", "decide", "checked", "final", "settled_by", "Policy",
@@ -44,9 +45,6 @@ __all__ = ("Config", "JevError", "MODELS", "MODES", "choice", "config", "env_fil
 
 HOST = "api.typesafe.ai"
 PATH = "/v1/systemone"
-MODEL = "jev-1.14.0"
-GEMINI = "gemini-decision-2"
-MODELS = (MODEL, GEMINI)
 GOOGLE_HOST = "generativelanguage.googleapis.com"
 MODES = ("off", "shadow", "active")
 # The source families a question may search, as `main.knowledge.available` names them.
@@ -140,6 +138,11 @@ def checked_settings(data: object) -> dict:
         raise ValueError(f"mode is one of {', '.join(MODES)}, or none to follow {env_file().name}")
     if not isinstance(disabled, list) or not all(f in FAMILIES for f in disabled):
         raise ValueError(f"disabled_sources are among {', '.join(FAMILIES)}")
+    return {"mode": mode, "model": model, "disabled_sources": sorted(set(disabled)), "limits": checked_limits(limits),
+            "active_projects": sorted({canonical(p) for p in canary})}
+
+
+def checked_limits(limits: object) -> dict:
     if not isinstance(limits, dict):
         raise ValueError("limits is an object")
     out = {}
@@ -150,8 +153,7 @@ def checked_settings(data: object) -> dict:
         if type(value) not in (int, float) or not low <= value <= high or (type(low) is int and value % 1):
             raise ValueError(f"{name} is between {low} and {high}")
         out[name] = type(low)(value)
-    return {"mode": mode, "model": model, "disabled_sources": sorted(set(disabled)), "limits": out,
-            "active_projects": sorted({canonical(p) for p in canary})}
+    return out
 
 
 def canonical(project: str | Path) -> str:
@@ -177,6 +179,18 @@ def save(data: dict) -> Config:
     temporary.write_text(json.dumps(checked, indent=1) + "\n", encoding="utf-8")
     temporary.replace(path)
     return config()
+
+
+def file_settings_mode(found: dict, key: str) -> tuple[str, str, str]:
+    raw, mode_source = settings.pick(found, "WIKI_JEV_MODE")
+    mode = (raw or "").lower()
+    problem = ""
+    if mode and mode not in MODES:
+        mode, problem = "off", "invalid_mode"
+    elif not mode:
+        legacy = settings.pick(found, "WIKI_JEV")[0] == "on"
+        mode, mode_source = ("active" if legacy else "shadow" if key else "off"), ("legacy" if legacy else "default")
+    return mode, mode_source, problem
 
 
 def config(project: str | Path | None = None) -> Config:
@@ -206,14 +220,7 @@ def config(project: str | Path | None = None) -> Config:
     model = saved["model"] or model
     key, source = settings.pick(found, "GEMINI_API_KEY" if model == GEMINI else "TYPESAFE_API_KEY")
     key = key or ""
-    raw, mode_source = settings.pick(found, "WIKI_JEV_MODE")
-    mode = (raw or "").lower()
-    problem = ""
-    if mode and mode not in MODES:
-        mode, problem = "off", "invalid_mode"
-    elif not mode:
-        legacy = settings.pick(found, "WIKI_JEV")[0] == "on"
-        mode, mode_source = ("active" if legacy else "shadow" if key else "off"), ("legacy" if legacy else "default")
+    mode, mode_source, problem = file_settings_mode(found, key)
     key_source = source if key else "default"
     file_mode = mode
     if saved["mode"] and not problem:
@@ -328,6 +335,18 @@ def wire(model: str, state: dict, questions: dict) -> bytes:
     return json.dumps({"model": model, **evidence, "questions": questions}, ensure_ascii=False).encode("utf-8")
 
 
+def normalize_gemini(payload: dict, questions: dict) -> None:
+    # Decisions identifies the model only in the request.
+    payload.setdefault("model", GEMINI)
+    usage = payload.get("usage")
+    if isinstance(usage, dict):
+        payload["usage"] = {"input_tokens": usage.get("total_input_tokens"),
+                            "output_tokens": usage.get("total_output_tokens")}
+    answers = payload.get("answers")
+    if isinstance(answers, dict):
+        payload["answers"] = {name: answers.get(f"q{i}") for i, name in enumerate(questions)}
+
+
 def evaluate(cfg: Config, state: dict, questions: dict, trace: list[dict],
              budget: Budget | None = None, stage: str = "") -> dict[str, float | dict]:
     """One request, bounded by `budget` in time, count and tokens; no retries.
@@ -371,12 +390,8 @@ def evaluate(cfg: Config, state: dict, questions: dict, trace: list[dict],
             raise JevError("state_too_large")
         budget = budget or Budget(**PROBE)
         payload = send(cfg.key, body, budget.call(), budget.cancel, dispatched, cfg.model == GEMINI)
-        if cfg.model == GEMINI and isinstance(payload.get("usage"), dict):
-            # Decisions identifies the model only in the request.
-            payload.setdefault("model", cfg.model)
-            usage = payload["usage"]
-            payload["usage"] = {"input_tokens": usage.get("total_input_tokens"),
-                                "output_tokens": usage.get("total_output_tokens")}
+        if cfg.model == GEMINI:
+            normalize_gemini(payload, questions)
         model, usage, answers = payload.get("model"), payload.get("usage"), payload.get("answers")
         entry.update(model=model, usage=usage)
         # The responding model and the tokens spent are part of the answer:
@@ -386,8 +401,6 @@ def evaluate(cfg: Config, state: dict, questions: dict, trace: list[dict],
                 or not isinstance(answers, dict)):
             raise JevError("invalid_response")
         budget.charge(usage)
-        if cfg.model == GEMINI:
-            answers = {name: answers.get(f"q{i}") for i, name in enumerate(questions)}
         values = {name: answer(q, answers.get(name)) for name, q in questions.items()}
         budget.check()  # the last step: a run stopped by now gets no answer
         entry["answers"] = values

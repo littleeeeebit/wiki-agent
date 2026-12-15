@@ -21,8 +21,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from common.paths import RESOURCES
-from . import MODELS
 
+MODEL = "jev-1.14.0"
+GEMINI = "gemini-decision-2"
+MODELS = (MODEL, GEMINI)
 PROVISIONAL_VERSION = "provisional-1"
 ARTIFACT = Path("eval") / "jev" / "policy.json"
 
