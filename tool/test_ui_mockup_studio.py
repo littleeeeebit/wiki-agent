@@ -1,4 +1,5 @@
 """Exercise studio turns with controlled replies and real browser captures."""
+# ruff: noqa: F811 -- pytest injects the imported fixture by name
 import threading
 from unittest.mock import patch
 
@@ -7,7 +8,7 @@ from fastapi import HTTPException
 
 from main import refactor, ui_browser, ui_candidates, ui_fonts, ui_improve, ui_mockup_audit as audit
 from main import ui_mockup_studio as studio, ui_mockups as mock
-from test_ui_candidates import mockup_reply, mockup_run
+from test_ui_candidates import mockup_reply, mockup_run  # noqa: F401
 
 
 GOOD = """<!doctype html><html><head><style id="ui-design-tokens">
