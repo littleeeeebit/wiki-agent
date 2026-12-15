@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import fixture, page_of, pair_fixture, served
+from browser_fixture import fixture, page_of, pair_fixture, prepare_plan, served
 
 
 @pytest.fixture(scope="module")
@@ -159,10 +159,8 @@ def test_plan_return(screen, via, response):
     form = page.locator(".plan-page")
     goal = form.get_by_label("목표")
     goal.fill("Draft goal")
-    start = form.get_by_role("button", name="계획 시작 ▸")
     if response:
-        for field in form.get_by_role("spinbutton").all():
-            field.fill("3")
+        start = prepare_plan(page, form)
         with page.expect_request("**/api/plans"):
             start.click()
         expect(form.get_by_text("시작하는 중…")).to_be_disabled()

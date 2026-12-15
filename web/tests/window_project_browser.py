@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import expect, sync_playwright
 
 from mobile_browser import ROOT, fixture
-from browser_fixture import page_of, served
+from browser_fixture import page_of, prepare_plan, served
 
 SHARED = "C:/repos/fixture-b"   # a primary checkout whose parent folder is not its project
 ASKED = "C:/repos/fixture-b-asked"   # a loop stopped on the agent's question, whose answer turn runs
@@ -54,7 +54,6 @@ def check_plan_ownership(page, picker):
     tab = page.get_by_role("tab", name="계획", exact=True)
     form = page.get_by_role("region", name="계획 세우기")
     goal = form.get_by_label("목표")
-    start = form.get_by_role("button", name="계획 시작 ▸")
     loaded = []
     page.on("request", lambda r: loaded.append(unquote(r.url)))
 
@@ -72,8 +71,7 @@ def check_plan_ownership(page, picker):
 
     tab.click()
     goal.fill("Plan the first project")
-    for limit in form.get_by_role("spinbutton").all():
-        limit.fill("3")
+    start = prepare_plan(page, form)
     key = submit()
     page.get_by_role("tab", name="지도", exact=True).click()
     tab.click()
@@ -126,8 +124,8 @@ def main():
                      "merged": False, "live": False, "busy": False}]
             return {"project": project, "repo": project, "rows": rows, "specs": []}
         if path == "loops":
-            if faults["stall"]:
-                await asyncio.sleep(30)
+            while faults["stall"] and not await request.is_disconnected():
+                await asyncio.sleep(0.1)
             stop = {"state": "멈춤", "pr": 3, "round": 1, "waiting": False, "cell": None}
             question = {**stop, "repo": "fixture-b", "id": "asked-task", "worktree": ASKED,
                         "stopped": {"reason": "작업 에이전트의 질문", "detail": ""}}
@@ -260,6 +258,7 @@ def main():
         # Review R1-2: a status read that never answers held the close for good.
         faults["stall"] = True
         assert "읽지 못했다" in last_close(shell, dialogs)
+        shell.close()
         faults["stall"], faults["channels"] = False, True
         fresh = page_of(context, errors)   # no project stored, and its first channel list fails
         fresh.add_init_script(SHELL)
@@ -267,6 +266,7 @@ def main():
         fresh.goto(base)
         fresh.wait_for_function("'tauri://close-requested' in window.__shell.listeners")
         assert "읽지 못했다" in last_close(fresh, dialogs)
+        fresh.close()
         faults["channels"] = False
 
         # Review R1-1: a session store that throws, on reading or on a full write, kept the window
