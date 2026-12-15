@@ -31,7 +31,9 @@ def main(existing_candidate=False):
             return fixture(path, request.method)
         if path == "release/fixture/prepare":
             targets.append(request.query_params["platform"])
-            press.update(state="running", version="0.1.11", preparing=True, rev=press["rev"] + 1,
+            assert request.query_params["version"] == "0.2.0" and request.query_params["bump"] == "minor"
+            assert await request.json() == {"notes": "edited\nnotes"}
+            press.update(state="running", version="0.2.0", preparing=True, rev=press["rev"] + 1,
                          stage="building", platform=targets[-1])
             return {"press": press}
         state = {"press": press, "settled": press["rev"] // 2,
@@ -40,11 +42,14 @@ def main(existing_candidate=False):
             polls.append(press["state"])
             return Response(status_code=503) if offline else state
         previews.append(press["state"])
-        card = {**state, "read": press["rev"], "remote": "github.com/o/r", "sha": "a" * 40, "package": "0.1.11"}
+        card = {**state, "read": press["rev"], "remote": "github.com/o/r", "sha": "a" * 40, "package": True,
+                "last": "v0.1.11", "versions": {"patch": "0.1.12", "minor": "0.2.0", "major": "1.0.0"},
+                "notes_draft": "draft", "notes_by_version": {"0.2.0": "minor draft"}}
         if (existing_candidate and press["state"] == "none") or press.get("outcome") == "prepared":
             if previews.count("ended") == 2:
                 return Response(status_code=503)
-            card["candidate"] = {"id": "a", "platform": "windows", "folder": "fixture", "files": [], "notes": "ok"}
+            card["candidate"] = {"id": "a", "version": "0.2.0", "platform": "windows",
+                                 "folder": "fixture", "files": [], "notes": "edited\nnotes"}
         return card
 
     app.mount("/", StaticFiles(directory=Path(__file__).resolve().parents[1] / "dist", html=True))
@@ -57,8 +62,16 @@ def main(existing_candidate=False):
         page.get_by_role("button", name="배포", exact=True).click()
         if existing_candidate:
             assert page.get_by_label("배포 대상").input_value() == "windows"
+            page.get_by_text("준비된 파일", exact=False).wait_for()
+            page.get_by_role("radio", name="고침 v0.1.12").click()
+            assert not page.get_by_text("준비된 파일", exact=False).count()
         else:
             page.get_by_label("배포 대상").select_option("windows")
+        editor = page.get_by_label("릴리스 노트")
+        assert editor.input_value() == "draft"
+        page.get_by_role("radio", name="기능 추가 v0.2.0").click()
+        assert editor.input_value() == "minor draft"
+        editor.fill("edited\nnotes")
         page.get_by_role("button", name="설치 파일 준비", exact=True).click()
         page.get_by_text("설치 파일 준비 중", exact=False).wait_for()
         page.get_by_text("Windows만 · 설치 파일 빌드 중").wait_for()
@@ -81,6 +94,10 @@ def main(existing_candidate=False):
         assert not page.get_by_role("button", name="설치 파일 준비", exact=True).count()
         page.clock.fast_forward(16000)
         page.get_by_text("준비된 파일", exact=False).wait_for()
+        approve = page.get_by_role("button", name="v0.2.0 Windows만 GitHub에 게시")
+        assert approve.is_disabled()
+        page.get_by_role("checkbox").last.check()
+        assert approve.is_enabled()
         assert "자동으로 다시 확인" not in page.locator("body").inner_text()
         assert previews == ["none", "ended", "ended", "ended"] and not errors, (previews, errors)
         if not existing_candidate:
@@ -142,6 +159,31 @@ def setup_card(page):
     respond("fixture", {**drift, "sha": "b" * 40, "detection": {"status": "configured"}, "versions": {"first": "1.2.3"}})
     page.get_by_role("button", name="v1.2.3 게시").wait_for()
     assert not sync.count() and not page.get_by_role("link", name="PR #42").count()
+    page.get_by_role("button", name="닫기", exact=True).last.click()
+    page.get_by_role("button", name="배포", exact=True).click()
+    package = {**drift, "package": True, "last": None, "versions": {"first": "1.2.3"}, "notes_draft": "notes"}
+    respond("fixture", package)
+    sync.wait_for()
+    prepare = page.get_by_role("button", name="설치 파일 준비", exact=True)
+    prepare.click()
+    task = {"id": "release-setup", "state": "작업 중"}
+    respond("prepare", {"press": state["press"], "handoff": "release-setup", "setup_task": task})
+    page.get_by_text("정비 PR이 머지되면", exact=False).wait_for()
+    assert prepare.is_disabled() and not sync.count()
+    page.clock.fast_forward(5000)
+    respond("rehearsal", {**state, "setup_task": {**task, "state": "리뷰 대기", "pr": 43}})
+    link = page.get_by_role("link", name="PR #43")
+    link.wait_for()
+    assert link.get_attribute("href") == "https://github.com/o/r/pull/43"
+    page.clock.fast_forward(5000)
+    respond("rehearsal", {**state, "setup_task": None})
+    respond("fixture", {**package, "sha": "c" * 40, "detection": {"status": "configured"}})
+    prepare.wait_for()
+    assert prepare.is_enabled() and not link.count()
+    prepare.click()
+    respond("prepare", {"press": {**state["press"], "state": "running", "rev": 1, "preparing": True,
+                                  "platform": "both", "version": "1.2.3", "stage": "building"}})
+    page.get_by_text("Windows와 Android · 설치 파일 빌드 중").wait_for()
 
 
 if __name__ == "__main__":

@@ -15,17 +15,18 @@ type Rehearsal = {
 }
 type Attempt = { id: string; tag: string; state: 'pending' | 'preparing' | 'prepared' | 'published' | 'failed'; reason?: string; last_error?: string; repair?: { task?: string; error?: string } }
 type Platform = 'windows' | 'android' | 'both'
-type Candidate = { id: string; platform: Platform; notes: string; folder: string; files: { name: string; sha256: string; size: number }[] }
+type Candidate = { id: string; version?: string; platform: Platform; notes: string; folder: string; files: { name: string; sha256: string; size: number }[] }
 type Choice = Bump | 'first'
 /** `tool/main/release_api.py`: what a press would publish, read from origin's main and GitHub. */
 type SetupTask = { id: string; state: string; pr?: number; fault?: string }
+type PressResult = { press: Press; setup_task?: SetupTask; handoff?: 'release-setup' }
 type Card = {
   detection?: { status: 'configured' | 'unconfigured_detectable' | 'partial_drift' | 'not_applicable'; summary: string }
   setup_task?: SetupTask | null
   deferred?: boolean
   remote?: string; sha?: string; last?: string | null; ahead?: number | null; versions?: Partial<Record<Choice, string>>
   unconfigured?: boolean; guide?: string
-  package?: string; unavailable?: string; candidate?: Candidate
+  package?: boolean; notes_draft?: string; notes_by_version?: Record<string, string>; candidate?: Candidate
   kinds?: ('android' | 'desktop')[]   // what every press ships, read from the pinned commit's `[release]`
   first_apk?: boolean   // no production release has shipped an APK yet: the press makes the release key
   refused?: Partial<Record<Choice, string>>; attempt?: Attempt | null; error?: string
@@ -119,6 +120,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   const [checkedAt, setCheckedAt] = useState(0)
   const [busy, setBusy] = useState<number | null>(null)   // the era of the start or stop awaiting its answer
   const [picked, setPicked] = useState<Bump | null>(null)
+  const [edits, setEdits] = useState<Record<string, string>>({})
   const [armed, setArmed] = useState<Armed | null>(null)   // the publish button's first press; the second publishes
   const [onlyWindows, setOnlyWindows] = useState(false)
   const [target, setTarget] = useState<{ sha: string; remote: string; platform: Platform } | null>(null)
@@ -403,8 +405,12 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
     return () => clearInterval(timer)
   }, [publishing, press?.state, previewFault, read])
   const first = card?.versions?.first
-  const bump = picked ?? BUMPS.find((b) => card?.versions?.[b.bump])?.bump ?? 'patch'
+  const prepared = card?.candidate?.version
+  const bump = (picked && card?.versions?.[picked] ? picked : undefined)
+    ?? (prepared ? BUMPS.find((b) => card?.versions?.[b.bump] === prepared)?.bump : undefined)
+    ?? BUMPS.find((b) => card?.versions?.[b.bump])?.bump ?? 'patch'
   const next = first ?? card?.versions?.[bump]
+  const noteKey = `${card?.remote}/${card?.sha}/${next}`
   const mixed = !!card?.kinds?.includes('android') && card.kinds.includes('desktop')
   const windowsOnly = mixed && onlyWindows
   const ships = windowsOnly ? ['desktop' as const] : card?.kinds ?? []
@@ -434,13 +440,18 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
     }
   }
 
-  async function send(call: () => Promise<{ press: Press }>) {
+  async function send(call: () => Promise<PressResult>) {
     setArmed(null)
     setFault('')
     const n = era.current.n
     setBusy(n)
+    let handedOff = false
     try {
-      const { press: p } = await within(call(), ACTION_MS)
+      const { press: p, setup_task, handoff } = await within(call(), ACTION_MS)
+      if (handoff === 'release-setup' && setup_task && n === era.current.n) {
+        handedOff = true
+        setCard((c) => c && { ...c, setup_task })
+      }
       takePress(p, p.boot)
     } catch (err) {
       if (n === era.current.n && pressNow.current?.state !== 'running') {
@@ -448,7 +459,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
       }
     } finally {
       setBusy((b) => (b === n ? null : b))
-      if (pressNow.current?.state !== 'running') setAgain((k) => k + 1)
+      if (!handedOff && pressNow.current?.state !== 'running') setAgain((k) => k + 1)
     }
   }
   return (
@@ -495,6 +506,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
                 {card.setup_task.pr && card.remote && <> · <a className="text-primary underline"
                   href={`https://${card.remote}/pull/${card.setup_task.pr}`} target="_blank" rel="noreferrer">PR #{card.setup_task.pr}</a></>}
                 {card.setup_task.fault && <p className="text-destructive">{card.setup_task.fault}</p>}
+                {card.package && <p>정비 PR이 머지되면 바로 설치 파일을 준비할 수 있습니다.</p>}
               </div> : (drift || card.detection?.status === 'unconfigured_detectable') &&
                 <Btn disabled={busy !== null || stale || !card.sha || publishing || shown?.state === 'running'}
                   onClick={() => card.sha && void configure(card.sha)}>
@@ -513,6 +525,8 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
               Windows만 게시 (Android 키 불필요)
             </label>}
           </dd>
+          </>}
+          {!card.unconfigured && <>
           <dt className="text-faint">다음 버전</dt>
           <dd>
             {card.last === null ? (
@@ -535,11 +549,16 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
           </>}
         </dl>
       )}
-      {card?.package && card.remote && card.sha && !card.error && (
-        <PackageRelease key={card.sha} version={card.package} candidate={card.candidate} unavailable={card.unavailable}
+      {card?.package && drift && !card.setup_task && <p className="mb-3">
+        설치 파일 준비를 누르면 먼저 배포 설정 정비 PR을 만듭니다. 머지 후 다시 준비해 주세요.
+      </p>}
+      {card?.package && next && card.remote && card.sha && !card.error && (
+        <PackageRelease key={noteKey} version={next} bump={choice} candidate={card.candidate}
+          notes={edits[noteKey] ?? card.notes_by_version?.[next] ?? card.notes_draft ?? ''}
+          setNotes={(notes) => setEdits({ ...edits, [noteKey]: notes })}
           platform={target?.sha === card.sha && target.remote === card.remote ? target.platform : card.candidate?.platform ?? 'both'}
           setPlatform={(platform) => setTarget({ sha: card.sha!, remote: card.remote!, platform })}
-          remote={card.remote} sha={card.sha} name={name} disabled={busy !== null || stale || publishing || shown?.state === 'running'} send={send} />
+          remote={card.remote} sha={card.sha} name={name} disabled={!!card.setup_task || busy !== null || stale || publishing || shown?.state === 'running'} send={send} />
       )}
       {!!ships.length && <p className="mb-2 text-muted-foreground">
         {ships.includes('desktop') && 'Windows는 유료 인증서 없이 배포합니다. PC 보안 설정에 따라 경고가 나타나거나 실행이 차단될 수 있습니다. '}
@@ -590,13 +609,13 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
 const PLATFORMS = { windows: 'Windows만', android: 'Android만', both: 'Windows와 Android' }
 const STAGES = { checking: '소스와 이전 배포 확인 중', building: '설치 파일 빌드 중', verifying: '버전과 파일 무결성 검증 중' }
 
-function PackageRelease({ name, version, remote, sha, candidate, unavailable, disabled, send, platform, setPlatform }: {
+function PackageRelease({ name, version, bump, remote, sha, candidate, notes, setNotes, disabled, send, platform, setPlatform }: {
   platform: Platform; setPlatform: (platform: Platform) => void
-  name: string; version: string; remote: string; sha: string; candidate?: Candidate; unavailable?: string; disabled: boolean
-  send: (call: () => Promise<{ press: Press }>) => Promise<void>
+  name: string; version: string; remote: string; sha: string; candidate?: Candidate; disabled: boolean
+  bump: Bump | null; notes: string; setNotes: (notes: string) => void
+  send: (call: () => Promise<PressResult>) => Promise<void>
 }) {
   const [confirmed, setConfirmed] = useState('')
-  if (unavailable) return <p className="mb-3 text-wait">{unavailable}</p>
   const submit = (approve: boolean) => {
     setConfirmed('')
     const params = new URLSearchParams({ version, remote, sha })
@@ -604,23 +623,28 @@ function PackageRelease({ name, version, remote, sha, candidate, unavailable, di
     else {
       setPlatform(platform)
       params.set('platform', platform)
+      if (bump) params.set('bump', bump)
     }
-    void send(() => post(`${at(name)}/${approve ? 'approve' : 'prepare'}?${params}`)
-      .then((r) => json<{ press: Press }>(r, '배포')))
+    void send(() => post(`${at(name)}/${approve ? 'approve' : 'prepare'}?${params}`, approve ? undefined : { notes })
+      .then((r) => json<PressResult>(r, '배포')))
   }
   return (
     <section className="mb-3 space-y-3">
+      <label className="block">릴리스 노트
+        <textarea className="mt-1 block w-full rounded border bg-background p-2" rows={5} disabled={disabled}
+          value={notes} onChange={(e) => setNotes(e.target.value)} />
+      </label>
       <div className="flex flex-wrap items-center gap-3">
         <strong>v{version}</strong><code>{sha.slice(0, 12)}</code>
         <select aria-label="배포 대상" className="rounded border bg-background p-1" value={platform}
           disabled={disabled} onChange={(e) => { setPlatform(e.target.value as Platform); setConfirmed('') }}>
           {Object.entries(PLATFORMS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
-        <Btn disabled={disabled} onClick={() => submit(false)}>설치 파일 준비</Btn>
+        <Btn disabled={disabled || !notes.trim()} onClick={() => submit(false)}>설치 파일 준비</Btn>
       </div>
       <p className="text-muted-foreground">Windows는 유료 인증서 없이 배포합니다. PC 보안 설정에 따라 경고가 나타나거나 실행이 차단될 수 있습니다.
         Android는 기존 키로 서명합니다. 키가 없다면 Windows만 선택하세요. 준비 단계에서는 게시하지 않습니다.</p>
-      {candidate && candidate.platform === platform && <>
+      {candidate && candidate.platform === platform && (!candidate.version || candidate.version === version) && <>
         <strong>준비된 파일 · {PLATFORMS[candidate.platform]}</strong>
         <p className="select-text break-all font-mono text-[12px]">{candidate.folder}</p>
         {candidate.files.map((file) => <div key={file.name} className="break-all text-[12px]">

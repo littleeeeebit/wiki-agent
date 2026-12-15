@@ -19,7 +19,7 @@ import threading
 import time
 import tomllib
 from contextlib import contextmanager, nullcontext
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import android_owned
 import verify
@@ -31,6 +31,7 @@ from .credential_store import secret_delete as secret_delete, secret_read as sec
 WORK = paths.RAW / "release-work"   # release-owned checkouts: server state, outside every task worktree home
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)   # SemVer's core: ASCII, no leading zeros
 BUMPS = ("patch", "minor", "major")
+PACKAGE_CONTRACT = 2
 BUILD_SECONDS, QUIET_SECONDS = 3600, 1800   # a Rust and Gradle build is long and can be silent for minutes
 ANDROID = ("build", "artifact", "application_id", "abi")
 DESKTOP = ("build", "artifact", "exe", "product_name", "publisher")   # `artifact` may name `{version}`
@@ -136,7 +137,7 @@ def checked_settings(table) -> dict:
         if not re.fullmatch(r"[a-zA-Z0-9_.-]+", package["product_name"]) or not re.fullmatch(
                 r"[0-9a-f]{64}", package["certificate"]):
             raise ValueError("[release.package] 제품 이름 또는 Android 인증서 SHA-256이 올바르지 않습니다.")
-        return {"version_source": table["version_source"], "package": package}
+        return {"version_source": table["version_source"], "package": _note_settings(package)}
     if not kinds:
         raise ValueError("`[release.android]` 도 `[release.desktop]` 도 없다 — 무엇을 빌드할지 정하지 않았다")
     wrong = [k for k in ("version_source",) if not _text(table.get(k))] + \
@@ -147,6 +148,26 @@ def checked_settings(table) -> dict:
         raise ValueError(f"`[release]` 의 글줄 칸이 비었거나 글줄이 아니다: {', '.join(wrong)}")
     return {"version_source": table["version_source"], **{kind: {k: cfg[k] for k in KINDS[kind]}
                                                           for kind, cfg in kinds.items()}}
+
+
+def _note_settings(package: dict) -> dict:
+    if "contract" in package and (type(package["contract"]) is not int or package["contract"] < 1):
+        raise ValueError("[release.package] contract는 1 이상의 정수여야 합니다.")
+    if "notes_template" in package:
+        path = package["notes_template"]
+        if (not _text(path) or PureWindowsPath(path).anchor or ":" in path or not PureWindowsPath(path).name
+                or ".." in PureWindowsPath(path).parts or "\x00" in path):
+            raise ValueError("notes_template에 저장소 안의 파일 경로를 지정하세요.")
+        package = {**package, "notes_template": PureWindowsPath(path).as_posix()}
+    if "notes_marker" in package:
+        marker = package["notes_marker"]
+        if not _text(marker) or marker.splitlines() != [marker]:
+            raise ValueError("notes_marker에 한 줄짜리 표시를 지정하세요.")
+    if "features_max_chars" in package:
+        limit = package["features_max_chars"]
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("features_max_chars는 양의 정수여야 합니다.")
+    return package
 
 
 def _text(value) -> bool:
@@ -427,6 +448,14 @@ def output(path: Path, kind: dict, release: str, key: str = "artifact") -> Path:
     return file
 
 
+def build_version(work: Path, release: str, android: bool) -> dict:
+    overlay = work / "tauri.release.json"
+    codes = {"versionCode": code(release), "autoIncrementVersionCode": False} if android else {}
+    overlay.write_text(json.dumps({"version": release, "bundle": {"android": codes} if codes else {}}), encoding="utf-8")
+    return {"RELEASE_VERSION": release, "RELEASE_TAURI_CONFIG": str(overlay),
+            **({"RELEASE_VERSION_CODE": str(codes["versionCode"])} if codes else {})}
+
+
 def build(path: Path, android: dict, release: str, kit: dict, halt: threading.Event, read=None, drop=frozenset()):
     """The adapter's build command of one kind (`android`, or `desktop` with `read`) in the attempt's checkout,
     given `RELEASE_VERSION`, Android's `RELEASE_VERSION_CODE` and `RELEASE_TAURI_CONFIG`, an overlay beside the
@@ -437,12 +466,8 @@ def build(path: Path, android: dict, release: str, kit: dict, halt: threading.Ev
     for k in made:   # a file the commit carries is not this build's output
         if output(path, android, release, k).exists():
             raise ValueError(f"`{android[k]}` 가 빌드 전부터 체크아웃에 있다 — 빌드가 만든 파일만 검사한다")
-    overlay = path.parent / "tauri.release.json"
-    # Android's only. Off, or a target's `autoIncrementVersionCode` would replace the code the version maps to.
-    codes = {} if "exe" in android else {"versionCode": code(release), "autoIncrementVersionCode": False}
-    overlay.write_text(json.dumps({"version": release, "bundle": {"android": codes} if codes else {}}), encoding="utf-8")
-    env = {**{k: v for k, v in environment(kit).items() if k.upper() not in drop}, "RELEASE_VERSION": release,
-           "RELEASE_TAURI_CONFIG": str(overlay), **({"RELEASE_VERSION_CODE": str(codes["versionCode"])} if codes else {})}
+    env = {**{k: v for k, v in environment(kit).items() if k.upper() not in drop},
+           **build_version(path.parent, release, "exe" not in android)}
     exited, out, cut = specs.gate(android["build"], path, halt, env=env, timeout=BUILD_SECONDS, idle=QUIET_SECONDS)
     if exited != 0:
         tail = errorlog.redact("\n".join(out.splitlines()[-40:]))

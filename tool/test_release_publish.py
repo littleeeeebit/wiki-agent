@@ -153,24 +153,64 @@ def test_windows_only_skips_the_android_key_even_on_a_mixed_project(desktop, mon
 def test_package_budget_counts_builds_and_keeps_the_quiet_limit(tmp_path, monkeypatch, platform, builds):
     def gate(cmd, src, halt, *, env, timeout, idle):
         assert env["RELEASE_PLATFORM"] == platform
+        assert env["RELEASE_VERSION"] == "0.1.11" and env["RELEASE_VERSION_CODE"] == "1011"
+        overlay, notes = Path(env["RELEASE_TAURI_CONFIG"]), Path(env["RELEASE_NOTES_FILE"])
+        assert overlay.parent == notes.parent == src.parent == tmp_path
+        assert notes.read_bytes() == "한글\n".encode()
+        android = {"android": {"versionCode": 1011, "autoIncrementVersionCode": False}}
+        assert json.loads(overlay.read_bytes()) == {"version": "0.1.11", "bundle": {} if platform == "windows" else android}
         assert timeout == builds * release.BUILD_SECONDS and idle == release.QUIET_SECONDS
         return 0, "", ""
 
     monkeypatch.setattr(release_package.specs, "gate", gate)
-    release_package._build(tmp_path, tmp_path, {"build": "package"}, {}, "0.1.11", platform, threading.Event())
+    release_package._build(tmp_path / "src", tmp_path, {"build": "package"}, {}, "0.1.11", platform, threading.Event(), "한글\n")
+
+
+def test_package_template_and_notes_contract(monkeypatch):
+    cfg = {"notes_template": "template.md", "notes_marker": "<!-- approved -->", "features_max_chars": 5}
+    template = "<!-- approved -->\r\nv{{VERSION}}\n## Features\r\n{{FEATURES}}\r\n"
+    monkeypatch.setattr(release, "git", lambda repo, op, *args: {"ls-tree": "", "show": template, "log": "a\tbcd"}[op])
+    draft = release_package.drafts(None, SHA, OTHER, ["1.0.0"], cfg)["1.0.0"]
+    assert draft == "<!-- approved -->\nv1.0.0\n## Features\n- abc\n"
+    release_package.validate_notes(draft, cfg)
+    for bad in ("", "x" + draft, draft + "d", draft.replace("- abc", "\t"), draft.replace("Features", "Other"),
+                draft.replace("## Features", "## Features "), draft.replace("- abc", "## More\ntext")):
+        with pytest.raises(ValueError):
+            release_package.validate_notes(bad, cfg)
+
+
+def test_package_features_count_single_hash_lines_until_next_level_two_heading():
+    cfg = {"features_max_chars": 600}
+    notes = "## Features\na\n# " + "x" * 596
+    release_package.validate_notes(notes + "\n## More\nextra", cfg)
+    with pytest.raises(ValueError, match="600"):
+        release_package.validate_notes(notes + "x", cfg)
+
+
+def test_package_committed_draft_normalizes_mixed_line_endings(monkeypatch):
+    git = {"ls-tree": "docs/releases/1.0.0.md\n", "show": "## Features\r\nfirst\nsecond\r\n"}
+    monkeypatch.setattr(release, "git", lambda repo, op, *args: git[op])
+    assert release_package.drafts(None, SHA, OTHER, ["1.0.0"], {}) == {"1.0.0": "## Features\nfirst\nsecond\n"}
 
 
 @pytest.mark.parametrize("platform", ["both", "windows", "android"])
 def test_approval_uses_the_same_files_and_never_rebuilds_or_replaces_keys(desktop, monkeypatch, platform):
     fake, repo, keys, _ = desktop
-    cfg = {**ANDROID, **DESKTOP, "certificate": CERT}
+    cfg = {**ANDROID, **DESKTOP, "certificate": CERT, "notes_marker": "<!-- vto-approved:v1 -->", "features_max_chars": 30}
     monkeypatch.setattr(release, "settings", lambda *_: {"version_source": "v.json", "package": cfg})
     monkeypatch.setattr(release, "checkout", lambda repo, sha, attempt: (release.place(repo, attempt) / "src"))
     notes = "<!-- vto-approved:v1 -->\n## Features\n- Check this version.\n"
-    monkeypatch.setattr(release, "git", lambda repo, op, *args: {"show": notes, "rev-parse": SHA, "status": ""}[op])
+    committed = platform == "android"
+    if not committed:
+        fake.add("v0.1.0", target=OTHER)
+    chosen = "0.1.0" if committed else "0.1.1"
+    git = {"rev-parse": SHA, "status": ""}
+    if committed:
+        git.update({"ls-tree": "docs/releases/0.1.0.md\n", "show": notes})
+    monkeypatch.setattr(release, "git", lambda repo, op, *args: git[op])
 
-    def package(src, repo, cfg, kit, version, selected, halt):
-        assert selected == platform
+    def package(src, repo, cfg, kit, version, selected, halt, injected):
+        assert selected == platform and injected == notes
         folder = src / "artifacts/releases" / version
         folder.mkdir(parents=True)
         (folder / "release-notes.md").write_bytes(notes.encode())
@@ -178,26 +218,31 @@ def test_approval_uses_the_same_files_and_never_rebuilds_or_replaces_keys(deskto
             "notes_sha256": android_owned.sha256(folder / "release-notes.md"), "dirty": False}), encoding="utf-8")
         sums = []
         if platform != "windows":
-            apk = folder / "r-0.1.0-arm64.apk"
-            apk.write_text(json.dumps({"name": version, "code": 1000, "package": ANDROID["application_id"],
+            apk = folder / f"r-{version}-arm64.apk"
+            apk.write_text(json.dumps({"name": version, "code": release.code(version), "package": ANDROID["application_id"],
                 "abis": [ANDROID["abi"]], "certs": [CERT], "debuggable": False}), encoding="utf-8")
             sums.append(f"{android_owned.sha256(apk)}  {apk.name}\n")
         if platform != "android":
-            exe = folder / "r-0.1.0-windows-x64-setup.exe"
+            exe = folder / f"r-{version}-windows-x64-setup.exe"
             exe.write_text(json.dumps({"version": version, "product": "r", "publisher": "o"}), encoding="utf-8")
             sums.append(f"{android_owned.sha256(exe)}  {exe.name}\n")
         (folder / "SHA256SUMS.txt").write_bytes("".join(sums).encode())
 
     monkeypatch.setattr(release_package, "_build", package)
-    args = repo, "github.com/o/r", SHA, "0.1.0"
+    args = repo, "github.com/o/r", SHA, chosen
     halt = threading.Event()
     with pytest.raises(ValueError, match="승인"):
         rp.publish(repo, "0.1.0", None)
     stages = []
-    ready = release_package.prepare(*args, platform, halt, progress=stages.append)
+    options = {} if committed else {"bump": "patch", "notes": notes.replace("\n", "\r\n")}
+    if not committed:
+        for invalid in ("no marker", notes + "x" * 31):
+            with pytest.raises(ValueError, match="릴리스|Features"):
+                release_package.prepare(*args, platform, halt, bump="patch", notes=invalid)
+    ready = release_package.prepare(*args, platform, halt, progress=stages.append, **options)
     assert stages == ["checking", "building", "verifying"]
     assert ready["state"] == "prepared", ready
-    assert not rp.recover() and not keys and not fake.rels and not fake.refs
+    assert not rp.recover() and not keys and len(fake.rels) == len(fake.refs) == int(not committed)
     monkeypatch.setattr(release_package, "_build", lambda *args: pytest.fail("rebuilt after approval"))
     with pytest.raises(ValueError):
         release_package.approve(*args, "0" * 24, halt)
@@ -206,11 +251,11 @@ def test_approval_uses_the_same_files_and_never_rebuilds_or_replaces_keys(deskto
     file.write_bytes(b"changed")
     with pytest.raises(rp.Stopped):
         release_package.approve(*args, ready["id"], halt)
-    assert not fake.refs and not rp.pending(args[1])
+    assert f"v{chosen}" not in fake.refs and not rp.pending(args[1])
     file.write_bytes(original)
     done = release_package.approve(*args, ready["id"], halt)
     assert done["state"] == "published" and not keys
-    assert fake.rels[0]["body"].startswith(notes)
+    assert fake.release_named(f"v{chosen}")["body"].startswith(notes)
     assert {a["name"] for a in done["assets"]} == {m["name"] for m in ready["manifest"]}
 
 

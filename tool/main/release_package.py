@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -23,14 +24,56 @@ PLATFORMS = {"windows": ("desktop",), "android": ("android",), "both": ("android
 def unavailable(version: str, prior: dict | None, tags: list[str]) -> str:
     tag = f"v{version}"
     if tag in tags or prior and release.parsed(tag) <= release.parsed(prior["tag_name"]):
-        return f"{tag}은 이미 사용한 버전입니다. 새 버전 번호와 변경 내역을 main에 반영하세요."
+        return f"{tag}은 이미 사용한 버전입니다. 카드를 다시 열어 새 버전을 선택하세요."
     return ""
 
 
-def _build(src: Path, repo: Path, cfg: dict, kit: dict, version: str, platform: str, halt: threading.Event):
+CONTROLS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+
+
+def drafts(repo, sha, since, versions, cfg):
+    paths = {v: f"docs/releases/{v}.md" for v in versions}
+    if not paths:
+        return {}
+    tracked = release.git(repo, "ls-tree", "--name-only", sha, "--", *paths.values()).splitlines()
+    result = {}
+    template = None
+    for version, path in paths.items():
+        if path in tracked and (notes := release.git(repo, "show", f"{sha}:{path}")).strip():
+            result[version] = notes.replace("\r\n", "\n")
+            continue
+        if template is None:
+            features = CONTROLS.sub("", publish.notes(repo, sha, since, False))[:cfg.get("features_max_chars")]
+            marker = cfg["notes_marker"] + "\n\n" if "notes_marker" in cfg else ""
+            template = (release.git(repo, "show", f"{sha}:{cfg['notes_template']}").replace("\r\n", "\n")
+                        if "notes_template" in cfg
+                        else marker + "## Features\n\n{{FEATURES}}\n")
+        result[version] = template.replace("{{VERSION}}", version).replace("{{FEATURES}}", features)
+    return result
+
+
+def validate_notes(notes, cfg):
+    if not notes.strip():
+        raise ValueError("릴리스 노트를 입력하세요.")
+    if "notes_marker" in cfg and cfg["notes_marker"] not in notes.split("\n"):
+        raise ValueError(f"릴리스 노트에 다음 줄이 필요합니다 — {cfg['notes_marker']}")
+    if limit := cfg.get("features_max_chars"):
+        sections = re.split(r"^## Features$", notes, flags=re.M)
+        if len(sections) != 2:
+            raise ValueError("릴리스 노트에 ## Features 섹션을 하나만 작성하세요.")
+        body = re.split(r"^## ", sections[1], maxsplit=1, flags=re.M)[0]
+        if CONTROLS.search(body) or not 0 < len(body.strip()) <= limit:
+            raise ValueError(f"## Features 내용을 제어 문자 없이 1~{limit}자로 작성하세요.")
+
+
+def _build(src: Path, repo: Path, cfg: dict, kit: dict, version: str, platform: str, halt: threading.Event, notes: str):
+    note_file = src.parent / "prepared-release-notes.md"
+    note_file.write_bytes(notes.encode())
     # MSBuild's nested Vulkan shader build exceeds MAX_PATH under the checkout.
     with tempfile.TemporaryDirectory(dir=src.anchor if os.name == "nt" else None, prefix="r") as target:
-        env = {**release.environment(kit), "RELEASE_REPO": str(repo), "RELEASE_VERSION": version,
+        env = {**release.environment(kit), **release.build_version(src.parent, version, platform != "windows"),
+               "RELEASE_REPO": str(repo), "RELEASE_NOTES_FILE": str(note_file),
+               "RELEASE_VERSION_CODE": str(release.code(version)),
                "RELEASE_PLATFORM": platform, "CARGO_TARGET_DIR": target}
         # A single packager can build both targets sequentially. Keep the same quiet limit throughout.
         budget = release.BUILD_SECONDS * len(PLATFORMS[platform])
@@ -40,11 +83,10 @@ def _build(src: Path, repo: Path, cfg: dict, kit: dict, version: str, platform: 
             raise ValueError(f"설치 파일 준비 실패 ({cut or code}). 빌드 도구와 프로젝트의 배포 설정을 확인하세요.")
 
 
-def _checked(src: Path, work: Path, cfg: dict, kit: dict, record: dict, before: dict) -> dict:
+def _checked(src: Path, work: Path, cfg: dict, kit: dict, record: dict, before: dict, notes: str) -> dict:
     version, sha = record["version"], record["sha"]
     folder = release.owned(src / "artifacts" / "releases" / version)
     report = json.loads(release.plain(folder / "manifest.json").read_text(encoding="utf-8"))
-    notes = release.git(src, "show", f"{sha}:docs/releases/{version}.md")
     digest = hashlib.sha256(notes.encode()).hexdigest()
     if (not notes.strip() or report != {"version": version, "source_commit": sha, "dirty": False,
                                         "notes_sha256": digest}
@@ -77,20 +119,28 @@ def _checked(src: Path, work: Path, cfg: dict, kit: dict, record: dict, before: 
 
 
 def prepare(repo: Path, remote: str, sha: str, version: str, platform: str, halt: threading.Event,
-            *, progress=lambda stage: None) -> dict:
+            *, bump=None, notes=None, progress=lambda stage: None) -> dict:
     progress("checking")
     if platform not in PLATFORMS or release.remote(repo) != remote or release.pin(repo) != sha:
         raise ValueError("저장소, main 또는 배포 대상이 바뀌었습니다. 카드를 다시 열어 주세요.")
     cfg = release.settings(repo, sha)
-    if "package" not in cfg or release.seed(repo, sha, cfg["version_source"]) != version:
+    if "package" not in cfg:
         raise ValueError("프로젝트 패키지 설정과 버전을 다시 확인하세요.")
     kinds = PLATFORMS[platform]
-    kit = release.tools({"android": cfg["package"]}) if "android" in kinds else {}
     slug = gh.slug(remote)
     seen = len(publish.ledger(remote)["attempts"])
     listed = gh.releases(slug)
-    if reason := unavailable(version, publish.latest(listed), gh.tags(slug)):
+    prior, taken = publish.latest(listed), gh.tags(slug)
+    first = release.seed(repo, sha, cfg["version_source"])
+    release.accepted(version, [publish._shape(r) for r in listed], taken, bump, first, PLATFORMS["both"])
+    if reason := unavailable(version, prior, taken):
         raise ValueError(reason)
+    if notes is None:
+        since = prior and (gh.tag(slug, prior["tag_name"]) or prior["tag_name"])
+        notes = drafts(repo, sha, since, [version], cfg["package"])[version]
+    notes = notes.replace("\r\n", "\n")
+    validate_notes(notes, cfg["package"])
+    kit = release.tools({"android": cfg["package"]}) if "android" in kinds else {}
     attempt = secrets.token_hex(12)
     with publish.working(remote, attempt):
         record = publish.reserve(remote, {"id": attempt, "remote": remote, "repo": str(repo), "sha": sha,
@@ -109,9 +159,9 @@ def prepare(repo: Path, remote: str, sha: str, version: str, platform: str, halt
             if (src / "artifacts" / "releases" / version).exists():
                 raise ValueError("빌드 전부터 배포 파일이 있습니다.")
             progress("building")
-            _build(src, repo, cfg["package"], kit, version, platform, halt)
+            _build(src, repo, cfg["package"], kit, version, platform, halt, notes)
             progress("verifying")
-            checked = _checked(src, work, cfg["package"], kit, record, before)
+            checked = _checked(src, work, cfg["package"], kit, record, before, notes)
             release.discard(repo, f"{attempt}/src")
             publish._go(halt)
         except Exception as exc:

@@ -83,15 +83,107 @@ def test_targets_and_packager_precedence(app):
     assert detect.detect(app)["mode"] == "package"
 
 
+PACKAGE = ANDROID.replace("release.android", "release.package").replace('build = "build"', 'build = "pwsh -NoProfile -File ' +
+          detect.SCRIPT + ' -Prepare"') + 'product_name = "app"\npublisher = "p"\ncertificate = "' + "a" * 64 + '"'
+PACKAGER = "throw\n$version = $env:RELEASE_VERSION\ncargo tauri build -c $env:RELEASE_TAURI_CONFIG\nCopy-Item $env:RELEASE_NOTES_FILE release-notes.md"
+
+
 def test_package_contract_never_runs_script(app):
-    put(app, detect.SCRIPT, "throw")
-    table = ANDROID.replace("release.android", "release.package").replace('build = "build"', 'build = "pwsh -NoProfile -File ' +
-            detect.SCRIPT + ' -Prepare"') + 'product_name = "app"\npublisher = "p"\ncertificate = "' + "a" * 64 + '"'
+    put(app, detect.SCRIPT, PACKAGER)
+    table = PACKAGE + "\ncontract = 2"
     put(app, detect.ADAPTER, BASE + table)
+    assert release_setup.declared(app, save(app), False) == ({}, "0.1.0", {})
+    options = '\nnotes_template = "docs/template.md"\nnotes_marker = "<!-- approved -->"\nfeatures_max_chars = 600\n'
+    put(app, detect.ADAPTER, BASE + table + options)
+    assert detect.detect(app)["status"] == "partial_drift"
+    with pytest.raises(ValueError, match="경로"):
+        release_setup.declared(app, save(app), False)
+    put(app, "docs/template.md", "{{FEATURES}}")
     assert release_setup.declared(app, save(app), False) == ({}, "0.1.0", {})
     put(app, detect.ADAPTER, BASE + table.replace("scripts/", "../"))
     with pytest.raises(ValueError, match="경로"):
         release_setup.declared(app, save(app), False)
+
+
+def test_package_contract_separates_card_from_strict_setup(app):
+    put(app, detect.SCRIPT, PACKAGER)
+    put(app, detect.ADAPTER, BASE + PACKAGE)
+    assert detect.detect(app)["mismatches"] == ["package.contract"]
+    put(app, detect.SCRIPT, "node scripts/release.mjs")
+    put(app, detect.ADAPTER, BASE + PACKAGE + "\ncontract = 2")
+    head = save(app)
+    assert release.settings(app, head)["package"]["contract"] == release.PACKAGE_CONTRACT
+    assert detect.detect(app, head)["status"] == "configured"
+    with pytest.raises(ValueError, match="package.dynamic_version"):
+        release_setup.declared(app, head, False)
+
+
+@pytest.mark.parametrize("guard", [
+    "$package.version -ne $env:RELEASE_VERSION", "$env:RELEASE_VERSION -cne $pkgVersion",
+    "-not ($config.version -eq ${env:RELEASE_VERSION})",
+    "-not ([System.Environment]::GetEnvironmentVariable('RELEASE_VERSION') -eq $version)",
+])
+def test_package_version_guard_variants(guard):
+    assert detect._version_guard(detect._package_script(f"if ({guard}) {{ throw }}"))
+
+
+def test_package_alternate_environment_reads_and_nested_updater(app):
+    script = """$v = [Environment]::GetEnvironmentVariable('RELEASE_VERSION')
+cargo tauri build -c ${env:RELEASE_TAURI_CONFIG}
+Get-Item Env:RELEASE_NOTES_FILE
+$footer = '<!-- unrelated -->'"""
+    put(app, detect.SCRIPT, script)
+    put(app, detect.ADAPTER, BASE + PACKAGE + "\ncontract = 2")
+    updater = "src-tauri/src/client/updater.rs"
+    legacy = 'let installed_version = env!("CARGO_PKG_VERSION");'
+    for name in ("tests/updater.rs", "client_test.rs", "client_tests.rs"):
+        put(app, "src-tauri/src/" + name, legacy)
+    put(app, updater, legacy + '\nconst APPROVED: &str = "<!-- approved -->";')
+    for ref in (None, save(app)):
+        info = detect.detect(app, ref, strict_package=True)
+        assert info["mismatches"] == ["package.runtime_version", "package.notes_contract"]
+        assert info["draft"]["notes_marker"] == "<!-- approved -->"
+    put(app, updater, 'let installed_version = option_env!("RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));')
+    assert detect.detect(app, strict_package=True)["status"] == "configured"
+    assert release_setup.declared(app, save(app), False) == ({}, "0.1.0", {})
+
+
+def test_legacy_package_requires_complete_setup_before_approval(app):
+    put(app, detect.ADAPTER, BASE + PACKAGE)
+    put(app, detect.SCRIPT, "if ($version -ne $env:RELEASE_VERSION) { throw }")
+    put(app, detect.BUILD, "fn main() { tauri_build::build() }")
+    updates = '''const APPROVED: &str = "<!-- example-approved:v1 -->";
+let features = body.lines().skip_while(|s| *s != "## Features");
+let valid = text.chars().count() <= 600;
+#[cfg(debug_assertions)]
+let installed = env!("CARGO_PKG_VERSION");
+#[cfg(not(debug_assertions))]
+let installed = env!("CARGO_PKG_VERSION");
+json!({"installed_version":env!("CARGO_PKG_VERSION")});'''
+    put(app, detect.UPDATES, updates)
+    head = save(app)
+    info = detect.detect(app, head)
+    assert info["status"] == "partial_drift"
+    assert info["draft"]["contract"] == 2 and "contract = 2" in release_setup.instruction(info)
+    assert info["mismatches"] == ["package.contract", "package.dynamic_version", "package.notes_file",
+                                  "package.runtime_version", "package.notes_contract"]
+    assert info["draft"]["notes_marker"] == "<!-- example-approved:v1 -->"
+    assert info["draft"]["features_max_chars"] == 600
+    with pytest.raises(ValueError, match="package.runtime_version"):
+        release_setup.declared(app, head, False)
+    put(app, detect.SCRIPT, PACKAGER + "\nif ($env:RELEASE_VERSION -ne $version) { throw }")
+    put(app, detect.BUILD, 'println!("cargo:rustc-env=RELEASE_VERSION={version}");')
+    table = BASE + PACKAGE + '\ncontract = 2\nnotes_marker = "<!-- example-approved:v1 -->"\nfeatures_max_chars = '
+    put(app, detect.ADAPTER, table + "599")
+    assert detect.detect(app, strict_package=True)["mismatches"] == [
+        "package.dynamic_version", "package.runtime_version", "package.notes_contract"]
+    put(app, detect.SCRIPT, PACKAGER)
+    put(app, detect.ADAPTER, table + "600")
+    debug, production = updates.split("#[cfg(not(debug_assertions))]")
+    put(app, detect.UPDATES, debug + "#[cfg(not(debug_assertions))]" + production.replace("CARGO_PKG_VERSION", "RELEASE_VERSION"))
+    fixed = save(app)
+    assert detect.detect(app, fixed)["status"] == "configured"
+    assert release_setup.declared(app, fixed, False) == ({}, "0.1.0", {})
 
 
 def test_only_release_changes_are_granted():

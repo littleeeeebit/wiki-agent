@@ -320,13 +320,49 @@ the managed kinds. Set `release.version_source` and provide `build`,
 `certificate` in the package table. Keep the signing key and passwords
 outside Git. The command runs only on an explicit preparation request, in a
 clean checkout with `RELEASE_REPO`, `RELEASE_PLATFORM` (windows, android or
-both), `RELEASE_VERSION` and an isolated short `CARGO_TARGET_DIR`.
+both) and an isolated short `CARGO_TARGET_DIR`.
 
-The committed version must be new. The packager writes the selected installers,
+The first release uses `version_source` as its seed. Later releases use the
+card's patch, minor or major choice from the latest production tag, skipping
+taken tags. Preparation checks the choice again. Use `RELEASE_VERSION` for
+the app and installer and `RELEASE_VERSION_CODE` for Android. Pass
+`RELEASE_TAURI_CONFIG` as an extra Tauri `-c` overlay. It sets the version
+and, for Android, the code with automatic increments disabled. Leave the
+checkout untouched.
+
+The card starts with nonempty `docs/releases/<version>.md` at the pinned
+commit when available. Otherwise it drafts Features from first-parent
+subjects since the previous release or from main for the first release.
+Optional package settings include `notes_template` (tracked relative path
+with `{{FEATURES}}` and optional `{{VERSION}}`), `notes_marker` (required
+line) and `features_max_chars` (positive limit on the nonempty `## Features`
+body). Without a template the marker precedes the section when configured.
+Copy the reviewed `RELEASE_NOTES_FILE` bytes (UTF-8 without BOM, LF) to
+`release-notes.md` and record their SHA-256 as `notes_sha256` in the manifest.
+Both injected files live outside the checkout.
+
+Set `contract = 2` in `[release.package]` once the version, runtime and
+notes inputs above are wired. Missing or different contract versions trigger
+`partial_drift` even when the packager uses unfamiliar syntax. The setup PR
+gate also inspects PowerShell environment reads, committed-version guards,
+Rust updater versions and note requirements. A declaration alone cannot
+pass that gate. An updater may use the version injected by `build.rs` or
+`option_env!("RELEASE_VERSION")` with a Cargo fallback.
+
+Opening a card only reads the pinned tree. For contract 2, ordinary previews
+and preparation check settings, the version source and any template path
+without guessing how a custom wrapper implements the contract. The card
+offers a setup PR. Pressing Prepare (`POST /prepare`) also starts or reuses
+the project's `release-setup` task instead of running the legacy packager.
+The PR gate checks the repaired tree again without running the signed build.
+The card follows the task and PR, then refreshes main after merge. Press
+Prepare again to build the reviewed version and notes.
+
+The packager writes the selected installers,
 `manifest.json`, `release-notes.md` and `SHA256SUMS.txt` under
 `artifacts/releases/<version>`. The server compares the files with the source,
 the previous installers and the configured identities. The card shows the
-candidate folder, checksums and committed notes. A prepared candidate has
+candidate folder, checksums and verified notes. A prepared candidate has
 no remote writes and startup recovery skips it. Only approval of the current
 candidate for the same main commit enables upload of those bytes. The command's
 output stays out of repair tasks because packaging can use signing credentials.

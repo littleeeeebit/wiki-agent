@@ -12,12 +12,127 @@ CONF = "src-tauri/tauri.conf.json"
 CARGO = "src-tauri/Cargo.toml"
 GRADLE = ("src-tauri/gen/android/app/build.gradle.kts", "src-tauri/gen/android/app/build.gradle")
 SCRIPT = "scripts/package-release.ps1"
+BUILD = "src-tauri/build.rs"
+UPDATES = "src-tauri/src/updates.rs"
 ADAPTER = ".wiki/adapter.toml"
-FILES = (CONF, CARGO, "package.json", *GRADLE, SCRIPT, ADAPTER)
+FILES = (CONF, CARGO, "package.json", *GRADLE, SCRIPT, BUILD, UPDATES, ADAPTER)
 NEEDS_SETUP = ("unconfigured_detectable", "partial_drift")
 
 
-def detect(repo: Path, sha: str | None = None) -> dict:
+def _notes_contract(text):
+    hints = {}
+    marker = re.search(r"""["'](<!--[^\r\n]*?-->)["']""", text)
+    if marker and re.search(r"## Features|approved|\bnotes\b|\bupdates\b", text, re.I):
+        hints["notes_marker"] = marker[1]
+    if "## Features" in text:
+        limit = re.search(r"(?:count\(\)|\.length)\s*(?:<=|>|-le|-gt)\s*(\d+)\b", text, re.I)
+        if not limit:
+            limit = re.search(r"\b(?:max_?features|features_?max)\w*\s*(?::\s*\w+)?\s*=\s*(\d+)\b", text, re.I)
+        if limit:
+            hints["features_max_chars"] = int(limit[1])
+    return hints
+
+
+def _package_script(text):
+    script = re.sub(r"(?m)^\s*#.*$", "", text)
+    # Normalize PowerShell environment reads before comparing either side of a guard.
+    for pattern in (r"\$\{env:(\w+)\}",
+                    r"""\[(?:System\.)?Environment\]::GetEnvironmentVariable\(\s*['"](\w+)['"]\s*\)""",
+                    r"\bGet-(?:Item|ChildItem|Content)\s+Env:(\w+)"):
+        script = re.sub(pattern, r"$env:\1", script, flags=re.I)
+    return script
+
+
+def _version_guard(script):
+    source = r"\$(?:\w+\.)*\w*version\b"
+    injected = r"\$env:RELEASE_VERSION\b"
+    for left, right in ((source, injected), (injected, source)):
+        if re.search(rf"{left}\s*-c?ne\s*{right}|-not\s*\(\s*{left}\s*-c?eq\s*{right}\s*\)", script, re.I):
+            return True
+    return False
+
+
+def _rust_files(repo, sha):
+    root = "src-tauri/src"
+    if sha:
+        rows = release.git(repo, "ls-tree", "-r", "-z", sha, "--", root).split("\0")
+        files = {row.split("\t", 1)[1] for row in rows if row.startswith(("100644 ", "100755 "))}
+        # Avoid launching git show for every unrelated Rust module in a large tree.
+        if files:
+            hits = release.ran(["git", "grep", "-l", "-z", "--no-textconv", "-F", "-e", "CARGO_PKG_VERSION",
+                                "-e", "<!--", "-e", "## Features", sha, "--", root], 120, cwd=repo)
+            if hits.returncode in (0, 1):
+                files.intersection_update(line.partition(":")[2] for line in hits.stdout.split("\0"))
+    else:
+        if (repo / root).is_symlink() or (repo / "src-tauri").is_symlink():
+            return []
+        files = (p.relative_to(repo).as_posix() for p in (repo / root).rglob("*.rs")
+                 if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(repo.resolve()))
+    return sorted(f for f in files if f.endswith(".rs") and not f.endswith(("_tests.rs", "_test.rs"))
+                  and "/tests/" not in f)
+
+
+def _runtime_drift(name, text, build):
+    if not name.endswith("/updates.rs") and not re.search(r"installed_version|releases", text):
+        return False
+    cargo = r'\benv!\s*\(\s*"CARGO_PKG_VERSION"\s*\)'
+    if not re.search(cargo, text) or re.search(r'option_env!\s*\(\s*"RELEASE_VERSION"\s*\)', text):
+        return False
+    production = r'(?:#\[cfg\(not\(debug_assertions\)\)\]|\binstalled_version\b)[^;]*?' + cargo
+    return "RELEASE_VERSION" not in build or "rustc-env=" not in build or bool(re.search(production, text))
+
+
+def _package_drift(read, package, draft, rust, strict):
+    wrong = []
+    contract = package.get("contract")
+    if type(contract) is not int or contract != release.PACKAGE_CONTRACT:
+        wrong.append("package.contract")
+    elif not strict:
+        return wrong
+    script = _package_script(read(SCRIPT))
+    variables = set(re.findall(r"\$ENV:(\w+)", script.upper()))
+    if not {"RELEASE_VERSION", "RELEASE_TAURI_CONFIG"} <= variables or _version_guard(script):
+        wrong.append("package.dynamic_version")
+    if "RELEASE_NOTES_FILE" not in variables:
+        wrong.append("package.notes_file")
+    build = re.sub(r"(?m)^\s*//.*$", "", read(BUILD))
+    hints = _notes_contract(script)
+    for name, text in rust:
+        text = re.sub(r"(?m)^\s*//.*$", "", text)
+        if "package.runtime_version" not in wrong and _runtime_drift(name, text, build):
+            wrong.append("package.runtime_version")
+        hints.update(_notes_contract(text))
+    draft.update(hints)
+    if any(package.get(k) != v for k, v in hints.items()):
+        wrong.append("package.notes_contract")
+    return wrong
+
+
+def _managed_drift(result, cfg, kinds, bundle):
+    result["missing_kinds"] = [k for k in kinds if not isinstance(cfg.get(k), dict)]
+    draft = result["draft"]
+    for kind, fields in (("android", ["application_id"]), ("desktop", ["product_name", "publisher"])):
+        if kind not in kinds or not isinstance(cfg.get(kind), dict):
+            continue
+        for field in fields:
+            if field == "publisher" and not bundle.get("publisher"):
+                continue  # An inferred publisher is only a hint until the EXE is read.
+            if draft[field] and draft[field] != cfg[kind].get(field):
+                result["mismatches"].append(f"{kind}.{field}")
+
+
+def _regular(repo, sha, name):
+    file = PureWindowsPath(name)
+    if file.anchor or ".." in file.parts or ":" in name:
+        return False
+    if sha:
+        row = release.git(repo, "ls-tree", sha, "--", ":(literal)" + name)
+        return row.startswith(("100644 ", "100755 "))
+    local = repo / name
+    return not local.is_symlink() and local.is_file() and local.resolve().is_relative_to(repo.resolve())
+
+
+def detect(repo: Path, sha: str | None = None, *, strict_package: bool = False) -> dict:
     if sha:
         rows = release.git(repo, "ls-tree", "-r", "-z", sha, "--", *FILES).split("\0")
         names = {row.split("\t", 1)[1] for row in rows if row.startswith(("100644 ", "100755 "))}
@@ -31,6 +146,11 @@ def detect(repo: Path, sha: str | None = None) -> dict:
             return release.git(repo, "show", f"{sha}:{name}") if sha else (repo / name).read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             return ""
+
+    def rust():
+        for name in _rust_files(repo, sha):
+            names.add(name)
+            yield name, read(name)
 
     def table(name):
         try:
@@ -71,17 +191,8 @@ def detect(repo: Path, sha: str | None = None) -> dict:
     versions = {}
     for name in dict.fromkeys(sources):
         if name not in FILES:
-            file = PureWindowsPath(name)
-            if file.anchor or ".." in file.parts or ":" in name:
+            if not _regular(repo, sha, name):
                 continue
-            if sha:
-                row = release.git(repo, "ls-tree", sha, "--", ":(literal)" + name)
-                if not row.startswith(("100644 ", "100755 ")):
-                    continue
-            else:
-                local = repo / name
-                if local.is_symlink() or not local.is_file() or not local.resolve().is_relative_to(repo.resolve()):
-                    continue
             names.add(name)
         data = conf if name == CONF else table(name)
         if name.endswith(".toml") and isinstance(data.get("package"), dict):
@@ -94,6 +205,8 @@ def detect(repo: Path, sha: str | None = None) -> dict:
     app = re.search(r"""(?m)^\s*applicationId\s*(?:=\s*)?["']([\w.]+)["']""", read(gradle))
     parts = identifier.split(".")
     draft = result["draft"]
+    if mode == "package":
+        draft["contract"] = release.PACKAGE_CONTRACT
     draft.update(version_source=source, identifier=identifier, application_id=app[1] if app else "",
                  product_name=conf.get("productName"), publisher=bundle.get("publisher") or (parts[1] if len(parts) > 1 else ""))
     summary = "프로젝트 패키저 감지됨" if mode == "package" else " · ".join(
@@ -104,21 +217,18 @@ def detect(repo: Path, sha: str | None = None) -> dict:
     if ("package" in cfg) != (mode == "package"):
         wrong.append("mode")
     if mode == "managed":
-        result["missing_kinds"] = [k for k in kinds if not isinstance(cfg.get(k), dict)]
-        for kind, fields in (("android", ["application_id"]), ("desktop", ["product_name", "publisher"])):
-            if kind not in kinds or not isinstance(cfg.get(kind), dict):
-                continue
-            for field in fields:
-                if field == "publisher" and not bundle.get("publisher"):
-                    continue  # An inferred publisher is only a hint until the EXE is read.
-                if draft[field] and draft[field] != cfg[kind].get(field):
-                    wrong.append(f"{kind}.{field}")
+        _managed_drift(result, cfg, kinds, bundle)
+    elif isinstance(cfg.get("package"), dict):
+        wrong.extend(_package_drift(read, cfg["package"], draft, rust(), strict_package))
     if not isinstance(current, str) or current not in versions or (
             mode == "managed" and versions[current] != versions[source]):
         wrong.append("version_source")
     if not wrong and not result["missing_kinds"]:
         try:
-            release.checked_settings(cfg)
+            checked = release.checked_settings(cfg)
+            template = checked.get("package", {}).get("notes_template")
+            if template and not _regular(repo, sha, template):
+                wrong.append("package.notes_template 경로")
         except ValueError as exc:
             wrong.append(str(exc))
     issues = [*result["missing_kinds"], *wrong]
