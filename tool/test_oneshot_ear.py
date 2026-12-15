@@ -43,9 +43,9 @@ def answered(*findings):
 
     asked = []
 
-    def ask(key, parts):
+    def ask(key, parts, schema=None):
         asked.append((key, parts))
-        text = json.dumps({"scores": {"completeness": 2}, "findings": list(findings)}, ensure_ascii=False)
+        text = json.dumps({"scores": dict.fromkeys(oneshot_ear.KINDS[:-1], 2), "findings": list(findings)}, ensure_ascii=False)
         return {"candidates": [{"content": {"parts": [{"text": text}]}}],
                 "usageMetadata": {"promptTokenCount": 2000, "candidatesTokenCount": 100, "thoughtsTokenCount": 300}}
     return ask, asked
@@ -345,7 +345,7 @@ def test_a_defect_reported_while_the_ear_listens_reaches_the_repair(listening):
     from main import oneshot_tell
     halt, handed = measure.Halted(), []
 
-    def told(key, parts):   # the owner's defect lands while Gemini is answering
+    def told(key, parts, schema=None):   # the owner's defect lands while Gemini is answering
         halt.told = True
         halt.flag()
         return answered()[0](key, parts)
@@ -407,7 +407,7 @@ def test_an_answer_that_is_not_a_verdict_is_deaf_never_a_pass(tmp_path):
     folder, plan = windows_in(tmp_path, 1), {"listen": {"what": "더빙"}}
     for text in ("{}", "[]", '{"findings": "cannot assess"}', '{"findings": 1}', '{"findings": ["x"]}'):
         reply = {"candidates": [{"content": {"parts": [{"text": text}]}}]}
-        with patch.object(oneshot_ear, "ask", lambda key, parts: reply), pytest.raises(oneshot_ear.Deaf, match="판정"):
+        with patch.object(oneshot_ear, "ask", lambda key, parts, schema=None: reply), pytest.raises(oneshot_ear.Deaf, match="판정"):
             oneshot_ear.heard(folder, {}, plan, "k", threading.Event())
     with patch.object(oneshot_ear, "ask", answered()[0]):   # an empty list is a verdict: nothing wrong was heard
         assert oneshot_ear.heard(folder, {}, plan, "k", threading.Event())["majors"] == 0
@@ -416,7 +416,7 @@ def test_an_answer_that_is_not_a_verdict_is_deaf_never_a_pass(tmp_path):
 def test_no_window_is_asked_after_one_fails(tmp_path):
     asked = []
 
-    def refused(key, parts):
+    def refused(key, parts, schema=None):
         asked.append(1)
         raise oneshot_ear.Deaf("Gemini 가 귀의 요청을 거절했다 (HTTP 400)")
 
@@ -499,3 +499,24 @@ def test_ffmpeg_cuts_the_original_over_the_outputs_span_only(tmp_path):
     stopped = threading.Event()
     stopped.set()   # the owner's stop ends the length's read as it ends a cut, and it is no failure
     assert oneshot_ear.seconds(source, stopped) is None and not oneshot_ear.cut(source, tmp_path / "u" / "o", 0, stopped)
+
+
+@pytest.mark.parametrize("window,limit", [({"start": 0}, 30), ({"start": 30, "duration": 2.25}, 2.25)])
+def test_gemini_audio_clamps_encoder_padding_without_retry(tmp_path, window, limit):
+    reply = answered({**LOST, "start": limit + 0.03, "end": limit + 0.05})[0]("key", [])
+    with patch.object(oneshot_ear, "ask", return_value=reply) as ask:
+        result = oneshot_ear.window("key", tmp_path, window, "prompt")
+    finding, = result["findings"]
+    assert ask.call_count == 1 and finding["start"] == finding["end"] == window["start"] + limit
+
+
+def test_gemini_audio_retries_invalid_time_and_names_the_field(tmp_path):
+    bad = answered({**LOST, "end": 31})[0]("key", [])
+    with patch.object(oneshot_ear, "ask", return_value=bad) as ask, pytest.raises(
+            oneshot_ear.Deaf, match=r"findings\[0\].*end.*30"):
+        oneshot_ear.window("key", tmp_path, {"start": 0}, "prompt")
+    assert ask.call_count == 2 and ask.call_args.kwargs["schema"] == oneshot_ear.SCHEMA
+    assert "findings[0]" in ask.call_args.args[1][-1]["text"]
+    with patch.object(oneshot_ear, "ask", side_effect=[bad, answered()[0]("key", [])]):
+        result = oneshot_ear.window("key", tmp_path, {"start": 0}, "prompt")
+    assert result["findings"] == [] and result["usd"] == pytest.approx(0.012)
