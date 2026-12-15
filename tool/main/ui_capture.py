@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from common import errorlog
 
-from . import oneshot_look, refactor
+from . import oneshot_look, refactor, ui_mocks
 
 DRAWN = {"image": "그림", "stylesheet": "스타일", "script": "스크립트", "font": "글꼴"}   # what a page needs to look right
 
@@ -104,6 +104,7 @@ def diagnostic(text: str) -> str:
 SETUP_MS = 60_000
 HELPERS = """
 globalThis.$ui = Object.freeze({
+  fixture: path => fetch('/__ui_fixture__/' + encodeURIComponent(path === '..' || path === '.' ? '' : path)),
   sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
   async waitFor(fn, ms = 15000, step = 100) {
     const end = performance.now() + ms;
@@ -139,12 +140,16 @@ globalThis.$ui = Object.freeze({
 """
 
 
-def _watch(page, url, errors):
+def _watch(page, url, errors, api_url=None):
+    origins = (url.rstrip("/") + "/",)
+    if api_url:
+        api_url = api_url.rstrip("/")
+        origins += (api_url + "/", api_url.replace("127.0.0.1", "localhost") + "/")
     pending: dict = {}
     failures: list[str] = []
 
     def requested(request):
-        if request.resource_type in ("fetch", "xhr") and request.url.startswith(url.rstrip("/") + "/"):
+        if request.resource_type in ("fetch", "xhr") and request.url.startswith(origins):
             pending[request] = f"{request.method} {urlsplit(request.url).path[:160]}"
 
     def finished(request, failure=""):
@@ -186,7 +191,7 @@ def setup_app(browser, url: str, script: str, halt=None):
         page = browser.new_page()
         try:
             errors = []
-            pending, failures = _watch(page, url, errors)
+            pending, failures = _watch(page, url, errors, ui_mocks.install(page, url))
             opened = page.goto(url.rstrip("/") + "/", wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
             if opened is not None and opened.status >= 400:
                 raise oneshot_look.LaunchFailed("setup", f"앱 초기화 주소가 응답하지 않았다 ({opened.status})")
@@ -276,7 +281,7 @@ def captured(browser, url: str, route: dict, width: int, picture: Path | None, r
     width, height = viewport(route, width)
     page = browser.new_page(viewport={"width": width, "height": height})
     try:
-        pending, failures = _watch(page, url, errors)
+        pending, failures = _watch(page, url, errors, ui_mocks.install(page, url, route.get("mocks", ())))
 
         def load() -> None:
             start = len(errors)
