@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -170,6 +171,8 @@ def indexes(path: Path, repo: Path | None = None) -> list[str]:
     target = path / ".wiki/corpus.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     architecture.write_changed(target, json.dumps({"docs": docs}, ensure_ascii=False))
+    # Lint uses mtime even when checkout left a byte-identical listing older than its documents.
+    os.utime(target)
     repo_tools.write_graph(path)
     return [".wiki/corpus.json", ".wiki/graph.json"]
 
