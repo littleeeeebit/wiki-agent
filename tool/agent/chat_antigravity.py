@@ -78,11 +78,14 @@ class AntigravitySession:
                 "without calling any tools."
             )
         if self.local_reads:
-            tool_note += (" External paths are private. Never bypass restrictions or guess contents. "
+            tool_note += (" Local repository files include untracked and gitignored files except private data. "
+                          "Use repo_glob with folder/* and repo_read_image for local images. "
+                          "External paths outside granted folders are private. Never bypass restrictions or guess contents. "
                           "Ask the user to attach a file or folder using the attachment control.")
         if self.read_roots and "Read" in tools:
             tool_note += ("\nRead-only reference folders: " + ", ".join(str(p) for p in self.read_roots)
-                          + ". Use repo_read for text and repo_read_image for screenshots and repo_read_audio for audio in these folders.")
+                          + ". Use repo_glob with the absolute folder path followed by /* to list files. "
+                          "Use repo_read for text and repo_read_image for screenshots and repo_read_audio for audio in these folders.")
         return (tool_note + read_tools.hub_note(self.hub_root)).strip()
 
     def _agy_instructions(self, server: str = "") -> str:

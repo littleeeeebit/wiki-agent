@@ -586,7 +586,7 @@ def spec_session(path: Path, spec: dict):
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,
             repo: Path | None = None) -> ChatSession:
     """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
-    from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
+    from . import channels, oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
 
     spec = specs.owner(path)
     if not (model := (model or "").strip()):
@@ -599,6 +599,11 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
         repo = Path(checkout(path)[1] or path) if (path / ".git").exists() else path
     sent = chat_attachments.work_sent_dir(repo, path, spec or {})
     read_roots = tuple(p for p in (ui_adopt.adopted_dir(spec), specs.attachment_dir(spec), sent) if p)
+    gemini = deepseek.provider(model) == "agy"
+    if gemini:
+        original = channels.repo_for(repo.name) if spec else repo
+        if original and original.is_absolute():
+            read_roots += chat_attachments.original_roots(original, path)
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec)
     env = {**release_repair.unshared(spec).get("env", {}), **secrets, **({SECRETS_HELD: "1"} if hide else {}),
@@ -622,6 +627,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
         if chat is None:
             chat = ChatSession(path, model=model, effort=effort, write=True, system=prompt,
                                bypass=bypass, read_roots=read_roots,
+                               **({"local_reads": True} if gemini else {}),
                                **({"env": env} if env else {}))
             chat._spec_system, chat._spec_env = prompt, env
             chat.settled = SETTLING.search

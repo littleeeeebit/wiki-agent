@@ -272,8 +272,11 @@ def session(cid: str) -> ChatSession:
             sent = chat_attachments.directory(chat_attachments.home(repo, cid), "sent")
             sent.mkdir(parents=True, exist_ok=True)
             hub = channels.WIKI.resolve() if repo.resolve() != channels.WIKI.resolve() else None
+            roots = (sent,)
+            if deepseek.provider(cfg["model"]) == "agy":
+                roots += chat_attachments.original_roots(repo, repo)
             chat = ChatSession(repo, tools=tools, local_reads=True,
-                               hub_root=hub, read_roots=(sent,), system=system, model=cfg["model"],
+                               hub_root=hub, read_roots=roots, system=system, model=cfg["model"],
                                effort=cfg["effort"], choices=cid in ("next", "refactor"))
             # Restarting the server is not clearing the conversation either.
             # Only the same CLI, after an explicit reset, is resumed.

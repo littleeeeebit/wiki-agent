@@ -303,8 +303,10 @@ def test_image_execution_records_only_the_text_summary(reference, tmp_path, monk
 
 def test_work_and_review_sessions_replace_cached_reference_roots(reference, tmp_path, monkeypatch):
     from common import paths
-    from main import chat_attachments, loop, oneshot_needs, release_repair, specs, work
+    from main import channels, chat_attachments, loop, oneshot_needs, release_repair, specs, work
     monkeypatch.setattr(paths, "RAW", tmp_path / "raw")
+    original = tmp_path / "project"
+    monkeypatch.setattr(channels, "repo_for", lambda name: original if name == original.name else None)
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -340,8 +342,11 @@ def test_work_and_review_sessions_replace_cached_reference_roots(reference, tmp_
     assert str(sent) in reviewer.system
     spec["source"] = {"focus": "other"}
     try:
-        assert work.session(repo, "agy:fixture", "") is not first
-        assert loop.cell(spec, repo) is not review
+        subprocess.run(["git", "init", "-q", str(original)], check=True)
+        worker = work.session(repo, "agy:fixture", "")
+        assert worker is not first and worker.local_reads and original in worker.read_roots
+        reviewer = loop.cell(spec, repo)
+        assert reviewer is not review and original not in reviewer.read_roots
     finally:
         work._sessions.pop(str(repo)).close()
         loop.close_cell("project", 12)

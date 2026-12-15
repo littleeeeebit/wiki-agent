@@ -63,6 +63,17 @@ def clear_work(repo, path):
         shutil.rmtree(root)
 
 
+def original_roots(repo, path):
+    """Use the configured checkout, never a path supplied by the model or the task branch."""
+    from . import channels
+    if channels.MAINTENANCE and repo == channels.WIKI:
+        repo = app_paths.main_of(repo)
+    if not repo or not (repo / ".git").exists():
+        return ()
+    root = repo.resolve()
+    return () if path.resolve().is_relative_to(root) else (root,)
+
+
 def shared(spec, path):
     from . import specs, ui_adopt
     sent = directory(work_home(Path(spec["repo"]), path, spec), "sent")
