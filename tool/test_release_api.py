@@ -806,6 +806,7 @@ def test_configure_pins_the_card_and_reuses_the_active_task(project, monkeypatch
 
     def pinned(path, sid, at, fields, source, base, *, cell):
         assert (path, at, base) == (repo, head, "main")
+        assert cell == worker
         (setup.specs.SPECS / repo.name / (sid + ".json")).touch()
         saved.append({**fields("check"), "source": source, "id": sid, "state": "작업 중"})
         return sid
@@ -815,7 +816,8 @@ def test_configure_pins_the_card_and_reuses_the_active_task(project, monkeypatch
     card = client.get(url).json()
     assert card["detection"]["status"] == "unconfigured_detectable" and not card["setup_task"]
     assert client.post(url + "/configure?sha=old").status_code == 409
-    task = client.post(url + "/configure?sha=" + head).json()["setup_task"]
+    worker = {"model": "opus", "effort": "high", "fast": True}
+    task = client.post(url + "/configure?sha=" + head, json={"worker": worker}).json()["setup_task"]
     assert task["id"] == "release-setup" and saved[0]["adapter"] == "release"
     assert client.post(url + "/configure").json()["setup_task"] == task and len(saved) == 1
     saved[0]["pr"] = {"number": 7}
@@ -830,7 +832,8 @@ def test_prepare_hands_drift_to_setup_once_and_preview_is_read_only(project, mon
     setup = release_api.release_setup
     tasks = []
 
-    def start(repo, sha, halt):
+    def start(repo, sha, halt, worker):
+        assert worker == {"model": "sonnet"}
         assert sha == card["sha"] and repo == release_api.channels.repo_for("app")
         tasks.append({"id": "release-setup", "state": "작업 중", "fault": None})
         return tasks[-1]
@@ -854,7 +857,7 @@ def test_prepare_hands_drift_to_setup_once_and_preview_is_read_only(project, mon
     assert "package.contract" in card["detection"]["mismatches"]
     params = dict(sha=card["sha"], remote=card["remote"], platform="both", version="0.1.0")
     for _ in range(2):
-        result = client.post(url + "/prepare", params=params).json()
+        result = client.post(url + "/prepare", params=params, json={"worker": {"model": "sonnet"}}).json()
         assert result["handoff"] == "release-setup" and result["setup_task"] == tasks[0]
         assert result["press"]["state"] == "none" and len(tasks) == 1
 

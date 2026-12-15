@@ -17,7 +17,7 @@ const minutes = (s: number) => `${Math.max(1, Math.round(s / 60))}분`
 /** The middle pane's project list: the repositories connected to the wiki, wholly
  *  or in part, `[연결]` and `[다시 시험]`, and `[폴더 찾기]` to connect one from
  *  anywhere. The survey's own settings are the settings modal's. */
-export function Projects({ current }: { current: string }) {
+export function Projects({ current, options }: { current: string; options: api.Options | null }) {
   const [rows, setRows] = useState<Project[]>([])
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState('')
@@ -133,7 +133,7 @@ export function Projects({ current }: { current: string }) {
                   title="이 프로젝트에 연결한 CLI 중 설치된 도구의 실제 세션을 한 턴씩 돌린다. 도구마다 모델 한 턴의 비용이 든다">
                   다시 시험
                 </Btn>
-                <ReleaseButton name={r.id} disabled={!!working} />
+                <ReleaseButton name={r.id} options={options} disabled={!!working} />
                 {r.state !== '연결 완료' && (
                   <Btn tone="primary" disabled={!!working || r.probing} onClick={() => void begin(r.id)}>
                     {working === r.id ? '연결하는 중…' : '연결'}

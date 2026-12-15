@@ -54,7 +54,7 @@ def active(name):
                     "fault": row.get("fault")}
 
 
-def start(repo, sha=None, halt=None):
+def start(repo, sha=None, halt=None, worker=None):
     with _starting.setdefault(repo.resolve(), threading.Lock()):
         if prior := active(repo.name):
             return prior
@@ -74,7 +74,8 @@ def start(repo, sha=None, halt=None):
 
         source = {"focus": "release-setup", "plan": None}
         try:
-            release_repair.pinned(repo, "release-setup", head, fields, source, "main", cell=release_repair.release_cell(repo))
+            cell = worker if worker is not None else release_repair.release_cell(repo)
+            release_repair.pinned(repo, "release-setup", head, fields, source, "main", cell=cell)
         except release_repair.Started as exc:
             specs.update(repo.name, exc.task, fault=str(exc))
         return active(repo.name)

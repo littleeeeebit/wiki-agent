@@ -271,7 +271,10 @@ def test_setup_uses_one_pinned_worktree_and_starts_without_tokens(repo, monkeypa
     monkeypatch.setattr(release_setup.release, "pin", lambda path, ref: record["sha"])
     monkeypatch.setattr(release_setup.release_detect, "detect", lambda *a: {
         "mode": "managed", "kinds": ["desktop"], "status": "unconfigured_detectable"})
-    task = release_setup.start(repo, record["sha"])
+    with pytest.raises(ValueError, match="모델"):
+        release_setup.start(repo, record["sha"], worker={})
+    work.work_model(repo.name, {})
+    task = release_setup.start(repo, record["sha"], worker=CELL)
     assert task == release_setup.start(repo) and len(begun) == 1
     spec = specs.load(repo.name, task["id"])
     assert spec["start_head"] == record["sha"] and spec["adapter"] == "release"
