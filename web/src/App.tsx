@@ -620,12 +620,13 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
   const on = mode !== 'off'
   const full = mode === 'full'
   const tidy = row && task?.row && row.merged && !row.dirty && !task.busy
-
   const pane = desktopView ?? (selected && view === 'chat' ? 'workspace' : 'chat')
   const visiblePane = peek && pane === 'chat' ? 'workspace' : pane
   const layout = useMobileLayout()
+  const taskEdge = !maintenance && layout === 'desktop' && visiblePane === 'chat'
   const showDestination = layout === 'portrait' ? mobilePane === 'chat'
-    : layout === 'landscape' ? landscapeView !== 'task' : visiblePane !== 'task'
+    : layout === 'landscape' ? landscapeView !== 'task' && (!maintenance || drawer)
+    : maintenance ? drawer : visiblePane !== 'task'
   const navigate = (v: View) => {
     setDesktopView(null)
     if (v === 'map') setMapped(true)
@@ -767,7 +768,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
             maintenance={maintenance}
           />
         </div>
-        <PlanStart repo={repo} active={view === 'plan' && (layout !== 'desktop' || visiblePane !== 'task')} options={options} onClose={() => navigate('chat')}
+        <PlanStart repo={repo} open={view === 'plan'} active={showDestination} options={options} onClose={() => navigate('chat')}
           onStarted={spec => { if (expected.current === repo) { navigate('chat'); planned(spec) } }} />
         {mapped && (
           <div className={cn('min-h-0 flex-1', view !== 'map' && 'hidden')}>
@@ -824,10 +825,10 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
         </div>}
         <div role="tablist" aria-label="작업 면" className="task-view-tabs flex h-9 shrink-0 items-end gap-1 border-b border-border px-3">
           {TABS.map((t) => (
-            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { pick(t.id); if (visiblePane === 'chat') setDesktopView('task') }}
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { pick(t.id); if (taskEdge) setDesktopView('task') }}
               className={cn('-mb-px flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-[12.5px]',
                 tab === t.id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
-              {visiblePane === 'chat' && !maintenance && <span className="task-edge-icon">
+              {taskEdge && <span className="task-edge-icon">
                 {t.id === 'review' ? <ShieldCheck size={18} /> : <ClipboardList size={18} />}</span>}
               {t.label}
               {t.id === 'agent' && waiting && <span className="size-1.5 rounded-full bg-wait" title="승인을 기다린다" />}

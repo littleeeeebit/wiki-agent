@@ -24,12 +24,13 @@ type PlanProps = {
   onStarted: (spec: Spec) => void
 }
 
-export function PlanStart(props: PlanProps) {
-  // Retain only in-flight forms across navigation, including a switch away and back.
+export function PlanStart({ open, ...props }: PlanProps & { open: boolean }) {
+  // A covered plan keeps its draft, but only the visible visit owns a response.
+  // Pending requests also keep their keys across project switches.
   const [pending, setPending] = useState<string[]>([])
-  const visible = props.active && props.repo
-  const owners = visible && !pending.includes(visible) ? [...pending, visible] : pending
-  return owners.map(repo => <PlanForm key={repo} {...props} repo={repo} active={repo === visible}
+  const current = open && props.repo
+  const owners = current && !pending.includes(current) ? [...pending, current] : pending
+  return owners.map(repo => <PlanForm key={repo} {...props} repo={repo} active={props.active && repo === current}
     onPending={busy => setPending(list => busy ? [...list, repo] : list.filter(id => id !== repo))} />)
 }
 

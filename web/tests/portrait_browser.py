@@ -139,20 +139,65 @@ def check_hover(button):
     assert ratio >= 4.5
 
 
-def test_portrait_plan_return(screen):
+@pytest.mark.parametrize("response", [None, 200, 409], ids=["draft", "late-success", "late-refusal"])
+def test_portrait_plan_return(screen, response):
     page, url = screen
+    pending, loaded = [], []
+    page.route("**/api/plans", lambda route: pending.append(route))
+    page.on("request", lambda request: loaded.append(request.url))
     page.goto(url)
     tasks = page.locator(".mobile-navigation").get_by_text("목록", exact=True)
     planning = page.get_by_role("tab", name="계획", exact=True)
     tasks.click()
     planning.click()
-    goal = page.locator(".plan-page").get_by_label("목표")
+    form = page.locator(".plan-page")
+    goal = form.get_by_label("목표")
     goal.fill("Draft goal")
+    start = form.get_by_role("button", name="계획 시작 ▸")
+    if response:
+        for field in form.get_by_role("spinbutton").all():
+            field.fill("3")
+        with page.expect_request("**/api/plans"):
+            start.click()
+        expect(form.get_by_text("시작하는 중…")).to_be_disabled()
     tasks.click()
     expect(planning).to_have_attribute("aria-selected", "false")
     planning.click()
+    if response:
+        goal.scroll_into_view_if_needed()
     expect(goal).to_be_in_viewport()
     expect(goal).to_have_value("Draft goal")
+    if response:
+        goal.fill("Revised goal")
+        result = {"repo": "fixture", "worktree": "original-plan-tree"} if response == 200 else {"detail": "Earlier request"}
+        with page.expect_response("**/api/plans"):
+            pending[0].fulfill(status=response, json=result)
+        expect(start).to_be_enabled()
+        expect(goal).to_have_value("Revised goal")
+        expect(form.get_by_role("alert")).to_have_count(0)
+        assert not any("original-plan-tree" in url for url in loaded)
+
+
+def test_maintenance_tabs_preserve_plan(screen):
+    page, url = screen
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.route("**/api/verify/main", lambda route: route.fulfill(json={"maintenance": True}))
+    page.goto(url)
+    page.get_by_role("button", name="참고 ▸").click()
+    drawer = page.get_by_role("main", name="참고")
+    drawer.get_by_role("button", name="계획", exact=True).click()
+    goal = drawer.get_by_label("목표")
+    goal.fill("Draft alongside task")
+    for label in ("리뷰", "에이전트"):
+        tab = page.locator(".task-view-tabs").get_by_role("tab", name=label, exact=True)
+        tab.click()
+        expect(tab).to_have_attribute("aria-selected", "true")
+        expect(goal).to_be_in_viewport()
+        expect(goal).to_have_value("Draft alongside task")
+    page.get_by_role("button", name="참고 닫기").click()
+    expect(drawer).to_be_hidden()
+    page.get_by_role("button", name="참고 ▸").click()
+    expect(goal).to_have_value("Draft alongside task")
 
 
 @pytest.mark.parametrize("width", [375, 1440])
