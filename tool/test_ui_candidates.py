@@ -647,7 +647,7 @@ def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mock
     assert "API wiring" in goal and "test-queried" in goal and "terms and consent" in goal
     assert captured["fields"]["grounds"]["files"] == [] and len(captured["fields"]["out"]) == 3
     artifacts = list((ui_improve.folder_of(repo.name, run["id"]) / "adopted").iterdir())
-    assert len(artifacts) == 7 and sum(p.suffix == ".html" for p in artifacts) == 2
+    assert len(artifacts) == 8 and sum(p.suffix == ".html" for p in artifacts) == 2
 
 
 def test_mockup_parse_repair_can_reveal_metadata_violations(mockup_run):

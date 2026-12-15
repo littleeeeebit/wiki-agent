@@ -37,6 +37,7 @@ from .review_result import (  # noqa: F401 -- preserve the loop protocol API
 )
 
 REVIEW = RAW / "review"
+ui_adoption_verify = None  # bound by app before review recovery
 PROMPT = (ROOT / "tool/prompts/review-round.md").read_text(encoding="utf-8")
 # The criteria a round is judged by, per profile; a mixed change gets both, once each.
 RUBRIC = review_contract.RUBRIC
@@ -233,8 +234,19 @@ def known_findings(spec: dict) -> list[str]:
     return out
 
 
+def review_brief(spec, profile):
+    # #67: without the spec a reviewer escalated a fixed file to pushed history, then to
+    # copies on GitHub; the fixing agent chased that past `out` and was refused.
+    shown = spec
+    if profile != "code":   # `profiled` lists the goal, and the done items unless an outline replaces them
+        shown = {**spec, "goal": "R0 under `## Requirements`"}
+        if not (spec.get("planning") or {}).get("outline"):
+            shown["done"] = "R1 onward under `## Requirements`"
+    return specs.brief(shown).rstrip()
+
+
 def instruction(spec: dict, path: Path, n: int, head: str, base: str, codex: bool,
-                profile: str | None = None, base_oid: str = "", contract: dict | None = None, *, agy=False) -> str:
+                profile: str | None = None, base_oid: str = "", contract: dict | None = None, *, agy=False, ui_digest="") -> str:
     """What `codex-review-loop` says an instruction must carry, with the
     result going to the final answer instead of a file. `profile` is the one
     `effective` gave this round; by default the spec's own."""
@@ -269,14 +281,7 @@ def instruction(spec: dict, path: Path, n: int, head: str, base: str, codex: boo
                 "The server committed lint repairs, document indexes and architecture updates in these files. "
                 "Review their correctness and scope as part of this head:",
                 *[f"- `{name}`" for name in maintenance.get("files", [])]]
-    # #67: without the spec a reviewer escalated a fixed file to pushed history, then to
-    # copies on GitHub; the fixing agent chased that past `out` and was refused.
-    shown = spec
-    if profile != "code":   # `profiled` lists the goal, and the done items unless an outline replaces them
-        shown = {**spec, "goal": "R0 under `## Requirements`"}
-        if not (spec.get("planning") or {}).get("outline"):
-            shown["done"] = "R1 onward under `## Requirements`"
-    out += ["", SPEC_HEAD.strip(), "", specs.brief(shown).rstrip(), "",
+    out += ["", SPEC_HEAD.strip(), "", review_brief(spec, profile), "",
             "A finding is a defect in what this pull request changes, judged against this spec. What the "
             "spec lists under `out`, or what only an irreversible or outside action could repair (rewriting "
             "pushed history, removing copies from the remote or elsewhere, asking an outside service), does "
@@ -284,6 +289,8 @@ def instruction(spec: dict, path: Path, n: int, head: str, base: str, codex: boo
     out += profiled(spec, profile, head, base, base_oid)
     if contract is not None:
         out += review_contract.render(contract, spec, path)
+    if profile == "ui_adoption":
+        out += ui_adoption_verify.instructions(spec, head, base_oid, ui_digest)
     out += known_findings(spec)
     out += ["", "## What became of the last round's findings", ""]
     if last is None:
@@ -333,6 +340,8 @@ def instruction(spec: dict, path: Path, n: int, head: str, base: str, codex: boo
               "under `Review profile`. Then the `finding-meta` block, one entry per finding; `existing_id` only "
               "from `Known findings`. With nothing wrong, the one line `새 발견 없음` and no block. The last line is "
               "exactly `머지 허용`, or `머지 불가 — <reason>`."]
+    if profile == "ui_adoption":
+        report.append("Include the required Vision line immediately after the first line, even with no findings.")
     out += ["", f"## `gh pr diff {pr}`", "", "```diff"]
     if diff.returncode:
         # An earlier round's diff must not pass for this head's.
@@ -1532,6 +1541,37 @@ def step(loop: Loop) -> bool:
         return False
 
 
+def reusable_approval(spec, last, head, base, contract):
+    if (spec.get("review_again") or not last or last["verdict"] != "allow"
+            or (last["head"], last["base"]) != (head, base) or not review_contract.matches(spec, last, contract)):
+        return False
+    if spec.get("review_profile") == "ui_adoption" and not ui_adoption_verify.current(
+            spec, head, contract["base_oid"], last.get("ui_digest")):
+        return False
+    return (not (verification.cloud(spec) or contract["flows"])
+            or last.get("local_verification_digest") == verification.evidence_identity(spec))
+
+
+def capture_adoption(loop, repo, path, spec, head, base, base_oid, paths):
+    spec = change(loop, pr={**spec["pr"], "head": head, "base": base})
+    if not spec or not (release := wait_hold(loop, path)):
+        return False
+    try:
+        digest, code = ui_adoption_verify.capture(repo, path, spec, head, base_oid, paths, loop.halt)
+    except Exception as exc:
+        if loop.halt.is_set():
+            return False
+        detail = getattr(exc, "detail", "") or str(exc)
+        return stop(loop, loop.repo, loop.sid, Why.PREPARATION, "UI capture: " + errorlog.redact(str(detail))[:500])
+    finally:
+        release()
+    if loop.halt.is_set():
+        return False
+    if review_read(spec, pr_head, repo, spec["pr"]["number"]) != (head, base):
+        return True
+    return spec, digest, code
+
+
 def stepped(loop: Loop) -> bool:
     spec = specs.load(loop.repo, loop.sid)
     if spec is None or loop.halt.is_set() or not LOOPING.fullmatch(spec["state"]):
@@ -1690,11 +1730,7 @@ def stepped(loop: Loop) -> bool:
     if problem:
         return stop(loop, loop.repo, loop.sid, Why.PREPARATION, problem)
     last = rounds[-1] if rounds else None
-    again = spec.get("review_again", False)
-    if (not again and last and last["verdict"] == "allow" and (last["head"], last["base"]) == (head, base)
-            and review_contract.matches(spec, last, contract)
-            and (not (verification.cloud(spec) or contract["flows"])
-                 or last.get("local_verification_digest") == verification.evidence_identity(spec))):
+    if reusable_approval(spec, last, head, base, contract):
         # Allowed already, with no final gate that stands: one from before
         # `validation`, one a restart cut, or one that failed and was resumed.
         # The review is not asked again; only the final gate runs.
@@ -1714,6 +1750,12 @@ def stepped(loop: Loop) -> bool:
         return False
     if (contract := review_contract.store(repo, path, spec, contract)) is None:
         return True
+    ui_digest = ""
+    if profile == "ui_adoption":
+        prepared = capture_adoption(loop, repo, path, spec, head, base, base_oid, paths)
+        if isinstance(prepared, bool):
+            return prepared
+        spec, ui_digest, code = prepared
     chat = cell(spec, path)   # `review_again` stands until this round's verdict is recorded, whatever stops it first
     if (spec := change(loop, f"리뷰 R{n}")) is None:   # a stop that landed while the reviewer was set up stands
         return False
@@ -1724,7 +1766,7 @@ def stepped(loop: Loop) -> bool:
     if loop.halt.is_set():
         return False
     review_instruction = instruction(spec, path, n, head, base, chat.is_codex, profile, base_oid, contract,
-                                     agy=deepseek.of(chat) == "agy")
+                                     agy=deepseek.of(chat) == "agy", ui_digest=ui_digest)
     order.write_text(review_instruction, encoding="utf-8")
 
     settings = verification.redaction(verification.local(repo), path) if verification.cloud(spec) else {}
@@ -1749,6 +1791,11 @@ def stepped(loop: Loop) -> bool:
                 return cloud_stop(loop, repo, spec, head, integrity)
         try:
             parsed = parse(answer, n, pr, head, set(issues(spec)))
+            if ui_digest and parsed["verdict"] == "allow":
+                if not ui_adoption_verify.inspected(answer, code):
+                    raise ValueError("PNG inspection unconfirmed. Read every image and provide the required Vision line.")
+                if not ui_adoption_verify.current(spec, head, base_oid, ui_digest):
+                    return stop(loop, loop.repo, loop.sid, Why.PREPARATION, "UI capture missing or stale")
             if verification.cloud(spec):
                 parsed["said"] = verification.redact(parsed["said"], settings)
                 for finding in parsed["findings"]:
@@ -1814,6 +1861,8 @@ def stepped(loop: Loop) -> bool:
               "reviewer": reviewer(chat),
               "gate": {k: (spec.get("gate") or {}).get(k) for k in ("ok", "cmd", "head")},
               "disposition": None, "ts": time.time()}
+    if ui_digest:
+        record["ui_digest"] = ui_digest
     record["said"] = parsed["said"]
     if verification.cloud(spec) or contract["flows"]:
         record["local_verification_digest"] = verification.evidence_identity(spec)

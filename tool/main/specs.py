@@ -56,7 +56,7 @@ MAX_PRS = 10
 MAX_WARNINGS = 10
 SLOTS = ("gate_cmd", "review_dir", "scratch_dirs", "live_cmd", "server_stop")   # what `[연결]` writes
 # The review criteria a spec asks for (`docs/plans/reliability/6-review-profiles.md`).
-PROFILES = ("plan", "code", "mixed")
+PROFILES = ("plan", "code", "mixed", "ui_adoption")
 PROFILE_VERSION = 1
 
 # Spec and review loop states.

@@ -46,6 +46,11 @@ SHADOW_LIMITS = {"seconds": 15, "calls": 1, "candidates": 8}
 CONTEXT_CHARS = 24000
 RUBRIC = {name: (query.ROOT / f"tool/prompts/review-{name}.md").read_text(encoding="utf-8").strip()
           for name in ("plan", "code")}
+RUBRIC["ui_adoption"] = (query.ROOT / "tool/prompts/review-ui-adoption.md").read_text(encoding="utf-8").strip()
+
+
+def rubrics(profile):
+    return {"mixed": ("plan", "code"), "ui_adoption": ("code", "ui_adoption")}.get(profile, (profile,))
 
 
 def profile_fields(repo: Path, block: dict) -> dict:
@@ -54,7 +59,7 @@ def profile_fields(repo: Path, block: dict) -> dict:
 
     profile = block.get("review_profile") or "code"
     if profile not in specs.PROFILES:
-        raise ValueError("`review_profile` 은 plan · code · mixed 중 하나여야 한다")
+        raise ValueError("`review_profile` 은 plan · code · mixed · ui_adoption 중 하나여야 한다")
     root = block.get("artifact_root")
     if root is not None and (not isinstance(root, str) or not specs.inside(repo, root.strip())):
         raise ValueError("`artifact_root` 는 저장소 안의 폴더여야 한다")
@@ -111,9 +116,8 @@ def profiled(spec: dict, profile: str, head: str, base: str, base_oid: str) -> l
         out += ["", "## Source manifest", "", *(f"- `{c}`" for c in cited or ["(none cited)"])]
     if profile != "code" and asked["artifact_root"]:
         out.append(f"- The plan's documents: `{asked['artifact_root']}/`")
-    for name in ("plan", "code"):
-        if profile in (name, "mixed"):
-            out += ["", RUBRIC[name]]
+    for name in rubrics(profile):
+        out += ["", RUBRIC[name]]
     return out
 
 
@@ -238,7 +242,7 @@ def select(repo: Path, path: Path, spec: dict, profile: str, paths: list[str] | 
     if not spec.get("refactor"):
         explicit = {**explicit, "criteria": [c for c in explicit["criteria"] if c != "refactor"],
                     "evidence": [e for e in explicit["evidence"] if e != "differential"]}
-    criteria = {"plan", "code"} if profile == "mixed" else {profile}
+    criteria = set(rubrics(profile))
     criteria.update(explicit["criteria"])
     evidence = {"offline", *explicit["evidence"]}
     problems, flows, manifest_digest, frozen_digest, preservation_inputs = [], [], "", "", None
@@ -300,7 +304,7 @@ def select(repo: Path, path: Path, spec: dict, profile: str, paths: list[str] | 
             "paths": sorted(set(paths)) if paths is not None else None,
             "input_digest": verification.sha({"head": head, "base_oid": base_oid,
                                               "paths": sorted(set(paths)) if paths is not None else None})}
-    for name in ({"plan", "code"} if profile == "mixed" else {profile}):
+    for name in rubrics(profile):
         include(items, "criteria:" + name, "enforced", {"origin": "profile",
                 "rule_id": "F03" if asked["asked_profile"] != profile else "F01" if not spec.get("review_profile")
                 else "F02" if profile == "plan" else "profile-v1",
@@ -308,6 +312,8 @@ def select(repo: Path, path: Path, spec: dict, profile: str, paths: list[str] | 
         if asked["asked_profile"] != profile:
             include(items, "criteria:" + name, "enforced", {**diff, "rule_id": "F03",
                     "reason": "executable/outside-root/unknown impact or explicit preservation"})
+    if profile == "ui_adoption":
+        include(items, "evidence:browser", "enforced", {"origin": "profile", "rule_id": "ui-adoption-v1", **asked})
     include(items, "evidence:offline", "enforced", {**diff, "rule_id": "F08"})
     for axis in ("criteria", "evidence"):
         for name in explicit[axis]:
@@ -352,7 +358,7 @@ def select(repo: Path, path: Path, spec: dict, profile: str, paths: list[str] | 
            "prose_exemption": exemption, "inspection_identity": inspection_identity,
            "inspection_selected": inspection_selected is not None,
            "inspection_source": "spec" if review_inspection.required_catalog(spec, inspection_catalog) else "jev" if inspection_selected is not None else None,
-           "rubric_digest": verification.sha({k: RUBRIC[k] for k in ("plan", "code") if k in criteria}),
+           "rubric_digest": verification.sha({k: RUBRIC[k] for k in RUBRIC if k in criteria}),
            "facet_digest": verification.sha({"criteria": {k: CRITERIA[k] for k in sorted(criteria & CRITERIA.keys())},
                                               "evidence": {k: EVIDENCE[k] for k in sorted(evidence)}})}
     out["digest"] = verification.sha(out)
@@ -784,7 +790,7 @@ def observe_shadow(repo: Path, path: Path, spec: dict, paths: list[str] | None, 
                                 base_identity={"merge_base": merge_base, "tip": tip}, manifest_digest=digest)
                 frozen, _ = preservation(now)
                 identity.update(frozen_digest=verification.sha(frozen.read_bytes()) if frozen and frozen.is_file() else "",
-                                rubric_digest=verification.sha({k: RUBRIC[k] for k in ("plan", "code") if k in contract["criteria"]}),
+                                rubric_digest=verification.sha({k: RUBRIC[k] for k in RUBRIC if k in contract["criteria"]}),
                                 catalog_digest=verification.sha({"criteria": CRITERIA, "evidence": EVIDENCE}))
                 budget.check()
                 stale |= any(identity[k] != contract[k] for k in ("frozen_digest", "rubric_digest", "catalog_digest"))
@@ -829,6 +835,9 @@ def merge_problem(repo: Path, path: Path, spec: dict, head: str, base_oid: str) 
     from . import loop, specs
 
     allowed = specs.approved(spec) or {}
+    if spec.get("review_profile") == "ui_adoption":
+        if not loop.ui_adoption_verify.current(spec, head, base_oid, allowed.get("ui_digest")):
+            return "UI capture missing or stale — repeat visual review"
     old = allowed.get("review_contract")
     if not old and not spec.get("review") and not spec.get("refactor"):
         return ""  # Existing ordinary approvals remain compatible.

@@ -93,6 +93,21 @@ def landing(repo: Path, run: dict, item: dict):
     return lambda gate: specs.fields(repo, landing_block(run, item), gate, strict=False)
 
 
+def write_manifest(folder, screens, run, item, baseline, artifacts):
+    targets = []
+    for i, screen in enumerate(screens, 1):
+        name = screen["name"]
+        route = next((r for r in run.get("profile", {}).get("routes", []) if r["name"] == name), screen)
+        targets.append(dict(route={k: route[k] for k in ("name", "path", "ready", "size", "mocks") if k in route},
+                            actions=(screen.get("composition") or {}).get("actions", []),
+                            fingerprint=(item.get("views") or {}).get(name, {}).get("fingerprint", {}),
+                            shots={str(w): f"{i}-{w}.png" for w in ui_improve.SEEN}))
+    manifest = dict(profile=run.get("profile", {}), targets=targets, kept=baseline,
+                    marks=run["candidates"].get("marks"), artifacts=artifacts,
+                    hashes={Path(a).name: improvement.file_hash(Path(a)) for a in artifacts if Path(a).is_file()})
+    improvement.atomic(folder / "manifest.json", manifest)
+
+
 def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
     screens = ui_candidates.screens_of(run)
     kept_file = ui_improve.folder_of(repo.name, run["id"]) / "kept.json"
@@ -100,6 +115,14 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
     kept = {s["name"]: baseline[s["name"]].get(str(ui_improve.KEPT_AT), {}) for s in screens if s["name"] in baseline}
     contract = ui_candidates.held_each(kept, run, screens, adoption=True)
     block = landing_block(run, item)
+    write_manifest(kept_file.parent / "adopted", screens, run, item, baseline, artifacts)
+    block.update(review_profile="ui_adoption", review={"criteria": [], "evidence": ["browser"]}, done=[
+        "Build and run the app using adopted/manifest.json. Compare Playwright captures of every target with "
+        "the approved PNGs at 1920×1080 and 375×812 for layout, tokens, fonts and landmarks.",
+        "Click through tabs, navigation, menus, drawers and modals at both widths before and after removing "
+        "replaced markup and CSS. Verify kept actions, routes, guards, live API data, console and overflow.",
+        "When shared shell or theme files change, open each sibling mode route and verify its navigation, "
+        "layout and interactions at both widths. Report the checks and remaining shared CSS."])
     block["goal"] = (f"Port the approved [화면 개선] HTML mockup design for {named(screens)} into the actual "
                      "frontend source, faithfully matching the 1920×1080 PC and 375×812 phone responsive layouts. "
                      "Read the finalized HTML files and screenshots: " + ", ".join(artifacts) + ". "
@@ -114,7 +137,7 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
                      "build and tests, run the repository gate and open the pull request.")
     block["out"] = ["Backend data models and API contracts, unless a pure UI markup/style change requires minor prop wiring",
                     "Hardcoding static mockup sample strings in place of live state/API data, or committing files from raw/ui/runs into git",
-                    "Changes to other screens or modes, and skin or override sheets that hide old UI with display: none"]
+                    "Unrelated redesigns of sibling modes, and skin or override sheets that hide old UI with display: none"]
     block["decisions"].append({"what": "Use design-system.json to integrate #ui-design-tokens directly into the existing shared theme and "
                                       "replace shared shell and layout components in place using #ui-shell-styles and data-ui-shell.",
                                "why": "Preserve the approved system. Remaining consistency issues: " +
@@ -185,10 +208,12 @@ def adopt(rid: str, cid: int, body: specs.Start = specs.Start()) -> dict:
             branch = run.get("branch") or "main"
             if item.get("mockups") or not item.get("commit"):
                 artifacts = adopted_mockups(repo, run, item)
+                fields = landing_mockup(repo, run, item, artifacts)
+                source["manifest_sha256"] = improvement.file_hash(Path(artifacts[-1]).parent / "manifest.json")
                 specs.sh(["git", "fetch", "-q", "origin", branch], repo, 120)
                 tip = next((out.stdout.strip() for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}")
                             if not (out := specs.sh(["git", "rev-parse", "--verify", "--quiet", ref], repo, 30)).returncode), run["base"])
-                sid = release_repair.pinned(repo, name, tip, landing_mockup(repo, run, item, artifacts), source,
+                sid = release_repair.pinned(repo, name, tip, fields, source,
                                             branch, cell=cell, start_head=tip)
             else:
                 sid = release_repair.pinned(repo, name, item["commit"], landing(repo, run, item), source,
