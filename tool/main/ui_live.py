@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -239,7 +240,8 @@ def _setup(origin, script, stop):
             return exc
 
     try:
-        failure = ui_browser.run(initialize)
+        context = copy_context()
+        failure = ui_browser.run(lambda browser: context.run(initialize, browser))
     except Error as exc:
         raise ValueError(ui_capture.diagnostic(str(exc))) from exc
     if failure is not None:
@@ -256,7 +258,7 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
         if shown := (item.get("variants") or {}).get("shown"):   # the variant on show when it last ran
             refactor.git(path, "checkout", "-q", "--detach", item["variants"]["items"][shown - 1]["commit"])
         with tempfile.TemporaryDirectory() as data, \
-                ui_scan.application(path, run["profile"]["command"], Path(data), entry["stop"].is_set) as origin, \
+                ui_scan.application(path, run["profile"]["command"], Path(data), entry["stop"].is_set, run["profile"]) as origin, \
                 contextlib.closing(Relay(origin)) as relay:
             if run["profile"].get("seed"):   # the data the shots were taken with; a `ready` script is the person's
                 oneshot_look.seeded(path, origin, run["profile"]["seed"])

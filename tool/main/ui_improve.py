@@ -41,6 +41,7 @@ PHONE_HEIGHT = 812
 SEEN = (1920, 375)   # the widths the critic sees: a desktop page and a phone
 KEPT_AT = 1280       # the width whose record the screen counts
 MAX_IMAGES = 24
+MAX_SELECTED_SCREENS = MAX_IMAGES // len(SEEN)
 READY_MS = oneshot_look.PAGE_MS   # and how long it may take
 TIERS = ("floor", "reflex", "finish")
 IMPECCABLE = "impeccable@4.13.1"   # pinned: a new rule set would move every finding between two runs
@@ -416,7 +417,7 @@ def launched(w: Worker, path: Path, profile: dict):
         with tempfile.TemporaryDirectory() as data, sync_playwright() as p:
             browser = ui_scan.browser(p.chromium)
             try:
-                with ui_scan.served(w, path, profile["command"], Path(data)) as url:
+                with ui_scan.served(w, path, profile["command"], Path(data), profile) as url:
                     if profile.get("seed"):   # every launch starts on an empty data folder
                         oneshot_look.seeded(path, url, profile["seed"])
                     if profile.get("setup"):
@@ -602,6 +603,8 @@ class Start(BaseModel):
 
 class Profile(BaseModel):
     command: str
+    backend: dict | None = None
+    mocks: list[dict] | None = None
     seed: str = ""
     setup: str = ""
     routes: list[dict]
@@ -663,6 +666,15 @@ def start(body: Start) -> dict:
     return load(repo.name, run["id"])
 
 
+def _selected_screens(body: Profile, profile: dict) -> list[str]:
+    names = body.screens or [body.screen]
+    if len(names) > MAX_SELECTED_SCREENS:
+        raise HTTPException(400, f"한 번에 화면을 최대 {MAX_SELECTED_SCREENS}개까지 선택할 수 있습니다.")
+    if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]}:
+        raise HTTPException(400, "고칠 화면을 하나 이상 골라라")
+    return names
+
+
 @router.put("/api/ui/runs/{rid}/profile")
 def confirm(rid: str, body: Profile) -> dict:
     """The person's profile, the proposal as they left it; the shots start from it."""
@@ -676,9 +688,7 @@ def confirm(rid: str, body: Profile) -> dict:
             profile = profile_shape(body.model_dump(exclude={"screens", "screen"}))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        names = body.screens or [body.screen]
-        if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]}:
-            raise HTTPException(400, "고칠 화면을 하나 이상 골라라")
+        names = _selected_screens(body, profile)
         previews = run.get("previews") or {}
         if (profile != run.get("proposed") or run.get("preview_base") != run.get("base")
                 or previews.get("fault")):

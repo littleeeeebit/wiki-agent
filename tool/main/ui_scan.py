@@ -5,13 +5,13 @@ import json
 import os
 import re
 import shutil
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 from pathlib import Path
 
 from common import is_junction
 
-from . import oneshot_look, refactor
+from . import oneshot_look, refactor, ui_mocks
 
 
 # Only elide a standalone, fail-checked Vite build. All other shell commands run verbatim.
@@ -48,7 +48,7 @@ def build_stamp(path: Path, command: str) -> str:
         return ""
 
 
-def application(path: Path, command: str, data: Path, stopped):
+def application(path: Path, command: str, data: Path, stopped, profile=None):
     """The desktop's hub and data directories must never follow a UI launch into its checkout."""
     env = {**os.environ, "WIKI_ROOT": str(path.resolve()), "WIKI_DATA_HOME": str(data.resolve()),
            "WIKI_USER_HOME": str(data.resolve())}
@@ -71,19 +71,38 @@ def application(path: Path, command: str, data: Path, stopped):
             with (folder / f"예시 · {name}.jsonl").open("x", encoding="utf-8") as stream:
                 for row in rows:
                     stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-    return oneshot_look.served(path, command, data, stopped, env)
+    if profile is None:
+        return oneshot_look.served(path, command, data, stopped, env)
+    return _servers(path, command, data, stopped, env, profile)
 
 
 @contextmanager
-def served(w, path: Path, command: str, data: Path):
+def _servers(path, command, data, stopped, env, profile):
+    with ExitStack() as stack:
+        api_url = None
+        if backend := profile.get("backend"):
+            port = oneshot_look.free_port()
+            env["API_PORT"] = str(port)
+            try:
+                api_url = stack.enter_context(oneshot_look.served(
+                    path, backend["command"], data, stopped, env, port=port, ready_path=backend.get("ready", "/")))
+            except oneshot_look.LaunchFailed as exc:
+                raise oneshot_look.LaunchFailed(exc.kind, f"backend · {exc}") from exc
+        with oneshot_look.served(path, command, data, stopped, env) as url, \
+                ui_mocks.session(path, profile.get("mocks", ()), api_url):
+            yield url
+
+
+@contextmanager
+def served(w, path: Path, command: str, data: Path, profile=None):
     build = BUILD.match(command)
-    if build and path != w.home.place(w.repo, w.rid):
+    if build and ((profile or {}).get("backend") or path != w.home.place(w.repo, w.rid)):
         build = None
     if build and (stamp := build_stamp(path, command)) and (
             w.home.load(w.repo.name, w.rid) or {}).get("web_build") == stamp:
         command = (build["env"] or "") + command[build.end():]
         build = None
-    with application(path, command, data, w.halt.is_set) as url:
+    with application(path, command, data, w.halt.is_set, profile) as url:
         if build:
             w.note(web_build=build_stamp(path, command))
         yield url
