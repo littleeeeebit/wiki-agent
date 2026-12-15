@@ -169,11 +169,12 @@ class Policy:
                      "local_reads": local_reads, "hub_root": str(hub_root) if hub_root else None,
                      "read_roots": [str(Path(p).resolve(strict=True)) for p in read_roots]}
         if runtime is not None:
-            self.data["runtime"] = str(runtime.resolve(strict=True))
-            prior = [p for p in allowed_runtimes if p.parent == runtime.parent
+            resolved_runtime = runtime.resolve(strict=True)
+            self.data["runtime"] = str(resolved_runtime)
+            prior = [p for p in allowed_runtimes if p.parent == resolved_runtime.parent
                      and RUNTIME_NAME.fullmatch(p.name) and p.resolve() == p]
             self.data["allowed_runtimes"] = list(dict.fromkeys(
-                _normalized(p) for p in (runtime, *prior) if p != self.repo))
+                os.path.normcase(str(p)) for p in (resolved_runtime, *prior) if p != self.repo))
         self.wiring_fault = ""
         content = json.dumps(self.data, ensure_ascii=False).encode("utf-8")
         self.path.write_bytes(content)
@@ -689,9 +690,12 @@ def _normalized(path) -> str:
 
 def _denial(event: dict, data: dict) -> tuple[str, str]:
     call = event.get("toolCall")
-    if not isinstance(call, dict) or not isinstance(call.get("args", {}), dict):
+    if not isinstance(call, dict):
         return "invalid_args", ""
-    name, args = call.get("name"), call.get("args", {})
+    name, raw_args = call.get("name"), call.get("args")
+    args = {} if raw_args is None else raw_args
+    if not isinstance(args, dict):
+        return "invalid_args", ""
     native = f'mcp_{data["server"]}_'
     if name == "call_mcp_tool":
         if args.get("ServerName") != data["server"]:

@@ -184,11 +184,13 @@ class AntigravitySession:
         # Managed workers have their own mandatory hooks. Check an explicit project installation for drift too.
         check_wiring = (self.repo / antigravity.FILE).exists() or "agy" in (installed_agents(self.repo) or [])
         instructions = "__managed__"
-        saved_id = [""]
+        saved_id = None
+        policy = None
 
         def persist(runtime: Path) -> None:
-            if saved_id[0] and saved_id[0] == self.session_id and not self.isolated:
-                save_conversation(runtime, saved_id[0])
+            if (saved_id and saved_id == self.session_id and not self.isolated
+                    and policy is not None and not policy.wiring_fault):
+                save_conversation(runtime, saved_id)
 
         resume = self._resume
         for attempt in range(2):
@@ -207,7 +209,7 @@ class AntigravitySession:
             except BaseException:
                 stack.close()
                 raise
-            saved_id[0] = session.id
+            saved_id, policy = session.id, self._agy_policy
             with self._halting:
                 self._agy_stack = stack
                 self._agy_session = session
@@ -240,6 +242,7 @@ class AntigravitySession:
         from .antigravity_worker import save_conversation
 
         completed = False
+        policy = self._agy_policy
         try:
             if again and self._lost:
                 yield Event("context", f"Gemini 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
@@ -247,7 +250,6 @@ class AntigravitySession:
                 yield Event("error", "용량 초과로 끊긴 턴의 대화를 이어갈 수 없어 멈췄다 — 이미 한 변경을 확인하고 다시 보내라.")
                 return
             session = self._agy_session
-            policy = self._agy_policy
             if session is None or policy is None or not policy.bound:
                 self.close()
                 yield Event("error", "프로세스가 죽었다. 다시 보내면 새로 띄운다.")
@@ -414,5 +416,8 @@ class AntigravitySession:
                 turn_cancel.set()
                 runner.join(timeout=5)
         finally:
+            if policy is not None and policy.wiring_fault:
+                self.session_id = self._resume = None
+                completed = False
             if not completed or self.isolated:
                 self.close()

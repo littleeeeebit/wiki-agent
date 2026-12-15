@@ -1722,28 +1722,31 @@ def stepped(loop: Loop) -> bool:
     settings = verification.redaction(verification.local(repo), path) if verification.cloud(spec) else {}
     # The round record lives outside the worktree. Supply it directly rather
     # than widening the reviewer's filesystem access to raw session storage.
-    parsed, why, ask_for = None, "", f"Review the instruction below (recorded at `{order}`):\n\n{review_instruction}"
+    ask_for = f"Review the instruction below (recorded at `{order}`):\n\n{review_instruction}"
     first = ask_for
-    for attempt in range(2):
+    recovered = format_retry = False
+    while True:
         resumed = bool(chat.session_id)
         try:
             answer = ask(loop, chat, ask_for, review_instruction)
         except RuntimeError as exc:
-            if loop.halt.is_set():
+            now = specs.load(loop.repo, loop.sid)
+            if (loop.halt.is_set() or not now or not LOOPING.fullmatch(now["state"])
+                    or loop.born and born(now) != loop.born):
                 return False
             detail = verification.redact(str(exc), settings) if verification.cloud(spec) else str(exc)
-            if work.REFUSED.search(detail):
-                if attempt:
+            refused = work.REFUSED.search(detail)
+            if not refused and resumed and (not chat.session_id or not (recovered or format_retry)):
+                refused_cell(now, deepseek.of(chat))
+            if recovered or format_retry:
+                if refused:
                     return stop(loop, loop.repo, loop.sid, Why.EXTERNAL,
                                 f"R{n} 리뷰를 새 대화로 한 번 더 보냈지만 모델 제공자가 또 안전 정책으로 거절했다: {detail}")
-                # `refused_cell` closed that conversation: a new one, same model and effort, from its handoff.
-                chat, ask_for = cell(specs.load(loop.repo, loop.sid) or spec, path), first
-                continue
-            refused_cell(specs.load(loop.repo, loop.sid) or spec, deepseek.of(chat))
-            if resumed and not attempt:
-                chat, ask_for = cell(specs.load(loop.repo, loop.sid) or spec, path), first
-                continue
-            return stop(loop, loop.repo, loop.sid, Why.EXTERNAL, f"리뷰 셀이 답하지 못했다 — {detail}")
+                return stop(loop, loop.repo, loop.sid, Why.EXTERNAL, f"리뷰 셀이 답하지 못했다 — {detail}")
+            recovered = True
+            if refused or resumed:
+                chat = cell(now, path)
+            continue
         if verification.cloud(spec):
             integrity = verification.checkout_proven(path, head)
             if integrity:
@@ -1793,18 +1796,20 @@ def stepped(loop: Loop) -> bool:
                 verification.redact(answer, settings) if verification.cloud(spec) else answer, encoding="utf-8")
             why = verification.redact(str(exc), settings) if verification.cloud(spec) else str(exc)
             if loop.refused:
-                if attempt:
+                if recovered or format_retry:
                     return stop(loop, loop.repo, loop.sid, Why.EXTERNAL,
                                 f"R{n} 리뷰를 새 대화로 한 번 더 보냈지만 응답 하나가 또 안전 정책으로 끊겼고, "
                                 f"남은 답을 읽지 못했다 — {why}")
+                recovered = True
                 chat, ask_for = cell(specs.load(loop.repo, loop.sid) or spec, path), first
                 continue
+            if format_retry:
+                return stop(loop, loop.repo, loop.sid, Why.FORMAT, why)
+            format_retry = True
             ask_for = (f"Your answer to round {n} could not be read: {why}. Answer round {n} again, in the "
                        f"shape the instruction `{order}` gives: first line `Round {n} · PR #{pr} · {head[:7]}`, "
                        "a `finding-meta` block naming only ids listed under `Known findings`, last line "
                        "`머지 허용` or `머지 불가 — <reason>`.")
-    if parsed is None:
-        return stop(loop, loop.repo, loop.sid, Why.FORMAT, why)
 
     record = {"n": n, "head": head, "base": base, "base_oid": base_oid, "findings": parsed["counts"],
               "verdict": parsed["verdict"], "profile": profile,

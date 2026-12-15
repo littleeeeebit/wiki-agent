@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from urllib.parse import unquote, urlsplit
 import uuid
 
 from . import antigravity, antigravity_cli, antigravity_windows
@@ -65,6 +66,64 @@ def _session_store(session_id: str) -> Path | None:
     return _local_store("wiki-agent-agy-sessions") / session_id
 
 
+def _blob_fields(blob: bytes):
+    """Yield complete length-delimited protobuf fields, stopping at malformed input."""
+    pos = 0
+
+    def varint():
+        nonlocal pos
+        value = 0
+        for shift in range(0, 64, 7):
+            byte = blob[pos]
+            pos += 1
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value
+        raise ValueError("Invalid protobuf varint")
+
+    try:
+        while pos < len(blob):
+            field, wire = divmod(varint(), 8)
+            if not field:
+                return
+            if wire == 0:
+                varint()
+            elif wire == 2:
+                size = varint()
+                if size > len(blob) - pos:
+                    return
+                yield field, blob[pos:pos + size]
+                pos += size
+            elif wire in (1, 5):
+                pos += 8 if wire == 1 else 4
+            else:
+                return
+    except (IndexError, ValueError):
+        return
+
+
+def _legacy_names(blob: bytes, parent: Path):
+    # ACP stores the workspace URI in fields 1.1 and 7. Ignore all other strings.
+    expected = os.path.normcase(unquote(urlsplit(parent.as_uri()).path))
+    for field, value in _blob_fields(blob):
+        if field == 1:
+            values = (data for key, data in _blob_fields(value) if key == 1)
+        elif field == 7:
+            values = (value,)
+        else:
+            continue
+        for raw in values:
+            if not raw.startswith(b"file:///") or any(b < 32 for b in raw):
+                continue
+            try:
+                uri = urlsplit(raw.decode("utf-8"))
+                folder, _, name = unquote(uri.path, errors="strict").rpartition("/")
+            except ValueError:
+                continue
+            if not uri.query and not uri.fragment and os.path.normcase(folder) == expected:
+                yield name
+
+
 def restored_runtimes(session_id: str, parent: Path, repo: Path | None = None) -> tuple[Path, ...]:
     saved = _session_store(session_id)
     if saved is None:
@@ -84,8 +143,7 @@ def restored_runtimes(session_id: str, parent: Path, repo: Path | None = None) -
             return ()
         if not row or not isinstance(row[0], bytes):
             return ()
-        pattern = re.escape(parent.as_uri()) + r"/(" + antigravity.RUNTIME_NAME.pattern + r")(?=$|[\x00-\x20])"
-        names = re.findall(pattern, row[0].decode("utf-8", errors="replace"))
+        names = _legacy_names(row[0], parent)
     except (OSError, ValueError):
         return ()
     else:
@@ -199,7 +257,7 @@ def launch_inputs(repo, *, check_wiring=True, instructions="", resume_id=None, o
     binary = antigravity_cli.executable(antigravity_cli.configured_path())
     relative_profile = Path(".gemini/antigravity-cli/settings.json")
     sid = "S-1-5-21-" + "-".join(str(int.from_bytes(uuid.uuid4().bytes[:4], "little")) for _ in range(4))
-    runtime = Path(os.environ["LOCALAPPDATA"]).resolve() / "Temp" / ("wiki-agy-session-" + uuid.uuid4().hex)
+    runtime = (Path(os.environ["LOCALAPPDATA"]) / "Temp").resolve() / ("wiki-agy-session-" + uuid.uuid4().hex)
     win = leases.win
     with win.launch_token(sid) as token, win.lifetime() as (name, job):
         win.runtime_directory(runtime, sid)
