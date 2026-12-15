@@ -68,5 +68,5 @@ def focus_prompt(cid, repo):
         answer = answer.replace("the search command", "the repository search tools")
         note = ("Use repo_glob to locate files, repo_grep to search for literal text and repo_read to inspect "
                 "numbered lines (Glob, Grep and Read on Claude). Use English and Korean search terms. "
-                "No shell is available. Ask for explicit attachments for external files.")
+                "No shell is available. Use the session's read tools for supported local paths.")
     return tools, "\n\n".join((answer, channels.get(cid).preamble, note))

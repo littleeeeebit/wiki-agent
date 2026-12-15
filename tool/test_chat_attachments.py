@@ -294,7 +294,7 @@ def test_local_hub_and_diagnostics(tmp_path):
         read_tools.call(repo, "repo_read", {"path": "hard"}, local_reads=True)
     policy = dict(repo=str(repo), tools=["Read"], verification=None, write=False, evidence={}, local_reads=True)
     messages = set()
-    for name in ("binary", ".env", "missing", str(tmp_path / "outside")):
+    for name in ("binary", ".env", "missing", "../outside"):
         reply = antigravity.read_response({"id": 1, "method": "tools/call", "params": {
             "name": "repo_read", "arguments": {"path": name}}}, policy)
         messages.add(reply["error"]["message"])
@@ -408,7 +408,10 @@ def test_maintenance_gemini_reads_ignored_original_files(tmp_path, monkeypatch):
     subprocess.run(["git", "init", "-q", str(main)], check=True)
     (main / ".gitignore").write_bytes(b"dist/\n*.local\n")
     subprocess.run(["git", "-C", str(main), "check-ignore", "-q", "dist/random folder/page.html"], check=True)
-    (tmp_path / "secret").write_bytes(b"private")
+    external = tmp_path / "unregistered folder"
+    external.mkdir()
+    (external / "outside.txt").write_bytes(b"local reference")
+    (external / "outside.png").write_bytes(picture())
     monkeypatch.setattr(query, "current_repo", lambda: clone)
     monkeypatch.setattr(query, "config", lambda _: {"model": "agy:fixture", "effort": ""})
     monkeypatch.setattr(paths, "RAW", clone / "raw")
@@ -432,8 +435,17 @@ def test_maintenance_gemini_reads_ignored_original_files(tmp_path, monkeypatch):
     (clone / "dist").mkdir()
     (clone / "dist/local.txt").write_bytes(b"local")
     assert call("repo_glob", pattern="dist/*")["result"]["content"][0]["text"] == "dist/local.txt"
-    for denied in (tmp_path / "secret", folder / ".env", main / ".git/config"):
+    for denied in (folder / ".env", main / ".git/config"):
         assert "error" in call("repo_read", path=str(denied))
+    for write in (False, True):
+        policy.update(write=write, read_roots=[], hub_root=str(tmp_path))
+        matches = call("repo_glob", pattern=str(external / "*"))["result"]["content"][0]["text"].splitlines()
+        assert matches == [(external / name).as_posix() for name in ("outside.png", "outside.txt")]
+        assert call("repo_read_image", path=matches[0])["result"]["content"][1]["type"] == "image"
+        assert "local reference" in call("repo_read", path=matches[1])["result"]["content"][0]["text"]
+        assert "error" in call("repo_read", path=str(folder / ".env"))
+    policy.update(local_reads=False, write=False)
+    assert "error" in call("repo_read", path=matches[1])
 
 
 def test_hub_note_and_canonical_scope(tmp_path):
@@ -450,10 +462,11 @@ def test_hub_note_and_canonical_scope(tmp_path):
     chat._call = lambda method, params: requests.append(params) or {"config": {}, "thread": {"id": "test"}}
     chat._send = lambda request: True
     chat._open_thread()
-    for prompt in (chat._agy_boundary(), requests[-1]["developerInstructions"]):
-        assert str(hub.resolve()) in prompt
-        assert all(name in prompt for name in ["SCHEMA.md", "ENFORCEMENT.md", "DESIGN.md", "MAINTENANCE.md",
-                                               "craft/", "operator/", "adapters/", "skills/"])
+    assert "absolute local paths" in chat._agy_boundary()
+    prompt = requests[-1]["developerInstructions"]
+    assert str(hub.resolve()) in prompt and str(hub.resolve()) in chat._agy_boundary()
+    assert all(name in prompt for name in ["SCHEMA.md", "ENFORCEMENT.md", "DESIGN.md", "MAINTENANCE.md",
+                                           "craft/", "operator/", "adapters/", "skills/"])
 
 
 @pytest.mark.parametrize("cid", ["next", "wiki", "ui", "refactor", "retro"])

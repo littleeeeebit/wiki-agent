@@ -190,6 +190,7 @@ class Policy:
         self._token = secrets.token_urlsafe(32)
         self._web = dict(web or {})
         self._report = report
+        self.pending_images: list | None = None
         self.last_activity = time.monotonic()
         self._command_env = dict(command_env or {})
         self._results = results
@@ -371,6 +372,16 @@ class Policy:
                     self.listed.set()
                 elif tool_name in READ_GRANTS and "result" in response:
                     blocks = (response["result"] or {}).get("content") or []
+                    # agy offloads MCP images to disk. Keep the validated bytes for native ACP input.
+                    if tool_name == "repo_read_image" and self.pending_images is not None:
+                        image = blocks.pop()
+                        if len(self.pending_images) >= 8:
+                            response["result"]["isError"] = True
+                            blocks[0]["text"] = "Image batch full. Finish this step before requesting more."
+                        else:
+                            self.pending_images.append((params["arguments"]["path"], image))
+                            blocks[0]["text"] += (" Queued for native image input. End this step now with IMAGE_PENDING. "
+                                                  "The host will resume automatically with the pixels.")
                     text = "\n".join(str(b.get("text") or "") for b in blocks
                                      if isinstance(b, dict) and b.get("type") == "text")
                     if self._results is not None:
@@ -656,6 +667,14 @@ def read_response(request: dict, data: dict) -> dict:
         elif method == "tools/call" and params.get("name") in granted:
             root = Path(data["repo"])
             roots = tuple(Path(p) for p in data.get("read_roots", ()))
+            if data.get("local_reads"):
+                args = params.get("arguments") or {}
+                target = Path(args.get("path") or args.get("pattern") or ".")
+                if target.is_absolute():
+                    if os.name == "nt" and not re.fullmatch(r"[A-Za-z]:", target.drive):
+                        raise read_tools.OutsideScopeError()
+                    # Only the read executor gets the local anchor. Never grant it to edits or commands.
+                    roots += (Path(target.anchor),)
             artifacts = Path(data["verification"]) if data["verification"] else None
             if params["name"] in ("repo_read_image", "repo_read_audio"):
                 kind = params["name"].split("_")[-1]

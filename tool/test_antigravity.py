@@ -1389,9 +1389,15 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         def select(self, model):
             self.model = model
 
-        def prompt(self, text, images=(), *, on_update=None, cancel_event=None, is_waiting=None,
+        def prompt(self, text, images=(), *, image_blocks=(), on_update=None, cancel_event=None, is_waiting=None,
                    last_activity=None, timeout=600.0):
             assert last_activity() == 123.0
+            if text.endswith("inspect pixels"):
+                chat._agy_policy.pending_images.append(("test.png", {"type": "image", "data": "YWJj", "mimeType": "image/png"}))
+                on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "IMAGE_PENDING"}})
+                return {"stopReason": "end_turn", "usage": {"inputTokens": 13, "outputTokens": 1}}
+            if image_blocks:
+                assert "test.png" in text and image_blocks[0]["data"] == "YWJj"
             if on_update:
                 on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Part 1"}})
                 on_update({"sessionUpdate": "tool_call", "title": "repo_read", "kind": "read"})
@@ -1440,6 +1446,11 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         assert done.text == "Final answer" and done.meta["session_id"] == "fresh-sess-1"
         assert done.meta["model"] == "gemini-4-neon-high" and done.meta["tokens"]["in"] == 40
         assert chat.session_id == "fresh-sess-1" and chat.usage["input_tokens"] == 40
+        chat.local_reads = True
+        events = list(chat.say("inspect pixels"))
+        assert all("IMAGE_PENDING" not in event.text for event in events)
+        assert events[-1].text == reply and events[-1].meta["tokens"]["in"] == 53
+        assert chat._agy_policy.pending_images is None
         reply = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h.\n"
         done = list(chat.say("continue"))[-1]
         assert done.kind == "done" and done.meta["error"] and done.meta["quota_exhausted"] and done.text == reply
