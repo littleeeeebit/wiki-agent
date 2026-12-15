@@ -320,7 +320,11 @@ def category(status: int) -> str:
 def wire(model: str, state: dict, questions: dict) -> bytes:
     """The request body exactly as it is sent."""
 
-    evidence = {"input": json.dumps(state, ensure_ascii=False)} if model == GEMINI else {"state": state}
+    evidence = {"state": state}
+    if model == GEMINI:
+        # Google restricts question keys to 64 ASCII letters, digits, underscores or hyphens.
+        questions = {f"q{i}": q for i, q in enumerate(questions.values())}
+        evidence = {"input": json.dumps(state, ensure_ascii=False)}
     return json.dumps({"model": model, **evidence, "questions": questions}, ensure_ascii=False).encode("utf-8")
 
 
@@ -382,6 +386,8 @@ def evaluate(cfg: Config, state: dict, questions: dict, trace: list[dict],
                 or not isinstance(answers, dict)):
             raise JevError("invalid_response")
         budget.charge(usage)
+        if cfg.model == GEMINI:
+            answers = {name: answers.get(f"q{i}") for i, name in enumerate(questions)}
         values = {name: answer(q, answers.get(name)) for name, q in questions.items()}
         budget.check()  # the last step: a run stopped by now gets no answer
         entry["answers"] = values
@@ -402,9 +408,9 @@ class Lookup(threading.Thread):
     whose trust store is read from the system. Both run here, where callers
     stop waiting at their own deadline."""
 
-    def __init__(self, host=HOST):
+    def __init__(self, host: str | None = None):
         super().__init__(daemon=True)
-        self.host = host
+        self.host = host or HOST
         self.target: tuple | None = None  # (family, type, proto, sockaddr)
         self.context: ssl.SSLContext | None = None
 
@@ -417,17 +423,18 @@ class Lookup(threading.Thread):
             pass
 
 
-def resolve(end: float, cancel: threading.Event, host=HOST) -> Lookup:
+def resolve(end: float, cancel: threading.Event, host: str | None = None) -> Lookup:
     """HOST's target and TLS context, found outside every in-flight slot: a
     stalled lookup holds no slot, and at most one lookup runs at a time — a
     caller that finds one running waits on it rather than starting another."""
 
+    host = host or HOST
     cache = GOOGLE_RESOLVED if host == GOOGLE_HOST else RESOLVED
     with _RESOLVING:
-        if cache["found"] and time.monotonic() - cache["at"] < RESOLVED_SECONDS:
+        if cache["found"] and cache["found"].host == host and time.monotonic() - cache["at"] < RESOLVED_SECONDS:
             return cache["found"]
         lookup = cache["lookup"]
-        if lookup is None or not lookup.is_alive():
+        if lookup is None or lookup.host != host or not lookup.is_alive():
             lookup = cache["lookup"] = Lookup(host)
             try:
                 lookup.start()

@@ -188,10 +188,17 @@ def test_saved_model_routes_requests_and_survives_mode_changes(tmp_path, monkeyp
         payload = noul_payload(0.9)
         if google:
             del payload["model"]
+            payload["answers"] = {"q1": payload["answers"]["q"], "q0": noul_payload(0.1)["answers"]["q"]}
             payload["usage"] = {"total_input_tokens": 20, "total_output_tokens": 0}
         sent = connection(monkeypatch, payload=payload, gemini=google)
         trace = []
-        decision.evaluate(decision.config(), {"x": 1}, {"q": decision.noul("Relevant?")}, trace)
+        questions = {"q": decision.noul("Relevant?")}
+        if google:
+            questions = {"coverage:api": decision.noul("Covered?"), "basis:flow:" + "a" * 64: questions["q"]}
+        result = decision.evaluate(decision.config(), {"x": 1}, questions, trace)
+        if google:
+            assert sent[0]["questions"] == dict(zip(("q0", "q1"), questions.values()))
+            assert result == trace[0]["answers"] == dict(zip(questions, (0.1, 0.9)))
         assert sent[0]["model"] == trace[0]["model"] == model
         assert trace[0]["usage"] == {"input_tokens": 20, "output_tokens": 0 if google else 1}
         assert (json.loads(sent[0]["input"]) if google else sent[0]["state"]) == {"x": 1}

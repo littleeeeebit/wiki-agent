@@ -62,7 +62,7 @@ def main():
         if path == "loops":
             return {"turns": [{"repo": "other-window"}], "loops": [], "answers": 0}
         if path in ("jev", "jev/settings"):
-            return {"mode": "off", "mode_source": "default", "file_mode": "off", "canary": False,
+            return {"mode": "off", "mode_source": "app" if path == "jev/settings" else "default", "file_mode": "off", "canary": False,
                     "active_projects": [], "models": ["jev-1.14.0", "gemini-decision-2"],
                     "model": body["model"] if path == "jev/settings" else "jev-1.14.0", "key": False, "key_source": "none", "health": "disabled",
                     "problem": "", "disabled_sources": [], "limits": {"seconds": 30, "calls": 8, "candidates": 40}}

@@ -101,7 +101,7 @@ def rehearse() -> dict:
         (hub / "operator").mkdir(parents=True)
         (hub / "operator" / "review.md").write_text("# Review\n\nRule. Every change gets one review round.\n",
                                                     encoding="utf-8")
-        (hub / ".env").write_text("TYPESAFE_API_KEY=rehearsal-key\nWIKI_JEV_MODE=shadow\n", encoding="utf-8")
+        (hub / ".env").write_text("TYPESAFE_API_KEY=rehearsal-key\nWIKI_JEV_MODE=shadow\nWIKI_JEV_MODEL=\n", encoding="utf-8")
         (repo / "docs").mkdir(parents=True)
         (repo / "docs" / "ports.md").write_text("# Ports\n\nThe API listens on port 7310.\n", encoding="utf-8")
         memory = repo / ".wiki" / "memory"

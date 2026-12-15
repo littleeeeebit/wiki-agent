@@ -968,6 +968,17 @@ def test_dropping_grounds_shrinks_the_questions_and_the_body_is_measured_again()
     assert body(state) <= decision.MAX_BODY and 0 < [g["kind"] for g in state["grounds"]].count("retrieved") < 8
 
 
+def test_gemini_shadow_fits_the_escaped_input(monkeypatch):
+    model = "gemini-decision-2"
+    state = {"baseline": {"criteria": [], "evidence": []}, "selected_flows": [], "registered_flows": [], "observations": {},
+             "grounds": [{"id": "d", "kind": "diff", "text": '"' * 4000}]}
+    qs = {k: q["question"] for k, q in contract.shadow_questions(state)[0].items()}
+    monkeypatch.setattr(decision, "MAX_BODY", body(state) + 64)
+    assert len(decision.wire(model, state, qs)) > decision.MAX_BODY
+    assert contract.fit_body(state, model) is not None
+    assert len(decision.wire(model, state, qs)) <= decision.MAX_BODY
+
+
 def test_the_body_limit_is_counted_in_utf8_bytes_not_characters():
     smile = chr(0x1F600)
     state = {"baseline": {"criteria": ["code"], "evidence": ["offline"]}, "selected_flows": [], "registered_flows": [],

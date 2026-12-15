@@ -359,10 +359,10 @@ function JevPart({ onEdited }: { onEdited: Dispatch<SetStateAction<(() => Promis
     }
   }
 
-  // The file's own mode is sent as none: saving it clears the app's, and the mode follows the file again.
-  const stored = jev && mode === jev.file_mode ? null : mode
   const changedModel = model !== jev?.model ? model : undefined
-  const edited = !!jev && !!limits && (!!changedModel || stored !== saved(jev)
+  // A provider switch can change the default mode when only one key is configured.
+  const stored = !changedModel && mode === jev?.file_mode ? null : mode
+  const edited = !!jev && !!limits && (!!changedModel || mode !== (saved(jev) ?? (jev.file_mode || jev.mode))
     || JSON.stringify([...off].sort()) !== JSON.stringify([...jev.disabled_sources].sort())
     || JSON.stringify(limits) !== JSON.stringify(jev.limits))
   // Saved by the window's one [저장].
