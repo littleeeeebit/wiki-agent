@@ -45,7 +45,9 @@ def check_task_models(page, base, spec):
         "session_id": "fixture", "busy": False, "running": None, "rules": [], "queued": None}))
     page.set_viewport_size({"width": 1440, "height": 900})
     page.goto(base)
+    page.get_by_role("tab", name="함께", exact=True).click()
     agent = page.get_by_label("에이전트 세션", exact=True)
+    expect(agent).to_be_visible()
     first, last = (page.get_by_role("button", name="시작 ▸", exact=True).first,
                    page.get_by_role("button", name="시작 ▸", exact=True).last)
 

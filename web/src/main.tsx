@@ -1,7 +1,9 @@
+import { useTheme } from '@/lib/theme'
 import { desktopHost } from '@/lib/host'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import './station.css'
 import App from './App.tsx'
 import { MobileAccess } from '@/components/MobileAccess'
 import { OneshotWindow } from '@/components/OneshotWindow'
@@ -52,13 +54,15 @@ if (!desktopHost && 'serviceWorker' in navigator) {
 /** Maintenance and the oneshot window. The oneshot window mounts when first opened, and from then on
  *  both stay mounted: a stream or a draft in one survives a look at the other. */
 function Windows() {
+  const [theme, setTheme] = useTheme()
+  const onTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark')
   const { mode } = useRoute()
   const [opened, setOpened] = useState(mode === 'oneshot')
   if (mode === 'oneshot' && !opened) setOpened(true)
   return (
     <>
-      <div hidden={mode !== 'main'}><App /></div>
-      {opened && <div hidden={mode !== 'oneshot'}><OneshotWindow /></div>}
+      <div hidden={mode !== 'main'}><App windowActive={mode === 'main'} theme={theme} onTheme={onTheme} /></div>
+      {opened && <div hidden={mode !== 'oneshot'}><OneshotWindow theme={theme} onTheme={onTheme} /></div>}
       <MainVerifyCard />
     </>
   )

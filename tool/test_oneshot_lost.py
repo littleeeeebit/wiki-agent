@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from main import oneshot, oneshot_escalate, oneshot_lost, oneshot_spec, oneshot_switch
+from test_main import no_machine_settings  # noqa: F401 — isolate the spec store per test
 from test_oneshot_spec import o, world  # noqa: F401 — `world` is the temporary worktree's fixture
 from test_oneshot_switch import BEFORE, logins  # noqa: F401 — `logins` fakes each CLI's login check
 

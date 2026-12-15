@@ -690,6 +690,13 @@ def start(body: Start) -> dict:
     return load(repo.name, run["id"])
 
 
+def _selected_screens(body: Profile, profile: dict) -> list[str]:
+    names = body.screens or [body.screen]
+    if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]}:
+        raise HTTPException(400, "고칠 화면을 하나 이상 골라라")
+    return names
+
+
 def _checked_previews(repo: Path, rid: str, run: dict, profile: dict, names: list[str]) -> None:
     previews = run.get("previews") or {}
     if profile != run.get("proposed") or run.get("preview_base") != run.get("base") or previews.get("fault"):
@@ -720,9 +727,7 @@ def confirm(rid: str, body: Profile) -> dict:
             profile = profile_shape(body.model_dump(exclude={"screens", "screen"}))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        names = body.screens or [body.screen]
-        if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]}:
-            raise HTTPException(400, "고칠 화면을 하나 이상 골라라")
+        names = _selected_screens(body, profile)
         _checked_previews(repo, rid, run, profile, names)
         # The depth is asked after the diagnosis (`ui_candidates.deepened`), with the critic's verdict in view.
         run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped", diagnosis=None,

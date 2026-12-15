@@ -311,7 +311,10 @@ def test_a_rehearsal_that_raises_is_shown_and_the_next_press_runs_again(project,
     run = ended(client)
     assert run["state"] == "failed" and "origin" in run["error"]
     assert client.post("/api/release/app/rehearse").status_code == 200
-    assert ended(client)["state"] == "failed"
+    # The retry still writes to the fixture's run table after the request returns.
+    retry = ended(client)
+    assert retry["state"] == "failed"
+    assert retry["id"] != run["id"]
 
 
 def test_server_shutdown_stops_a_running_test_build_and_waits_for_its_cleanup(project, monkeypatch):

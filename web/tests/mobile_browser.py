@@ -16,9 +16,9 @@ from unittest.mock import patch
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 import uvicorn
-from browser_fixture import fixture, start
+from browser_fixture import fixture, page_of, pair_fixture, start
 
 ROOT = Path(__file__).resolve().parents[2]
 APK_FIXTURE = b"synthetic-apk-download" + bytes(range(256)) * 8192
@@ -92,10 +92,10 @@ def inspect_phone(page, width, height):
     assert measured["input"] == "16px" and min(measured["targets"]) >= 44, measured
     assert settings_width >= 44, settings_width
     page.get_by_role("button", name="옵션", exact=True).click()
-    page.locator('.mobile-header').get_by_role("button", name="지도", exact=True).click()
+    nav.get_by_role("button", name="지도", exact=True).click()
     page.get_by_role("button", name="되돌리기", exact=True).wait_for()
     assert page.locator('.map-toolbar').evaluate("e => e.scrollWidth <= e.clientWidth"), "map controls overflow"
-    page.locator('.mobile-header').get_by_role("button", name="대화", exact=True).click()
+    nav.get_by_role("button", name="대화", exact=True).click()
     print(json.dumps({"width": width, "height": height, **measured}))
 
 
@@ -113,27 +113,34 @@ def inspect_modes(page):
     # A preference from the former three-pane UI must not restore it.
     page.evaluate("localStorage.setItem('mobile-layout', 'landscape')")
     page.reload()
-    page.get_by_text("fixture-task", exact=True).wait_for()
     nav = page.get_by_role("navigation", name="화면", exact=True)
     nav.get_by_role("button", name="작업 목록").click()
+    page.get_by_text("fixture-task", exact=True).wait_for()
     page.get_by_role("button", name="프로젝트 · 리뷰", exact=True).click()
     page.get_by_role("button", name="프로젝트 · 연결", exact=True).wait_for()
+    page.get_by_role("tab", name="원샷").wait_for()
     page.get_by_role("button", name="프로젝트 · 리뷰", exact=True).click()
-    assert not page.get_by_role("button", name="프로젝트 · 연결", exact=True).is_visible()
+    assert not page.get_by_role("tab", name="원샷").is_visible()
     page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
     page.get_by_text("Synthetic task reply.", exact=True).wait_for()
-    assert not page.get_by_role("combobox").count()
+    assert not page.locator(".task-pane").get_by_role("combobox").count()
     toggle = page.get_by_role("button", name="작업 옵션 열기", exact=True)
     toggle.click()
-    page.get_by_role("combobox").first.wait_for()
+    task = page.locator(".task-pane")
+    task.get_by_role("combobox", name="모델").click()
+    page.get_by_role("option", name="Claude 기본", exact=True).click()
+    expect(task.get_by_role("textbox", name="질문 또는 지시", exact=True)).to_be_enabled()
     page.get_by_label("사용 토큰", exact=True).wait_for(state="attached")
     page.get_by_role("button", name="작업 옵션 닫기", exact=True).click()
-    assert not page.get_by_role("combobox").count()
+    assert not page.locator(".task-pane").get_by_role("combobox").count()
     assert not page.get_by_label("연결 및 사용량", exact=True).count()
     # Measure content, not merely the absence of a horizontal scrollbar.
     for width, height, mode in ((320, 740, 'portrait'), (400, 800, 'portrait')):
         select_app_mode(page, mode)
         page.set_viewport_size({"width": width, "height": height})
+        title = page.locator(".mobile-header .portrait-title")
+        expect(title).to_have_text("fixture-task")
+        expect(title).to_be_in_viewport(ratio=1)
         measured = page.evaluate("""() => {
           const session = document.querySelector('[aria-label="에이전트 세션"]');
           const reading = session.querySelector('.overflow-y-auto').getBoundingClientRect();
@@ -143,23 +150,28 @@ def inspect_modes(page):
           return { mode: document.documentElement.dataset.mobileLayout,
             document: document.documentElement.scrollWidth,
             columns: getComputedStyle(document.querySelector('.app-shell')).gridTemplateColumns,
-            header: header.height, reading: reading.height, composerBottom: composer.bottom,
+            header: header.height, headerBottom: header.bottom, readingTop: reading.top,
+            reading: reading.height, composerTop: composer.top, composerBottom: composer.bottom,
             contentShare: reading.height / innerHeight, changes: changes.height,
+            minTargetHeight: Math.min(...[...document.querySelectorAll('.mobile-navigation button')]
+              .map(button => button.getBoundingClientRect().height)),
             navigationTop: document.querySelector('.mobile-navigation').getBoundingClientRect().top,
             navigationWidth: document.querySelector('.mobile-navigation').getBoundingClientRect().width,
             navigationDirection: getComputedStyle(document.querySelector('.mobile-navigation')).flexDirection,
             pane: document.querySelector('.task-pane').getBoundingClientRect().toJSON() };
         }""")
         assert measured["mode"] == mode and measured["document"] <= width, measured
-        assert measured["header"] == 48, measured
+        assert measured["headerBottom"] <= measured["readingTop"], measured
+        assert measured["readingTop"] + measured["reading"] <= measured["composerTop"] + 1, measured
         assert len(measured["columns"].split()) == 1, measured
         # The requested fixed diff disclosure now occupies one row outside the transcript.
         assert measured["reading"] >= height * 0.70 - measured["changes"], measured
         assert measured["changes"] <= 48, measured
+        assert measured["minTargetHeight"] >= 44, measured
         assert measured["composerBottom"] <= measured["navigationTop"] + 1, measured
         assert not page.get_by_text("Synthetic conversation visible on the phone.", exact=True).first.is_visible()
         print(json.dumps({"width": width, "height": height, **measured}))
-        if width in (400, 844):
+        if width == 400:
             page.screenshot(path=str(ROOT / "artifacts" / f"mobile-focused-{width}-fixture.png"))
     # Public native-shell hint reserves the menu target without another toolbar.
     assert page.locator('.mobile-header').evaluate("e => parseInt(getComputedStyle(e).paddingInlineStart)") == 56
@@ -374,11 +386,9 @@ def main():
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch()
-                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                print("Chromium", browser.version)
                 errors = []
-                page.on("pageerror", lambda error: errors.append(str(error)))
-                page.route("https://fonts.googleapis.com/**", lambda route: route.abort())
-                page.route("https://fonts.gstatic.com/**", lambda route: route.abort())
+                page = page_of(browser, errors, viewport={"width": 1440, "height": 900})
                 (ROOT / "artifacts").mkdir(exist_ok=True)
                 base = f"http://127.0.0.1:{mobile.companion.port}"
                 page.goto(base)
@@ -456,26 +466,8 @@ def main():
                     print("PASS: packaged install QR and link use public releases without a local APK or tunnel")
 
                 # Exercise remote UI locally, without publishing data or needing DNS.
-                mock_phone = browser.new_page(viewport={"width": 400, "height": 800})
-                mock_phone.on("pageerror", lambda error: errors.append(str(error)))
-                mock_phone.route("https://fonts.googleapis.com/**", lambda route: route.abort())
-                mock_phone.route("https://fonts.gstatic.com/**", lambda route: route.abort())
-                mock_phone.route("**/api/mobile/status", lambda route: route.fulfill(
-                    json={"local": False, "paired": True}))
-
-                def bridge(ws):
-                    def answer(message):
-                        request = json.loads(message)
-                        path = request["url"].removeprefix("/api/").split("?")[0]
-                        stream = path.endswith("events") or path.startswith("say/")
-                        ws.send(json.dumps({"status": 200, "headers": [["content-type",
-                            "text/event-stream" if stream else "application/json"]]}))
-                        ws.send(b"data: null\n\n" if stream else json.dumps(fixture(path, request["method"])).encode())
-                        if not path.endswith("events"):
-                            ws.close(code=1000)
-                    ws.on_message(answer)
-
-                mock_phone.route_web_socket("**/api/mobile/request", bridge)
+                mock_phone = page_of(browser, errors, viewport={"width": 400, "height": 800})
+                pair_fixture(mock_phone)
                 mock_phone.goto(base)
                 manifest = mock_phone.evaluate("fetch('/manifest.webmanifest').then(r => r.json())")
                 assert manifest["display"] == "standalone" and {
@@ -496,6 +488,7 @@ def main():
                 mock_phone.get_by_text("PC에 연결할 수 없습니다", exact=True).wait_for()
                 mock_phone.context.set_offline(False)
                 mock_phone.reload()
+                mock_phone.get_by_role("button", name="작업 목록", exact=True).click()
                 mock_phone.get_by_text("fixture-task", exact=True).wait_for()
                 print("PASS: offline shell without cached conversations")
                 inspect_modes(mock_phone)
@@ -505,12 +498,8 @@ def main():
                     android.add_init_script("""Object.defineProperty(window, '__TAURI_INTERNALS__', {
                       value: { invoke() { throw new Error('Android called a desktop command') } }
                     })""")
-                    companion = android.new_page()
-                    companion.on("pageerror", lambda error: errors.append(str(error)))
-                    companion.route("https://fonts.googleapis.com/**", lambda route: route.abort())
-                    companion.route("https://fonts.gstatic.com/**", lambda route: route.abort())
-                    companion.route("**/api/mobile/status", lambda route: route.fulfill(json={"local": False, "paired": True}))
-                    companion.route_web_socket("**/api/mobile/request", bridge)
+                    companion = page_of(android, errors)
+                    pair_fixture(companion)
                     companion.goto(base)
                     inspect_phone(companion, 400, 800)
                     inspect_modes(companion)
@@ -527,10 +516,7 @@ def main():
                     # The first click must produce a QR without a second pairing click.
                     settings.get_by_role("textbox", name="휴대폰 연결 링크", exact=True).wait_for(timeout=180000)
                     link = settings.get_by_role("textbox", name="휴대폰 연결 링크", exact=True).input_value()
-                    phone = browser.new_page(viewport={"width": 400, "height": 800})
-                    phone.on("pageerror", lambda error: errors.append(str(error)))
-                    phone.route("https://fonts.googleapis.com/**", lambda route: route.abort())
-                    phone.route("https://fonts.gstatic.com/**", lambda route: route.abort())
+                    phone = page_of(browser, errors, viewport={"width": 400, "height": 800})
                     # Only this synthetic fixture is published. No user repository or record is served.
                     phone.goto(mobile.companion.origin + "/mobile-install", timeout=60000)
                     with phone.expect_download() as download:

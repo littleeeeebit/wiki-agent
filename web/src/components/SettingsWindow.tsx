@@ -1,3 +1,4 @@
+import { useTheme } from '@/lib/theme'
 import { desktopHost } from '@/lib/host'
 import { useEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -11,7 +12,7 @@ export function SettingsWindow({ onClose }: { onClose?: () => void }) {
   const [sw, setSw] = useState<api.Switch | null>(null)
   const [options, setOptions] = useState<api.Options | null>(null)
   const [loop, setLoop] = useState<api.LoopSettings | null>(null)
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => localStorage.getItem('theme') === 'light' ? 'light' : 'dark')
+  const [theme, setTheme] = useTheme()
   const [fault, setFault] = useState('')
   const generation = useRef(0)
   useEffect(() => {
@@ -26,15 +27,9 @@ export function SettingsWindow({ onClose }: { onClose?: () => void }) {
     }, (e) => { if (mine === generation.current) setFault(String(e)) })
     return () => { generation.current = mine + 1; watching.abort() }
   }, [])
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark')
-    document.documentElement.classList.toggle('light', theme === 'light')
-    localStorage.setItem('theme', theme)
-    settingsChanged()
-  }, [theme])
   return <>{fault && <p role="alert" className="p-3 text-destructive">{fault}</p>}
     <Settings sw={sw} theme={theme} options={options} loop={loop}
-      onTheme={setTheme} onSwitch={(mode) => {
+      onTheme={(value) => { setTheme(value); settingsChanged() }} onSwitch={(mode) => {
         const mine = generation.current
         void api.setSwitch(mode).then((s) => { if (mine === generation.current) { setSw(s); settingsChanged() } },
           (e) => { if (mine === generation.current) setFault(String(e)) })

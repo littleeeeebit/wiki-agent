@@ -6,7 +6,6 @@ import type { BlockProps } from '@/components/Blocks'
 import { Composer } from '@/components/Composer'
 import { Btn, ClearAsk } from '@/components/Modal'
 import { Peek } from '@/components/Peek'
-import { PlanStart } from '@/components/Plan'
 import { RefactorSurvey } from '@/components/Refactor'
 import type { RefactorMode } from '@/components/Refactor'
 import { Stream } from '@/components/Stream'
@@ -89,6 +88,7 @@ export type Seed = { focus: string; text: string; kind?: api.Intake }
 const MAINTENANCE_FOCUS: Record<string, string> = { next: '명세 작성', wiki: '위키' }
 
 type Props = {
+  onPlan: () => void
   channels: Channel[]
   options: Options | null
   on: boolean
@@ -139,10 +139,10 @@ const SCOPES = [
 
 /** The middle pane's conversation: ask the wiki under one focus, read the
  *  grounds, and settle the next task into a spec. */
-export function Query({ channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, worker, onPlanned,
+export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, worker, onPlanned,
   onMapRun, maintenance = false }: Props) {
   const [active, setActive] = useState('wiki')
-  const [planning, setPlanning] = useState(false)
+  const [askingSurvey, setAskingSurvey] = useState(false)
   const [mobileOptions, setMobileOptions] = useState(false)
   const [scope, setScope] = useState('all')
   const [typed, setTyped] = useState<{ text: string } | null>(null)
@@ -404,8 +404,24 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
     [here],
   )
 
+  const survey = active === 'ui' || active === 'refactor'
+  const welcome = !messages.length && (active === 'wiki' || (active === 'next' && !selectedSpec))
+  const controls = <div className="composer-controls">
+    <Btn className="query-options-toggle hidden" aria-expanded={mobileOptions} aria-controls="query-options"
+      onClick={() => setMobileOptions((shown) => !shown)}>옵션</Btn>
+    <div id="query-options" data-open={mobileOptions} className="query-options flex shrink-0 items-center gap-1.5">
+      {!maintenance && <Picker label="문서 범위" hideLabel width="w-32" items={SCOPES} value={scope} disabled={busy}
+        onPick={(v) => setScope(v ?? 'all')} />}
+      {here && <span className="contents" title={here.refactor_pinned ? '이 모드의 조사를 시작할 때 고른 조사 모델 — 모드를 바꾸면 풀린다' : undefined}>
+        <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>}
+      <Btn tone="ghost" className="px-1.5" onClick={wipe} disabled={busy} aria-label="문맥 비우기"
+        title="문맥 비우기 — 이 초점의 대화를 새로 시작한다. 지금 대화는 메모리로 남기거나 지운다">
+        <Eraser className="size-4" />
+      </Btn>
+    </div>
+  </div>
   return (
-    <section aria-label="대화" className="flex h-full min-w-0 flex-col">
+    <section data-focus={active} data-welcome={welcome} data-survey={survey && !askingSurvey} aria-label="대화" className="flex h-full min-w-0 flex-col">
       <header className="query-toolbar flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-5">
         <nav aria-label="초점" className="flex min-w-0 gap-1">
           {shown.map((c) => (
@@ -425,22 +441,8 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
             </button>
           ))}
         </nav>
-        <Btn className="query-options-toggle hidden" aria-expanded={mobileOptions} aria-controls="query-options"
-          onClick={() => setMobileOptions((shown) => !shown)}>옵션</Btn>
-        <div id="query-options" data-open={mobileOptions} className="query-options flex shrink-0 items-center gap-1.5">
-          {!maintenance && <Picker label="문서 범위" hideLabel width="w-32" items={SCOPES} value={scope} disabled={busy}
-            onPick={(v) => setScope(v ?? 'all')} />}
-          {here && <span className="contents" title={here.refactor_pinned ? '이 모드의 조사를 시작할 때 고른 조사 모델 — 모드를 바꾸면 풀린다' : undefined}>
-            <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>}
-          <Btn onClick={() => setPlanning(true)}
-            title="계획 세우기 — 계획자가 조사해 새 계획 폴더를 쓰고 PR 을 올린 뒤, 수정자와 리뷰어에게 넘긴다">
-            계획
-          </Btn>
-          <Btn tone="ghost" className="px-1.5" onClick={wipe} disabled={busy} aria-label="문맥 비우기"
-            title="문맥 비우기 — 이 초점의 대화를 새로 시작한다. 지금 대화는 메모리로 남기거나 지운다">
-            <Eraser className="size-4" />
-          </Btn>
-        </div>
+        {survey && <Btn onClick={() => setAskingSurvey(!askingSurvey)}>{askingSurvey ? '질문 닫기' : '질문하기'}</Btn>}
+        {maintenance && <Btn onClick={onPlan}>계획</Btn>}
       </header>
 
       {fault && (
@@ -460,7 +462,7 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
 
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          <Stream scope={active} wide={active === 'ui'}
+          <Stream scope={active} wide={survey}
             intro={active === 'refactor' && here && <RefactorSurvey key={here.repo} repo={here.repo}
               mode={here.refactor_mode ?? 'preserve'} generation={here.refactor_generation ?? 0}
               options={options} korean={on} busy={busy} onSpecs={onSpecs}
@@ -494,17 +496,14 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
                 refactorGeneration={here?.refactor_generation} options={options}
                 onSay={(text) => void send(text)} onSpecs={onSpecs} onStart={start} startChoice={startChoice} />
             ) : undefined}
-            empty={active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
+            empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업.' : '위키에 물어라.'}</h2>
+              {active === 'next' && propose}</div> : active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
-          <Composer key={slot(active)} cid={active} busy={busy} disabled={!here?.model}
+          <Composer controls={controls} key={slot(active)} cid={active} busy={busy} disabled={!here?.model}
             placeholder={here?.model ? undefined : '대화 모델을 먼저 선택하세요'} onSend={(text, batches) => send(text, false, batches)} seed={typed} />
         </div>
         {peek && <Peek data={peek.data} error={peek.error} note={peek.note} where={peek.where} onClose={() => setPeek(null)} />}
       </div>
-      {planning && <PlanStart options={options} onClose={() => setPlanning(false)} onStarted={(spec) => {
-        setPlanning(false)
-        onPlanned(spec)
-      }} />}
       {asking && <ClearAsk onClear={clear} onClose={(said) => {
         setAsking(false)
         if (said) setNote(said)

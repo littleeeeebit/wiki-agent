@@ -80,14 +80,11 @@
     "tool/agent/chat_antigravity.py::AntigravitySession._agy_boundary": {
       "cc": 21
     },
-    "tool/agent/chat_antigravity.py::AntigravitySession._antigravity_worker": {
-      "cc": 24
-    },
     "tool/agent/chat_antigravity.py::AntigravitySession._say_agy": {
-      "cc": 29
+      "cc": 27
     },
     "tool/agent/chat_antigravity.py::AntigravitySession._say_agy.drain_agy": {
-      "cc": 55
+      "cc": 41
     },
     "tool/agent/chat_busy.py::patiently": {
       "cc": 31
@@ -96,7 +93,7 @@
       "cc": 31
     },
     "tool/agent/chat_session.py::ChatSession._drain": {
-      "cc": 282
+      "cc": 280
     },
     "tool/agent/chat_session.py::ChatSession._open_thread": {
       "cc": 27
@@ -105,7 +102,7 @@
       "cc": 24
     },
     "tool/agent/chat_session.py::ChatSession._spawn": {
-      "cc": 43
+      "cc": 41
     },
     "tool/agent/deepseek_relay.py::Relay._serve": {
       "cc": 21
@@ -405,9 +402,6 @@
     "tool/jev_search.py::main": {
       "cc": 21
     },
-    "tool/lint.py::check": {
-      "cc": 52
-    },
     "tool/lint.py::fragile_io": {
       "cc": 25
     },
@@ -511,9 +505,6 @@
     "tool/main/loop.py::_finish": {
       "cc": 31
     },
-    "tool/main/loop.py::_merge_spec": {
-      "cc": 48
-    },
     "tool/main/loop.py::allowed": {
       "cc": 41
     },
@@ -527,7 +518,7 @@
       "cc": 27
     },
     "tool/main/loop.py::corrected": {
-      "cc": 59
+      "cc": 57
     },
     "tool/main/loop.py::finalized": {
       "cc": 38
@@ -547,13 +538,13 @@
       "nesting": 8
     },
     "tool/main/loop.py::proceed": {
-      "cc": 43
+      "cc": 41
     },
     "tool/main/loop.py::review_file": {
       "cc": 26
     },
     "tool/main/loop.py::stepped": {
-      "cc": 156,
+      "cc": 153,
       "nesting": 7
     },
     "tool/main/loop.py::stop": {
@@ -563,10 +554,7 @@
       "cc": 24
     },
     "tool/main/loop.py::turn": {
-      "cc": 46
-    },
-    "tool/main/maintenance.py::prepare": {
-      "cc": 41
+      "cc": 45
     },
     "tool/main/maintenance_intake.py::context": {
       "cc": 27
@@ -876,9 +864,6 @@
     "tool/main/oneshot_stuck.py::word": {
       "cc": 34
     },
-    "tool/main/oneshot_switch.py::checked": {
-      "cc": 22
-    },
     "tool/main/oneshot_switch.py::document": {
       "cc": 66
     },
@@ -928,9 +913,6 @@
       "cc": 101,
       "nesting": 6
     },
-    "tool/main/query.py::picked": {
-      "cc": 24
-    },
     "tool/main/recovery.py::prepared": {
       "cc": 34
     },
@@ -976,9 +958,6 @@
     "tool/main/refactor_survey.py::survey_shape": {
       "cc": 40
     },
-    "tool/main/release.py::build": {
-      "cc": 21
-    },
     "tool/main/release.py::checked_settings": {
       "cc": 24
     },
@@ -986,13 +965,13 @@
       "cc": 21
     },
     "tool/main/release_api.py::card": {
-      "cc": 29
+      "cc": 23
     },
     "tool/main/release_desktop.py::payload": {
       "cc": 22
     },
     "tool/main/release_detect.py::detect": {
-      "cc": 72
+      "cc": 58
     },
     "tool/main/release_publish.py::_finish": {
       "cc": 26
@@ -1032,7 +1011,7 @@
       "cc": 30
     },
     "tool/main/review_result.py::parse": {
-      "cc": 22
+      "cc": 21
     },
     "tool/main/runtime.py::_captured": {
       "cc": 34
@@ -1050,7 +1029,7 @@
       "cc": 30
     },
     "tool/main/specs.py::resumed": {
-      "cc": 22
+      "cc": 21
     },
     "tool/main/specs.py::revise": {
       "cc": 33
@@ -1071,7 +1050,7 @@
       "nesting": 6
     },
     "tool/main/ui_candidates.py::legacy_built": {
-      "cc": 65
+      "cc": 63
     },
     "tool/main/ui_compose.py::_render": {
       "cc": 34
@@ -1081,9 +1060,6 @@
     },
     "tool/main/ui_consistency.py::audit": {
       "cc": 46
-    },
-    "tool/main/ui_improve.py::confirm": {
-      "cc": 23
     },
     "tool/main/ui_improve.py::critique_evidence": {
       "nesting": 6
@@ -1097,14 +1073,11 @@
     "tool/main/ui_live.py::served": {
       "cc": 21
     },
-    "tool/main/ui_mockup_audit.py::audit_page": {
-      "cc": 24
-    },
     "tool/main/ui_mockup_studio.py::Studio.lock": {
       "cc": 21
     },
     "tool/main/ui_mockups.py::built.build": {
-      "cc": 28
+      "cc": 25
     },
     "tool/main/ui_mockups.py::mockup": {
       "cc": 31
@@ -1115,20 +1088,11 @@
     "tool/main/ui_mockups.py::shoot_mockups.capture": {
       "cc": 26
     },
-    "tool/main/ui_profile.py::profile_shape": {
-      "cc": 35
-    },
     "tool/main/ui_references.py::allocate_images": {
       "cc": 29
     },
     "tool/main/ui_references.py::curate_references": {
       "cc": 27
-    },
-    "tool/main/ui_steps.py::previewed": {
-      "nesting": 6
-    },
-    "tool/main/update.py::check": {
-      "cc": 35
     },
     "tool/main/verification.py::_execute": {
       "cc": 113
@@ -1159,7 +1123,7 @@
       "cc": 42
     },
     "tool/main/work.py::session": {
-      "cc": 27
+      "cc": 26
     },
     "tool/main/work.py::steps": {
       "cc": 21
@@ -1289,9 +1253,6 @@
     "tool/verify.py::backend": {
       "cc": 23
     },
-    "tool/verify.py::final": {
-      "cc": 68
-    },
     "tool/wide_tests.py::places": {
       "cc": 35
     },
@@ -1366,9 +1327,7 @@
     "tool/main/architecture.py": [
       "tool/main/channels.py",
       "tool/main/loop.py",
-      "tool/main/planning.py",
       "tool/main/query.py",
-      "tool/main/refactor_api.py",
       "tool/main/work.py"
     ],
     "tool/main/channels.py": [
@@ -2023,7 +1982,6 @@
     ],
     "tool/main/refactor_api.py": [
       "tool/main/channels.py",
-      "tool/main/planning.py",
       "tool/main/query.py",
       "tool/main/refactor.py",
       "tool/main/refactor_run.py",
@@ -2447,18 +2405,12 @@
     "tool/hook.py::legacy -> tool/apply.py": 1,
     "tool/hook.py::main -> tool/claude_pretool.py": 1,
     "tool/improvement.py::execute -> tool/refactor_profile.py": 1,
-    "tool/lint.py::check -> tool/apply.py": 1,
-    "tool/lint.py::check -> tool/doc_lint.py": 1,
-    "tool/lint.py::check -> tool/shell_lint.py": 1,
     "tool/lint.py::loud_emphasis -> tool/markdown_emphasis.py": 1,
     "tool/main/adapter_file.py::kept -> tool/main/release.py": 1,
     "tool/main/app.py::get_measure_settings -> tool/main/oneshot_measure_app.py": 1,
     "tool/main/app.py::set_measure_settings -> tool/main/oneshot_measure_app.py": 1,
     "tool/main/architecture.py::add_architecture -> tool/main/work.py": 1,
-    "tool/main/architecture.py::set_settings -> tool/main/channels.py": 1,
     "tool/main/architecture.py::set_settings -> tool/main/loop.py": 1,
-    "tool/main/architecture.py::set_settings -> tool/main/planning.py": 1,
-    "tool/main/architecture.py::set_settings -> tool/main/refactor_api.py": 1,
     "tool/main/architecture.py::settings -> tool/main/loop.py": 1,
     "tool/main/channels.py::checked_agy -> tool/main/onboarding.py": 1,
     "tool/main/channels.py::efforts_of -> tool/main/onboarding.py": 1,
@@ -2536,7 +2488,6 @@
     "tool/main/knowledge.py::promote -> tool/main/specs.py": 1,
     "tool/main/knowledge.py::promote -> tool/main/work.py": 1,
     "tool/main/knowledge.py::submitted -> tool/main/specs.py": 1,
-    "tool/main/loop.py::_merge_spec -> tool/main/maintenance.py": 1,
     "tool/main/loop.py::cell -> tool/main/chat_attachments.py": 1,
     "tool/main/loop.py::cloud_shipped -> tool/main/review_inspection.py": 1,
     "tool/main/loop.py::corrected -> tool/main/recovery.py": 1,
@@ -2912,8 +2863,7 @@
     "tool/setup_agents.py::install_global -> tool/apply.py": 1,
     "tool/setup_agents.py::install_global -> tool/cli_tools.py": 1,
     "tool/setup_agents.py::plan_global -> tool/apply.py": 1,
-    "tool/setup_agents.py::skill_links -> tool/apply.py": 1,
-    "tool/verify.py::final -> tool/debt.py": 1
+    "tool/setup_agents.py::skill_links -> tool/apply.py": 1
   },
   "exclude": [],
   "limits": {

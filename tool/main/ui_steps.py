@@ -120,7 +120,8 @@ def _preview(w, run):
                 card = cards[n - 1]
                 todo = _preview_todo(folder, n, route, card)
                 if len(todo) == 2 and ui_scan.parallel():
-                    second = second or _second_browser(browser, extra)
+                    if second is None:
+                        second = _second_browser(browser, extra)
                     if second:
                         _batch(w, path, url, route, [(browser, *todo[0]), (second, *todo[1])], previews, card)
                         continue

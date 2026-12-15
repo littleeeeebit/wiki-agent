@@ -719,7 +719,7 @@ export type PlanRequest = {
   limits: PlanLimits
 }
 
-export const startPlan = (body: PlanRequest) => post('/api/plans', body).then((r) => json<Spec>(r, '계획'))
+export const startPlan = (body: PlanRequest, owner: string) => post('/api/plans', body, 'POST', owner).then((r) => json<Spec>(r, '계획'))
 export const answerPlan = (id: string, revision: number, answers: { id: string; choice: string }[]) =>
   post(`/api/plans/${id}/answers`, { revision, answers }).then((r) => json<Spec>(r, '답'))
 export const resumePlan = (id: string) => post(`/api/plans/${id}/resume`).then((r) => json<Spec>(r, '재개'))

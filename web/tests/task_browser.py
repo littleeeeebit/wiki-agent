@@ -17,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 import uvicorn
 from browser_fixture import start
 from task_models import check_task_models
+from task_suite import check_review_preview
 import task_attachments
 
 from mobile_browser import ROOT, app, fixture, mobile
@@ -310,6 +311,8 @@ def main():
                 if width == 400:
                     page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="선택한 작업").click()
                     page.get_by_role("button", name="작업 옵션 열기", exact=True).click()
+                else:
+                    page.get_by_role("tab", name="함께", exact=True).click()
                 agent = page.get_by_label("에이전트 세션", exact=True)
                 picker = agent.get_by_role("combobox").first
                 picker.wait_for()
@@ -482,25 +485,14 @@ def main():
             suite.get_by_label("실행 상태").select_option("failed")
             suite.locator("summary").filter(has_text="리뷰 · fixture-task").click()
             suite.get_by_text("Synthetic review failure", exact=True).wait_for()
-            answer = suite.locator(".prose-answer").filter(has_text=review_header)
-            answer.get_by_role("button", name="ui/Answer.svelte:29", exact=True).click()
-            assert not answer.locator("pre button").count()
-            assert not answer.locator(".language-finding-meta").is_visible()
-            drawer = page.locator(".file-peek").filter(has_text="Reviewed source line")
-            drawer.get_by_text("리뷰 커밋 abcdef0").wait_for()
-            drawer.get_by_role("button", name="닫기").click()
-            for file in ("ui/a%23b.svelte", "ui/a#b.svelte"):
-                answer.get_by_role("button", name=file + ":2", exact=True).click()
-                pane = page.locator(".file-peek")
-                expect(pane.locator("pre")).to_contain_text(file)
-                pane.get_by_role("button", name="닫기").click()
+            check_review_preview(page, suite, review_header)
             suite.get_by_role("button", name="리뷰에서 열기", exact=True).click()
             assert page.get_by_role("tab", name="리뷰", exact=True).get_attribute("aria-selected") == "true"
             suite.get_by_label("실행 상태").select_option("all")
             for width in (1440, 400):
                 page.set_viewport_size({"width": width, "height": 900})
                 if width == 400:
-                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="대화", exact=True).click()
+                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="스위트", exact=True).click()
                     assert page.get_by_role("button", name="스위트", exact=True).bounding_box()["height"] >= 44
                 suite.wait_for(state="visible")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -521,7 +513,7 @@ def main():
             for width in (1440, 400):
                 page.set_viewport_size({"width": width, "height": 900})
                 if width == 400:
-                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="대화", exact=True).click()
+                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="앱 구조", exact=True).click()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 assert add_omm.bounding_box()["height"] >= 44
             page.set_viewport_size({"width": 1440, "height": 900})
@@ -605,12 +597,13 @@ def main():
             for width in (1440, 400):
                 page.set_viewport_size({"width": width, "height": 900})
                 if width == 400:
-                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="대화", exact=True).click()
+                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="앱 구조", exact=True).click()
                     page.get_by_role("group", name="actual/" + last_diagram + " 구조 도표").wait_for()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.screenshot(path=str(ROOT / "artifacts" / f"architecture-{width}-fixture.png"))
             page.set_viewport_size({"width": 1440, "height": 900})
             page.get_by_role("tab", name="대화", exact=True).click()
+            page.get_by_role("tab", name="함께", exact=True).click()
             page.get_by_label("사용 토큰", exact=True).filter(has_text="1,234 → 56 토큰").wait_for()
             limits = page.get_by_label("CLI 사용 한도", exact=True)
             limits.get_by_text("Claude", exact=True).wait_for()
@@ -770,6 +763,7 @@ def main():
                         pr={"number": 7, "url": "https://example.com/pull/7", "base": "main", "head": "a" * 40})
             page.set_viewport_size({"width": 400, "height": 900})
             page.reload()
+            page.get_by_role("button", name="작업 목록", exact=True).click()
             page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
             page.get_by_role("tab", name="리뷰", exact=True).click()
             page.get_by_role("button", name="머지 ▸", exact=True).click()
@@ -792,6 +786,7 @@ def main():
             # the selection must follow it to the worktree key the list then gives it.
             worktrees_open.clear()
             page.reload()
+            page.get_by_role("button", name="작업 목록", exact=True).click()
             page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
             with page.expect_response(lambda r: r.url.endswith("/api/worktrees")):
                 worktrees_open.set()

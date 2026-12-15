@@ -1,0 +1,103 @@
+<svg aria-hidden="true" class="flight" viewBox="0 0 560 244" xmlns="http://www.w3.org/2000/svg"><style>.flight .trace{fill:none;stroke:#7fa9c9;stroke-linecap:round}</style>
+          <defs>
+            <linearGradient id="paper-top" x1="0" x2=".92" y1="1" y2=".1">
+              <stop stop-color="#6b8ea3"></stop>
+              <stop offset=".41" stop-color="#a9b8e8"></stop>
+              <stop offset=".78" stop-color="#eceae5"></stop>
+              <stop offset="1" stop-color="#eceae5"></stop>
+            </linearGradient>
+            <linearGradient id="paper-wing" x1=".1" x2=".8" y1="1" y2="0">
+              <stop stop-color="#3a4049"></stop>
+              <stop offset=".22" stop-color="#6b8ea3"></stop>
+              <stop offset=".68" stop-color="#7fa9c9"></stop>
+              <stop offset="1" stop-color="#a9b8e8"></stop>
+            </linearGradient>
+            <linearGradient id="paper-fold" x1=".2" x2=".85" y1=".8" y2="0">
+              <stop stop-color="#232830"></stop>
+              <stop offset=".61" stop-color="#3f6b8f"></stop>
+              <stop offset="1" stop-color="#7fa9c9"></stop>
+            </linearGradient>
+            <radialGradient cx=".32" cy=".22" id="moon" r=".8">
+              <stop stop-color="#eceae5"></stop>
+              <stop offset=".4" stop-color="#a9b8e8"></stop>
+              <stop offset=".72" stop-color="#6b8ea3"></stop>
+              <stop offset="1" stop-color="#232830"></stop>
+            </radialGradient>
+            <radialGradient id="airglow">
+              <stop stop-color="#7fa9c9" stop-opacity=".10"></stop>
+              <stop offset="1" stop-color="#7fa9c9" stop-opacity="0"></stop>
+            </radialGradient>
+            <pattern height="15" id="skygrid" patternTransform="rotate(-18)" patternUnits="userSpaceOnUse" width="15">
+              <circle cx="1" cy="1" fill="#eceae5" opacity=".44" r=".7"></circle>
+            </pattern>
+            <path d="M0-8C1-2 2-1 8 0 2 1 1 2 0 8-1 2-2 1-8 0-2-1-1-2 0-8Z" id="spark"></path>
+          </defs>
+          <ellipse cx="340" cy="126" fill="url(#airglow)" rx="225" ry="120"></ellipse>
+          <g class="trace" opacity=".31" stroke-width=".75">
+            <ellipse cx="313" cy="122" rx="204" ry="77" transform="rotate(-14 313 122)"></ellipse>
+            <ellipse cx="318" cy="126" rx="160" ry="100" stroke-dasharray="1 5" transform="rotate(21 318 126)"></ellipse>
+            <path d="M62 192C159 228 307 239 434 185S560 78 498 67"></path>
+            <path d="M126 34 165 50 193 35 222 52 262 36M437 175l33 9 25-18 30 6 20-25"></path>
+            <path d="M234 204v12m-6-6h12m211-168v10m-5-5h10"></path>
+          </g>
+          <g fill="#7fa9c9" opacity=".64">
+            <circle cx="44" cy="149" r="1.8"></circle><circle cx="64" cy="94" r="1.3"></circle>
+            <circle cx="76" cy="200" r="1.3"></circle><circle cx="96" cy="65" r="1.7"></circle>
+            <circle cx="130" cy="48" r="1.5"></circle><circle cx="147" cy="209" r="1.6"></circle>
+            <circle cx="183" cy="83" r="1.2"></circle><circle cx="201" cy="191" r="1.2"></circle>
+            <circle cx="236" cy="40" r="1.6"></circle><circle cx="244" cy="79" r="1.3"></circle>
+            <circle cx="276" cy="26" r="1.4"></circle><circle cx="289" cy="211" r="1.7"></circle>
+            <circle cx="311" cy="39" r="1.3"></circle><circle cx="329" cy="225" r="1.1"></circle>
+            <circle cx="349" cy="197" r="1.5"></circle><circle cx="374" cy="29" r="1.3"></circle>
+            <circle cx="414" cy="20" r="1.6"></circle><circle cx="455" cy="140" r="1.3"></circle>
+            <circle cx="483" cy="48" r="1.7"></circle><circle cx="527" cy="103" r="1.3"></circle>
+            <circle cx="488" cy="212" r="1.2"></circle><circle cx="541" cy="80" r="1.1"></circle>
+          </g>
+          <g fill="#1c1f25" opacity=".8" stroke="#7fa9c9" stroke-width="1.1">
+            <circle cx="127" cy="34" r="2.6"></circle><circle cx="165" cy="50" r="2.1"></circle>
+            <circle cx="193" cy="35" r="3"></circle><circle cx="222" cy="52" r="2.3"></circle>
+            <circle cx="470" cy="184" r="2.4"></circle><circle cx="495" cy="166" r="2.7"></circle>
+            <circle cx="525" cy="172" r="2.2"></circle>
+          </g>
+          <g fill="#7fa9c9">
+            <use href="#spark" transform="translate(117 110) scale(.75)"></use>
+            <use href="#spark" transform="translate(190 160) scale(.7)"></use>
+            <use href="#spark" transform="translate(498 98) scale(1.12)"></use>
+            <use href="#spark" transform="translate(393 202) scale(.68)"></use>
+            <use href="#spark" transform="translate(320 24) scale(.48)"></use>
+          </g>
+          <g class="night-star" fill="#eceae5">
+            <use href="#spark" transform="translate(221 76) scale(.55)"></use>
+            <use href="#spark" transform="translate(272 44) scale(.86)"></use>
+            <use href="#spark" transform="translate(460 158) scale(.67)"></use>
+            <use href="#spark" transform="translate(157 190) scale(.5)"></use>
+            <use href="#spark" transform="translate(62 126) scale(.45)"></use>
+          </g>
+          <g transform="translate(152 92) rotate(-20)">
+            <ellipse fill="none" opacity=".7" rx="28" ry="6" stroke="#7fa9c9" stroke-width="1.2"></ellipse>
+            <circle fill="url(#moon)" r="14"></circle>
+            <path d="M-28 0C-28 8 28 8 28 0" fill="none" stroke="#7fa9c9" stroke-width="2"></path>
+            <path d="M-22 2Q0 8 22 2" fill="none" opacity=".65" stroke="#eceae5" stroke-width=".8"></path>
+          </g>
+          <circle cx="448" cy="201" fill="url(#moon)" r="6.5"></circle>
+          <path class="trace" d="M8 183C60 174 87 128 124 136 175 147 162 187 122 179 89 172 104 140 161 134 202 130 222 151 261 132" opacity=".9" stroke-dasharray="3 7" stroke-width="1.7"></path>
+          <path class="trace" d="M162 136Q205 133 250 144M174 146Q204 153 238 151" opacity=".28" stroke-width="1.2"></path>
+          <g transform="translate(-3 4)">
+            <path d="M214 103 452 29 321 134Z" fill="url(#paper-top)" stroke="#a9b8e8" stroke-linejoin="round" stroke-width="1.1"></path>
+            <path d="M214 103 452 29 290 122Z" fill="url(#skygrid)" opacity=".5"></path>
+            <path d="M290 122 452 29 311 184Z" fill="url(#paper-fold)" stroke="#7fa9c9" stroke-linejoin="round" stroke-width="1.1"></path>
+            <path d="M311 184 324 133 452 29Z" fill="#6b8ea3"></path>
+            <path d="M311 184 357 155 324 133Z" fill="#3f6b8f" stroke="#7fa9c9" stroke-width=".8"></path>
+            <path d="M324 133 452 29 402 180Z" fill="url(#paper-wing)" stroke="#a9b8e8" stroke-linejoin="round" stroke-width="1.2"></path>
+            <path d="M324 133 452 29 402 180Z" fill="url(#skygrid)" opacity=".44"></path>
+            <path d="M214 103 290 122 452 29 324 133 402 180" fill="none" opacity=".86" stroke="#eceae5" stroke-linejoin="round" stroke-width="1.35"></path>
+            <path d="M244 101 410 45M337 133 399 169" fill="none" opacity=".5" stroke="#eceae5" stroke-dasharray="3 4" stroke-width=".9"></path>
+            <path d="M306 125 413 55" opacity=".7" stroke="#a9b8e8" stroke-width=".85"></path>
+            <path d="M290 122 311 184" fill="none" opacity=".6" stroke="#a9b8e8" stroke-width="1"></path>
+            <path d="M452 29 402 180 394 175Z" fill="#eceae5" opacity=".12"></path>
+          </g>
+          <g class="trace" opacity=".45">
+            <path d="m265 166-27 13m34-7-44 23m57-15-18 12"></path>
+            <path d="M473 24v12m-6-6h12"></path>
+          </g>
+        </svg>

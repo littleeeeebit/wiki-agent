@@ -40,7 +40,7 @@ def test_redirected_appdata_cannot_split_the_account_vault_lock(tmp_path):
 sys.path.insert(0, sys.argv[1])
 from main import credential_store as store
 store._advapi = lambda: (None, None)
-store.LOCK_SECONDS = 0
+store.LOCK_SECONDS = int(sys.argv[2])
 try:
     with store.credentials():
         print('entered')
@@ -48,16 +48,17 @@ except OSError as error:
     assert '다른 요청' in str(error)
     print('blocked')
 """
-    def run(where):
-        result = subprocess.run([sys.executable, "-c", script, str(Path(__file__).parent)], capture_output=True,
-                                text=True, encoding="utf-8", timeout=30,
+    def run(where, *, wait=0):
+        result = subprocess.run([sys.executable, "-c", script, str(Path(__file__).parent), str(wait)], capture_output=True,
+                                text=True, encoding="utf-8", timeout=30 + wait,
                                 env={**os.environ, "LOCALAPPDATA": str(tmp_path / where)}, **background_options())
         assert result.returncode == 0, result.stderr
         return result.stdout.strip()
 
     with credential_store.credentials():   # holds only the lock; no native credential operation
         assert run("first") == run("second") == "blocked"
-    assert run("second") == "entered"
+    # Another worker can acquire the account lock between our release and the child's first attempt.
+    assert run("second", wait=credential_store.LOCK_SECONDS) == "entered"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Credential Manager is Windows only")

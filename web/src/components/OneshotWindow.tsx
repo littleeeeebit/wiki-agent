@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Plus, Rocket } from 'lucide-react'
+import { Moon, Plus, Rocket, Sun } from 'lucide-react'
 import { Btn } from '@/components/Modal'
 import { Body, Intake, api, useAct, type OneshotRun } from '@/components/Oneshot'
 import { ModelsList } from '@/components/OneshotModels'
@@ -113,12 +113,13 @@ export function OneshotIcon() {
   )
 }
 
-export function OneshotWindow() {
+export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onTheme: () => void }) {
   const { mode, run: key } = useRoute()
   const { specs, removed } = useSpecList()
   const [runs, setRuns] = useState<OneshotRun[]>([])
   const [told, setTold] = useState<{ key: string; now: Now } | null>(null)   // what the open pane last read
   const [held, setHeld] = useState('')   // the run shown when the window was last on screen
+  const [collapsed, setCollapsed] = useState(false)
   const [drawer, setDrawer] = useState(false)   // the list under 1100px, where it slides over the run
   const readRuns = useCallback(() => {
     // A failed read keeps the list it had, so the rows stay and the 3s re-read below keeps going.
@@ -216,20 +217,21 @@ export function OneshotWindow() {
   )
 
   return (
-    <div className="oneshot-shell relative grid h-dvh overflow-hidden bg-background text-foreground grid-cols-[17rem_minmax(0,1fr)]
+    <div data-ui-shell="oneshot" data-collapsed={collapsed} className="oneshot-shell relative grid h-dvh overflow-hidden bg-background text-foreground grid-cols-[17rem_minmax(0,1fr)]
       max-[1100px]:grid-cols-1 max-[1100px]:grid-rows-[auto_minmax(0,1fr)]">
       <div inert={drawer} className="flex items-center justify-between gap-2.5 border-b border-sidebar-border bg-sidebar px-4 py-2 min-[1100px]:hidden">
         <ModeSwitch mode="oneshot" count={need.length} className="flex-[0_1_14rem]" />
+        <button aria-label="새 실행" onClick={() => pick('new')}><Plus /></button>
         <Btn aria-expanded={drawer} aria-controls="oneshot-runs" onClick={() => setDrawer((o) => !o)}>실행 목록</Btn>
       </div>
       {drawer && <div aria-hidden className="absolute inset-0 z-20 bg-black/35 min-[1100px]:hidden" onClick={() => setDrawer(false)} />}
 
-      <aside id="oneshot-runs" className={cn('flex min-h-0 flex-col border-r border-sidebar-border bg-sidebar',
+      <aside data-ui-shell="rail" id="oneshot-runs" className={cn('flex min-h-0 flex-col border-r border-sidebar-border bg-sidebar',
         'max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:left-0 max-[1100px]:z-30 max-[1100px]:w-[min(20rem,88%)] max-[1100px]:shadow-[8px_0_32px_rgb(0_0_0/0.25)]',
         !drawer && 'max-[1100px]:hidden')}>
         <div className="flex shrink-0 flex-col gap-2.5 border-b border-sidebar-border p-3.5">
-          <span className="font-heading text-[16px] font-semibold">wiki-agent</span>
-          <ModeSwitch mode="oneshot" count={need.length} className="max-[1100px]:hidden" />
+          <button className="run-collapse" aria-expanded={!collapsed} onClick={() => drawer ? setDrawer(false) : setCollapsed(!collapsed)}>실행 목록</button>
+
           <button type="button" onClick={() => pick('new')} aria-current={picked === 'new' ? 'page' : undefined}
             className={cn('flex min-h-9 items-center gap-1.5 rounded-lg border border-dashed border-sidebar-border px-3 text-[13px] text-muted-foreground hover:bg-sidebar-accent',
               picked === 'new' && 'border-solid bg-card text-foreground')}>
@@ -249,9 +251,14 @@ export function OneshotWindow() {
             </details>
           )}
         </nav>
+        <button className="run-theme" onClick={onTheme} aria-label={theme === 'dark' ? '밝은 테마' : '어두운 테마'}>
+          {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+          {theme === 'dark' ? '밝은 테마' : '어두운 테마'}
+        </button>
       </aside>
 
       <main inert={drawer} className="flex min-h-0 min-w-0 flex-col">
+        <div className="run-header"><ModeSwitch mode="oneshot" count={need.length} /></div>
         {picked !== 'new' && (
           <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-6 gap-y-0.5 border-b border-border bg-card px-8 pt-4 pb-3.5
             max-[1500px]:px-7 max-[560px]:px-4">
@@ -357,7 +364,7 @@ function Start({ onStarted }: { onStarted: () => void }) {
     if (shown.current) follow(`run:${run.id}`)
   })
   return (
-    <div className="m-auto flex w-full max-w-[44rem] flex-col gap-5 px-6 py-10 max-[560px]:px-4">
+    <div className="launch-page flex w-full max-w-[44rem] flex-col gap-5 px-6 py-10 max-[560px]:px-4">
       <div className="flex flex-col gap-1">
         <h1 tabIndex={-1} className="font-heading text-[22px] font-semibold outline-none">새 실행</h1>
         <p className="text-pretty text-muted-foreground">만들고 싶은 것을 한두 문장으로 적으면, 18단계를 차례로 지나 풀 리퀘스트까지 간다.

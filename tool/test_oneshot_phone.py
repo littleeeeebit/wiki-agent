@@ -21,6 +21,7 @@ import android_owned
 import android_phone
 from main import oneshot_brief as brief, oneshot_build, oneshot_critique as critique, oneshot_device as device, \
     oneshot_phone as phone_round, oneshot_review as review, oneshot_spec
+from test_main import no_machine_settings  # noqa: F401 — isolate the spec store per test
 from test_oneshot_device import (DEVICE, PKG, Phone, android_build, clean_app, phone)  # noqa: F401 — fixtures
 from test_oneshot_front_build import git, o, spec, staged  # noqa: F401 — `staged` is a fixture
 from test_oneshot_spec import world  # noqa: F401 — the temporary worktree's fixture

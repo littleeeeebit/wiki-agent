@@ -174,6 +174,7 @@ def main():
         page = page_of(browser, errors, viewport={"width": 1280, "height": 960})
         page.goto(f"http://127.0.0.1:{port}/")
         # Maintenance says a oneshot run waits, on the switch to the oneshot window.
+        page.get_by_role("button", name="메뉴", exact=True).click()
         switch = page.get_by_role("tablist", name="창")
         expect(switch.get_by_role("tab", name="원샷").get_by_label("결정이 필요한 실행 4개")).to_be_visible()
         switch.get_by_role("tab", name="원샷").click()
@@ -576,6 +577,14 @@ def main():
         group["구현"].get_by_role("combobox", name="모델").click()
         page.get_by_role("option", name="Claude 기본").click()
         form.get_by_role("textbox").first.fill("가계부를 만들고 싶다")
+        page.set_viewport_size({"width": 375, "height": 812})
+        models_toggle = form.get_by_role("button", name="모델 설정", exact=True)
+        expect(group["명세"]).to_be_hidden()
+        models_toggle.click()
+        expect(group["명세"].get_by_role("combobox", name="추론 강도")).to_contain_text("high")
+        models_toggle.click()
+        expect(form.get_by_role("textbox").first).to_have_value("가계부를 만들고 싶다")
+        page.set_viewport_size({"width": 1280, "height": 960})
         # Nothing is preselected: the start waits for the owner's kind, and PC 앱 is shut on this (non-Windows) host.
         expect(form.get_by_role("button", name="시작", exact=True)).to_be_disabled()
         expect(form.get_by_role("checkbox", name="PC 앱")).to_be_disabled()
@@ -690,8 +699,11 @@ def tracking():
     leaves progress in English, and the switch set elsewhere is followed at once."""
     trees = {name: f"C:/fixture/{name}-worktrees/oneshot-initial" for name in ("a-run", "b-run", "c-run", "d-run", "e-run", "f-run", "g-run")}
     limits = {"attempts": 3, "refusals": 5, "critiques": 6}
-    look = lambda n, clean: {"look": n, "head": "c" * 40, "clean": clean, "findings": [] if clean else [
-        {"route": "/", "viewport": "phone", "state": "empty", "what": "글자가 잘린다", "severity": "high"}]}
+
+    def look(n, clean):
+        return {"look": n, "head": "c" * 40, "clean": clean, "findings": [] if clean else [
+            {"route": "/", "viewport": "phone", "state": "empty", "what": "글자가 잘린다", "severity": "high"}]}
+
     views = {
         "a-run": run("a-run", "build", working="build", waits=False),
         "b-run": run("b-run", "build", waits=False, stopped={"reason": "build", "detail": "검사가 세 번 실패했다"}),
@@ -793,7 +805,10 @@ def tracking():
         page = page_of(browser, errors, viewport={"width": 1600, "height": 960})
         page.goto(f"http://127.0.0.1:{port}/#oneshot")
         rail = page.get_by_role("navigation", name="원샷 실행")
-        pick = lambda name: rail.get_by_role("button").filter(has_text=name).click()
+
+        def pick(name):
+            rail.get_by_role("button").filter(has_text=name).click()
+
         trail, record = page.get_by_role("region", name="작업 기록"), page.get_by_role("complementary", name="기록")
 
         pick("a-run")

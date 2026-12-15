@@ -1,6 +1,8 @@
+import { Bell, Folder, MessageSquare, Monitor, RefreshCw, ShieldCheck, SlidersHorizontal, Smartphone } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Dispatch, ReactNode, SetStateAction } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
 import { Btn } from '@/components/Modal'
+import { Part, Row } from '@/components/SettingsParts'
 import { SetupPanel } from '@/components/Onboarding'
 import { DeepSearchRows } from '@/components/DeepSearchSettings'
 import { openPreferences, settingsChanged } from '@/lib/desktop'
@@ -156,13 +158,17 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
     </select>
   )
 
+  const icons = { accounts: Monitor, general: Bell, connection: Folder, jev: MessageSquare, review: ShieldCheck, mobile: Smartphone }
+  const sections = { accounts: '계정 및 PC 준비', general: '일반 및 알림', connection: '프로젝트 연결', jev: '질문 · Jev', review: '리뷰', mobile: '휴대폰 연결' }
   return (
-    <main className="preferences-window" aria-label="설정">
-      <header className="preferences-header"><div><h1>설정</h1><p>이 PC의 계정과 앱 동작을 관리한다.</p></div><Btn onClick={onClose}>닫기</Btn></header>
+    <main data-ui-shell="settings" className="preferences-window" aria-label="설정">
+      <header className="preferences-header"><div><h1><SlidersHorizontal size={20} />설정</h1></div><h2>{sections[section as keyof typeof sections]}</h2><Btn onClick={onClose}>닫기</Btn></header>
       <div className="preferences-body"><nav className="preferences-nav" aria-label="설정 분류">
-        {Object.entries({ accounts: '계정 및 PC 준비', general: '일반 및 알림', connection: '프로젝트 연결', jev: '질문 · Jev', review: '리뷰', mobile: '휴대폰 연결' }).filter(([id]) => !remote || id !== 'accounts').map(([id, label]) =>
-          <button key={id} aria-current={section === id ? 'page' : undefined} onClick={() => setSection(id)}>{label}</button>)}
-        {!remote && <button onClick={() => void openPreferences('updates').catch((e) => setFault(String(e)))}>앱 업데이트 ↗</button>}
+        {Object.entries(sections).filter(([id]) => !remote || id !== 'accounts').map(([id, label]) => {
+          const Icon = icons[id as keyof typeof icons]
+          return <button key={id} aria-current={section === id ? 'page' : undefined} onClick={() => setSection(id)}><Icon size={18} />{label}</button>
+        })}
+        {!remote && <button onClick={() => void openPreferences('updates').catch((e) => setFault(String(e)))}><RefreshCw size={18} />앱 업데이트 ↗</button>}
       </nav><div className="preferences-content">
         {!remote && <div hidden={section !== 'accounts'}><SetupPanel /></div>}
         <div hidden={section !== 'general'}>
@@ -244,7 +250,7 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
         </div>
         <div hidden={section !== 'jev'}><JevPart onEdited={setJevSave} /></div>
         <div hidden={section !== 'review'}>
-        <Part title="리뷰">
+        <Part title="리뷰 루프">
           {!loop ? <p className="text-faint">읽는 중…</p> : (<>
           <Row label="라운드 상한" note="넘으면 멈추고 [계속] 을 기다린다">
             <input type="number" min={1} max={50} value={rounds} className={`${field} w-20`}
@@ -294,27 +300,6 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       <footer className="preferences-footer"><span role="status">{edited ? '저장하지 않은 변경 사항이 있다' : '설정이 저장되어 있다 · 계정 작업은 즉시 적용된다'}</span>
         <Btn tone="primary" disabled={!edited || !!working} onClick={save}>{working === 'save' ? '저장하는 중…' : '변경 사항 저장'}</Btn></footer>
     </main>
-  )
-}
-
-function Part({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="settings-part">
-      <h2 className="font-heading text-[14px] font-semibold">{title}</h2>
-      {children}
-    </section>
-  )
-}
-
-function Row({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
-  return (
-    <label className="settings-row">
-      <span className="min-w-0">
-        <span className="block">{label}</span>
-        {note && <span className="block text-[12.5px] text-faint">{note}</span>}
-      </span>
-      <span className="shrink-0">{children}</span>
-    </label>
   )
 }
 

@@ -1,0 +1,125 @@
+<svg aria-hidden="true" class="sky" viewBox="0 0 560 264" xmlns="http://www.w3.org/2000/svg"><style>.sky .trace{stroke:#7fa9c9;fill:none;stroke-width:.9;opacity:.48}.sky .hair{stroke:#8a9099;fill:none;stroke-width:.8;opacity:.38}.sky .shine{fill:#eceae5}</style>
+            <defs>
+              <radialGradient id="halo">
+                <stop offset="0" stop-color="#7fa9c9" stop-opacity=".13"></stop>
+                <stop offset=".64" stop-color="#7fa9c9" stop-opacity=".045"></stop>
+                <stop offset="1" stop-color="#7fa9c9" stop-opacity="0"></stop>
+              </radialGradient>
+              <linearGradient id="planet" x1=".17" x2=".8" y1=".08" y2=".94">
+                <stop offset="0" stop-color="#eceae5"></stop>
+                <stop offset=".19" stop-color="#a9b8e8"></stop>
+                <stop offset=".43" stop-color="#7fa9c9"></stop>
+                <stop offset=".68" stop-color="#6b8ea3"></stop>
+                <stop offset="1" stop-color="#232830"></stop>
+              </linearGradient>
+              <radialGradient cx=".26" cy=".15" id="shade" r=".91">
+                <stop offset=".22" stop-color="#14161a" stop-opacity="0"></stop>
+                <stop offset=".65" stop-color="#14161a" stop-opacity=".14"></stop>
+                <stop offset="1" stop-color="#14161a" stop-opacity=".88"></stop>
+              </radialGradient>
+              <linearGradient id="ring" x1="0" x2="1">
+                <stop stop-color="#7fa9c9"></stop>
+                <stop offset=".39" stop-color="#eceae5"></stop>
+                <stop offset=".75" stop-color="#a9b8e8"></stop>
+                <stop offset="1" stop-color="#6b8ea3"></stop>
+              </linearGradient>
+              <linearGradient id="moon" x1="0" x2="1" y1="0" y2="1">
+                <stop stop-color="#eceae5"></stop><stop offset=".5" stop-color="#7fa9c9"></stop><stop offset="1" stop-color="#232830"></stop>
+              </linearGradient>
+              <clipPath id="sphere"><circle cx="325" cy="128" r="74"></circle></clipPath>
+              <pattern height="9" id="dots" patternUnits="userSpaceOnUse" width="9">
+                <circle cx="1" cy="1" fill="#14161a" opacity=".36" r=".65"></circle>
+              </pattern>
+              <path d="M0-7C.8-1.8 1.8-.8 7 0 1.8.8.8 1.8 0 7-.8 1.8-1.8.8-7 0-1.8-.8-.8-1.8 0-7Z" id="spark"></path>
+            </defs>
+            <ellipse cx="325" cy="132" fill="url(#halo)" rx="218" ry="129"></ellipse>
+            <g class="hair">
+              <path d="M13 220C116 174 175 85 319 56S511 74 553 108" stroke-dasharray="2 7"></path>
+              <path d="M71 239C144 233 201 209 263 167M432 76C469 46 505 37 540 39"></path>
+              <path d="M75 50 120 80 156 65 202 98" stroke-dasharray="3 4"></path>
+              <path d="M463 162 487 188 521 175 537 205"></path>
+              <ellipse cx="325" cy="128" rx="213" ry="87" stroke-dasharray="1 6" transform="rotate(-15 325 128)"></ellipse>
+              <ellipse cx="325" cy="128" opacity=".5" rx="187" ry="102" transform="rotate(21 325 128)"></ellipse>
+            </g>
+            <g class="trace">
+              <path d="M61 186 92 145 136 155 166 111 195 121"></path>
+              <path d="M432 53 465 35 487 55 516 41"></path>
+              <path d="M128 207C107 200 105 188 122 168M511 94c32 6 38 19 20 40" opacity=".65"></path>
+            </g>
+            <g fill="#1c1f25" stroke="#7fa9c9" stroke-width="1.25">
+              <circle cx="61" cy="186" r="2.8"></circle><circle cx="92" cy="145" r="3"></circle>
+              <circle cx="136" cy="155" r="3.5"></circle><circle cx="166" cy="111" r="2.6"></circle>
+              <circle cx="195" cy="121" r="2.4"></circle><circle cx="432" cy="53" r="2.4"></circle>
+              <circle cx="465" cy="35" r="3.3"></circle><circle cx="487" cy="55" r="2.6"></circle><circle cx="516" cy="41" r="2.1"></circle>
+            </g>
+            <g fill="#7fa9c9" opacity=".6">
+              <circle cx="22" cy="148" r="1.3"></circle><circle cx="53" cy="92" r="1.2"></circle>
+              <circle cx="79" cy="63" r="1.7"></circle><circle cx="116" cy="37" r="1"></circle>
+              <circle cx="113" cy="116" r="1.4"></circle><circle cx="144" cy="99" r="1"></circle>
+              <circle cx="168" cy="45" r="1.6"></circle><circle cx="213" cy="65" r="1.1"></circle>
+              <circle cx="184" cy="152" r="1.3"></circle><circle cx="148" cy="229" r="1.5"></circle>
+              <circle cx="213" cy="226" r="1.3"></circle><circle cx="278" cy="237" r="1.6"></circle>
+              <circle cx="319" cy="23" r="1.3"></circle><circle cx="379" cy="39" r="1.2"></circle>
+              <circle cx="414" cy="21" r="1.8"></circle><circle cx="462" cy="91" r="1.1"></circle>
+              <circle cx="517" cy="80" r="1.3"></circle><circle cx="543" cy="144" r="1.5"></circle>
+              <circle cx="489" cy="212" r="1.1"></circle><circle cx="419" cy="228" r="1.5"></circle>
+              <circle cx="382" cy="215" r="1"></circle><circle cx="340" cy="244" r="1.2"></circle>
+              <circle cx="460" cy="135" r="1.5"></circle><circle cx="34" cy="204" r="1.2"></circle>
+            </g>
+            <g class="shine">
+              <use href="#spark" transform="translate(125 92) scale(.64)"></use>
+              <use href="#spark" transform="translate(229 31) scale(.9)"></use>
+              <use href="#spark" transform="translate(417 64) scale(.62)"></use>
+              <use href="#spark" transform="translate(461 167) scale(.9)"></use>
+              <use href="#spark" transform="translate(265 223) scale(.53)"></use>
+              <use href="#spark" transform="translate(75 215) scale(.48)"></use>
+            </g>
+            <g fill="#7fa9c9">
+              <use href="#spark" transform="translate(167 182) scale(1.45)"></use>
+              <use href="#spark" transform="translate(505 119) scale(1.1)"></use>
+              <use href="#spark" transform="translate(377 19) scale(.55)"></use>
+              <use href="#spark" transform="translate(58 119) scale(.46)"></use>
+            </g>
+            <g fill="none" transform="rotate(-21 325 128)">
+              <ellipse cx="325" cy="128" opacity=".5" rx="151" ry="30" stroke="#7fa9c9" stroke-width=".9"></ellipse>
+              <ellipse cx="325" cy="128" opacity=".45" rx="136" ry="24" stroke="url(#ring)" stroke-width="6.5"></ellipse>
+              <ellipse cx="325" cy="128" opacity=".65" rx="126" ry="21" stroke="#a9b8e8" stroke-width="1.3"></ellipse>
+            </g>
+            <circle cx="325" cy="128" fill="url(#planet)" r="74"></circle>
+            <g clip-path="url(#sphere)">
+              <g fill="none" stroke-linecap="round" transform="rotate(-21 325 128)">
+                <path d="M243 67Q325 101 410 67" stroke="#eceae5" stroke-opacity=".44" stroke-width="5"></path>
+                <path d="M243 76Q316 109 413 75" stroke="#eceae5" stroke-opacity=".25" stroke-width="2"></path>
+                <path d="M241 82Q297 108 349 102T417 79" stroke="#6b8ea3" stroke-opacity=".53" stroke-width="6"></path>
+                <path d="M238 92Q306 120 372 104T417 93" stroke="#eceae5" stroke-opacity=".32" stroke-width="3"></path>
+                <path d="M238 98Q273 111 308 114C328 116 341 109 355 112T413 99" stroke="#eceae5" stroke-opacity=".16" stroke-width="7"></path>
+                <path d="M239 107Q271 121 314 122T411 106" stroke="#232830" stroke-opacity=".21" stroke-width="1.8"></path>
+                <path d="M237 114Q300 140 415 116" stroke="#a9b8e8" stroke-opacity=".55" stroke-width="8"></path>
+                <path d="M239 122Q316 149 414 124" stroke="#eceae5" stroke-opacity=".52" stroke-width="2"></path>
+                <path d="M241 129C296 144 316 136 358 140Q385 141 418 128" stroke="#eceae5" stroke-opacity=".22" stroke-width="4.3"></path>
+                <path d="M242 136Q325 163 415 134" stroke="#232830" stroke-opacity=".24" stroke-width="5"></path>
+                <path d="M235 144Q315 174 414 141" stroke="#7fa9c9" stroke-opacity=".65" stroke-width="3"></path>
+                <path d="M239 154Q325 181 415 151" stroke="#eceae5" stroke-opacity=".35" stroke-width="5"></path>
+                <path d="M239 164Q325 193 415 161" stroke="#232830" stroke-opacity=".24" stroke-width="9"></path>
+                <path d="M239 173Q325 204 415 171" stroke="#a9b8e8" stroke-opacity=".33" stroke-width="3"></path>
+              </g>
+              <circle cx="325" cy="128" fill="url(#dots)" opacity=".45" r="74"></circle>
+              <circle cx="325" cy="128" fill="url(#shade)" r="74"></circle>
+              <path d="M250 144A74 74 0 0 1 354 60" fill="none" opacity=".7" stroke="#eceae5" stroke-width="2.6"></path>
+            </g>
+            <circle cx="325" cy="128" fill="none" opacity=".45" r="74" stroke="#7fa9c9"></circle>
+            <g fill="none" stroke-linecap="round" transform="rotate(-21 325 128)">
+              <path d="M174 128a151 30 0 0 0 302 0" opacity=".8" stroke="#7fa9c9" stroke-width="1.1"></path>
+              <path d="M189 128a136 24 0 0 0 272 0" opacity=".35" stroke="#14161a" stroke-width="10"></path>
+              <path d="M189 128a136 24 0 0 0 272 0" stroke="url(#ring)" stroke-width="6.5"></path>
+              <path d="M199 128a126 21 0 0 0 252 0" stroke="#7fa9c9" stroke-width="1.7"></path>
+              <path d="M206 128a119 17 0 0 0 238 0" opacity=".7" stroke="#eceae5" stroke-width=".7"></path>
+            </g>
+            <circle cx="218" cy="74" fill="url(#moon)" r="12"></circle>
+            <path d="M208 80a12 12 0 0 1 17-16" fill="none" stroke="#eceae5" stroke-width=".8"></path>
+            <circle cx="435" cy="202" fill="url(#moon)" r="6"></circle>
+            <circle cx="145" cy="201" fill="#7fa9c9" r="2.7"></circle>
+            <g opacity=".6" stroke="#7fa9c9" stroke-width="1">
+              <path d="M195 198h12m-6-6v12M394 28h8m-4-4v8M519 174h8m-4-4v8"></path>
+            </g>
+          </svg>

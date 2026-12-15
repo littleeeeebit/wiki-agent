@@ -1,0 +1,171 @@
+<svg class="landscape" preserveAspectRatio="xMidYMid slice" viewBox="0 0 800 248" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="sky" x1="0" x2="0" y1="0" y2="1">
+                <stop stop-color="#14161a"></stop>
+                <stop offset=".37" stop-color="#232830"></stop>
+                <stop offset=".74" stop-color="#3a4049"></stop>
+                <stop offset="1" stop-color="#6b8ea3"></stop>
+              </linearGradient>
+              <radialGradient cx=".49" cy=".86" id="horizon" r=".72">
+                <stop stop-color="#a9b8e8" stop-opacity=".57"></stop>
+                <stop offset=".34" stop-color="#7fa9c9" stop-opacity=".27"></stop>
+                <stop offset=".78" stop-color="#232830" stop-opacity=".08"></stop>
+                <stop offset="1" stop-color="#14161a" stop-opacity="0"></stop>
+              </radialGradient>
+              <linearGradient id="water" x1="0" x2="0" y1="0" y2="1">
+                <stop stop-color="#6b8ea3"></stop>
+                <stop offset=".42" stop-color="#3a4049"></stop>
+                <stop offset="1" stop-color="#14161a"></stop>
+              </linearGradient>
+              <radialGradient cx=".28" cy=".15" id="planet" r=".88">
+                <stop stop-color="#eceae5"></stop>
+                <stop offset=".26" stop-color="#a9b8e8"></stop>
+                <stop offset=".56" stop-color="#7fa9c9"></stop>
+                <stop offset=".76" stop-color="#6b8ea3"></stop>
+                <stop offset="1" stop-color="#232830"></stop>
+              </radialGradient>
+              <radialGradient cx=".29" cy=".2" id="planetShade" r=".82">
+                <stop offset=".4" stop-color="#14161a" stop-opacity="0"></stop>
+                <stop offset=".77" stop-color="#14161a" stop-opacity=".15"></stop>
+                <stop offset="1" stop-color="#14161a" stop-opacity=".82"></stop>
+              </radialGradient>
+              <linearGradient id="ring" x1="0" x2="1" y1="0" y2=".5">
+                <stop stop-color="#6b8ea3"></stop>
+                <stop offset=".33" stop-color="#eceae5"></stop>
+                <stop offset=".56" stop-color="#a9b8e8"></stop>
+                <stop offset="1" stop-color="#7fa9c9"></stop>
+              </linearGradient>
+              <radialGradient cx=".25" cy=".22" id="smallMoon" r=".85">
+                <stop stop-color="#eceae5"></stop><stop offset=".53" stop-color="#7fa9c9"></stop><stop offset="1" stop-color="#232830"></stop>
+              </radialGradient>
+              <linearGradient id="ridge" x1="0" x2="0" y1="0" y2="1">
+                <stop stop-color="#5d7275"></stop><stop offset="1" stop-color="#232830"></stop>
+              </linearGradient>
+              <linearGradient id="slope" x1="0" x2="0" y1="0" y2="1">
+                <stop stop-color="#3a4049"></stop><stop offset="1" stop-color="#1c1f25"></stop>
+              </linearGradient>
+              <linearGradient id="shine" x1="0" x2="1" y1="0" y2="0">
+                <stop stop-color="#a9b8e8" stop-opacity="0"></stop><stop offset=".5" stop-color="#eceae5" stop-opacity=".63"></stop><stop offset="1" stop-color="#7fa9c9" stop-opacity="0"></stop>
+              </linearGradient>
+              <clipPath id="planetClip"><circle r="47"></circle></clipPath>
+              <pattern height="97" id="stars" patternUnits="userSpaceOnUse" width="179">
+                <g fill="#a9b8e8">
+                  <circle cx="16" cy="13" r=".74"></circle><circle cx="43" cy="35" r=".5"></circle><circle cx="72" cy="18" r=".8"></circle><circle cx="147" cy="35" r=".6"></circle>
+                  <circle cx="124" cy="8" r=".55"></circle><circle cx="36" cy="81" r=".7"></circle><circle cx="88" cy="56" r=".4"></circle><circle cx="97" cy="72" r=".78"></circle>
+                  <circle cx="158" cy="67" r=".7"></circle><circle cx="9" cy="65" r=".5"></circle><circle cx="165" cy="13" r=".8"></circle><circle cx="54" cy="64" r=".43"></circle>
+                </g>
+                <g fill="#eceae5">
+                  <circle cx="128" cy="61" r=".83"></circle><circle cx="65" cy="42" r=".55"></circle><circle cx="112" cy="28" r=".6"></circle><circle cx="25" cy="49" r=".5"></circle>
+                  <circle cx="73" cy="89" r=".73"></circle><circle cx="146" cy="89" r=".47"></circle><circle cx="172" cy="41" r=".7"></circle>
+                </g>
+              </pattern>
+              <path d="M0-7C.6-1.8 1.8-.6 7 0 1.8.6.6 1.8 0 7-.6 1.8-1.8.6-7 0-1.8-.6-.6-1.8 0-7Z" id="star"></path>
+              <path d="M0 0-2 8-1 7-5 14-3 13-7 22-4 20-9 29-5 27-11 38-6 35-12 47-5 44-14 56-7 53-15 63-2 60-2 68H2V60L15 63 7 53 14 56 5 44 12 47 6 35 11 38 5 27 9 29 4 20 7 22 3 13 5 14 1 7 2 8Z" id="pine"></path>
+              <g id="forest">
+                <use href="#pine" transform="translate(0 10) scale(.63)"></use>
+                <use href="#pine" transform="translate(10 2) scale(.79)"></use>
+                <use href="#pine" transform="translate(22 17) scale(.55)"></use>
+                <use href="#pine" transform="translate(31 9) scale(.69)"></use>
+                <use href="#pine" transform="translate(42 0) scale(.84)"></use>
+                <use href="#pine" transform="translate(57 15) scale(.57)"></use>
+                <use href="#pine" transform="translate(69 9) scale(.69)"></use>
+                <use href="#pine" transform="translate(78 21) scale(.51)"></use>
+                <use href="#pine" transform="translate(87 8) scale(.72)"></use>
+              </g>
+            </defs>
+            <path d="M0 0h800v195H0Z" fill="url(#sky)"></path>
+            <path d="M0 0h800v195H0Z" fill="url(#horizon)"></path>
+            <path d="M0 0h800v175H0Z" fill="url(#stars)" opacity=".74"></path>
+            <g fill="none" stroke="#7fa9c9" stroke-width=".65">
+              <path d="M21 114 76 91 109 48 154 66 184 36 217 52 267 23M579 51l31 14 36-29 36 10 32-24 44 29" opacity=".27"></path>
+              <path d="M43 145Q281-53 522 42T801 85M142 0Q441 203 766 21" opacity=".19" stroke-dasharray="2 5"></path>
+              <path d="M217 132C269 51 452-2 568 13S649 96 562 137" opacity=".16"></path>
+            </g>
+            <g fill="#232830" stroke="#7fa9c9" stroke-width="1">
+              <circle cx="76" cy="91" r="2.1"></circle><circle cx="109" cy="48" r="2.8"></circle><circle cx="154" cy="66" r="1.8"></circle>
+              <circle cx="184" cy="36" r="2.2"></circle><circle cx="217" cy="52" r="1.6"></circle><circle cx="267" cy="23" r="1.7"></circle>
+              <circle cx="610" cy="65" r="1.8"></circle><circle cx="646" cy="36" r="2.4"></circle><circle cx="682" cy="46" r="1.8"></circle>
+              <circle cx="714" cy="22" r="2.5"></circle><circle cx="758" cy="51" r="1.7"></circle>
+            </g>
+            <g fill="#eceae5">
+              <use href="#star" transform="translate(224 92) scale(.8)"></use>
+              <use href="#star" transform="translate(320 27) scale(.75)"></use>
+              <use href="#star" transform="translate(528 37) scale(.55)"></use>
+              <use href="#star" transform="translate(667 79) scale(.6)"></use>
+              <use href="#star" transform="translate(87 27) scale(.4)"></use>
+            </g>
+            <g fill="#7fa9c9">
+              <use href="#star" transform="translate(139 103) scale(.85)"></use>
+              <use href="#star" transform="translate(560 95) scale(1.1)"></use>
+              <use href="#star" transform="translate(289 79) scale(.55)"></use>
+              <use href="#star" transform="translate(737 83) scale(.8)"></use>
+            </g>
+            <circle cx="313" cy="60" fill="url(#smallMoon)" r="8.2"></circle>
+            <circle cx="501" cy="113" fill="url(#smallMoon)" r="4.3"></circle>
+            <g transform="translate(405 81) rotate(-19)">
+              <g fill="none" stroke="url(#ring)">
+                <ellipse opacity=".54" rx="101" ry="15.6" stroke-width=".9"></ellipse>
+                <ellipse opacity=".78" rx="94" ry="13" stroke-width="3.1"></ellipse>
+                <ellipse opacity=".53" rx="87" ry="10.6" stroke-width=".9"></ellipse>
+              </g>
+              <circle fill="url(#planet)" r="47" stroke="#7fa9c9" stroke-width=".7"></circle>
+              <g clip-path="url(#planetClip)" fill="none">
+                <path d="M-51-33Q-7-23 52-30" opacity=".42" stroke="#eceae5" stroke-width="3"></path>
+                <path d="M-51-27Q0-15 52-24" opacity=".57" stroke="#a9b8e8" stroke-width="3.8"></path>
+                <path d="M-51-20Q0-9 52-18" opacity=".63" stroke="#6b8ea3" stroke-width="2"></path>
+                <path d="M-53-15Q-7-4 51-13" opacity=".33" stroke="#eceae5" stroke-width="1.7"></path>
+                <path d="M-53-9Q-5 1 51-8" opacity=".85" stroke="#7fa9c9" stroke-width="4"></path>
+                <path d="M-53-4Q-5 6 51-3" opacity=".56" stroke="#a9b8e8" stroke-width="2"></path>
+                <path d="M-53 1Q-7 14 51 3" opacity=".45" stroke="#3a4049" stroke-width="3"></path>
+                <path d="M-51 7Q-7 19 51 10" opacity=".55" stroke="#eceae5" stroke-width="1.5"></path>
+                <path d="M-51 13Q0 26 51 16" opacity=".38" stroke="#a9b8e8" stroke-width="5"></path>
+                <path d="M-51 20Q-9 31 51 23M-51 27Q-10 37 51 30" opacity=".6" stroke="#6b8ea3" stroke-width="3"></path>
+                <path d="M-53 32Q0 43 53 35" opacity=".38" stroke="#7fa9c9" stroke-width="1.6"></path>
+                <circle fill="url(#planetShade)" r="47"></circle>
+              </g>
+              <path d="M-101 0A101 15.6 0 0 0 101 0" fill="none" opacity=".38" stroke="#14161a" stroke-width="5"></path>
+              <path d="M-101 0A101 15.6 0 0 0 101 0" fill="none" stroke="url(#ring)" stroke-width=".9"></path>
+              <path d="M-94 0A94 13 0 0 0 94 0" fill="none" stroke="url(#ring)" stroke-width="3.4"></path>
+              <path d="M-87 0A87 10.6 0 0 0 87 0" fill="none" opacity=".74" stroke="#eceae5" stroke-width=".9"></path>
+            </g>
+            <path d="M0 154 49 135 76 141 121 114 151 132 185 109 217 134 247 119 281 140 316 136 354 152 399 142 443 154 477 125 502 137 539 104 562 125 584 121 618 137 656 103 683 116 707 101 741 125 776 104 800 114V192H0Z" fill="#6b8ea3" opacity=".62"></path>
+            <path d="m121 114 30 18-17-5-7 2-5-7-13 8Zm64-5 32 25-25-10-7-6-12 7-9-1Zm62 10 34 21-17-4-13-9-7 7-18 1Zm230 6 25 12-13-3-11-4-10 7-7 1Zm62-21 23 21-15-5-7-9-5 8-8 3-13 5Zm117-1 27 13-20-5-8 6-6-2-21 11Z" fill="#a9b8e8" opacity=".48"></path>
+            <path d="M0 109 31 118 49 106 90 132 117 124 164 153 205 140 246 158 278 151 329 169 379 161 405 173 433 165 471 174 506 157 546 145 568 151 622 117 648 131 685 108 713 120 750 96 800 111V195H0Z" fill="url(#ridge)"></path>
+            <path d="m49 106 41 26-21-6-18-12-14 1Zm573 11 26 14-19-5-7-3-12 9-12 2Zm63-9 28 12-25-4-13 6-9-1Zm65-12 50 15-34-3-10-5-9 4-20 4Z" fill="#7fa9c9" opacity=".48"></path>
+            <path d="M0 120 48 144 79 137 110 150 144 146 207 169 245 165 291 177 362 184 417 180 481 183 522 174 569 155 606 162 647 140 697 143 737 127 800 111V196H0Z" fill="url(#slope)"></path>
+            <path d="M0 187H800V248H0Z" fill="url(#water)"></path>
+            <g fill="none" opacity=".62" stroke-linecap="round">
+              <path d="M270 191h240m-214 4h197m-142 5h96m-112 5h135m-132 6h80m-44 6h55m-61 7h85m-92 8h108" stroke="url(#shine)" stroke-width="1.4"></path>
+              <path d="M316 194h26m-10 9h38m64-5h35m-19 12h26m-105 3h28m35 8h24m-116 0h24m22 9h31m13 7h30" stroke="#7fa9c9" stroke-width=".8"></path>
+              <path d="M390 191h27m-25 5h17m-13 5h30m-42 6h40m-34 9h23m-18 9h25m-15 7h11" stroke="#eceae5" stroke-width=".8"></path>
+            </g>
+            <g fill="#1c1f25">
+              <use href="#forest" transform="translate(55 151) scale(.78)"></use>
+              <use href="#forest" transform="translate(112 160) scale(.64)"></use>
+              <use href="#forest" transform="translate(166 168) scale(.47)"></use>
+              <use href="#forest" transform="translate(205 174) scale(.35)"></use>
+              <use href="#forest" transform="translate(665 146) scale(.86)"></use>
+              <use href="#forest" transform="translate(619 156) scale(.68)"></use>
+              <use href="#forest" transform="translate(580 164) scale(.5)"></use>
+              <use href="#forest" transform="translate(539 173) scale(.34)"></use>
+              <path d="M0 178 135 179 214 184 277 190 328 193 269 196 256 199 194 197 169 202 0 209Zm800-14-97 6-64 13-62 2-86 9 65 4 36 3 66-4 81 10 61-1Z"></path>
+            </g>
+            <g fill="#14161a">
+              <use href="#pine" transform="translate(3 71) scale(2.15)"></use>
+              <use href="#pine" transform="translate(37 105) scale(1.68)"></use>
+              <use href="#pine" transform="translate(65 129) scale(1.38)"></use>
+              <use href="#pine" transform="translate(98 120) scale(1.45)"></use>
+              <use href="#pine" transform="translate(121 153) scale(1.03)"></use>
+              <use href="#forest" transform="translate(140 167) scale(.9)"></use>
+              <use href="#forest" transform="translate(210 184) scale(.58)"></use>
+              <use href="#pine" transform="translate(784 79) scale(2.1)"></use>
+              <use href="#pine" transform="translate(752 119) scale(1.52)"></use>
+              <use href="#pine" transform="translate(723 99) scale(1.78)"></use>
+              <use href="#pine" transform="translate(697 144) scale(1.16)"></use>
+              <use href="#pine" transform="translate(668 130) scale(1.35)"></use>
+              <use href="#forest" transform="translate(590 163) scale(1.05)"></use>
+              <use href="#forest" transform="translate(539 185) scale(.54)"></use>
+              <path d="M0 199 107 196 169 208 212 208 247 217 302 219 326 225 286 230 251 231 228 240 211 248H0Zm800-5-99 5-74 9-65 9-45 2-33 7 18 4 59 1 32 6 30 11h177Z"></path>
+            </g>
+            <path d="M0 241 60 226 126 234 168 224 237 239 267 248H0Zm800-9-49-3-56 7-38-4-71 16h214Z" fill="#1c1f25"></path>
+          </svg>

@@ -1,0 +1,10 @@
+created: 2026-12-15T05:14:14.728Z
+updated: 2026-12-15T05:14:14.729Z
+update_count: 1
+last_field: description
+kind: nested-class
+title: planning
+children: []
+parentPath:
+  - clients
+  - screen

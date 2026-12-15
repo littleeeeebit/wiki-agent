@@ -17,6 +17,18 @@ HEIGHT = (32, 2160)
 SIZE_RANGE = f"[{WIDTH[0]}..{WIDTH[1]}, {HEIGHT[0]}..{HEIGHT[1]}]"
 
 
+def _valid_size(size):
+    return (isinstance(size, list) and len(size) == 2 and all(type(v) is int for v in size)
+            and WIDTH[0] <= size[0] <= WIDTH[1] and HEIGHT[0] <= size[1] <= HEIGHT[1])
+
+
+def _valid_seed(seed):
+    # A drive-relative path or rooted path can escape the worktree when joined.
+    return isinstance(seed, str) and (not seed or (
+        seed.endswith(".json") and not PureWindowsPath(seed).anchor
+        and ".." not in PureWindowsPath(seed).parts and not re.search(r"\s", seed)))
+
+
 def _profile_backend(value: dict, field, errors: list[str]) -> dict:
     backend = value.get("backend")
     if backend is None or backend == {}:
@@ -65,8 +77,7 @@ def _profile_route(n: int, r, field, mock_lists: list, seen: set, errors: list[s
         errors.append(f"{prefix}`path` 와 `ready` 조합이 두 번 나온다")
     seen |= {name, (path, ready)}
     size = r.get("size")
-    if size is not None and not (isinstance(size, list) and len(size) == 2 and all(
-            type(v) is int for v in size) and WIDTH[0] <= size[0] <= WIDTH[1] and HEIGHT[0] <= size[1] <= HEIGHT[1]):
+    if size is not None and not _valid_size(size):
         errors.append(f"{prefix}`size` 는 {SIZE_RANGE} 범위의 정수 두 개다")
     return {"name": name, "path": path, **({"ready": ready} if ready else {}),
             **({"size": size} if size else {}), **_profile_mocks(r, mock_lists, errors, prefix)}
@@ -115,9 +126,7 @@ def profile_shape(value) -> dict:
         if parsed is not None:
             out.append(parsed)
     seed = value.get("seed") or ""
-    if not isinstance(seed, str) or seed and (not seed.endswith(".json") or PureWindowsPath(seed).anchor
-                                              or ".." in PureWindowsPath(seed).parts or re.search(r"\s", seed)):
-        # `\x.json` and `C:x.json` are not absolute to `Path`, yet each leaves the worktree once joined to it
+    if not _valid_seed(seed):
         errors.append("`seed` 는 저장소 안의 `.json` 파일 경로이거나 비어 있다")
     try:
         size = ui_mocks.byte_count(mock_lists)

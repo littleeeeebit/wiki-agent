@@ -2,11 +2,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { Btn, Modal } from '@/components/Modal'
 import * as api from '@/lib/api'
 import type { ConnectPlan, Hub, PowerShellStatus, Project } from '@/lib/api'
-import { go } from '@/lib/mode'
+import { ProjectActions } from '@/components/ProjectActions'
 import { PowerShell } from '@/components/PowerShell'
 import { ReleaseButton } from '@/components/ReleaseCard'
 import { HubMove, Rewire } from '@/components/Rewire'
-import { remote } from '@/lib/mobile'
 import { cn } from '@/lib/utils'
 
 const DOT: Record<Project['state'], string> = { '연결 완료': 'bg-primary', 일부: 'bg-wait' }
@@ -22,9 +21,6 @@ export function Projects({ current, options }: { current: string; options: api.O
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState('')
   const [asking, setAsking] = useState<{ name: string; plan: ConnectPlan } | null>(null)
-  // Where no OS dialog opens here — a phone, a Python without Tk — the path is typed.
-  const [typing, setTyping] = useState(remote)
-  const [typed, setTyped] = useState('')
   const [powershell, setPowerShell] = useState<PowerShellStatus>()
   const [hub, setHub] = useState<Hub>()
 
@@ -66,16 +62,6 @@ export function Projects({ current, options }: { current: string; options: api.O
     else setAsking({ name, plan })
   }
   const begin = (name: string) => act(name, () => start(name))
-  const find = () => act('folder', async () => {
-    const path = await api.browseFolder()
-    if (path === null) setTyping(true)
-    else if (path) await start((await api.addFolder(path)).name)
-  })
-  const addTyped = () => act('folder', async () => {
-    await start((await api.addFolder(typed.trim())).name)
-    setTyped('')
-  })
-
   const confirm = (survey: boolean) => {
     if (!asking) return
     const { name, plan } = asking
@@ -87,26 +73,12 @@ export function Projects({ current, options }: { current: string; options: api.O
 
   return (
     <section aria-label="모든 프로젝트" className="flex h-full min-h-0 flex-col">
+      <h2>프로젝트 · 연결</h2>
       <div className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-card px-5 font-mono text-[10.5px] text-faint">
         <span>연결 완료 {count('연결 완료')}</span>
         <span>일부 {count('일부')}</span>
-        <Rewire working={working} disabled={!!working || rows.length === 0} act={act} />
-        {typing ? (
-          <form className="flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void addTyped() }}>
-            <input aria-label="연결할 저장소 폴더 경로" placeholder="저장소 폴더 경로" value={typed}
-              onChange={(e) => setTyped(e.target.value)}
-              className="h-7 w-64 rounded-md border border-input bg-background px-2 font-mono text-[12px] text-foreground" />
-            <Btn type="submit" disabled={!!working || !typed.trim()}>{working === 'folder' ? '연결하는 중…' : '연결'}</Btn>
-          </form>
-        ) : (
-          <Btn className="font-sans" disabled={!!working} onClick={() => void find()}
-            title="이 컴퓨터의 폴더 창에서 연결할 Git 저장소를 고른다">
-            {working === 'folder' ? '폴더 고르는 중…' : '폴더 찾기'}
-          </Btn>
-        )}
-        <Btn className="font-sans" disabled={!!working} onClick={() => go('oneshot', 'new')}
-          title="원샷 창에서 빈 폴더와 만들고 싶은 것 한두 문장으로 새 저장소를 시작한다">새 프로젝트</Btn>
       </div>
+      <ProjectActions working={working} act={act} start={start} />
       <PowerShell status={powershell} read={read} disabled={!!working} />
       {hub && hub.branch !== 'main' && (
         <div role="status" className="border-b border-wait/30 bg-wait/10 px-5 py-2 text-[12.5px]">
@@ -119,6 +91,9 @@ export function Projects({ current, options }: { current: string; options: api.O
           {fault}
         </div>
       )}
+      <div className="flex items-center justify-between"><h3>모든 프로젝트</h3>
+        <Rewire working={working} disabled={!!working || rows.length === 0} act={act} />
+      </div>
       <ul className="projects-list min-h-0 flex-1 divide-y divide-border overflow-y-auto">
         {rows.map((r) => (
           <li key={r.id} className={cn('px-5 py-3 text-[12.5px]', r.id === current && 'bg-secondary/40')}>

@@ -2,11 +2,13 @@
 
 from contextlib import contextmanager
 import asyncio
+import json
 import socket
 import threading
 import time
 
 import uvicorn
+from playwright.sync_api import expect
 from fastapi.responses import StreamingResponse
 
 
@@ -106,3 +108,37 @@ def fixture(path, method):
         return StreamingResponse(iter([b'data: {"kind":"done","text":"Synthetic sent reply.","seq":0}\n\n']),
                                  media_type="text/event-stream")
     return {}
+
+
+def prepare_plan(page, form):
+    """A filled plan becomes submittable only after all three roles have models."""
+    for field in form.get_by_role("spinbutton").all():
+        field.fill("3")
+    start = form.get_by_role("button", name="계획 시작 ▸")
+    models = form.get_by_role("combobox", name="모델")
+    expect(models).to_have_count(3)
+    for model in models.all():
+        expect(start).to_be_disabled()
+        model.click()
+        page.get_by_role("option", name="Claude 기본", exact=True).click()
+    expect(start).to_be_enabled()
+    return start
+
+
+def pair_fixture(page):
+    page.route("**/api/mobile/status", lambda route: route.fulfill(
+        json={"local": False, "paired": True}))
+
+    def bridge(ws):
+        def answer(message):
+            request = json.loads(message)
+            path = request["url"].removeprefix("/api/").split("?")[0]
+            stream = path.endswith("events") or path.startswith("say/")
+            ws.send(json.dumps({"status": 200, "headers": [["content-type",
+                "text/event-stream" if stream else "application/json"]]}))
+            ws.send(b"data: null\n\n" if stream else json.dumps(fixture(path, request["method"])).encode())
+            if not path.endswith("events"):
+                ws.close(code=1000)
+        ws.on_message(answer)
+
+    page.route_web_socket("**/api/mobile/request", bridge)

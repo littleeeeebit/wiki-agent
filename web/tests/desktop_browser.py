@@ -17,6 +17,35 @@ from mobile_browser import ROOT, fixture
 from browser_fixture import start
 
 
+def check_destinations(page, rail):
+    for label in ("계획", "지도", "앱 구조", "프로젝트 · 연결", "스위트"):
+        link = rail.locator(".destinations").get_by_label(label, exact=True)
+        link.click()
+        for tab in ("작업", "에이전트", "리뷰"):
+            page.get_by_role("tab", name=tab, exact=True).click()
+            assert not page.locator(".conversation-pane").is_visible()
+            assert not rail.locator('.destinations').locator('[aria-current="page"], [aria-selected=true]').count()
+            link.click()
+            assert link.get_attribute("aria-current") == "page"
+            assert page.locator(".conversation-pane").is_visible()
+
+    last = page.locator(".run-table > li").last
+    last.locator("summary").click()
+    detail = last.locator(".run-detail")
+    detail.wait_for()
+    assert last.evaluate("e => e.parentElement.scrollTop > innerHeight")
+    assert detail.evaluate("""e => {
+        const box = e.getBoundingClientRect(), row = e.closest('li').getBoundingClientRect()
+        return box.top >= 0 && box.bottom <= innerHeight && box.left >= row.right &&
+          e.scrollHeight > e.clientHeight && document.elementFromPoint(box.x + 10, box.y + 10) === e
+    }""")
+    detail.evaluate("e => e.scrollTop = e.scrollHeight")
+    assert detail.evaluate("e => e.scrollTop > 0")
+    last.locator("summary").first.click()
+    assert not detail.is_visible()
+    page.get_by_role("tab", name="대화", exact=True).click()
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     (ROOT / "artifacts").mkdir(exist_ok=True)
@@ -25,6 +54,10 @@ def main():
     @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
     async def api(path: str, request: Request):
         data = {"local": True} if path == "mobile/status" else fixture(path, request.method)
+        if path == "suite":
+            return {"repo": "fixture", "history_limit": 100, "rows": [
+                {"id": str(i), "kind": "query", "target": f"Run {i}", "status": "completed",
+                 "steps": [], "text": "Result " * 1200} for i in range(100)]}
         if path == "channels":
             data.insert(1, {**data[0], "id": "refactor", "label": "리팩터링"})
         if path.startswith("providers/") and path != "providers/usage":
@@ -40,13 +73,37 @@ def main():
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            page = browser.new_page()
+            page = browser.new_page(color_scheme="light", viewport={"width": 1920, "height": 1080})
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.route("https://fonts.googleapis.com/**", lambda route: route.abort())
             page.route("https://fonts.gstatic.com/**", lambda route: route.abort())
 
             page.goto(f"http://127.0.0.1:{sock.getsockname()[1]}")
+            rail = page.locator(".app-shell > aside")
+            rail.wait_for()
+            assert page.locator("html").evaluate("e => e.classList.contains('dark')")
+            draft = page.locator(".conversation-pane textarea").first
+            draft.fill("Unsent workspace question")
+            for label in ("계획", "지도"):
+                rail.get_by_role("tab", name=label, exact=True).click()
+                assert rail.bounding_box()["width"] == 268
+                if label == "계획":
+                    plan = page.get_by_role("region", name="계획 세우기")
+                    plan.get_by_label("목표").fill("Review the workspace")
+                    assert plan.get_by_role("button", name="계획 시작 ▸").is_disabled()
+                    plan.get_by_role("button", name="취소").click()
+                else:
+                    page.get_by_role("tab", name="대화", exact=True).click()
+                assert draft.input_value() == "Unsent workspace question"
+            check_destinations(page, rail)
+            rail.get_by_role("button", name="작업 목록 접기").click()
+            assert rail.bounding_box()["width"] < 268
+            rail.get_by_role("button", name="작업 목록 펼치기").click()
+            rail.get_by_role("button", name="밝은 테마").click()
+            page.wait_for_function("localStorage.theme === 'light'")
+            page.reload()
+            rail.get_by_role("button", name="어두운 테마").click()
             page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
             page.get_by_text("Synthetic task reply.", exact=True).wait_for()
             for width, height in ((1280, 800), (1440, 900), (1680, 1050), (1920, 1200), (2560, 1600),

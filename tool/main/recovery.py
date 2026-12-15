@@ -399,7 +399,7 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
             return False
         except Cancelled:
             return False
-        chat = ChatSession(path, tools=TOOLS, system=PROMPT, model=chosen.get("model") or None,
+        chat = ChatSession(path, tools=TOOLS, system=PROMPT, model=chosen["model"],
                            effort=chosen.get("effort") or None)
         active.update(inflight=True, researcher=chosen, researcher_source=source, research_cell=chat.id)
         charge(lp, key, s, calls=s["spent"]["calls"] + 1)

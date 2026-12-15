@@ -1,0 +1,21 @@
+<svg id="art-preserve" viewBox="0 0 100 96" xmlns="http://www.w3.org/2000/svg">
+    <g fill="none" stroke="#7fa9c9" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.1">
+      <path d="M12 25v43M50 9v75M88 25v43M50 42v43" opacity=".35" stroke-dasharray="2 4"></path>
+      <path d="m12 63 38-19 38 19-38 20z" fill="#7fa9c9" fill-opacity=".11"></path>
+      <path d="m12 63 38 20 38-20v5L50 88 12 68z" fill="#7fa9c9" fill-opacity=".14"></path>
+      <path d="M50 83v5M23 58l38 20M36 51l38 20M24 69l38-19M37 76l38-19" opacity=".5"></path>
+      <path d="m12 46 38-19 38 19-38 20z" fill="#1c1f25"></path>
+      <path d="m12 46 38-19 38 19-38 20z" fill="#7fa9c9" fill-opacity=".17"></path>
+      <path d="m12 46 38 20 38-20v5L50 71 12 51z" fill="#7fa9c9" fill-opacity=".32"></path>
+      <path d="M50 66v5M31 36l38 20M31 56l38-20" opacity=".8"></path>
+      <path d="m12 29 38-19 38 19-38 20z" fill="#232830"></path>
+      <path d="m12 29 38-19 38 19-38 20z" fill="#7fa9c9" fill-opacity=".28"></path>
+      <path d="m12 29 38 20 38-20v5L50 54 12 34z" fill="#7fa9c9" fill-opacity=".43"></path>
+      <path d="M50 49v5M31 20l38 19M31 39l38-19"></path>
+      <path d="m35 18 15-8 16 8-16 8z" fill="#a9b8e8" fill-opacity=".72" stroke="#a9b8e8"></path>
+      <path d="m16 29 15-7 15 7-15 8zm38 0 15-7 15 7-15 8z" fill="#7fa9c9" fill-opacity=".22" stroke="none"></path>
+      <circle cx="12" cy="29" fill="#eceae5" r="2"></circle>
+      <circle cx="88" cy="29" fill="#eceae5" r="2"></circle>
+      <circle cx="50" cy="49" fill="#eceae5" r="2"></circle>
+    </g>
+  </svg>

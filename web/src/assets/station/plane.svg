@@ -1,0 +1,69 @@
+<svg aria-hidden="true" class="plate-art" viewBox="0 0 360 190" xmlns="http://www.w3.org/2000/svg"><style>.plate-art .fine{fill:none;stroke:#7fa9c9;stroke-width:.9;stroke-linecap:round;stroke-linejoin:round}.plate-art .spark{color:#eceae5}.plate-art .guide{stroke:#7fa9c9;fill:none;opacity:.3;stroke-width:.85}.plate-art .starfield{fill:#7fa9c9}</style><defs><symbol id="i-star" viewBox="0 0 20 20"><path d="M10 0Q10.6 9.4 20 10 10.6 10.6 10 20 9.4 10.6 0 10 9.4 9.4 10 0Z" fill="#7fa9c9"></path></symbol><radialGradient cx=".27" cy=".19" id="satellite" r=".85">
+    <stop stop-color="#eceae5"></stop><stop offset=".46" stop-color="#7fa9c9"></stop><stop offset="1" stop-color="#232830"></stop>
+  </radialGradient><linearGradient id="wing-top" x1=".2" x2=".8" y1="0" y2="1">
+    <stop stop-color="#eceae5"></stop><stop offset=".42" stop-color="#a9b8e8"></stop><stop offset="1" stop-color="#6b8ea3"></stop>
+  </linearGradient><pattern height="5" id="stipple" patternUnits="userSpaceOnUse" width="5">
+    <circle cx="1" cy="1" fill="#eceae5" opacity=".4" r=".5"></circle>
+  </pattern><linearGradient id="wing-fold" x1="0" x2="1" y1=".9" y2="0">
+    <stop stop-color="#232830"></stop><stop offset=".5" stop-color="#6b8ea3"></stop><stop offset="1" stop-color="#a9b8e8"></stop>
+  </linearGradient><pattern height="4.5" id="engrave" patternTransform="rotate(24)" patternUnits="userSpaceOnUse" width="4.5">
+    <path d="M0 0v4.5" opacity=".48" stroke="#14161a" stroke-width=".7"></path>
+  </pattern><linearGradient id="wing-side" x1="0" x2=".95" y1=".05" y2=".9">
+    <stop stop-color="#7fa9c9"></stop><stop offset=".52" stop-color="#a9b8e8"></stop><stop offset="1" stop-color="#5d7275"></stop>
+  </linearGradient></defs>
+              <g class="guide">
+                <ellipse cx="181" cy="95" rx="139" ry="54" transform="rotate(-19 181 95)"></ellipse>
+                <ellipse cx="181" cy="95" rx="119" ry="71" stroke-dasharray="1 5" transform="rotate(20 181 95)"></ellipse>
+                <circle cx="181" cy="95" opacity=".5" r="78"></circle>
+                <path d="M20 66 53 45 84 57 109 30 141 40M262 147l21-28 25 5 23-26"></path>
+                <path d="M181 9v9m0 154v9M70 95h10m200 0h10"></path>
+                <path d="M12 159Q97 171 163 114T346 38" stroke-dasharray="3 6"></path>
+              </g>
+              <g class="fine" opacity=".85">
+                <circle cx="20" cy="66" r="2.1"></circle><circle cx="53" cy="45" r="3"></circle><circle cx="84" cy="57" r="2.4"></circle>
+                <circle cx="109" cy="30" r="2"></circle><circle cx="141" cy="40" r="2.8"></circle>
+                <circle cx="262" cy="147" r="2.6"></circle><circle cx="283" cy="119" r="3"></circle>
+                <circle cx="308" cy="124" r="2.3"></circle><circle cx="331" cy="98" r="2.6"></circle>
+                <path d="M59 94h9m-4.5-4.5v9m217-51h9m-4.5-4.5v9M219 160h8m-4-4v8"></path>
+              </g>
+              <g class="starfield">
+                <circle cx="22" cy="116" r="1.1"></circle><circle cx="39" cy="86" r="1.7"></circle><circle cx="120" cy="15" r="1.3"></circle>
+                <circle cx="72" cy="29" r="1"></circle><circle cx="102" cy="85" r="1.4"></circle><circle cx="242" cy="17" r="1"></circle>
+                <circle cx="192" cy="25" r="1.5"></circle><circle cx="293" cy="78" r="1.8"></circle><circle cx="325" cy="51" r="1.1"></circle>
+                <circle cx="342" cy="143" r="1.6"></circle><circle cx="283" cy="157" r="1.3"></circle><circle cx="124" cy="166" r="1"></circle>
+                <circle cx="174" cy="174" r="1.6"></circle><circle cx="48" cy="148" r="1.2"></circle>
+              </g>
+              <use class="spark" height="10" href="#i-star" width="10" x="85" y="72"></use>
+              <use class="sky" height="14" href="#i-star" width="14" x="155" y="18"></use>
+              <use class="spark" height="10" href="#i-star" width="10" x="263" y="25"></use>
+              <use class="sky" height="17" href="#i-star" width="17" x="303" y="86"></use>
+              <use class="spark" height="9" href="#i-star" width="9" x="126" y="144"></use>
+              <circle cx="75" cy="120" fill="url(#satellite)" r="9.3"></circle>
+              <g fill="none" stroke="#7fa9c9" stroke-width=".85" transform="rotate(-24 75 120)">
+                <path d="M67 117Q55 118 58 122T76 124Q97 124 92 119Q90 117 83 117"></path>
+              </g>
+              <g fill="none" stroke-linecap="round">
+                <path d="M26 155Q62 168 96 150Q119 138 105 129Q91 121 89 137Q88 155 121 148Q138 145 162 123" stroke="#7fa9c9" stroke-dasharray="3 5" stroke-width="1.3"></path>
+                <path d="M116 132 147 114m-41 9 20-11m-7 24 22-12" opacity=".72" stroke="#a9b8e8" stroke-width="1.4"></path>
+                <path d="M135 121 151 111m-46 1 10-6" opacity=".56" stroke="#eceae5"></path>
+              </g>
+              <g stroke-linecap="round" stroke-linejoin="round">
+                <path d="M100 90 261 34 211 150 163 113 153 141 142 103Z" fill="#14161a" opacity=".22" transform="translate(0 6)"></path>
+                <path d="M98 87 262 30 146 104Z" fill="url(#wing-top)" stroke="#a9b8e8" stroke-width="1.4"></path>
+                <path d="M98 87 262 30 146 104Z" fill="url(#stipple)" opacity=".7"></path>
+                <path d="M146 104 262 30 154 139Z" fill="url(#wing-fold)" stroke="#7fa9c9" stroke-width="1.3"></path>
+                <path d="M154 139 165 111 262 30Z" fill="#3a4049" stroke="#6b8ea3" stroke-width="1"></path>
+                <path d="M154 139 165 111 262 30Z" fill="url(#engrave)" opacity=".75"></path>
+                <path d="M154 139 183 122 165 111Z" fill="#6b8ea3" stroke="#7fa9c9" stroke-width="1.1"></path>
+                <path d="M165 111 262 30 213 149Z" fill="url(#wing-side)" stroke="#a9b8e8" stroke-width="1.4"></path>
+                <path d="M165 111 262 30 213 149Z" fill="url(#engrave)" opacity=".36"></path>
+                <path d="M101 87 260 31 146 104M166 111l94-79-48 116" fill="none" opacity=".78" stroke="#eceae5" stroke-width="1.1"></path>
+                <path d="M111 87 229 45M174 111l72-63M211 141l38-91" fill="none" opacity=".48" stroke="#eceae5" stroke-width=".9"></path>
+                <path d="m186 114 21 16m-16-21 18 14m-13-18 15 11" fill="none" opacity=".53" stroke="#3a4049" stroke-width="1.1"></path>
+                <path d="m145 105 9 33 10-27" fill="none" stroke="#a9b8e8" stroke-width=".9"></path>
+                <path d="m153 135 3-17 26-26" fill="none" opacity=".45" stroke="#eceae5" stroke-width="1"></path>
+              </g>
+              <path class="fine" d="M50 132Q116 190 232 150T322 62" opacity=".48"></path>
+              <circle cx="239" cy="147" fill="url(#satellite)" r="4.2"></circle>
+              <use class="sky" height="12" href="#i-star" width="12" x="246" y="78"></use>
+            </svg>
