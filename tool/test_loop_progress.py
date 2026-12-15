@@ -244,9 +244,10 @@ def test_quota_pauses_once_and_resume_switches_the_pending_repair_worker(world):
 
     with patch.object(Worker, "say", exhausted):
         stopped = looped(spec["id"])
-    assert stopped["stopped"]["reason"] == loop.Why.QUOTA.value
+    assert stopped["stopped"]["reason"] == loop.Why.QUOTA.value, stopped["stopped"]
     assert sum(len(w.heard) for w in Worker.made) == 1
     assert Worker.made[0].model == spec["cell"]["model"]
+    assert Worker.made[0].local_reads
     chosen = {"model": "codex:gpt-6.3-astra", "effort": "high", "fast": True}
     Worker.replies = [ASK]   # Pause on the new worker's first turn, before a second review.
     client().post(f"/api/specs/{spec['id']}/resume", json={"born": specs.born(stopped), "cell": chosen}).raise_for_status()
@@ -254,6 +255,7 @@ def test_quota_pauses_once_and_resume_switches_the_pending_repair_worker(world):
     resumed = specs.load("proj", spec["id"])
     assert resumed["stopped"]["reason"] == loop.Why.ASKED.value and resumed["cell"] == chosen
     assert Worker.made[-1].model == chosen["model"] and finding in Worker.made[-1].heard[-1]
+    assert not Worker.made[-1].local_reads
     assert len(Reviewer.made) == 1 and Reviewer.made[0].model == "codex:test"
 
 

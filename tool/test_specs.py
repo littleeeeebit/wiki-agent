@@ -204,7 +204,8 @@ class Worker:
     summaries: list = []
     made: list = []
 
-    def __init__(self, path, model="", effort="", write=False, system="", bypass=False, read_roots=()):
+    def __init__(self, path, model="", effort="", write=False, system="", bypass=False, read_roots=(), local_reads=False):
+        self.local_reads = local_reads
         self.read_roots = read_roots
         self.path, self.system, self.model, self.effort = Path(path), system, model or None, effort or None   # as `ChatSession` keeps them
         self.id, self.session_id, self.alive, self.parent_id = uuid.uuid4().hex, None, True, None
