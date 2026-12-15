@@ -146,6 +146,22 @@ def config(cid: str, name: str | None = None) -> dict:
     return _config[key]
 
 
+def _codex_pick(model: str, effort: str, default: str, default_effort: str, explicit: bool) -> tuple[str, str]:
+    try:
+        listed = channels.codex_models()
+    except Exception as exc:
+        raise HTTPException(503, "Codex 모델 목록을 확인할 수 없습니다. 설치 명령을 다시 실행하세요.") from exc
+    selected = next((m for m in listed if m["id"] == model), None)
+    if selected is None and explicit:   # a list that answered without the pick: it is gone, not unreachable
+        model, effort = default, default_effort
+        selected = next((m for m in listed if m["id"] == model), None) if model.startswith("codex:") else {}
+    if selected is None:
+        raise HTTPException(503, "기본 Codex 모델을 확인할 수 없습니다. 설치 명령을 다시 실행하세요.")
+    if selected and effort not in {e["id"] for e in selected["efforts"]}:
+        effort = selected["default_effort"]
+    return model, effort
+
+
 def picked(name: str, cid: str, pick: dict | None = None) -> dict:
     """Resolve a focus pick, dropping delisted Codex models but surfacing lookup failures."""
     channel = channels.get(cid)
@@ -163,18 +179,7 @@ def picked(name: str, cid: str, pick: dict | None = None) -> dict:
         model = default if not default.startswith("agy:") or default in ids else (ids[0] if ids else "")
         effort = "" if model.startswith("agy:") else channel.effort
     if model.startswith("codex:"):
-        try:
-            listed = channels.codex_models()
-        except Exception as exc:
-            raise HTTPException(503, "Codex 모델 목록을 확인할 수 없습니다. 설치 명령을 다시 실행하세요.") from exc
-        selected = next((m for m in listed if m["id"] == model), None)
-        if selected is None and pick:   # a list that answered without the pick: it is gone, not unreachable
-            model, effort = default, channel.effort
-            selected = next((m for m in listed if m["id"] == model), None) if model.startswith("codex:") else {}
-        if selected is None:
-            raise HTTPException(503, "기본 Codex 모델을 확인할 수 없습니다. 설치 명령을 다시 실행하세요.")
-        if selected and effort not in {e["id"] for e in selected["efforts"]}:
-            effort = selected["default_effort"]
+        model, effort = _codex_pick(model, effort, default, channel.effort, bool(pick))
     return {"model": model, "effort": effort}
 
 
@@ -196,6 +201,33 @@ def chosen(name: str, cid: str = "", pick: dict | None = None) -> dict:
         temporary.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
         temporary.replace(file)
     return saved
+
+
+NO_MODEL = "작업 모델을 먼저 선택하세요 — 빈 모델로는 실행하지 않는다"
+
+
+def work_model(name: str, choice: dict | None = None) -> dict:
+    with _lock:
+        return chosen(name, "_worker", choice).get("_worker") or {}
+
+
+def checked_cell(cell: dict) -> dict:
+    if not isinstance(cell, dict) or not isinstance(cell.get("model"), str) or not cell["model"].strip():
+        raise HTTPException(400, NO_MODEL)
+    if not isinstance(cell.get("effort", ""), str):
+        raise HTTPException(400, "추론 강도를 확인하세요")
+    role = channels.runnable("구현", channels.Role.model_validate(cell))
+    fast = cell.get("fast", False)
+    if not isinstance(fast, bool):
+        raise HTTPException(400, "FAST 설정을 확인하세요")
+    return {**role.model_dump(), "fast": fast}
+
+
+def remember_model(repo: Path, cell: dict) -> None:
+    try:
+        work_model(repo.name, cell)
+    except OSError as exc:  # The turn already owns its hold.
+        errorlog.record("work-model", exc, repo=repo.name)
 
 
 def refactor_mode(name: str, mode: str = "", generation: int = 0, survey: dict | None = None) -> dict:

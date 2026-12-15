@@ -230,12 +230,12 @@ def held(kept: dict) -> str:
             + "\n".join(f"- {label}: {', '.join(must[kind]) or '(none)'}" for kind, label in ui_improve.KINDS.items()))
 
 
-def held_each(kept: dict, run: dict, screens: list[dict]) -> str:
-    """What a builder is held to: the screens' actions with their marks, or in a run from before the marks, `held`
-    for each picked screen, by name: `{screen: its kept record}`."""
+def held_each(kept: dict, run: dict, screens: list[dict], *, adoption: bool = False) -> str:
+    """Render the action contract for a builder or for adoption, falling back to kept records for older runs."""
 
     if "marks" in run["candidates"]:
-        return ui_actions.marked_text(screens, run["candidates"]["marks"])
+        render = ui_actions.adopted_contract_text if adoption else ui_actions.marked_text
+        return render(screens, run["candidates"]["marks"])
     if len(kept) == 1:
         return held(next(iter(kept.values())))
     return "\n\n".join(f"On `{name}`: " + held(record) for name, record in kept.items())

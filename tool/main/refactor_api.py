@@ -8,7 +8,6 @@ replaces them here. Runs of the earlier workflow are listed and read only.
 
 from __future__ import annotations
 
-import re
 import secrets
 import time
 from pathlib import Path
@@ -19,18 +18,11 @@ from pydantic import BaseModel
 from agent import deepseek
 import improvement
 
-from . import channels, planning, refactor, refactor_run, refactor_survey, runtime, specs, work
+from .channels import Role as Role, runnable as runnable
+from . import refactor, refactor_run, refactor_survey, runtime, specs, work
 from .query import _lock, current_repo, hold
 
 router = APIRouter()
-
-
-class Role(BaseModel):
-    model: str = ""
-    effort: str = ""
-
-
-CODEX_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,63}")
 
 
 class Roles(BaseModel):
@@ -100,22 +92,6 @@ def named(roles: Roles | None) -> Roles:
     for label, role in (("조사", roles.survey), ("구현", roles.worker), ("리뷰", roles.reviewer)):
         runnable(label, role)
     return roles
-
-
-def runnable(label: str, role: Role) -> Role:
-    """One role, named and runnable: `[화면 개선]`'s run takes the same check."""
-
-    # Stored as checked: a padded `codex:` name would pass here and run on Claude.
-    role.model, role.effort = model, effort = role.model.strip(), role.effort.strip()
-    if not model:
-        raise HTTPException(400, f"{label} 모델을 골라라 — 기본 모델로는 시작하지 않는다")
-    if channels.checked_agy(model, effort):
-        return role
-    if not (CODEX_MODEL.fullmatch(model[6:]) if model.startswith("codex:") else channels.CLAUDE_MODEL.fullmatch(model)):
-        raise HTTPException(400, f"{label} 모델 이름을 받지 않는다")
-    if effort and not planning.EFFORT.fullmatch(effort) or model == deepseek.MODEL and effort not in channels.efforts_of(model):
-        raise HTTPException(400, f"{label} 추론 강도를 받지 않는다")
-    return role
 
 
 def pinned(repo: Path, role: dict) -> None:

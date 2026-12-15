@@ -38,10 +38,8 @@ from workspace import checkout, remove, worktrees
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
 from . import chat_attachments, memory, runtime
-from .query import _lock, current_repo, hold, keep, project, resumable, sse, streaming
-from .work_models import NO_MODEL, instruction, pinned_cell, remember_model
-from .work_models import MissingWorker as MissingWorker, checked_cell as checked_cell
-from .work_models import spec_session as spec_session, work_model as work_model
+from .query import (NO_MODEL, _lock, checked_cell, current_repo, hold, keep, project, remember_model, resumable,
+                    sse, streaming, work_model)
 
 LOGS = RAW / "work"
 MAX_REPLAY = 200
@@ -546,6 +544,43 @@ class Answer(BaseModel):
     scope: Literal["once", "session"] = "once"
     answers: list[str] | None = None   # a question's, one per question
     picks: list[list[int] | None] | None = None   # each question's picked options by index; `None` where typed
+
+
+def instruction(body) -> tuple[dict, str]:
+    cell = checked_cell(body.model_dump())
+    body.model, body.effort = cell["model"], cell["effort"]
+    text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
+    if not text:
+        raise HTTPException(400, "빈 지시")
+    return cell, text
+
+
+class MissingWorker(HTTPException):
+    """An existing task cannot continue until a worker has been chosen."""
+
+
+def pinned_cell(spec: dict | None) -> dict | None:
+    """An empty legacy cell has no worker to pin. Its first explicit selection fixes it."""
+    if spec and ((spec.get("refactor") or {}).get("roles") or (spec.get("oneshot") or {}).get("models")):
+        cell = spec.get("cell") or {}
+        if (cell.get("model") or "").strip():
+            return cell
+    return None
+
+
+def for_spec(spec: dict) -> dict:
+    cell = spec.get("cell") or {}
+    if (cell.get("model") or "").strip():
+        return cell
+    try:
+        return checked_cell(work_model(spec["repo"]) if spec.get("repo") else {})
+    except HTTPException as exc:
+        raise MissingWorker(exc.status_code, exc.detail) from exc
+
+
+def spec_session(path: Path, spec: dict):
+    cell = for_spec(spec)
+    return session(path, cell["model"], cell.get("effort", ""), cell.get("fast", False))
 
 
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,

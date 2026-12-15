@@ -25,8 +25,8 @@ from pydantic import BaseModel
 import improvement
 from common import is_junction
 
-from . import refactor, release_repair, specs, ui_actions, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions, work
-from .query import current_repo
+from . import refactor, release_repair, specs, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions
+from .query import checked_cell, current_repo, remember_model
 
 LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for {named}. Its change is "
         "already committed on this branch, from the base commit `{base}`. Check it with the gate, fix only what "
@@ -98,8 +98,7 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
     kept_file = ui_improve.folder_of(repo.name, run["id"]) / "kept.json"
     baseline = json.loads(kept_file.read_text(encoding="utf-8")) if kept_file.is_file() else {}
     kept = {s["name"]: baseline[s["name"]].get(str(ui_improve.KEPT_AT), {}) for s in screens if s["name"] in baseline}
-    marks = run["candidates"].get("marks")
-    contract = ui_actions.adopted_contract_text(screens, marks) if marks is not None else ui_candidates.held_each(kept, run, screens)
+    contract = ui_candidates.held_each(kept, run, screens, adoption=True)
     block = landing_block(run, item)
     block["goal"] = (f"Port the approved [화면 개선] HTML mockup design for {named(screens)} into the actual "
                      "frontend source, faithfully matching the 1920×1080 PC and 375×812 phone responsive layouts. "
@@ -165,7 +164,7 @@ class Back(BaseModel):
 def adopt(rid: str, cid: int, body: specs.Start = specs.Start()) -> dict:
     """The candidate as an ordinary task, started now; its branch goes, the task's holds its commits."""
 
-    cell = work.checked_cell(body.model_dump())
+    cell = checked_cell(body.model_dump())
     repo = current_repo()
     run, item = owned(repo, rid, cid)
     if item.get("variants"):
@@ -203,7 +202,7 @@ def adopt(rid: str, cid: int, body: specs.Start = specs.Start()) -> dict:
     ui_sessions.invalidate(repo.name, rid, cid)
     if fault:
         raise HTTPException(502, f"작업 `{sid}` 은 만들었지만 첫 턴을 시작하지 못했다: {fault}")
-    work.remember_model(repo, cell)
+    remember_model(repo, cell)
     return run
 
 
@@ -324,7 +323,7 @@ ui_improve.PHASES.update(rebase=rebased)
 def revert(rid: str, body: specs.Start = specs.Start()) -> dict:
     """The merged adoption's revert, as an ordinary task at a commit that reverts it on the latest base branch."""
 
-    cell = work.checked_cell(body.model_dump())
+    cell = checked_cell(body.model_dump())
     repo = current_repo()
     run = ui_improve.mine(repo, rid)
     adopted = (run.get("candidates") or {}).get("adopted") or {}
@@ -359,5 +358,5 @@ def revert(rid: str, body: specs.Start = specs.Start()) -> dict:
                                                             "adopted": {**adopted, "revert": sid}})
     if fault:
         raise HTTPException(502, f"되돌림 작업 `{sid}` 은 만들었지만 첫 턴을 시작하지 못했다: {fault}")
-    work.remember_model(repo, cell)
+    remember_model(repo, cell)
     return run

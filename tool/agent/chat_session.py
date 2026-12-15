@@ -159,6 +159,10 @@ def reopen() -> None:
     reopen_servers()
 
 
+def _normalized_model(model: str | None) -> str | None:
+    return (model or "").strip() or None
+
+
 class ChatSession(AntigravitySession):
     """One channel's live conversation. One turn runs at a time."""
 
@@ -233,7 +237,7 @@ class ChatSession(AntigravitySession):
         # session asks too. How is the host's, decided at start-up (`asking`).
         self.choices = choices
         # Changing model or effort restarts the process and resumes a compatible conversation.
-        self.model = (model or "").strip() or None
+        self.model = _normalized_model(model)
         self.model_name = self.model or ""
         self.effort = effort or None
         self.fast = fast
@@ -389,6 +393,16 @@ class ChatSession(AntigravitySession):
             if halt is None or not halt.is_set():
                 raise
 
+    def _claude_options(self) -> list[str]:
+        cmd = []
+        if self.model != deepseek.CLAUDE_DEFAULT:
+            cmd += ["--model", self.model]
+        if effort := deepseek.effort(self.model, self.effort):
+            cmd += ["--effort", effort]
+        if self._resume:
+            cmd += ["--resume", self._resume]
+        return cmd
+
     def _spawn(self) -> None:
         if not self.model:
             raise ValueError("모델을 먼저 선택하세요")
@@ -428,12 +442,7 @@ class ChatSession(AntigravitySession):
             # instructions. Native hooks and the app's prompts own this workflow.
             cmd += ["--disable-slash-commands"]
             cmd += ["--settings", json.dumps(deepseek.flags(self.model, {"fastMode": self.fast}))]
-        if self.model != deepseek.CLAUDE_DEFAULT:
-            cmd += ["--model", self.model]
-        if effort := deepseek.effort(self.model, self.effort):
-            cmd += ["--effort", effort]
-        if self._resume:
-            cmd += ["--resume", self._resume]
+        cmd += self._claude_options()
         if self.app:
             # `request_user_input` is Plan mode's only unless this experiment is on
             # (CLI 0.156.0). Off everywhere: Codex asks with a `choices` block.
@@ -866,7 +875,7 @@ class ChatSession(AntigravitySession):
         """Restart next turn, resuming only on the same provider. New providers poll their own limits."""
 
         fast = self.fast if fast is None else fast
-        model = (model or "").strip() or None
+        model = _normalized_model(model)
         if model == self.model and (effort or None) == self.effort and fast == self.fast:
             return
         if deepseek.provider(model) != deepseek.provider(self.model):
@@ -1072,6 +1081,13 @@ class ChatSession(AntigravitySession):
             if (self.is_codex and not self.app) or not completed:
                 self.close()
 
+    def _record_init(self, ev: dict) -> None:
+        self.session_id = ev.get("session_id") or self.session_id
+        # When "default" was chosen, this is the only place that knows
+        # what actually got attached.
+        self.model_name = str(ev.get("model") or self.model or "")
+        self.connection_ms = round((time.monotonic() - self._boot_at) * 1000)
+
     def _drain(self):
         deadline = BOOT_TIMEOUT if self.session_id is None else TURN_TIMEOUT
         started = time.monotonic()
@@ -1272,11 +1288,7 @@ class ChatSession(AntigravitySession):
                 continue
 
             if kind == "system" and ev.get("subtype") == "init":
-                self.session_id = ev.get("session_id") or self.session_id
-                # When "default" was chosen, this is the only place that knows
-                # what actually got attached.
-                self.model_name = str(ev.get("model") or self.model or "")
-                self.connection_ms = round((time.monotonic() - self._boot_at) * 1000)
+                self._record_init(ev)
 
             elif kind == "rate_limit_event" and self.model != deepseek.MODEL:   # no Claude account behind it
                 info = ev.get("rate_limit_info") or ev.get("rateLimitInfo") or {}

@@ -57,14 +57,19 @@ def provider_ready(model: str) -> str:
     return f"{who} 에 로그인돼 있지 않다 — 다른 모델을 고르거나 로그인한 뒤 다시 하라"
 
 
-def checked(body: oneshot.Models) -> dict:
-    """The owner's models as a run keeps them, each refused with why: the start's and a stopped run's switch."""
-
+def _selected_models(body: oneshot.Models) -> dict:
     models = {name: {k: v.strip() for k, v in role.items()} for name, role in body.model_dump().items()}
     if not models["spec"]["model"] or not models["build"]["model"]:
         raise HTTPException(400, "명세와 구현 모델을 먼저 선택하세요")
     if not any(models["research"].values()):   # kept only once a lost provider's card set it (plan 21c)
         del models["research"]
+    return models
+
+
+def checked(body: oneshot.Models) -> dict:
+    """The owner's models as a run keeps them, each refused with why: the start's and a stopped run's switch."""
+
+    models = _selected_models(body)
     try:
         if not models["review"]["model"]:   # "the Review Loop's model" is named now, so a later settings change moves nothing
             default = oneshot.ROLES["review"]()

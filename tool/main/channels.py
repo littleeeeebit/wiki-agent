@@ -15,6 +15,7 @@ import time
 
 from agent import CodexServer, antigravity_cli, deepseek, server_epoch, servers_retired, settings
 from fastapi import HTTPException
+from pydantic import BaseModel
 from .refresh import Refresh
 from common.paths import PACKAGED
 
@@ -147,6 +148,31 @@ def _fetch_codex_models() -> list[dict]:
 
 
 codex_models.cache_clear = lambda: (_codex_cache.clear(), _codex_tries.__setitem__(1, ""), _codex_seen.forget())
+
+
+class Role(BaseModel):
+    model: str = ""
+    effort: str = ""
+
+
+CODEX_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,63}")
+EFFORT = re.compile(r"[a-z]{1,16}")
+
+
+def runnable(label: str, role: Role) -> Role:
+    """One role, named and runnable: `[화면 개선]`'s run takes the same check."""
+
+    # Stored as checked: a padded `codex:` name would pass here and run on Claude.
+    role.model, role.effort = model, effort = role.model.strip(), role.effort.strip()
+    if not model:
+        raise HTTPException(400, f"{label} 모델을 골라라 — 기본 모델로는 시작하지 않는다")
+    if checked_agy(model, effort):
+        return role
+    if not (CODEX_MODEL.fullmatch(model[6:]) if model.startswith("codex:") else CLAUDE_MODEL.fullmatch(model)):
+        raise HTTPException(400, f"{label} 모델 이름을 받지 않는다")
+    if effort and not EFFORT.fullmatch(effort) or model == deepseek.MODEL and effort not in efforts_of(model):
+        raise HTTPException(400, f"{label} 추론 강도를 받지 않는다")
+    return role
 
 
 def efforts_of(model: str) -> set[str]:
