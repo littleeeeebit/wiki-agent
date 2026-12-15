@@ -14,9 +14,9 @@ from . import chat_attachments, loop, specs, ui_actions, ui_adopt, ui_capture, u
 
 # Walk common disclosure controls, including unannotated openers. Avoid submitting forms
 # and leaving the isolated application. Rediscover controls after each transition.
-CONTROLS = r"""() => [...document.querySelectorAll(
-  'a[href],button,summary,[role=button],[role=tab],[role=menuitem],[aria-expanded],[aria-haspopup],[aria-controls]'
-)].map((el,index) => {
+SELECTOR = ("a[href],button,summary,[role=button],[role=tab],[role=menuitem],"
+            "[aria-expanded],[aria-haspopup],[aria-controls]")
+CONTROLS = r"""selector => [...document.querySelectorAll(selector)].map((el,index) => {
   if (!el.checkVisibility({opacityProperty:true,visibilityProperty:true}) || !el.getClientRects().length ||
       el.matches(':disabled,[aria-disabled=true], [download], [target=_blank]') ||
       (el.form && el.type==='submit') || (el.href && new URL(el.href,location.href).origin!==location.origin)) return null
@@ -27,8 +27,6 @@ CONTROLS = r"""() => [...document.querySelectorAll(
     /menu|drawer|modal|dialog|open|메뉴|열기/i.test(label+' '+el.className)
   return {index,label,priority:!!priority}
 }).filter(Boolean).sort((a,b)=>b.priority-a.priority)"""
-SELECTOR = ("a[href],button,summary,[role=button],[role=tab],[role=menuitem],"
-            "[aria-expanded],[aria-haspopup],[aria-controls]")
 STATE = """() => [location.href, document.body.innerText, scrollX, scrollY,
   [...document.querySelectorAll('body *')].map(e=>[e.className,e.ariaExpanded,e.ariaSelected,
   e.open,e.hidden,e.getClientRects().length].join(':')).join('|')]"""
@@ -57,7 +55,8 @@ def inputs(spec):
     for name, expected in manifest["hashes"].items():
         if improvement.file_hash(verification.within(root, name)) != expected:
             raise ValueError(f"Adopted file changed: {name}")
-    if not manifest["targets"] or "design-system.json" not in manifest["hashes"]:
+    required = {"design-system.json", *(shot for t in manifest["targets"] for shot in t["shots"].values())}
+    if not manifest["targets"] or not required.issubset(manifest["hashes"]):
         raise ValueError("Incomplete mockup adoption")
     return root, manifest, digest
 
@@ -93,11 +92,14 @@ def walk(page, load, halt, folder, stem, findings):
     from playwright.sync_api import Error
 
     clicks, reached = [], set()
-    controls = page.evaluate(CONTROLS)
-    for control in controls[:10]:
+    controls = page.evaluate(CONTROLS, SELECTOR)
+    for index, control in enumerate(controls[:10]):
         check(halt)
-        if clicks:
+        if index:
             load()
+            if control not in page.evaluate(CONTROLS, SELECTOR):
+                findings.append(f"Control changed on reload: {ui_capture.diagnostic(control['label'])}")
+                continue
         for depth in range(2):
             check(halt)
             label = ui_capture.diagnostic(control["label"])
@@ -118,7 +120,7 @@ def walk(page, load, halt, folder, stem, findings):
             if before == page.evaluate(STATE):
                 findings.append(f"Possible dead click: {label}")
                 break
-            control = next((c for c in page.evaluate(CONTROLS) if c not in controls and c["priority"]), None)
+            control = next((c for c in page.evaluate(CONTROLS, SELECTOR) if c not in controls and c["priority"]), None)
             if not control:
                 break
     if len(controls) > 10:
@@ -127,10 +129,17 @@ def walk(page, load, halt, folder, stem, findings):
 
 
 def compare(target, width, system, actual, landmarks):
-    expected = target["fingerprint"].get(str(width))
+    key = "1920" if target["route"].get("size") else str(width)
+    expected = target["fingerprint"].get(key)
     if not expected:
         return ["Missing approved fingerprint. Verify styles directly against the mockup."]
     issues = []
+    anchor = system["fingerprint"].get(key, {})
+    for token in sorted(set(re.findall(r"(--ui-[\w-]+)\s*:", system["tokens"]))):
+        approved = anchor.get("tokens", {}).get(token)
+        observed = actual["tokens"].get(token)
+        if approved and approved != observed and approved != expected.get("tokens", {}).get(token):
+            issues.append(f"Shared token {token}: expected {approved}, observed {observed}")
     for field in ("tokens", "body", "heading"):
         for key, value in (expected.get(field) or {}).items():
             observed = (actual.get(field) or {}).get(key)
@@ -170,6 +179,14 @@ def capture_view(session, folder, stem, target, width, manifest, system, queried
         page.screenshot(path=folder / view["live"], timeout=5000)
         actual = view["fingerprint"] = ui_consistency.fingerprint(page, "")
         if view["mockup"]:
+            hidden = page.evaluate("""() => Array.from(document.querySelectorAll('body *'))
+                .filter(e => !e.matches('script,style,template,link,noscript,input[type=hidden]') &&
+                    getComputedStyle(e).display === 'none' && (e.id || e.classList.length) &&
+                    (e.textContent.trim() || e.querySelector('input,button,a')))
+                .slice(0, 20).map(e => e.tagName + (e.id ? '#' + e.id : '.' + e.classList[0]))""")
+            if hidden:
+                findings.append("Check hidden DOM against added display rules: " +
+                                ui_capture.diagnostic(", ".join(hidden))[:500])
             landmarks = page.evaluate("Array.from(document.querySelectorAll('[data-ui-shell]'), e=>e.dataset.uiShell)")
             findings.extend(compare(target, width, system, actual, landmarks))
         view["clicks"], reached = walk(page, load, session.w.halt, folder, stem, findings)
@@ -187,6 +204,14 @@ def capture_view(session, folder, stem, target, width, manifest, system, queried
     return view
 
 
+def include_siblings(paths, profile, targets):
+    # Shell and theme code can also be inline in a component with an arbitrary name.
+    names = {t["route"]["name"] for t in targets}
+    if any(re.search(r"shell|theme|layout|shared|header|sidebar|nav|token|global|app\.|\.(?:s?css|less|sass|vue|svelte|[jt]sx?|html)$", p, re.I)
+           for p in paths):
+        targets.extend(dict(route=r) for r in profile["routes"] if r["name"] not in names)
+
+
 def capture(repo: Path, path: Path, spec, head, base, paths, halt):
     check(halt)
     folder = live_dir(spec)
@@ -198,10 +223,8 @@ def capture(repo: Path, path: Path, spec, head, base, paths, halt):
     system = json.loads((root / "design-system.json").read_bytes())
     profile = ui_improve.profile_shape(manifest["profile"])
     targets = list(manifest["targets"])
-    names = {t["route"]["name"] for t in targets}
-    if any(re.search(r"shell|theme|layout|shared|header|sidebar|nav|token|global|app\.|\.(?:s?css|less)$", p, re.I)
-           for p in paths):
-        targets.extend(dict(route=r) for r in profile["routes"] if r["name"] not in names)
+    system["fingerprint"] = next(t["fingerprint"] for t in targets if t["route"]["name"] == system["anchor"])
+    include_siblings(paths, profile, targets)
     queried = ui_actions.queried(path, {(name, w): row for name, group in manifest["kept"].items()
                                         for w, row in group.items()})
     worker = ui_improve.Worker(repo, {"id": spec["source"]["run"], "spent": {}})
@@ -237,7 +260,7 @@ def capture(repo: Path, path: Path, spec, head, base, paths, halt):
             read_tools.scoped_image(root / view["mockup"], (root,))
     report["images"] = {name: verification.sha(read_tools.scoped_image(folder / name, (folder,))[1]) for name in files}
     improvement.atomic(folder / "report.json", report)
-    return verification.sha(report), code
+    return verification.sha(report), (code, len(views))
 
 
 def current(spec, head, base, digest):
@@ -265,12 +288,18 @@ def instructions(spec, head, base, digest):
              f"Open {report['probe']} using the same image reader. Before findings, write a line "
              "'Vision <eight digits shown> — <visual observations>' comparing the layouts and click states. "
              "Never allow if any image cannot be inspected.", *report["findings"]]
-    for v in report["views"]:
-        lines.append(f"- {v['name']} {v['path']} {v['viewport']}: {v['mockup'] or 'sibling'} vs {v['live']}")
+    lines.append("After the Vision line include one line per view in the form "
+                 "'View <number> — <specific visual comparison and click findings>', including siblings.")
+    for number, v in enumerate(report["views"], 1):
+        lines.append(f"- View {number} {v['name']} {v['path']} {v['viewport']}: {v['mockup'] or 'sibling'} vs {v['live']}")
         lines.extend(f"  - Click {c['label']}: {c['image']}" for c in v["clicks"])
         lines.extend(f"  - Audit: {finding}" for finding in v["findings"])
     return lines
 
 
-def inspected(answer, code):
-    return bool(re.search(rf"^Vision {code} — \S.+$", answer, re.M))
+def inspected(answer, challenge):
+    code, count = challenge
+    if not re.search(rf"^Vision {code} — \S.+$", answer, re.M):
+        return False
+    observed = set(re.findall(r"^View (\d+) — \S.+$", answer, re.M))
+    return observed == {str(n) for n in range(1, count + 1)}

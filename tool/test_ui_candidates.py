@@ -648,6 +648,8 @@ def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mock
     assert captured["fields"]["grounds"]["files"] == [] and len(captured["fields"]["out"]) == 3
     artifacts = list((ui_improve.folder_of(repo.name, run["id"]) / "adopted").iterdir())
     assert len(artifacts) == 8 and sum(p.suffix == ".html" for p in artifacts) == 2
+    manifest = next(p for p in artifacts if p.name == "manifest.json")
+    assert captured["source"]["manifest_sha256"] == ui_improve.improvement.file_hash(manifest)
 
 
 def test_mockup_parse_repair_can_reveal_metadata_violations(mockup_run):

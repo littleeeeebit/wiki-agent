@@ -120,7 +120,8 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
         "Build and run the app using adopted/manifest.json. Compare Playwright captures of every target with "
         "the approved PNGs at 1920×1080 and 375×812 for layout, tokens, fonts and landmarks.",
         "Click through tabs, navigation, menus, drawers and modals at both widths before and after removing "
-        "replaced markup and CSS. Verify kept actions, routes, guards, live API data, console and overflow.",
+        "replaced markup and CSS. Verify kept actions, routes, guards, live API data, console and overflow. "
+        "Confirm no override sheet or display: none rule hides replaced UI.",
         "When shared shell or theme files change, open each sibling mode route and verify its navigation, "
         "layout and interactions at both widths. Report the checks and remaining shared CSS."])
     block["goal"] = (f"Port the approved [화면 개선] HTML mockup design for {named(screens)} into the actual "
@@ -137,7 +138,7 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
                      "build and tests, run the repository gate and open the pull request.")
     block["out"] = ["Backend data models and API contracts, unless a pure UI markup/style change requires minor prop wiring",
                     "Hardcoding static mockup sample strings in place of live state/API data, or committing files from raw/ui/runs into git",
-                    "Unrelated redesigns of sibling modes, and skin or override sheets that hide old UI with display: none"]
+                    "Unrelated redesigns of sibling modes"]
     block["decisions"].append({"what": "Use design-system.json to integrate #ui-design-tokens directly into the existing shared theme and "
                                       "replace shared shell and layout components in place using #ui-shell-styles and data-ui-shell.",
                                "why": "Preserve the approved system. Remaining consistency issues: " +

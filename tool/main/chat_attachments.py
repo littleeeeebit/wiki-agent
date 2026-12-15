@@ -82,6 +82,9 @@ def shared(spec, path):
     roots = list(ui_roots(spec)) if spec.get("review_profile") == "ui_adoption" else [ui_adopt.adopted_dir(spec)]
     roots.append(specs.attachment_dir(spec))
     note = spec_note(spec)
+    if spec.get("review_profile") == "ui_adoption":
+        note += ("\nUI adoption adds visual criteria to code review. The required Vision and View lines "
+                 "in the round instruction precede findings, including when there are none.\n")
     if sent.is_dir():
         batches = sorted(p.name for p in sent.iterdir() if re.fullmatch("[0-9a-f]{32}", p.name))
         if batches:

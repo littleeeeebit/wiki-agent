@@ -82,10 +82,38 @@ saved round immediately. Variant switching is a record update; accepting capture
 the chosen HTML as the next round without starting the real app.
 
 Stage 5 copies final HTML and PC/phone images under the run's adopted directory.
-An ordinary task starts at the latest known target-branch head and ports the
-approved design into real source while preserving live data/state/API wiring,
-routes, test ids, queried selectors, terms/consent and the kept action contract.
-Mockup artifacts never become production sample data or tracked repository files.
+The task starts at the latest known target-branch head and ports the approved
+design into real source while preserving live data, state, API wiring, routes,
+test IDs, queried selectors, terms, consent and the kept action contract.
+Before and after deleting replaced components and obsolete styles, exercise
+both layouts and check affected sibling modes. Retain shared components those
+modes still need. Mockup files and sample data stay outside the implementation.
+
+### Stage 5 review
+
+The adopted task requests the `ui_adoption` profile and browser evidence.
+`raw/ui/runs/<repo>/<run>/adopted/manifest.json` binds the confirmed launch
+profile, routes and ready scripts, kept records, action decisions, rendered
+fingerprints and approved artifact hashes to the task. The task pins its hash.
+
+When the person starts Review Loop, each new round checks the clean PR head,
+runs the profile's build and launch command with an isolated port and temporary
+data, and prepares each route in Chromium. A shared shell or theme change adds
+sibling routes from the profile. The walk tries up to ten visible controls per
+view and one newly exposed control per click. It records post-click screenshots,
+console errors, overflow and suspected dead clicks. Cancellation follows the
+loop stop signal and the launch harness closes the browser and app tree.
+
+`raw/review/<repo>/<pr>/ui-adoption/<head>/report.json` indexes the PNGs and
+findings. The independent reviewer opens both sides of every pair, inspects
+click states, checks the diff for hidden old UI and traces real handlers.
+An image-only code in a fresh PNG checks the selected reviewer's ability to
+inspect images. Approval requires the code and an observation for each view. The round
+pins the report digest. Reuse and merge require matching head, merge base,
+manifest, approved files and live image hashes. A failed or incomplete capture
+requires a fresh review. Run `tool/test_ui_adoption_review.py` for the local
+browser, review handoff and invalidation checks.
+
 Legacy commit-based runs retain their existing revision and adoption paths.
 
 ## Why

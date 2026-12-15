@@ -33,3 +33,20 @@ composition focuses a new candidate. Sync appends a round. Adoption exports
 Run `tool/test_ui_compose.py` for lossless copying, full input, fixed windows,
 critical repair, failure, sync and adoption. Run `web/tests/ui_repair_browser.py`
 after the web build to verify independent picks and single-screen submission.
+
+## Adoption review
+
+The `ui_adoption` round compares computed tokens, body and heading fonts,
+and navigation with the approved fingerprints at 1920×1080 and 375×812.
+The anchor in `adopted/design-system.json` supplies the shared contract
+and required landmarks. Fixed host windows retain their declared dimensions
+and omit navigation comparisons. The kept record protects queried selectors
+and consent links. A kept action should be visible and a folded action must
+remain reachable. Check siblings against their own intended behavior.
+
+Inspect differences in the paired PNGs and follow each control into live
+state. Dynamic copy may differ from the sample. The reviewer assesses
+visual impact without a pixel threshold. Newly added `display: none` rules
+need inspection for hidden replaced markup, including rules in override
+sheets. A working disclosure or an existing responsive mode can legitimately
+hide controls. Leaving the old target behind a new skin blocks approval.

@@ -1557,7 +1557,7 @@ def capture_adoption(loop, repo, path, spec, head, base, base_oid, paths):
     if not spec or not (release := wait_hold(loop, path)):
         return False
     try:
-        digest, code = ui_adoption_verify.capture(repo, path, spec, head, base_oid, paths, loop.halt)
+        digest, challenge = ui_adoption_verify.capture(repo, path, spec, head, base_oid, paths, loop.halt)
     except Exception as exc:
         if loop.halt.is_set():
             return False
@@ -1569,7 +1569,7 @@ def capture_adoption(loop, repo, path, spec, head, base, base_oid, paths):
         return False
     if review_read(spec, pr_head, repo, spec["pr"]["number"]) != (head, base):
         return True
-    return spec, digest, code
+    return spec, digest, challenge
 
 
 def stepped(loop: Loop) -> bool:
@@ -1755,7 +1755,7 @@ def stepped(loop: Loop) -> bool:
         prepared = capture_adoption(loop, repo, path, spec, head, base, base_oid, paths)
         if isinstance(prepared, bool):
             return prepared
-        spec, ui_digest, code = prepared
+        spec, ui_digest, challenge = prepared
     chat = cell(spec, path)   # `review_again` stands until this round's verdict is recorded, whatever stops it first
     if (spec := change(loop, f"리뷰 R{n}")) is None:   # a stop that landed while the reviewer was set up stands
         return False
@@ -1792,8 +1792,8 @@ def stepped(loop: Loop) -> bool:
         try:
             parsed = parse(answer, n, pr, head, set(issues(spec)))
             if ui_digest and parsed["verdict"] == "allow":
-                if not ui_adoption_verify.inspected(answer, code):
-                    raise ValueError("PNG inspection unconfirmed. Read every image and provide the required Vision line.")
+                if not ui_adoption_verify.inspected(answer, challenge):
+                    raise ValueError("PNG inspection unconfirmed. Read every image and provide the required Vision and View lines.")
                 if not ui_adoption_verify.current(spec, head, base_oid, ui_digest):
                     return stop(loop, loop.repo, loop.sid, Why.PREPARATION, "UI capture missing or stale")
             if verification.cloud(spec):

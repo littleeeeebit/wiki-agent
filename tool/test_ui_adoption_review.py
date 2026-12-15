@@ -19,7 +19,15 @@ def test_live_review_and_evidence_invalidation(world, monkeypatch):  # noqa: F81
     monkeypatch.setattr(ui_improve, "RUNS", world.tmp / "ui" / "runs")
     spec = pr_spec(world, "visual", 1, "theme.css")
     path = Path(spec["worktree"])
-    (path / "serve.py").write_text(SERVE, encoding="utf-8")
+    launch_record = world.tmp / "launch.json"
+    build = f"""import json, os
+from pathlib import Path
+data = Path(os.environ['APP_DATA_DIR'])
+assert data == Path(os.environ['WIKI_DATA_HOME']) == Path(os.environ['WIKI_USER_HOME'])
+assert Path(os.environ['WIKI_ROOT']) == Path.cwd()
+Path({str(launch_record)!r}).write_text(json.dumps([str(data), os.environ['PORT']]))
+"""
+    (path / "serve.py").write_text(build + SERVE, encoding="utf-8")
     (path / "theme.css").write_text(".old { display: none !important }\n", encoding="utf-8")
     (path / "other.html").write_text("<h1>Sibling</h1>", encoding="utf-8")
     head = commit(path, "index.html", """<!doctype html><link rel=stylesheet href=theme.css>
@@ -44,9 +52,13 @@ def test_live_review_and_evidence_invalidation(world, monkeypatch):  # noqa: F81
     source = dict(focus="ui", run="run1", manifest_sha256=improvement.file_hash(manifest))
     specs.update("proj", "visual", source=source, **fields)
     monkeypatch.setattr(verify.secrets, "randbelow", lambda n: 12345678)
-    Reviewer.replies = [lambda first, _: first + "\nVision 12345678 — Menu opens the dialog.\n새 발견 없음\n머지 허용"]
+    Reviewer.replies = [lambda first, _: first + "\nVision 12345678 — Menu opens the dialog.\n"
+                        "View 1 — Desktop navigation opens a modal.\nView 2 — Mobile shows the same controls.\n"
+                        "View 3 — Sibling heading visible.\nView 4 — Sibling heading fits.\n새 발견 없음\n머지 허용"]
     done = looped("visual", seconds=100)
     assert done["state"] == "머지 가능", (done["stopped"], done.get("fault"))
+    data, port = json.loads(launch_record.read_bytes())
+    assert not Path(data).exists() and int(port) > 0
     live = world.tmp / "review" / "proj" / "1" / "ui-adoption" / head
     roots, note = chat_attachments.shared(done, path)
     assert set(roots) == {live, adopted} and all(str(p) in note for p in roots)
@@ -55,7 +67,7 @@ def test_live_review_and_evidence_invalidation(world, monkeypatch):  # noqa: F81
     prompt = order(world, 1, 1)
     assert "12345678" not in prompt
     assert all(x in prompt for x in ("1-1920.png", "1-375.png", "added display: none", "Missing design-system",
-                                     "tokens.--ui-bg", "save", "dead click: Dead", "closing"))
+                                     "tokens.--ui-bg", "DIV.old", "save", "dead click: Dead", "closing"))
     assert len(report["views"]) == 4
     for row in report["views"]:
         assert row["live"] in prompt
@@ -78,11 +90,23 @@ def test_live_review_and_evidence_invalidation(world, monkeypatch):  # noqa: F81
 
 def test_unconfirmed_vision_never_allows(world, monkeypatch):  # noqa: F811
     spec = pr_spec(world, "blind", 2, review_profile="ui_adoption")
-    monkeypatch.setattr(verify, "capture", lambda *args: ("digest", "12345678"))
+    monkeypatch.setattr(verify, "capture", lambda *args: ("digest", ("12345678", 1)))
     monkeypatch.setattr(verify, "instructions", lambda *args: ["Open the PNG"])
     monkeypatch.setattr(verify, "current", lambda *args: True)
+    Reviewer.replies = [lambda first, _: first + "\nVision 12345678 — Inspected.\n새 발견 없음\n머지 허용",
+                        lambda first, _: first + "\nVision 87654321 — Done.\nView 1 — Checked.\n머지 허용"]
     done = looped(spec["id"])
     assert not done["rounds"] and "PNG inspection" in str(done["stopped"])
+
+
+def test_action_marks_distinguish_visible_folded_and_optional():
+    target = {"actions": [{"id": i, "do": key, "keys": [key]} for i, key in enumerate(
+        ("testid:home", "label:help", "label:old"))]}
+    marks = {"0": "keep", "1": "hide", "2": "drop"}
+    before = {"elements": [[["testid:home"], True], [["href:/terms"], True]]}
+    after = {"elements": [[["testid:home"], False]]}
+    findings = verify.actions(target, marks, before, after, {"label:help"}, set())
+    assert findings == ["Missing protected selector: href:/terms", "keep action not observed: testid:home"]
 
 
 def test_cancelled_review_never_launches():
