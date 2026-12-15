@@ -30,6 +30,30 @@ def test_legacy_label_survives_truncated_control_html(tmp_path, tag):
     assert ui_actions.legacy_boxes(picture)["label:Prompt"] == [0, 20, 80, 32]
 
 
+def test_legacy_visibility_and_control_priority(tmp_path):
+    picture = tmp_path / "shot.png"
+    picture.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(8) + (100).to_bytes(4, "big") * 2)
+    rows = [[0, 0, 40, 20, "", "button", "Close", '<button aria-label="Close">Close</button>'],
+            [0, 0, 10, 10, "", "a", "Close", '<a href="/">Close</a>'],
+            [0, 0, 1, 1, "", "h1", "Close", "<h1>Close</h1>"],
+            [0, 0, 1, 1, "", "h1", "Orders", "<h1>Orders</h1>"],
+            [0, 0, True, 1, "", "button", "Close", '<button aria-label="Close">']]
+    picture.with_suffix(".boxes.json").write_text(json.dumps(rows), encoding="utf-8")
+    index = ui_actions.legacy_boxes(picture)
+    assert index["label:Close"] == [0, 0, 40, 20]
+    assert index["text:Close"] == [0, 0, 10, 10]
+    assert "text:Orders" not in index
+    keys = ["label:Close", "text:Close"]
+    screen = {"shots": {str(w): str(picture) for w in (1920, 375, 800)},
+              "composition": {"actions": [{"id": 1, "keys": keys}, {"id": 2, "keys": ["text:Orders"]}]}}
+    records = {"1920": {"elements": [[keys, True], [["text:Orders"], True]]},
+               "375": {"elements": [[keys, False]]}}
+    data = ui_actions.action_boxes(screen, records, (1920, 375, 800), tmp_path.resolve())
+    assert data["visible_at"] == {"1": ["1920", "800"], "2": ["1920"]}
+    assert data["widths"]["1920"]["actions"] == {"1": [[0, 0, .4, .2]]}
+    assert data["widths"]["375"]["actions"] == {}
+
+
 def test_actions_name_known_controls_and_every_action_takes_one_mark():
     controls = [["label:Menu", "text:="], ["name:query", "placeholder:Search orders"]]
     assert ui_actions.actions_shape([{"do": "Open the menu", "keys": ["label:Menu"]}], "Home", controls, 4) == [

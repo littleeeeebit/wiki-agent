@@ -94,7 +94,7 @@ export function Stages({ worker, run, screens, working, onAct, t, live, onLive, 
     onPick={(depth) => void onAct(`${path}/candidates/depth`, { depth }, 'PUT')}
     onBack={() => void onAct(`${path}/back`, { to: 'confirm' })} />
   if (run.phase === 'identity') return <Finding run={run} />
-  if (run.phase === 'presets' && c.concepts) return <Direction key={path} path={path} candidates={c} screens={screens}
+  if (run.phase === 'presets' && c.concepts) return <Direction key={`${path}:${run.at?.presets ?? ''}`} path={path} candidates={c} screens={screens}
     working={working || run.state !== 'waiting'} t={t} act={(tail, body, method) => onAct(`${path}/candidates/${tail}`, body, method)}
     onConfirm={(marks) => void onAct(`${path}/candidates/concepts`, marks && { marks })}
     onBack={() => void onAct(`${path}/back`, { to: 'depth' })} />

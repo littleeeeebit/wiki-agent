@@ -26,9 +26,11 @@ def test_direction_boxes_and_draft_marks(tmp_path):
     for p in stack:
         p.start()
     try:
-        pc, phone = tmp_path / "1920.png", tmp_path / "375.png"
+        shots = ui_improve.folder_of(repo.name, "run-0001") / "shots"
+        shots.mkdir(parents=True)
+        pc, phone = shots / "1920.png", shots / "375.png"
         for picture in (pc, phone):
-            picture.write_bytes(bytes(16) + (200).to_bytes(4, "big") + (400).to_bytes(4, "big"))
+            picture.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(8) + (200).to_bytes(4, "big") + (400).to_bytes(4, "big"))
             ui_improve.improvement.atomic(picture.with_suffix(".boxes.json"), [
                 [0, 0, 200, 400, "", "div", "Go", ""], [20, 40, 40, 40, "", "button", "Go", ""],
                 [0, 390, 50, 20, "", "input", "", '<input name="size">'],
@@ -43,12 +45,22 @@ def test_direction_boxes_and_draft_marks(tmp_path):
         ui_improve.improvement.atomic(ui_improve.folder_of(repo.name, "run-0001") / "kept.json", {"Home": {
             "1920": {"elements": [[["text:Go"], True], [["name:size"], True], [["id:x"], False]],
                      "element_boxes": [[0, 0, 20, 40], [100, 200, 20, 40], None]},
-            "375": {"elements": [[["id:x"], True]]}}})
+            "375": {"elements": [[["name:size"], True], [["text:Go"], True], [["id:x", "label:CFG"], True]]}}})
         data = web.get(url + "/action-boxes").json()["screens"]["Home"]
         assert data["visible_at"] == {"1": ["1920", "375"], "2": ["375"]}
         assert data["widths"]["1920"] == {"size": [200, 400], "actions": {"1": [[0, 0, .1, .1], [.5, .5, .1, .1]]}}
         assert data["widths"]["375"]["actions"]["1"] == [[0, .975, .25, .025], [.1, .1, .2, .1]]
         assert data["widths"]["375"]["actions"]["2"] == [[0, .075, .4, .08]]
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(pc.read_bytes())
+        wrong = shots / "wrong.jpg"
+        wrong.write_bytes(pc.read_bytes())
+        pc.write_bytes(bytes(16) + pc.read_bytes()[16:])
+        for paths in ({"1920": str(outside), "375": None}, {"1920": str(pc), "375": str(wrong)}):
+            ui_improve.update(repo.name, "run-0001", screens=[{**screen, "shots": paths}])
+            response = web.get(url + "/action-boxes")
+            assert response.status_code == 200
+            assert response.json()["screens"]["Home"]["widths"] == {}
         draft = {"1": "keep", "2": "drop"}
         assert web.put(url + "/candidates/marks", json={"marks": {}}).status_code == 400
         assert web.put(url + "/candidates/marks", json={"marks": draft}).status_code == 200
@@ -79,6 +91,9 @@ def test_the_person_corrects_a_purpose_and_adds_a_reference_site_only_at_the_dir
         ui_improve.update(repo.name, "run-0001", state="waiting", phase="presets", candidates={
             "screens": ["Home"], "depth": "recompose", "items": [], "concepts": [concept], "hold": "#222",
             "purposes": [{"screen": "Home", "purpose": "old"}], "identity": "`Home`: old Held: #222"})
+        assert web.put(url + "/marks", json={"marks": {}}).status_code == 409
+        assert web.post(url + "/concepts", json={"marks": {}}).status_code == 409
+        assert "marks" not in ui_improve.load(repo.name, "run-0001")["candidates"]
         assert web.put(url + "/purpose", json={**purpose, "screen": "Nope"}).status_code == 400
         assert web.put(url + "/purpose", json={**purpose, "purpose": "  "}).status_code == 400
         c = web.put(url + "/purpose", json=purpose).json()["candidates"]

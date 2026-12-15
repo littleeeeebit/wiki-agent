@@ -15,9 +15,13 @@ const names: Marks = { keep: '남김', hide: '숨김', drop: '뺌' }
 const markOf = (marks: Marks, id: number) => marks[String(id)] ?? 'keep'
 const maxInsets = 3
 const tones: Marks = { keep: 'bg-added/10 text-added', hide: 'bg-wait/15 text-wait', drop: 'bg-destructive/10 text-destructive' }
-const signature = (a: Action) => JSON.stringify([...new Set(a.keys)].sort())
+const stableKeys = (a: Action) => a.keys.filter(k => !/^id:(base-ui-|radix-|:r|_r_)/.test(k))
+const signature = (a: Action) => {
+  const keys = stableKeys(a)
+  return keys.length ? JSON.stringify([...new Set(keys)].sort()) : undefined
+}
 const actions = (s: Screen) => s.composition?.actions ?? []
-const labels = (a: Action) => [...new Set(a.keys.filter(k => !/^id:(base-ui-|radix-|:r|_r_)/.test(k))
+const labels = (a: Action) => [...new Set(stableKeys(a)
   .sort((a, b) => Number(/^(id|name|testid):/.test(a)) - Number(/^(id|name|testid):/.test(b)))
   .map(k => k.slice(k.indexOf(':') + 1)))]
 
@@ -66,8 +70,8 @@ function Preview({ src, title, shot, marks, focus, selected, jump, clear }: {
         </svg>
       </div>
     </div>
-    {insets.length > 0 && <div className="flex gap-2 overflow-x-auto border-t border-border p-2" aria-label="선택 영역 확대">
-      {insets.length > maxInsets && <span className="sticky left-0 self-center rounded bg-card px-2 py-1">+{insets.length - maxInsets}</span>}
+    {insets.length > 0 && <div role="group" className="flex gap-2 overflow-x-auto border-t border-border p-2" aria-label="선택 영역 확대">
+      {insets.length > maxInsets && <span className="sticky left-0 z-10 shrink-0 self-center rounded bg-card px-2 py-1">+{insets.length - maxInsets}</span>}
       {insets.slice(0, maxInsets).map(([x,y,bw,bh], i) => {
         const width = Math.min(w, Math.max(150, bw*w + 24))
         const height = Math.min(h, Math.max(54, bh*h + 16))
@@ -134,15 +138,20 @@ export function ActionMarks({ path, screens, candidates, marks, setMarks, workin
     return () => controller.abort()
   }, [path, repo])
 
-  function save(next: Marks) {
+  function changeScreen(next: number) {
+    clear()
+    setIndex(next)
+  }
+
+  function save(patch: Marks = {}) {
+    const next = { ...latest.current, ...patch }
     latest.current = next
     setMarks(next)
     setStatus('저장 중…')
     queue.current = queue.current.then(async () => {
       if (next !== latest.current) return
       const url = `${path}/candidates/marks`
-      const response = await fetch(url, { method: 'PUT', keepalive: true, body: JSON.stringify({ marks: next }),
-        headers: { ...await api.scoped(url, repo), 'Content-Type': 'application/json' } })
+      const response = await api.post(url, { marks: next }, 'PUT', repo, { keepalive: true })
       await api.json(response, '표시 저장')
       if (next === latest.current) setStatus('저장됨')
     }).catch(() => { if (next === latest.current) setStatus('저장 실패 · 다시 시도') })
@@ -169,16 +178,16 @@ export function ActionMarks({ path, screens, candidates, marks, setMarks, workin
         {original && <span>내가 바꿈 {all.filter(changed).length}</span>}
       </div>
       <div role="status" className="ml-auto text-muted-foreground">{status.startsWith('저장 실패')
-        ? <button disabled={working} className="text-destructive underline" onClick={() => save(marks)}>{status}</button> : status}</div>
+        ? <button disabled={working} className="text-destructive underline" onClick={() => save()}>{status}</button> : status}</div>
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
       {screens.length > 1 ? <div className="flex min-w-0 max-w-full items-center gap-2">
-        <button aria-label="이전 화면" disabled={!index} className="p-1 disabled:opacity-30" onClick={() => setIndex(index-1)}>←</button>
-        <select aria-label="검토 화면" value={index} onChange={e => setIndex(Number(e.target.value))}
+        <button aria-label="이전 화면" disabled={!index} className="p-1 disabled:opacity-30" onClick={() => changeScreen(index-1)}>←</button>
+        <select aria-label="검토 화면" value={index} onChange={e => changeScreen(Number(e.target.value))}
           className="min-w-0 max-w-80 rounded-md border border-border bg-card px-2 py-1.5">
           {screens.map((s, i) => <option key={s.name} value={i}>{i+1}. {t(s.name)} · 숨김·뺌 {actions(s).filter(removed).length}</option>)}
         </select>
-        <button aria-label="다음 화면" disabled={index === screens.length-1} className="p-1 disabled:opacity-30" onClick={() => setIndex(index+1)}>→</button>
+        <button aria-label="다음 화면" disabled={index === screens.length-1} className="p-1 disabled:opacity-30" onClick={() => changeScreen(index+1)}>→</button>
         <span className="text-muted-foreground">{index+1}/{screens.length}</span>
       </div> : <strong>{t(screen.name)}</strong>}
       {screen.size ? <span>{screen.size.join(' × ')}</span> : <RatioSeg width={width} setWidth={setWidth} />}
@@ -210,10 +219,12 @@ export function ActionMarks({ path, screens, candidates, marks, setMarks, workin
           const chips = labels(a)
           const reason = candidates.mark_reasons?.[id]
           const visible = data?.visible_at[id]
+          const here = visible?.includes(String(viewport))
           const elsewhere = !screen.size && !shot?.actions[id] && RATIOS.find(([v]) =>
-            v !== viewport && (data?.widths[v]?.actions[id] || visible?.includes(String(v))))
-          const shared = changed(a) || (!original && selected === id) ? screens.filter(s => s !== screen)
-            .map(s => actions(s).filter(other => markOf(marks, other.id) !== mark && signature(other) === signature(a)))
+            v !== viewport && (data?.widths[v]?.actions[id]?.length || (!here && visible?.includes(String(v)))))
+          const identity = signature(a)
+          const shared = identity && (changed(a) || (!original && selected === id)) ? screens.filter(s => s !== screen)
+            .map(s => actions(s).filter(other => markOf(marks, other.id) !== mark && signature(other) === identity))
             .filter(group => group.length) : []
           return <article key={id} data-action={id} onMouseEnter={() => setHover(id)} onMouseLeave={() => setHover(undefined)}
             onClick={() => select(id)}
@@ -228,21 +239,21 @@ export function ActionMarks({ path, screens, candidates, marks, setMarks, workin
             {a.where && <p className="text-xs text-muted-foreground">{t(a.where)}</p>}
             {reason && <p className="truncate text-xs text-muted-foreground" title={t(reason)}>AI 제안 이유: {t(reason)}</p>}
             {elsewhere ? <button className="rounded bg-secondary px-2 py-1 text-xs hover:underline"
-              onClick={() => setWidth(elsewhere[0])}>{elsewhere[1]}({elsewhere[0]}px){visible?.includes(String(viewport)) ? '에서 위치 보기' : '에만 있음'}</button>
+              onClick={() => setWidth(elsewhere[0])}>{elsewhere[1]}({elsewhere[0]}px){here ? '에서 위치 보기' : '에만 있음'}</button>
               : visible?.length === 0 ? <span className="inline-block rounded bg-secondary px-2 py-1 text-xs text-muted-foreground">초기 화면에 접혀 있음</span>
               : data && !shot?.actions[id] && <p className="text-xs text-muted-foreground">사진에서 위치를 찾지 못함</p>}
             <div className="flex flex-wrap items-center gap-2">
               <div role="group" aria-label={`${t(a.do)} 표시`} className="flex flex-wrap rounded-md border border-border p-0.5">
                 {Object.entries({ keep: '남김', hide: '숨겨도 됨', drop: '빼도 됨' }).map(([key, label]) =>
-                  <button key={key} disabled={working} aria-pressed={mark === key} onClick={() => save({ ...marks, [id]: key })}
+                  <button key={key} disabled={working} aria-pressed={mark === key} onClick={() => save({ [id]: key })}
                     className={cn('rounded px-2 py-1 text-xs', mark === key ? cn('font-semibold', tones[key]) : 'text-muted-foreground hover:bg-secondary')}>
                     {label}</button>)}
               </div>
-              {original && changed(a) && <button disabled={working} onClick={() => save({ ...marks, [id]: original[id] })}
+              {original && changed(a) && <button disabled={working} onClick={() => save({ [id]: original[id] })}
                 className="rounded bg-primary/10 px-2 py-1 text-xs text-primary hover:underline">수정됨 (AI: {names[original[id]]}) · 되돌리기</button>}
             </div>
             {shared.length > 0 && <button disabled={working} className="text-left text-xs text-primary hover:underline"
-              onClick={() => save({ ...marks, ...Object.fromEntries(shared.flat().map(other => [other.id, mark])) })}>
+              onClick={() => save(Object.fromEntries(shared.flat().map(other => [other.id, mark])))}>
               다른 {shared.length}개 화면의 같은 컨트롤에도 ‘{names[mark]}’ 적용</button>}
           </article>
         })}

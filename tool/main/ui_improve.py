@@ -672,11 +672,12 @@ def action_boxes(rid: str) -> dict:
 
     repo = current_repo()
     run = mine(repo, rid)
+    folder = folder_of(repo.name, rid).resolve()
     try:
-        kept = json.loads((folder_of(repo.name, rid) / "kept.json").read_text(encoding="utf-8"))
+        kept = json.loads((folder / "kept.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         kept = {}
-    return {"screens": {s["name"]: ui_actions.action_boxes(s, kept.get(s["name"], {}), SEEN)
+    return {"screens": {s["name"]: ui_actions.action_boxes(s, kept.get(s["name"], {}), SEEN, folder)
                         for s in run.get("screens", []) if ui_actions.of(s)}}
 
 

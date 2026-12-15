@@ -716,6 +716,15 @@ class Marks(BaseModel):
     marks: dict[str, str] | None = None
 
 
+def validated_marks(run: dict, marks: dict) -> dict:
+    if "marks" not in run["candidates"]:
+        raise HTTPException(409, "이 진단에는 표시할 일 목록이 없다")
+    try:
+        return ui_actions.marks_shape(marks, ui_actions.everyone(screens_of(run)))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates/concepts")
 def confirmed(rid: str, body: Marks | None = None) -> dict:
     """The person confirms the purposes, the concepts and the actions' marks, changed where they chose: a
@@ -728,10 +737,7 @@ def confirmed(rid: str, body: Marks | None = None) -> dict:
         if run["state"] != "waiting" or run["phase"] != "presets" or not c.get("concepts"):
             raise HTTPException(409, "후보 방향을 확인할 단계가 아니다")
         if body is not None and body.marks is not None:
-            try:
-                c = {**c, "marks": ui_actions.marks_shape(body.marks, ui_actions.everyone(screens_of(run)))}
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from exc
+            c = {**c, "marks": validated_marks(run, body.marks)}
         items = [{"id": n, "preset": "concept", "concept": concept, "brief": concept["line"], "aim": concept["label"],
                   "state": "queued", "repairs": 0} for n, concept in enumerate(c["concepts"], 1)]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,

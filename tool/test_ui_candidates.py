@@ -53,6 +53,9 @@ def test_two_concepts_differ_hold_the_purposes_and_a_candidate_answers_known_fin
     assert ui_candidates.concept_shape({**marked, "mark_reasons": reasons}, ["Home"], actions) == explained
     trimmed = ui_candidates.concept_shape({**marked, "mark_reasons": {1: " " + "x" * 100}}, ["Home"], actions)
     assert trimmed["mark_reasons"] == {"1": "x" * 100}
+    with pytest.raises(ValueError, match="marks.1") as invalid:
+        ui_candidates.concept_shape({**explained, "marks": {}}, ["Home"], actions)
+    assert "mark_reasons" not in str(invalid.value)
     for reasons in ([], {"2": "Unknown"}, {"1": 3}, {"1": "x" * 101}):
         with pytest.raises(ValueError, match="mark_reasons"):
             ui_candidates.concept_shape({**marked, "mark_reasons": reasons}, ["Home"], actions)
