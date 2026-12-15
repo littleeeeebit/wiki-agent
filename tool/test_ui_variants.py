@@ -50,7 +50,7 @@ def test_three_variants_of_a_picked_element_switch_live_and_one_becomes_a_round(
         return '```ui-candidate\n{"label": "line ' + mark + '", "answers": [], "summary": "variant ' + mark + '"}\n```'
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
-           "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
+           "created": 0, "state": "running", "phase": "base", "role": {"model": "opus", "effort": "high"}}
     web, url = client(), "/api/ui/runs/run-0001/candidates/1"
 
     def drive(run):

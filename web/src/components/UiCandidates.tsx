@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
 import { Compare, diffTitle, measured } from '@/components/UiCompare'
-import { DEPTH_NAME, tierCounts, type Run, type Screen as Diagnosed } from '@/components/UiImprove'
+import { DEPTH_NAME, tierCounts, type WorkerControl, type Run, type Screen as Diagnosed } from '@/components/UiImprove'
 import { ProblemNote, Progress, Seg, ShotButton, Spinner, card, heading, type Shot, type Step } from '@/components/UiKit'
 import { type Variants } from '@/components/UiLive'
 import { PC } from '@/components/UiRatio'
@@ -83,8 +83,8 @@ const HOLD: Record<string, string> = { polish: '지금 화면의 생김새(색·
   recompose: '색 팔레트만 고정. 배치·글꼴·간격·구성은 자유롭게 바뀐다.', fresh: '화면의 목적 한 줄만 지킨다. 나머지는 모두 새로.' }
 
 /** The stages after the screens: the direction, the candidates compared, the one picked refined, and applied. */
-export function Stages({ run, screens, working, onAct, t, live, onLive, onOpen, report }: {
-  run: Run; screens: Diagnosed[]; working: boolean; onAct: Act; t: (s: string) => string
+export function Stages({ worker, run, screens, working, onAct, t, live, onLive, onOpen, report }: {
+  worker: WorkerControl; run: Run; screens: Diagnosed[]; working: boolean; onAct: Act; t: (s: string) => string
   live: Live; onLive: (path: string) => void; onOpen?: (sid: string) => void; report: ReactNode
 }) {
   const c = run.candidates!
@@ -99,12 +99,12 @@ export function Stages({ run, screens, working, onAct, t, live, onLive, onOpen, 
     onBack={() => void onAct(`${path}/back`, { to: 'depth' })} />
   const done = run.state === 'done'
   const shown = c.items.find((i) => i.state !== 'dropped' && i.id === (c.adopted?.id ?? c.focus))
-  if (c.adopted && shown) return <Apply run={run} item={shown} screens={screens} working={working} onAct={onAct} t={t} onOpen={onOpen} />
+  if (c.adopted && shown) return <Apply worker={worker} run={run} item={shown} screens={screens} working={working} onAct={onAct} t={t} onOpen={onOpen} />
   // The base moved under the candidates' files: adopting and revising wait for the candidates to move onto it.
   const stale = done && run.stale && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-wait/50 bg-wait/10 p-3 text-[12.5px]">
     <span className="min-w-0 flex-1">기준 브랜치에서 후보가 고친 파일이 바뀌었다 — {run.stale.files.join(', ')}</span>
     <Btn tone="primary" disabled={working} onClick={() => void onAct(`${path}/rebuild`)}>최신에서 다시 만들기</Btn></div>
-  return <>{stale}{shown ? <Refine key={shown.id} run={run} item={shown} screens={screens} t={t} open={done}
+  return <>{stale}{shown ? <Refine worker={worker} key={shown.id} run={run} item={shown} screens={screens} t={t} open={done}
     working={working} live={live.rid === run.id && live.cid === shown.id && live.state !== 'off' ? live : null}
     onLive={(on) => onLive(on ? `${path}/candidates/${shown.id}/live` : '/api/ui/live/stop')}
     act={(tail, body) => onAct(`${path}/candidates/${shown.id}/${tail}`, body)} />
@@ -329,7 +329,8 @@ const hhmm = (ts?: number) => ts ? new Date(ts * 1000).toTimeString().slice(0, 5
 
 /** Stage 5: the adopted candidate as an ordinary task — its steps from the task's own history, the way to open
  * it, and once merged the way back. */
-function Apply({ run, item, screens, working, onAct, t, onOpen }: {
+function Apply({ worker, run, item, screens, working, onAct, t, onOpen }: {
+  worker: WorkerControl
   run: Run; item: Item; screens: Diagnosed[]; working: boolean; onAct: Act; t: (s: string) => string
   onOpen?: (sid: string) => void
 }) {
@@ -363,8 +364,11 @@ function Apply({ run, item, screens, working, onAct, t, onOpen }: {
       <div className="mt-3 flex flex-wrap gap-2">
         {onOpen && <Btn tone="primary" onClick={() => onOpen(adopted.revert ?? adopted.task)}>
           {adopted.revert ? '되돌림 작업 열기' : '작업 열기'}</Btn>}
-        {merged && !adopted.revert && <Btn tone="danger" disabled={working}
-          onClick={() => void onAct(`/api/ui/runs/${run.id}/revert`)}>머지 되돌리기</Btn>}
+        {merged && !adopted.revert && <div className="w-full space-y-3">
+          {worker.picker}
+          <Btn tone="danger" disabled={working || !worker.value.model}
+            onClick={() => void onAct(`/api/ui/runs/${run.id}/revert`, worker.value)}>머지 되돌리기</Btn>
+        </div>}
       </div>
     </div>
     <div className={card}>

@@ -167,7 +167,7 @@ class ChatSession(AntigravitySession):
     VERIFICATION_TOOLS = "Bash,Read,Glob,Grep,Edit,Write"
 
     def __init__(self, repo: Path, tools: str = READ_TOOLS,
-                 system: str = "", model: str | None = None,
+                 system: str = "", model: str | None = deepseek.CLAUDE_DEFAULT,
                  effort: str | None = None, resume: str | None = None,
                  isolated: bool = False, write: bool = False,
                  parent_id: str | None = None, bypass: bool = False,
@@ -235,12 +235,12 @@ class ChatSession(AntigravitySession):
         # The model and the effort are fixed when the process starts. Changing
         # either means `reconfigure` starting it again, and it reconnects with
         # `--resume` so the conversation is not lost.
-        self.model = model or None
+        self.model = (model or "").strip() or None
+        self.model_name = self.model or ""
         self.effort = effort or None
         self.fast = fast
         self.isolated = isolated
         self.session_id: str | None = resume
-        self.model_name = ""
         self._resume: str | None = resume
         self._proc: subprocess.Popen | None = None
         self._job = None   # `_proc`'s Windows job: its background shells end with it
@@ -392,6 +392,8 @@ class ChatSession(AntigravitySession):
                 raise
 
     def _spawn(self) -> None:
+        if not self.model:
+            raise ValueError("모델을 먼저 선택하세요")
         if self.is_agy:
             self._spawn_agy()
             return
@@ -428,7 +430,7 @@ class ChatSession(AntigravitySession):
             # instructions. Native hooks and the app's prompts own this workflow.
             cmd += ["--disable-slash-commands"]
             cmd += ["--settings", json.dumps(deepseek.flags(self.model, {"fastMode": self.fast}))]
-        if self.model:
+        if self.model != deepseek.CLAUDE_DEFAULT:
             cmd += ["--model", self.model]
         if effort := deepseek.effort(self.model, self.effort):
             cmd += ["--effort", effort]
@@ -870,13 +872,15 @@ class ChatSession(AntigravitySession):
         """
 
         fast = self.fast if fast is None else fast
-        if (model or None) == self.model and (effort or None) == self.effort and fast == self.fast:
+        model = (model or "").strip() or None
+        if model == self.model and (effort or None) == self.effort and fast == self.fast:
             return
         if deepseek.provider(model) != deepseek.provider(self.model):
             self.session_id, self.quota, self._quota_error = None, [], ""
             self._quota_at = self._quota_poll_at = _NEVER_POLLED
             self.usage, self._resume, self._lost = {}, None, None
-        self.model = model or None
+        self.model = model
+        self.model_name = self.model or ""
         self.effort = effort or None
         self.fast = fast
         self.close()
@@ -1277,7 +1281,7 @@ class ChatSession(AntigravitySession):
                 self.session_id = ev.get("session_id") or self.session_id
                 # When "default" was chosen, this is the only place that knows
                 # what actually got attached.
-                self.model_name = str(ev.get("model") or "")
+                self.model_name = str(ev.get("model") or self.model or "")
                 self.connection_ms = round((time.monotonic() - self._boot_at) * 1000)
 
             elif kind == "rate_limit_event" and self.model != deepseek.MODEL:   # no Claude account behind it
@@ -1505,7 +1509,7 @@ class ChatSession(AntigravitySession):
                 return
 
 
-def explain(answer: str, model: str = "", effort: str = "", halt: threading.Event | None = None):
+def explain(answer: str, model: str = deepseek.CLAUDE_DEFAULT, effort: str = "", halt: threading.Event | None = None):
     """Hand only the answer to a fresh session.
 
     Not the search prompt, not the channel, not the conversation so far — the
@@ -1513,7 +1517,7 @@ def explain(answer: str, model: str = "", effort: str = "", halt: threading.Even
     yield from oneshot("chat-explain.md", {"source_answer": answer}, model, effort, halt)
 
 
-def oneshot(prompt: str, payload: dict, model: str = "", effort: str = "", halt: threading.Event | None = None):
+def oneshot(prompt: str, payload: dict, model: str = deepseek.CLAUDE_DEFAULT, effort: str = "", halt: threading.Event | None = None):
     """One turn of a fresh session with no tools, in an empty folder: the file
     `tool/prompts/<prompt>` as the system prompt, `payload` as JSON the only
     thing said to it. `halt`, set from any thread, stops the turn (`stop`);

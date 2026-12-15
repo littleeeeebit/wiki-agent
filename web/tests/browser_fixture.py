@@ -61,7 +61,7 @@ def fixture(path, method):
                 for cid, label in (("next", "다음 작업"), ("wiki", "위키"), ("retro", "회고"))]
     if path == "options":
         return {"projects": [{"id": "fixture", "state": "연결 완료", "missing": [], "notes": [], "wired": True}],
-                "models": [{"id": "", "label": "기본", "note": ""}], "efforts": [], "codex_error": ""}
+                "models": [{"id": "claude:default", "label": "Claude 기본", "note": ""}], "efforts": [], "codex_error": ""}
     if path == "graph":
         return {"repo": "fixture", "hub": False, "wiki": "fixture", "layers": {
             "repo": {"nodes": [], "edges": []}, "hub": {"nodes": [], "edges": [], "ladder": []}},

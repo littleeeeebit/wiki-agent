@@ -86,10 +86,10 @@ export function Agent({
         <div className="agent-toolbar flex h-11 items-center justify-end gap-1.5">
           <span className="agent-model-label shrink-0 font-heading text-[11px] font-semibold text-faint">작업 모델</span>
           <span className="min-w-0 truncate text-[12.5px] leading-4" aria-label="선택한 작업 모델">
-            {choice.model ? options?.models.find((model) => model.id === choice.model)?.label || choice.model
-              : 'Claude 기본'}
+            {choice.model === 'claude:default' ? 'Claude 기본' : choice.model ? options?.models.find((model) => model.id === choice.model)?.label || choice.model
+              : '모델 미선택'}
           </span>
-          <TokenUsage model={choice.model} path={row?.path} />
+          <TokenUsage model={choice.model} path={choice.model ? row?.path : undefined} />
           {row && busy && last?.turn && !foreign && (
             <Btn tone="danger" onClick={() => onStop(last)} title="도는 턴을 멈춘다. 대화는 남아 다음 지시가 이어진다">
               멈춤
@@ -195,7 +195,7 @@ export function Agent({
         cid={row && !foreign ? 'work' : undefined}
         workPath={row?.path} queueNotice={busy} answerRef={answerRef}
         busy={busy && (!last?.turn || !!queued)}
-        disabled={!row || foreign}
+        disabled={!row || foreign || !choice.model}
         max={320}
         seed={seed}
         placeholder={!busy ? '지시' : last?.answered != null ? queued ? '대기 중인 지시가 있다' : '마무리 뒤에 보낸다' : '도는 턴에 끼어들기'}

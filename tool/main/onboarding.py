@@ -401,7 +401,7 @@ def finish(request: Request) -> dict:
                 detected["accounts"].get(name, {}).get("authenticated") for name in agents):
             raise HTTPException(409, "필수 도구 실행과 공식 로그인을 먼저 확인하세요")
         agent = "claude" if "claude" in agents else "codex" if "codex" in agents else "agy"
-        model = ""
+        model = channels.deepseek.CLAUDE_DEFAULT
         if agent == "codex":
             models = channels.codex_models()
             model = next((m for m in models if m.get("is_default")), models[0])["id"]

@@ -152,16 +152,18 @@ def picked(name: str, cid: str, pick: dict | None = None) -> dict:
     longer has is dropped; a list that cannot be read raises 503, so the next read asks again."""
 
     channel = channels.get(cid)
-    default = channels.LOCAL.get("model", channel.model)
+    from . import onboarding
+    default = (channels.LOCAL.get("model") or "").strip()
+    if not default and "claude" in onboarding.selected_safe():
+        default = channel.model
     pick = (chosen(name).get(cid) or {}) if pick is None else pick
-    model, effort = pick.get("model", default), pick.get("effort", channel.effort)
+    model, effort = (pick.get("model") or "").strip() or default, pick.get("effort", channel.effort)
     if model.startswith("agy:"):
-        from . import onboarding
         available = channels.agy_models() if onboarding.agy_selected() else []
         ids = [m["id"] for m in available]
         if model in ids:
             return {"model": model, "effort": ""}
-        model = default if not default.startswith("agy:") or default in ids else (ids[0] if ids else channel.model)
+        model = default if not default.startswith("agy:") or default in ids else (ids[0] if ids else "")
         effort = "" if model.startswith("agy:") else channel.effort
     if model.startswith("codex:"):
         try:
@@ -199,6 +201,11 @@ def chosen(name: str, cid: str = "", pick: dict | None = None) -> dict:
         temporary.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
         temporary.replace(file)
     return saved
+
+
+def work_model(name: str, choice: dict | None = None) -> dict:
+    with _lock:
+        return chosen(name, "_worker", choice).get("_worker") or {}
 
 
 def refactor_mode(name: str, mode: str = "", generation: int = 0, survey: dict | None = None) -> dict:
@@ -501,6 +508,8 @@ def requested(model: str, effort: str) -> dict:
     """A model and effort a request sets, checked: 400 for one that cannot run, 503 when the Codex list
     cannot be read."""
 
+    if not model.strip():
+        raise HTTPException(400, "모델을 먼저 선택하세요")
     if channels.checked_agy(model, effort):
         return {"model": model, "effort": effort}
     models = channels.MODELS
@@ -848,6 +857,8 @@ def say(cid: str, body: Say) -> StreamingResponse:
     # Resolve settings before taking the hold so an unavailable model cannot strand a focus.
     with _lock:
         cfg = dict(config(cid))
+        if not cfg["model"]:
+            raise HTTPException(400, "대화 모델을 먼저 선택하세요")
         release = hold(_busy, _lock, session_key(cid), "이 초점의 답변을 생성하고 있습니다")
     try:
         repo = current_repo()

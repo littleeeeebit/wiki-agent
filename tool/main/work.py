@@ -38,7 +38,7 @@ from workspace import checkout, remove, worktrees
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
 from . import chat_attachments, memory, runtime
-from .query import _lock, current_repo, hold, keep, project, resumable, sse, streaming
+from .query import _lock, current_repo, hold, keep, project, resumable, sse, streaming, work_model
 
 LOGS = RAW / "work"
 MAX_REPLAY = 200
@@ -545,12 +545,42 @@ class Answer(BaseModel):
     picks: list[list[int] | None] | None = None   # each question's picked options by index; `None` where typed
 
 
+NO_MODEL = "작업 모델을 먼저 선택하세요 — 빈 모델로는 실행하지 않는다"
+
+
+def checked_cell(cell: dict) -> dict:
+    from . import refactor_api
+
+    if not isinstance(cell, dict) or not isinstance(cell.get("model"), str) or not cell["model"].strip():
+        raise HTTPException(400, NO_MODEL)
+    if not isinstance(cell.get("effort", ""), str):
+        raise HTTPException(400, "추론 강도를 확인하세요")
+    role = refactor_api.runnable("구현", refactor_api.Role.model_validate(cell))
+    fast = cell.get("fast", False)
+    if not isinstance(fast, bool):
+        raise HTTPException(400, "FAST 설정을 확인하세요")
+    return {**role.model_dump(), "fast": fast}
+
+
+def remember_model(repo: Path, cell: dict) -> None:
+    try:
+        work_model(repo.name, cell)
+    except OSError as exc:  # The turn already owns its hold.
+        errorlog.record("work-model", exc, repo=repo.name)
+
+
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,
             repo: Path | None = None) -> ChatSession:
     """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
     from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
 
     spec = specs.owner(path)
+    if any(((spec or {}).get(k) or {}).get(f) for k, f in (("refactor", "roles"), ("oneshot", "models"))):
+        cell = spec.get("cell") or {}
+        model, effort, fast = cell.get("model"), cell.get("effort", ""), cell.get("fast", False)
+    model = (model or "").strip()
+    if not model:
+        raise ValueError(NO_MODEL)
     if spec:
         repo = Path(spec["repo"])
     elif repo is None:
@@ -561,9 +591,6 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     secrets, hide = oneshot_needs.agent(spec)
     env = {**release_repair.unshared(spec).get("env", {}), **secrets, **({SECRETS_HELD: "1"} if hide else {}),
            **(oneshot_listening.adapter_env() if (spec or {}).get("oneshot") else {}), **({"WIKI_AGENT_ROLE": role} if role else {})}
-    # A refactoring card's work cell was fixed at its survey's start, a oneshot's at its run's: nothing moves it.
-    if any(((spec or {}).get(k) or {}).get(f) for k, f in (("refactor", "roles"), ("oneshot", "models"))):
-        model, effort, fast = spec["cell"]["model"], spec["cell"]["effort"], spec["cell"].get("fast", False)
     key = str(path)
     bypass = settings()["bypass"]
     # Every row, not the screen's last 200: a long conversation keeps its handoff.
@@ -1017,6 +1044,8 @@ def attached(path: str) -> Run:
 @router.post("/api/work/say")
 def say(body: Order) -> StreamingResponse:
     """Start a turn and stream its session-tagged events to this window."""
+    cell = checked_cell(body.model_dump())
+    body.model, body.effort = cell["model"], cell["effort"]
     text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
     if not text:
         raise HTTPException(400, "빈 지시")
@@ -1031,12 +1060,16 @@ def say(body: Order) -> StreamingResponse:
         release = hold(_busy, _lock, body.path, "이 작업트리의 에이전트가 아직 돌고 있다", kind="turn")
     try:
         path = ours(body.path, repo)
-        chat = session(path, body.model, body.effort, body.fast, repo=repo)
+        try:
+            chat = session(path, body.model, body.effort, body.fast, repo=repo)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         body._repo = repo
         run = begin(path, chat, text, release, Run(chat, person=True), uploads=body if body.attachments else None)
     except BaseException:
         release()
         raise
+    remember_model(repo, cell)
     return streaming(tail(run, -1))
 
 
@@ -1173,6 +1206,8 @@ class Queued(Order):
 @router.post("/api/work/queue")
 def queue(body: Queued) -> dict:
     """Keep one next turn per worktree. Binary input cannot steer a running turn."""
+    cell = checked_cell(body.model_dump())
+    body.model, body.effort = cell["model"], cell["effort"]
     text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
     if not text:
         raise HTTPException(400, "빈 지시")

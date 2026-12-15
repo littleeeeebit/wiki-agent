@@ -100,6 +100,18 @@ def mockup_preview(page, run, candidates, load, requests, pictures):
     assert iframe.evaluate("e => [e.offsetWidth,e.offsetHeight]") == [375, 812]
     box = iframe.locator("..").bounding_box()
     assert abs(box["width"] / box["height"] - 375 / 812) < 0.01
+    worker = aside.get_by_role("group", name="구현 워커 모델")
+    apply = aside.get_by_role("button", name="이대로 적용 →")
+    expect(worker.get_by_text("모델 선택")).to_be_visible()
+    expect(apply).to_be_disabled()
+    worker.get_by_role("combobox").first.click()
+    page.get_by_role("option", name="Astra").click()
+    worker.get_by_role("combobox").last.click()
+    page.get_by_role("option", name="medium").click()
+    worker.get_by_role("switch").click()
+    with page.expect_response("**/candidates/1/adopt"):
+        apply.click()
+    assert requests[-1] == ("adopt", {"model": "codex:gpt-6.3-astra", "effort": "medium", "fast": True})
     print("PASS: live mockup PC/phone ratios, sandbox, interaction, single variant progress, switch/accept and scrolled single-screen pin geometry")
 
 
@@ -201,14 +213,26 @@ def main():
         {"id": 1, "preset": "layout", "brief": "Repair layout", "state": "repair", "repairs": 1, "problems": problems},
         {"id": 2, "preset": "hierarchy", "brief": "Other layout", "state": "queued", "repairs": 0}]}
     run = {"id": "repair-fixture", "phase": "build", "state": "running", "screens": [screen], "candidates": candidates}
+    run["role"] = {"model": "opus", "effort": "high"}
     live = {"state": "off"}
     app = FastAPI()
     requests = []
+    saved_worker = {}
     pictures = {}
     mimetypes.add_type("application/javascript", ".js")
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
     async def api(path: str, request: Request):
+        if path == "specs":
+            return {**fixture(path, request.method), "worker": saved_worker or None}
+        if path == "options":
+            return {**fixture(path, request.method),
+                    "models": [{"id": "codex:gpt-6.3-astra", "label": "Astra", "supports_fast": True}],
+                    "efforts": [{"id": "", "label": "기본"}, {"id": "medium", "label": "medium"}]}
+        if path.endswith(("/candidates/1/adopt", "/revert")):
+            saved_worker.update(await request.json())
+            requests.append((path.rsplit("/", 1)[1], dict(saved_worker)))
+            return run
         if path == "ui/pick.js":
             return Response((ROOT / "tool/main/ui_pick.js").read_bytes(), media_type="text/javascript")
         if path == "image":
@@ -349,7 +373,7 @@ def main():
                     parts={"1920": {"done": True}, "375": {"done": True}})
         load()
         expect(confirm).to_be_enabled()
-        page.get_by_text("실행 명령과 화면 목록 고치기").click()
+        page.get_by_text("실행 명령과 앱 초기화, 화면 목록 고치기").click()
         page.locator("#repair-fixture-command").fill("changed")
         expect(confirm).to_be_disabled()
         run.update(state="stopped", phase="shoot", diagnosis={"Library": {
@@ -397,6 +421,16 @@ def main():
             expect(boxes.nth(2)).to_have_text("찍은 그림이 없다")
             no_overflow(concept)
         mockup_preview(page, run, candidates, load, requests, pictures)
+        candidates["adopted"] = {"id": 1, "task": "fixture"}
+        run["task"] = "머지됨"
+        load()
+        worker = page.get_by_role("group", name="구현 워커 모델")
+        expect(worker.get_by_text("Astra", exact=True)).to_be_visible()
+        expect(worker.get_by_role("switch")).to_be_checked()
+        with page.expect_response("**/revert"):
+            page.get_by_role("button", name="머지 되돌리기").click()
+        assert requests[-1] == ("revert", requests[-2][1])
+        del candidates["adopted"], run["task"]
         first = candidates["items"][0]
         first.update(state="done", consistency={"issues": [
             {"screen": "Settings", "width": 375, "kind": "shell", "severity": "critical", "detail": "bottom-nav"}]})

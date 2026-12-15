@@ -776,7 +776,7 @@ def test_configure_pins_the_card_and_reuses_the_active_task(project, monkeypatch
     (setup.specs.SPECS / repo.name).mkdir(parents=True)
     monkeypatch.setattr(setup.specs, "load", lambda name, sid: saved[0])
 
-    def pinned(path, sid, at, fields, source, base):
+    def pinned(path, sid, at, fields, source, base, *, cell):
         assert (path, at, base) == (repo, head, "main")
         (setup.specs.SPECS / repo.name / (sid + ".json")).touch()
         saved.append({**fields("check"), "source": source, "id": sid, "state": "작업 중"})

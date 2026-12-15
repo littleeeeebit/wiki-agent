@@ -223,9 +223,14 @@ export default function App() {
 
   // Read when the worktrees are, and after a turn ends: a turn is where a
   // spec's pull request goes up. Merged on GitHub is noticed by this read.
+  const [saved, setSaved] = useState<{ project: string; worker: Choice }>()
   const readSpecs = useCallback(() => {
     return api.getSpecs()
-      .then(({ project, specs }) => project === expected.current && setSpecs(specs))
+      .then(({ project, specs, worker }) => {
+        if (project !== expected.current) return
+        setSpecs(specs)
+        setSaved(worker?.model ? { project, worker } : undefined)
+      })
       .catch(() => {})
   }, [])
 
@@ -509,17 +514,21 @@ export default function App() {
   // A pane with no worktree — nothing selected, a selection whose task is gone, a spec not started
   // or a PR not checked out — is the one empty agent pane: its pick is what [시작] sends, whichever card is pressed.
   const blank = `new:${repo}`
+  const savedWorker = saved?.project === repo ? saved.worker : undefined
+  const startChoice = choices[blank] ?? savedWorker ?? NO_CHOICE
   const empty = !other && !task?.row
   const choiceKey = empty ? blank : owning ? choiceOf(owning) : selected
   const pinned = task?.spec?.refactor?.roles || task?.spec?.oneshot?.models ? task.spec.cell : undefined   // fixed at its survey's (a oneshot's run's) start, held by the server
-  const choice = pinned ?? choices[choiceKey] ?? (empty ? undefined : task?.spec?.cell ?? other?.cell) ?? NO_CHOICE
+  const choice = pinned ?? choices[choiceKey] ?? (empty ? startChoice : task?.spec?.cell ?? other?.cell) ?? savedWorker ?? NO_CHOICE
   const setChoice = (c: Choice) => setChoices((all) => ({ ...all, [choiceKey]: c }))
 
   const order = useCallback(async (text: string, batches?: import('./lib/attachments').Attachment[]) => {
+    if (!choice.model) return setFault('작업 모델을 먼저 선택하세요')
     await work.send(path, text, choice, batches)
+    readSpecs()
     refresh()
     api.getSwitch().then(setSw).catch(() => {})
-  }, [path, choice, work, refresh])
+  }, [path, choice, work, refresh, readSpecs])
 
   // A started or reopened task branch: reload its own conversation even though the path did not change.
   const opened = useCallback((path: string) => {
@@ -538,11 +547,12 @@ export default function App() {
     // Reopening runs no turn, so it takes no model: the task keeps its own.
     if (target && target.state !== '정리됨') return opened((await api.checkoutSpec(id)).path)
     // A survey spec's Start picked its model; any other started task keeps the empty pane's pick.
-    const picked = choice ?? choices[blank] ?? NO_CHOICE
+    const picked = choice ?? startChoice
+    if (!picked.model) throw new Error('작업 모델을 먼저 선택하세요')
     const { path } = await api.startSpec(id, picked)
     if (target) setChoices((all) => ({ ...all, [choiceOf(target)]: picked }))
     opened(path)
-  }, [blank, choices, opened, specs])
+  }, [startChoice, opened, specs])
 
   // `[계획]`: the server made the plan's branch and runs its planner there;
   // selecting it attaches to the planner's turn like any other.
@@ -772,7 +782,8 @@ export default function App() {
             specs={specs}
             selectedSpec={spec}
             onSpecs={readSpecs}
-            onStart={start} startChoice={choices[blank] ?? NO_CHOICE}
+            onStart={start} startChoice={startChoice}
+            worker={{ savedWorker, startChoice: choice }}
             onPlanned={planned}
             onMapRun={(run) => {
               setMapRun({ repo, run })

@@ -267,8 +267,11 @@ def test_resume_preserves_fixed_models_and_unselected_work_models(tmp_path):
                                 ({"oneshot": {"models": {"build": stored}}}, choice)):
             loop.proceed(tmp_path, {**spec, **fixed}, "", cell=selected)
             assert "cell" not in save.call_args.kwargs
-        loop.proceed(tmp_path, spec, "", cell=specs.Start(model=""))
-        assert save.call_args.kwargs["cell"] == {"model": "", "effort": "", "fast": False}
+        with pytest.raises(loop.HTTPException) as refused:
+            loop.proceed(tmp_path, spec, "", cell=specs.Start(model=""))
+        assert refused.value.status_code == 400
+        loop.proceed(tmp_path, spec, "", cell=specs.Start(model="claude:default"))
+        assert save.call_args.kwargs["cell"] == {"model": "claude:default", "effort": "", "fast": False}
 
 
 def test_a_review_still_reuses_the_checkout_that_holds_its_branch(world):
@@ -579,7 +582,7 @@ def test_review_progress_has_its_own_reconnectable_stream_and_record(world):
             assert found["running"] and not found["rows"]
             assert specs.load("proj", original["id"])["state"] == "리뷰 R1"
             assert work.recall(Path(original["worktree"])) == []
-            assert client().post("/api/work/say", json={"path": original["worktree"], "text": "change it"}).status_code == 409
+            assert client().post("/api/work/say", json={"model": "claude:default", "path": original["worktree"], "text": "change it"}).status_code == 409
         finally:
             finish.set()
         waited(lambda: ("proj", original["id"]) not in loop._loops)

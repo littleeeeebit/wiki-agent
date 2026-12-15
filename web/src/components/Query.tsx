@@ -11,7 +11,7 @@ import { RefactorSurvey } from '@/components/Refactor'
 import type { RefactorMode } from '@/components/Refactor'
 import { Stream } from '@/components/Stream'
 import { Picker, Toolbar } from '@/components/Toolbar'
-import { UiSurvey } from '@/components/UiImprove'
+import { UiSurvey, type WorkerChoices } from '@/components/UiImprove'
 import * as api from '@/lib/api'
 import type { Block, Channel, Ev, Kind, Options, Peek as PeekData, RunSummary, Spec, Tokens, Turn, Verification } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -100,6 +100,7 @@ type Props = {
   onSpecs: () => void
   onStart: BlockProps['onStart']
   startChoice?: BlockProps['startChoice']
+  worker: WorkerChoices
   /** A plan the Plan action started: select its worktree. */
   onPlanned: (spec: Spec) => void
   /** Show a finished run's graph paths on the map. */
@@ -138,7 +139,7 @@ const SCOPES = [
 
 /** The middle pane's conversation: ask the wiki under one focus, read the
  *  grounds, and settle the next task into a spec. */
-export function Query({ channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, onPlanned,
+export function Query({ channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, worker, onPlanned,
   onMapRun, maintenance = false }: Props) {
   const [active, setActive] = useState('wiki')
   const [planning, setPlanning] = useState(false)
@@ -465,7 +466,7 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
               options={options} korean={on} busy={busy} onSpecs={onSpecs}
               onPinned={() => void api.getChannels().then(onChannels).catch(() => {})}
               onMode={(mode: RefactorMode) => void apply({ refactor_mode: mode })} />
-              || active === 'ui' && here && <UiSurvey key={here.repo} repo={here.repo} korean={on} busy={busy}
+              || active === 'ui' && here && <UiSurvey worker={worker} key={here.repo} repo={here.repo} korean={on} busy={busy}
                 options={options} onSpecs={onSpecs}
                 onOpen={(sid) => { const spec = specs.find((s) => s.id === sid); if (spec) onPlanned(spec) }} />}
             after={active === 'refactor' && here && <div aria-label="리팩터링 명세" className="space-y-3">

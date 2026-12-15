@@ -217,23 +217,23 @@ def test_a_spec_switch_sends_a_builds_escalation_to_the_new_spec_model_and_keeps
     assert (handoff.author_of(spec), spec["author"]["model"]) == (AFTER["spec"], "fable")
     lead, _ = oneshot_switch.carried(spec, "spec")   # the escalation is the new spec model's first turn
     assert "Claude 구독이 끝났다" in lead
-    default = {"model": "", "effort": ""}   # `Claude 기본`: the route stays, on the CLI's default
+    default = {"model": "claude:default", "effort": ""}   # `Claude 기본`: the route stays, on the CLI's default
     assert handoff.author_of({**spec, "oneshot": {**spec["oneshot"], "models": {**AFTER, "spec": default}}}) == default
 
 
 def test_a_legacy_approved_spec_keeps_the_route_it_had_and_a_refused_answer_keeps_the_handoff(world, logins):  # noqa: F811
     from main import handoff
     stopped(stage="build", design_head="0" * 40, design_author={"model": "fable", "effort": "high"})   # no `author`
-    oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**{**AFTER, "spec": {"model": "", "effort": ""}}),
+    oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**{**AFTER, "spec": {"model": "claude:default", "effort": ""}}),
                           "budget")
     spec = specs.load("budget", oneshot.BRANCH)
-    assert handoff.author_of(spec) == {"model": "", "effort": ""}   # the route it had, on the CLI default
+    assert handoff.author_of(spec) == {"model": "claude:default", "effort": ""}   # the route it had, on the CLI default
     record = lambda kind: {"escalations": [{"ts": 1, "answer": {"kind": kind}}]}   # noqa: E731
     assert [handoff.served(record(k), 1) for k in ("refused", "stopped", "failed", "person", "guidance", "spec-update")] \
         == [False, False, False, False, True, True]   # only an applied answer takes the handoff
     assert handoff.served({}, 1) is False
     earlier = {**spec, "oneshot": {**spec["oneshot"], "spec_switched": True}}   # an earlier build's flag: no route
-    assert handoff.author_of(earlier) == {} and handoff.author_of({**earlier, "author": {"model": "fable"}}) == {"model": "", "effort": ""}
+    assert handoff.author_of(earlier) == {} and handoff.author_of({**earlier, "author": {"model": "fable"}}) == {"model": "claude:default", "effort": ""}
 
 
 def test_a_legacy_spec_with_no_route_gets_none_from_a_switch(world, logins):  # noqa: F811

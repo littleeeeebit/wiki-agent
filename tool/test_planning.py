@@ -323,7 +323,7 @@ def test_a_question_waits_for_its_answers_and_only_the_current_ones(checkout):
         # The question shows in the checkout's chat; a reply typed there must not start a writing turn.
         path, head = Path(spec["worktree"]), git(spec["worktree"], "rev-parse", "HEAD")
         last = work._runs.get(str(path))
-        said = web.post("/api/work/say", json={"path": str(path), "text": "Narrow"})
+        said = web.post("/api/work/say", json={"model": "claude:default", "path": str(path), "text": "Narrow"})
         assert said.status_code == 409 and "계획 카드" in said.json()["detail"], said.text
         assert str(path) not in work._busy and work._runs.get(str(path)) is last and len(Host.made) == 1
         assert git(path, "rev-parse", "HEAD") == head

@@ -63,6 +63,8 @@ def check_task_models(page, base, spec):
     # Nothing picked yet: the empty pane shows what [시작] would send, not a past turn's
     # model on the stale primary checkout, nor a selected PR's own model.
     page.get_by_role("navigation", name="초점", exact=True).get_by_role("button", name="다음 작업", exact=True).click()
+    expect(first).to_be_disabled()
+    pick("Claude 기본")
     press(first)
     agent.get_by_text("Old turn", exact=True).wait_for()
     # A file edit shows what it takes out in red and what it puts in in green, as it streams.
@@ -93,7 +95,7 @@ def check_task_models(page, base, spec):
     press(last)
     press(page.get_by_role("button", name="브랜치 열기", exact=True))
     assert [(sid, body and body["model"]) for sid, body in started] == [
-        ("draft-task", ""), ("draft-refactor", "sonnet"), ("draft-task", "codex:fixture-fast"),
+        ("draft-task", "claude:default"), ("draft-refactor", "sonnet"), ("draft-task", "codex:fixture-fast"),
         ("draft-refactor", "sonnet"), ("draft-refactor", "sonnet"), ("existing-task", None)], started
     expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("sonnet")
     # The same open PR can be adopted again under the same ID after deletion.
@@ -119,12 +121,12 @@ def check_task_models(page, base, spec):
     expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("opus")
     assert resumes[0]["born"] == 1 and resumes[0]["cell"]["model"] == "codex:fixture-fast"
     agent.get_by_role("combobox").first.click()
-    page.get_by_role("option", name="기본", exact=True).click()
+    page.get_by_role("option", name="Claude 기본", exact=True).click()
     expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("Claude 기본")
     page.get_by_role("tab", name="리뷰", exact=True).click()
     with page.expect_response("**/api/specs/existing-task/resume"):
         page.get_by_role("button", name="계속", exact=True).click()
-    assert resumes[1]["born"] == 2 and resumes[1]["cell"]["model"] == ""
+    assert resumes[1]["born"] == 2 and resumes[1]["cell"]["model"] == "claude:default"
     # A quota stop on the researcher leaves the worker and reviewer alone.
     pending = []
     page.route("**/api/loop/settings", lambda route: pending.append(route))
