@@ -174,7 +174,6 @@ def main():
         page = page_of(browser, errors, viewport={"width": 1280, "height": 960})
         page.goto(f"http://127.0.0.1:{port}/")
         # Maintenance says a oneshot run waits, on the switch to the oneshot window.
-        page.get_by_role("button", name="메뉴", exact=True).click()
         switch = page.get_by_role("tablist", name="창")
         expect(switch.get_by_role("tab", name="원샷").get_by_label("결정이 필요한 실행 4개")).to_be_visible()
         switch.get_by_role("tab", name="원샷").click()

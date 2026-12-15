@@ -36,7 +36,7 @@ export function Suite({ repo, korean, progressOn = korean, onPeek, onOpen }: {
   const rows = (data?.repo === repo ? data.rows : []).filter((r) => filter === 'all' || (filter === 'active'
     ? ACTIVE.has(r.status) : filter === 'failed' ? r.status === 'failed' || r.status === 'interrupted'
     : r.status === filter))
-  return <section aria-label="스위트 · 셀 실행 목록" className="flex h-full min-h-0 flex-col">
+  return <section aria-label="스위트 · 셀 실행 목록" className="suite-page flex h-full min-h-0 flex-col">
     <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-5 py-3">
       <h2 className="font-heading text-[14px] font-semibold">셀 실행 목록</h2>
       <span className="text-[12.5px] text-muted-foreground">실행 중 {(data?.rows ?? []).filter((r) => ACTIVE.has(r.status)).length}개</span>
@@ -51,7 +51,7 @@ export function Suite({ repo, korean, progressOn = korean, onPeek, onOpen }: {
     <div className="run-browser min-h-0 flex-1 overflow-y-auto px-5 py-3">
       {!data && !fault && <p role="status" className="text-[13.5px] text-muted-foreground">실행 목록을 읽는 중…</p>}
       {data && !rows.length && <p className="text-[13.5px] text-muted-foreground">표시할 셀 실행이 없다.</p>}
-      <ul className="run-table space-y-2">{rows.map((cell) => <Cell key={cell.id} repo={repo} cell={cell}
+      <ul className="run-table">{rows.map((cell) => <Cell key={cell.id} repo={repo} cell={cell}
         korean={korean && (progressOn || !ACTIVE.has(cell.status))} onPeek={onPeek} onOpen={onOpen} />)}</ul>
     </div>
   </section>

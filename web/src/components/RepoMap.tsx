@@ -204,19 +204,19 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
 
   return (
     <section data-list={listView ?? 'auto'} aria-label="지도" className="flex h-full min-h-0 flex-col">
-      <div className="map-toolbar flex h-11 shrink-0 items-center gap-3 border-b border-border bg-card px-5">
+      <div className="map-toolbar flex shrink-0 items-center border-b border-border">
         <h2>저장소 지도</h2>
-        <div role="radiogroup" aria-label="층" className="flex h-7 shrink-0 rounded-md border border-border p-0.5">
+        <div role="radiogroup" aria-label="층" className="flex shrink-0 rounded-md border border-border p-0.5">
           {[...LAYERS, ...(path ? [{ id: 'run' as Layer, label: '이번 질문 경로' }] : [])].map((l) => (
             <button key={l.id} type="button" role="radio" aria-checked={layer === l.id} onClick={() => setLayer(l.id)}
-              className={cn('rounded-[4px] px-2 text-[12.5px]',
+              className={cn('rounded-md px-2',
                 layer === l.id ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground')}>
               {l.label}
             </button>
           ))}
         </div>
         <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="문서 또는 규칙 찾기" aria-label="노드 찾기"
-          className="h-7 w-28 min-w-0 rounded-md border border-input bg-background px-2 text-[12.5px]" />
+          className="min-w-0 rounded-md border border-input bg-background px-3" />
         {drawn && <Btn tone="ghost" onClick={() => handle.current?.reset()}>되돌리기</Btn>}
         {data && layer !== 'run' && (
           <p className="ml-auto flex shrink-0 gap-3 font-mono text-[10.5px] text-faint">

@@ -94,17 +94,17 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
     return () => { renderGeneration.current = ticket + 1 }
   }, [node?.diagram, diagram, theme, id, pictureKey])
   return <section aria-label="앱 구조" className="flex h-full min-h-0 flex-col">
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-3">
-      <label className="min-w-0 flex-1 text-[12.5px]">{repo} · 구조 보기
+    <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border px-5 py-4">
+      <label className="min-w-0 flex-1 text-sm">{repo} · 구조 보기
         <select aria-label="구조 보기" value={node?.path ?? selected} onChange={(event) => setSelected(event.target.value)}
           disabled={!data?.nodes.length}
-          className="mt-1 block w-full rounded-md border border-border bg-card px-2 py-1 text-[12.5px]">
+          className="mt-1 block w-full rounded-md border border-input bg-background px-3 py-1">
           {data?.nodes.map((item) => <option key={item.path} value={item.path}>{shown.get(pathTitle(item.path)) ?? pathTitle(item.path)}</option>)}
         </select>
       </label>
       {data?.installed && <span className="font-mono text-[10.5px] text-muted-foreground">.omm · PR 머지 후 갱신</span>}
     </div>
-    <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
+    <div className="architecture-content min-h-0 flex-1 space-y-4 overflow-auto p-4">
       {node && <nav aria-label="구조 경로" className="flex flex-wrap gap-2 text-[12.5px]">
         <button type="button" className="min-h-9 rounded-md border border-border px-2" onClick={() => setSelected('overall-architecture')}>전체 구조</button>
         {node.path.split('/').slice(0, -1).map((_, index, parts) => {

@@ -422,7 +422,7 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
   </div>
   return (
     <section data-focus={active} data-welcome={welcome} data-survey={survey && !askingSurvey} aria-label="대화" className="flex h-full min-w-0 flex-col">
-      <header className="query-toolbar flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-5">
+      <header className="query-toolbar flex shrink-0 items-center justify-between">
         <nav aria-label="초점" className="flex min-w-0 gap-1">
           {shown.map((c) => (
             <button
@@ -496,7 +496,7 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
                 refactorGeneration={here?.refactor_generation} options={options}
                 onSay={(text) => void send(text)} onSpecs={onSpecs} onStart={start} startChoice={startChoice} />
             ) : undefined}
-            empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업.' : '위키에 물어라.'}</h2>
+            empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업' : '위키에 물어라'}<span className="text-primary">.</span></h2>
               {active === 'next' && propose}</div> : active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
           <Composer controls={controls} key={slot(active)} cid={active} busy={busy} disabled={!here?.model}

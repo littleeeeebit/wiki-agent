@@ -81,6 +81,8 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
     setSeed({ focus: 'next', text, kind })
     setView('chat')
     setDrawer(true)
+    setMobilePane('chat')
+    setLandscapeView('workspace')
     setIntake(false)
   }
   // A run's paths on the map, kept with the project it ran in: another
@@ -622,7 +624,6 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const pane = desktopView ?? (selected && view === 'chat' ? 'workspace' : 'chat')
   const visiblePane = peek && pane === 'chat' ? 'workspace' : pane
   const layout = useMobileLayout()
-  const taskEdge = !maintenance && layout === 'desktop' && visiblePane === 'chat'
   const showDestination = layout === 'portrait' ? mobilePane === 'chat'
     : layout === 'landscape' ? landscapeView !== 'task' && (!maintenance || drawer)
     : maintenance ? drawer : visiblePane !== 'task'
@@ -639,13 +640,10 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   }
   const projects = <ProjectPicker repo={repo} options={options} projectBusy={queryBusy} onProject={project} />
   return (
-    <div data-ui-shell={maintenance ? undefined : 'workspace'} data-view={view} data-pane={visiblePane}
+    <div data-ui-shell={maintenance ? 'maintenance' : 'workspace'} data-view={view} data-pane={visiblePane}
       data-mobile-pane={mobilePane} data-landscape-view={landscapeView} data-landscape-rail={landscapeRail}
-      className={cn('app-shell grid h-dvh overflow-hidden', !maintenance
-        ? 'grid-cols-[15rem_minmax(0,1.1fr)_minmax(0,1fr)] max-[1280px]:grid-cols-[3.25rem_minmax(0,1.1fr)_minmax(0,1fr)]'
-        : drawer ? 'grid-cols-[15rem_minmax(0,1.2fr)_minmax(0,1fr)] max-[1280px]:grid-cols-[3.25rem_minmax(0,1.2fr)_minmax(0,1fr)]'
-          : 'grid-cols-[15rem_minmax(0,1fr)] max-[1280px]:grid-cols-[3.25rem_minmax(0,1fr)]')}>
-      {!maintenance && <header className="station-header" data-ui-shell="topbar">
+      data-drawer={drawer} className="app-shell grid h-dvh overflow-hidden">
+      {!maintenance && layout === 'desktop' && <header className="workspace-heading" data-ui-shell="topbar">
         <div className="project-switch"><Folder size={20} />{projects}</div>
         <div role="tablist" aria-label="작업 공간">
           {([['chat', '대화', MessagesSquare], ['workspace', '함께', Network], ['task', '작업', ClipboardList]] as const).map(([id, label, Icon]) =>
@@ -657,7 +655,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
       <header className="mobile-header hidden shrink-0 items-center gap-2 border-b border-border bg-card px-3">
         {!maintenance && <div className="project-switch"><Folder size={20} />{projects}</div>}
         <h1 className="min-w-0 flex-1 truncate text-[16px] font-semibold" title={mobilePane === 'task' ? taskTitle : repo}>
-          <span className="portrait-title">{mobilePane === 'tasks' ? '작업 목록' : mobilePane === 'task' ? taskTitle : repo || 'wiki-agent'}</span>
+          <span className="portrait-title">{maintenance && <span className="maintenance-badge mr-2">유지보수</span>}{mobilePane === 'tasks' ? '작업 목록' : mobilePane === 'task' ? taskTitle : repo || 'wiki-agent'}</span>
           <span className="landscape-only hidden" title={`${repo} · ${taskTitle}`}>{repo || 'wiki-agent'} · {taskTitle}</span>
         </h1>
         <div className="landscape-only hidden shrink-0 items-center gap-2">
@@ -707,7 +705,8 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         prs={prs.project === repo ? prs.rows : []}
         onProject={project}
         onView={navigate}
-        onSelect={(key) => {
+        onSelect={(key, review) => {
+          if (review) pick('review')
           setSelected(key)
           setTaskOptionsOpen(false)
           setMobilePane('task')
@@ -736,8 +735,8 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         <span className="min-w-0 flex-1 whitespace-pre-wrap">{fault}</span>
         <button type="button" className="shrink-0 hover:underline" onClick={() => setFault('')}>닫기</button>
       </div>}
-      <main aria-label={maintenance ? '참고' : undefined} className={cn('conversation-pane flex min-h-0 min-w-0 flex-col',
-        maintenance ? cn('order-3 border-l border-border', !drawer && 'hidden') : 'border-r border-border')}>
+      <main aria-label={maintenance ? '참고' : undefined} hidden={layout === 'desktop' && (maintenance ? !drawer : visiblePane === 'task')} className={cn('conversation-pane flex min-h-0 min-w-0 flex-col',
+        maintenance ? cn('order-3 border-l border-border', !drawer && 'hidden') : visiblePane === 'workspace' && 'border-r border-border')}>
         {maintenance && <header className="flex items-center gap-3 p-2">
           <h1>참고</h1>
           {(['chat', 'map', 'architecture', 'suite'] as const).map((v, i) =>
@@ -794,7 +793,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         {view === 'projects' && <div className="min-h-0 flex-1"><Projects current={repo} options={options} /></div>}
       </main>
 
-      <section aria-label="작업" className={cn('task-pane flex min-h-0 min-w-0 flex-col', maintenance && 'order-2')}>
+      <section aria-label="작업" hidden={!maintenance && layout === 'desktop' && visiblePane === 'chat'} className={cn('task-pane flex min-h-0 min-w-0 flex-col', maintenance && 'order-2')}>
         <header className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-card px-5">
           <h2 className="min-w-0 truncate font-heading text-[14px] font-semibold">
             {task?.name ?? other?.name ?? '작업'}
@@ -823,13 +822,9 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
           <LiveChanges key={`${row.path}:${row.branch}`} path={row.path} busy={busy(row.path)}
             turn={work.turns[row.path]?.at(-1)?.turn} />
         </div>}
-        <div role="tablist" aria-label="작업 면" className="task-view-tabs flex h-9 shrink-0 items-end gap-1 border-b border-border px-3">
+        <div role="tablist" aria-label="작업 면" className="task-view-tabs">
           {TABS.map((t) => (
-            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { pick(t.id); if (taskEdge) setDesktopView('task') }}
-              className={cn('-mb-px flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-[12.5px]',
-                tab === t.id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
-              {taskEdge && <span className="task-edge-icon">
-                {t.id === 'review' ? <ShieldCheck size={18} /> : <ClipboardList size={18} />}</span>}
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => pick(t.id)}>
               {t.label}
               {t.id === 'agent' && waiting && <span className="size-1.5 rounded-full bg-wait" title="승인을 기다린다" />}
             </button>

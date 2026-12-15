@@ -72,7 +72,7 @@ export function Projects({ current, options }: { current: string; options: api.O
   const count = (s: Project['state']) => rows.filter((r) => r.state === s).length
 
   return (
-    <section aria-label="모든 프로젝트" className="flex h-full min-h-0 flex-col">
+    <section aria-label="모든 프로젝트" className="projects-page flex h-full min-h-0 flex-col">
       <h2>프로젝트 · 연결</h2>
       <div className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-card px-5 font-mono text-[10.5px] text-faint">
         <span>연결 완료 {count('연결 완료')}</span>
