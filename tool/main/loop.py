@@ -1139,6 +1139,21 @@ def contract_repair(path: Path, spec: dict, verdict: dict) -> str:
     return refactor_run.restoring(path, spec, verdict["reason"]) if verdict.get("cmd") == "테스트 계약" else ""
 
 
+def _synced_head(path: Path, branch: str, head: str) -> str:
+    specs.sh(["git", "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], path, 120)
+    local = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
+    if local != head and not specs.sh(["git", "merge-base", "--is-ancestor", local, head], path).returncode:
+        specs.sh(["git", "merge", "--ff-only", head], path, 60)
+        local = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
+    return local
+
+
+def _empty_denial_stuck(spec: dict, head: str, local: str) -> bool:
+    rounds = counted(spec)
+    return bool(local == head and rounds and rounds[-1].get("head") == head
+                and rounds[-1].get("verdict") == "deny" and not rounds[-1].get("disposition"))
+
+
 def shipped(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: str) -> bool:
     """Fast-forward external changes, reuse or run round checks, then push.
 
@@ -1151,14 +1166,8 @@ def shipped(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: str
         if release is None:
             return False
         try:
-            specs.sh(["git", "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], path, 120)
-            local = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
-            if local != head and not specs.sh(["git", "merge-base", "--is-ancestor", local, head], path).returncode:
-                specs.sh(["git", "merge", "--ff-only", head], path, 60)
-                local = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
-            rounds = counted(spec)
-            if (local == head and rounds and rounds[-1].get("head") == head
-                    and rounds[-1].get("verdict") == "deny" and not rounds[-1].get("disposition")):
+            local = _synced_head(path, branch, head)
+            if _empty_denial_stuck(spec, head, local):
                 return stop(loop, loop.repo, loop.sid, Why.FORMAT, "수정 커밋과 처리 보고가 모두 없다")
             clean = not specs.dirty(path)
             chosen = specs.for_round(repo, path, spec, base)
@@ -1730,22 +1739,10 @@ def stepped(loop: Loop) -> bool:
         try:
             answer = ask(loop, chat, ask_for, review_instruction)
         except RuntimeError as exc:
-            now = specs.load(loop.repo, loop.sid)
-            if (loop.halt.is_set() or not now or not LOOPING.fullmatch(now["state"])
-                    or loop.born and born(now) != loop.born):
-                return False
-            detail = verification.redact(str(exc), settings) if verification.cloud(spec) else str(exc)
-            refused = work.REFUSED.search(detail)
-            if not refused and resumed and (not chat.session_id or not (recovered or format_retry)):
-                refused_cell(now, deepseek.of(chat))
-            if recovered or format_retry:
-                if refused:
-                    return stop(loop, loop.repo, loop.sid, Why.EXTERNAL,
-                                f"R{n} 리뷰를 새 대화로 한 번 더 보냈지만 모델 제공자가 또 안전 정책으로 거절했다: {detail}")
-                return stop(loop, loop.repo, loop.sid, Why.EXTERNAL, f"리뷰 셀이 답하지 못했다 — {detail}")
-            recovered = True
-            if refused or resumed:
-                chat = cell(now, path)
+            result = _review_runtime_failure(loop, spec, path, chat, n, exc, settings, resumed, recovered, format_retry)
+            if isinstance(result, bool):
+                return result
+            recovered, chat = True, result
             continue
         if verification.cloud(spec):
             integrity = verification.checkout_proven(path, head)
@@ -1861,6 +1858,28 @@ def stepped(loop: Loop) -> bool:
     return corrected(loop, spec, repo, path)
 
 
+def _review_runtime_failure(loop: Loop, spec: dict, path: Path, chat: ChatSession, n: int,
+                            exc: RuntimeError, settings: dict, resumed: bool,
+                            recovered: bool, format_retry: bool) -> bool | ChatSession:
+    now = specs.load(loop.repo, loop.sid)
+    if loop.halt.is_set() or not now or not LOOPING.fullmatch(now["state"]) or loop.born and born(now) != loop.born:
+        return False
+    detail = verification.redact(str(exc), settings) if verification.cloud(spec) else str(exc)
+    refused = work.REFUSED.search(detail)
+    if not refused and resumed and (not chat.session_id or not (recovered or format_retry)):
+        refused_cell(now, deepseek.of(chat))
+    if recovered or format_retry:
+        if refused:
+            return stop(loop, loop.repo, loop.sid, Why.EXTERNAL,
+                        f"R{n} 리뷰를 새 대화로 한 번 더 보냈지만 모델 제공자가 또 안전 정책으로 거절했다: {detail}")
+        return stop(loop, loop.repo, loop.sid, Why.EXTERNAL, f"리뷰 셀이 답하지 못했다 — {detail}")
+    return cell(now, path) if refused or resumed else chat
+
+
+def _serious_items(record: dict) -> list[dict]:
+    return [f for f in record.get("items") or [] if f["grade"] != "P2"]
+
+
 def corrected(loop: Loop, spec: dict, repo: Path, path: Path) -> bool:
     """Complete the refused round's repair before another review can start."""
 
@@ -1868,7 +1887,7 @@ def corrected(loop: Loop, spec: dict, repo: Path, path: Path) -> bool:
     record = rounds[-1]
     n, head, base = record["n"], record["head"], record["base"]
 
-    serious = [f for f in record.get("items") or [] if f["grade"] != "P2"]
+    serious = _serious_items(record)
     if not serious:
         return stop(loop, loop.repo, loop.sid, Why.FORMAT, f"R{n}에서 고칠 P0 또는 P1 발견이 없다")
     spec = change(loop, f"고치는 중 R{n}")

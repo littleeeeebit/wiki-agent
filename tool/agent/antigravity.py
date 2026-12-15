@@ -688,7 +688,7 @@ def _normalized(path) -> str:
     return os.path.normcase(str(Path(path).resolve()))
 
 
-def _denial(event: dict, data: dict) -> tuple[str, str]:
+def _requested_tool(event: dict, data: dict) -> tuple[str, str]:
     call = event.get("toolCall")
     if not isinstance(call, dict):
         return "invalid_args", ""
@@ -707,33 +707,40 @@ def _denial(event: dict, data: dict) -> tuple[str, str]:
         return ("unknown_server" if isinstance(name, str) and name.startswith("mcp_")
                 else "native_tool_denied"), ""
     tools = set(data["tools"])
-    reads = ({name for name, tool in READ_GRANTS.items() if tool in tools}
-             | {name for name, (tool, _) in WEB_GRANTS.items() if tool in tools}
+    reads = ({n for n, t in READ_GRANTS.items() if t in tools}
+             | {n for n, (t, _) in WEB_GRANTS.items() if t in tools}
              | antigravity_edits.granted(data)
              | ({"repo_command", "repo_command_poll"} if antigravity_commands.granted(data) else set()))
     if not isinstance(tool, str) or tool not in reads:
         return "tool_not_granted", ""
-    repo = _normalized(data["repo"])
-    allowed = {repo}
-    if data.get("runtime"):
-        allowed = {os.path.normcase(str(p)) for p in (data["runtime"], *(data.get("allowed_runtimes") or ()))}
-        allowed.discard(repo)
+    return "", tool
 
-    def matches(p):
-        try:
-            if not isinstance(p, str):
-                return False
-            if data.get("runtime") and os.path.normcase(str(Path(p))) not in allowed:
-                return False
-            return _normalized(p) in allowed
-        except (OSError, ValueError, RuntimeError):
+
+def _path_allowed(path, allowed: set[str], managed: bool) -> bool:
+    try:
+        if not isinstance(path, str):
             return False
+        if managed and os.path.normcase(str(Path(path))) not in allowed:
+            return False
+        return _normalized(path) in allowed
+    except (OSError, ValueError, RuntimeError):
+        return False
 
-    if not matches(event.get("cwd")):
+
+def _denial(event: dict, data: dict) -> tuple[str, str]:
+    reason, tool = _requested_tool(event, data)
+    if reason:
+        return reason, ""
+    repo = _normalized(data["repo"])
+    managed = bool(data.get("runtime"))
+    allowed = ({os.path.normcase(str(p)) for p in (data["runtime"], *(data.get("allowed_runtimes") or ()))} - {repo}
+               if managed else {repo})
+    if not _path_allowed(event.get("cwd"), allowed, managed):
         return "cwd_mismatch", tool
     workspaces = event.get("workspacePaths")
-    if (not isinstance(workspaces, list) or not workspaces or not all(map(matches, workspaces))
-            or not data.get("runtime") and len(workspaces) != 1):
+    if (not isinstance(workspaces, list) or not workspaces
+            or not all(_path_allowed(p, allowed, managed) for p in workspaces)
+            or not managed and len(workspaces) != 1):
         return "workspace_mismatch", tool
     return "", tool
 
