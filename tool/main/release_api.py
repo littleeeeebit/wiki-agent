@@ -40,6 +40,7 @@ _presses: dict[str, dict] = {}   # project name -> this server's last press: run
 _sweep: list[dict] = []   # this lifespan's startup sweep (`recover`): its halt and its thread
 _settled = [0]   # how many presses and sweeps have ended in this process: a card read across one is read again
 _lock = threading.Lock()
+_configures: set[threading.Event] = set()
 _deadline: list[float] = []   # when shutdown stops waiting: set by its first `close_all`, kept by any later one
 # Every snapshot of a run carries `boot`, a fresh random name for each server lifespan, and `rev`, the run's
 # change within it. Only `rev`s of one boot are compared; the card treats another boot as a new server and starts
@@ -267,12 +268,20 @@ def get_rehearsal(name: str) -> dict:
 
 @router.post("/api/release/{name}/configure")
 def configure(name: str, sha: str | None = None) -> dict:
-    if runtime.stopping.is_set():
-        raise HTTPException(503, "서버가 종료 중입니다.")
+    halt = threading.Event()
+    with _lock:
+        if runtime.stopping.is_set():
+            raise HTTPException(503, "서버가 종료 중입니다.")
+        _configures.add(halt)
     try:
-        return {"setup_task": public_task(release_setup.start(_repo(name), sha))}
+        return {"setup_task": public_task(release_setup.start(_repo(name), sha, halt))}
+    except release.Stopped as exc:
+        raise HTTPException(503, "서버가 종료 중입니다.") from exc
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(409, public(str(exc))) from exc
+    finally:
+        with _lock:
+            _configures.discard(halt)
 
 
 @router.post("/api/release/{name}/rehearse")
@@ -451,6 +460,8 @@ def close_all() -> None:
     the next server's `recover`."""
 
     with _lock:   # after `runtime.stopping`, so no start is admitted past this snapshot
+        for halt in _configures:
+            halt.set()
         running = [(name, run) for name, run in _runs.items() if run.get("state") == "running"]
         running += [(name, press) for name, press in _presses.items() if press.get("state") == "running"]
         for sweep in _sweep:   # one that has not started yet stops before its first remote

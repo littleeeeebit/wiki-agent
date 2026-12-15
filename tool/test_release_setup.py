@@ -103,6 +103,20 @@ def test_only_release_changes_are_granted():
             adapter_file.kept_outside_release(BASE, BASE.replace(field, "1") + ANDROID)
 
 
+def test_kept_distinguishes_unreadable_adapter_from_scope_change(app):
+    base = save(app)
+    (app / detect.ADAPTER).unlink()
+    with pytest.raises(ValueError, match="를 읽지 못했다"):
+        adapter_file.kept(app, base, base, tree=True)
+    put(app, detect.ADAPTER, "[broken")
+    with pytest.raises(ValueError, match="를 읽지 못했다"):
+        adapter_file.kept(app, base, save(app))
+    put(app, detect.ADAPTER, BASE.replace("check", "other") + ANDROID)
+    with pytest.raises(ValueError) as error:
+        adapter_file.kept(app, base, base, tree=True)
+    assert str(error.value).startswith("`.wiki/adapter.toml` 의 `[release]` 밖이 바뀌었다")
+
+
 def test_survey_and_connection(app, monkeypatch):
     monkeypatch.setattr(connect, "record", lambda name: {})
     first = save(app)

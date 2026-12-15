@@ -40,14 +40,15 @@ def active(name):
                     "fault": row.get("fault")}
 
 
-def start(repo, sha=None):
+def start(repo, sha=None, halt=None):
     with _starting.setdefault(repo.resolve(), threading.Lock()):
         if prior := active(repo.name):
             return prior
-        head = release.pin(repo, "origin/main")
-        if sha is not None and sha != head:
-            raise ValueError("main이 바뀌었습니다. 배포 카드를 다시 열어 주세요.")
-        info = release_detect.detect(repo, head)
+        with release.stoppable(halt):
+            head = release.pin(repo, "origin/main")
+            if sha is not None and sha != head:
+                raise ValueError("main이 바뀌었습니다. 배포 카드를 다시 열어 주세요.")
+            info = release_detect.detect(repo, head)
         if info["status"] not in release_detect.NEEDS_SETUP:
             raise ValueError("배포 설정이 필요한 대상이 없습니다.")
 

@@ -810,6 +810,22 @@ def test_partial_drift_keeps_setup_available_when_settings_fail(project, monkeyp
     assert card["unconfigured"] and card["detection"] == info and card["sha"] and "error" not in card
 
 
+def test_shutdown_stops_configure_during_pin(project, monkeypatch, tmp_path):
+    client, *_ = project
+    monkeypatch.setattr(release_api.release_setup.specs, "SPECS", tmp_path / "specs")
+
+    def pin(repo, ref):
+        release_api.runtime.stopping.set()
+        release_api.close_all()
+        return release.git(repo, "rev-parse", "HEAD")
+
+    monkeypatch.setattr(release, "pin", pin)
+    response = client.post("/api/release/app/configure")
+    assert response.status_code == 503
+    assert response.json()["detail"] == "서버가 종료 중입니다."
+    assert not release_api._configures
+
+
 def test_shutdown_refuses_setup_before_start(project, monkeypatch):
     client, *_ = project
     monkeypatch.setattr(release_api.release_setup, "start", lambda *args: pytest.fail("started"))
