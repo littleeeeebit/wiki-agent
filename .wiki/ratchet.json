@@ -35,13 +35,10 @@
       "cc": 23
     },
     "tool/agent/antigravity.py::Policy.execute": {
-      "cc": 55
+      "cc": 51
     },
     "tool/agent/antigravity.py::Policy.listen.Handler.do_POST": {
       "cc": 23
-    },
-    "tool/agent/antigravity.py::decision": {
-      "cc": 21
     },
     "tool/agent/antigravity.py::read_response": {
       "cc": 22
@@ -81,13 +78,13 @@
       "nesting": 6
     },
     "tool/agent/chat_antigravity.py::AntigravitySession._agy_boundary": {
-      "cc": 22
+      "cc": 21
     },
     "tool/agent/chat_antigravity.py::AntigravitySession._antigravity_worker": {
       "cc": 24
     },
     "tool/agent/chat_antigravity.py::AntigravitySession._say_agy": {
-      "cc": 28
+      "cc": 29
     },
     "tool/agent/chat_antigravity.py::AntigravitySession._say_agy.drain_agy": {
       "cc": 55
@@ -454,11 +451,14 @@
     "tool/main/handoff.py::applied": {
       "cc": 31
     },
+    "tool/main/handoff.py::ask": {
+      "cc": 21
+    },
     "tool/main/handoff.py::checked": {
       "cc": 33
     },
     "tool/main/handoff.py::escalated": {
-      "cc": 46
+      "cc": 47
     },
     "tool/main/knowledge.py::Flow.judge": {
       "cc": 64
@@ -521,7 +521,7 @@
       "cc": 27
     },
     "tool/main/loop.py::cell": {
-      "cc": 44
+      "cc": 43
     },
     "tool/main/loop.py::cloud_shipped": {
       "cc": 27
@@ -530,7 +530,7 @@
       "cc": 59
     },
     "tool/main/loop.py::finalized": {
-      "cc": 35
+      "cc": 38
     },
     "tool/main/loop.py::forward": {
       "cc": 31,
@@ -780,9 +780,6 @@
     "tool/main/oneshot_pr.py::readied": {
       "cc": 40
     },
-    "tool/main/oneshot_pr.py::release_checked": {
-      "cc": 33
-    },
     "tool/main/oneshot_profile.py::tools_of": {
       "cc": 23
     },
@@ -982,17 +979,20 @@
     "tool/main/release.py::build": {
       "cc": 21
     },
+    "tool/main/release.py::checked_settings": {
+      "cc": 24
+    },
     "tool/main/release.py::release_key": {
       "cc": 21
     },
-    "tool/main/release.py::settings": {
-      "cc": 26
-    },
     "tool/main/release_api.py::card": {
-      "cc": 27
+      "cc": 29
     },
     "tool/main/release_desktop.py::payload": {
       "cc": 22
+    },
+    "tool/main/release_detect.py::detect": {
+      "cc": 72
     },
     "tool/main/release_publish.py::_finish": {
       "cc": 26
@@ -1003,6 +1003,9 @@
     "tool/main/release_rehearsal.py::_rounds": {
       "cc": 41,
       "nesting": 6
+    },
+    "tool/main/release_setup.py::package_script": {
+      "cc": 21
     },
     "tool/main/review_audit.py::compose": {
       "cc": 60
@@ -1035,7 +1038,7 @@
       "cc": 34
     },
     "tool/main/specs.py::_check": {
-      "cc": 86
+      "cc": 88
     },
     "tool/main/specs.py::_shape": {
       "cc": 32
@@ -1054,6 +1057,9 @@
     },
     "tool/main/suite.py::listing": {
       "cc": 57
+    },
+    "tool/main/survey.py::settle": {
+      "cc": 29
     },
     "tool/main/survey.py::turn": {
       "cc": 23
@@ -1085,10 +1091,10 @@
     "tool/main/ui_improve.py::detected": {
       "cc": 26
     },
-    "tool/main/ui_improve.py::profile_shape": {
-      "cc": 33
-    },
     "tool/main/ui_improve.py::taken": {
+      "cc": 21
+    },
+    "tool/main/ui_live.py::served": {
       "cc": 21
     },
     "tool/main/ui_mockup_audit.py::audit_page": {
@@ -1108,6 +1114,9 @@
     },
     "tool/main/ui_mockups.py::shoot_mockups.capture": {
       "cc": 26
+    },
+    "tool/main/ui_profile.py::profile_shape": {
+      "cc": 35
     },
     "tool/main/ui_references.py::allocate_images": {
       "cc": 29
@@ -1147,10 +1156,10 @@
       "cc": 33
     },
     "tool/main/work.py::run_turn": {
-      "cc": 40
+      "cc": 42
     },
     "tool/main/work.py::session": {
-      "cc": 23
+      "cc": 27
     },
     "tool/main/work.py::steps": {
       "cc": 21
@@ -1351,6 +1360,9 @@
     "tool/improvement.py": [
       "tool/refactor_profile.py"
     ],
+    "tool/main/adapter_file.py": [
+      "tool/main/release.py"
+    ],
     "tool/main/architecture.py": [
       "tool/main/channels.py",
       "tool/main/loop.py",
@@ -1366,12 +1378,16 @@
     ],
     "tool/main/chat_attachments.py": [
       "tool/main/query.py",
-      "tool/main/specs.py"
+      "tool/main/specs.py",
+      "tool/main/ui_adopt.py",
+      "tool/main/work.py"
     ],
     "tool/main/connect.py": [
+      "tool/main/adapter_file.py",
       "tool/main/channels.py",
       "tool/main/loop.py",
       "tool/main/powershell.py",
+      "tool/main/release_detect.py",
       "tool/main/runtime.py",
       "tool/main/specs.py",
       "tool/main/survey.py",
@@ -1402,6 +1418,7 @@
     ],
     "tool/main/handoff.py": [
       "tool/main/channels.py",
+      "tool/main/chat_attachments.py",
       "tool/main/loop.py",
       "tool/main/oneshot_answers.py",
       "tool/main/oneshot_build.py",
@@ -1422,6 +1439,7 @@
     ],
     "tool/main/loop.py": [
       "tool/main/channels.py",
+      "tool/main/chat_attachments.py",
       "tool/main/connect.py",
       "tool/main/decisions.py",
       "tool/main/handoff.py",
@@ -1435,11 +1453,11 @@
       "tool/main/query.py",
       "tool/main/recovery.py",
       "tool/main/refactor_run.py",
+      "tool/main/release_setup.py",
       "tool/main/review_contract.py",
       "tool/main/review_inspection.py",
       "tool/main/runtime.py",
       "tool/main/specs.py",
-      "tool/main/ui_adopt.py",
       "tool/main/update.py",
       "tool/main/verification.py",
       "tool/main/verify_main.py",
@@ -1779,6 +1797,7 @@
       "tool/main/specs.py"
     ],
     "tool/main/oneshot_pr.py": [
+      "tool/main/adapter_file.py",
       "tool/main/github_release.py",
       "tool/main/oneshot_build.py",
       "tool/main/oneshot_calls.py",
@@ -1791,6 +1810,7 @@
       "tool/main/pr_text.py",
       "tool/main/query.py",
       "tool/main/release.py",
+      "tool/main/release_verify.py",
       "tool/main/specs.py"
     ],
     "tool/main/oneshot_proposal_edit.py": [
@@ -1998,6 +2018,7 @@
       "tool/main/refactor_survey.py",
       "tool/main/runtime.py",
       "tool/main/specs.py",
+      "tool/main/ui_sessions.py",
       "tool/main/work.py"
     ],
     "tool/main/refactor_api.py": [
@@ -2036,6 +2057,9 @@
       "tool/main/specs.py",
       "tool/verify.py"
     ],
+    "tool/main/release_detect.py": [
+      "tool/main/release.py"
+    ],
     "tool/main/release_rehearsal.py": [
       "tool/main/release.py"
     ],
@@ -2043,6 +2067,17 @@
       "tool/main/channels.py",
       "tool/main/specs.py",
       "tool/main/work.py"
+    ],
+    "tool/main/release_setup.py": [
+      "tool/main/adapter_file.py",
+      "tool/main/release.py",
+      "tool/main/release_detect.py",
+      "tool/main/release_repair.py",
+      "tool/main/release_verify.py",
+      "tool/main/specs.py"
+    ],
+    "tool/main/release_verify.py": [
+      "tool/main/release.py"
     ],
     "tool/main/review_audit.py": [
       "tool/main/review_contract.py",
@@ -2092,6 +2127,7 @@
       "tool/main/query.py",
       "tool/main/refactor_run.py",
       "tool/main/refactor_survey.py",
+      "tool/main/release_setup.py",
       "tool/main/review_contract.py",
       "tool/main/runtime.py",
       "tool/main/survey.py",
@@ -2101,10 +2137,13 @@
       "tool/verify.py"
     ],
     "tool/main/survey.py": [
+      "tool/main/adapter_file.py",
       "tool/main/channels.py",
       "tool/main/connect.py",
       "tool/main/loop.py",
       "tool/main/query.py",
+      "tool/main/release_detect.py",
+      "tool/main/release_setup.py",
       "tool/main/specs.py",
       "tool/main/work.py"
     ],
@@ -2118,7 +2157,8 @@
       "tool/main/specs.py",
       "tool/main/ui_candidates.py",
       "tool/main/ui_improve.py",
-      "tool/main/ui_live.py"
+      "tool/main/ui_live.py",
+      "tool/main/ui_sessions.py"
     ],
     "tool/main/ui_candidates.py": [
       "tool/main/query.py",
@@ -2146,7 +2186,8 @@
       "tool/main/ui_actions.py",
       "tool/main/ui_candidates.py",
       "tool/main/ui_improve.py",
-      "tool/main/ui_mockups.py"
+      "tool/main/ui_mockups.py",
+      "tool/main/ui_sessions.py"
     ],
     "tool/main/ui_concepts.py": [
       "tool/main/ui_actions.py",
@@ -2168,6 +2209,7 @@
       "tool/main/ui_critic.py",
       "tool/main/ui_live.py",
       "tool/main/ui_scan.py",
+      "tool/main/ui_sessions.py",
       "tool/main/ui_verification.py",
       "tool/main/ui_worker.py"
     ],
@@ -2176,6 +2218,7 @@
       "tool/main/query.py",
       "tool/main/refactor.py",
       "tool/main/ui_candidates.py",
+      "tool/main/ui_capture.py",
       "tool/main/ui_improve.py",
       "tool/main/ui_scan.py"
     ],
@@ -2200,11 +2243,13 @@
       "tool/main/refactor.py",
       "tool/main/ui_actions.py",
       "tool/main/ui_candidates.py",
+      "tool/main/ui_capture.py",
       "tool/main/ui_compose.py",
       "tool/main/ui_improve.py",
       "tool/main/ui_mockup_audit.py",
       "tool/main/ui_mockup_studio.py",
       "tool/main/ui_refine.py",
+      "tool/main/ui_sessions.py",
       "tool/main/ui_variants.py",
       "tool/main/work.py"
     ],
@@ -2225,6 +2270,9 @@
       "tool/main/oneshot_look.py",
       "tool/main/refactor.py"
     ],
+    "tool/main/ui_sessions.py": [
+      "tool/main/channels.py"
+    ],
     "tool/main/ui_variants.py": [
       "tool/main/query.py",
       "tool/main/refactor.py",
@@ -2233,7 +2281,8 @@
       "tool/main/ui_candidates.py",
       "tool/main/ui_improve.py",
       "tool/main/ui_live.py",
-      "tool/main/ui_mockups.py"
+      "tool/main/ui_mockups.py",
+      "tool/main/ui_sessions.py"
     ],
     "tool/main/ui_verification.py": [
       "tool/main/refactor.py",
@@ -2274,6 +2323,7 @@
       "tool/main/work.py"
     ],
     "tool/main/work.py": [
+      "tool/main/chat_attachments.py",
       "tool/main/decisions.py",
       "tool/main/loop.py",
       "tool/main/onboarding.py",
@@ -2401,6 +2451,7 @@
     "tool/lint.py::check -> tool/doc_lint.py": 1,
     "tool/lint.py::check -> tool/shell_lint.py": 1,
     "tool/lint.py::loud_emphasis -> tool/markdown_emphasis.py": 1,
+    "tool/main/adapter_file.py::kept -> tool/main/release.py": 1,
     "tool/main/app.py::get_measure_settings -> tool/main/oneshot_measure_app.py": 1,
     "tool/main/app.py::set_measure_settings -> tool/main/oneshot_measure_app.py": 1,
     "tool/main/architecture.py::add_architecture -> tool/main/work.py": 1,
@@ -2417,11 +2468,20 @@
     "tool/main/chat_attachments.py::home -> tool/main/query.py": 1,
     "tool/main/chat_attachments.py::preview -> tool/main/query.py": 1,
     "tool/main/chat_attachments.py::preview -> tool/main/specs.py": 1,
+    "tool/main/chat_attachments.py::preview -> tool/main/work.py": 1,
+    "tool/main/chat_attachments.py::promote -> tool/main/specs.py": 1,
     "tool/main/chat_attachments.py::refined -> tool/main/specs.py": 1,
     "tool/main/chat_attachments.py::remove -> tool/main/query.py": 1,
+    "tool/main/chat_attachments.py::remove_work -> tool/main/work.py": 1,
+    "tool/main/chat_attachments.py::shared -> tool/main/specs.py": 1,
+    "tool/main/chat_attachments.py::shared -> tool/main/ui_adopt.py": 1,
     "tool/main/chat_attachments.py::snapshot -> tool/main/query.py": 1,
     "tool/main/chat_attachments.py::snapshot -> tool/main/specs.py": 1,
     "tool/main/chat_attachments.py::upload -> tool/main/query.py": 1,
+    "tool/main/chat_attachments.py::upload_spec -> tool/main/query.py": 1,
+    "tool/main/chat_attachments.py::upload_spec -> tool/main/specs.py": 1,
+    "tool/main/chat_attachments.py::upload_work -> tool/main/work.py": 1,
+    "tool/main/chat_attachments.py::work_key -> tool/main/specs.py": 1,
     "tool/main/connect.py::_forget_old_wiring -> tool/main/wiring.py": 1,
     "tool/main/connect.py::connect -> tool/main/survey.py": 1,
     "tool/main/connect.py::get_settings -> tool/main/survey.py": 1,
@@ -2453,6 +2513,7 @@
     "tool/main/handoff.py::configured -> tool/main/query.py": 1,
     "tool/main/handoff.py::ended -> tool/main/oneshot_spec.py": 1,
     "tool/main/handoff.py::ended -> tool/main/specs.py": 1,
+    "tool/main/handoff.py::escalated -> tool/main/chat_attachments.py": 1,
     "tool/main/handoff.py::escalated -> tool/main/oneshot_build.py": 1,
     "tool/main/handoff.py::escalated -> tool/main/oneshot_needs.py": 1,
     "tool/main/handoff.py::escalated -> tool/main/oneshot_owner_data.py": 1,
@@ -2476,10 +2537,9 @@
     "tool/main/knowledge.py::promote -> tool/main/work.py": 1,
     "tool/main/knowledge.py::submitted -> tool/main/specs.py": 1,
     "tool/main/loop.py::_merge_spec -> tool/main/maintenance.py": 1,
-    "tool/main/loop.py::cell -> tool/main/ui_adopt.py": 1,
+    "tool/main/loop.py::cell -> tool/main/chat_attachments.py": 1,
     "tool/main/loop.py::cloud_shipped -> tool/main/review_inspection.py": 1,
     "tool/main/loop.py::corrected -> tool/main/recovery.py": 1,
-    "tool/main/loop.py::finalized -> tool/main/maintenance.py": 1,
     "tool/main/loop.py::handed -> tool/main/handoff.py": 1,
     "tool/main/loop.py::proceed -> tool/main/recovery.py": 1,
     "tool/main/loop.py::recover -> tool/main/recovery.py": 1,
@@ -2721,6 +2781,7 @@
     "tool/main/specs.py::_check -> tool/main/oneshot_needs.py": 1,
     "tool/main/specs.py::_check -> tool/main/oneshot_owner_data.py": 1,
     "tool/main/specs.py::_check -> tool/main/refactor_run.py": 1,
+    "tool/main/specs.py::_check -> tool/main/release_setup.py": 1,
     "tool/main/specs.py::_opened -> tool/main/oneshot_publish.py": 1,
     "tool/main/specs.py::card -> tool/main/refactor_survey.py": 1,
     "tool/main/specs.py::delete_task -> tool/main/loop.py": 1,
@@ -2729,6 +2790,7 @@
     "tool/main/specs.py::noticed -> tool/main/loop.py": 2,
     "tool/main/specs.py::rounded -> tool/main/maintenance.py": 1,
     "tool/main/specs.py::rounded -> tool/main/refactor_run.py": 1,
+    "tool/main/specs.py::rounded -> tool/main/release_setup.py": 1,
     "tool/main/specs.py::stand_in -> tool/main/survey.py": 1,
     "tool/main/specs.py::start -> tool/main/refactor_run.py": 1,
     "tool/main/specs.py::system -> tool/main/refactor_run.py": 1,

@@ -120,6 +120,10 @@ def settings(repo: Path, sha: str) -> dict:
         raise ValueError(f"`.wiki/adapter.toml` 을 읽지 못했다 — {exc}") from exc
     if table is None:
         raise NoReleaseSettings(f"{sha[:12]} 의 `.wiki/adapter.toml` 에 `[release]` 표가 없다")
+    return checked_settings(table)
+
+
+def checked_settings(table) -> dict:
     if not isinstance(table, dict):
         raise ValueError("`.wiki/adapter.toml` 의 release 값은 표여야 한다")
     kinds = {kind: table[kind] for kind in KINDS if kind in table}   # each declared kind ships in every release

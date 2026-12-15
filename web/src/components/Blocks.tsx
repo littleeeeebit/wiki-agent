@@ -1,4 +1,4 @@
-import { AttachmentTray } from './AttachmentTray'
+import { AttachmentTray, SpecUpload } from './AttachmentTray'
 import { useState } from 'react'
 import { Questions } from '@/components/Questions'
 import { PlanStatus } from '@/components/Plan'
@@ -109,9 +109,8 @@ export function Choices({ value, korean, busy, onSay }:
 
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
 
-/** A spec card. Goal, what stays out and the done items are edited here; the
- *  grounds and the decisions only through the conversation. The gate line is
- *  the server's and stays locked. Once started, it only reports. */
+/** Edit the goal, exclusions and completion items here. The server owns the gate.
+ *  Grounds and decisions change through the conversation. */
 function SpecCard({ id, specs, ...props }: { id: string } & BlockProps) {
   // A rename gives the card a new id; it keeps following its own.
   const [current, setCurrent] = useState(id)
@@ -250,6 +249,7 @@ export function SpecForm({ spec, specs = [], busy, onSpecs, onStart, startChoice
       {!editing && <SpecDetails spec={spec} korean={korean} />}
       {surveyed && <SurveyDetail spec={spec} korean={korean} />}
       {own && !surveyed && <Btn className="mt-2" onClick={() => setEditing((open) => !open)}>{editing ? '편집 닫기' : '명세 수정'}</Btn>}
+      {spec.state !== '머지됨' && <SpecUpload id={spec.id} working={working} act={act} />}
       {editing && <div className="mt-2 space-y-2 text-[12.5px]">
         <label className="block">
           <span className="text-faint">이름</span>

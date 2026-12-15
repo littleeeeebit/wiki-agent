@@ -29,7 +29,7 @@ def spec_for(repo: Path, record: dict, gate: str) -> dict:
     block = {
         "goal": f"Fix what made the release build of {record['tag']} fail, so the next release press of "
                 f"`{record.get('base') or 'main'}` builds and passes its checks",
-        "out": ["Version files in the source: the release injects the version at build time and never edits them",
+        "out": ["Any adapter change outside [release]", "Version files in the source: the release injects the version at build time and never edits them",
                 "The release key, its password and signing: they are the server's and outside this task",
                 "Publishing: merging the fix and pressing release again are the person's"],
         "done": [],
@@ -43,7 +43,7 @@ def spec_for(repo: Path, record: dict, gate: str) -> dict:
                               "version, product name and publisher",
                        "rejected": "Retrying the same commit: a press publishes only the commit it pinned"}],
     }
-    return specs.fields(repo, block, gate)
+    return {**specs.fields(repo, block, gate), "adapter": "release"}
 
 
 def start(repo: Path, record: dict) -> str:
@@ -123,7 +123,7 @@ def unshared(spec: dict | None) -> dict:
     """`work.session`'s `ChatSession` arguments for `spec`: a release repair's agent starts without the server's
     GitHub tokens, every time its session is made, since the server publishes its pull request."""
 
-    return {"env": dict.fromkeys(host.TOKENS)} if ((spec or {}).get("source") or {}).get("focus") == "release" else {}
+    return {"env": dict.fromkeys(host.TOKENS)} if ((spec or {}).get("source") or {}).get("focus") in ("release", "release-setup") else {}
 
 
 def undo(repo: Path, path: Path, branch: str, sha: str) -> str:

@@ -83,7 +83,65 @@ def main(existing_candidate=False):
         page.get_by_text("준비된 파일", exact=False).wait_for()
         assert "자동으로 다시 확인" not in page.locator("body").inner_text()
         assert previews == ["none", "ended", "ended", "ended"] and not errors, (previews, errors)
+        if not existing_candidate:
+            page.get_by_role("button", name="닫기", exact=True).last.click()
+            setup_card(page)
+            assert not errors, errors
         browser.close()
+
+
+def setup_card(page):
+    """Hold individual responses to order a stale poll, a timed-out start, and a merge."""
+    page.evaluate("""() => {
+        const real = window.fetch
+        window.pending = {}
+        window.fetch = (url, init) => {
+            if (!url.startsWith('/api/release/fixture')) return real(url, init)
+            const endpoint = url.split('?')[0].split('/').pop()
+            return new Promise(resolve => {
+                pending[endpoint] = body => {
+                    delete pending[endpoint]
+                    resolve(Response.json(body))
+                }
+            })
+        }
+    }""")
+
+    def respond(endpoint, body):
+        page.wait_for_function("key => !!pending[key]", arg=endpoint)
+        page.evaluate("([key, body]) => pending[key](body)", [endpoint, body])
+
+    state = {"press": {"boot": "one", "rev": 0, "state": "none"}, "settled": 0,
+             "rehearsal": {"boot": "one", "rev": 0, "state": "idle"}}
+    drift = {**state, "read": 0, "sha": "a" * 40, "remote": "github.com/o/r",
+             "detection": {"status": "partial_drift", "summary": "desktop"}}
+    page.get_by_role("button", name="배포", exact=True).click()
+    page.wait_for_function("() => !!pending.fixture")
+    page.clock.fast_forward(5000)
+    page.wait_for_function("() => !!pending.rehearsal")
+    respond("fixture", drift)
+    sync = page.get_by_role("button", name="배포 설정 동기화 PR 만들기")
+    sync.wait_for()
+    assert page.get_by_role("button", name="다시 읽기", exact=True).is_visible()
+    # This poll was sent before the initial card identified its server.
+    respond("rehearsal", {**state, "rehearsal": {**state["rehearsal"], "boot": "old"},
+                          "setup_task": {"id": "stale", "state": "작업 중"}})
+    page.wait_for_function("() => !!pending.fixture")
+    assert sync.is_visible() and "stale" not in page.locator("body").inner_text()
+    respond("fixture", drift)
+    sync.click()
+    page.wait_for_function("() => !!pending.configure")
+    assert sync.is_disabled()
+    page.clock.fast_forward(16000)
+    page.get_by_text("서버가 답하지 않는다", exact=False).wait_for()
+    assert sync.is_enabled()
+    respond("rehearsal", {**state, "setup_task": {"id": "release-setup", "state": "리뷰 대기", "pr": 42}})
+    page.get_by_role("link", name="PR #42").wait_for()
+    page.clock.fast_forward(5000)
+    respond("rehearsal", {**state, "setup_task": None})
+    respond("fixture", {**drift, "sha": "b" * 40, "detection": {"status": "configured"}, "versions": {"first": "1.2.3"}})
+    page.get_by_role("button", name="v1.2.3 게시").wait_for()
+    assert not sync.count() and not page.get_by_role("link", name="PR #42").count()
 
 
 if __name__ == "__main__":

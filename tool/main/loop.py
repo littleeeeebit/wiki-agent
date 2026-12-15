@@ -29,7 +29,7 @@ from common.paths import RAW
 from workspace import adopt, base_branch, checkout, folder_for, holder, merged, remove, worktrees
 
 from . import (channels, connect, decisions, knowledge, maintenance, oneshot_profile, pr_text, prerequisite_review, query,
-               refactor_run, review_contract, runtime, specs, sweep, update, verification, verify_main, work)
+               refactor_run, release_setup, review_contract, runtime, specs, sweep, update, verification, verify_main, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .review_result import (  # noqa: F401 -- preserve the loop protocol API
     FIRST, FINDING, FENCE, META, Why, QuotaReached, bare, parse, described, block, disposed,
@@ -408,9 +408,9 @@ def cell(spec: dict, path: Path) -> ChatSession:
     A spec's reviewer overrides settings. Ordinary review uses read tools;
     Cloud verification additionally gets execution and artifact tools."""
 
-    from . import ui_adopt
+    from . import chat_attachments
 
-    read_roots = tuple(p for p in (ui_adopt.adopted_dir(spec), specs.attachment_dir(spec)) if p)
+    read_roots, attachment_note = chat_attachments.shared(spec, path)
     key = (spec["repo"], spec["pr"]["number"])
     verify_dir = folder(*key) / "verification" / spec["pr"]["head"] if verification.cloud(spec) else None
     tools_profile = CLOUD_PROFILE if verify_dir is not None else READ_PROFILE
@@ -442,7 +442,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
         chat = _cells.get(key)
     if (chat is not None and deepseek.of(chat) == deepseek.provider(model)
             and getattr(chat, "verification", None) == verify_dir
-            and getattr(chat, "read_roots", ()) == read_roots
+            and getattr(chat, "read_roots", ()) == read_roots and getattr(chat, "_attachment_note", "") == attachment_note
             and all(chat._env.get(k) == v for k, v in env.items())):
         chat.reconfigure(model, effort)
         return chat
@@ -462,9 +462,10 @@ def cell(spec: dict, path: Path) -> ChatSession:
     except OSError:
         pass
     chat = ChatSession(path, tools=CLOUD_TOOLS if verify_dir is not None else REVIEW_TOOLS,
-                       system=context + "\n" + PROMPT + specs.spec_note(spec), model=model, effort=effort,
+                       system=context + "\n" + PROMPT + attachment_note, model=model, effort=effort,
                        **({"read_roots": read_roots} if read_roots else {}),
                        **({"verification": verify_dir, "env": env} if verify_dir is not None else {}))
+    chat._attachment_note = attachment_note
     try:
         saved = json.loads((folder(*key) / "session.json").read_text(encoding="utf-8"))
         if (saved.get("provider") == deepseek.provider(model)
@@ -1185,7 +1186,6 @@ def shipped(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: str
 def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: str) -> dict | None:
     """Persist one owned final result; interruption never leaves a passing record."""
 
-    cmd = specs.required(repo, spec)
     previous = (spec.get("validation") or {}).get("final") or {}
     research, done = ((spec.get("local_verification") or {}).get("research") or [{}])[-1], previous.get("finished_at")
     retry = research.get("note", "") if not previous.get("ok") and previous.get("head") == head \
@@ -1203,8 +1203,9 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
     if release is None:
         return None
     try:
-        from . import maintenance
-
+        if why := release_setup.refusal(path, spec, loop.halt):
+            return release_setup.blocked(loop, head, why)
+        cmd = specs.required(repo, spec)
         maintenance.set_aside(path, spec)
         record = {"head": head, "base_oid": specs.current_merge_base(path, base, head), "command": cmd,
                   "environment_digest": specs.digest(repo, path, cmd), "ok": False, "code": None,
@@ -1216,6 +1217,8 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
                 retry_reason=retry, again=again,
                 local_only=bool(review_contract.preservation_command(spec)),
                 noted=lambda backend: specs.validate(loop.repo, loop.sid, loop.born, final={**record, "verification": {"backend": backend}}))
+            if verdict["ok"] and (why := release_setup.refusal(path, spec, loop.halt, head)):
+                verdict = {**verdict, "ok": False, "reason": why, "tail": why, "code": None}
             gated["ok"] = verdict["ok"] and not (verdict.get("verification") or {}).get("carried_from")   # a carried pass ran nothing
         if verification.cloud(spec):
             verdict = {**verdict, **{k: verification.redact(verdict[k], settings) for k in ("reason", "tail")}}
@@ -1224,15 +1227,13 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
     ok = verdict["ok"] and verdict["head"] == head and verdict["verification"]["base_oid"] == record["base_oid"]
     reason = verdict["reason"] if not verdict["ok"] else "" if ok else "검증 커밋·base가 리뷰와 다릅니다"
     record = {**record, "ok": ok, "code": verdict.get("code"), "reason": reason, "finished_at": time.time(),
-              "tail": verdict["tail"], "elapsed_seconds": verdict.get("elapsed_seconds")}
-    record["pending"] = verdict.get("pending", False)
+              "tail": verdict["tail"], "elapsed_seconds": verdict.get("elapsed_seconds"), "pending": verdict.get("pending", False)}
     if verdict.get("backend"):
-        record["backend"] = verdict["backend"]
-        record["ci_retryable"] = verdict.get("ci_retryable", False)
+        record.update(backend=verdict["backend"], ci_retryable=verdict.get("ci_retryable", False))
     if ok:
         record["verification"] = verdict["verification"]
     specs.validate(loop.repo, loop.sid, loop.born, phase=None, final=record)
-    return None if loop.halt.is_set() else {**record, "tail": verdict["tail"]}
+    return None if loop.halt.is_set() else record
 
 
 def review_read(spec: dict, read, *args):

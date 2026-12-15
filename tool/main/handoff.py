@@ -267,14 +267,14 @@ def question(spec: dict, escalation: dict) -> str:
             f"{', '.join(f'`{a}`' for a in ANSWERS)} as your instructions describe.{instructions}")
 
 
-def ask(path: Path, author: dict, system: str, text_: str, run) -> str:
+def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=()) -> str:
     """One read-only turn of `author` in `path`; its final answer. Patched in tests.
 
     Whatever stops the work turn — its Stop, the review loop's, a worktree removal, the server — sets the
     run's halt, and the author's turn ends with it: the worktree is held until this returns."""
 
     from .agent_session import ChatSession
-    chat = ChatSession(path, tools=TOOLS, system=system, model=author.get("model") or "",
+    chat = ChatSession(path, tools=TOOLS, **({"read_roots": read_roots} if read_roots else {}), system=system, model=author.get("model") or "",
                        effort=author.get("effort", ""), isolated=not str(author.get("model")).startswith("codex:"))
     over = threading.Event()
 
@@ -387,7 +387,10 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     from . import oneshot_switch   # a spec model switched in: its first turn carries the handoff (taken in `applied`)
     lead, took = oneshot_switch.carried(spec, "spec")
     try:
-        answer = ask(path, author, PROMPT, lead + question(spec, value), run)
+        from . import chat_attachments
+        roots, note = chat_attachments.shared(spec, path)
+        answer = ask(path, author, PROMPT + note, lead + question(spec, value), run,
+                     **({"read_roots": roots} if roots else {}))
     except Exception as exc:   # an unanswered round trip is the person's to settle, never a silent retry
         if refused := oneshot_owner_data.after_author(path, run, spec, final):
             return refused[0]

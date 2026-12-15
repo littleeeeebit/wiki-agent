@@ -243,7 +243,7 @@ def live(spec: dict) -> bool:
 
     grant, run = spec.get("adapter"), spec.get("oneshot")
     inflight = run.get("inflight") if isinstance(run, dict) else None
-    return grant is True or isinstance(grant, str) and bool(grant) and isinstance(inflight, dict) \
+    return grant is True or grant == "release" or isinstance(grant, str) and bool(grant) and isinstance(inflight, dict) \
         and grant == inflight.get("turn")
 
 

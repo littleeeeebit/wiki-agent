@@ -8,6 +8,8 @@ import time
 
 from agent import deepseek
 
+from . import channels
+
 IDLE_TTL = 600.0
 MAX_SESSIONS = 4
 _lock = threading.Lock()
@@ -26,11 +28,23 @@ def refine_effort(role: dict, *, deep: bool = False, multi_screen: bool = False,
         return ""
     if deep:
         return base
-    if model == "deepseek-flash":
-        return (base or "high") if take or multi_screen else "low"
-    if base in ("high", "xhigh", "max"):
-        return "medium" if take or multi_screen else "low"
-    return "low" if not base and not take and not multi_screen else base
+    if model == deepseek.MODEL:
+        target = (base or "high") if take or multi_screen else "low"
+    elif base in ("high", "xhigh", "max"):
+        target = "medium" if take or multi_screen else "low"
+    else:
+        target = "low" if not base and not take and not multi_screen else base
+    try:
+        supported = channels.efforts_of(model)
+    except Exception:  # The saved role was validated before the model catalogue went offline.
+        return base
+    if target in supported:
+        return target
+    if target == "medium":
+        choices = (base, "low", "high", "minimal", "xhigh", "max")
+    else:
+        choices = ("minimal", "low", "medium", "high", "xhigh", "max", base)
+    return next((effort for effort in choices if effort in supported), "")
 
 
 def _expire():

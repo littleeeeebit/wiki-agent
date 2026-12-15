@@ -59,9 +59,7 @@ SLOTS = ("gate_cmd", "review_dir", "scratch_dirs", "live_cmd", "server_stop")   
 PROFILES = ("plan", "code", "mixed")
 PROFILE_VERSION = 1
 
-# Every state a spec can be in. The list is the stage 3 plan's table; this
-# stage moves through the first three, `머지됨` and `멈춤`, and the review loop
-# of stage 4 uses the rest.
+# Spec and review loop states.
 STATE = re.compile(r"정리됨|작업 중|PR #\d+|리뷰 대기|리뷰 R\d+|고치는 중 R\d+|머지 가능|머지 대기|머지됨|멈춤")
 
 # A named block at the end of an answer: a fenced block whose info string is
@@ -119,10 +117,7 @@ def load(repo: str, sid: str) -> dict | None:
 
 
 def save(spec: dict) -> None:
-    """Written whole to a temporary file and swapped in, so a reader never
-    sees half a spec. Every save is told to the screens: the loop moves specs
-    with nobody asking."""
-
+    """Atomically replace the spec and publish its new state."""
     with _files:
         file = file_of(spec["repo"], spec["id"])
         birth = spec["history"][0]["ts"]
@@ -135,6 +130,8 @@ def save(spec: dict) -> None:
                     raise HTTPException(410, "삭제한 작업은 다시 저장할 수 없다")
         if current is not None and "original" in current:   # the person's words stay as first stored
             spec["original"] = current["original"]
+        if current and current.get("attachments"):  # A running turn may save a snapshot from before an upload.
+            spec["attachments"] = list({a["id"]: a for a in current["attachments"] + spec.get("attachments", [])}.values())
         file.parent.mkdir(parents=True, exist_ok=True)
         temporary = file.with_suffix(".tmp")
         temporary.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -1328,7 +1325,7 @@ def rounded(repo: Path, path: Path, spec: dict, base: str, halt: threading.Event
     """The round checks `selected` picks, run by `judge`: the verdict, kept as
     the spec's `gate` for the screens, and `validation.round`."""
 
-    from . import maintenance, refactor_run   # here: they import this module
+    from . import maintenance, refactor_run, release_setup
 
     maintenance.set_aside(path, spec)
     chosen = chosen or for_round(repo, path, spec, base)
@@ -1337,6 +1334,8 @@ def rounded(repo: Path, path: Path, spec: dict, base: str, halt: threading.Event
     clean = status(path)
     if refused := refactor_run.refused(path, spec, chosen, current.stdout.strip()):   # review repairs included
         return refused
+    if why := release_setup.refusal(path, spec, halt):
+        return release_setup.rejected(why, current.stdout.strip(), chosen)
     if reused := verify.cached_round(spec, chosen, current, clean):
         return reused, last
     with gating(spec.get("repo"), spec.get("id"), "round", " && ".join(chosen["commands"])) as gated:
@@ -1771,10 +1770,12 @@ def _check(path: Path, run, final: str):
     repo = channels.repo_for(spec["repo"]) if spec else None
     if spec is None or repo is None:
         return None
+    if asks(final):
+        work.notice("에이전트가 답을 기다린다", f"{spec['repo']} · {spec['id']}")
     if spec.get("planning") and spec["planning"].get("phase") != "handoff" and spec["state"] == "작업 중":
         # A plan goes up through `planning` only; a done report here publishes nothing.
         return None
-    from . import oneshot_build, oneshot_needs, oneshot_owner_data, refactor_run   # they import this module
+    from . import oneshot_build, oneshot_needs, oneshot_owner_data, refactor_run, release_setup
     owns, found, hide = oneshot_build.owns(spec), handoff.found(blocks(final)[1]), getattr(run.chat, "hide", None)
     # Scanned before any block sends or saves: carried secrets, published or not, or an unfinished oneshot's holds.
     if spec.get("oneshot") and (hide or owns) and (found or not owns) and (why := oneshot_needs.leaked(path, spec, hide, final)):
@@ -1907,17 +1908,14 @@ def _check(path: Path, run, final: str):
         return lambda: again(path, run.chat, sweep.PROMPT, spec)
     if refactor_run.surveyed(spec):   # proven against the survey's baseline instead
         return refactor_run.published(repo, path, run, spec)
-    # The checks this change maps to, not the whole gate: that runs once the
-    # review allows the exact head (`loop.finalized`).
     verdict, record = rounded(repo, path, spec, local_base(spec, path), run.halt, lambda text: note(run, text))
     update(spec["repo"], spec["id"], gate=verdict)
     spec = validate(spec["repo"], spec["id"], round=record)
     if not verdict["ok"]:
         return failed(run, spec, f"판정 실패 — {verdict['reason']}")
     note(run, "게이트 통과")
-    # One registered check more, when Jev picks one. The gate already ran: nothing here skips it.
     go, why = extra_check(repo, path, run, spec)
-    if not go:
+    if not go or (why := release_setup.refusal(path, spec, run.halt, verdict.get("head", ""))):
         return failed(run, spec, why)
     return pr_turn(repo, path, run, load(spec["repo"], spec["id"]) or spec)
 
