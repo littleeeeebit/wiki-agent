@@ -22,28 +22,37 @@ def module_name(rel):
     return rel[:-3].replace("/", ".").removesuffix(".__init__")
 
 
+def package(directory, paths):
+    """Highest contiguous package directory, or empty for a script."""
+    root = ""
+    while directory and f"{directory}/__init__.py" in paths:
+        root = directory
+        directory = directory.rpartition("/")[0]
+    return root
+
+
 def module_index(paths):
     """Keep script siblings local. Only packages and known source roots expose qualified names."""
-    names, aliases = {}, {}
+    names, aliases, roots = {}, {}, {}
     for path in paths:
         name = module_name(path)
         top, _, tail = path.partition("/")
-        if not tail or f"{top}/__init__.py" in paths or top in ("tool", "src"):
-            names[name] = path
-        if top in ("tool", "src") and tail:
-            alias = module_name(tail)
-            aliases[alias] = None if alias in aliases else path
         directory, _, filename = path.rpartition("/")
-        if directory and f"{directory}/__init__.py" not in paths:
+        root = package(directory, paths)
+        roots[path] = root or directory
+        if root or not tail or f"{top}/__init__.py" in paths or top in ("tool", "src"):
+            names[name] = path
+        candidates = set()
+        if top in ("tool", "src") and tail:
+            candidates.add(module_name(tail))
+        if "/" in root:
+            container = root.rpartition("/")[0]
+            candidates.add(module_name(path.removeprefix(container + "/")))
+        for alias in candidates:
+            aliases[alias] = None if alias in aliases else path
+        if directory and not root:
             names[directory, filename[:-3]] = path
-    return {k: v for k, v in aliases.items() if v} | names
-
-
-def package(rel):
-    parts = rel.split("/")[:-1]
-    if parts[:1] in (["tool"], ["src"]):
-        parts = parts[1:]
-    return parts[:1]
+    return {k: v for k, v in aliases.items() if v} | names, roots
 
 
 def imports(node, rel, index):
@@ -65,14 +74,15 @@ def imports(node, rel, index):
     for alias in node.names:
         child = f"{prefix}.{alias.name}".lstrip(".")
         target = resolve(child) or resolve(prefix)
-        targets.add((target, child if not node.module else prefix))
+        targets.add((target, target or (prefix if node.module else child)))
     yield from targets
 
 
 class Module:
-    def __init__(self, rel, index):
+    def __init__(self, rel, index, roots):
         self.rel = rel
         self.index = index
+        self.roots = roots
         self.names = Counter()
         self.functions = {}
         self.edges = set()
@@ -83,7 +93,7 @@ class Module:
         for target, name in imports(node, self.rel, self.index):
             if target:
                 self.edges.add(target)
-            if function and (relative or target and package(target) == package(self.rel)):
+            if function and (relative or target and self.roots[target] == self.roots[self.rel]):
                 self.deferred[f"{function} -> {target or name}"] += 1
 
     def walk(self, node, scope, function=None, depth=0, owner=None):
@@ -146,10 +156,10 @@ def cycle_edges(graph):
 
 
 def analyze(files):
-    index = module_index(files)
+    index, roots = module_index(files)
     graph, functions, deferred = {}, {}, {}
     for rel, source in files.items():
-        module = Module(rel, index)
+        module = Module(rel, index, roots)
         try:
             tree = ast.parse(source, filename=rel)
         except SyntaxError as exc:

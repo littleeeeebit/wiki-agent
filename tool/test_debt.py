@@ -151,6 +151,9 @@ def test_script_directory_does_not_shadow_installed_package():
         "laya/train.py": "def train():\n    from laya.train import TrainConfig\n    import laya.train",
         "laya/a.py": "import b",
         "laya/b.py": "from a import f",
+        "laya/sub/__init__.py": "",
+        "laya/sub/a.py": "from . import b",
+        "laya/sub/b.py": "import sub.a",
         "tool/main/__init__.py": "",
         "tool/main/a.py": "import tool.main.b",
         "tool/main/b.py": "from main import a",
@@ -158,8 +161,43 @@ def test_script_directory_does_not_shadow_installed_package():
     })
     assert metrics["deferred_imports"] == {}
     assert metrics["cycles"] == {"laya/a.py": ["laya/b.py"], "laya/b.py": ["laya/a.py"],
+                                 "laya/sub/a.py": ["laya/sub/b.py"], "laya/sub/b.py": ["laya/sub/a.py"],
                                  "tool/main/a.py": ["tool/main/b.py"], "tool/main/b.py": ["tool/main/a.py"],
                                  "tool/guard.py": ["tool/guard.py"]}
+
+
+@pytest.mark.parametrize("statement", ["from . import b", "from app import b", "import backend.app.b"])
+def test_package_below_script_container(tmp_path, statement):
+    root = _repo(tmp_path, {"backend/app/__init__.py": "", "backend/app/a.py": "pass",
+                            "backend/app/b.py": "from . import a", "backend/other/__init__.py": ""})
+    debt.init(root)
+    _write(root, {"backend/app/a.py": f"def f():\n    {statement}\n    import other"})
+    problems, _ = debt.check(root)
+    assert sum("순환" in p for p in problems) == 2
+    assert [p for p in problems if "지연" in p] == ["지연 import: backend/app/a.py::f -> backend/app/b.py (1)"]
+
+
+def test_contiguous_package_root_and_ambiguous_aliases():
+    metrics = debt.debt_ast.analyze({
+        "packages/core/__init__.py": "",
+        "packages/core/sub/__init__.py": "",
+        "packages/core/sub/a.py": "def f():\n    from core import b\n    import sub.a",
+        "packages/core/b.py": "from core.sub import a",
+        "first/sub/__init__.py": "", "first/sub/a.py": "import sub.a",
+        "second/sub/__init__.py": "", "second/sub/a.py": "import sub.a",
+    })
+    assert metrics["deferred_imports"] == {"packages/core/sub/a.py::f -> packages/core/b.py": 1}
+    assert metrics["cycles"] == {"packages/core/sub/a.py": ["packages/core/b.py"],
+                                 "packages/core/b.py": ["packages/core/sub/a.py"]}
+
+
+def test_one_deferred_import_per_resolved_module_per_statement():
+    metrics = debt.debt_ast.analyze({
+        "pkg/__init__.py": "sym1 = sym2 = 1",
+        "pkg/a.py": "def f():\n    from . import sym1, sym2\n    from .b import sym1, sym2",
+        "pkg/b.py": "sym1 = sym2 = 1",
+    })
+    assert metrics["deferred_imports"] == {"pkg/a.py::f -> pkg/__init__.py": 1, "pkg/a.py::f -> pkg/b.py": 1}
 
 
 @pytest.mark.parametrize("length", [2, 3])
