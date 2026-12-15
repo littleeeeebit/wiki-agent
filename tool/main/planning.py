@@ -123,9 +123,7 @@ def digest(value) -> str:
 
 
 def checked(body: Plan) -> None:
-    """400 for a request that cannot start: every limit strictly positive and
-    finite — never unlimited, never a default of zero."""
-
+    """Reject invalid roles and nonpositive or unbounded limits before starting."""
     if not REQUEST.fullmatch(body.request_id):
         raise HTTPException(400, "요청 키는 영문·숫자·- 8–64자다")
     if not body.goal.strip() or len(body.goal) > MAX_GOAL:
@@ -140,8 +138,7 @@ def checked(body: Plan) -> None:
     if not (body.refactor and limits is None) and (limits is None or not (
             math.isfinite(limits.seconds) and limits.seconds > 0 and limits.calls > 0 and limits.tokens > 0)):
         raise HTTPException(400, "시간·호출·토큰 한도는 모두 0보다 큰 유한한 값이어야 한다")
-    for name, role in (("planner", body.roles.planner), ("reviser", body.roles.reviser),
-                       ("reviewer", body.roles.reviewer)):
+    for name, role in body.roles:
         model = role.model.strip()
         if not model:
             raise HTTPException(400, f"{name} 모델을 먼저 선택하세요")

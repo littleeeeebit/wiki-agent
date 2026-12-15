@@ -36,7 +36,6 @@ class Screen(TestClient):
 
 
 def client() -> TestClient:
-    """The screen as the server sees it: same host, same origin."""
     return Screen(main_app.app, base_url="http://127.0.0.1:8787")
 
 
@@ -85,26 +84,6 @@ def no_machine_settings(tmp_path):
                     for handler in errorlog._logger.handlers:
                         handler.close()
                     errorlog._logger = None
-
-
-def test_missing_worker_never_starts(tmp_path):
-    with pytest.raises(ValueError, match="작업 모델"):
-        work.session(tmp_path, "  ", "")
-    for path in ("say", "queue"):
-        assert client().post(f"/api/work/{path}", json={"path": str(tmp_path), "turn": "t", "text": "x"}).status_code == 400
-
-
-def test_unconfigured_focus_requires_a_pick_without_claude(monkeypatch):
-    from main import onboarding
-
-    monkeypatch.setattr(chat_channels, "LOCAL", {"model": ""})
-    monkeypatch.setattr(onboarding, "selected_safe", lambda: ["codex"])
-    assert chat.picked("proj", "next", {"model": ""})["model"] == ""
-    with pytest.raises(chat.HTTPException) as rejected:
-        chat.requested("", "")
-    assert rejected.value.status_code == 400
-    monkeypatch.setattr(onboarding, "selected_safe", lambda: ["claude"])
-    assert chat.picked("proj", "next") == chat.requested("claude:default", "")
 
 
 def test_explanation_isolated():

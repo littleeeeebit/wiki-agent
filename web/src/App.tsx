@@ -72,7 +72,7 @@ export default function App() {
   }, [])
   const [sw, setSw] = useState<Switch | null>(null)
   const [rows, setRows] = useState<Worktree[]>([])
-  const [specs, setSpecs] = useState<Spec[]>([])
+  const [{ specs, worker: savedWorker }, setSpecs] = useState<{ specs: Spec[]; worker?: Choice }>({ specs: [] })
   // A task's key: its worktree's path, or `spec:<id>` before it has one.
   const [selected, setSelected] = useState('')
   const [view, setView] = useState<View>('chat')
@@ -178,7 +178,7 @@ export default function App() {
     api.claim(now)
     listing.current++
     setRows([])
-    setSpecs([])
+    setSpecs({ specs: [] })
     setSelected('')
     setChannels((list) => list.map((c) => ({ ...c, repo: now })))
     return api.getChannels().then(accept)
@@ -221,18 +221,10 @@ export default function App() {
       .catch((err) => mine === listing.current && setFault(String(err)))
   }, [follow])
 
-  // Read when the worktrees are, and after a turn ends: a turn is where a
-  // spec's pull request goes up. Merged on GitHub is noticed by this read.
-  const [saved, setSaved] = useState<{ project: string; worker: Choice }>()
-  const readSpecs = useCallback(() => {
-    return api.getSpecs()
-      .then(({ project, specs, worker }) => {
-        if (project !== expected.current) return
-        setSpecs(specs)
-        setSaved(worker?.model ? { project, worker } : undefined)
-      })
-      .catch(() => {})
-  }, [])
+  // A turn may publish a PR or change the saved worker. Refresh both together.
+  const readSpecs = useCallback(() => api.getSpecs().then(({ project, specs, worker }) => {
+    if (project === expected.current) setSpecs({ specs, worker: worker?.model ? worker : undefined })
+  }).catch(() => {}), [])
 
   // The pull requests the loop button counts, and every project's loops for
   // the rail's other-projects group.
@@ -514,7 +506,6 @@ export default function App() {
   // A pane with no worktree — nothing selected, a selection whose task is gone, a spec not started
   // or a PR not checked out — is the one empty agent pane: its pick is what [시작] sends, whichever card is pressed.
   const blank = `new:${repo}`
-  const savedWorker = saved?.project === repo ? saved.worker : undefined
   const startChoice = choices[blank] ?? savedWorker ?? NO_CHOICE
   const empty = !other && !task?.row
   const choiceKey = empty ? blank : owning ? choiceOf(owning) : selected
@@ -542,12 +533,10 @@ export default function App() {
   }, [readSpecs, refresh, work])
 
   // `[시작]`: create or reopen a task branch in the same repository directory.
-  const start = useCallback(async (id: string, choice?: Choice) => {
+  const start = useCallback(async (id: string, picked = startChoice) => {
     const target = specs.find((spec) => spec.id === id)
     // Reopening runs no turn, so it takes no model: the task keeps its own.
     if (target && target.state !== '정리됨') return opened((await api.checkoutSpec(id)).path)
-    // A survey spec's Start picked its model; any other started task keeps the empty pane's pick.
-    const picked = choice ?? startChoice
     if (!picked.model) throw new Error('작업 모델을 먼저 선택하세요')
     const { path } = await api.startSpec(id, picked)
     if (target) setChoices((all) => ({ ...all, [choiceOf(target)]: picked }))

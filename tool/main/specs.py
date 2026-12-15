@@ -903,7 +903,7 @@ def noticed(repo: Path, spec: dict) -> dict | None:
 def specs() -> dict:
     with _lock:
         name, repo = project(), current_repo()
-    return {"project": name, "gate": gate_of(repo), "worker": query.work_model(name) or None,
+    return {"project": name, "gate": gate_of(repo), "worker": work.work_model(name) or None,
             "specs": [listed(view(repo, current)) for s in listing(name) if (current := noticed(repo, s)) is not None]}
 
 
@@ -1730,8 +1730,7 @@ def resumed(spec: dict) -> bool:
                      and r.get("role") == "assistant"), {})
         stands = bool(turn) and not turn.get("cancelled") and not turn.get("error") and \
             (at.get("head"), at.get("rev")) == (sh(["git", "rev-parse", "HEAD"], path).stdout.strip(), spec["rev"])
-        cell = spec.get("cell") or {}
-        chat = work.session(path, cell.get("model", ""), cell.get("effort", ""), cell.get("fast", False))
+        chat = work.spec_session(path, spec)
         if spec.get("report") and stands:
             # Only the report and its cleanup, as `_check` kept them: the answer's other blocks — a spec
             # update above all — were applied when it came, and the report speaks for this head and revision.

@@ -979,8 +979,7 @@ def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
         raise Revised()
     owed = now.get("handoff_owed")   # one this turn's own escalation leaves differs
     try:
-        chosen = spec.get("cell") or {}
-        run = work.Run(work.session(path, chosen.get("model", ""), chosen.get("effort", ""), chosen.get("fast", False)))
+        run = work.Run(work.spec_session(path, spec))
         if loop.handing:
             loop.handing["turns"].append(run.turn)   # the reports `handed` accepts are these turns'
         if getattr(run.chat, "hide", None):   # its push is refused (`secrets_held`); the server pushes
@@ -1504,10 +1503,10 @@ def handed(loop: Loop, spec: dict, path: Path, owed: dict) -> bool:
 
 
 def step(loop: Loop) -> bool:
-    """One round. `True` when another follows."""
-
     try:
         return stepped(loop)
+    except work.MissingWorker as exc:
+        return stop(loop, loop.repo, loop.sid, Why.PREPARATION, exc.detail)
     except specs.verify.TransientPending as exc:
         return stop(loop, loop.repo, loop.sid, Why.CI, str(exc))
     except QuotaReached as exc:

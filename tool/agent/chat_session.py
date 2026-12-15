@@ -232,9 +232,7 @@ class ChatSession(AntigravitySession):
         # A focus whose answers the server reads for `choices` blocks; a write
         # session asks too. How is the host's, decided at start-up (`asking`).
         self.choices = choices
-        # The model and the effort are fixed when the process starts. Changing
-        # either means `reconfigure` starting it again, and it reconnects with
-        # `--resume` so the conversation is not lost.
+        # Changing model or effort restarts the process and resumes a compatible conversation.
         self.model = (model or "").strip() or None
         self.model_name = self.model or ""
         self.effort = effort or None
@@ -865,11 +863,7 @@ class ChatSession(AntigravitySession):
         return None
 
     def reconfigure(self, model: str | None, effort: str | None, fast: bool | None = None) -> None:
-        """Apply startup settings on the next utterance.
-
-        The same provider resumes the conversation with the current session id.
-        A new provider starts fresh and polls its own limits on the next status request.
-        """
+        """Restart next turn, resuming only on the same provider. New providers poll their own limits."""
 
         fast = self.fast if fast is None else fast
         model = (model or "").strip() or None

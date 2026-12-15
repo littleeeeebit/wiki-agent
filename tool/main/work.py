@@ -38,7 +38,10 @@ from workspace import checkout, remove, worktrees
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
 from . import chat_attachments, memory, runtime
-from .query import _lock, current_repo, hold, keep, project, resumable, sse, streaming, work_model
+from .query import _lock, current_repo, hold, keep, project, resumable, sse, streaming
+from .work_models import NO_MODEL, for_spec, instruction, remember_model
+from .work_models import MissingWorker as MissingWorker, checked_cell as checked_cell
+from .work_models import spec_session as spec_session, work_model as work_model
 
 LOGS = RAW / "work"
 MAX_REPLAY = 200
@@ -545,42 +548,17 @@ class Answer(BaseModel):
     picks: list[list[int] | None] | None = None   # each question's picked options by index; `None` where typed
 
 
-NO_MODEL = "작업 모델을 먼저 선택하세요 — 빈 모델로는 실행하지 않는다"
-
-
-def checked_cell(cell: dict) -> dict:
-    from . import refactor_api
-
-    if not isinstance(cell, dict) or not isinstance(cell.get("model"), str) or not cell["model"].strip():
-        raise HTTPException(400, NO_MODEL)
-    if not isinstance(cell.get("effort", ""), str):
-        raise HTTPException(400, "추론 강도를 확인하세요")
-    role = refactor_api.runnable("구현", refactor_api.Role.model_validate(cell))
-    fast = cell.get("fast", False)
-    if not isinstance(fast, bool):
-        raise HTTPException(400, "FAST 설정을 확인하세요")
-    return {**role.model_dump(), "fast": fast}
-
-
-def remember_model(repo: Path, cell: dict) -> None:
-    try:
-        work_model(repo.name, cell)
-    except OSError as exc:  # The turn already owns its hold.
-        errorlog.record("work-model", exc, repo=repo.name)
-
-
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,
             repo: Path | None = None) -> ChatSession:
     """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
     from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
 
     spec = specs.owner(path)
-    if any(((spec or {}).get(k) or {}).get(f) for k, f in (("refactor", "roles"), ("oneshot", "models"))):
-        cell = spec.get("cell") or {}
-        model, effort, fast = cell.get("model"), cell.get("effort", ""), cell.get("fast", False)
-    model = (model or "").strip()
-    if not model:
+    if not (model := (model or "").strip()):
         raise ValueError(NO_MODEL)
+    if any(((spec or {}).get(k) or {}).get(f) for k, f in (("refactor", "roles"), ("oneshot", "models"))):
+        cell = for_spec(spec)
+        model, effort, fast = cell["model"].strip(), cell.get("effort", ""), cell.get("fast", False)
     if spec:
         repo = Path(spec["repo"])
     elif repo is None:
@@ -1044,17 +1022,9 @@ def attached(path: str) -> Run:
 @router.post("/api/work/say")
 def say(body: Order) -> StreamingResponse:
     """Start a turn and stream its session-tagged events to this window."""
-    cell = checked_cell(body.model_dump())
-    body.model, body.effort = cell["model"], cell["effort"]
-    text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
-    if not text:
-        raise HTTPException(400, "빈 지시")
-    # Held from acceptance, and before the path is checked: from here the
-    # worktree cannot be removed or reset. The repository is taken with the
-    # hold and the path checked against it: a switch does not wait for a
-    # turn, and one landing between the hold and a check against the selected
-    # project turned this turn into a 404. From here the turn's thread owns
-    # the release.
+    cell, text = instruction(body)
+    # Hold before checking the path so a switch or removal cannot invalidate an accepted turn.
+    # The turn thread takes over the release.
     with _lock:
         repo = current_repo()
         release = hold(_busy, _lock, body.path, "이 작업트리의 에이전트가 아직 돌고 있다", kind="turn")
@@ -1206,14 +1176,8 @@ class Queued(Order):
 @router.post("/api/work/queue")
 def queue(body: Queued) -> dict:
     """Keep one next turn per worktree. Binary input cannot steer a running turn."""
-    cell = checked_cell(body.model_dump())
-    body.model, body.effort = cell["model"], cell["effort"]
-    text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
-    if not text:
-        raise HTTPException(400, "빈 지시")
-    # A new instruction, as `say` takes one: only in the selected project's
-    # worktrees. A turn left in another after a switch is read, stopped and
-    # answered, never given more work.
+    _, text = instruction(body)
+    # Only the selected project's worktrees can take new instructions.
     with _lock:
         repo = current_repo()
     path = ours(body.path, repo)

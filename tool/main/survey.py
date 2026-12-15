@@ -353,9 +353,11 @@ def turn(path: Path, spec: dict, text: str, deadline: float | None) -> tuple[str
             break
         except HTTPException:
             time.sleep(1)    # a person's turn there ends first
-    chosen = spec.get("cell") or {}
     try:
-        run = work.begin(path, work.session(path, chosen.get("model", ""), chosen.get("effort", "")), text, release)
+        run = work.begin(path, work.spec_session(path, spec), text, release)
+    except work.MissingWorker as exc:
+        release()
+        return "halted", 0, exc.detail
     except BaseException:
         release()
         raise

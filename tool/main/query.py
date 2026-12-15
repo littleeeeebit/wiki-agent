@@ -147,10 +147,7 @@ def config(cid: str, name: str | None = None) -> dict:
 
 
 def picked(name: str, cid: str, pick: dict | None = None) -> dict:
-    """The model and effort focus `cid` of project `name` runs on when nothing pins it: the pick saved there
-    (or `pick`, one already read), else the machine's or the CLI's default. A saved Codex model the list no
-    longer has is dropped; a list that cannot be read raises 503, so the next read asks again."""
-
+    """Resolve a focus pick, dropping delisted Codex models but surfacing lookup failures."""
     channel = channels.get(cid)
     from . import onboarding
     default = (channels.LOCAL.get("model") or "").strip()
@@ -182,9 +179,7 @@ def picked(name: str, cid: str, pick: dict | None = None) -> dict:
 
 
 def chosen(name: str, cid: str = "", pick: dict | None = None) -> dict:
-    """The model and effort each focus of project `name` was last set to, by focus; given `pick`, it is
-    written for `cid` first. Kept only in memory, every restart put the conversation back on the default
-    model, and a spec it wrote then came from a model nobody picked."""
+    """Read the project's choices, atomically updating one first if supplied."""
     file = LOGS / "focus-model" / f"{name}.json"
     try:
         saved = json.loads(file.read_text(encoding="utf-8"))
@@ -201,11 +196,6 @@ def chosen(name: str, cid: str = "", pick: dict | None = None) -> dict:
         temporary.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
         temporary.replace(file)
     return saved
-
-
-def work_model(name: str, choice: dict | None = None) -> dict:
-    with _lock:
-        return chosen(name, "_worker", choice).get("_worker") or {}
 
 
 def refactor_mode(name: str, mode: str = "", generation: int = 0, survey: dict | None = None) -> dict:

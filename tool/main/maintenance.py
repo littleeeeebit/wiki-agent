@@ -181,8 +181,7 @@ def indexes(path: Path, repo: Path | None = None) -> list[str]:
 def repair(path: Path, spec: dict, problems: list[tuple[str, str]]) -> None:
     if spec.get("implementation_environment", "local") != "local":
         raise ValueError("위키 lint 수정은 외부 구현자가 해야 한다 — " + json.dumps(problems, ensure_ascii=False))
-    chosen = spec.get("cell") or {}
-    chat = work.session(path, chosen.get("model", ""), chosen.get("effort", ""), chosen.get("fast", False))
+    chat = work.spec_session(path, spec)
     prompt = ("The person clicked Merge. Fix these wiki lint findings on this PR branch. "
               "Edit only Markdown documents; preserve rules and their evidence. Do not edit code, "
               "commit, push, merge, delegate or start review. The server rebuilds the indexes, "
