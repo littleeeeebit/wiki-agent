@@ -604,7 +604,7 @@ class Start(BaseModel):
 class Profile(BaseModel):
     command: str
     backend: dict | None = None
-    mocks: list[dict] = []
+    mocks: list[dict] | None = None
     seed: str = ""
     setup: str = ""
     routes: list[dict]

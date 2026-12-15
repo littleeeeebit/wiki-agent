@@ -80,6 +80,7 @@ def _batch(w, path, url, route, jobs, previews, card):
 
 def _preview(w, run):
     """Publish each capture, then its findings. A resume only owes missing or failed widths."""
+    w.phase = "preview"
     folder = ui_improve.folder_of(w.repo.name, w.rid) / "previews"
     folder.mkdir(parents=True, exist_ok=True)
     previews = run.get("previews") or {"screens": []}
@@ -143,9 +144,11 @@ def previewed(w: ui_improve.Worker, run: dict) -> dict:
         previews = _preview(w, run)
         if run.get("manual_profile") or attempts >= MAX_PREVIEW_REPAIRS:
             break
-        failed = [{"name": s["name"], "fault": s["fault"], "errors": s.get("errors", [])}
-                  for s in previews["screens"] if s.get("fault") and
-                  any(p.get("fault") and not p.get("picture") for p in s["parts"].values())]
+        failed = []
+        for screen in previews["screens"]:
+            fault = next((p["fault"] for p in screen["parts"].values() if p.get("fault") and not p.get("picture")), None)
+            if fault:
+                failed.append({"name": screen["name"], "fault": fault, "errors": screen.get("errors", [])})
         if previews["fault"]:
             failure = re.sub(r"(?<=:)\d{2,5}\b", "PORT", previews["fault"])
             if failure == previous:

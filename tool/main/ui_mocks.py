@@ -72,6 +72,23 @@ def matches(url, pattern):
     return parts.hostname in LOCAL and fnmatchcase(path if pattern.startswith("/") else url, pattern)
 
 
+def _local_request(req, fixture):
+    # Classic script and image requests may omit both Origin and Referer.
+    try:
+        if any(urlsplit(req.headers[k]).hostname not in LOCAL for k in ("origin", "referer") if k in req.headers):
+            return False
+        if urlsplit(req.url).hostname not in LOCAL or fixture and req.is_navigation_request():
+            return False
+        frame = req.frame
+        if req.is_navigation_request() and frame.parent_frame is None and frame.url in ("", "about:blank"):
+            return True
+        while frame and frame.url in ("", "about:blank"):
+            frame = frame.parent_frame
+        return frame is not None and urlsplit(frame.url).hostname in LOCAL
+    except Exception:  # A frame can disappear before Playwright resolves its owner.
+        return False
+
+
 def install(page, origin, route_mocks=()):
     origin = origin.rstrip("/")
     current = _current.get()
@@ -87,13 +104,14 @@ def install(page, origin, route_mocks=()):
 
     def respond(route):
         req = route.request
-        headers = req.headers
-        source = headers.get("origin", origin)
-        if urlsplit(source).hostname not in LOCAL:
+        fixture = req.url.startswith(origin + FIXTURE)
+        if not _local_request(req, fixture):
             return route.fallback()
-        if req.url.startswith(origin + FIXTURE):
+        if fixture:
             name = unquote(urlsplit(req.url).path[len(FIXTURE):])
             return route.fulfill(**file_response(root, name))
+        headers = req.headers
+        source = headers.get("origin", origin)
         method = headers.get("access-control-request-method", req.method).upper()
         for item in reversed(http):
             if item.get("method", "GET").upper() not in ("*", method) or not matches(req.url, item["url"]):

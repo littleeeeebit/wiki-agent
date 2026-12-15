@@ -63,7 +63,9 @@ def profile_shape(value) -> dict:
     mock_lists = []
 
     def mocks(obj, prefix=""):
-        items = obj.get("mocks", [])
+        items = obj.get("mocks")
+        if items is None:
+            return {}
         if not isinstance(items, list):
             errors.append(f"{prefix}mocks 는 목록이어야 한다")
         elif items:
@@ -107,8 +109,13 @@ def profile_shape(value) -> dict:
                                               or ".." in PureWindowsPath(seed).parts or re.search(r"\s", seed)):
         # `\x.json` and `C:x.json` are not absolute to `Path`, yet each leaves the worktree once joined to it
         errors.append("`seed` 는 저장소 안의 `.json` 파일 경로이거나 비어 있다")
-    if sum(map(len, mock_lists)) > PROFILE_LIMITS["mocks"] or ui_mocks.byte_count(mock_lists) > PROFILE_LIMITS["mock_bytes"]:
-        errors.append(f"mocks 합계는 {PROFILE_LIMITS['mocks']}개, {PROFILE_LIMITS['mock_bytes']}바이트 이하다")
+    try:
+        size = ui_mocks.byte_count(mock_lists)
+    except (TypeError, ValueError):
+        errors.append("mocks 는 NaN이나 Infinity 없이 JSON으로 변환할 수 있어야 합니다.")
+    else:
+        if sum(map(len, mock_lists)) > PROFILE_LIMITS["mocks"] or size > PROFILE_LIMITS["mock_bytes"]:
+            errors.append(f"mocks 합계는 {PROFILE_LIMITS['mocks']}개, {PROFILE_LIMITS['mock_bytes']}바이트 이하다")
     if errors:
         raise ValueError("\n".join(errors))
     note = value.get("note")

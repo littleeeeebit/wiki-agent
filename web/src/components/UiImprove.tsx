@@ -329,6 +329,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
 }) {
   const [command, setCommand] = useState(proposed.command)
   const [backend, setBackend] = useState(proposed.backend?.command ?? '')
+  const [backendReady, setBackendReady] = useState(proposed.backend?.ready ?? '/')
   const [setup, setSetup] = useState(proposed.setup ?? '')
   // A ready script travels by its tag on the line, `준비 N`: a rename keeps it, a deleted line drops it, and the
   // person may move it; nothing is matched by name or path.
@@ -361,11 +362,12 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   const overLimit = screens.length > MAX_SELECTED_SCREENS
   const formed = !!command.trim() && parsed.length > 0 && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
   const profile = { mocks: proposed.mocks,
-    backend: backend.trim() ? { ...proposed.backend, command: backend.trim() } : undefined,
+    backend: backend.trim() ? { command: backend.trim(), ready: backendReady.trim() || '/' } : undefined,
     command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note,
     ...(setup.trim() ? { setup: setup.trim() } : {}) }
   const shown = (name: string) => previews?.screens.find((s) => s.name === name)
-  const changed = JSON.stringify(profile.backend) !== JSON.stringify(proposed.backend) ||
+  const changed = profile.backend?.command !== proposed.backend?.command ||
+    (profile.backend?.ready ?? '/') !== (proposed.backend?.ready ?? '/') ||
     profile.command !== proposed.command || setup.trim() !== (proposed.setup ?? '') ||
     parsed.length !== proposed.routes.length ||
     parsed.some((r, i) => {
@@ -453,6 +455,9 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
       <label className="mt-3 block">백엔드 명령 <span className="text-faint">· 선택 사항, 포트는 <code>$env:API_PORT</code></span>
         <input value={backend} onChange={(e) => setBackend(e.target.value)} disabled={working}
           className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
+      {backend.trim() && <label className="mt-3 block">백엔드 준비 확인 경로 <span className="text-faint">· 비우면 /을 사용합니다</span>
+        <input value={backendReady} onChange={(e) => setBackendReady(e.target.value)} disabled={working} placeholder="/"
+          className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>}
       <label className="mt-3 block">화면 <span className="text-faint">· 한 줄에 하나, <code>이름 | 경로</code>, 준비 단계가 있으면
         <code>| 준비 N</code>, 픽스처가 있으면 <code>| 픽스처 N</code></span>
         <textarea value={routes} onChange={(e) => setRoutes(e.target.value)} disabled={working} rows={Math.max(3, parsed.length + 1)}

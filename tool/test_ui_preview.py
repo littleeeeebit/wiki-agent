@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -15,7 +16,7 @@ from fastapi import HTTPException
 from playwright.sync_api import sync_playwright
 
 from common import shell
-from main import oneshot_look as look, refactor, ui_capture, ui_improve as ui, ui_mocks, ui_scan, ui_steps
+from main import oneshot_look as look, refactor, ui_capture, ui_improve as ui, ui_live, ui_mocks, ui_scan, ui_steps
 
 HOME = {"name": "Home", "path": "/"}
 PROFILE = {"command": "npm run dev", "routes": [HOME]}
@@ -213,9 +214,11 @@ def test_real_browser_overlays_and_fixture_boundary(tmp_path):
         page.route("https://outside.invalid/**", lambda r: r.fulfill(body="outside"))
         ui_mocks.install(page, origin)
         assert page.goto("https://outside.invalid/items").text() == "outside"
+        page.close()
+        page = browser.new_page()
+        ui_mocks.install(page, origin, [{"url": "/bad", "status": 503, "body": "error"}])
         page.goto(origin)
         pending, failures = ui_capture._watch(page, origin, [], api + "/")
-        ui_mocks.install(page, origin, [{"url": "/bad", "status": 503, "body": "error"}])
         page.evaluate("fetch('http://localhost:32102/bad').then(r=>r.text())")
         assert not pending and "503" in failures[-1]
         browser.close()
@@ -277,3 +280,98 @@ def test_new_setup_failure_after_ready_repair_uses_remaining_attempt(preview, mo
     result = ui_steps.previewed(w, run)
     assert asked.call_count == 2 and "setup typo" in asked.call_args.args[3]
     assert result["previews"]["screens"][0]["parts"]["375"]["done"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PowerShell contract")
+def test_literal_start_job_is_refused_by_profile():
+    command = "Start-Job { python api.py }; npm run dev"
+    shell.resolve("gate", command=command)
+    with pytest.raises(ValueError, match="별도 프로세스"):
+        ui.profile_shape({**PROFILE, "command": command})
+
+
+def test_live_setup_keeps_mock_session_across_browser_thread(tmp_path, monkeypatch):
+    origin = "http://localhost:3000"
+    api = "http://localhost:3001"
+    page = Mock()
+
+    def setup(*args, **kwargs):
+        assert ui_mocks.install(page, origin) == api
+
+    monkeypatch.setattr(ui_capture, "setup_app", setup)
+    with ThreadPoolExecutor(1) as pool, ui_mocks.session(tmp_path, [{"ws": "/events"}], api):
+        monkeypatch.setattr(ui_live.ui_browser, "run", lambda fn: pool.submit(fn, Mock()).result())
+        ui_live._setup(origin, "init()", threading.Event())
+    page.route_web_socket.assert_called_once()
+
+
+def test_null_mocks_are_omitted_and_invalid_json_keeps_prior_errors():
+    body = ui.Profile(**{**PROFILE, "mocks": None, "routes": [{**HOME, "mocks": None}]})
+    assert ui.profile_shape(body.model_dump()) == ui.profile_shape(PROFILE)
+    for value in (float("nan"), float("inf"), object()):
+        with pytest.raises(ValueError) as error:
+            ui.profile_shape({**PROFILE, "command": "", "mocks": [{"url": "/x", "json": value}]})
+        assert "command" in str(error.value) and "mocks" in str(error.value)
+
+
+def test_relaunch_resets_phase_and_reports_capture_fault_over_detection(preview, monkeypatch):
+    w, run, launch, asked = preview
+    phases = []
+
+    def start(*args):
+        phases.append(w.phase)
+        return nullcontext((Mock(), "http://local"))
+
+    launch.side_effect = start
+    monkeypatch.setattr(ui_scan, "parallel", lambda: False)
+    monkeypatch.setattr(ui_scan, "port", lambda _: 1234)
+    monkeypatch.setattr(ui, "detected", Mock(side_effect=refactor.Stop("detect", "scanner unavailable")))
+    captured = [nullcontext(({}, [], False)), refactor.Stop("ready", "missing control")]
+    monkeypatch.setattr(ui, "captured", Mock(side_effect=captured * 2))
+    ui_steps.previewed(w, run)
+    assert phases == ["preview", "preview"]
+    prompt = asked.call_args.args[3]
+    assert "missing control" in prompt and "scanner unavailable" not in prompt
+
+
+def test_external_frame_without_headers_cannot_read_loopback_data(tmp_path):
+    origin = "http://127.0.0.1:32101"
+    external = "https://outside.invalid/frame"
+    paths = ["/__ui_fixture__/sample.js", "/mock.js"]
+    (tmp_path / "sample.js").write_text("// sample", encoding="utf8")
+    mocks = [{"url": "/mock.js", "body": "// mock", "content_type": "application/javascript"},
+             {"url": "/", "body": f'<iframe src="{external}"></iframe>', "content_type": "text/html"}]
+    scripts = "".join(f'<script referrerpolicy="no-referrer" src="{origin}{path}"></script>' for path in paths)
+    rejected = []
+
+    def fallback(route):
+        req = route.request
+        rejected.append((urlsplit(req.url).path, req.headers.get("origin"), req.headers.get("referer")))
+        route.fulfill(status=403)
+
+    with sync_playwright() as p, ui_mocks.session(tmp_path, mocks):
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.route(origin + "/**", fallback)
+        page.route(external, lambda r: r.fulfill(body=scripts, content_type="text/html"))
+        ui_mocks.install(page, origin)
+        page.goto(origin)
+        assert sorted(rejected) == [(path, None, None) for path in paths]
+        assert page.goto(origin + paths[0]).status == 403
+        browser.close()
+
+
+def test_mock_request_checks_headers_and_blank_frame_owner():
+    local = "http://localhost:3000"
+    owner = SimpleNamespace(url=local)
+    req = SimpleNamespace(url=local + "/items", headers={}, is_navigation_request=lambda: False,
+                          frame=SimpleNamespace(url="about:blank", parent_frame=owner))
+    assert ui_mocks._local_request(req, False)
+    for key in ("origin", "referer"):
+        req.headers = {key: "https://outside.invalid"}
+        assert not ui_mocks._local_request(req, False)
+    req.headers = {}
+    owner.url = "https://outside.invalid"
+    assert not ui_mocks._local_request(req, False)
+    del req.frame
+    assert not ui_mocks._local_request(req, False)
