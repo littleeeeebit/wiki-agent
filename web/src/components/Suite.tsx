@@ -48,7 +48,7 @@ export function Suite({ repo, korean, progressOn = korean, onPeek, onOpen }: {
       <p className="w-full text-[12.5px] text-muted-foreground">선택한 저장소의 실행과 최근 {data?.history_limit ?? 100}개 기록 · 2초마다 갱신</p>
     </header>
     {fault && <p role="alert" className="px-5 py-3 text-[12.5px] text-destructive">{fault}</p>}
-    <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+    <div className="run-browser min-h-0 flex-1 overflow-y-auto px-5 py-3">
       {!data && !fault && <p role="status" className="text-[13.5px] text-muted-foreground">실행 목록을 읽는 중…</p>}
       {data && !rows.length && <p className="text-[13.5px] text-muted-foreground">표시할 셀 실행이 없다.</p>}
       <ul className="run-table space-y-2">{rows.map((cell) => <Cell key={cell.id} repo={repo} cell={cell}

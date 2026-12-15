@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Toolbar } from '@/components/Toolbar'
 import { Questions } from '@/components/Questions'
@@ -16,11 +16,27 @@ const field = 'w-full rounded-md border border-border bg-background px-2 py-1.5 
 /** `[계획]`: a goal, three roles and the limits, all submitted before anything
  *  starts. The server makes the plan's worktree and spec and runs the planner;
  *  nothing is implemented or merged after the review allows it. */
-export function PlanStart({ options, onClose, onStarted }: {
+type PlanProps = {
+  repo: string
+  active: boolean
   options: Options | null
   onClose: () => void
   onStarted: (spec: Spec) => void
+}
+
+export function PlanStart(props: PlanProps) {
+  // Retain only in-flight forms across navigation, including a switch away and back.
+  const [pending, setPending] = useState<string[]>([])
+  const visible = props.active && props.repo
+  const owners = visible && !pending.includes(visible) ? [...pending, visible] : pending
+  return owners.map(repo => <PlanForm key={repo} {...props} repo={repo} active={repo === visible}
+    onPending={busy => setPending(list => busy ? [...list, repo] : list.filter(id => id !== repo))} />)
+}
+
+function PlanForm({ repo, active, options, onClose, onStarted, onPending }: PlanProps & {
+  onPending: (busy: boolean) => void
 }) {
+  const form = useRef<HTMLElement>(null)
   // One key per form: a second press sends the same key and gets the same plan.
   const [key] = useState(() => crypto.randomUUID())
   const [goal, setGoal] = useState('')
@@ -41,22 +57,32 @@ export function PlanStart({ options, onClose, onStarted }: {
   const ready = goal.trim() !== '' && positive && !working
 
   const submit = async () => {
+    // A reopened form has the same request key but a new screen. Only the
+    // screen that submitted may navigate, select a worktree or report an error.
+    const screen = form.current
+    if (!screen || !ready) return
+    const ownsScreen = () => form.current === screen && screen.getClientRects().length > 0
     setFault('')
     setWorking(true)
+    onPending(true)
     try {
-      onStarted(await api.startPlan({
+      const spec = await api.startPlan({
         request_id: key, goal, context, slug, stages: stages ? Number(stages) : null,
         roles: { planner: roles.planner, reviser: roles.reviser, reviewer: roles.reviewer },
         limits: { ...limits, calls: Math.floor(limits.calls), tokens: Math.floor(limits.tokens) },
-      }))
+      }, repo)
+      if (ownsScreen()) onStarted(spec)
     } catch (err) {
-      setFault(String(err instanceof Error ? err.message : err))
+      if (ownsScreen()) setFault(String(err instanceof Error ? err.message : err))
+    } finally {
       setWorking(false)
+      onPending(false)
     }
   }
 
+  if (!active) return null
   return (
-    <section className="plan-page" aria-label="계획 세우기">
+    <section ref={form} className="plan-page" aria-label="계획 세우기">
       <div className="plan-body">
         <div className="space-y-5">
           <h2>계획 세우기</h2>

@@ -15,7 +15,7 @@ import { openPreferences } from '@/lib/desktop'
 import { LiveChanges } from '@/components/LiveChanges'
 import { Architecture } from '@/components/Architecture'
 import { Suite } from '@/components/Suite'
-import { GateOr, ProjectPicker, TaskRail } from '@/components/TaskRail'
+import { GateOr, NewWindowButton, ProjectPicker, TaskRail } from '@/components/TaskRail'
 import { FEATURE, NoTask, ProblemIntake, TaskStages } from '@/components/Maintenance'
 import { useMaintenance } from '@/components/VerifyMain'
 import type { View } from '@/components/TaskRail'
@@ -619,6 +619,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
   const tidy = row && task?.row && row.merged && !row.dirty && !task.busy
 
   const pane = desktopView ?? (selected && view === 'chat' ? 'workspace' : 'chat')
+  const visiblePane = peek && pane === 'chat' ? 'workspace' : pane
   const navigate = (v: View) => {
     setDesktopView(null)
     if (v === 'map') setMapped(true)
@@ -632,7 +633,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
   }
   const projects = <ProjectPicker repo={repo} options={options} projectBusy={queryBusy} onProject={project} />
   return (
-    <div data-ui-shell={maintenance ? undefined : 'workspace'} data-view={view} data-pane={peek && pane === 'chat' ? 'workspace' : pane}
+    <div data-ui-shell={maintenance ? undefined : 'workspace'} data-view={view} data-pane={visiblePane}
       data-mobile-pane={mobilePane} data-landscape-view={landscapeView} data-landscape-rail={landscapeRail}
       className={cn('app-shell grid h-dvh overflow-hidden', !maintenance
         ? 'grid-cols-[15rem_minmax(0,1.1fr)_minmax(0,1fr)] max-[1280px]:grid-cols-[3.25rem_minmax(0,1.1fr)_minmax(0,1fr)]'
@@ -662,7 +663,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
             {([{ id: 'workspace', label: '함께' }, { id: 'chat', label: '대화' }, { id: 'task', label: '작업' }] as const).map((pane) => (
               <Btn key={pane.id} tone="ghost" aria-pressed={landscapeView === pane.id}
                 className={landscapeView === pane.id ? 'landscape-selected' : 'text-muted-foreground'}
-                onClick={() => { setLandscapeView(pane.id); if (pane.id !== 'task') setView('chat') }}>{pane.label}</Btn>
+                onClick={() => { setLandscapeView(pane.id); setView('chat') }}>{pane.label}</Btn>
             ))}
           </div>
           <Btn tone="ghost" aria-pressed={view === 'map'} onClick={() => {
@@ -679,6 +680,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
             if (landscapeView === 'task') setLandscapeView('workspace')
           }}><ListOrdered className="size-4" /></Btn>
         </div>
+        <NewWindowButton />
         {!maintenance && <button className="portrait-header-action" aria-label="새 작업" onClick={newTask}><Plus /></button>}
         {mobilePane === 'task' && tidy && <Btn tone="ghost" className="portrait-header-action" onClick={() => void remove(row!.path)}>정리</Btn>}
         <button type="button" aria-label="설정" onClick={() => void openPreferences('settings').catch((e) => setFault(String(e)))} className="grid size-11 shrink-0 place-items-center rounded-md text-muted-foreground">
@@ -697,7 +699,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
         // longer pins the picker; a short worktree request is refused by the
         // server with its reason.
         projectBusy={queryBusy}
-        view={view}
+        view={visiblePane === 'task' ? null : view}
         tasks={list}
         others={others}
         selected={selected}
@@ -766,8 +768,8 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
             maintenance={maintenance}
           />
         </div>
-        {view === 'plan' && <PlanStart key={repo} options={options} onClose={() => navigate('chat')}
-          onStarted={spec => { navigate('chat'); planned(spec) }} />}
+        <PlanStart repo={repo} active={view === 'plan' && visiblePane !== 'task'} options={options} onClose={() => navigate('chat')}
+          onStarted={spec => { if (expected.current === repo) { navigate('chat'); planned(spec) } }} />
         {mapped && (
           <div className={cn('min-h-0 flex-1', view !== 'map' && 'hidden')}>
             <RepoMap repo={repo} on={full} run={mapRun?.repo === repo ? mapRun.run : null}
@@ -823,10 +825,10 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
         </div>}
         <div role="tablist" aria-label="작업 면" className="task-view-tabs flex h-9 shrink-0 items-end gap-1 border-b border-border px-3">
           {TABS.map((t) => (
-            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { pick(t.id); if (pane === 'chat') setDesktopView('task') }}
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { pick(t.id); if (visiblePane === 'chat') setDesktopView('task') }}
               className={cn('-mb-px flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-[12.5px]',
                 tab === t.id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
-              {pane === 'chat' && !maintenance && <span className="task-edge-icon">
+              {visiblePane === 'chat' && !maintenance && <span className="task-edge-icon">
                 {t.id === 'review' ? <ShieldCheck size={18} /> : <ClipboardList size={18} />}</span>}
               {t.label}
               {t.id === 'agent' && waiting && <span className="size-1.5 rounded-full bg-wait" title="승인을 기다린다" />}

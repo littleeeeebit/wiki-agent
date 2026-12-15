@@ -26,7 +26,7 @@ type Props = {
   repo: string
   options: Options | null
   projectBusy: boolean
-  view: View
+  view: View | null
   tasks: Task[]
   others: Elsewhere[]
   selected: string
@@ -60,8 +60,16 @@ const NARROW = 'rail-folded min-[1280px]:hidden'
 
 // Another window on the same server, in the desktop app only (a browser opens another tab
 // instead; each keeps its own project either way). Offered wide and folded (review R2-1).
-const WINDOWS = desktopHost
 const newWindow = () => void invoke('new_window').catch((err) => window.alert(String(err)))
+
+export function NewWindowButton() {
+  return desktopHost && (
+    <button type="button" aria-label="새 창" title="새 창 — 다른 프로젝트를 나란히 본다" onClick={newWindow}
+      className="new-window grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
+      <AppWindow className="size-4" />
+    </button>
+  )
+}
 
 /** The project, the window's settings and review loop, and the project's
  *  tasks in the order a person reads them: what they have to do, what runs,
@@ -132,12 +140,7 @@ export function TaskRail(props: Props) {
         <span className={cn('font-heading text-[15px] font-semibold', WIDE)}>
           wiki-agent{props.maintenance && <span className="ml-1.5 text-wait">유지보수</span>}</span>
         <span className="flex items-center">
-          {WINDOWS && (
-            <button type="button" aria-label="새 창" title="새 창 — 다른 프로젝트를 나란히 본다" onClick={newWindow}
-              className={cn('grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground', WIDE)}>
-              <AppWindow className="size-4" />
-            </button>
-          )}
+          <NewWindowButton />
           {!props.maintenance && <button className="rail-collapse" aria-label={props.expanded ? '작업 목록 접기' : '작업 목록 펼치기'}
             onClick={props.onToggle}>{props.expanded ? <PanelLeftClose /> : <PanelLeftOpen />}</button>}
           <button type="button" onClick={props.onSettings} aria-label="설정" title="설정"
@@ -169,13 +172,6 @@ export function TaskRail(props: Props) {
           title="다음 작업 대화에 한 줄 명세 틀을 넣는다. 명세의 [시작] 이 작업트리를 만든다">
           <Plus className="size-3.5" /> <span className="rail-new-task-label">새 작업</span>
         </button>
-        {/* The portrait layout (a desktop window under 1100px too) hides the header above. */}
-        {WINDOWS && (
-          <button type="button" aria-label="새 창" title="새 창 — 다른 프로젝트를 나란히 본다" onClick={newWindow}
-            className="mobile-only hidden h-7 shrink-0 items-center justify-center gap-1.5 rounded-md border border-sidebar-border px-2 text-[12.5px] hover:bg-sidebar-accent">
-            <AppWindow className="size-3.5" /> 새 창
-          </button>
-        )}
         </div>
         <button type="button" className="mobile-only hidden w-full items-center justify-between rounded-md px-2 text-[14px] text-muted-foreground"
           aria-expanded={toolsOpen} aria-controls="rail-tools" onClick={() => setToolsOpen((open) => !open)}>

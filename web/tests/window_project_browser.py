@@ -46,6 +46,53 @@ window.__TAURI_INTERNALS__ = {
 """
 
 
+def check_plan_ownership(page, picker):
+    # Leaving and reopening a pending form must not authorize a late
+    # response to navigate, or mint a second key for the same submission.
+    requests = []
+    page.route("**/api/plans", lambda route: requests.append(route))
+    tab = page.get_by_role("tab", name="계획", exact=True)
+    form = page.get_by_role("region", name="계획 세우기")
+    goal = form.get_by_label("목표")
+    start = form.get_by_role("button", name="계획 시작 ▸")
+    loaded = []
+    page.on("request", lambda r: loaded.append(unquote(r.url)))
+
+    def submit():
+        with page.expect_request("**/api/plans"):
+            start.click()
+        expect(form.get_by_text("시작하는 중…")).to_be_disabled()
+        assert requests[-1].request.headers["x-project"] == "fixture-a"
+        return requests[-1].request.post_data_json["request_id"]
+
+    def release():
+        with page.expect_response("**/api/plans"):
+            requests[-1].fulfill(json={"repo": "fixture-a", "worktree": "original-plan-tree"})
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+
+    tab.click()
+    goal.fill("Plan the first project")
+    for limit in form.get_by_role("spinbutton").all():
+        limit.fill("3")
+    key = submit()
+    page.get_by_role("tab", name="지도", exact=True).click()
+    tab.click()
+    expect(goal).to_have_value("Plan the first project")
+    expect(form.get_by_text("시작하는 중…")).to_be_disabled()
+    release()
+    expect(start).to_be_enabled()
+    assert submit() == key
+    picker(page).click()
+    page.get_by_role("option", name="fixture-b", exact=True).click()
+    expect(picker(page)).to_contain_text("fixture-b")
+    expect(goal).to_have_value("")
+    goal.fill("Plan the second project")
+    release()
+    expect(goal).to_have_value("Plan the second project")
+    assert not any("original-plan-tree" in req for req in loaded)
+    assert len(requests) == 2
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     fake, default, asked = FastAPI(), ["fixture-a"], []
@@ -165,13 +212,17 @@ def main():
         shell = page_of(context, errors)
         shell.add_init_script(SHELL)
         shell.goto(base)
-        # Review R2-1: the folded rail (below 1280px, down to the 960px minimum) had no button.
-        for n, width in enumerate((1440, 1200, 960), 1):
+        # The desktop minimum uses the portrait header. Folding the rail must also keep one launcher.
+        for n, (width, folded) in enumerate(((1440, False), (1440, True), (1200, False), (960, False)), 1):
             shell.set_viewport_size({"width": width, "height": 900})
             shell.wait_for_function("mode => document.documentElement.dataset.mobileLayout === mode",
                                     arg="portrait" if width <= 1100 else "desktop")
-            shell.get_by_role("button", name="새 창").click()
+            if folded:
+                shell.get_by_role("button", name="작업 목록 접기", exact=True).click()
+            shell.get_by_role("button", name="새 창", exact=True).click()
             shell.wait_for_function("n => window.__shell.calls.filter(c => c === 'new_window').length === n", arg=n)
+            if folded:
+                shell.get_by_role("button", name="작업 목록 펼치기", exact=True).click()
         shell.set_viewport_size({"width": 1440, "height": 900})
         shell.wait_for_function("'tauri://close-requested' in window.__shell.listeners")
         close = "window.__shell.listeners['tauri://close-requested']({ event: 'tauri://close-requested', id: 1 })"
@@ -228,6 +279,7 @@ def main():
         broken.get_by_role("option", name="fixture-a", exact=True).click()
         expect(picker(broken)).to_contain_text("fixture-a")
         broken.get_by_text("fixture-a-task").first.wait_for()
+        check_plan_ownership(broken, picker)
 
         # Last, since a reload moves the fixture's default. The stream fails and the listing has not caught up,
         # yet the work log still names the running turn: the parked pane stays read-only on that alone.

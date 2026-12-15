@@ -17,6 +17,35 @@ from mobile_browser import ROOT, fixture
 from browser_fixture import start
 
 
+def check_destinations(page, rail):
+    for label in ("계획", "지도", "앱 구조", "프로젝트 · 연결", "스위트"):
+        link = rail.locator(".destinations").get_by_label(label, exact=True)
+        link.click()
+        for tab in ("작업", "에이전트", "리뷰"):
+            page.get_by_role("tab", name=tab, exact=True).click()
+            assert not page.locator(".conversation-pane").is_visible()
+            assert not rail.locator('.destinations').locator('[aria-current="page"], [aria-selected=true]').count()
+            link.click()
+            assert link.get_attribute("aria-current") == "page"
+            assert page.locator(".conversation-pane").is_visible()
+
+    last = page.locator(".run-table > li").last
+    last.locator("summary").click()
+    detail = last.locator(".run-detail")
+    detail.wait_for()
+    assert last.evaluate("e => e.parentElement.scrollTop > innerHeight")
+    assert detail.evaluate("""e => {
+        const box = e.getBoundingClientRect(), row = e.closest('li').getBoundingClientRect()
+        return box.top >= 0 && box.bottom <= innerHeight && box.left >= row.right &&
+          e.scrollHeight > e.clientHeight && document.elementFromPoint(box.x + 10, box.y + 10) === e
+    }""")
+    detail.evaluate("e => e.scrollTop = e.scrollHeight")
+    assert detail.evaluate("e => e.scrollTop > 0")
+    last.locator("summary").first.click()
+    assert not detail.is_visible()
+    page.get_by_role("tab", name="대화", exact=True).click()
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     (ROOT / "artifacts").mkdir(exist_ok=True)
@@ -25,6 +54,10 @@ def main():
     @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
     async def api(path: str, request: Request):
         data = {"local": True} if path == "mobile/status" else fixture(path, request.method)
+        if path == "suite":
+            return {"repo": "fixture", "history_limit": 100, "rows": [
+                {"id": str(i), "kind": "query", "target": f"Run {i}", "status": "completed",
+                 "steps": [], "text": "Result " * 1200} for i in range(100)]}
         if path == "channels":
             data.insert(1, {**data[0], "id": "refactor", "label": "리팩터링"})
         if path.startswith("providers/") and path != "providers/usage":
@@ -63,6 +96,7 @@ def main():
                 else:
                     page.get_by_role("tab", name="대화", exact=True).click()
                 assert draft.input_value() == "Unsent workspace question"
+            check_destinations(page, rail)
             rail.get_by_role("button", name="작업 목록 접기").click()
             assert rail.bounding_box()["width"] < 268
             rail.get_by_role("button", name="작업 목록 펼치기").click()

@@ -478,6 +478,10 @@ def main():
             assert not answer.locator(".language-finding-meta").is_visible()
             drawer = page.locator(".file-peek").filter(has_text="Reviewed source line")
             drawer.get_by_text("리뷰 커밋 abcdef0").wait_for()
+            for tab in ("에이전트", "리뷰"):
+                page.get_by_role("tab", name=tab, exact=True).click()
+                expect(suite).to_be_visible()
+                expect(drawer).to_be_visible()
             drawer.get_by_role("button", name="닫기").click()
             for file in ("ui/a%23b.svelte", "ui/a#b.svelte"):
                 answer.get_by_role("button", name=file + ":2", exact=True).click()

@@ -108,6 +108,8 @@ html[data-mobile-layout=desktop] [data-ui-shell=workspace] {
     .collapsed-mode {display:flex;justify-content:center}
     > aside nav .rail-folded {display:inline}
     > aside > div:first-child .rail-expanded {display:none}
+    > aside > div:first-child:has(.new-window) {height:auto;padding-block:8px}
+    > aside > div:first-child > span:has(.new-window) {flex-direction:column}
     .rail-collapse {margin:auto}
     > aside > div:first-child > .rail-expanded,.destinations span,.rail-title,.rail-new-task-label,
     > aside nav .rail-expanded,.provider-limits,.rail-footer {display:none}
@@ -120,6 +122,7 @@ html[data-mobile-layout=portrait] [data-ui-shell=workspace] {
   &[data-mobile-pane=task] .mobile-navigation {padding-block:0 env(safe-area-inset-bottom)}
   &[data-mobile-pane=task] .mobile-navigation button {min-height:48px;gap:0}
   .mobile-header {background:var(--ui-bg)}
+  .mobile-header .new-window {width:44px;height:44px;flex:none}
   .project-switch {background:url('./assets/station/i-mark.svg') no-repeat left center/29px;padding-left:36px}
   .project-switch > svg,.mobile-header h1,.rail-new-task,.rail-title {display:none}
   .mobile-navigation {gap:2px;padding:5px 4px calc(5px + env(safe-area-inset-bottom));background:var(--ui-bg)}
@@ -139,14 +142,14 @@ html[data-mobile-layout=landscape] .project-switch {display:none}
 [data-focus] .composer-controls .query-options:not([data-open=true]) {display:flex;width:auto;flex-basis:auto}
 .query-options[data-open=false] > span {display:none}
 .query-options[data-open=true] {flex-wrap:wrap}
-[data-survey=true] :is(.query-options,.query-options-toggle,.composer) {display:none!important}
-[data-focus] .composer {width:min(920px,calc(100% - 32px));margin:0 auto 30px;border-radius:var(--ui-radius-lg);background:var(--ui-bg);border:1px solid var(--ui-control);box-shadow:var(--ui-shadow)}
-[data-focus] .composer:focus-within {border-color:var(--ui-accent);box-shadow:var(--ui-focus)}
-[data-focus] .composer > div:last-child {max-width:none;display:flex;flex-wrap:wrap;padding:16px;align-items:center}
+[data-survey=true] :is(.query-options,.query-options-toggle,.composer-frame) {display:none!important}
+[data-focus] .composer-frame {width:min(920px,calc(100% - 32px));margin:0 auto 30px;border-radius:var(--ui-radius-lg);background:var(--ui-bg);border:1px solid var(--ui-control);box-shadow:var(--ui-shadow)}
+[data-focus] .composer-frame:focus-within {border-color:var(--ui-accent);box-shadow:var(--ui-focus)}
+[data-focus] .composer > .send-row {max-width:none;display:flex;flex-wrap:wrap;padding:16px;align-items:center}
 [data-focus] .composer textarea {order:-1;width:100%;flex-basis:100%;font-size:17px;min-height:80px;border:none;box-shadow:none;outline:none}
-[data-focus] .composer :is(label,button) {display:flex;align-items:center;min-height:42px;font-size:14px;border-radius:8px;padding:0 13px}
-[data-focus] .composer button {margin-left:auto;min-width:86px}
-[data-focus] .composer button:disabled {opacity:1;background:var(--ui-surface-2);color:var(--ui-muted)}
+[data-focus] .send-row > :is(label,button) {display:flex;align-items:center;min-height:42px;font-size:14px;border-radius:8px;padding:0 13px}
+[data-focus] .send-row > button {margin-left:auto;min-width:86px}
+[data-focus] .send-row > button:disabled {opacity:1;background:var(--ui-surface-2);color:var(--ui-muted)}
 [data-welcome=true] {
   justify-content:center;padding-bottom:10vh;overflow:auto;
   > div.flex.min-h-0 {flex:none}
@@ -235,8 +238,8 @@ html[data-mobile-layout=landscape] .project-switch {display:none}
   [data-welcome=true] .query-toolbar {margin-top:0;padding:0}
   [data-welcome=true] .welcome {min-height:205px}
   [data-welcome=true] .welcome:before {width:100%;height:145px;top:0}
-  [data-focus] .composer > div:last-child {padding:12px}
-  [data-focus] .composer {margin-bottom:12px;border-radius:15px}
+  [data-focus] .composer > .send-row {padding:12px}
+  [data-focus] .composer-frame {margin-bottom:12px;border-radius:15px}
   [aria-label="모든 프로젝트"] {padding:16px;gap:10px}
   [aria-label="모든 프로젝트"] h3 {font-size:15px}
   .project-actions button {height:44px;font-size:14px}
@@ -273,9 +276,11 @@ html[data-mobile-layout=landscape] .project-switch {display:none}
   [aria-label="앱 구조"] > div:last-child:has(.architecture-diagram) {display:grid;grid-template-columns:minmax(0,2.25fr) minmax(290px,1fr);grid-template-rows:auto 1fr;gap:16px}
   .architecture-diagram {height:calc(100dvh - 320px);background:var(--ui-bg)}
   .structure-notes {grid-area:1/2/3/3;margin:0}
-  .run-table {position:relative;padding-right:34%;min-height:100%}
+  /* The detail belongs to the viewport beside the scrolling list. */
+  .run-browser {position:relative;overflow:hidden}
+  .run-table {width:66%;height:100%;overflow-y:auto}
   .run-table:before {display:block;content:"대상";padding:14px 18px;border-radius:9px;background:var(--ui-surface-2);color:var(--ui-muted)}
-  .run-detail {position:absolute;right:0;top:0;width:31%;padding-top:160px;background:var(--ui-bg) url('./assets/station/observatory.svg') top center/100% 144px no-repeat}
+  .run-detail {position:absolute;right:0;top:0;width:31%;max-height:100%;overflow-y:auto;padding-top:160px;background:var(--ui-bg) url('./assets/station/observatory.svg') top center/100% 144px no-repeat}
 }
 @container (max-width:979px) {
   [data-list=auto] .node-list {display:block}
@@ -372,18 +377,18 @@ html[data-mobile-layout=landscape] .project-switch {display:none}
 .composer-controls {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px 0}
 .composer-controls .query-options {order:-1;flex:1;flex-wrap:wrap;min-width:0}
 .composer-controls .query-options > label {padding:0;max-width:100%}
-[data-focus] .composer .query-options [role=combobox] {margin:0}
+[data-focus] .composer-controls :is([role=combobox],button) {min-height:42px;font-size:14px;border-radius:8px}
 [data-focus] .composer textarea {background:transparent;color:var(--ui-ink);font-size:16px}
-[data-focus] .composer > div:last-child {border-top:1px solid var(--ui-rule)}
-[data-focus] .composer .query-options-toggle {min-width:64px}
-[data-focus] .composer [aria-label="문맥 비우기"] {min-width:40px}
+[data-focus] .composer > .send-row {border-top:1px solid var(--ui-rule)}
+[data-focus] .composer-controls .query-options-toggle {min-width:64px}
+[data-focus] .composer-controls [aria-label="문맥 비우기"] {min-width:40px}
 [data-focus] .welcome button {color:var(--ui-ink)}
 .preferences-header h2 {margin-right:auto}
 @media(max-height:600px) {
-  [data-focus] .composer {margin-bottom:0;width:100%;border-radius:0}
-  [data-focus] .composer > div:last-child {flex-wrap:nowrap;padding:4px}
+  [data-focus] .composer-frame {margin-bottom:0;width:100%;border-radius:0}
+  [data-focus] .composer > .send-row {flex-wrap:nowrap;padding:4px}
   [data-focus] .composer textarea {min-height:40px;flex:1}
-  [data-focus] .composer :is(button,label) {min-width:0;padding:4px;font-size:13px}
+  [data-focus] .send-row > :is(button,label) {min-width:0;padding:4px;font-size:13px}
   .composer-controls {padding:0 6px}
   [data-focus] .query-toolbar {padding:2px 6px}
   [data-welcome=true] {justify-content:safe center;padding:0}
@@ -403,6 +408,6 @@ html[data-mobile-layout=landscape] [data-ui-shell=workspace] {
 
 /* Keep the draft and send target above a landscape software keyboard. */
 @media(max-height:260px) {
-  [data-focus]:has(.composer > div:last-child:focus-within) :is(.query-toolbar,.composer-controls) {display:none}
-  [data-focus] .composer > div:nth-child(2):has([role=status]:only-child:empty) {padding:0}
+  [data-focus]:has(.composer > .send-row:focus-within) :is(.query-toolbar,.composer-controls) {display:none}
+  [data-focus] .composer > .attachment-status:has([role=status]:only-child:empty) {padding:0}
 }
