@@ -10,8 +10,8 @@ from pathlib import Path
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, Response
 
-from common import worktree_home
-from . import refactor, ui_actions, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine
+from common import worktree_home as worktree_home
+from . import refactor, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine
 from .query import current_repo
 
 LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree. Use read and edit tools without "
@@ -150,11 +150,11 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
         ids = {str(a["id"]) for screen in screens for a in ui_actions.of(screen)}
         marks = {key: mark for key, mark in marks.items() if key in ids}
     def shape(said):
-        html = mockup_blocks(said, names, previous, partial=previous is not None)
         try:
-            value = json.loads(refactor.block("ui-candidate", said))
-        except refactor.Stop as exc:
-            raise ValueError(exc.detail) from exc
+            html = mockup_blocks(said, names, previous, partial=previous is not None)
+        except ValueError as exc:
+            raise refactor.Stop("format", str(exc)) from exc
+        value = refactor.fenced("ui-candidate", said)
         meta = c.candidate_shape(value, c.counted(c.screens_of(run)), marks)
         return {"html": html, **meta}
 
@@ -222,7 +222,7 @@ def _loaded(browser, screen, html_file, vw, vh, *, color_scheme: str | None = No
         functions = re.findall(r"window\.([\w$]+)\s*\(", ready)
         if functions and all(page.evaluate("k => typeof window[k] === 'function'", f) for f in functions):
             with contextlib.suppress(Exception):
-                page.evaluate("async () => {" + ready + "}")
+                page.evaluate("() => {" + ui_capture.HELPERS + "return (async () => {\n" + ready + "\n})(); }")
         yield page, load
     finally:
         page.close()

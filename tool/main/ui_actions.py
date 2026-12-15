@@ -16,8 +16,9 @@ import re
 import subprocess
 from pathlib import Path
 
-from .ui_improve import ATTRS, _text
+from .ui_improve import ATTRS, Validation, _text
 
+DO = 80
 MARKS = {"keep": "남김", "hide": "숨겨도 됨", "drop": "빼도 됨"}
 LISTED = 200          # controls of a screen the critic is shown, at most
 CLICK_MS = 3000       # how long the reach check waits for an opener to be clickable
@@ -48,37 +49,62 @@ def actions_shape(value, screen: str, controls: list[list[str]], first: int) -> 
     if not isinstance(value, list):
         raise ValueError(f"`{screen}` 의 `actions` 는 할 수 있는 일의 목록이다 (없으면 빈 목록)")
     out = []
+    validation = Validation()
     for n, a in enumerate(value, first):
-        keys = a.get("keys") if isinstance(a, dict) else None
-        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k in known for k in keys):
-            raise ValueError(f"`{screen}` 의 {n - first + 1}번째 일의 `keys` 는 목록에 있는 컨트롤의 키다")
-        where = a.get("where")   # where it sits now, for the person's table; a critic that leaves it out is fine
-        out.append({"id": n, "do": _text(a.get("do"), f"{screen}.do", 80), "keys": list(dict.fromkeys(keys)),
+        prefix = f"{screen}.actions[{n - first + 1}]"
+        if not isinstance(a, dict):
+            validation.errors.append(f"`{prefix}` 는 객체다")
+            continue
+        action = validation.check(_text, a.get("do"), f"{prefix}.do", DO)
+        keys = a.get("keys")
+        if not isinstance(keys, list) or not keys:
+            validation.errors.append(f"`{prefix}.keys` 는 컨트롤 키의 비어 있지 않은 목록이다")
+            continue
+        for i, key in enumerate(keys, 1):
+            if not isinstance(key, str) or key not in known:
+                validation.errors.append(f"`{prefix}.keys[{i}]` 가 컨트롤 목록에 없다")
+        where = a.get("where")
+        out.append({"id": n, "do": action, "keys": list(dict.fromkeys(k for k in keys if isinstance(k, str))),
                     **({"where": where.strip()[:60]} if isinstance(where, str) and where.strip() else {})})
+    validation.finish()
     return out
 
 
 def marks_shape(value, actions: list[dict]) -> dict[str, str]:
-    """`{action id: keep | hide | drop}` for every action, keyed by the id as a string (JSON's keys are)."""
-
+    """One mark per action, keyed by string id."""
     ids = {str(a["id"]) for a in actions}
-    if not isinstance(value, dict) or set(map(str, value)) != ids or not all(
-            isinstance(m, str) and m in MARKS for m in value.values()):
-        raise ValueError("`marks` 는 할 수 있는 일마다 keep, hide, drop 중 하나다")
-    return {str(k): m for k, m in value.items()}
+    if not isinstance(value, dict):
+        raise ValueError("`marks` 는 번호별 객체다")
+    validation = Validation()
+    marks = {str(k): m for k, m in value.items()}
+    for key in sorted(ids - marks.keys()):
+        validation.errors.append(f"`marks.{key}` 가 빠졌다")
+    for key, mark in marks.items():
+        if key not in ids:
+            validation.errors.append(f"`marks.{key}` 는 없는 번호다")
+        if not isinstance(mark, str) or mark not in MARKS:
+            validation.errors.append(f"`marks.{key}` 는 keep, hide, drop 중 하나다")
+    validation.finish()
+    return marks
 
 
 def folded_shape(value, marks: dict[str, str]) -> list[dict]:
-    """The builder's `folded`: each `hide` action it put behind a control, with one key of that control."""
-
+    """Each hidden action and the control that opens it."""
     if value is None:
         return []
-    if not isinstance(value, list) or not all(
-            isinstance(f, dict) and marks.get(str(f.get("action"))) == "hide" and isinstance(f.get("opener"), str)
-            and f["opener"].partition(":")[0] in (*ATTRS, "text") and f["opener"].partition(":")[2].strip()
-            for f in value):
-        raise ValueError("`folded` 는 숨겨도 되는 일과 그것을 여는 컨트롤의 키다 ({\"action\": 번호, \"opener\": "
-                         "\"label:메뉴\"})")
+    if not isinstance(value, list):
+        raise ValueError("`folded` 는 목록이다")
+    validation = Validation()
+    for n, item in enumerate(value, 1):
+        if not isinstance(item, dict):
+            validation.errors.append(f"`folded[{n}]` 는 객체다")
+            continue
+        if marks.get(str(item.get("action"))) != "hide":
+            validation.errors.append(f"`folded[{n}].action` 은 숨겨도 되는 일의 번호다")
+        key = item.get("opener")
+        if not isinstance(key, str) or key.partition(":")[0] not in (*ATTRS, "text") or not key.partition(":")[2].strip():
+            validation.errors.append(f"`folded[{n}].opener` 는 여는 컨트롤의 키다 (예: label:메뉴)")
+    validation.finish()
     return [{"action": int(f["action"]), "opener": f["opener"]} for f in value]
 
 

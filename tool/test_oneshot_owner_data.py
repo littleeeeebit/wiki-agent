@@ -330,7 +330,7 @@ def test_an_owners_turn_and_a_build_turn_each_start_the_cli_again_marked_only_fo
 
         def __init__(self, path, env=None, bypass=False, **k):
             made.append(dict(env or {}))
-            self.bypass, self.closed = bypass, False
+            self.bypass, self.closed, self.read_roots = bypass, False, k["read_roots"]
 
         def reconfigure(self, model, effort):
             pass

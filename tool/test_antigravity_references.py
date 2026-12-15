@@ -302,7 +302,9 @@ def test_image_execution_records_only_the_text_summary(reference, tmp_path, monk
 
 
 def test_work_and_review_sessions_replace_cached_reference_roots(reference, tmp_path, monkeypatch):
-    from main import loop, oneshot_needs, release_repair, specs, work
+    from common import paths
+    from main import chat_attachments, loop, oneshot_needs, release_repair, specs, work
+    monkeypatch.setattr(paths, "RAW", tmp_path / "raw")
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -324,14 +326,18 @@ def test_work_and_review_sessions_replace_cached_reference_roots(reference, tmp_
     monkeypatch.setattr(loop, "folder", lambda *args: tmp_path / "review")
     first = work.session(repo, "agy:fixture", "")
     review = loop.cell(spec, repo)
-    assert first.read_roots == review.read_roots == (reference.resolve(),)
+    sent = chat_attachments.work_sent_dir(Path(spec["repo"]), repo)
+    assert first.read_roots == (*review.read_roots, sent) == (reference.resolve(), sent)
     assert work.session(repo, "agy:fixture", "") is first
     assert loop.cell(spec, repo) is review
     snapshot = tmp_path / "attachments"
     snapshot.mkdir()
     monkeypatch.setattr(specs, "attachment_dir", lambda _: snapshot)
-    assert work.session(repo, "agy:fixture", "").read_roots == (reference.resolve(), snapshot)
-    assert loop.cell(spec, repo).read_roots == (reference.resolve(), snapshot)
+    (sent / ("a" * 32)).mkdir()
+    assert work.session(repo, "agy:fixture", "").read_roots == (reference.resolve(), snapshot, sent)
+    reviewer = loop.cell(spec, repo)
+    assert reviewer.read_roots == (reference.resolve(), snapshot, sent)
+    assert str(sent) in reviewer.system
     spec["source"] = {"focus": "other"}
     try:
         assert work.session(repo, "agy:fixture", "") is not first

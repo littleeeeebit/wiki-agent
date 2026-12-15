@@ -2,29 +2,34 @@ import { request } from '@/lib/mobile'
 import { dropped, picked, upload, type Attachment } from '@/lib/attachments'
 import { scoped } from '@/lib/api'
 import { AttachmentTray } from './AttachmentTray'
-import { useEffect, useRef, useState } from 'react'
+import { useImperativeHandle, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 
 type Props = {
   busy: boolean
   cid?: string
+  workPath?: string
+  queueNotice?: boolean
+  answerRef?: React.Ref<(answer: string) => void>
   onSend: (text: string, batches?: Attachment[]) => void
   /** Text put in the box from outside — a draft. A new object each time, so the
    *  same draft twice still lands. The person edits it before sending. */
-  seed?: { text: string } | null
+  seed?: { text: string; batches?: Attachment[] } | null
   placeholder?: string
   disabled?: boolean
   max?: number
 }
 
-export function Composer({ cid, busy, onSend, seed, placeholder, disabled, max = 200 }: Props) {
+export function Composer({ cid, workPath, queueNotice, answerRef, busy, onSend, seed, placeholder, disabled, max = 200 }: Props) {
   const [text, setText] = useState('')
+  const [batches, setBatches] = useState<Attachment[]>([])
   const box = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     if (seed) {
       setText(seed.text)
+      if (seed.batches) setBatches(seed.batches)
       box.current?.focus()
     }
   }, [seed])
@@ -39,7 +44,6 @@ export function Composer({ cid, busy, onSend, seed, placeholder, disabled, max =
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
   }, [text, max])
 
-  const [batches, setBatches] = useState<Attachment[]>([])
   const [loading, setLoading] = useState(false)
   const [notice, setNotice] = useState('')
   async function add(files: Promise<ReturnType<typeof picked>>) {
@@ -47,7 +51,7 @@ export function Composer({ cid, busy, onSend, seed, placeholder, disabled, max =
     setLoading(true)
     setNotice('')
     try {
-      const batch = await upload(cid, await files)
+      const batch = await upload(cid, await files, workPath)
       setBatches(prev => [...prev, batch])
     } catch (error) {
       setNotice(String(error))
@@ -56,21 +60,23 @@ export function Composer({ cid, busy, onSend, seed, placeholder, disabled, max =
     }
   }
   async function remove(id: string) {
-    const url = `/api/attachments/${cid}/${id}`
+    const url = workPath ? `/api/work/attachments/${id}?${new URLSearchParams({ path: workPath })}` : `/api/attachments/${cid}/${id}`
     setBatches(prev => prev.filter(b => b.id !== id))
     try {
       if (!(await request(url, { method: 'DELETE', headers: await scoped(url) })).ok) throw Error()
     } catch { setNotice('서버에서 삭제하지 못했습니다. 대화를 초기화하면 삭제됩니다.') }
   }
 
-  function send() {
-    const value = text.trim() || (batches.length ? '첨부 자료를 검토해 주세요.' : '')
+  useImperativeHandle(answerRef, () => (answer) => send(answer))
+
+  function send(answer?: string) {
+    const value = answer || text.trim() || (batches.length ? '첨부 자료를 검토해 주세요.' : '')
     if (!value || loading || busy || disabled) return
     if (cid) onSend(value, batches)
     else onSend(value)
     setBatches([])
     setNotice('')
-    setText('')
+    if (!answer) setText('')
   }
 
   return (
@@ -82,7 +88,7 @@ export function Composer({ cid, busy, onSend, seed, placeholder, disabled, max =
       } : undefined}>
       {cid && <div className="mx-auto max-w-3xl px-5">
         <AttachmentTray scope={cid} batches={batches} remove={remove} />
-        <div role="status" className="text-xs">{loading ? '첨부 처리 중…' : notice}</div>
+        <div role="status" className="text-xs">{loading ? '첨부 처리 중…' : notice || (queueNotice && batches.length > 0 ? '첨부가 있어 이 턴이 끝나면 보낸다' : '')}</div>
       </div>}
       <div className="mx-auto flex max-w-3xl items-end gap-2 px-5 py-3">
         {cid && ['파일', '폴더'].map((label, i) => (
@@ -114,7 +120,7 @@ export function Composer({ cid, busy, onSend, seed, placeholder, disabled, max =
           style={{ maxHeight: max }}
           className="min-h-9 resize-none bg-background text-[13.5px]"
         />
-        <Button onClick={send} disabled={busy || disabled || loading || (!text.trim() && !batches.length)} className="h-9 text-[12.5px] font-normal">
+        <Button onClick={() => send()} disabled={busy || disabled || loading || (!text.trim() && !batches.length)} className="h-9 text-[12.5px] font-normal">
           보내
         </Button>
       </div>

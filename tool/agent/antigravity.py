@@ -21,8 +21,6 @@ import time
 from typing import Callable
 import uuid
 
-from common import question_list
-
 from . import antigravity_commands, antigravity_edits, read_tools
 from .chat_events import Event
 
@@ -39,42 +37,17 @@ WEB_SPECS = [{"name": name, "description": description, "inputSchema": {
     for name, argument, description in (
         ("web_search", "query", "Search the public web anonymously. Returns titles, HTTPS URLs and snippets."),
         ("web_fetch", "url", "Read one explicit public HTTPS URL. Returns its final URL and bounded readable content."))]
-ASK_SPEC = {
-    "name": "ask_user",
-    "description": "Ask the person one or more structured questions and wait for their answers.",
-    "inputSchema": {
-        "type": "object",
-        "properties": {
-            "questions": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 8,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "question": {"type": "string", "minLength": 1},
-                        "header": {"type": "string"},
-                        "multiSelect": {"type": "boolean"},
-                        "options": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "label": {"type": "string"},
-                                    "description": {"type": "string"},
-                                },
-                                "required": ["label"],
-                            },
-                        },
-                    },
-                    "required": ["question"],
-                },
-            },
-        },
-        "required": ["questions"],
-        "additionalProperties": False,
-    },
-}
+
+
+class Command:
+    def __init__(self):
+        self.id = uuid.uuid4().hex
+        self.cancel = threading.Event()
+        self.output = ""
+        self.sent = 0
+        self.result = None
+        self.error = "Command failed"
+        self.thread = None
 
 
 def _peer_pid(peer: tuple[str, int], port: int) -> int:
@@ -212,11 +185,9 @@ class Policy:
         self._command_env = dict(command_env or {})
         self._results = results
         self._approval = threading.Condition()
-        self._prompt_slot = threading.Lock()
         self._waiting = None
-        self._waiting_ask = None
+        self._command = None
         self._answer = None
-        self._answers: list[str] | None = None
 
     def listen(self) -> dict:
         """Start before launch; requests stay denied until the admitted worker is bound."""
@@ -369,10 +340,8 @@ class Policy:
             deferred = None
             if tool_name in antigravity_edits.granted(data):
                 deferred = ("edit", data, tool_name, params.get("arguments"))
-            elif tool_name == "repo_command" and antigravity_commands.granted(data):
-                deferred = ("command", data, params.get("arguments"))
-            elif tool_name == "ask_user" and "AskUserQuestion" in data["tools"]:
-                deferred = ("ask", data, params.get("arguments"))
+            elif tool_name in ("repo_command", "repo_command_poll") and antigravity_commands.granted(data):
+                deferred = (tool_name, data, params.get("arguments"))
             elif tool_name in WEB_GRANTS and WEB_GRANTS[tool_name][0] in data["tools"]:
                 deferred = ("web", request)
             else:
@@ -383,9 +352,7 @@ class Policy:
                     response["result"]["tools"] += [spec for spec in antigravity_edits.SPECS
                                                     if spec["name"] in antigravity_edits.granted(data)]
                     if antigravity_commands.granted(data):
-                        response["result"]["tools"].append(antigravity_commands.SPEC)
-                    if "AskUserQuestion" in data["tools"]:
-                        response["result"]["tools"].append(ASK_SPEC)
+                        response["result"]["tools"].extend((antigravity_commands.SPEC, antigravity_commands.POLL_SPEC))
                     self.listed.set()
                 elif tool_name in READ_GRANTS and "result" in response:
                     blocks = (response["result"] or {}).get("content") or []
@@ -402,10 +369,8 @@ class Policy:
             kind = deferred[0]
             if kind == "edit":
                 response = self._edit_response(request["id"], deferred[1], deferred[2], deferred[3], peer, port)
-            elif kind == "command":
-                response = self._command_response(request["id"], deferred[1], deferred[2], peer, port)
-            elif kind == "ask":
-                response = self._ask_response(request["id"], deferred[1], deferred[2], peer, port)
+            elif kind in ("repo_command", "repo_command_poll"):
+                response = self._command_response(request["id"], deferred[1], deferred[2], peer, port, kind)
             else:
                 response = self._web_response(deferred[1], peer, port)
         with self._lock:
@@ -424,40 +389,90 @@ class Policy:
             if (self.retired or self._waiting is None or self._waiting != key or self._answer is not None
                     or self._process is None or not self._process.alive()):
                 return False
-            if self._waiting_ask is not None:
-                needed = self._waiting_ask
-                if allow and (not needed or len(answers or []) != needed or not all(str(a).strip() for a in (answers or []))):
-                    raise ValueError(f"질문 {needed}개에 답이 하나씩 있어야 한다" if needed else "답할 질문이 없다 — 거절만 할 수 있다")
-                self._answers = [str(a) for a in (answers or [])]
-            elif scope != "once":
+            if scope != "once":
                 raise ValueError("이 작업은 한 번만 승인할 수 있습니다")
             self._answer = bool(allow)
             self._approval.notify_all()
             return True
 
-    def _command_response(self, rid, data, args, peer, port):
-        def permit(action=None):
+    def _command_response(self, rid, data, args, peer, port, kind):
+        try:
+            wait = antigravity_commands.MCP_SLICE_SECONDS
             with self._approval:
                 self._grant(peer, port)
+                job = self._command
+                if kind == "repo_command":
+                    if job:
+                        raise ValueError(f"Poll the previous command first: {job.id}")
+                    prepared = antigravity_commands.prepare(data, args)
+                    job = Command()
+                    job.thread = threading.Thread(target=self._run_command, args=(job, data, prepared), daemon=True)
+                    job.thread.start()
+                    self._command = job
+                else:
+                    if (not job or not isinstance(args, dict) or args.get("command_id") != job.id
+                            or set(args) - {"command_id", "wait", "cancel"}
+                            or type(args.get("cancel", False)) is not bool):
+                        raise ValueError("Invalid command poll")
+                    wait = args.get("wait", wait)
+                    if "wait" in args and (type(wait) is not int or not 0 <= wait <= antigravity_commands.MCP_SLICE_SECONDS):
+                        raise ValueError("Invalid wait")
+                    if args.get("cancel"):
+                        job.cancel.set()
+                        self._approval.notify_all()
+            job.thread.join(wait)
+            with self._approval:
+                self._grant(peer, port)
+                if job.thread.is_alive():
+                    output = job.output
+                    status = {"status": "running", "command_id": job.id, "output": output[job.sent:]}
+                    job.sent = len(output)
+                    return {"jsonrpc": "2.0", "id": rid, "result": {"structuredContent": status,
+                            "content": [{"type": "text", "text": json.dumps(status, ensure_ascii=False)}]}}
+                if self._command is job:
+                    self._command = None
+                if job.result is None:
+                    raise ValueError(job.error)
+                code, output = job.result
+                remaining = output.removeprefix(job.output[:job.sent])
+                body = f"exit_code: {code}" + ("\n" + remaining if remaining else "")
+                return {"jsonrpc": "2.0", "id": rid, "result": {
+                    "content": [{"type": "text", "text": body}], "isError": code != 0}}
+        except (OSError, ValueError, RuntimeError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else "명령 실행 또는 권한 검증에 실패했습니다"
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": reason}}
+
+    def _run_command(self, job, data, prepared):
+        # A slice may close its socket. Each new request authenticates the peer again.
+        def live():
+            if job.cancel.is_set() or not self.bound or loaded(self.env) != data:
+                raise ValueError("Command cancelled")
+            self.last_activity = time.monotonic()
+
+        def permit(action=None):
+            with self._approval:
+                live()
                 if action is not None:
                     action()
 
         try:
-            command, cwd, timeout = antigravity_commands.prepare(data, args)
+            command, cwd, timeout = prepared
             key = uuid.uuid4().hex
             meta = {"id": key, "tool": "Bash", "input": {"command": command, "cwd": str(cwd)}, "session": False}
             text = f"Bash · $ {command.strip()[:160]}"
-            with self._prompt_slot, self._approval:
-                self._grant(peer, port)
+            with self._approval:
+                live()
                 if data["write"] or data["verification"]:
                     if self._report is None:
                         raise ValueError("명령 작업을 표시할 승인 화면이 없습니다")
-                    self._approve_change(data, text, meta, peer, port, "명령 실행을 거절했습니다")
+                    self._approve_change(data, text, meta, live, "명령 실행을 거절했습니다")
             if self._report:
                 self._report(Event("tool", text, {"tool": "Bash"}))
             item_id = uuid.uuid4().hex
 
             def on_output(chunk: str):
+                with self._approval:
+                    job.output = (job.output + chunk)[:antigravity_commands.MAX_OUTPUT]
                 self.last_activity = time.monotonic()
                 if self._report:
                     self._report(Event("tool", chunk[:4000], {"tool": "commandExecution", "item_id": item_id}))
@@ -468,61 +483,32 @@ class Policy:
             body = f"exit_code: {code}\n{output}" if output else f"exit_code: {code}"
             if self._results is not None:
                 self._results.append(body)
-            return {"jsonrpc": "2.0", "id": rid, "result": {
-                "content": [{"type": "text", "text": body}], "isError": code != 0}}
+            job.result = (code, output)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-            reason = str(exc) if isinstance(exc, ValueError) else "명령 실행 또는 권한 검증에 실패했습니다"
-            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": reason}}
+            job.error = str(exc) if isinstance(exc, ValueError) else "명령 실행 또는 권한 검증에 실패했습니다"
 
-    def _ask_response(self, rid, data, args, peer, port):
-        try:
-            if not isinstance(args, dict) or set(args) != {"questions"}:
-                raise ValueError("질문 형식이 올바르지 않습니다")
-            questions = question_list(args.get("questions"), "question")
-            if not questions:
-                raise ValueError("유효한 질문 목록이 없습니다")
-            key = uuid.uuid4().hex
-            meta = {"id": key, "tool": "AskUserQuestion", "input": {"questions": questions}, "session": False}
-            text = " · ".join(str(q.get("question") or "") for q in questions)[:300]
-            with self._prompt_slot, self._approval:
-                self._grant(peer, port)
-                if self._report is None:
-                    raise ValueError("질문을 표시할 화면이 없습니다")
-                self._waiting, self._waiting_ask, self._answer, self._answers = key, len(questions), None, None
-                try:
-                    self._report(Event("approval", text, meta))
-                    while self._answer is None:
-                        self._approval.wait(timeout=1)
-                        self._grant(peer, port)
-                    allowed, given = bool(self._answer), list(self._answers or [])
-                finally:
-                    self._waiting = self._waiting_ask = self._answer = self._answers = None
-            if not allowed:
-                return {"jsonrpc": "2.0", "id": rid, "result": {
-                    "content": [{"type": "text", "text": "The person declined this."}], "isError": True}}
-            paired = {q["question"]: a for q, a in zip(questions, given)}
-            return {"jsonrpc": "2.0", "id": rid, "result": {
-                "content": [{"type": "text", "text": json.dumps({"answers": paired}, ensure_ascii=False)}],
-                "isError": False}}
-        except (OSError, ValueError, RuntimeError) as exc:
-            reason = str(exc) if isinstance(exc, ValueError) else "질문 처리 중 오류가 발생했습니다"
-            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": reason}}
-
-    def _approve_change(self, data, text, meta, peer, port, declined):
+    def _approve_change(self, data, text, meta, check, declined):
         if data["verification"] or data["bypass"]:
             self._report(Event("approval", text, {**meta, "answer": "allow",
                                "by": "verification" if data["verification"] else "session"}))
         else:
-            self._waiting, self._waiting_ask, self._answer, self._answers = meta["id"], None, None, None
+            if self._waiting is not None:
+                raise ValueError("이미 승인을 기다리는 작업이 있습니다")
+            self._waiting, self._answer = meta["id"], None
             try:
                 self._report(Event("approval", text, meta))
+                deadline = time.monotonic() + antigravity_commands.MCP_SLICE_SECONDS
                 while self._answer is None:
-                    self._approval.wait(timeout=1)
-                    self._grant(peer, port)
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        self._report(Event("answered", "", {"id": meta["id"], "allow": False, "by": "timeout"}))
+                        raise ValueError("승인 시간이 지났습니다")
+                    self._approval.wait(timeout=min(1, left))
+                    check()
                 if not self._answer:
                     raise ValueError(declined)
             finally:
-                self._waiting = self._waiting_ask = self._answer = self._answers = None
+                self._waiting = self._answer = None
 
     def _edit_response(self, rid, data, name, args, peer, port):
         @contextmanager
@@ -537,11 +523,11 @@ class Policy:
             key = uuid.uuid4().hex
             meta = {"id": key, "tool": tool, "input": {**args, "file_path": str(change.path)}, "session": False}
             text = f"{tool} · {change.path}"
-            with self._prompt_slot, self._approval:
+            with self._approval:
                 self._grant(peer, port)
                 if self._report is None:
                     raise ValueError("파일 작업을 표시할 승인 화면이 없습니다")
-                self._approve_change(data, text, meta, peer, port, "파일 변경을 거절했습니다")
+                self._approve_change(data, text, meta, lambda: self._grant(peer, port), "파일 변경을 거절했습니다")
             change.commit(permit)
             self._report(Event("tool", text, {"tool": tool}))
             return {"jsonrpc": "2.0", "id": rid, "result": {
@@ -594,7 +580,9 @@ class Policy:
     def retire(self) -> None:
         with self._approval:
             self._retired.set()
-            self._waiting = self._waiting_ask = self._answer = self._answers = None
+            if self._command:
+                self._command.cancel.set()
+            self._waiting = self._answer = None
             self._approval.notify_all()
         try:
             self.path.unlink(missing_ok=True)
@@ -613,6 +601,9 @@ class Policy:
             server.shutdown()
             server.server_close()
             thread.join()
+        job = self._command
+        if job and job.thread is not threading.current_thread():
+            job.thread.join()
         if proc is not None:
             proc.close()
         self.folder.cleanup()
@@ -694,8 +685,7 @@ def decision(event: dict, data: dict) -> dict:
     reads = ({name for name, tool in READ_GRANTS.items() if tool in tools}
              | {name for name, (tool, _) in WEB_GRANTS.items() if tool in tools}
              | antigravity_edits.granted(data)
-             | ({"repo_command"} if antigravity_commands.granted(data) else set())
-             | ({"ask_user"} if "AskUserQuestion" in tools else set()))
+             | ({"repo_command", "repo_command_poll"} if antigravity_commands.granted(data) else set()))
     native = f'mcp_{data["server"]}_'
     if ((name == "call_mcp_tool" and args.get("ServerName") == data["server"] and args.get("ToolName") in reads)
             or (isinstance(name, str) and name.startswith(native) and name[len(native):] in reads)):

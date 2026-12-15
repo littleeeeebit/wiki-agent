@@ -216,6 +216,7 @@ def test_browser_close_without_wait_returns_its_thread(monkeypatch):
 
 def test_codex_image_turn_uses_tool_free_app_server(monkeypatch, tmp_path):
     role = {"model": "codex:m", "effort": "high"}
+    monkeypatch.setattr(ui_sessions.channels, "efforts_of", lambda model: {"low", "high"})
     chat = ChatSession(tmp_path, model=role["model"], tools="", isolated=ui_sessions.isolated_for(role))
     assert chat.app and chat.source_only
     calls = []
@@ -232,6 +233,7 @@ def test_codex_image_turn_uses_tool_free_app_server(monkeypatch, tmp_path):
     monkeypatch.setattr(ui_mockups, "read_mockups", lambda item: {"Home": "<html/>"})
     worker = SimpleNamespace(repo=tmp_path, rid="run")
     opts = ui_mockups.generated(worker, run, {"id": 1, "mockups": {"Home": "x"}}, [], "", tmp_path, (tmp_path / "pin.png",))
+    assert opts["effort"] == "low"
     assert opts["isolated"] is False and opts["tools"] == "" and opts["images"] == (tmp_path / "pin.png",)
 
 

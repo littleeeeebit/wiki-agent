@@ -23,12 +23,21 @@ GRANT = ("repo_command", "Bash")
 MAX_OUTPUT = 60_000
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 300
+MCP_SLICE_SECONDS = 120
+POLL_SPEC = {
+    "name": "repo_command_poll",
+    "description": "Wait for a running command or cancel it. Repeat until you receive the final exit code.",
+    "inputSchema": {"type": "object", "required": ["command_id"], "additionalProperties": False,
+                    "properties": {"command_id": {"type": "string"}, "cancel": {"type": "boolean"},
+                                   "wait": {"type": "integer", "minimum": 0, "maximum": MCP_SLICE_SECONDS}}},
+}
 SPEC = {
     "name": "repo_command",
     "description": ("Run PowerShell in the assigned working directory. Use relative checkout paths in coding commands. "
                     "Use standalone or ;/&&-chained git add and git commit -m commands to stage and commit on the actual "
                     "task branch without mixing other commands. "
-                    "Other shell commands see read-only Git metadata and publish ordinary working-tree changes together."),
+                    "Other shell commands see read-only Git metadata and publish ordinary working-tree changes together. "
+                    "If running, use repo_command_poll with the returned command_id until complete."),
     "inputSchema": {
         "type": "object",
         "properties": {
