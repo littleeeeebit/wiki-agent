@@ -903,7 +903,7 @@ def noticed(repo: Path, spec: dict) -> dict | None:
 def specs() -> dict:
     with _lock:
         name, repo = project(), current_repo()
-    return {"project": name, "gate": gate_of(repo),
+    return {"project": name, "gate": gate_of(repo), "worker": work.work_model(name) or None,
             "specs": [listed(view(repo, current)) for s in listing(name) if (current := noticed(repo, s)) is not None]}
 
 
@@ -1150,6 +1150,7 @@ def start(sid: str, body: Start) -> dict:
                 raise HTTPException(409, f"이미 시작했다 — {spec['state']}")
             if spec.get("refactor") and not refactor_run.surveyed(spec):
                 raise HTTPException(409, "이전 정리·재구성·전면 리팩터링 명세는 읽기만 한다 — 새 모드로 조사해라")
+            cell = work.checked_cell(work.pinned_cell(spec) or body.model_dump())
             try:
                 path, before, previous, extra = refactor_run.forked(repo, spec) if refactor_run.surveyed(spec) \
                     else started(repo, sid)
@@ -1157,10 +1158,6 @@ def start(sid: str, body: Start) -> dict:
                 raise HTTPException(400, str(exc)) from exc
             except RuntimeError as exc:
                 raise HTTPException(409, str(exc)) from exc
-            # The model is kept for the turns the loop sends this worktree; a refactoring card's was fixed
-            # at its survey's start and is not the screen's to change.
-            cell = spec["cell"] if (spec.get("refactor") or {}).get("roles") \
-                else {"model": body.model, "effort": body.effort, "fast": body.fast}
             save(moved(spec, "작업 중", worktree=str(path), branch=sid, start_head=before, return_branch=previous,
                         cell=cell, **extra))
         release = release if "workspace_mode" in extra else refactor_run.held(path, release)
@@ -1174,6 +1171,7 @@ def start(sid: str, body: Start) -> dict:
     except BaseException:
         release()
         raise
+    work.remember_model(repo, cell)
     return {"path": str(path), "turn": run.turn, "session_id": run.session_id}
 
 
@@ -1731,8 +1729,7 @@ def resumed(spec: dict) -> bool:
                      and r.get("role") == "assistant"), {})
         stands = bool(turn) and not turn.get("cancelled") and not turn.get("error") and \
             (at.get("head"), at.get("rev")) == (sh(["git", "rev-parse", "HEAD"], path).stdout.strip(), spec["rev"])
-        cell = spec.get("cell") or {}
-        chat = work.session(path, cell.get("model", ""), cell.get("effort", ""), cell.get("fast", False))
+        chat = work.spec_session(path, spec)
         if spec.get("report") and stands:
             # Only the report and its cleanup, as `_check` kept them: the answer's other blocks — a spec
             # update above all — were applied when it came, and the report speaks for this head and revision.

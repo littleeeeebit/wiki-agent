@@ -38,7 +38,7 @@ export function PlanStart({ options, onClose, onStarted }: {
 
   const limits = { seconds: Number(minutes) * 60, calls: Number(calls), tokens: Number(tokens) }
   const positive = Object.values(limits).every((v) => Number.isFinite(v) && v > 0)
-  const ready = goal.trim() !== '' && positive && !working
+  const ready = goal.trim() !== '' && positive && !working && Object.values(roles).every((role) => role.model)
 
   const submit = async () => {
     setFault('')

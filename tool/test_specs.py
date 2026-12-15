@@ -241,7 +241,7 @@ def fresh_workers():
 def started(web, sid: str) -> str:
     """`[시작]` and wait for its first turn to end; the worktree's path."""
 
-    answer = web.post(f"/api/specs/{sid}/start", json={})
+    answer = web.post(f"/api/specs/{sid}/start", json={"model": "claude:default"})
     assert answer.status_code == 200, answer.text
     path = answer.json()["path"]
     settled(path)
@@ -509,9 +509,10 @@ def test_start_makes_the_worktree_first_and_a_failure_leaves_the_spec_as_it_was(
     web = client()
     sid = made(repo, spec_block())[0]["id"]
     # Someone took the name after the card was made.
+    assert web.post(f"/api/specs/{sid}/start", json={"model": "  "}).status_code == 400
     subprocess.run(["git", "-C", str(repo), "branch", sid], check=True)
     with patch.object(work, "ChatSession", Worker):
-        assert web.post(f"/api/specs/{sid}/start", json={}).status_code == 409
+        assert web.post(f"/api/specs/{sid}/start", json={"model": "claude:default"}).status_code == 409
     spec = specs.load("proj", sid)
     assert spec["state"] == "정리됨" and spec["worktree"] is None and len(spec["history"]) == 1
     assert not work._busy
@@ -805,7 +806,7 @@ def test_a_passing_gate_opens_the_pr_and_the_plan_row_follows(repo):
         sid = made(repo, spec_block(plan={"path": "docs/plans/p.md", "row": "2"}))[0]["id"]
         assert made(repo, spec_block(slug="x", plan={"path": "docs/plans/p.md", "row": "9"}))[0]["id"]
         assert specs.load("proj", "x")["source"]["plan"] is None, "없는 행은 출처가 아니다"
-        first = web.post(f"/api/specs/{sid}/start", json={}).json()
+        first = web.post(f"/api/specs/{sid}/start", json={"model": "claude:default"}).json()
         path = first["path"]
         until(lambda: specs.load("proj", sid)["fault"])   # the row's turn follows the PR text's turn
         settled(path)
@@ -820,13 +821,13 @@ def test_a_passing_gate_opens_the_pr_and_the_plan_row_follows(repo):
         asked = Worker.made[-1].heard[-1]
         assert "`docs/plans/p.md`" in asked and "`2`" in asked and "`완료 — PR #7`" in asked
 
-        parse(web.post("/api/work/say", json={"path": path, "text": "행을 고쳐라"}).text)
+        parse(web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "행을 고쳐라"}).text)
         settled(path)
         spec = specs.load("proj", sid)
         assert spec["plan_commit"] == "asked" and spec["fault"].startswith("사람이 멈춤")
         assert remote.pushes() == 1
 
-        parse(web.post("/api/work/say", json={"path": path, "text": "다시"}).text)
+        parse(web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "다시"}).text)
         settled(path)
         spec = specs.load("proj", sid)
         assert spec["plan_commit"] == "pushed" and spec["fault"] is None
@@ -1287,7 +1288,7 @@ def test_a_stopped_pr_text_turn_or_a_stale_summary_never_keeps_a_task_from_its_t
         # A person's plain talk is no answer; their own report is a new completion.
         Worker.replies = ["Looking.", report(True, True)]
         for text in ("Where are we?", "Finish it"):
-            assert web.post("/api/work/say", json={"path": path, "text": text}).status_code == 200
+            assert web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": text}).status_code == 200
             settled(path)
             if text == "Where are we?":
                 assert specs.load("proj", sid)["writing"], "plain talk leaves the request standing"

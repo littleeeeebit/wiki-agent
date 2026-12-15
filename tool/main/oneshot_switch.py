@@ -61,6 +61,8 @@ def checked(body: oneshot.Models) -> dict:
     """The owner's models as a run keeps them, each refused with why: the start's and a stopped run's switch."""
 
     models = {name: {k: v.strip() for k, v in role.items()} for name, role in body.model_dump().items()}
+    if not models["spec"]["model"] or not models["build"]["model"]:
+        raise HTTPException(400, "명세와 구현 모델을 먼저 선택하세요")
     if not any(models["research"].values()):   # kept only once a lost provider's card set it (plan 21c)
         del models["research"]
     try:

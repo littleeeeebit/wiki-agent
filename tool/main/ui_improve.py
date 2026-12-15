@@ -54,7 +54,6 @@ LABELLED = ("`label` is for the person: one plain line of at most 12 words sayin
 # content that cannot be read where it sits.
 FLOOR = frozenset({"script-error", "content-hidden-at-rest", "low-contrast", "gray-on-color", "text-occlusion",
                    "text-overflow", "broken-image"})
-ROLE = {"model": "opus", "effort": "high"}   # the oneshot critic's default
 GUIDES = "\n\n".join((ROOT / f"tool/prompts/ui-guide-{k}.md").read_text(encoding="utf-8") for k in ("pc", "phone"))
 SYSTEM = (ROOT / "tool/prompts/ui-critic.md").read_text(encoding="utf-8") + "\n\n" + GUIDES
 
@@ -598,7 +597,7 @@ def recover() -> None:
 class Start(BaseModel):
     request_id: str
     rediscover: bool = False
-    role: refactor_api.Role | None = None   # every turn of the run; none is `ROLE`, as before the card chose one
+    role: refactor_api.Role | None = None   # required for a new run, omitted on a retry
 
 
 class Profile(BaseModel):
@@ -651,12 +650,14 @@ def start(body: Start) -> dict:
     repo = current_repo()
     if not REQUEST.fullmatch(body.request_id):
         raise HTTPException(400, "요청 id 가 올바르지 않다")
-    role = refactor_api.runnable("진단", body.role).model_dump() if body.role else dict(ROLE)
+    role = refactor_api.runnable("진단", body.role).model_dump() if body.role else None
     with _files:
         if run := load(repo.name, body.request_id):
             return run
         if any(r["state"] in ("running", "waiting") for r in listing(repo.name)):
             raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
+        if role is None:
+            raise HTTPException(400, "진단 모델을 먼저 선택하세요")
         run = {"id": body.request_id, "repo": repo.name, "created": time.time(), "updated": time.time(),
                "rediscover": body.rediscover,
                "state": "stopped", "phase": "base", "at": {"base": time.time()}, "role": role,

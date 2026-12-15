@@ -183,7 +183,7 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
         <ModelPicker value={models} busy={busy} onChange={setModels}
           legend="모델 — 실행이 멈췄을 때만 [모델 바꾸기] 로 바꿀 수 있다" />
         <div className="flex justify-end">
-          <Btn type="submit" tone="primary" disabled={busy || !sentence.trim() || !picked.length}>{busy ? '시작하는 중…' : '시작'}</Btn>
+          <Btn type="submit" tone="primary" disabled={busy || !sentence.trim() || !picked.length || !models.spec.model || !models.build.model}>{busy ? '시작하는 중…' : '시작'}</Btn>
         </div>
       </form>
     </>

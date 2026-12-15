@@ -331,7 +331,7 @@ def test_the_first_turn_carries_evidence_jev_chose_to_gather_first(repo, jev):
     jev(**{"work.start": "evidence"})
     with patch.object(work, "ChatSession", Worker):
         sid = made(repo, english_block())[0]["id"]
-        path = client().post(f"/api/specs/{sid}/start", json={}).json()["path"]
+        path = client().post(f"/api/specs/{sid}/start", json={"model": "claude:default"}).json()["path"]
         settled(path)
     sent = Worker.made[-1].heard[0]
     assert sent.startswith("Start.") and "Evidence the server retrieved" in sent and "(c1)" in sent
@@ -355,7 +355,7 @@ def test_missing_acceptance_criteria_ask_the_person_and_send_no_turn(repo, jev):
     stand_in = jev(**{"work.start": "clarify"})
     with patch.object(work, "ChatSession", Worker):
         sid = made(repo, english_block(done=[]))[0]["id"]
-        path = client().post(f"/api/specs/{sid}/start", json={}).json()["path"]
+        path = client().post(f"/api/specs/{sid}/start", json={"model": "claude:default"}).json()["path"]
         run = settled(path)
     assert all(not w.heard for w in Worker.made), "no work turn went to the CLI"
     assert "only the repository gate is listed" in json.dumps(stand_in.states[0])
@@ -369,7 +369,7 @@ def test_a_complete_spec_offers_no_question_and_a_stop_sends_nothing(repo, jev):
     stand_in = jev(**{"work.start": "dispatch"})
     with patch.object(work, "ChatSession", Worker):
         sid = made(repo, english_block())[0]["id"]
-        path = client().post(f"/api/specs/{sid}/start", json={}).json()["path"]
+        path = client().post(f"/api/specs/{sid}/start", json={"model": "claude:default"}).json()["path"]
         settled(path)
     record = decisions.history(("proj", sid))[0]
     assert [c["id"] for c in record["offered"]] == ["dispatch", "evidence"], "nothing is missing to ask for"
@@ -382,7 +382,7 @@ def test_a_complete_spec_offers_no_question_and_a_stop_sends_nothing(repo, jev):
     stand_in.picks["work.start"] = stop_meanwhile
     with patch.object(work, "ChatSession", Worker):
         sid = made(repo, english_block(slug="other"), session="s2")[0]["id"]
-        path = client().post(f"/api/specs/{sid}/start", json={}).json()["path"]
+        path = client().post(f"/api/specs/{sid}/start", json={"model": "claude:default"}).json()["path"]
         run = settled(path)
     assert Worker.made[-1].heard == [] and run.events[-1]["text"] == "사람이 멈춤"
 
@@ -405,7 +405,7 @@ def test_a_registered_check_jev_picks_runs_after_the_gate_and_rides_in_the_pr(re
     with patch.object(work, "ChatSession", Worker), patch.object(specs, "sh", remote), patch.object(
             work.Run, "put", lambda run, e: (e["kind"] == "tool" and lines.append(e["text"]), put(run, e))):
         sid = made(repo, english_block())[0]["id"]   # every turn's lines: the PR-text turn replaces the first
-        client().post(f"/api/specs/{sid}/start", json={})
+        client().post(f"/api/specs/{sid}/start", json={"model": "claude:default"})
         until(lambda: specs.load("proj", sid).get("pr"))   # saved once `gh pr create` has read the body
     gate, extra = lines.index("게이트 통과"), next(i for i, t in enumerate(lines) if "추가 확인 `lint`" in t)
     assert gate < extra, "the required gate ran first"
@@ -422,7 +422,7 @@ def test_a_failing_picked_check_holds_the_pr_and_an_unregistered_name_is_never_r
     Worker.replies = [report(True, True)]
     with patch.object(work, "ChatSession", Worker), patch.object(specs, "sh", remote):
         sid = made(repo, english_block())[0]["id"]
-        settled(client().post(f"/api/specs/{sid}/start", json={}).json()["path"])
+        settled(client().post(f"/api/specs/{sid}/start", json={"model": "claude:default"}).json()["path"])
     spec = specs.load("proj", sid)
     assert not remote.created() and spec["fault"].startswith("추가 확인 `bad` 실패")
     assert spec["gate"]["ok"], "the gate's own verdict stands"
@@ -440,7 +440,7 @@ def test_a_picked_check_that_commits_holds_the_pr_it_would_have_published(repo, 
     Worker.replies = [report(True, True)]
     with patch.object(work, "ChatSession", Worker), patch.object(specs, "sh", remote):
         sid = made(repo, english_block())[0]["id"]
-        settled(client().post(f"/api/specs/{sid}/start", json={}).json()["path"])
+        settled(client().post(f"/api/specs/{sid}/start", json={"model": "claude:default"}).json()["path"])
     spec = specs.load("proj", sid)
     assert not remote.created() and "HEAD 가 바뀌었다" in spec["fault"]
     assert spec["checks"][0]["ok"] is False and "Jev 가 고른" not in specs.body_of(spec)

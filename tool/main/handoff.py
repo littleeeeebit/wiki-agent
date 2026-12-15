@@ -234,7 +234,8 @@ def configured(spec: dict) -> dict:
     except Exception as exc:  # noqa: BLE001 — the Codex list or a malformed saved pick: the person, as before
         errorlog.record("handoff.configured", exc)
         return {}
-    return {"model": cfg.get("model") or "", "effort": cfg.get("effort") or ""}
+    model = (cfg.get("model") or "").strip()
+    return {"model": model, "effort": cfg.get("effort") or ""} if model else {}
 
 
 def written(spec: dict) -> dict:
@@ -369,17 +370,16 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
                 reason = previous["value"].get("text") or previous["value"].get("reason", "")
                 return person(spec, run, [*past, {**entry, "answer": previous, "reused": prior["ts"]}],
                               f"같은 {value['target']} 충돌이 같은 개정에서 반복됐습니다. 이전 결정: {reason}")
-    # A record with an empty model is the CLI's default the spec was written on; no record is an older card.
     # No count of the author's answers stops the task: a cap of two per revision and four in a row kept
     # handing working tasks to the person (realtime-screen-translator).
-    if not author:
+    if not (author.get("model") or "").strip():
         return person(spec, run, [*past, {**entry, "answer": {"kind": "person"}}],
                       f"상위 판단 필요 — 명세를 쓴 모델이 기록돼 있지 않다. 구현 모델의 충돌: {value['conflict']} / "
                       f"질문: {value['question']}")
 
     # Run here, still holding the worktree as the gate does: the author reads the tree the implementer left,
     # and its lines land in this turn's record.
-    specs.note(run, f"충돌을 명세를 쓴 모델 `{author.get('model') or '기본 모델'}` 에게 넘긴다 "
+    specs.note(run, f"충돌을 명세를 쓴 모델 `{author['model']}` 에게 넘긴다 "
                     f"(명세 {spec['rev']}판)")
     hide = getattr(getattr(run, "chat", None), "hide", None)   # a oneshot's secrets: never saved or sent on
     from . import oneshot_owner_data   # a build turn's data watch, read again once the author is done

@@ -154,7 +154,7 @@ export function SwitchModels({ current, lost, busy, save }: {
       <ModelPicker value={open} busy={busy} onChange={setOpen} research={research}
         legend="바꿀 모델 — 이 실행에만, 바뀐 역할의 다음 턴부터" />
       <div className="flex gap-2">
-        <Btn tone="primary" disabled={busy} onClick={() => void save(open)}>바꾸기</Btn>
+        <Btn tone="primary" disabled={busy || !open.spec.model || !open.build.model} onClick={() => void save(open)}>바꾸기</Btn>
         <Btn tone="ghost" disabled={busy} onClick={() => setOpen(null)}>취소</Btn>
       </div>
     </div>

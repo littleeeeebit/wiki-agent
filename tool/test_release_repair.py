@@ -24,6 +24,10 @@ def repo(tmp_path, monkeypatch):
     """`budget` with the commit a release pinned on `main`, and the person's checkout elsewhere: on an unrelated
     branch with a commit of its own and an edit not yet committed."""
 
+    monkeypatch.setattr(specs.query, "LOGS", tmp_path / "chat")
+    monkeypatch.setattr(release_repair.channels, "LOCAL", {})
+    work.work_model("budget", CELL)
+    work.work_model("budget-linked", CELL)
     monkeypatch.setattr(specs, "SPECS", tmp_path / "specs")
     # The pinned worktree's gate, read there: the person's branch may have another, or none.
     monkeypatch.setattr(specs, "gate_of", lambda repo, path=None: "python -m pytest -q" if path and path != repo else "")
@@ -42,16 +46,34 @@ def repo(tmp_path, monkeypatch):
     begun = []
 
     def begin(path, chat, text, release, run, decide=False):
+        assert chat.cell == CELL
         begun.append((path, text, str(path) in work._busy))   # the turn starts holding its worktree
         release()   # the turn would let go of its worktree when it ends
         return run
 
     monkeypatch.setattr(work, "forget", lambda path: None)
-    monkeypatch.setattr(work, "session", lambda path, model, effort, fast=False: SimpleNamespace(id=None, parent_id=None))
+    monkeypatch.setattr(work, "session", lambda path, model, effort, fast=False: SimpleNamespace(id=None, parent_id=None, cell=dict(model=model, effort=effort, fast=fast)))
     monkeypatch.setattr(work, "begin", begin)
     record = {"id": "20261118-120000-abcdef", "remote": "github.com/o/budget", "tag": "v0.1.1", "version": "0.1.1",
               "sha": sha, "base": "main", "repair": {"needed": FAILURE}}
     return repo, record, begun
+
+
+CELL = {"model": "codex:gpt-6.3-astra", "effort": "medium", "fast": True}
+
+
+def test_missing_release_worker_creates_nothing(repo, monkeypatch):
+    from main import release_setup
+
+    repo, record, begun = repo
+    work.work_model(repo.name, {})
+    monkeypatch.setattr(release_setup.release, "pin", lambda *a: record["sha"])
+    monkeypatch.setattr(release_setup.release_detect, "detect", lambda *a: {"status": "unconfigured_detectable"})
+    with pytest.raises(ValueError, match="모델"):
+        release_setup.start(repo)
+    with pytest.raises(ValueError, match="모델"):
+        release_repair.start(repo, record)
+    assert not begun and left_nothing(repo)
 
 
 def test_a_repair_task_starts_at_the_pinned_commit_in_its_own_worktree(repo):
@@ -60,6 +82,7 @@ def test_a_repair_task_starts_at_the_pinned_commit_in_its_own_worktree(repo):
     spec = specs.load("budget", sid)
     tree = worktree_home(repo) / sid
 
+    assert spec["cell"] == CELL
     assert spec["adapter"] == "release"
     assert sid == "release-fix-0-1-1" and spec["worktree"] == str(tree) and begun == [(tree, "Start.", True)]
     assert spec["done"] == ["python -m pytest -q"] and spec["return_branch"] == "main"
@@ -234,7 +257,7 @@ def test_the_repair_session_never_inherits_the_servers_github_tokens(repo, monke
     monkeypatch.setenv("GH_TOKEN", "server-token")
     work._sessions.pop(str(tree), None)
     try:
-        SESSION(tree, "", "", False)   # also how a session is made again when work resumes from the screen
+        SESSION(tree, "claude:default", "", False)   # also how a session is made again when work resumes from the screen
     finally:
         work._sessions.pop(str(tree), None)
     assert made and not any(k in made[0] for k in host.TOKENS)
@@ -252,6 +275,7 @@ def test_setup_uses_one_pinned_worktree_and_starts_without_tokens(repo, monkeypa
     assert task == release_setup.start(repo) and len(begun) == 1
     spec = specs.load(repo.name, task["id"])
     assert spec["start_head"] == record["sha"] and spec["adapter"] == "release"
+    assert spec["cell"] == CELL
     assert spec["source"]["focus"] == "release-setup" and "RELEASE_TAURI_CONFIG" in specs.brief(spec)
     assert release_repair.unshared(spec)["env"] == dict.fromkeys(host.TOKENS)
     assert git(begun[0][0], "rev-parse", "HEAD") == record["sha"]

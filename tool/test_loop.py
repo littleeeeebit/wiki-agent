@@ -291,6 +291,7 @@ def pr_spec(w, name: str, n: int, file: str = "", **extra) -> dict:
     git(path, "push", "-q", "-u", "origin", name)
     w.hub.open(n, name)
     spec = {"id": name, "repo": "proj", "rev": 1, "goal": f"{name} 의 목표", "out": [], "done": [GATE],
+            "cell": {"model": "claude:default", "effort": "", "fast": False},
             "grounds": {"pages": [], "files": [], "rules": []}, "decisions": [],
             "source": {"focus": "next", "turn": 1.0, "plan": None}, "state": f"PR #{n}", "stopped": None,
             "worktree": str(path), "pr": {"number": n, "url": f"https://github.com/o/proj/pull/{n}",
@@ -1323,7 +1324,7 @@ def test_a_refused_repair_goes_once_more_in_a_new_conversation_on_the_same_cell(
     for _ in range(101):
         work.remember(path, "user", "continue")
         work.remember(path, "assistant", "done", session_id="cli-1", provider="claude")
-    assert work.session(path, "", "") is fresh
+    assert work.session(path, "claude:default", "") is fresh
 
 
 def test_a_repair_refused_again_in_its_new_conversation_stops_and_resumes_fresh(world, monkeypatch):
@@ -1697,7 +1698,7 @@ def test_a_repair_turn_that_asks_waits_for_the_person_then_goes_on(world, monkey
     assert stopped["state"] == "멈춤" and stopped["stopped"]["reason"] == "작업 에이전트의 질문"
     assert "에이전트가 답을 기다린다" in notices
     assert len(Worker.made[0].heard) == 1, "the question is not answered by sending the correction again"
-    client().post("/api/work/say", json={"path": spec["worktree"], "text": "Explicit roles"}).raise_for_status()
+    client().post("/api/work/say", json={"model": "claude:default", "path": spec["worktree"], "text": "Explicit roles"}).raise_for_status()
     waited(lambda: specs.load("proj", spec["id"])["state"] == "머지 가능")
     heard = Worker.made[0].heard
     assert heard[1] == "Explicit roles" and finding in heard[2], "after the answer, the same round's correction"
@@ -1708,7 +1709,7 @@ def test_an_answer_that_asks_again_keeps_the_loop_waiting(world):
     Reviewer.replies = [deny("[P1] a.txt:1 — ambiguous rows")]
     Worker.replies = [ASK, ASK]
     looped(spec["id"])
-    client().post("/api/work/say", json={"path": spec["worktree"], "text": "Neither"}).raise_for_status()
+    client().post("/api/work/say", json={"model": "claude:default", "path": spec["worktree"], "text": "Neither"}).raise_for_status()
     waited(lambda: not work._turns)   # the answer's thread, past anything it would start
     again = specs.load("proj", spec["id"])
     assert again["state"] == "멈춤" and again["stopped"]["reason"] == "작업 에이전트의 질문"
@@ -1750,7 +1751,7 @@ def test_an_answer_stopped_while_it_is_recorded_does_not_go_on(world):
 
     with patch.object(work, "remember", side_effect=remember), patch.object(loop, "proceed") as proceed:
         try:
-            work.say(work.Order(path=spec["worktree"], text="Explicit roles"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="Explicit roles"))
             assert entered.wait(15)
             run = work._runs[spec["worktree"]]
             client().post("/api/work/stop", json={"path": spec["worktree"], "turn": run.turn}).raise_for_status()
@@ -1775,10 +1776,10 @@ def test_a_queued_instruction_that_asks_again_keeps_the_loop_waiting(world):
 
     with patch.object(work, "remember", side_effect=remember):
         try:
-            work.say(work.Order(path=spec["worktree"], text="First answer"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="First answer"))
             assert entered.wait(15)
             run = work._runs[spec["worktree"]]
-            client().post("/api/work/queue", json={"path": spec["worktree"], "turn": run.turn,
+            client().post("/api/work/queue", json={"model": "claude:default", "path": spec["worktree"], "turn": run.turn,
                                                    "text": "Another instruction"}).raise_for_status()
         finally:
             go.set()
@@ -1806,9 +1807,9 @@ def test_an_older_answer_does_not_resume_past_a_newer_question(world):
 
     with patch.object(loop, "answered", side_effect=answered):
         try:
-            work.say(work.Order(path=spec["worktree"], text="First answer"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="First answer"))
             assert entered.wait(15)
-            work.say(work.Order(path=spec["worktree"], text="Another instruction"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="Another instruction"))
             newer = work._runs[spec["worktree"]]
             waited(lambda: newer.done)
         finally:
@@ -1859,9 +1860,9 @@ def test_a_question_while_the_halted_loop_is_leaving_is_not_run_past(world):
     Reviewer.replies = [deny("[P1] a.txt:1 — ambiguous rows")]
     Worker.replies = [ASK, "First answer accepted.", ASK]
     with leaving(spec) as (leave, joined, old):
-        work.say(work.Order(path=spec["worktree"], text="First answer"))
+        work.say(work.Order(model="claude:default", path=spec["worktree"], text="First answer"))
         waited(lambda: joined)
-        work.say(work.Order(path=spec["worktree"], text="Another instruction"))
+        work.say(work.Order(model="claude:default", path=spec["worktree"], text="Another instruction"))
         newer = work._runs[spec["worktree"]]
         waited(lambda: newer.done)
         leave.set()
@@ -1902,9 +1903,9 @@ def test_the_newest_answer_resumes_when_a_stale_one_takes_the_hold_first(world):
     with leaving(spec) as (leave, joined, _), patch.object(loop, "hold", side_effect=hold), \
             patch.object(loop, "answered", side_effect=answered):
         try:
-            work.say(work.Order(path=spec["worktree"], text="First answer"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="First answer"))
             waited(lambda: len(joined) == 1)
-            work.say(work.Order(path=spec["worktree"], text="Latest answer"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="Latest answer"))
             waited(lambda: len(joined) == 2)
             leave.set()
             assert stale_turn.wait(INTEGRATION_WAIT)
@@ -1926,7 +1927,7 @@ def test_an_answer_that_revises_the_spec_and_asks_again_waits_for_the_person(wor
     Reviewer.replies = [deny("[P1] a.txt:1 — ambiguous rows")]
     Worker.replies = [ASK, "```spec-update\n" + json.dumps(change) + "\n```\n\n" + ASK, "No answer was given."]
     looped(spec["id"])
-    client().post("/api/work/say", json={"path": spec["worktree"], "text": "Explicit roles"}).raise_for_status()
+    client().post("/api/work/say", json={"model": "claude:default", "path": spec["worktree"], "text": "Explicit roles"}).raise_for_status()
     waited(lambda: not work._turns)
     fresh = specs.load("proj", spec["id"])
     assert len(Worker.made[0].heard) == 2, "nothing is sent past the new question"
@@ -3219,13 +3220,13 @@ def test_a_switch_leaves_the_loop_and_its_approvals_where_they_are(world, tmp_pa
         waited(lambda: any(e.get("kind") == "spec" and e["id"] == "fix-s" and e["waiting"]
                            for e in work.feed.events[seen:]))
         assert web.get("/api/work/log", params={"path": path}).status_code == 200
-        assert web.post("/api/work/say", json={"path": path, "text": "새 지시"}).status_code == 409
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "새 지시"}).status_code == 409
         session = work._sessions[path].id
         web.post("/api/work/answer", json={"path": path, "session_id": session, "id": "r1",
                                            "allow": True}).raise_for_status()
         waited(lambda: ("proj", "fix-s") not in loop._loops)
         # Idle now, and still not the selected project's: a new instruction is refused.
-        assert web.post("/api/work/say", json={"path": path, "text": "새 지시"}).status_code == 404
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "새 지시"}).status_code == 404
     spec = specs.load("proj", "fix-s")
     assert spec["state"] == "머지 가능" and [r["verdict"] for r in spec["rounds"]] == ["deny", "allow"]
 

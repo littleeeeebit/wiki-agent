@@ -125,4 +125,8 @@ The person's later instructions update the assignment as work progresses.
   Loop for each round or save that advice as a standing instruction. A stopped
   task has a recorded reason; do not infer that it is waiting for a round.
 
+For UI adoption (`source.focus == "ui"`, excluding reverts), report in prose
+before `test-cleanup` which old UI and CSS you replaced or removed, what
+remains for other screens or modes, and the checks before and after removal.
+
 ## The spec

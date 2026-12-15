@@ -91,7 +91,7 @@ def main():
     # The stopped run's record and worktree: what the screen tracks while a stage runs on its own.
     views["stopped-demo"] |= {"worktree": TREE, "limits": {"attempts": 3, "refusals": 5, "critiques": 6}, "switchable": True}
     views["stopped-demo"]["oneshot"] |= {
-        "models": {"spec": {"model": "", "effort": ""}, "build": {"model": "", "effort": ""},
+        "models": {"spec": {"model": "claude:default", "effort": ""}, "build": {"model": "claude:default", "effort": ""},
                    "review": {"model": "codex:gpt-6.1-sol", "effort": "high"}, "critic": {"model": "", "effort": ""}},
         "spend": {"usd": 12.5, "seconds": 3725, "calls": 9},
         "critiques": [{"look": 5, "head": "a" * 40, "clean": True, "findings": []},
@@ -133,7 +133,7 @@ def main():
         if path == "options":
             return {**fixture(path, request.method), "efforts": [{"id": "", "label": "기본", "note": ""},
                                                                   {"id": "high", "label": "high", "note": ""}],
-                    "models": [{"id": "", "label": "Claude 기본", "note": ""}, {"id": "opus", "label": "Opus", "note": ""},
+                    "models": [{"id": "claude:default", "label": "Claude 기본", "note": ""}, {"id": "opus", "label": "Opus", "note": ""},
                                {"id": "codex:gpt-6.1-sol", "label": "GPT-6.1-Sol", "note": "Codex", "is_default": True,
                                 "efforts": [{"id": "high", "label": "high", "note": ""}]}]}
         if path == "loop/settings":
@@ -558,7 +558,7 @@ def main():
         expect(form.get_by_role("heading", name="새 실행")).to_be_visible()
         group = {role: form.get_by_role("group", name=f"{role} 모델") for role in ("명세", "구현", "리뷰", "루프 평가")}
         expect(group["리뷰"].get_by_role("combobox", name="모델")).to_contain_text("GPT-6.1-Sol")
-        expect(group["명세"].get_by_role("combobox", name="모델")).to_contain_text("Claude 기본")
+        expect(group["명세"].get_by_role("combobox", name="모델")).to_contain_text("모델 선택")
         expect(group["루프 평가"].get_by_role("combobox", name="모델")).to_contain_text("자동 · Astra 6.3 또는 Gemini")
         # A person's press: the list opens on the press and lies over the trigger before the release,
         # so the click lands on what holds both — never read as a click on the backdrop.
@@ -572,7 +572,9 @@ def main():
         expect(form).to_be_visible()
         group["명세"].get_by_role("combobox", name="추론 강도").click()
         page.get_by_role("option", name="high").click()
-        expect(group["구현"].get_by_role("combobox", name="모델")).to_contain_text("Claude 기본")   # apart from 명세
+        expect(group["구현"].get_by_role("combobox", name="모델")).to_contain_text("모델 선택")
+        group["구현"].get_by_role("combobox", name="모델").click()
+        page.get_by_role("option", name="Claude 기본").click()
         form.get_by_role("textbox").first.fill("가계부를 만들고 싶다")
         # Nothing is preselected: the start waits for the owner's kind, and PC 앱 is shut on this (non-Windows) host.
         expect(form.get_by_role("button", name="시작", exact=True)).to_be_disabled()
@@ -598,7 +600,7 @@ def main():
                                      "자동 · Astra 6.3 또는 Gemini"])
         expect(page.get_by_role("list", name="원샷 단계 1/20").locator("[aria-current=step]")).to_contain_text("하고 싶은 것")
         assert page.url.endswith("#oneshot/run%3A0123456789abcdef"), page.url
-        assert posted[-1][2]["models"] == {"spec": {"model": "opus", "effort": "high"}, "build": {"model": "", "effort": ""},
+        assert posted[-1][2]["models"] == {"spec": {"model": "opus", "effort": "high"}, "build": {"model": "claude:default", "effort": ""},
                                            "review": {"model": "codex:gpt-6.1-sol", "effort": "high"},
                                            "critic": {"model": "", "effort": ""}, "evaluator": {"model": "", "effort": ""}}, posted[-1]
         assert posted[-1][2]["kinds"] == ["webapp"], posted[-1]
@@ -991,6 +993,9 @@ def host_kinds():
         expect(pc).to_be_disabled()
         form.get_by_role("textbox").first.fill("가계부를 만들고 싶다")
         form.get_by_role("checkbox", name="웹앱").check()
+        for role in ("명세", "구현"):
+            form.get_by_role("group", name=f"{role} 모델").get_by_role("combobox", name="모델").click()
+            page.get_by_role("option", name="Claude 기본").click()
         form.get_by_role("button", name="시작", exact=True).click()
         page.wait_for_timeout(500)
         assert posted == [["webapp"]], posted
@@ -1004,6 +1009,9 @@ def host_kinds():
         expect(pc).to_be_enabled()
         pc.check()
         form.get_by_role("textbox").first.fill("화면 번역기")
+        for role in ("명세", "구현"):
+            form.get_by_role("group", name=f"{role} 모델").get_by_role("combobox", name="모델").click()
+            page.get_by_role("option", name="Claude 기본").click()
         form.get_by_role("button", name="시작", exact=True).click()
         page.wait_for_timeout(500)
         assert posted[-1] == ["desktop"], posted

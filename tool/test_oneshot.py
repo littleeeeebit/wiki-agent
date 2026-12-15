@@ -172,7 +172,7 @@ def test_intake_restates_and_a_refused_block_is_asked_again_once(world):
         return replies.pop(0), {"cost_usd": 0.1}, False
 
     with patch.object(oneshot, "ask", ask):
-        started = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부 만들어줘"))
+        started = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부 만들어줘"))
         oneshot.intake(started["id"])
     run = oneshot.load(started["id"])
     assert run["intent"]["name"] == "budget-tracker" and run["sentence"] == "가계부 만들어줘"
@@ -182,7 +182,7 @@ def test_intake_restates_and_a_refused_block_is_asked_again_once(world):
 
 def test_two_refused_blocks_stop_with_block(world):
     with patch.object(oneshot, "ask", lambda *a: ("블록 없음", {}, False)):
-        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부"))["id"]
         oneshot.intake(rid)
     assert oneshot.load(rid)["stopped"]["reason"] == "block"
 
@@ -203,7 +203,7 @@ def scripted(script):
             pass
 
     with patch.object(oneshot, "launch", lambda *a, **f: None):
-        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부"))["id"]
     return Chat, rid, oneshot.run_store(rid)
 
 
@@ -408,13 +408,13 @@ def test_a_picked_folder_must_be_empty(world):
     full.mkdir()
     (full / ".hidden").write_text("x")
     with pytest.raises(HTTPException) as refused:
-        oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부", path=str(full)))
+        oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부", path=str(full)))
     assert refused.value.status_code == 400
 
 
 def test_confirming_the_intent_reserves_the_name_and_refuses_conflicts(world):
     with patch.object(oneshot, "ask", lambda *a: (fenced("oneshot-intent", INTENT), {}, False)):
-        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부"))["id"]
         oneshot.intake(rid)
     connect.RECORDS.mkdir(parents=True)
     record = connect.RECORDS / "budget-tracker.json"
@@ -431,7 +431,7 @@ def test_confirming_the_intent_reserves_the_name_and_refuses_conflicts(world):
     del world["github"].repos["someone/budget-tracker"]
     shown = oneshot.intent(rid, oneshot.Intent(confirm=True))
     assert shown["identity"]["name"] == "budget-tracker" and shown["state"] == "environment"
-    other = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부 둘"))["id"]
+    other = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부 둘"))["id"]
     assert "다른 원샷 실행" in "; ".join(oneshot.conflicts(other, world["workspace"] / "budget-tracker",
                                                           "budget-tracker", "someone"))
 
@@ -439,21 +439,21 @@ def test_confirming_the_intent_reserves_the_name_and_refuses_conflicts(world):
 def test_the_owner_picks_the_kinds_at_the_start(world):
     for kinds in ([], ["cli"], ["webapp", "webapp"]):
         with pytest.raises(HTTPException) as refused:
-            oneshot.start(oneshot.Start(kinds=kinds, sentence="도구"))
+            oneshot.start(oneshot.Start(models=MODELS, kinds=kinds, sentence="도구"))
         assert refused.value.status_code == 400
     assert not oneshot.runs()
-    assert oneshot.start(oneshot.Start(kinds=["android", "webapp"], sentence="번역기"))["kinds"] == ["android", "webapp"]
+    assert oneshot.start(oneshot.Start(models=MODELS, kinds=["android", "webapp"], sentence="번역기"))["kinds"] == ["android", "webapp"]
 
 
 def test_a_pc_app_is_picked_on_windows_and_shown_off_elsewhere(world):
     with patch.object(sys, "platform", "linux"):
         assert oneshot.listing()["unavailable"] == {"desktop": "PC 앱은 Windows 에서만 만든다"}
         with pytest.raises(HTTPException, match="Windows 에서만"):
-            oneshot.start(oneshot.Start(kinds=["webapp", "desktop"], sentence="번역기"))
+            oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp", "desktop"], sentence="번역기"))
         assert not oneshot.runs()
     with patch.object(sys, "platform", "win32"):
         assert oneshot.listing()["unavailable"] == {}
-        assert oneshot.start(oneshot.Start(kinds=["desktop"], sentence="번역기"))["kinds"] == ["desktop"]
+        assert oneshot.start(oneshot.Start(models=MODELS, kinds=["desktop"], sentence="번역기"))["kinds"] == ["desktop"]
 
 
 def test_a_restatement_an_earlier_intake_marked_unsupported_cannot_be_confirmed(world):
@@ -482,7 +482,7 @@ def test_several_kinds_share_one_card_prefilled_only_where_their_profiles_agree(
                                      "github_owner": "android-owner", "llm": "anthropic"})):
         (oneshot.PROFILES / f"{kind}.json").write_text(json.dumps(saved), "utf-8")
     with patch.object(oneshot, "ask", lambda *a: (fenced("oneshot-intent", INTENT), {}, False)):
-        rid = oneshot.start(oneshot.Start(kinds=["android", "webapp"], sentence="번역기"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["android", "webapp"], sentence="번역기"))["id"]
         oneshot.intake(rid)
     shown = oneshot.intent(rid, oneshot.Intent(confirm=True))
     assert shown["state"] == "environment" and not shown["stopped"]
@@ -543,7 +543,7 @@ def test_a_pc_app_intake_takes_no_turn_on_another_host(world):
 def test_a_pc_app_card_names_its_window_and_keeps_it_in_its_own_profile(world):
     with patch.object(sys, "platform", "win32"), \
             patch.object(oneshot, "ask", lambda *a: (fenced("oneshot-intent", INTENT), {}, False)):
-        rid = oneshot.start(oneshot.Start(kinds=["desktop"], sentence="화면 번역기"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["desktop"], sentence="화면 번역기"))["id"]
         oneshot.intake(rid)
     with patch.object(sys, "platform", "linux"), pytest.raises(HTTPException, match="Windows 에서만"):
         oneshot.intent(rid, oneshot.Intent(confirm=True))   # a saved PC app restatement, now on another host
@@ -589,7 +589,7 @@ def test_an_android_app_confirms_its_card_into_the_bootstrap_with_its_own_ignore
     """A manga screen translator for a Galaxy S21 was refused as `desktop`; `android` now runs past S1."""
 
     with patch.object(oneshot, "ask", lambda *a: (fenced("oneshot-intent", INTENT), {}, False)):
-        rid = oneshot.start(oneshot.Start(kinds=["android"], sentence="갤럭시 S21 에서 만화를 번역하는 앱"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["android"], sentence="갤럭시 S21 에서 만화를 번역하는 앱"))["id"]
         oneshot.intake(rid)
     oneshot.intent(rid, oneshot.Intent(confirm=True))
     told = []
@@ -628,7 +628,7 @@ def test_the_card_is_prefilled_from_the_kind_and_confirmed_only_without_errors(w
     (oneshot.PROFILES / "webapp.json").write_text(json.dumps({"styling": "css", "ui_language": "en",
                                                               "visibility": "public"}), "utf-8")
     with patch.object(oneshot, "ask", lambda *a: (fenced("oneshot-intent", INTENT), {}, False)):
-        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부"))["id"]
         oneshot.intake(rid)
     oneshot.intent(rid, oneshot.Intent(confirm=True))
     with patch.object(oneshot, "ask", lambda *a: (fenced("oneshot-profile", {"llm": {"value": "anthropic",
@@ -1070,7 +1070,7 @@ def test_a_turn_cut_by_the_server_dying_is_charged_once_as_unknown(world):
         raise SystemExit("the server went down inside the turn")
 
     with patch.object(oneshot, "ask", dies):
-        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부"))["id"]
         with pytest.raises(SystemExit):
             oneshot.intake(rid)
     with patch.object(oneshot_profile, "estimate", lambda role: 2.0):
@@ -1153,14 +1153,14 @@ def test_a_beat_woken_as_its_call_ended_leaves_the_next_calls_record_alone(world
 
 def test_a_launch_refused_at_shutdown_leaves_the_run_where_it_was(world):
     with patch.object(oneshot, "ask", lambda *a: (fenced("oneshot-intent", INTENT), {}, False)):
-        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부"))["id"]
         oneshot.intake(rid)
     with patch.object(oneshot, "launch", LAUNCH), patch.object(oneshot, "environment", lambda rid: None), \
          patch.object(oneshot, "intake", lambda rid, *a: None):
         runtime.stopping.set()
         try:
             for refused_call in (lambda: oneshot.intent(rid, oneshot.Intent(confirm=True)),
-                                 lambda: oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부 둘"))):
+                                 lambda: oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부 둘"))):
                 with pytest.raises(HTTPException) as refused:
                     refused_call()
                 assert refused.value.status_code == 503
@@ -1180,7 +1180,7 @@ def test_a_failed_turn_keeps_the_cost_it_reported(world):
         raise oneshot.Failed("provider error", {"cost_usd": 30.0})
 
     with patch.object(oneshot, "ask", fails), patch.object(oneshot_profile, "estimate", lambda role: 2.0):
-        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부"))["id"]
+        rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="가계부"))["id"]
         oneshot.intake(rid)
     run = oneshot.load(rid)
     assert run["stopped"]["reason"] == "block" and run["spend"]["usd"] == 30.0 and run["spend"]["unknown"] == 0
@@ -1243,18 +1243,18 @@ def test_the_start_fixes_three_models_and_every_role_reads_its_own(world):
     assert sent == [("opus", "high")] and oneshot.load(rid)["intent"]["name"] == "budget-tracker"
 
 
-def test_an_empty_model_is_the_roles_own_default_and_an_older_run_keeps_the_window(world):
-    empty = {"spec": {"model": "", "effort": ""}, "build": {"model": "", "effort": "max"},
+def test_explicit_cli_default_and_an_older_run_keeps_the_window(world):
+    explicit = {"spec": {"model": "claude:default", "effort": ""}, "build": {"model": "claude:default", "effort": "max"},
              "review": {"model": "", "effort": ""}}
     with patch.object(oneshot, "launch", lambda *a, **f: None):
-        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부", models=empty))["id"]
+        rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부", models=explicit))["id"]
     # "The Review Loop's model" is named at the start, from the settings then: Codex's default, `high`.
     assert oneshot.load(rid)["models"]["review"] == {"model": "codex:gpt-6.1-sol", "effort": "high"}
     store = oneshot.run_store(rid)
     later = {"review_model": "opus", "review_effort": "low"}
     with patch.object(loop, "settings", lambda *a: {**loop.DEFAULTS, **later}), patch("main.query.config", window):
-        assert oneshot.role_config("intake", store) == {"model": "", "effort": ""}           # the CLI's default
-        assert oneshot.role_config("build", store) == {"model": "", "effort": "max"}
+        assert oneshot.role_config("intake", store) == explicit["spec"]           # the CLI's default
+        assert oneshot.role_config("build", store) == explicit["build"]
         assert oneshot.role_config("review", store) == {"model": "codex:gpt-6.1-sol", "effort": "high"}   # unmoved
     older = made(world)                                                                  # no `models`
     with patch("main.query.config", lambda cid: {"model": "next-model", "effort": "e"}):
@@ -1279,7 +1279,7 @@ def test_an_empty_model_is_the_roles_own_default_and_an_older_run_keeps_the_wind
     assert meta["asked"] == {"model": "sonnet", "effort": "low"}
 
 
-@pytest.mark.parametrize("role", [{"model": "opus; rm -rf", "effort": ""}, {"model": "opus", "effort": "HIGH!"},
+@pytest.mark.parametrize("role", [{"model": "", "effort": ""}, {"model": "opus; rm -rf", "effort": ""}, {"model": "opus", "effort": "HIGH!"},
                                   {"model": "opus", "effort": "banana"}, {"model": "codex:", "effort": ""},
                                   {"model": "codex:not-a-listed-model", "effort": "max"},
                                   {"model": "codex:gpt-other", "effort": "high"}])
@@ -1290,7 +1290,7 @@ def test_a_model_or_effort_the_cli_would_not_take_is_refused_before_the_run_exis
 
 
 @pytest.mark.parametrize("role", [{"model": "opus[1m]", "effort": ""}, {"model": "codex:gpt-other", "effort": "low"},
-                                  {"model": "", "effort": "max"}])
+                                  {"model": "claude:default", "effort": "max"}])
 def test_a_listed_or_typed_model_and_its_own_effort_are_taken(world, role):
     with patch.object(oneshot, "launch", lambda *a, **f: None):
         rid = oneshot.start(oneshot.Start(kinds=["webapp"], sentence="가계부", models={**MODELS, "build": role}))["id"]
@@ -1338,7 +1338,7 @@ def test_the_spec_holds_the_runs_models_and_its_work_cell_never_moves(world):
     assert specs.load("budget-tracker", oneshot.BRANCH)["cell"] == {**MODELS["build"], "fast": False}
 
 
-def test_a_default_build_model_is_not_filled_in_by_the_review_loops_start(world):
+def test_a_legacy_empty_build_model_waits_for_an_explicit_worker(world):
     default = {**MODELS, "build": {"model": "", "effort": ""}}
     finished(world, made(world, models=default))
     spec = specs.load("budget-tracker", oneshot.BRANCH)
@@ -1353,8 +1353,12 @@ def test_a_default_build_model_is_not_filled_in_by_the_review_loops_start(world)
             made_with.append((model, effort))
 
     with patch.object(work, "ChatSession", Chat), patch.dict(work._sessions, clear=True):
-        work.session(Path(spec["worktree"]), "codex:gpt-6.1-sol", "high")   # the repair turn after it
-    assert made_with == [("", "")]
+        with pytest.raises(ValueError, match="작업 모델"):
+            work.session(Path(spec["worktree"]), "", "")
+        assert not made_with
+        work.session(Path(spec["worktree"]), "haiku", "low")
+    assert made_with == [("haiku", "low")]
+    assert specs.load("budget-tracker", oneshot.BRANCH)["cell"] == {"model": "haiku", "effort": "low", "fast": False}
 
 
 def test_a_named_review_model_keeps_its_default_effort_after_the_pr(world, tmp_path):

@@ -277,9 +277,10 @@ def prepared(lp, spec) -> tuple[dict | None, dict]:
     return got, specs.load("proj", lp.sid)
 
 
-def test_missing_author_waits_then_reuses_the_configured_spec_model_on_retry(world):
+@pytest.mark.parametrize("missing", [{}, {"model": " ", "effort": ""}])
+def test_missing_author_waits_then_reuses_the_configured_spec_model_on_retry(world, missing):
     lp, spec = correcting(world, "legacy-route", {})
-    with patch.object(recovery.handoff, "configured", return_value={}):
+    with patch.object(recovery.handoff, "configured", return_value=missing):
         got, after = prepared(lp, spec)
     issue = after["recovery"]["F1"]
     assert got is None and issue["phase"] == "host" and issue["spent"]["calls"] == 0 and not Host.made

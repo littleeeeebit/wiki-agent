@@ -59,9 +59,9 @@ def test_two_windows_on_two_projects_work_side_by_side(tmp_path):
         until(lambda: (str(repos["a"]), "wiki") in chat._busy)
         assert ask("b").status_code == 200, "A's answer held the same focus in B"
         for name, path in (("a", path_a), ("b", path_b)):
-            started = web.post("/api/work/say", json={"path": path, "text": "x"}, headers={"X-Project": name})
+            started = web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "x"}, headers={"X-Project": name})
             assert started.status_code == 200
-        assert web.post("/api/work/say", json={"path": path_b, "text": "x"},
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": path_b, "text": "x"},
                         headers={"X-Project": "a"}).status_code == 404, "a path of B is not one of A's"
         go.set()
         first.join(10)

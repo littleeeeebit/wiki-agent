@@ -60,7 +60,7 @@ def start(repo, sha=None, halt=None):
 
         source = {"focus": "release-setup", "plan": None}
         try:
-            release_repair.pinned(repo, "release-setup", head, fields, source, "main")
+            release_repair.pinned(repo, "release-setup", head, fields, source, "main", cell=release_repair.release_cell(repo))
         except release_repair.Started as exc:
             specs.update(repo.name, exc.task, fault=str(exc))
         return active(repo.name)

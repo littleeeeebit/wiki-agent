@@ -707,9 +707,9 @@ def main():
                 limits.locator("summary").click()
             page.screenshot(path=str(ROOT / "artifacts" / "task-ui-fixture.png"))
             assert not errors, errors
-            # Check desktop link dispatch without launching a real browser or app.
             desktop = browser.new_page(viewport={"width": 1440, "height": 900})
             compacting = True
+            spec["cell"] = {"model": "claude:default", "effort": "", "fast": False}
             desktop.add_init_script("""window.openedUrls = []; window.notifications = [];
               window.__TAURI_INTERNALS__ = {
                 metadata: {currentWindow: {label: 'main'}, currentWebview: {label: 'main'}},
