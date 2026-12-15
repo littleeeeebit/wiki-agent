@@ -44,6 +44,7 @@ const TONE: Record<string, string> = {
 }
 
 const NO_CHOICE: Choice = { model: '', effort: '' }
+const valid = (cell?: Choice | null) => cell?.model?.trim() ? cell : undefined
 const choiceOf = (s: api.TaskIdentity) => `spec:${s.repo}/${s.id}/${s.born}`
 
 /** One window in three columns: the project's tasks on the left, the wiki —
@@ -65,7 +66,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   }, [])
   const [sw, setSw] = useState<Switch | null>(null)
   const [rows, setRows] = useState<Worktree[]>([])
-  const [specs, setSpecs] = useState<Spec[]>([])
+  const [{ specs, worker: savedWorker }, setSpecs] = useState<{ specs: Spec[]; worker?: Choice }>({ specs: [] })
   // A task's key: its worktree's path, or `spec:<id>` before it has one.
   const [selected, setSelected] = useState('')
   const [view, setView] = useState<View>('chat')
@@ -160,7 +161,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
     api.claim(now)
     listing.current++
     setRows([])
-    setSpecs([])
+    setSpecs({ specs: [] })
     setSelected('')
     setChannels((list) => list.map((c) => ({ ...c, repo: now })))
     return api.getChannels().then(accept)
@@ -203,13 +204,10 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
       .catch((err) => mine === listing.current && setFault(String(err)))
   }, [follow])
 
-  // Read when the worktrees are, and after a turn ends: a turn is where a
-  // spec's pull request goes up. Merged on GitHub is noticed by this read.
-  const readSpecs = useCallback(() => {
-    return api.getSpecs()
-      .then(({ project, specs }) => project === expected.current && setSpecs(specs))
-      .catch(() => {})
-  }, [])
+  // A turn may publish a PR or change the saved worker. Refresh both together.
+  const readSpecs = useCallback(() => api.getSpecs().then(({ project, specs, worker }) => {
+    if (project === expected.current) setSpecs({ specs, worker: valid(worker) })
+  }).catch(() => {}), [])
 
   // The pull requests the loop button counts, and every project's loops for
   // the rail's other-projects group.
@@ -489,20 +487,22 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const owning = task?.spec ?? other?.spec
   // A task's own, in either project's rail: its spec, or else its checkout (a standalone turn).
   const sender = owning ? `${owning.repo}/${owning.id}` : `path:${path}`
-  // A pane with no worktree — nothing selected, a selection whose task is gone, a spec not started
-  // or a PR not checked out — is the one empty agent pane: its pick is what [시작] sends, whichever card is pressed.
+  // Every pane without a checkout shares the worker selected for new starts.
   const blank = `new:${repo}`
+  const startChoice = valid(choices[blank]) ?? savedWorker ?? NO_CHOICE
   const empty = !other && !task?.row
   const choiceKey = empty ? blank : owning ? choiceOf(owning) : selected
-  const pinned = task?.spec?.refactor?.roles || task?.spec?.oneshot?.models ? task.spec.cell : undefined   // fixed at its survey's (a oneshot's run's) start, held by the server
-  const choice = pinned ?? choices[choiceKey] ?? (empty ? undefined : task?.spec?.cell ?? other?.cell) ?? NO_CHOICE
+  const pinned = task?.spec?.refactor?.roles || task?.spec?.oneshot?.models ? valid(task.spec.cell) : undefined
+  const choice = pinned ?? valid(choices[choiceKey]) ?? (empty ? startChoice : valid(task?.spec?.cell) ?? valid(other?.cell)) ?? savedWorker ?? NO_CHOICE
   const setChoice = (c: Choice) => setChoices((all) => ({ ...all, [choiceKey]: c }))
 
   const order = useCallback(async (text: string, batches?: import('./lib/attachments').Attachment[]) => {
+    if (!choice.model) return setFault('작업 모델을 먼저 선택하세요')
     await work.send(path, text, choice, batches)
+    readSpecs()
     refresh()
     api.getSwitch().then(setSw).catch(() => {})
-  }, [path, choice, work, refresh])
+  }, [path, choice, work, refresh, readSpecs])
 
   // A started or reopened task branch: reload its own conversation even though the path did not change.
   const opened = useCallback((path: string) => {
@@ -518,16 +518,15 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   }, [readSpecs, refresh, work])
 
   // `[시작]`: create or reopen a task branch in the same repository directory.
-  const start = useCallback(async (id: string, choice?: Choice) => {
+  const start = useCallback(async (id: string, picked = startChoice) => {
     const target = specs.find((spec) => spec.id === id)
     // Reopening runs no turn, so it takes no model: the task keeps its own.
     if (target && target.state !== '정리됨') return opened((await api.checkoutSpec(id)).path)
-    // A survey spec's Start picked its model; any other started task keeps the empty pane's pick.
-    const picked = choice ?? choices[blank] ?? NO_CHOICE
+    if (!picked.model) throw new Error('작업 모델을 먼저 선택하세요')
     const { path } = await api.startSpec(id, picked)
     if (target) setChoices((all) => ({ ...all, [choiceOf(target)]: picked }))
     opened(path)
-  }, [blank, choices, opened, specs])
+  }, [startChoice, opened, specs])
 
   // `[계획]`: the server made the plan's branch and runs its planner there;
   // selecting it attaches to the planner's turn like any other.
@@ -758,7 +757,8 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
             specs={specs}
             selectedSpec={spec}
             onSpecs={readSpecs}
-            onStart={start} startChoice={choices[blank] ?? NO_CHOICE}
+            onStart={start} startChoice={startChoice}
+            worker={{ savedWorker, startChoice: choice }}
             onPlanned={planned}
             onMapRun={(run) => {
               setMapRun({ repo, run })
@@ -846,7 +846,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
                 row={row}
                 turns={(path && work.turns[path]) || []}
                 options={options}
-                choice={other?.busy && other.cell ? other.cell : choice}   // what runs now; the next instruction keeps `choice`
+                choice={other?.busy ? valid(other.cell) ?? choice : choice}
                 pinned={!!pinned}
                 foreign={foreign}
                 optionsOpen={taskOptionsOpen}
@@ -872,7 +872,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
             )}
             {tab === 'review' && (
               <Review key={spec ? choiceOf(spec) : ''} spec={spec} repo={owning?.repo ?? ''} on={on} progressOn={full} options={options}
-                choice={spec?.cell?.model ? choices[choiceOf(spec)] : choice}
+                choice={valid(spec?.cell?.model ? choices[choiceOf(spec)] : choice)}
                 settings={loopSettings} modelSave={modelSaves[owning?.repo ?? '']} onSettings={saveModels}
                 onPeek={showPeek} onChanged={() => {
                 readSpecs()

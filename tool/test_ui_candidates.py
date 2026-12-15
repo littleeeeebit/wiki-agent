@@ -120,7 +120,7 @@ def mockup_run(tmp_path, monkeypatch):
     screens = [{"name": name, "path": f"/{name.lower()}", "findings": [],
                 "shots": {str(w): str(tmp_path / f"{name}-{w}.png") for w in ui_improve.SEEN}} for name in ("Home", "Other")]
     run = {"id": "mockup-001", "base": head, "created": 0, "phase": "build", "state": "running",
-           "role": dict(ui_improve.ROLE), "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
+           "role": {"model": "opus", "effort": "high"}, "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "screens": screens, "candidates": {"screens": [s["name"] for s in screens], "depth": "recompose",
                                                "identity": "orders", "items": [
                                                    {"id": n, "preset": "layout", "state": "queued", "repairs": 0}
@@ -327,7 +327,7 @@ def _multi_screen_run(tmp_path, monkeypatch, names, rid, count):
     screens = [{"name": name, "path": f"/{name.lower()}", "findings": [],
                 "shots": {str(w): str(tmp_path / f"{name}-{w}.png") for w in ui_improve.SEEN}} for name in names]
     items = [{"id": n, "preset": "layout", "state": "done", "repairs": 0} for n in range(1, count + 1)]
-    run = {"id": rid, "base": head, "created": 0, "phase": "build", "state": "done", "role": dict(ui_improve.ROLE),
+    run = {"id": rid, "base": head, "created": 0, "phase": "build", "state": "done", "role": {"model": "opus", "effort": "high"},
            "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}, "screens": screens,
            "candidates": {"screens": [s["name"] for s in screens], "depth": "recompose", "identity": "app", "items": items}}
     monkeypatch.setattr(ui_improve, "RUNS", tmp_path / "runs")
@@ -588,6 +588,21 @@ def test_unmarked_mockup_adoption_validates_the_complete_kept_contract(mockup_ru
     assert len(result["decisions"]) > 3 if baseline == "present" else len(result["decisions"]) == 3
 
 
+def test_adoption_keeps_durable_action_keys_only(mockup_run):
+    from main import ui_adopt
+
+    repo, run, _ = mockup_run
+    run["candidates"]["marks"] = {"1": "hide", "2": "keep"}
+    ui_candidates.screens_of(run)[0]["composition"] = {"actions": [
+        {"id": 2, "do": "Open", "keys": ["id:base-ui-_r_2"]},
+        {"id": 1, "do": "Save", "keys": ["id:base-ui-_r_1", "id:radix-9", "id::r5:", "testid:save", "href:/save"]}]}
+    fields = ui_adopt.landing_mockup(repo, run, run["candidates"]["items"][0], ["approved.html"])("gate")
+    contract = str(fields["decisions"])
+    assert "Open — keep" in contract and "Open — keep —" not in contract
+    assert all(key in contract for key in ("Save", "hide", "testid:save", "href:/save"))
+    assert not any(key in contract for key in ("id:base-ui-", "id:radix-", "id::r", "ui-candidate", "folded"))
+
+
 def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mockup_run, monkeypatch):
     from main import ui_adopt, ui_mockups, release_repair
 
@@ -601,15 +616,18 @@ def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mock
     tip = ui_candidates.refactor.git(repo, "rev-parse", "HEAD")
     monkeypatch.setattr(ui_adopt, "active", lambda *args: None)
     captured = {}
-    def pinned(repo, name, at, fields, source, branch, start_head):
+    def pinned(repo, name, at, fields, source, branch, start_head, *, cell):
+        assert cell == {"model": "codex:gpt-6.3-astra", "effort": "medium", "fast": False}
         captured.update(at=at, fields=fields("gate"), source=source, branch=branch, start_head=start_head)
         return "mockup-task"
     monkeypatch.setattr(release_repair, "pinned", pinned)
-    adopted = ui_adopt.adopt(run["id"], 1)
+    adopted = ui_adopt.adopt(run["id"], 1, ui_adopt.specs.Start(model="codex:gpt-6.3-astra", effort="medium"))
     assert adopted["candidates"]["adopted"]["task"] == "mockup-task"
     assert captured["at"] == captured["start_head"] == tip and captured["branch"] == "main"
     goal = captured["fields"]["goal"]
     assert "Port the approved" in goal and "1920×1080" in goal and "375×812" in goal
+    assert goal.index("Step 1") < goal.index("Step 2") < goal.index("Step 3") < goal.index("rerun")
+    assert "display: none" in goal and "delete replaced markup" in goal
     assert "API wiring" in goal and "test-queried" in goal and "terms and consent" in goal
     assert captured["fields"]["grounds"]["files"] == [] and len(captured["fields"]["out"]) == 3
     artifacts = list((ui_improve.folder_of(repo.name, run["id"]) / "adopted").iterdir())
@@ -783,7 +801,7 @@ def launch_run(tmp_path):
         (repo / name).write_text(text, encoding="utf-8")
     ui_candidates.refactor.git(repo, "add", ".")
     ui_candidates.refactor.git(repo, "commit", "-qm", "launch fixture")
-    run = {"id": "launch-0001", "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE),
+    run = {"id": "launch-0001", "created": 0, "state": "running", "phase": "base", "role": {"model": "opus", "effort": "high"},
            "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}}
     with patch.object(ui_improve, "RUNS", tmp_path / "records"), \
          patch.object(ui_improve, "WIDTHS", (1280,)), patch.object(ui_improve, "SEEN", (1280,)), \
@@ -921,7 +939,7 @@ def verification_run(tmp_path, monkeypatch):
                for n, name in enumerate(("Orders", "Again"), 1)]
     records = {s["name"]: {"elements": [[s["composition"]["actions"][0]["keys"], True]]} for s in screens}
     run = {"id": "verify-0001", "created": 0, "state": "running", "phase": "build", "profile": {},
-           "role": dict(ui_improve.ROLE), "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
+           "role": {"model": "opus", "effort": "high"}, "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
            "base": ui_candidates.refactor.git(repo, "rev-parse", "HEAD"), "screens": screens,
            "candidates": {"screens": ["Again", "Orders"], "depth": "polish", "identity": "plain", "marks": {
                "1": "hide", "2": "hide"}, "items": [
@@ -1164,7 +1182,7 @@ def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_k
         return '```ui-candidate\n{"label": "l", "answers": [1], "summary": "changed"}\n```'
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
-           "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
+           "created": 0, "state": "running", "phase": "base", "role": {"model": "opus", "effort": "high"}}
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), \
          patch.object(ui_improve, "detected", return_value=[FOUND]), \
          patch.object(ui_improve, "WIDTHS", (375, 1280, 1920)), \

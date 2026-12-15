@@ -663,7 +663,7 @@ export type Spec = TaskIdentity & {
 }
 
 export const getSpecs = () =>
-  get('/api/specs').then((r) => json<{ project: string; gate: string; specs: Spec[] }>(r, '명세'))
+  get('/api/specs').then((r) => json<{ project: string; gate: string; specs: Spec[]; worker?: Spec['cell'] | null }>(r, '명세'))
 export const saveSpec = (id: string, body: { rev: number; goal: string; out: string[]; done: string[]; slug: string; reason?: string }) =>
   post(`/api/specs/${id}`, body, 'PUT').then((r) => json<Spec>(r, '명세 저장'))
 export const startSpec = (id: string, choice: { model: string; effort: string; fast?: boolean }) =>

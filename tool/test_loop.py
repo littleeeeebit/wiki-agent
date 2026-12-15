@@ -291,6 +291,7 @@ def pr_spec(w, name: str, n: int, file: str = "", **extra) -> dict:
     git(path, "push", "-q", "-u", "origin", name)
     w.hub.open(n, name)
     spec = {"id": name, "repo": "proj", "rev": 1, "goal": f"{name} 의 목표", "out": [], "done": [GATE],
+            "cell": {"model": "claude:default", "effort": "", "fast": False},
             "grounds": {"pages": [], "files": [], "rules": []}, "decisions": [],
             "source": {"focus": "next", "turn": 1.0, "plan": None}, "state": f"PR #{n}", "stopped": None,
             "worktree": str(path), "pr": {"number": n, "url": f"https://github.com/o/proj/pull/{n}",
@@ -513,9 +514,15 @@ def test_failed_merge_preparation_preserves_files_and_never_merges(world, failur
         (path / ".omm").mkdir()
     with patch.object(maintenance.architecture, "changed", side_effect=ValueError("Scan failed")), \
          patch.object(maintenance, "findings", return_value=[("lint", "Unresolved")] if failure == "lint" else []), \
-         patch.object(maintenance, "repair"):
+         patch.object(maintenance, "repair"), \
+         patch.object(loop.update, "backend_drift", return_value={"running": "1111111", "disk": "2222222",
+                                                                  "tool_changed": True}):
         response = client().post(f"/api/specs/{spec['id']}/merge", json={"head": spec["pr"]["head"]})
     assert response.status_code == 409
+    assert "1111111" in response.text and "2222222" in response.text and "재시작" in response.text
+    records = map(json.loads, (world.tmp / "errors.jsonl").read_text(encoding="utf-8").splitlines())
+    logged = next(row for row in records if row["source"] == "merge-preparation")
+    assert (logged["server_started"], logged["disk_head"]) == ("1111111", "2222222")
     assert not any(c[:3] == ["gh", "pr", "merge"] for c in world.hub.calls)
     assert not specs.load("proj", spec["id"]).get("merge_request")
     if failure == "dirty":
@@ -1323,7 +1330,7 @@ def test_a_refused_repair_goes_once_more_in_a_new_conversation_on_the_same_cell(
     for _ in range(101):
         work.remember(path, "user", "continue")
         work.remember(path, "assistant", "done", session_id="cli-1", provider="claude")
-    assert work.session(path, "", "") is fresh
+    assert work.session(path, "claude:default", "") is fresh
 
 
 def test_a_repair_refused_again_in_its_new_conversation_stops_and_resumes_fresh(world, monkeypatch):
@@ -1697,7 +1704,7 @@ def test_a_repair_turn_that_asks_waits_for_the_person_then_goes_on(world, monkey
     assert stopped["state"] == "멈춤" and stopped["stopped"]["reason"] == "작업 에이전트의 질문"
     assert "에이전트가 답을 기다린다" in notices
     assert len(Worker.made[0].heard) == 1, "the question is not answered by sending the correction again"
-    client().post("/api/work/say", json={"path": spec["worktree"], "text": "Explicit roles"}).raise_for_status()
+    client().post("/api/work/say", json={"model": "claude:default", "path": spec["worktree"], "text": "Explicit roles"}).raise_for_status()
     waited(lambda: specs.load("proj", spec["id"])["state"] == "머지 가능")
     heard = Worker.made[0].heard
     assert heard[1] == "Explicit roles" and finding in heard[2], "after the answer, the same round's correction"
@@ -1708,7 +1715,7 @@ def test_an_answer_that_asks_again_keeps_the_loop_waiting(world):
     Reviewer.replies = [deny("[P1] a.txt:1 — ambiguous rows")]
     Worker.replies = [ASK, ASK]
     looped(spec["id"])
-    client().post("/api/work/say", json={"path": spec["worktree"], "text": "Neither"}).raise_for_status()
+    client().post("/api/work/say", json={"model": "claude:default", "path": spec["worktree"], "text": "Neither"}).raise_for_status()
     waited(lambda: not work._turns)   # the answer's thread, past anything it would start
     again = specs.load("proj", spec["id"])
     assert again["state"] == "멈춤" and again["stopped"]["reason"] == "작업 에이전트의 질문"
@@ -1750,7 +1757,7 @@ def test_an_answer_stopped_while_it_is_recorded_does_not_go_on(world):
 
     with patch.object(work, "remember", side_effect=remember), patch.object(loop, "proceed") as proceed:
         try:
-            work.say(work.Order(path=spec["worktree"], text="Explicit roles"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="Explicit roles"))
             assert entered.wait(15)
             run = work._runs[spec["worktree"]]
             client().post("/api/work/stop", json={"path": spec["worktree"], "turn": run.turn}).raise_for_status()
@@ -1775,10 +1782,10 @@ def test_a_queued_instruction_that_asks_again_keeps_the_loop_waiting(world):
 
     with patch.object(work, "remember", side_effect=remember):
         try:
-            work.say(work.Order(path=spec["worktree"], text="First answer"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="First answer"))
             assert entered.wait(15)
             run = work._runs[spec["worktree"]]
-            client().post("/api/work/queue", json={"path": spec["worktree"], "turn": run.turn,
+            client().post("/api/work/queue", json={"model": "claude:default", "path": spec["worktree"], "turn": run.turn,
                                                    "text": "Another instruction"}).raise_for_status()
         finally:
             go.set()
@@ -1806,9 +1813,9 @@ def test_an_older_answer_does_not_resume_past_a_newer_question(world):
 
     with patch.object(loop, "answered", side_effect=answered):
         try:
-            work.say(work.Order(path=spec["worktree"], text="First answer"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="First answer"))
             assert entered.wait(15)
-            work.say(work.Order(path=spec["worktree"], text="Another instruction"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="Another instruction"))
             newer = work._runs[spec["worktree"]]
             waited(lambda: newer.done)
         finally:
@@ -1859,9 +1866,9 @@ def test_a_question_while_the_halted_loop_is_leaving_is_not_run_past(world):
     Reviewer.replies = [deny("[P1] a.txt:1 — ambiguous rows")]
     Worker.replies = [ASK, "First answer accepted.", ASK]
     with leaving(spec) as (leave, joined, old):
-        work.say(work.Order(path=spec["worktree"], text="First answer"))
+        work.say(work.Order(model="claude:default", path=spec["worktree"], text="First answer"))
         waited(lambda: joined)
-        work.say(work.Order(path=spec["worktree"], text="Another instruction"))
+        work.say(work.Order(model="claude:default", path=spec["worktree"], text="Another instruction"))
         newer = work._runs[spec["worktree"]]
         waited(lambda: newer.done)
         leave.set()
@@ -1902,9 +1909,9 @@ def test_the_newest_answer_resumes_when_a_stale_one_takes_the_hold_first(world):
     with leaving(spec) as (leave, joined, _), patch.object(loop, "hold", side_effect=hold), \
             patch.object(loop, "answered", side_effect=answered):
         try:
-            work.say(work.Order(path=spec["worktree"], text="First answer"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="First answer"))
             waited(lambda: len(joined) == 1)
-            work.say(work.Order(path=spec["worktree"], text="Latest answer"))
+            work.say(work.Order(model="claude:default", path=spec["worktree"], text="Latest answer"))
             waited(lambda: len(joined) == 2)
             leave.set()
             assert stale_turn.wait(INTEGRATION_WAIT)
@@ -1926,7 +1933,7 @@ def test_an_answer_that_revises_the_spec_and_asks_again_waits_for_the_person(wor
     Reviewer.replies = [deny("[P1] a.txt:1 — ambiguous rows")]
     Worker.replies = [ASK, "```spec-update\n" + json.dumps(change) + "\n```\n\n" + ASK, "No answer was given."]
     looped(spec["id"])
-    client().post("/api/work/say", json={"path": spec["worktree"], "text": "Explicit roles"}).raise_for_status()
+    client().post("/api/work/say", json={"model": "claude:default", "path": spec["worktree"], "text": "Explicit roles"}).raise_for_status()
     waited(lambda: not work._turns)
     fresh = specs.load("proj", spec["id"])
     assert len(Worker.made[0].heard) == 2, "nothing is sent past the new question"
@@ -3219,13 +3226,13 @@ def test_a_switch_leaves_the_loop_and_its_approvals_where_they_are(world, tmp_pa
         waited(lambda: any(e.get("kind") == "spec" and e["id"] == "fix-s" and e["waiting"]
                            for e in work.feed.events[seen:]))
         assert web.get("/api/work/log", params={"path": path}).status_code == 200
-        assert web.post("/api/work/say", json={"path": path, "text": "새 지시"}).status_code == 409
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "새 지시"}).status_code == 409
         session = work._sessions[path].id
         web.post("/api/work/answer", json={"path": path, "session_id": session, "id": "r1",
                                            "allow": True}).raise_for_status()
         waited(lambda: ("proj", "fix-s") not in loop._loops)
         # Idle now, and still not the selected project's: a new instruction is refused.
-        assert web.post("/api/work/say", json={"path": path, "text": "새 지시"}).status_code == 404
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "새 지시"}).status_code == 404
     spec = specs.load("proj", "fix-s")
     assert spec["state"] == "머지 가능" and [r["verdict"] for r in spec["rounds"]] == ["deny", "allow"]
 
@@ -3263,3 +3270,99 @@ def test_the_rail_reads_again_only_the_spec_files_that_changed(tmp_path, monkeyp
     monkeypatch.setattr(specs, "load", real)
     assert [(r["id"], r["state"]) for r in loop.looping()] == [
         ("fix-new", "멈춤"), ("fix-done", "리뷰 대기"), ("fix-late", "리뷰 R1")]
+
+
+def test_empty_denial_retries_format_without_repair(world):
+    spec = pr_spec(world, "empty-denial", 7)
+    Reviewer.replies = [deny(), deny()]
+    with patch.object(loop, "corrected") as repair:
+        result = looped(spec["id"])
+    assert result["stopped"]["reason"] == loop.Why.FORMAT.value
+    assert len(Reviewer.made[0].heard) == 2 and not repair.called
+
+
+@pytest.mark.parametrize("recover", [True, False, "format"])
+def test_resumed_reviewer_runtime_failure_gets_one_fresh_attempt(world, monkeypatch, recover):
+    spec = pr_spec(world, "broken-review", 7)
+    saved = loop.folder("proj", 7) / "session.json"
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text(json.dumps({"provider": "codex", "tools_profile": loop.READ_PROFILE,
+                                 "session_id": "broken"}), encoding="utf-8")
+    say, calls = Reviewer.say, []
+
+    def broken(cell, text, halt=None):
+        calls.append(cell.session_id)
+        if recover and len(calls) >= 2:
+            yield from say(cell, text, halt)
+        else:
+            cell.session_id = None
+            yield Event("error", "workspace_mismatch", {})
+
+    monkeypatch.setattr(Reviewer, "say", broken)
+    if recover == "format":
+        Reviewer.replies = ["missing header", allow]
+    with patch.object(loop, "corrected") as repair:
+        result = looped(spec["id"])
+    assert calls[:2] == ["broken", None] and not repair.called
+    assert len(calls) == (3 if recover == "format" else 2)
+    if recover:
+        assert result["state"] == "머지 가능"
+    else:
+        assert result["stopped"]["reason"] == loop.Why.EXTERNAL.value and not saved.exists()
+
+
+@pytest.mark.parametrize("disposition", [None, []])
+def test_saved_empty_denial_cannot_repeat_same_head(world, disposition):
+    spec = pr_spec(world, "empty-saved", 7)
+    record = {"n": 1, "head": spec["pr"]["head"], "base": "main", "verdict": "deny",
+              "items": [], "disposition": disposition, "findings": {"P0": 0, "P1": 0, "P2": 0}}
+    specs.update("proj", spec["id"], rounds=[record])
+    result = looped(spec["id"])
+    assert result["stopped"]["reason"] == loop.Why.FORMAT.value
+    assert not Reviewer.made and not Worker.made
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_inactive_review_keeps_session_on_runtime_error(world, monkeypatch, deleted):
+    spec = pr_spec(world, "inactive-review", 7)
+    saved = loop.folder("proj", 7) / "session.json"
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text(json.dumps({"provider": "codex", "tools_profile": loop.READ_PROFILE,
+                                 "session_id": "valid"}), encoding="utf-8")
+
+    def interrupted(*args):
+        specs.update("proj", spec["id"], state="멈춤")
+        if deleted:
+            monkeypatch.setattr(specs, "load", lambda *args: None)
+        raise RuntimeError("review stopped")
+
+    with patch.object(loop, "ask", side_effect=interrupted) as ask, patch.object(loop, "refused_cell") as discard:
+        looped(spec["id"])
+    assert ask.call_count == 1 and not discard.called and len(Reviewer.made) == 1
+    assert saved.exists() and not saved.with_name("handoff.md").exists()
+
+
+@pytest.mark.parametrize("case", ["transient", "twice", "format"])
+def test_transient_review_errors_preserve_the_cell_and_session(world, monkeypatch, case):
+    spec = pr_spec(world, "temporary-error", 7)
+    say, calls = Reviewer.say, []
+    Reviewer.replies = ["missing header"] if case == "format" else [allow]
+
+    def unstable(cell, text, halt=None):
+        calls.append(cell.id)
+        if (case == "format" and len(calls) == 1) or (case == "transient" and len(calls) == 2):
+            yield from say(cell, text, halt)
+        else:
+            yield Event("error", "timeout", {})
+
+    monkeypatch.setattr(Reviewer, "say", unstable)
+    result = looped(spec["id"])
+    assert len(calls) == 2 and calls[0] == calls[1]
+    folder = loop.folder("proj", 7)
+    assert not (folder / "handoff.md").exists()
+    if case == "transient":
+        assert result["state"] == "머지 가능"
+    else:
+        assert result["stopped"]["reason"] == loop.Why.EXTERNAL.value
+    if case == "format":
+        assert json.loads((folder / "session.json").read_bytes())["session_id"] == Reviewer.made[0].session_id

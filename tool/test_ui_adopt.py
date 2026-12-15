@@ -20,6 +20,9 @@ from test_ui_candidates import verification_run  # noqa: F401 — fixture
 from test_ui_improve import SERVE
 
 
+CELL = {"model": "codex:gpt-6.3-astra", "effort": "medium", "fast": True}
+
+
 def git(cwd, *args) -> str:
     return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
                           capture_output=True, text=True, encoding="utf-8").stdout.strip()
@@ -68,12 +71,13 @@ def adopting(tmp_path, monkeypatch):
     begun = []
 
     def begin(path, chat, text, release, run, decide=False):
+        assert chat.cell == CELL
         begun.append(path)
         release()
         return run
 
     monkeypatch.setattr(work, "forget", lambda path: None)
-    monkeypatch.setattr(work, "session", lambda path, model, effort, fast=False: SimpleNamespace(id=None, parent_id=None))
+    monkeypatch.setattr(work, "session", lambda path, model, effort, fast=False: SimpleNamespace(id=None, parent_id=None, cell=dict(model=model, effort=effort, fast=fast)))
     monkeypatch.setattr(work, "begin", begin)
     for module in (query, ui_candidates, ui_adopt):
         monkeypatch.setattr(module, "current_repo", lambda: repo)
@@ -102,9 +106,15 @@ def test_an_adopted_candidate_is_a_task_once_per_screen_and_its_merge_reverts_as
     web, first = client(), make("run-0001", "<h1 style='font-size:2em'>Orders</h1>\n")
     committed(repo, "notes.txt", "elsewhere\n", "an unrelated change on main")
     git(repo, "push", "-q", "origin", "main")
-    run = web.post("/api/ui/runs/run-0001/candidates/1/adopt").json()   # main moved, but not the candidate's files
+    for endpoint in ("candidates/1/adopt", "revert"):
+        for model in ("", "  ", "invalid:worker"):
+            assert web.post(f"/api/ui/runs/run-0001/{endpoint}", json={"model": model}).status_code == 400
+    assert not begun and not work.work_model(repo.name)
+    run = web.post("/api/ui/runs/run-0001/candidates/1/adopt", json=CELL).json()   # main moved, but not the candidate's files
     sid = run["candidates"]["adopted"]["task"]
     spec = specs.load(repo.name, sid)
+    assert spec["cell"] == work.work_model(repo.name) == CELL
+    assert not work.work_model("other")
     assert spec["source"]["focus"] == "ui" and spec["source"]["screen"] == "/" and spec["state"] == "작업 중"
     assert spec["start_head"] == base and spec["base"] == "main" and "bigger title" in json.dumps(spec["decisions"])
     tree = ui_improve.Path(spec["worktree"])
@@ -114,11 +124,11 @@ def test_an_adopted_candidate_is_a_task_once_per_screen_and_its_merge_reverts_as
     # The apply stage's steps come from the task's own states and times, and its pull request once one is open.
     assert listed["task"] == "작업 중" and listed["worktree"] == spec["worktree"] and listed["pr"] is None
     assert [h["state"] for h in listed["history"]] == [h["state"] for h in spec["history"] if "state" in h]
-    assert web.post("/api/ui/runs/run-0001/candidates/1/adopt").status_code == 409   # adopted once
+    assert web.post("/api/ui/runs/run-0001/candidates/1/adopt", json=CELL).status_code == 409   # adopted once
     make("run-0002", "<h1 style='color:#333'>Orders</h1>\n")
-    refused = web.post("/api/ui/runs/run-0002/candidates/1/adopt")
+    refused = web.post("/api/ui/runs/run-0002/candidates/1/adopt", json=CELL)
     assert refused.status_code == 409 and sid in refused.json()["detail"]   # one in flight per screen
-    assert web.post("/api/ui/runs/run-0001/revert").status_code == 409   # not merged yet
+    assert web.post("/api/ui/runs/run-0001/revert", json=CELL).status_code == 409   # not merged yet
 
     git(repo, "merge", "-q", "--squash", sid)   # what GitHub's squash merge leaves on main
     git(repo, "commit", "-qm", "adopted (#7)")
@@ -129,16 +139,18 @@ def test_an_adopted_candidate_is_a_task_once_per_screen_and_its_merge_reverts_as
     monkeypatch.setattr(specs, "sh", lambda argv, *a, **k: SimpleNamespace(
         returncode=0, stdout=json.dumps({"mergeCommit": {"oid": merged}}), stderr="") if argv[0] == "gh"
         else real(argv, *a, **k))
-    run = web.post("/api/ui/runs/run-0001/revert").json()
+    work.work_model(repo.name, {})
+    run = web.post("/api/ui/runs/run-0001/revert", json=CELL).json()
     back = specs.load(repo.name, run["candidates"]["adopted"]["revert"])
+    assert back["cell"] == work.work_model(repo.name) == CELL
     tree = ui_improve.Path(back["worktree"])
     assert back["source"]["revert"] == sid and back["start_head"] == merged == git(tree, "rev-parse", "HEAD~1")
     assert (tree / "index.html").read_text(encoding="utf-8") == "<h1>Orders</h1>\n"
-    assert web.post("/api/ui/runs/run-0001/revert").status_code == 409   # reverted once
+    assert web.post("/api/ui/runs/run-0001/revert", json=CELL).status_code == 409   # reverted once
     listed = next(r for r in web.get("/api/ui/runs").json()["runs"] if r["id"] == "run-0001")
     assert listed["task"] == "머지됨" and listed["pr"] == 7 and listed["reverting"] == back["state"]   # the revert, on the card
 
-    stale = web.post("/api/ui/runs/run-0002/candidates/1/adopt")   # main changed the file this candidate changed
+    stale = web.post("/api/ui/runs/run-0002/candidates/1/adopt", json=CELL)   # main changed the file this candidate changed
     assert stale.status_code == 409 and "index.html" in stale.json()["detail"]
     assert ui_improve.load(repo.name, "run-0002")["stale"] == {"tip": merged, "files": ["index.html"]}
 
@@ -161,7 +173,7 @@ def test_two_adoptions_of_one_screen_at_once_start_one_task(adopting, monkeypatc
 
     def adopt(rid):
         try:
-            outcomes.append(ui_adopt.adopt(rid, 1)["candidates"]["adopted"]["task"])
+            outcomes.append(ui_adopt.adopt(rid, 1, specs.Start(**CELL))["candidates"]["adopted"]["task"])
         except ui_adopt.HTTPException as exc:
             outcomes.append(exc.status_code)
 
@@ -242,7 +254,7 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
         return '```ui-candidate\n{"label": "' + mark + '", "answers": [], "summary": "changed"}\n```'
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
-           "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
+           "created": 0, "state": "running", "phase": "base", "role": {"model": "opus", "effort": "high"}}
     web = client()
     url = "/api/ui/runs/run-0001/candidates"
 
@@ -275,7 +287,7 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
         old = run["base"]
         page = (repo / "index.html").read_text(encoding="utf-8")
         tip = committed(repo, "index.html", page.replace("the smallest phone", "the smallest phone, today"), "main moved")
-        refused = web.post(url + "/2/adopt")
+        refused = web.post(url + "/2/adopt", json=CELL)
         assert refused.status_code == 409 and "index.html" in refused.json()["detail"]
         assert web.post(url + "/2/revise", json={"text": "x"}).status_code == 409   # stale for a revision too
         assert ui_improve.load(repo.name, "run-0001")["stale"] == {"tip": tip, "files": ["index.html"]}

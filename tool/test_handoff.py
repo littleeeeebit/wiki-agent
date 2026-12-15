@@ -197,6 +197,17 @@ def test_the_authors_turn_shows_in_the_implementers_turn(tmp_path):
                                                "명세 작성 모델 `opus`의 턴이 실패했다 — CLI 오류"]
 
 
+def test_blank_author_asks_the_person_without_an_agent_turn(task):
+    repo, sid = task
+    spec = specs.update("proj", sid, author={"model": " ", "effort": ""})
+    with patch("main.query.config", return_value={"model": "", "effort": ""}):
+        assert handoff.configured(spec) == {}
+    with patch.object(handoff, "ask") as ask:
+        assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
+    ask.assert_not_called()
+    assert specs.load("proj", sid)["escalations"][-1]["answer"]["kind"] == "person"
+
+
 def test_the_author_revises_the_spec_and_its_handoff(task):
     repo, sid = task
     update = {"rev": 1, "reason": "The queue commits inside the transaction", "goal": "Queue inside the transaction",

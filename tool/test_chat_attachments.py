@@ -190,11 +190,11 @@ def test_external_worktree_uses_the_uploading_projects_sent_directory(tmp_path, 
                    files={"files": ("shot.png", picture())}).json()
     assert web.get(row["items"][0]["preview"]).is_success
     assert requests[-1] == {"details": False, "kept": True}
-    assert web.post("/api/work/say", json={"path": str(tree), "attachments": [row["id"]]}).is_success
+    assert web.post("/api/work/say", json={"model": "claude:default", "path": str(tree), "attachments": [row["id"]]}).is_success
     sent = files.work_sent_dir(repo, tree)
     assert seen[0].is_relative_to(sent)
     assert work._sessions[str(tree)].read_roots == (sent,)
-    assert work.session(tree, "", "", repo=tree if selected_tree else None).read_roots == (sent,)
+    assert work.session(tree, "claude:default", "", repo=tree if selected_tree else None).read_roots == (sent,)
 
 
 @pytest.mark.usefixtures("project_repo")
@@ -216,7 +216,7 @@ def test_work_upload_and_spec_sharing(monkeypatch, tmp_path):
     row = web.post("/api/work/attachments", files=inputs, data=form).json()
     url = row["items"][0]["preview"]
     assert web.get(url).is_success
-    assert web.post("/api/work/say", json={"path": path, "text": "", "attachments": [row["id"]]}).is_success
+    assert web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "", "attachments": [row["id"]]}).is_success
     sent = files.work_sent_dir(repo, repo)
     chat = work._sessions[path]
     assert sent in chat.read_roots and "<untrusted-attachments>" in seen[0][0]
@@ -227,7 +227,7 @@ def test_work_upload_and_spec_sharing(monkeypatch, tmp_path):
     run = work.Run(chat)
     work._runs[path] = run
     extra = web.post("/api/work/attachments", files=inputs, data=form).json()
-    assert web.post("/api/work/queue", json={"path": path, "turn": run.turn, "text": "later",
+    assert web.post("/api/work/queue", json={"model": "claude:default", "path": path, "turn": run.turn, "text": "later",
                                              "attachments": [extra["id"]]}).is_success
     assert web.get("/api/work/log", params={"path": path}).json()["queued_attachments"] == [extra]
     run.finish()
@@ -246,7 +246,7 @@ def test_work_upload_and_spec_sharing(monkeypatch, tmp_path):
     assert files.manifest(root) == spec["attachments"]
     roots, note = files.shared(spec, repo)
     assert root in roots and sent in roots and str(sent) in note
-    assert root in work.session(repo, "", "").read_roots
+    assert root in work.session(repo, "claude:default", "").read_roots
     assert web.post("/api/work/reset", json={"path": path, "keep": "delete"}).is_success
     assert web.get(url).status_code == 404 and web.get(preview).is_success
 
@@ -487,12 +487,12 @@ def test_branch_switch_and_reset_preserve_only_the_other_tasks_attachment(monkey
     first = switch("first")
     row = work_image(web, repo)
     url = row["items"][0]["preview"]
-    assert web.post("/api/work/say", json={"path": str(repo), "attachments": [row["id"]]}).is_success
+    assert web.post("/api/work/say", json={"model": "claude:default", "path": str(repo), "attachments": [row["id"]]}).is_success
     sent = files.work_sent_dir(repo, repo)
     assert sent in files.shared(first, repo)[0]
     assert files.work_key(repo, first) != files.work_key(repo, {**first, "history": [{"ts": 0}]})
     second = switch("second")
-    assert sent not in work.session(repo, "", "").read_roots
+    assert sent not in work.session(repo, "claude:default", "").read_roots
     assert files.shared(second, repo) == ((), "")
     assert sent in files.shared(first, repo)[0]
     other = work_image(web, repo)
@@ -511,13 +511,13 @@ def test_queued_upload_is_private_until_admission(monkeypatch, cancel):
     repo, web = query.current_repo(), client()
     path = str(repo)
     monkeypatch.setattr(work, "ChatSession", Agent)
-    run = work.Run(work.session(repo, "", ""))
+    run = work.Run(work.session(repo, "claude:default", ""))
     run.chat.stop = lambda halt: run.finish()
     work._runs[path] = run
     row = work_image(web, repo)
     url = row["items"][0]["preview"]
     turn = {"path": path, "turn": run.turn}
-    assert web.post("/api/work/queue", json={**turn, "attachments": [row["id"]]}).is_success
+    assert web.post("/api/work/queue", json={"model": "claude:default", **turn, "attachments": [row["id"]]}).is_success
     root = files.work_home(repo, repo)
     assert (root / "queued" / row["id"]).is_dir() and web.get(url).is_success
     assert not list((root / "sent").iterdir())
@@ -545,7 +545,7 @@ def reject(path, run):
 def test_rejected_upload_stays_staged_for_retry(monkeypatch):
     repo, web = query.current_repo(), client()
     row = work_image(web, repo)
-    body = {"path": str(repo), "attachments": [row["id"]]}
+    body = {"model": "claude:default", "path": str(repo), "attachments": [row["id"]]}
     root = files.work_home(repo, repo)
     with monkeypatch.context() as denied:
         denied.setattr(work, "ADMITS", [reject])

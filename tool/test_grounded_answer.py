@@ -1158,7 +1158,7 @@ def active(tmp_path, isolated, monkeypatch):
     judge = Judge()
     monkeypatch.setattr(decision, "evaluate", lambda cfg, state, questions, trace, budget=None, stage="":
                         judge(state, questions, trace, budget, stage))
-    with patch.object(chat_channels, "LOCAL", {}), patch.object(chat, "LOGS", tmp_path / "chat"), \
+    with patch.object(chat_channels, "LOCAL", {"model": "claude:default"}), patch.object(chat, "LOGS", tmp_path / "chat"), \
          patch.object(chat, "_project", None), patch.object(chat, "_config", {}), \
          patch.object(chat, "_sessions", {}), patch.object(chat, "_busy", {}), \
          patch.object(chat, "hits_for", return_value=[]), patch.object(specs, "SPECS", tmp_path / "specs"):

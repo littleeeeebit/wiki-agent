@@ -42,7 +42,7 @@ from common import settings as settings_file
 from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_research, oneshot_spec, oneshot_stuck, oneshot_switch, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
 from .runtime import server_owner
 from . import onboarding
-from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, ui_improve, verify_main
+from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, repo_tools, ui_improve, verify_main
 from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_steps, ui_variants  # noqa: F401 — register routes
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
@@ -543,8 +543,6 @@ def wiki_graph(repo: str = "") -> dict:
     """
 
     import graph
-    import repo_graph
-    import repo_lint
 
     path = channels.repo_for(repo) if repo else ROOT
     if path is None:
@@ -558,8 +556,8 @@ def wiki_graph(repo: str = "") -> dict:
         # Only the hub's own rules: another repository's knowledge pages do
         # not apply here, and this one's are the other layer.
         hub = graph.build(graph.load_pages(), [path])
-    mine = repo_graph.picture(path)
-    findings = repo_lint.check(path)
+    mine = repo_tools.picture(path)
+    findings = repo_tools.repo_lint(path)
     return {
         "repo": path.name,
         "hub": path == ROOT,

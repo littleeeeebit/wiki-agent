@@ -128,7 +128,7 @@ def test_queue_cancel_and_session_permissions_invalidate_state(tmp_path):
     with patch.object(work, "feed", feed), patch.object(work, "_queued", {}), \
          patch.object(work, "_sessions", {path: chat}), patch.object(work, "_runs", {path: run}), \
          patch.object(work, "ours", return_value=tmp_path), patch.object(work, "current_repo", return_value=tmp_path):
-        work.queue(work.Queued(path=path, turn=run.turn, text="private queued instruction"))
+        work.queue(work.Queued(model="claude:default", path=path, turn=run.turn, text="private queued instruction"))
         work.unqueue(work.Where(path=path))
         work.answer(work.Answer(path=path, session_id=chat.id, id="permission", allow=True, scope="session"))
         work.forget_rules(work.Rules(path=path, session_id=chat.id))

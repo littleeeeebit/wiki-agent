@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from common import errorlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import JSONResponse
 
 from . import channels, release, release_package, release_publish, release_rehearsal, release_repair, runtime
@@ -64,6 +64,17 @@ def _repo(name: str) -> Path:
     return repo
 
 
+def _choices(listed, taken, prior, first, kinds):
+    shapes = [release_publish._shape(r) for r in listed]
+    versions, refused = {}, {}
+    for bump in release.BUMPS if prior else (None,):
+        try:
+            versions[bump or "first"] = release.version(shapes, taken, bump, first, kinds)
+        except ValueError as exc:
+            refused[bump or "first"] = str(exc)
+    return versions, refused
+
+
 def card(repo: Path) -> dict:
     """What the card shows for `repo`, read from origin's `main` and the repository's GitHub Releases. A choice
     whose version Android cannot carry is shown with why, beside the choices that remain."""
@@ -83,14 +94,14 @@ def card(repo: Path) -> dict:
     slug = gh.slug(name)
     listed = gh.releases(slug)
     prior = release_publish.latest(listed)
+    since = None
     if prior:
         try:
             since = gh.tag(slug, prior["tag_name"])
         except gh.Failed as exc:
             if not exc.transient:
                 raise
-            # Only the optional commit count depends on this lookup. Version checks still require gh.tags.
-            since = None
+            # The count and draft history may be unavailable. Version checks still require gh.tags.
         count = ahead(repo, since, sha) if since else None   # a listed release whose tag is gone: unknown
     else:
         count = ahead(repo, None, sha)
@@ -105,24 +116,22 @@ def card(repo: Path) -> dict:
         return {**info, "unconfigured": True}
 
     taken = gh.tags(slug)
+    kinds = release_package.PLATFORMS["both"] if "package" in cfg else cfg
+    versions, refused = _choices(listed, taken, prior, first, kinds)
+    info.update(versions=versions, refused=refused)
     if "package" in cfg:
-        info["package"] = first
-        info["unavailable"] = release_package.unavailable(first, prior, taken)
-        last = attempts[-1] if attempts else {}
-        if (last.get("state") == "prepared" and last["sha"] == sha and last["repo"] == str(repo)
-                and not info["unavailable"]):
-            info["candidate"] = {"id": last["id"], "platform": last["platform"], "notes": last["notes"],
-                                 "folder": str(release.place(repo, last["id"])),
-                                 "files": [{k: m[k] for k in ("name", "size", "sha256")} for m in last["manifest"]]}
-        return info
-    shapes = [release_publish._shape(r) for r in listed]
-    versions, refused = {}, {}
-    for bump in release.BUMPS if prior else (None,):
+        base = since or (prior and prior["tag_name"])
         try:
-            versions[bump or "first"] = release.version(shapes, taken, bump, first, cfg)
-        except ValueError as exc:
-            refused[bump or "first"] = str(exc)
-    return {**info, "versions": versions, "refused": refused, "kinds": [k for k in release.KINDS if k in cfg],
+            drafts = release_package.drafts(repo, sha, base, versions.values(), cfg["package"])
+        except ValueError:
+            if detection["status"] == "partial_drift":
+                return {**info, "unconfigured": True}
+            raise
+        info.update(package=True, notes_draft=next(iter(drafts.values()), ""), notes_by_version=drafts)
+        if attempts:
+            _candidate(info, attempts[-1], repo, prior, taken)
+        return info
+    return {**info, "kinds": [k for k in release.KINDS if k in cfg],
             "first_apk": "android" in cfg and release_publish.latest(listed, release_publish.APK) is None}
 
 
@@ -136,6 +145,15 @@ def public(text: str | None) -> str | None:
     text = re.sub(r"(?i)\b(basic|bearer|token)\s+[A-Za-z0-9+/=._-]{6,}", r"\1 [redacted]", text)
     return re.sub(r"(?i)((?:^|[^\w.-])[\w.-]*(?:token|jwt|sig|signature|secret|password|key|credential|auth)[\w.-]*=)[^&\s]+",
                   r"\1[redacted]", text)
+
+
+def _candidate(info, last, repo, prior, taken):
+    if (last.get("state") == "prepared" and last["sha"] == info["sha"] and last["repo"] == str(repo)
+            and last["version"] in info["versions"].values() and not release_package.unavailable(last["version"], prior, taken)):
+        info["candidate"] = {"id": last["id"], "version": last["version"],
+                             "platform": last["platform"], "notes": last["notes"],
+                             "folder": str(release.place(repo, last["id"])),
+                             "files": [{k: m[k] for k in ("name", "size", "sha256")} for m in last["manifest"]]}
 
 
 def public_task(task):
@@ -395,17 +413,37 @@ def _begin(name: str, repo: Path, version: str, work, *, preparing: bool = False
 
 
 @router.post("/api/release/{name}/prepare")
-def prepare(name: str, version: str, remote: str, sha: str, platform: str) -> dict:
+def prepare(name: str, version: str, remote: str, sha: str, platform: str, bump: str = "",
+            notes: str | None = Body(default=None, embed=True)) -> dict:
     repo = _repo(name)
+    if bump and bump not in release.BUMPS:
+        raise HTTPException(400, f"{bump} 는 고를 수 있는 버전 올림이 아니다")
     if platform not in release_package.PLATFORMS:
         raise HTTPException(400, "배포 대상을 선택하세요.")
+    if task := release_setup.active(name):
+        return {"setup_task": public_task(task), "handoff": "release-setup", "press": pressed(name)}
+    try:
+        if release.remote(repo) != remote:
+            raise ValueError("저장소가 바뀌었습니다. 카드를 다시 열어 주세요.")
+        if re.fullmatch(r"[0-9a-f]{40}", sha):
+            try:
+                status = release_detect.detect(repo, sha)["status"]
+            except ValueError as exc:
+                if not str(exc).startswith("git ls-tree") or not release.ran(
+                        ["git", "cat-file", "-e", sha], 120, cwd=repo).returncode:
+                    raise
+                status = None  # Recheck after prepare fetches and pins the missing commit.
+            if status in release_detect.NEEDS_SETUP:
+                return {**configure(name, sha), "handoff": "release-setup", "press": pressed(name)}
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, public(str(exc))) from exc
 
     def progress(stage: str):
         with _lock:
             _presses[name].update(stage=stage, platform=platform, rev=_rev(name))
 
     return _begin(name, repo, version, lambda halt: release_package.prepare(
-        repo, remote, sha, version, platform, halt, progress=progress), preparing=True)
+        repo, remote, sha, version, platform, halt, bump=bump or None, notes=notes, progress=progress), preparing=True)
 
 
 @router.post("/api/release/{name}/approve")

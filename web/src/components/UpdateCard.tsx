@@ -8,7 +8,7 @@ import { Btn } from '@/components/Modal'
 import { openPreferences } from '@/lib/desktop'
 
 /** `origin/main` against the build this server loaded (`tool/main/update.py`). */
-type UpdateState = { state: 'current' | 'verifying' | 'unknown' | 'available' | 'ready'; running?: string; remote?: string
+type UpdateState = { backend_changed?: boolean; state: 'current' | 'verifying' | 'unknown' | 'available' | 'ready'; running?: string; remote?: string
   target?: string; on_disk?: boolean; stale?: boolean; waiting_for_main?: number
   behind?: number; commits?: { sha: string; subject: string; at: string }[]; blocked?: string; error?: string; later?: string; packaged?: boolean
   /** The maintenance app: `remote` is the `main` commit the main app last started on, not origin/main's tip. */
@@ -51,7 +51,28 @@ export function UpdateCard() {
   }, [busy])
   if (data?.packaged) return WINDOW ? <InstalledUpdateCard /> : null
   if (!data) return null
+  const warning = data.backend_changed && <p role="status" className="font-semibold text-wait">백엔드 코드 변경됨 · 재시작 필요</p>
+  // The shell runs the launcher once the server is down (`restart` in main.rs).
+  const restart = async () => {
+    if (!await leave()) return
+    setBusy(true)
+    try {
+      await invoke('restart')
+    } catch (err) {
+      setBusy(false)
+      setError(String(err instanceof Error ? err.message : err))
+    }
+  }
+  const restartAction = WINDOW
+    ? <Btn tone="primary" disabled={busy} onClick={() => void restart()}>{busy ? '다시 시작하는 중…' : '다시 시작'}</Btn>
+    : <p>창을 닫고 <code className="font-mono text-[12px]">{RESTART}</code> 로 다시 여세요.</p>
+  const restartNotice = data.backend_changed && <>
+    {warning}
+    {restartAction}
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+  </>
   if (data.stale) return <section aria-label="업데이트" className="shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">
+    {restartNotice}
     <p role="status">업데이트 확인 실패{data.behind != null && ` · 마지막 확인 기준 ${data.behind}개 커밋`}</p>
     <Btn disabled={busy} onClick={async () => {
       setBusy(true)
@@ -59,7 +80,10 @@ export function UpdateCard() {
       finally { setBusy(false) }
     }}>다시 확인</Btn>
   </section>
-  if ((data.state !== 'available' && data.state !== 'ready') || (data.state === 'available' && data.later === data.remote)) return null
+  if (data.state !== 'available' && data.state !== 'ready') return restartNotice
+    ? <section aria-label="업데이트" className="shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">{restartNotice}</section>
+    : null
+  if (data.state === 'available' && !data.backend_changed && data.later === data.remote) return null
   const ready = data.state === 'ready'
   const count = data.behind == null ? '업데이트' : `${data.behind}개 커밋`
   const summary = `${count} ${ready ? '준비됨 · 다시 시작' : data.on_disk ? '적용 준비 필요' : '업데이트 가능'}`
@@ -75,19 +99,9 @@ export function UpdateCard() {
       setBusy(false)
     }
   }
-  // The shell runs the launcher once the server is down (`restart` in main.rs).
-  const restart = async () => {
-    if (!await leave()) return
-    setBusy(true)
-    try {
-      await invoke('restart')
-    } catch (err) {
-      setBusy(false)
-      setError(String(err instanceof Error ? err.message : err))
-    }
-  }
   return <div aria-label="업데이트" className="shrink-0 border-t border-sidebar-border p-3 text-[12.5px] leading-relaxed">
-    <details>
+    {warning}
+    <details open={data.backend_changed || undefined}>
       <summary className="cursor-pointer font-heading text-[11px] font-semibold text-st-ready">
         <span className="rail-expanded max-[1280px]:hidden">{summary}</span>
         <span className="rail-folded min-[1280px]:hidden">업데이트</span>
@@ -97,17 +111,15 @@ export function UpdateCard() {
         <p className="text-muted-foreground">실행 중 <code>{data.running}</code> → 적용 목표 <code>{data.target ?? data.remote}</code>
           {' '}({data.follows_main ? '메인 앱이 실행한 main' : data.target && data.target !== data.remote ? '현재 체크아웃' : 'origin/main'})</p>
         {!!data.waiting_for_main && <p>이후 {data.waiting_for_main}개 커밋은 메인 앱이 해당 버전으로 시작하면 받을 수 있습니다.</p>}
-        {ready ? WINDOW ? <>
-          <Btn tone="primary" disabled={busy} onClick={() => void restart()}>{busy ? '다시 시작하는 중…' : '다시 시작'}</Btn>
-        </> : <p>창을 닫고 <code className="font-mono text-[12px]">{RESTART}</code> 로 다시 여세요.</p> : <>
+        {ready ? restartAction : <>
           <ul className="max-h-40 space-y-1 overflow-y-auto">
             {data.commits?.map((c) => <li key={c.sha} className="flex gap-2"><span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">{c.sha}</span><span className="min-w-0">{c.subject}</span></li>)}
           </ul>
           {data.blocked && <p role="status" className="text-wait">{data.blocked}</p>}
           <div className="flex gap-2">
             <Btn tone="primary" disabled={busy || !!data.blocked} onClick={() => void update()}>{busy ? '받는 중…' : '업데이트'}</Btn>
-            <Btn tone="ghost" disabled={busy} onClick={() => void putLater(data.remote ?? '').then(setData, (err) =>
-              setError(String(err instanceof Error ? err.message : err)))}>나중에</Btn>
+            {!data.backend_changed && <Btn tone="ghost" disabled={busy} onClick={() => void putLater(data.remote ?? '').then(setData, (err) =>
+              setError(String(err instanceof Error ? err.message : err)))}>나중에</Btn>}
           </div>
         </>}
         {(error || data.error) && <p role="alert" className="text-destructive">{error || data.error}</p>}

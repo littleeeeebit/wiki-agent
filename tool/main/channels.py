@@ -24,10 +24,9 @@ WORKSPACE = (WIKI / Path(LOCAL.get("workspace", str(Path.home()) if PACKAGED els
 # The maintenance clone (`tool/maintenance_app.py`): wiki-agent alone, each task in a linked worktree.
 MAINTENANCE = (WIKI / "maintenance.json").is_file()
 
-# What the CLI accepts by name in `--model`. An empty value means the flag is
-# not passed at all, which leaves the CLI on its own default model.
+# Only the explicit Claude default omits --model.
 MODELS = [
-    {"id": "", "label": "Claude 기본", "note": "Claude CLI 가 정한 것"},
+    {"id": deepseek.CLAUDE_DEFAULT, "label": "Claude 기본", "note": "Claude CLI 가 정한 것"},
     {"id": "opus", "label": "Opus", "note": "제일 세다. 제일 느리다"},
     {"id": "sonnet", "label": "Sonnet", "note": "보통 이거면 된다"},
     {"id": "haiku", "label": "Haiku", "note": "짧은 확인용"},
@@ -37,7 +36,7 @@ MODELS = [
 
 # What a hand-typed Claude model name may look like: `opus`, `claude-opus-5-5`,
 # `opus[1m]`. It reaches the CLI as one argument, never through a shell.
-CLAUDE_MODEL = re.compile(r"[a-z][a-z0-9.\-]{0,63}(\[1m\])?")
+CLAUDE_MODEL = re.compile(re.escape(deepseek.CLAUDE_DEFAULT) + r"|[a-z][a-z0-9.\-]{0,63}(\[1m\])?")
 
 # The five `--effort` takes. Further up thinks longer and costs more.
 EFFORTS = [
@@ -210,7 +209,7 @@ class Channel:
     label: str
     blurb: str
     preamble: str
-    model: str = ""     # the CLI's own default model
+    model: str = deepseek.CLAUDE_DEFAULT
     effort: str = ""    # the CLI's own default effort
 
 

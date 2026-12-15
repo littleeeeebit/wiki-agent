@@ -923,7 +923,7 @@ def test_a_person_declares_a_deleted_test_file_removed_whole(running, after):
     api = client()
     path, branch = Path(card["worktree"]), card["branch"]
     if after == "talked":
-        parse(api.post("/api/work/say", json={"path": str(path), "text": "왜 막혔나"}).text)
+        parse(api.post("/api/work/say", json={"model": "claude:default", "path": str(path), "text": "왜 막혔나"}).text)
     if after == "committed":
         _git(path, "commit", "--allow-empty", "-qm", "later")
     if after in ("committed", "stopped"):
@@ -1294,7 +1294,7 @@ def test_a_clone_without_origin_head_asks_github_and_a_rerun_keeps_no_old_verdic
     path = started(client(), run["specs"][0])
     card = specs.load("proj", run["specs"][0])
     assert "가리지 못해" in card["fault"] and card["refactor_check"]["unparsed"], "the command ran and failed"
-    parse(client().post("/api/work/say", json={"path": path, "text": "again"}).text)
+    parse(client().post("/api/work/say", json={"model": "claude:default", "path": path, "text": "again"}).text)
     settled_task(path)
     card = until(lambda: (c := specs.load("proj", run["specs"][0]))["state"].startswith("PR #") and c)   # the first fault stays
     assert card["state"] == "PR #7", card["fault"]
@@ -1329,7 +1329,7 @@ def test_a_persons_turn_runs_a_final_that_failed_outside_the_code_once_more(runn
     card = specs.load("proj", run["specs"][0])
     assert card["fault"] and not card["state"].startswith("PR #"), "the slowed final failed"
     head = card["validation"]["final"]["head"]
-    parse(client().post("/api/work/say", json={"path": path, "text": "again"}).text)
+    parse(client().post("/api/work/say", json={"model": "claude:default", "path": path, "text": "again"}).text)
     settled_task(path)
     card = until(lambda: (c := specs.load("proj", run["specs"][0]))["state"].startswith("PR #") and c)
     assert card["validation"]["final"]["ok"] and card["validation"]["final"]["head"] == head, card["fault"]

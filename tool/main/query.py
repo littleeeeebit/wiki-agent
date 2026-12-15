@@ -147,21 +147,20 @@ def config(cid: str, name: str | None = None) -> dict:
 
 
 def picked(name: str, cid: str, pick: dict | None = None) -> dict:
-    """The model and effort focus `cid` of project `name` runs on when nothing pins it: the pick saved there
-    (or `pick`, one already read), else the machine's or the CLI's default. A saved Codex model the list no
-    longer has is dropped; a list that cannot be read raises 503, so the next read asks again."""
-
+    """Resolve a focus pick, dropping delisted Codex models but surfacing lookup failures."""
     channel = channels.get(cid)
-    default = channels.LOCAL.get("model", channel.model)
+    from . import onboarding
+    default = (channels.LOCAL.get("model") or "").strip()
+    if not default and "claude" in onboarding.selected_safe():
+        default = channel.model
     pick = (chosen(name).get(cid) or {}) if pick is None else pick
-    model, effort = pick.get("model", default), pick.get("effort", channel.effort)
+    model, effort = (pick.get("model") or "").strip() or default, pick.get("effort", channel.effort)
     if model.startswith("agy:"):
-        from . import onboarding
         available = channels.agy_models() if onboarding.agy_selected() else []
         ids = [m["id"] for m in available]
         if model in ids:
             return {"model": model, "effort": ""}
-        model = default if not default.startswith("agy:") or default in ids else (ids[0] if ids else channel.model)
+        model = default if not default.startswith("agy:") or default in ids else (ids[0] if ids else "")
         effort = "" if model.startswith("agy:") else channel.effort
     if model.startswith("codex:"):
         try:
@@ -180,9 +179,7 @@ def picked(name: str, cid: str, pick: dict | None = None) -> dict:
 
 
 def chosen(name: str, cid: str = "", pick: dict | None = None) -> dict:
-    """The model and effort each focus of project `name` was last set to, by focus; given `pick`, it is
-    written for `cid` first. Kept only in memory, every restart put the conversation back on the default
-    model, and a spec it wrote then came from a model nobody picked."""
+    """Read the project's choices, atomically updating one first if supplied."""
     file = LOGS / "focus-model" / f"{name}.json"
     try:
         saved = json.loads(file.read_text(encoding="utf-8"))
@@ -501,6 +498,8 @@ def requested(model: str, effort: str) -> dict:
     """A model and effort a request sets, checked: 400 for one that cannot run, 503 when the Codex list
     cannot be read."""
 
+    if not model.strip():
+        raise HTTPException(400, "모델을 먼저 선택하세요")
     if channels.checked_agy(model, effort):
         return {"model": model, "effort": effort}
     models = channels.MODELS
@@ -848,6 +847,8 @@ def say(cid: str, body: Say) -> StreamingResponse:
     # Resolve settings before taking the hold so an unavailable model cannot strand a focus.
     with _lock:
         cfg = dict(config(cid))
+        if not cfg["model"]:
+            raise HTTPException(400, "대화 모델을 먼저 선택하세요")
         release = hold(_busy, _lock, session_key(cid), "이 초점의 답변을 생성하고 있습니다")
     try:
         repo = current_repo()

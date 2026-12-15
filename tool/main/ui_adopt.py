@@ -25,7 +25,7 @@ from pydantic import BaseModel
 import improvement
 from common import is_junction
 
-from . import refactor, release_repair, specs, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions
+from . import refactor, release_repair, specs, ui_actions, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions, work
 from .query import current_repo
 
 LAND = ("Land the `[화면 개선]` candidate {id} ({preset}) for {named}. Its change is "
@@ -98,20 +98,26 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
     kept_file = ui_improve.folder_of(repo.name, run["id"]) / "kept.json"
     baseline = json.loads(kept_file.read_text(encoding="utf-8")) if kept_file.is_file() else {}
     kept = {s["name"]: baseline[s["name"]].get(str(ui_improve.KEPT_AT), {}) for s in screens if s["name"] in baseline}
-    contract = ui_candidates.held_each(kept, run, screens)
+    marks = run["candidates"].get("marks")
+    contract = ui_actions.adopted_contract_text(screens, marks) if marks is not None else ui_candidates.held_each(kept, run, screens)
     block = landing_block(run, item)
     block["goal"] = (f"Port the approved [화면 개선] HTML mockup design for {named(screens)} into the actual "
-                          "frontend source, faithfully matching the 1920×1080 PC and 375×812 phone responsive layouts. "
-                          "Read the finalized HTML files and screenshots: " + ", ".join(artifacts) + ". "
-                          "Preserve real data, state, API wiring, routes, data-testid attributes, test-queried "
-                          "selectors, terms and consent text/links. Keep required actions visible and hide actions "
-                          "reachable through interactive openers. Follow the approved action contract in decisions. "
-                          "Run the repository gate and open the pull request.")
+                     "frontend source, faithfully matching the 1920×1080 PC and 375×812 phone responsive layouts. "
+                     "Read the finalized HTML files and screenshots: " + ", ".join(artifacts) + ". "
+                     "Step 1. Keep the old screens as a reference while wiring the approved tokens, shell and layout "
+                     "into real components and existing stylesheets. Map routes, real data, state, API wiring, event "
+                     "handlers, permission guards, data-testid, test-queried selectors and terms and consent text/links. "
+                     "Follow the approved action contract in decisions. "
+                     "Step 2. Verify every target route transition and interaction in the new UI at 1920×1080 and "
+                     "375×812 and run relevant tests. "
+                     "Step 3. Only after verification, delete replaced markup, obsolete layout branches, unused CSS "
+                     "and temporary display: none overrides. Recheck routes and interactions at both widths, rerun "
+                     "build and tests, run the repository gate and open the pull request.")
     block["out"] = ["Backend data models and API contracts, unless a pure UI markup/style change requires minor prop wiring",
-                         "Hardcoding static mockup sample strings in place of live state/API data, or committing files from raw/ui/runs into git",
-                         "Another open-ended redesign: match the approved HTML mockup faithfully"]
-    block["decisions"].append({"what": "Use design-system.json to port #ui-design-tokens to one shared theme and "
-                                      "#ui-shell-styles and data-ui-shell to shared layout components across screens.",
+                    "Hardcoding static mockup sample strings in place of live state/API data, or committing files from raw/ui/runs into git",
+                    "Changes to other screens or modes, and skin or override sheets that hide old UI with display: none"]
+    block["decisions"].append({"what": "Use design-system.json to integrate #ui-design-tokens directly into the existing shared theme and "
+                                      "replace shared shell and layout components in place using #ui-shell-styles and data-ui-shell.",
                                "why": "Preserve the approved system. Remaining consistency issues: " +
                                       json.dumps((item.get("consistency") or {}).get("issues", []), ensure_ascii=False)})
     if contract.strip():
@@ -156,9 +162,10 @@ class Back(BaseModel):
 
 
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/adopt")
-def adopt(rid: str, cid: int) -> dict:
+def adopt(rid: str, cid: int, body: specs.Start = specs.Start()) -> dict:
     """The candidate as an ordinary task, started now; its branch goes, the task's holds its commits."""
 
+    cell = work.checked_cell(body.model_dump())
     repo = current_repo()
     run, item = owned(repo, rid, cid)
     if item.get("variants"):
@@ -180,10 +187,10 @@ def adopt(rid: str, cid: int) -> dict:
                 tip = next((out.stdout.strip() for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}")
                             if not (out := specs.sh(["git", "rev-parse", "--verify", "--quiet", ref], repo, 30)).returncode), run["base"])
                 sid = release_repair.pinned(repo, name, tip, landing_mockup(repo, run, item, artifacts), source,
-                                            branch, start_head=tip)
+                                            branch, cell=cell, start_head=tip)
             else:
                 sid = release_repair.pinned(repo, name, item["commit"], landing(repo, run, item), source,
-                                            branch, start_head=run["base"])
+                                            branch, cell=cell, start_head=run["base"])
         except release_repair.Started as exc:   # the task is there, waiting in its worktree for the person
             sid, fault = exc.task, str(exc)
         except ValueError as exc:
@@ -196,6 +203,7 @@ def adopt(rid: str, cid: int) -> dict:
     ui_sessions.invalidate(repo.name, rid, cid)
     if fault:
         raise HTTPException(502, f"작업 `{sid}` 은 만들었지만 첫 턴을 시작하지 못했다: {fault}")
+    work.remember_model(repo, cell)
     return run
 
 
@@ -313,9 +321,10 @@ ui_improve.PHASES.update(rebase=rebased)
 
 
 @ui_improve.router.post("/api/ui/runs/{rid}/revert")
-def revert(rid: str) -> dict:
+def revert(rid: str, body: specs.Start = specs.Start()) -> dict:
     """The merged adoption's revert, as an ordinary task at a commit that reverts it on the latest base branch."""
 
+    cell = work.checked_cell(body.model_dump())
     repo = current_repo()
     run = ui_improve.mine(repo, rid)
     adopted = (run.get("candidates") or {}).get("adopted") or {}
@@ -336,7 +345,7 @@ def revert(rid: str) -> dict:
         sid = release_repair.pinned(
             repo, f"revert-{spec['id']}", tip, lambda gate: specs.fields(repo, block, gate),
             {"focus": "ui", "run": rid, "revert": spec["id"], "screen": screens[0]["path"],
-             "screens": [s["path"] for s in screens], "plan": None}, base,
+             "screens": [s["path"] for s in screens], "plan": None}, base, cell=cell,
             prepare=lambda path: refactor.git(path, "revert", "--no-edit", *(["-m", "1"] if len(parents) > 1 else []),
                                               commit))
         fault = ""
@@ -350,4 +359,5 @@ def revert(rid: str) -> dict:
                                                             "adopted": {**adopted, "revert": sid}})
     if fault:
         raise HTTPException(502, f"되돌림 작업 `{sid}` 은 만들었지만 첫 턴을 시작하지 못했다: {fault}")
+    work.remember_model(repo, cell)
     return run

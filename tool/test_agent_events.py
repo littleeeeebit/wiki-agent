@@ -519,7 +519,7 @@ def test_completed_progress_is_separate_from_the_final_answer(tree, provider):
             'print(json.dumps({"type": "result"',
             'print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", '
             '"text": "First progress.\\nSecond line."}]}}), flush=True)\nprint(json.dumps({"type": "result"')
-    _, events = run(ChatSession(tree, model="codex:m" if provider.startswith("codex") else "", write=True, bypass=True), fixture, tree)
+    _, events = run(ChatSession(tree, model="codex:m" if provider.startswith("codex") else "claude:default", write=True, bypass=True), fixture, tree)
     assert [e.text for e in events if e.kind == "progress"] == [text]
     assert events[-1].kind == "done" and events[-1].text == "ran"
 
@@ -669,7 +669,7 @@ def test_a_raw_capacity_refusal_from_either_cli_is_sent_again(tree, codex, monke
                    '"result": "FULL", "session_id": "cli-1"}), flush=True)\nsys.stdin.read()\n').replace("FULL", full)
         taken = CLAUDE_ANSWERS
     monkeypatch.setattr(chat_busy, "WAITS", (0,))
-    session = ChatSession(tree, model="codex:m" if codex else "", write=True, bypass=True)
+    session = ChatSession(tree, model="codex:m" if codex else "claude:default", write=True, bypass=True)
     spawn, processes = _two_turns(refused, taken)
     try:
         with patch.object(chat_session.subprocess, "Popen", spawn), \

@@ -55,7 +55,7 @@ function PlanForm({ repo, active, options, onClose, onStarted, onPending }: Plan
 
   const limits = { seconds: Number(minutes) * 60, calls: Number(calls), tokens: Number(tokens) }
   const positive = Object.values(limits).every((v) => Number.isFinite(v) && v > 0)
-  const ready = goal.trim() !== '' && positive && !working
+  const ready = goal.trim() !== '' && positive && !working && Object.values(roles).every((role) => role.model)
 
   const submit = async () => {
     // A reopened form has the same request key but a new screen. Only the

@@ -133,6 +133,18 @@ def refolded(old: list[dict], new: list[dict], screen: dict) -> list[dict]:
     return [f for f in old if f["action"] not in ids] + new
 
 
+def adopted_contract_text(screens: list[dict], marks: dict[str, str]) -> str:
+    """Production actions use durable keys, never a framework's per-render IDs."""
+    lines = ["Keep data-testid, selectors used by tests or scripts, href routes and terms and consent links.",
+             "keep = visible at every width, hide = reachable through a working opener, drop = optional."]
+    for screen in screens:
+        for action in of(screen):
+            keys = [key for key in action["keys"] if not re.match(r"id:(?:base-ui-|radix-|:r|_r_)", key)]
+            suffix = f" — {', '.join(keys)}" if keys else ""
+            lines.append(f"[{screen['name']}] {action['do']} — {marks[str(action['id'])]}{suffix}")
+    return "\n".join(lines)
+
+
 def marked_text(screens: list[dict], marks: dict[str, str]) -> str:
     """What a builder is held to: the actions with their marks, and how to fold one."""
 

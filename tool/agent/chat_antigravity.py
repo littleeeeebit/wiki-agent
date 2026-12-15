@@ -13,7 +13,7 @@ import time
 
 from common.host import installed_agents
 from common.process import background_options
-from . import antigravity, chat_busy, deepseek, read_tools
+from . import antigravity, antigravity_worker, chat_busy, deepseek, read_tools
 from .chat_events import Event, _claude_hook, _hook, merged
 
 
@@ -26,13 +26,16 @@ def update_usage(used, usage):
 
 
 class AntigravitySession:
-    def _bind_antigravity(self, runtime: Path | None = None, *, check_wiring: bool = True) -> antigravity.Policy:
+    def _bind_antigravity(self, runtime: Path | None = None, *, check_wiring: bool = True,
+                          resume_id: str | None = None) -> antigravity.Policy:
         if check_wiring:
             antigravity.checked(self.repo)
         if self._agy_policy is not None:
             raise RuntimeError("Antigravity 프로세스 정책이 이미 있다")
+        prior = (antigravity_worker.restored_runtimes(resume_id, runtime.parent, self.repo.resolve())
+                 if runtime and resume_id else ())
         policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence,
-                                    bypass=self.bypass, web=self._web, runtime=runtime,
+                                    bypass=self.bypass, web=self._web, runtime=runtime, allowed_runtimes=prior,
                                     command_env=self._coding_env if self.write and not self.verification else self._env,
                                     results=self.results, read_roots=self.read_roots,
                                     local_reads=self.local_reads, hub_root=self.hub_root,
@@ -85,6 +88,13 @@ class AntigravitySession:
     def _agy_instructions(self, server: str = "") -> str:
         return "\n\n".join(p for p in (self._agy_boundary(server), self.system, self.asking) if p).strip()
 
+    def _open_launch_inputs(self, launch_inputs, *, check_wiring: bool, launch_instructions: str,
+                            effective_resume: str | None, resume_id: str | None, on_close):
+        if check_wiring and not launch_instructions and not effective_resume and resume_id is None and on_close is None:
+            return launch_inputs(self.repo)
+        return launch_inputs(self.repo, check_wiring=check_wiring, instructions=launch_instructions,
+                             resume_id=effective_resume, on_close=on_close)
+
     @contextmanager
     def _antigravity_worker(self, *, images=False, check_wiring: bool = True, instructions: str = "",
                             resume_id: str | None = None, on_close=None):
@@ -99,15 +109,12 @@ class AntigravitySession:
         effective_resume = self._resume if resume_id is None else (resume_id or None)
         launch_instructions = "" if instructions == "__managed__" else instructions
         with ExitStack() as stack:
-            if check_wiring and not launch_instructions and resume_id is None and on_close is None:
-                inputs = stack.enter_context(launch_inputs(self.repo))
-            else:
-                inputs = stack.enter_context(launch_inputs(
-                    self.repo, check_wiring=check_wiring, instructions=launch_instructions,
-                    resume_id=effective_resume, on_close=on_close))
+            inputs = stack.enter_context(self._open_launch_inputs(
+                launch_inputs, check_wiring=check_wiring, launch_instructions=launch_instructions,
+                effective_resume=effective_resume, resume_id=resume_id, on_close=on_close))
             leases, token, sid, job_name, job, binary, runtime, env, profile, guard = inputs
             with self._halting:
-                policy = self._bind_antigravity(runtime, check_wiring=check_wiring)
+                policy = self._bind_antigravity(runtime, check_wiring=check_wiring, resume_id=effective_resume)
                 stop = self._agy_stop = threading.Event()
                 self._agy_runtime = runtime
 
@@ -181,11 +188,13 @@ class AntigravitySession:
         # Managed workers have their own mandatory hooks. Check an explicit project installation for drift too.
         check_wiring = (self.repo / antigravity.FILE).exists() or "agy" in (installed_agents(self.repo) or [])
         instructions = "__managed__"
-        saved_id = [""]
+        saved_id = None
+        policy = None
 
         def persist(runtime: Path) -> None:
-            if saved_id[0] and not self.isolated:
-                save_conversation(runtime, saved_id[0])
+            if (saved_id and saved_id == self.session_id and not self.isolated
+                    and policy is not None and not policy.wiring_fault):
+                save_conversation(runtime, saved_id)
 
         resume = self._resume
         for attempt in range(2):
@@ -204,7 +213,7 @@ class AntigravitySession:
             except BaseException:
                 stack.close()
                 raise
-            saved_id[0] = session.id
+            saved_id, policy = session.id, self._agy_policy
             with self._halting:
                 self._agy_stack = stack
                 self._agy_session = session
@@ -237,6 +246,7 @@ class AntigravitySession:
         from .antigravity_worker import save_conversation
 
         completed = False
+        policy = self._agy_policy
         try:
             if again and self._lost:
                 yield Event("context", f"Gemini 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
@@ -244,7 +254,6 @@ class AntigravitySession:
                 yield Event("error", "용량 초과로 끊긴 턴의 대화를 이어갈 수 없어 멈췄다 — 이미 한 변경을 확인하고 다시 보내라.")
                 return
             session = self._agy_session
-            policy = self._agy_policy
             if session is None or policy is None or not policy.bound:
                 self.close()
                 yield Event("error", "프로세스가 죽었다. 다시 보내면 새로 띄운다.")
@@ -332,28 +341,13 @@ class AntigravitySession:
                             yield ev["event"]
                         continue
                     if kind == "__agy_update__":
-                        update = ev.get("update") or {}
-                        u_kind = update.get("sessionUpdate")
-                        if u_kind == "agent_message_chunk":
-                            content = update.get("content") or {}
-                            if content.get("type") == "text" and content.get("text"):
-                                chunk = str(content["text"])
-                                current += chunk
-                                yield Event("delta", chunk)
-                        elif u_kind == "tool_call":
-                            if current.strip():
-                                yield Event("progress", current)
-                                current = ""
-                            title = str(update.get("title") or update.get("kind") or "tool")
-                            yield Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")})
-                        elif u_kind == "tool_call_update":
-                            if update.get("status") == "failed":
-                                detail = str(update.get("title") or "도구 실행 실패")
-                                yield Event("tool", detail[:200], {"tool": str(update.get("kind") or "tool"), "error": True})
-                        elif u_kind == "usage_update":
-                            u = update.get("usage") or update
-                            has_usage = update_usage(used, u) or has_usage
+                        current, has_usage, out = _agy_update_events(ev.get("update") or {}, current, used, has_usage)
+                        yield from out
                         continue
+                    if kind in ("__agy_error__", "__agy_done__") and policy.wiring_fault:
+                        self._reset_wiring_fault()
+                        yield Event("error", f"Gemini 관리 도구가 자체 검사기에 차단됐다 — {policy.wiring_fault}")
+                        return
                     if kind == "__agy_error__":
                         if self._turn_stopped(halt):
                             yield Event("error", "멈췄다.")
@@ -407,5 +401,37 @@ class AntigravitySession:
                 turn_cancel.set()
                 runner.join(timeout=5)
         finally:
-            if not completed or self.isolated:
-                self.close()
+            self._finish_agy_turn(policy, completed)
+
+    def _finish_agy_turn(self, policy, completed: bool) -> None:
+        if policy and policy.wiring_fault:
+            self._reset_wiring_fault()
+            completed = False
+        if not completed or self.isolated:
+            self.close()
+
+    def _reset_wiring_fault(self) -> None:
+        self.session_id = self._resume = None
+
+
+def _agy_update_events(update: dict, current: str, used: dict, has_usage: bool) -> tuple[str, bool, list[Event]]:
+    u_kind = update.get("sessionUpdate")
+    out: list[Event] = []
+    if u_kind == "agent_message_chunk":
+        content = update.get("content") or {}
+        if content.get("type") == "text" and content.get("text"):
+            chunk = str(content["text"])
+            current += chunk
+            out.append(Event("delta", chunk))
+    elif u_kind == "tool_call":
+        if current.strip():
+            out.append(Event("progress", current))
+            current = ""
+        title = str(update.get("title") or update.get("kind") or "tool")
+        out.append(Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")}))
+    elif u_kind == "tool_call_update" and update.get("status") == "failed":
+        detail = str(update.get("title") or "도구 실행 실패")
+        out.append(Event("tool", detail[:200], {"tool": str(update.get("kind") or "tool"), "error": True}))
+    elif u_kind == "usage_update":
+        has_usage = update_usage(used, update.get("usage") or update) or has_usage
+    return current, has_usage, out

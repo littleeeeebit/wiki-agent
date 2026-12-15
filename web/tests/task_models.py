@@ -3,6 +3,7 @@
 import time
 
 from playwright.sync_api import expect
+from browser_fixture import fixture
 
 
 def check_task_models(page, base, spec):
@@ -19,7 +20,8 @@ def check_task_models(page, base, spec):
     rows = [{"path": "fixture-task", "name": "fixture-task", "branch": "fixture", "dirty": False,
              "primary": True, "merged": False, "live": False, "busy": False}]
     page.route("**/api/worktrees", lambda route: route.fulfill(json={"project": "fixture", "repo": "fixture", "rows": rows}))
-    page.route("**/api/specs", lambda route: route.fulfill(json={"project": "fixture", "specs": cards}))
+    listing = {"project": "fixture", "specs": cards}
+    page.route("**/api/specs", lambda route: route.fulfill(json=listing))
     page.route("**/api/log/next*", lambda route: route.fulfill(json=[
         {"role": "assistant", "text": "Synthetic specification",
          "blocks": [{"name": "spec", "id": card["id"]} for card in cards]}]))
@@ -63,6 +65,9 @@ def check_task_models(page, base, spec):
     # Nothing picked yet: the empty pane shows what [시작] would send, not a past turn's
     # model on the stale primary checkout, nor a selected PR's own model.
     page.get_by_role("navigation", name="초점", exact=True).get_by_role("button", name="다음 작업", exact=True).click()
+    expect(first).to_be_disabled()
+    pick("Claude 기본")
+    expect(page.get_by_label("시작 모델", exact=True).first).to_have_text("구현 Claude 기본")
     press(first)
     agent.get_by_text("Old turn", exact=True).wait_for()
     # A file edit shows what it takes out in red and what it puts in in green, as it streams.
@@ -93,7 +98,7 @@ def check_task_models(page, base, spec):
     press(last)
     press(page.get_by_role("button", name="브랜치 열기", exact=True))
     assert [(sid, body and body["model"]) for sid, body in started] == [
-        ("draft-task", ""), ("draft-refactor", "sonnet"), ("draft-task", "codex:fixture-fast"),
+        ("draft-task", "claude:default"), ("draft-refactor", "sonnet"), ("draft-task", "codex:fixture-fast"),
         ("draft-refactor", "sonnet"), ("draft-refactor", "sonnet"), ("existing-task", None)], started
     expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("sonnet")
     # The same open PR can be adopted again under the same ID after deletion.
@@ -119,12 +124,12 @@ def check_task_models(page, base, spec):
     expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("opus")
     assert resumes[0]["born"] == 1 and resumes[0]["cell"]["model"] == "codex:fixture-fast"
     agent.get_by_role("combobox").first.click()
-    page.get_by_role("option", name="기본", exact=True).click()
+    page.get_by_role("option", name="Claude 기본", exact=True).click()
     expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("Claude 기본")
     page.get_by_role("tab", name="리뷰", exact=True).click()
     with page.expect_response("**/api/specs/existing-task/resume"):
         page.get_by_role("button", name="계속", exact=True).click()
-    assert resumes[1]["born"] == 2 and resumes[1]["cell"]["model"] == ""
+    assert resumes[1]["born"] == 2 and resumes[1]["cell"]["model"] == "claude:default"
     # A quota stop on the researcher leaves the worker and reviewer alone.
     pending = []
     page.route("**/api/loop/settings", lambda route: pending.append(route))
@@ -162,6 +167,19 @@ def check_task_models(page, base, spec):
     assert resumes[2]["research_model"]["model"] == "codex:fixture-fast" and "cell" not in resumes[2]
     page.unroute("**/api/loop/settings")
     page.unroute("**/api/specs/existing-task/resume")
+    # A legacy cell cannot lock the toolbar or shadow the saved worker.
+    cards[2].update(cell={"model": "", "effort": ""}, refactor=cards[1]["refactor"], recovery=None,
+                    stopped={"reason": "게이트", "detail": ""})
+    listing["worker"] = {"model": "sonnet", "effort": ""}
+    channels = fixture("channels", "GET")
+    page.route("**/api/channels", lambda route: route.fulfill(json=[{**c, "model": ""} for c in channels]))
+    page.reload()
+    page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="existing-task").click()
+    expect(agent.get_by_label("선택한 작업 모델", exact=True)).to_have_text("sonnet")
+    expect(agent.get_by_role("combobox").first).to_be_enabled()
+    expect(agent.get_by_role("textbox", name="질문 또는 지시")).to_be_enabled()
+    expect(page.get_by_placeholder("대화 모델을 먼저 선택하세요")).to_be_disabled()
+    page.unroute("**/api/channels")
     page.unroute("**/api/specs/*/start")
     page.unroute("**/api/specs/*/checkout")
     page.unroute("**/api/work/log*")

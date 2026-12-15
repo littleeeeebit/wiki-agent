@@ -245,12 +245,17 @@ def owned(apps: Tree, port: int) -> bool | None:
     return apps.owns(found)
 
 
-def _ipv6_since(port, since):
+def _ipv6_only(port: int, ipv6_since: float | None, log) -> float | None:
     try:
         with socket.create_connection(("::1", port), timeout=0.5):
-            return since or time.monotonic()
+            ipv6_since = ipv6_since or time.monotonic()
     except OSError:
         return None
+    if ipv6_since and time.monotonic() - ipv6_since >= 3:
+        log.seek(0)
+        raise LaunchFailed("bind", f"[::1]:{port} 만 응답합니다. --host 127.0.0.1 을 지정하세요.\n"
+                           + excerpt(log.read())) from None
+    return ipv6_since
 
 
 @contextmanager
@@ -290,14 +295,8 @@ def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = 
                         if answer.status == 200 and proc.poll() is None:
                             break
                 except (urllib.error.URLError, OSError) as exc:
-                    if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError):
-                        ipv6_since = _ipv6_since(port, ipv6_since)
-                        if ipv6_since and time.monotonic() - ipv6_since >= 3:
-                            log.seek(0)
-                            raise LaunchFailed("bind", f"[::1]:{port} 만 응답합니다. --host 127.0.0.1 을 지정하세요.\n"
-                                               + excerpt(log.read())) from None
-                    else:
-                        ipv6_since = None
+                    ipv6_since = (_ipv6_only(port, ipv6_since, log)
+                                  if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError) else None)
                 else:
                     ipv6_since = None
             else:

@@ -182,9 +182,8 @@ def prefilled(kinds: list[str]) -> tuple[dict, set[str]]:
 # -- Model turns -----------------------------------------------------------------------
 
 def role_config(role: str = "", store: Store | None = None) -> dict:
-    """The model the run fixed at its start for `role`'s group; an empty model there is the role's own
-    default (the Review Loop settings for `review`, the CLI's for the rest). A run started before the
-    choice existed keeps the window's `next` model."""
+    """The model fixed for a group. Only optional roles inherit defaults.
+    Runs predating model selection keep the window's `next` model."""
     from .query import config
 
     models = (store.get().get("models") if store else None) or {}
@@ -1106,7 +1105,7 @@ def view(run: dict) -> dict:
 # -- HTTP ------------------------------------------------------------------------------------------
 
 class Role(BaseModel):
-    model: str = ""    # empty: the role's default, as `role_config` reads it
+    model: str = ""    # only optional roles can inherit a default
     effort: str = ""
 
 

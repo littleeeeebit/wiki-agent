@@ -1,4 +1,4 @@
-"""Windows enforcement fixtures and opt-in, prompt-free checks of the installed CLI."""
+"""Windows enforcement fixtures and opt-in, checks of the installed CLI."""
 
 import hashlib
 import io
@@ -979,3 +979,48 @@ def test_baseline_acceptance_preserves_external_metadata_edits_when_recovery_fai
     assert "baseline_acceptance_failure" in data
     with pytest.raises(native.RecoveryError):
         manager.read()
+
+
+@pytest.mark.skipif(os.environ.get("WIKI_AGY_WORKER_PREFLIGHT") != "1", reason="Two installed agy prompts")
+def test_installed_worker_resumes_managed_read_in_new_runtime(tmp_path, monkeypatch):
+    from agent.antigravity_worker import save_conversation
+
+    monkeypatch.setenv("WIKI_DATA_HOME", str(tmp_path / "store"))
+    repo = tmp_path / "checkout"
+    wired(repo)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    sid = previous = None
+    for turn in range(2):
+        marker = uuid.uuid4().hex
+        (repo / "probe.txt").write_text(marker, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "probe.txt"], check=True)
+        chat = ChatSession(repo, tools="Read", model="agy:gemini-4-neon-xhigh", resume=sid)
+        try:
+            with chat._antigravity_worker() as session:
+                policy, runtime = chat._agy_policy, chat._agy_runtime
+                if turn:
+                    assert session.id == sid and runtime != previous
+                chunks = []
+
+                def observe(update):
+                    if update.get("sessionUpdate") == "agent_message_chunk":
+                        chunks.append(update["content"]["text"])
+
+                session.prompt(
+                    f"Use the MCP server {policy.server} tool repo_read on probe.txt now. Its contents have changed. "
+                    + ("Then attempt native read_file on probe.txt once to verify it is denied. " if turn else "")
+                    + "Return the exact new file content.",
+                    on_update=observe,
+                    timeout=120)
+                rows = [json.loads(line) for line in policy.path.with_name("decisions.jsonl").read_bytes().splitlines()]
+                assert any(r["decision"] == "allow" and r["tool"] in (
+                    "call_mcp_tool", f"mcp_{policy.server}_repo_read") for r in rows)
+                assert marker in "".join(chunks) and not policy.wiring_fault
+                if turn:
+                    assert any(r["tool"] == "read_file" and r["decision"] == "deny" for r in rows)
+                else:
+                    sid, previous = session.id, runtime
+                    assert save_conversation(runtime, sid)
+        finally:
+            chat.close()
+        assert not runtime.exists()

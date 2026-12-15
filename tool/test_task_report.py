@@ -52,7 +52,7 @@ def test_a_second_turn_without_a_report_stops_with_the_reason_and_a_persons_turn
         Worker.replies = ["Here is what the helper does.", "unsent"]
         specs.update(repo.name, sid, fault=None)
         settled(str(repo))
-        assert web.post("/api/work/say", json={"path": str(repo), "text": "What does it do?"}).status_code == 200
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": str(repo), "text": "What does it do?"}).status_code == 200
         settled(str(repo))
         saved = specs.load(repo.name, sid)
         assert Worker.replies == ["unsent"] and not saved["fault"] and not saved["report_asked"]
@@ -62,7 +62,7 @@ def test_a_second_turn_without_a_report_stops_with_the_reason_and_a_persons_turn
 def test_a_queued_order_is_a_persons_turn(repo):
     # Review round 1: an instruction sent through the queue ran without the person mark and was chased.
     seen = []
-    with patch.dict(work._queued, {str(repo): work.Order(path=str(repo), text="Explain")}), \
+    with patch.dict(work._queued, {str(repo): work.Order(path=str(repo), text="Explain", model="claude:default")}), \
          patch.object(work, "ChatSession", Worker), \
          patch.object(work, "begin", side_effect=lambda path, chat, text, release, run, *, uploads=None: seen.append(run) or release()):
         work.dispatch(repo, work.Run(Worker(repo)))

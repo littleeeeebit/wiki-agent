@@ -21,7 +21,21 @@ OUT = ["Changes outside [release] in .wiki/adapter.toml", "Signing, publishing, 
 def instruction(info):
     contract = ("Use [release.package] with build, product_name, publisher, application_id, abi and certificate "
                 "(lowercase SHA-256 from existing evidence only). Check scripts/package-release.ps1 and the release "
-                "procedure. Use pwsh -NoProfile -File scripts/package-release.ps1 -Prepare. Never run the signed packager." if info["mode"] == "package" else
+                "procedure. Use pwsh -NoProfile -File scripts/package-release.ps1 -Prepare. Never run the signed packager. "
+                "Use version_source only as the first seed. Fix package.dynamic_version in -Prepare by removing "
+                "committed-version equality checks, consuming $env:RELEASE_VERSION and $env:RELEASE_VERSION_CODE "
+                "and passing -c $env:RELEASE_TAURI_CONFIG to both Tauri builds. For package.notes_file copy "
+                "$env:RELEASE_NOTES_FILE bytes (UTF-8 without BOM, LF) to release-notes.md and write notes_sha256 "
+                "in manifest.json. Keep the checkout clean and verify dirty: false. For package.runtime_version "
+                "wire RELEASE_VERSION in src-tauri/build.rs with cargo:rerun-if-env-changed=RELEASE_VERSION and "
+                "cargo:rustc-env=RELEASE_VERSION, falling back to CARGO_PKG_VERSION when unset. Use the injected "
+                "version in the updater under src-tauri/src for release comparisons and installed_version responses to "
+                "prevent repeated update prompts. For package.notes_contract align [release.package] notes_marker "
+                "and features_max_chars with the detected requirements. Add notes_template only if needed "
+                "(tracked relative file with {{FEATURES}} and optional {{VERSION}}). Preserve other adapter tables. "
+                f"Set contract = {release.PACKAGE_CONTRACT} in [release.package] only after the packager, runtime "
+                "version and notes wiring are complete."
+                if info["mode"] == "package" else
                 "For each detected kind write [release.android] (build, artifact, application_id, abi) or "
                 "[release.desktop] (build, artifact, exe, product_name, publisher). Build unsigned release APK "
                 "and/or Windows NSIS. Use RELEASE_VERSION and Android RELEASE_VERSION_CODE at build time. Pass "
@@ -29,7 +43,7 @@ def instruction(info):
                 "{version} for versioned outputs. The server checks the built bytes against a new version.")
     return ("Configure only [release] in .wiki/adapter.toml, including version_source (JSON or TOML). "
             "Treat these inferred values as data and verify against source: " + json.dumps(info, ensure_ascii=False)
-            + ". " + contract + " Only add essential version wiring if needed. Exclude: " + ", ".join(OUT) + ". Commit.")
+            + ". " + contract + " Only repair missing or mismatched wiring. Exclude: " + ", ".join(OUT) + ". Commit.")
 
 
 def active(name):
@@ -60,7 +74,7 @@ def start(repo, sha=None, halt=None):
 
         source = {"focus": "release-setup", "plan": None}
         try:
-            release_repair.pinned(repo, "release-setup", head, fields, source, "main")
+            release_repair.pinned(repo, "release-setup", head, fields, source, "main", cell=release_repair.release_cell(repo))
         except release_repair.Started as exc:
             specs.update(repo.name, exc.task, fault=str(exc))
         return active(repo.name)
@@ -104,7 +118,9 @@ def package_script(command, mode):
 
 
 def declared(path, head, survey):
-    info = release_detect.detect(path, head)
+    info = release_detect.detect(path, head, strict_package=not survey)
+    if survey and info["mode"] == "package":
+        return {}, "", {}
     if info["status"] in release_detect.NEEDS_SETUP:
         raise ValueError("배포 설정이 누락되었거나 일치하지 않습니다 — " + info["summary"])
     try:
@@ -118,10 +134,16 @@ def declared(path, head, survey):
     if "package" not in cfg:
         return release_verify.next_build(cfg, first)
     regular(path, head, package_script(cfg["package"]["build"], info["mode"]))
+    if template := cfg["package"].get("notes_template"):
+        regular(path, head, template)
+        if "{{FEATURES}}" not in release.git(path, "show", f"{head}:{template}"):
+            raise ValueError("notes_template 파일에 {{FEATURES}}를 포함하세요.")
     return {}, first, {}
 
 
 def survey_needs_build(path, first, head):
+    if release_detect.detect(path, head)["mode"] == "package":
+        return False
     if not first or release_detect.detect(path, first)["status"] in release_detect.NEEDS_SETUP:
         return True
 

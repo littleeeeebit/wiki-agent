@@ -129,7 +129,7 @@ def test_delete_running_task_stops_it_before_archiving(repo):
     Worker.replies = [wait_for_stop]
     with patch.object(work, "ChatSession", Worker):
         sid = made(repo, spec_block(slug="running"))[0]["id"]
-        response = web.post(f"/api/specs/{sid}/start", json={})
+        response = web.post(f"/api/specs/{sid}/start", json={"model": "claude:default"})
         assert response.status_code == 200 and running.wait(5)
         assert web.post(f"/api/specs/{sid}/delete").status_code == 200
         assert not specs.load(repo.name, sid) and str(repo) not in work._busy
@@ -154,7 +154,7 @@ def test_active_spec_revision_records_old_requirements_and_refreshes_agent(repo)
         assert saved["done"] == [PASS, "Check the edge case"]
         assert saved["revisions"][0]["goal"] == spec["goal"]
         assert saved["approved"] is None and saved["validation"] is None
-        chat = work.session(repo, "", "")
+        chat = work.session(repo, "claude:default", "")
         assert chat is not old_chat and not old_chat.alive
         assert '"rev": 2' in chat.system and "Handle the discovered edge case" in chat.system
         assert "Do not push" not in chat.system and "Pushing the task branch" in chat.system
@@ -163,7 +163,7 @@ def test_active_spec_revision_records_old_requirements_and_refreshes_agent(repo)
         Worker.replies = [SWEPT + "```done-report\n" + json.dumps([
             {"item": PASS, "pass": True}, {"item": "Check the edge case", "pass": True}]) + "\n```"]
         with patch.object(specs, "sh", Remote()):
-            assert web.post("/api/work/say", json={"path": str(repo), "text": "Finish the revised task"}).status_code == 200
+            assert web.post("/api/work/say", json={"model": "claude:default", "path": str(repo), "text": "Finish the revised task"}).status_code == 200
             until(lambda: specs.load(repo.name, sid).get("pr"))   # after the PR text's turn
         assert specs.load(repo.name, sid)["pr"]["number"] == 7
     work.close_all()
@@ -250,14 +250,14 @@ def test_spec_update_without_done_report_asks_for_one_then_stops_with_a_fault(re
         Worker.replies = ["```spec-update\n" + json.dumps({**change, "rev": 2}) + "\n```", "Still working"]
         specs.update(repo.name, sid, state="작업 중")
         settled(str(repo))
-        assert web.post("/api/work/say", json={"path": str(repo), "text": "Revise"}).status_code == 200
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": str(repo), "text": "Revise"}).status_code == 200
         saved = until(lambda: (s := specs.load(repo.name, sid)).get("fault") and s)
         assert saved["rev"] == 3 and saved["state"] == "작업 중" and "다시 빠졌다" in saved["fault"]
         # Answering the request with another revision only is the second miss too, not a fresh request.
         Worker.replies = ["```spec-update\n" + json.dumps({**change, "rev": rev}) + "\n```" for rev in (3, 4, 5)]
         specs.update(repo.name, sid, fault=None)
         settled(str(repo))
-        assert web.post("/api/work/say", json={"path": str(repo), "text": "Revise"}).status_code == 200
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": str(repo), "text": "Revise"}).status_code == 200
         saved = until(lambda: (s := specs.load(repo.name, sid)).get("fault") and s)
         assert saved["rev"] == 5 and not saved["report_asked"] and len(Worker.replies) == 1
     work.close_all()
@@ -297,10 +297,10 @@ def test_branch_switches_wait_for_review_and_survey_but_restart_releases_survey(
         started(web, first)
         second = made(repo, spec_block(slug="second"))[0]["id"]
         specs.update(repo.name, first, state="리뷰 대기")
-        assert web.post(f"/api/specs/{second}/start", json={}).status_code == 409
+        assert web.post(f"/api/specs/{second}/start", json={"model": "claude:default"}).status_code == 409
         assert git(repo, "branch", "--show-current") == first
         specs.update(repo.name, first, state="작업 중", survey={"running": True})
-        assert web.post(f"/api/specs/{second}/start", json={}).status_code == 409
+        assert web.post(f"/api/specs/{second}/start", json={"model": "claude:default"}).status_code == 409
         with patch.object(survey, "progress"):
             survey.recover()
         assert not specs.load(repo.name, first)["survey"]["running"]
@@ -464,7 +464,7 @@ def test_reopened_merged_task_refuses_an_unverified_sibling_base(repo, tmp_path,
         specs.update(repo.name, sid, state="머지됨", merge={"base": "main", "head": head})
         refs = git(repo, "show-ref", "--heads")
         second = made(repo, spec_block(slug="second"))[0]["id"]
-        response = web.post(f"/api/specs/{second}/start", json={})
+        response = web.post(f"/api/specs/{second}/start", json={"model": "claude:default"})
         assert response.status_code == 409, response.text
         assert git(repo, "show-ref", "--heads") == refs
         assert git(repo, "branch", "--show-current") == sid

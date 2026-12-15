@@ -35,7 +35,9 @@ export type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done
   live?: { phase: string; since?: number; last?: string }; candidates?: Candidates; at?: Record<string, number>
   stale?: { tip: string; files: string[] }; task?: string; worktree?: string; pr?: number | null; reverting?: string
   history?: { ts: number; state: string }[]; role?: Choice; stopped?: { reason: string; detail: string } | null }
-const ROLE: Choice = { model: 'opus', effort: 'high' }   // the server's `ROLE`, until a run has chosen another
+const EMPTY: Choice = { model: '', effort: '', fast: false }
+export type WorkerChoices = { savedWorker?: Choice; startChoice: Choice }
+export type WorkerControl = { value: Choice; picker: React.ReactNode }
 
 const STOP_REASON: Record<string, string> = { cancelled: '사람이 멈췄다', restart: '서버가 다시 시작됐다 — [재개] 로 잇는다' }
 const PHASE: Record<string, string> = { base: '기준 커밋 잡는 중', profile: '화면 목록 찾는 중', preview: '화면 미리 찍는 중',
@@ -73,14 +75,17 @@ export const tierCounts = (findings: { tier: string }[]) =>
 
 /** The `[화면 개선]` focus: who comes here wants to pick screens, see two bold candidates for them, refine one and
  *  apply it. Nothing here edits the project until a candidate is applied. */
-export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
+export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs }: {
+  worker: WorkerChoices
   repo: string; korean: boolean; busy: boolean; options: api.Options | null
   onOpen?: (sid: string) => void   // opens the adopted candidate's task
   onSpecs?: () => void   // reads the task list again, once an adoption or a revert has made a task
 }) {
   const [runs, setRuns] = useState<Run[] | null>(null)
   const [picked, setRole] = useState<Choice | null>(null)
-  const role = picked ?? runs?.[0]?.role ?? ROLE   // the last run's model until the person picks one
+  const role = picked ?? runs?.[0]?.role ?? EMPTY
+  const [manual, setWorker] = useState<Choice>()
+  const choice = manual ?? (worker.savedWorker?.model ? worker.savedWorker : worker.startChoice.model ? worker.startChoice : EMPTY)
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState(false)
   const [fresh, setFresh] = useState(false)   // the start card asked for over a finished run
@@ -113,6 +118,14 @@ export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
       if (/\/(adopt|revert)$/.test(path)) onSpecs?.()
     }
   }
+  const control = {
+    value: { fast: false, ...choice },
+    picker: <fieldset className="min-w-0 space-y-2">
+      <legend className={heading}>구현 워커 모델</legend>
+      <Toolbar value={choice} options={options} busy={working} showFast onChange={setWorker} />
+      {!choice.model && <p className="text-wait">구현에 쓸 워커 모델을 먼저 고르세요.</p>}
+    </fieldset>,
+  }
   const latest = runs?.[0]
   const open = latest && (latest.state === 'running' || latest.state === 'waiting')
   const starting = !latest || (fresh && !open)
@@ -136,12 +149,13 @@ export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
         {latest && <Btn tone="ghost" disabled={working} onClick={() => setFresh(false)}>취소</Btn>}
       </div>
     </div>}
-    {latest && !starting && <Report key={latest.id} run={latest} korean={korean} working={working} onAct={act}
+    {latest && !starting && <Report worker={control} key={latest.id} run={latest} korean={korean} working={working} onAct={act}
       onFresh={() => setFresh(true)} onOpen={onOpen} />}
   </div></PictureRoot.Provider>
 }
 
-function Report({ run, korean, working, onAct, onFresh, onOpen }: {
+function Report({ worker, run, korean, working, onAct, onFresh, onOpen }: {
+  worker: WorkerControl
   run: Run; korean: boolean; working: boolean
   onAct: (path: string, body?: unknown, method?: string) => Promise<boolean>; onFresh: () => void
   onOpen?: (sid: string) => void
@@ -230,7 +244,7 @@ function Report({ run, korean, working, onAct, onFresh, onOpen }: {
     </RunBar>
     {run.state === 'stopped' && stopText && <Stopped text={stopText} />}
     {stage === 0 && run.phase !== 'done' && <ScreensStage run={run} t={t} working={working} onAct={onAct} />}
-    {stage > 0 && c && chosen.length > 0 && <Stages run={run} screens={chosen} working={working} onAct={onAct} t={t}
+    {stage > 0 && c && chosen.length > 0 && <Stages worker={worker} run={run} screens={chosen} working={working} onAct={onAct} t={t}
       live={live} onLive={onLive} onOpen={onOpen} report={<Reported screens={chosen} t={t} />} />}
     {run.state === 'done' && !c && chosen.length > 0 && <details className={card}>
       <summary className="cursor-pointer text-muted-foreground">진단 보고서 · {tierCounts(chosen.flatMap((s) => s.findings))}</summary>

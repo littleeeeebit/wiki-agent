@@ -14,6 +14,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from fastapi import HTTPException
+
 from common import errorlog, host, worktree_home
 from workspace import checkout, remove
 
@@ -55,16 +57,24 @@ def start(repo: Path, record: dict) -> str:
     return pinned(repo, f"release-fix-{record['version'].replace('.', '-')}", record["sha"],
                   lambda gate: spec_for(repo, record, gate),
                   {"focus": "release", "remote": record["remote"], "attempt": record["id"], "plan": None},
-                  record.get("base") or "main")
+                  record.get("base") or "main", cell=release_cell(repo))
 
 
-def pinned(repo: Path, name: str, at: str, fields, source: dict, base: str, start_head: str | None = None,
+def release_cell(repo: Path) -> dict:
+    return work.work_model(repo.name) or {"model": channels.LOCAL.get("model", "")}
+
+
+def pinned(repo: Path, name: str, at: str, fields, source: dict, base: str, *, cell: dict, start_head: str | None = None,
            prepare=None) -> str:
     """An ordinary task on its own branch, named from `name`, in a linked worktree at the commit `at`; its spec
     (`fields(gate)` and `source`) and its first turn. `prepare(path)` may commit in the new worktree before the
     spec is saved, as a revert does. The diff the task is read against starts at `start_head`, `at` by default.
     Release repairs and `[화면 개선]`'s adopted candidates and reverts start here."""
 
+    try:
+        cell = work.checked_cell(cell)
+    except HTTPException as exc:
+        raise ValueError(exc.detail) from exc
     known = channels.repo_for(repo.name)   # the turn's end looks the task's project up by name
     if known is None or known.resolve() != repo.resolve():
         raise ValueError(f"`{repo.name}` 은 이 서버가 아는 프로젝트가 아니다 — 수정 작업이 끝날 곳이 없다")
@@ -96,7 +106,7 @@ def pinned(repo: Path, name: str, at: str, fields, source: dict, base: str, star
                         "state": "작업 중", "stopped": None, "worktree": str(path), "branch": sid,
                         "base": base, "return_branch": base,
                         "start_head": start_head or at, "pr": None, "report": None, "gate": None, "fault": None,
-                        "cell": {"model": "", "effort": "", "fast": False},
+                        "cell": cell,
                         "history": [{"ts": now, "state": "정리됨"}, {"ts": now, "state": "작업 중"}]})
         except BaseException as exc:
             try:
@@ -109,7 +119,7 @@ def pinned(repo: Path, name: str, at: str, fields, source: dict, base: str, star
     try:
         try:
             work.forget(path)
-            chat = work.session(path, "", "", False)   # the screen's work model takes over from the next turn
+            chat = work.session(path, cell["model"], cell["effort"], cell["fast"])
             work.begin(path, chat, "Start.", release, work.Run(chat, task=True), decide=True)
         except BaseException:
             release()

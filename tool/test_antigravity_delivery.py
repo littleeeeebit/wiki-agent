@@ -80,7 +80,7 @@ def test_antigravity_worker_writes_compact_boundary_without_managed_sentinel(tmp
     policy_file = tmp_path / "policy.json"
     policy_file.write_text("{}", encoding="utf-8")
     chat = ChatSession(tmp_path, tools="Read", model="agy:gemini-example", system="FULL_SYSTEM")
-    monkeypatch.setattr(chat, "_bind_antigravity", lambda runtime, check_wiring=True: type("P", (), {
+    monkeypatch.setattr(chat, "_bind_antigravity", lambda runtime, check_wiring=True, resume_id=None: type("P", (), {
         "server": "srv", "env": {}, "bound": True, "path": policy_file,
         "listed": type("E", (), {"wait": lambda self, t: True})(),
         "listen": lambda self: {"url": "http://127.0.0.1:1234"},

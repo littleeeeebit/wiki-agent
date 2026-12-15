@@ -42,18 +42,24 @@ def cost(model: str | None, result: dict) -> float | None:
     return None if provider(model) in ("deepseek", "agy") else result.get("total_cost_usd")
 
 
+CLAUDE_DEFAULT = "claude:default"
+
+
 def provider(model: str | None) -> str:
     """Whose conversation a model's turns are: a session id from one provider means nothing to another."""
 
-    if (model or "").startswith("agy:"):
+    model = (model or "").strip()
+    if not model:
+        return ""
+    if model.startswith("agy:"):
         return "agy"
-    return "codex" if (model or "").startswith("codex:") else "deepseek" if model == MODEL else "claude"
+    return "codex" if model.startswith("codex:") else "deepseek" if model == MODEL else "claude"
 
 
 def of(chat) -> str:
     """The provider a live session's turns go to; a cell that names no model is Claude's, as before DeepSeek."""
 
-    return "codex" if chat.is_codex else provider(getattr(chat, "model", None))
+    return "codex" if chat.is_codex else provider(getattr(chat, "model", None) or CLAUDE_DEFAULT)
 
 
 # What would carry a turn, or a credential, past the endpoint and key helper set here. An empty value reads as

@@ -36,7 +36,6 @@ class Screen(TestClient):
 
 
 def client() -> TestClient:
-    """The screen as the server sees it: same host, same origin."""
     return Screen(main_app.app, base_url="http://127.0.0.1:8787")
 
 
@@ -66,7 +65,7 @@ def no_machine_settings(tmp_path):
     from main import runtime
     import threading
 
-    with patch.object(chat.chat_attachments.app_paths, "RAW", tmp_path / "raw"), patch.object(chat_channels, "LOCAL", {}), patch.object(chat, "LOGS", tmp_path), \
+    with patch.object(chat.chat_attachments.app_paths, "RAW", tmp_path / "raw"), patch.object(chat_channels, "LOCAL", {"model": "claude:default"}), patch.object(chat, "LOGS", tmp_path), \
          patch.multiple(chat, _project=None, _config={}), \
          patch.object(chat, "_sessions", {}), patch.object(chat, "_busy", {}), patch.object(chat, "_used", {}), \
          patch.object(main_app, "SWITCH", tmp_path / "main.json"), \
@@ -375,13 +374,13 @@ def test_focus_model_survives_restart_per_project(tmp_path):
         web.post("/api/config/next", json={"repo": "a", "model": "opus", "effort": "high"}).raise_for_status()
         chat._config.clear()   # a restart
         assert (chat.config("next", "a")["model"], chat.config("next", "a")["effort"]) == ("opus", "high")
-        assert chat.config("next", "b")["model"] == "", "another project keeps its own default"
-        assert chat.config("retro", "a")["model"] == "", "another focus keeps its own default"
+        assert chat.config("next", "b")["model"] == "claude:default", "another project keeps its own default"
+        assert chat.config("retro", "a")["model"] == "claude:default", "another focus keeps its own default"
         # A saved Codex model no longer listed falls back instead of failing the focus.
         chat.chosen("a", "next", {"model": "codex:gone", "effort": "low"})
         chat._config.clear()
         with patch.object(chat_channels, "codex_models", return_value=[]):
-            assert chat.config("next", "a")["model"] == ""
+            assert chat.config("next", "a")["model"] == "claude:default"
 
 
 def test_focus_pick_is_the_persons_and_lands_whole(tmp_path):
@@ -1023,7 +1022,7 @@ def test_work_opens_only_its_own_worktrees(tmp_path):
         path = _made()
         assert [r["name"] for r in web.get("/api/worktrees").json()["rows"]] == ["main", "t1"]
         for other in (str(tmp_path / "elsewhere"),):
-            assert web.post("/api/work/say", json={"path": other, "text": "x"}).status_code == 404
+            assert web.post("/api/work/say", json={"model": "claude:default", "path": other, "text": "x"}).status_code == 404
             assert web.get("/api/work/log", params={"path": other}).status_code == 404
             assert web.get("/api/file", params={"repo": other, "path": "a.txt"}).status_code == 404
         assert web.get("/api/file", params={"repo": path, "path": "a.txt"}).json()["lines"] == ["a"]
@@ -1075,7 +1074,8 @@ def test_an_approval_goes_only_to_the_session_that_asked(tmp_path):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Agent):
         path = _made()
-        stream = web.post("/api/work/say", json={"path": path, "text": "b.txt 를 써라"}).text
+        stream = web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "b.txt 를 써라"}).text
+        assert web.get("/api/specs").json()["worker"] == {"model": "claude:default", "effort": "", "fast": False}
         events = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: ")]
         assert [e["kind"] for e in events] == ["approval", "done"]
         asked = events[0]
@@ -1093,7 +1093,7 @@ def test_an_approval_goes_only_to_the_session_that_asked(tmp_path):
 
         # A new process resumes the CLI's conversation from the record.
         work._sessions.clear()
-        web.post("/api/work/say", json={"path": path, "text": "다음"}).raise_for_status()
+        web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "다음"}).raise_for_status()
         assert Agent.made[-1].session_id == "cli-1"
 
         web.post("/api/work/reset", json={"path": path, "keep": "delete"}).raise_for_status()
@@ -1170,12 +1170,12 @@ def test_a_body_that_never_starts_holds_nothing(tmp_path):
          patch.object(chat, "session", return_value=Answering()), patch.object(chat, "hits_for", return_value=[]), \
          patch.object(chat, "explain", return_value=iter([Event("done", "쉬운")])):
         path = _made()
-        work.say(work.Order(path=path, text="x"))
+        work.say(work.Order(model="claude:default", path=path, text="x"))
         chat.say("wiki", chat.Say(text="x"))
         settled(path)   # a work turn runs on without its body, and lets go when it ends
         until(lambda: not chat._busy)   # so does a question (stage 9 of `docs/plans/jev/`)
         assert not work._busy and not chat._busy
-        assert web.post("/api/work/say", json={"path": path, "text": "y"}).status_code == 200
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "y"}).status_code == 200
 
 
 def test_a_new_task_under_an_old_name_starts_fresh(tmp_path):
@@ -1187,12 +1187,12 @@ def test_a_new_task_under_an_old_name_starts_fresh(tmp_path):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Agent):
         path = _made()
-        web.post("/api/work/say", json={"path": path, "text": "old"}).raise_for_status()
+        web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "old"}).raise_for_status()
         web.post("/api/worktrees/remove", json={"path": path}).raise_for_status()
         again = _made()
         assert again == path
         assert web.get("/api/work/log", params={"path": again}).json()["rows"] == []
-        web.post("/api/work/say", json={"path": again, "text": "new"}).raise_for_status()
+        web.post("/api/work/say", json={"model": "claude:default", "path": again, "text": "new"}).raise_for_status()
         assert Agent.made[-1].session_id is None
 
 
@@ -1206,7 +1206,7 @@ def test_a_forced_delete_stops_the_running_turn_and_drops_its_changes(tmp_path):
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Slow):
         path = _made()
         (Path(path) / "wip.txt").write_text("x", encoding="utf-8")
-        waiting = work.say(work.Order(path=path, text="x"))
+        waiting = work.say(work.Order(model="claude:default", path=path, text="x"))
         assert web.post("/api/worktrees/remove", json={"path": path}).status_code == 409
         text = web.post("/api/worktrees/remove", json={"path": path, "force": True}).json()["text"]
         assert "지웠다" in text and not Path(path).exists()
@@ -1226,7 +1226,7 @@ def test_a_forced_delete_of_another_projects_worktree_stops_nothing(tmp_path):
          patch.object(work, "ChatSession", Slow):
         web.post("/api/config/wiki", json={"repo": "a"}).raise_for_status()
         path = _made()
-        waiting = work.say(work.Order(path=path, text="x"))
+        waiting = work.say(work.Order(model="claude:default", path=path, text="x"))
         web.post("/api/config/wiki", json={"repo": "b"}).raise_for_status()
         assert web.post("/api/worktrees/remove", json={"path": path, "force": True}).status_code == 404
         assert not work._runs[path].done and Path(path).exists()
@@ -1303,7 +1303,7 @@ def test_an_accepted_instruction_holds_its_worktree_before_its_body_starts(tmp_p
          patch.object(chat, "explain", return_value=iter([Event("done", "쉬운")])):
         web.post("/api/config/wiki", json={"repo": "a"}).raise_for_status()
         path = _made()
-        waiting = work.say(work.Order(path=path, text="x"))
+        waiting = work.say(work.Order(model="claude:default", path=path, text="x"))
         assert work._busy[path].kind == "turn", "도는 턴은 전환을 막지 않는다"
         assert web.post("/api/worktrees/remove", json={"path": path}).status_code == 409
         assert web.post("/api/work/reset", json={"path": path, "keep": "delete"}).status_code == 409
@@ -1408,7 +1408,7 @@ def test_a_removal_holds_its_worktree_until_it_is_done(tmp_path):
                 if path in work._busy:
                     break
                 threading.Event().wait(0.05)
-            assert web.post("/api/work/say", json={"path": path, "text": "x"}).status_code == 409
+            assert web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "x"}).status_code == 409
             assert web.post("/api/work/reset", json={"path": path, "keep": "delete"}).status_code == 409
         finally:
             gate.set()
@@ -1437,7 +1437,7 @@ def test_an_instruction_keeps_the_repository_it_was_held_in(tmp_path):
           patch.object(work, "ChatSession", Agent), patch.object(work, "ours", slow)):
         web.post("/api/config/wiki", json={"repo": "a"}).raise_for_status()
         path = _made()
-        sending = threading.Thread(target=lambda: work.say(work.Order(path=path, text="x")))
+        sending = threading.Thread(target=lambda: work.say(work.Order(model="claude:default", path=path, text="x")))
         sending.start()
         try:
             for _ in range(100):
@@ -1452,7 +1452,7 @@ def test_an_instruction_keeps_the_repository_it_was_held_in(tmp_path):
         assert checked == [repos["a"]]
         assert [r["role"] for r in work.recall(Path(path))] == ["user", "assistant"]
         # A new instruction to the old project's worktree is refused now.
-        assert web.post("/api/work/say", json={"path": path, "text": "y"}).status_code == 404
+        assert web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "y"}).status_code == 404
 
 
 def test_a_failed_switch_leaves_the_project_where_it_was(tmp_path):
@@ -1540,7 +1540,7 @@ def test_a_turn_outlives_its_response(tmp_path):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Slow):
         path = _made()
-        work.say(work.Order(path=path, text="x"))
+        work.say(work.Order(model="claude:default", path=path, text="x"))
         gc.collect()
         assert path in work._busy
         Agent.made[-1].go.set()
@@ -1559,7 +1559,7 @@ def test_a_screen_reattaches_after_the_last_event_it_saw(tmp_path):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Slow):
         path = _made()
-        work.say(work.Order(path=path, text="x"))
+        work.say(work.Order(model="claude:default", path=path, text="x"))
         running = web.get("/api/work/log", params={"path": path}).json()["running"]
         assert running["session_id"] == Agent.made[-1].id and running["seq"] == 1
 
@@ -1597,7 +1597,7 @@ def test_a_stopped_turn_ends_and_the_next_goes_on_in_the_same_session(tmp_path):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Slow):
         path = _made()
-        work.say(work.Order(path=path, text="x"))
+        work.say(work.Order(model="claude:default", path=path, text="x"))
         agent = Agent.made[-1]
         turn = web.get("/api/work/log", params={"path": path}).json()["running"]["turn"]
         assert web.post("/api/work/stop", json={"path": path, "turn": "another"}).status_code == 409
@@ -1607,7 +1607,7 @@ def test_a_stopped_turn_ends_and_the_next_goes_on_in_the_same_session(tmp_path):
         assert not work._busy and not agent.alive
         assert web.get("/api/work/log", params={"path": path}).json()["rows"][-1]["error"] == "사람이 멈춤"
 
-        work.say(work.Order(path=path, text="이어서"))
+        work.say(work.Order(model="claude:default", path=path, text="이어서"))
         assert Agent.made[-1] is agent and work._runs[path].session_id == agent.id
         agent.go.set()
         settled(path)
@@ -1653,14 +1653,14 @@ def test_an_instruction_written_during_the_gate_goes_once_the_worktree_is_let_go
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Agent), \
          patch.object(specs, "check", check):
         path = _made()
-        work.say(work.Order(path=path, text="첫째"))
+        work.say(work.Order(model="claude:default", path=path, text="첫째"))
         assert entered.wait(120)
         turn = web.get("/api/work/log", params={"path": path}).json()["running"]["turn"]
         other = {"path": path, "turn": "another", "text": "x"}
-        assert web.post("/api/work/queue", json=other).status_code == 409
-        web.post("/api/work/queue", json={"path": path, "turn": turn, "text": "둘째"}).raise_for_status()
+        assert web.post("/api/work/queue", json={**other, "model": "claude:default"}).status_code == 409
+        web.post("/api/work/queue", json={"model": "claude:default", "path": path, "turn": turn, "text": "둘째"}).raise_for_status()
         # The first was told it would go: a second is refused, not put in its place.
-        assert web.post("/api/work/queue", json={"path": path, "turn": turn, "text": "딴것"}).status_code == 409
+        assert web.post("/api/work/queue", json={"model": "claude:default", "path": path, "turn": turn, "text": "딴것"}).status_code == 409
         assert web.get("/api/work/log", params={"path": path}).json()["queued"] == "둘째"
         go.set()
         said, log = _said(web, path, 2)
@@ -1670,7 +1670,7 @@ def test_an_instruction_written_during_the_gate_goes_once_the_worktree_is_let_go
         first = [r for r in log["rows"] if r["role"] == "assistant"][0]
         assert [s["kind"] for s in first["steps"]] == ["approval", "tool"] and first["answered"] == 1
         done = {"path": path, "turn": turn, "text": "셋째"}
-        assert web.post("/api/work/queue", json=done).status_code in (409, 410)
+        assert web.post("/api/work/queue", json={**done, "model": "claude:default"}).status_code in (409, 410)
 
 
 def test_a_turn_the_server_starts_after_the_gate_goes_before_the_waiting_one(tmp_path):
@@ -1691,10 +1691,10 @@ def test_a_turn_the_server_starts_after_the_gate_goes_before_the_waiting_one(tmp
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Agent), \
          patch.object(specs, "check", check):
         path = _made()
-        work.say(work.Order(path=path, text="첫째"))
+        work.say(work.Order(model="claude:default", path=path, text="첫째"))
         assert entered.wait(120)
         turn = web.get("/api/work/log", params={"path": path}).json()["running"]["turn"]
-        web.post("/api/work/queue", json={"path": path, "turn": turn, "text": "둘째"}).raise_for_status()
+        web.post("/api/work/queue", json={"model": "claude:default", "path": path, "turn": turn, "text": "둘째"}).raise_for_status()
         go.set()
         assert _said(web, path, 3)[0] == ["첫째", "계획 행", "둘째"]
 
@@ -1709,11 +1709,11 @@ def test_a_waiting_instruction_is_taken_only_in_the_selected_project(tmp_path):
          patch.object(work, "ChatSession", Agent), patch.object(specs, "check", check):
         web.post("/api/config/wiki", json={"repo": "a"}).raise_for_status()
         path = _made()
-        work.say(work.Order(path=path, text="첫째"))
+        work.say(work.Order(model="claude:default", path=path, text="첫째"))
         assert entered.wait(120)
         turn = web.get("/api/work/log", params={"path": path}).json()["running"]["turn"]
         web.post("/api/config/wiki", json={"repo": "b"}).raise_for_status()
-        assert web.post("/api/work/queue", json={"path": path, "turn": turn, "text": "둘째"}).status_code == 404
+        assert web.post("/api/work/queue", json={"model": "claude:default", "path": path, "turn": turn, "text": "둘째"}).status_code == 404
         go.set()
         assert _said(web, path, 1)[0] == ["첫째"]
 
@@ -1729,10 +1729,10 @@ def test_a_waiting_instruction_that_cannot_start_is_on_record(tmp_path):
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Agent), \
          patch.object(specs, "check", check):
         path = _made()
-        work.say(work.Order(path=path, text="첫째"))
+        work.say(work.Order(model="claude:default", path=path, text="첫째"))
         assert entered.wait(120)
         turn = web.get("/api/work/log", params={"path": path}).json()["running"]["turn"]
-        web.post("/api/work/queue", json={"path": path, "turn": turn, "text": "둘째"}).raise_for_status()
+        web.post("/api/work/queue", json={"model": "claude:default", "path": path, "turn": turn, "text": "둘째"}).raise_for_status()
         told = len(work.feed.events)
         with patch.object(work, "session", side_effect=RuntimeError("CLI 가 없다")):
             go.set()
@@ -1758,7 +1758,7 @@ def test_a_turn_whose_thread_cannot_start_is_ended(tmp_path):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Agent):
         path = _made()
-        chat_ = work.session(Path(path), "", "")
+        chat_ = work.session(Path(path), "claude:default", "")
         released = []
         with patch.object(work.threading, "Thread", Unstartable), pytest.raises(RuntimeError):
             work.begin(Path(path), chat_, "첫째", lambda: released.append(1))
@@ -1782,10 +1782,10 @@ def test_a_stop_drops_the_waiting_instruction(tmp_path):
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Answered), \
          patch.object(specs, "check", check):
         path = _made()
-        work.say(work.Order(path=path, text="첫째"))
+        work.say(work.Order(model="claude:default", path=path, text="첫째"))
         assert entered.wait(120)
         turn = web.get("/api/work/log", params={"path": path}).json()["running"]["turn"]
-        web.post("/api/work/queue", json={"path": path, "turn": turn, "text": "둘째"}).raise_for_status()
+        web.post("/api/work/queue", json={"model": "claude:default", "path": path, "turn": turn, "text": "둘째"}).raise_for_status()
         web.post("/api/work/stop", json={"path": path, "turn": turn}).raise_for_status()
         go.set()
         settled(path)
@@ -1793,7 +1793,7 @@ def test_a_stop_drops_the_waiting_instruction(tmp_path):
         assert said == ["첫째"] and log["queued"] is None and not work._busy
         # Its run ended: nothing would send it.
         late = {"path": path, "turn": turn, "text": "셋째"}
-        assert web.post("/api/work/queue", json=late).status_code == 409
+        assert web.post("/api/work/queue", json={**late, "model": "claude:default"}).status_code == 409
 
 
 def test_a_turn_is_reachable_after_the_project_moves(tmp_path):
@@ -1805,7 +1805,7 @@ def test_a_turn_is_reachable_after_the_project_moves(tmp_path):
          patch.object(work, "ChatSession", Agent):
         web.post("/api/config/wiki", json={"repo": "a"}).raise_for_status()
         path = _made()
-        said = parse(web.post("/api/work/say", json={"path": path, "text": "x"}).text)
+        said = parse(web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "x"}).text)
         web.post("/api/config/wiki", json={"repo": "b"}).raise_for_status()
         again = web.get("/api/work/events", params={"path": path, "turn": said[0]["turn"]})
         assert again.status_code == 200 and parse(again.text) == said
@@ -1861,7 +1861,7 @@ def test_the_record_keeps_every_approval_and_who_answered_it(tmp_path):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Asker):
         path = _made()
-        work.say(work.Order(path=path, text="x"))
+        work.say(work.Order(model="claude:default", path=path, text="x"))
         agent = Agent.made[-1]
 
         def answer(rid, allow):
@@ -1900,7 +1900,7 @@ def test_a_session_rule_is_shown_and_cleared_by_its_own_session(tmp_path):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Slow):
         path = _made()
-        work.say(work.Order(path=path, text="x"))
+        work.say(work.Order(model="claude:default", path=path, text="x"))
         agent = Agent.made[-1]
         until(lambda: asked(path, "r1"))
         ask = {"path": path, "session_id": agent.id, "id": "r1", "allow": True}
@@ -1937,7 +1937,7 @@ def test_a_stop_during_start_up_is_recorded_as_a_stop(tmp_path):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Starting):
         path = _made()
-        work.say(work.Order(path=path, text="x"))
+        work.say(work.Order(model="claude:default", path=path, text="x"))
         assert Starting.started.wait(10)
         web.post("/api/work/stop", json={"path": path, "turn": work._runs[path].turn}).raise_for_status()
         run = settled(path)

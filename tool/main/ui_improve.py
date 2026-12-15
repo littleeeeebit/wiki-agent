@@ -54,7 +54,6 @@ LABELLED = ("`label` is for the person: one plain line of at most 12 words sayin
 # content that cannot be read where it sits.
 FLOOR = frozenset({"script-error", "content-hidden-at-rest", "low-contrast", "gray-on-color", "text-occlusion",
                    "text-overflow", "broken-image"})
-ROLE = {"model": "opus", "effort": "high"}   # the oneshot critic's default
 GUIDES = "\n\n".join((ROOT / f"tool/prompts/ui-guide-{k}.md").read_text(encoding="utf-8") for k in ("pc", "phone"))
 SYSTEM = (ROOT / "tool/prompts/ui-critic.md").read_text(encoding="utf-8") + "\n\n" + GUIDES
 
@@ -598,7 +597,7 @@ def recover() -> None:
 class Start(BaseModel):
     request_id: str
     rediscover: bool = False
-    role: refactor_api.Role | None = None   # every turn of the run; none is `ROLE`, as before the card chose one
+    role: refactor_api.Role | None = None   # required for a new run, omitted on a retry
 
 
 class Profile(BaseModel):
@@ -651,12 +650,14 @@ def start(body: Start) -> dict:
     repo = current_repo()
     if not REQUEST.fullmatch(body.request_id):
         raise HTTPException(400, "요청 id 가 올바르지 않다")
-    role = refactor_api.runnable("진단", body.role).model_dump() if body.role else dict(ROLE)
+    role = refactor_api.runnable("진단", body.role).model_dump() if body.role else None
     with _files:
         if run := load(repo.name, body.request_id):
             return run
         if any(r["state"] in ("running", "waiting") for r in listing(repo.name)):
             raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
+        if role is None:
+            raise HTTPException(400, "진단 모델을 먼저 선택하세요")
         run = {"id": body.request_id, "repo": repo.name, "created": time.time(), "updated": time.time(),
                "rediscover": body.rediscover,
                "state": "stopped", "phase": "base", "at": {"base": time.time()}, "role": role,
@@ -675,6 +676,23 @@ def _selected_screens(body: Profile, profile: dict) -> list[str]:
     return names
 
 
+def _checked_previews(repo: Path, rid: str, run: dict, profile: dict, names: list[str]) -> None:
+    previews = run.get("previews") or {}
+    if profile != run.get("proposed") or run.get("preview_base") != run.get("base") or previews.get("fault"):
+        raise HTTPException(409, "현재 명령과 화면 목록으로 미리보기를 다시 찍어 주세요.")
+    cards = {s["name"]: s for s in previews.get("screens", [])}
+    for n, route in enumerate(profile["routes"], 1):
+        if route["name"] not in names:
+            continue
+        card = cards.get(route["name"], {})
+        for width in SEEN[:1] if route.get("size") else SEEN:
+            part = card.get("parts", {}).get(str(width), {})
+            image = folder_of(repo.name, rid) / "previews" / f"{n}-{width}.png"
+            if (card.get("fault") or part.get("fault") or not part.get("done")
+                    or part.get("picture") != str(image) or not image.is_file()):
+                raise HTTPException(409, f"‘{route['name']}’ 미리보기를 다시 검사하거나 선택에서 빼 주세요.")
+
+
 @router.put("/api/ui/runs/{rid}/profile")
 def confirm(rid: str, body: Profile) -> dict:
     """The person's profile, the proposal as they left it; the shots start from it."""
@@ -689,21 +707,7 @@ def confirm(rid: str, body: Profile) -> dict:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         names = _selected_screens(body, profile)
-        previews = run.get("previews") or {}
-        if (profile != run.get("proposed") or run.get("preview_base") != run.get("base")
-                or previews.get("fault")):
-            raise HTTPException(409, "현재 명령과 화면 목록으로 미리보기를 다시 찍어 주세요.")
-        cards = {s["name"]: s for s in previews.get("screens", [])}
-        for n, route in enumerate(profile["routes"], 1):
-            if route["name"] not in names:
-                continue
-            card = cards.get(route["name"], {})
-            for width in SEEN[:1] if route.get("size") else SEEN:
-                part = card.get("parts", {}).get(str(width), {})
-                image = folder_of(repo.name, rid) / "previews" / f"{n}-{width}.png"
-                if (card.get("fault") or part.get("fault") or not part.get("done")
-                        or part.get("picture") != str(image) or not image.is_file()):
-                    raise HTTPException(409, f"‘{route['name']}’ 미리보기를 다시 검사하거나 선택에서 빼 주세요.")
+        _checked_previews(repo, rid, run, profile, names)
         # The depth is asked after the diagnosis (`ui_candidates.deepened`), with the critic's verdict in view.
         run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped", diagnosis=None,
                      candidates={"screens": names, "depth": "", "identity": "", "items": []})

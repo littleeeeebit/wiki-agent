@@ -158,7 +158,7 @@ def turns(path: Path, mods: list[str]) -> list[tuple[str, str]]:
                 "`live_cmd` starts. Correct what is wrong and fill what the repository establishes; leave empty "
                 "what it does not. Commit the change."))
     info = release_detect.detect(path)
-    if info["status"] in release_detect.NEEDS_SETUP:
+    if info["mode"] != "package" and info["status"] in release_detect.NEEDS_SETUP:
         out.append(("배포 설정", release_setup.instruction(info)))
     return out
 
@@ -353,9 +353,11 @@ def turn(path: Path, spec: dict, text: str, deadline: float | None) -> tuple[str
             break
         except HTTPException:
             time.sleep(1)    # a person's turn there ends first
-    chosen = spec.get("cell") or {}
     try:
-        run = work.begin(path, work.session(path, chosen.get("model", ""), chosen.get("effort", "")), text, release)
+        run = work.begin(path, work.spec_session(path, spec), text, release)
+    except work.MissingWorker as exc:
+        release()
+        return "halted", 0, exc.detail
     except BaseException:
         release()
         raise

@@ -370,7 +370,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
                 '"fix": "f"}]}\n```')
 
     run = {"id": "run-0001", "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
-           "created": 0, "state": "running", "phase": "base", "role": dict(ui_improve.ROLE)}
+           "created": 0, "state": "running", "phase": "base", "role": {"model": "opus", "effort": "high"}}
     with patch.object(ui_improve, "RUNS", runs), patch.object(ui_improve, "detected", return_value=[]), \
          patch.object(ui_improve.refactor, "turn", side_effect=turn), \
          patch.object(ui_improve, "place", lambda r, rid: tmp_path / "wt" / rid):
@@ -471,7 +471,7 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
          patch.object(main_app.query, "current_repo", return_value=repo), \
          patch.object(ui_improve, "current_repo", return_value=repo):
-        for role in ({"model": "", "effort": "high"}, {"model": "fable; rm", "effort": "high"},
+        for role in (None, {"model": "", "effort": "high"}, {"model": "fable; rm", "effort": "high"},
                      {"model": "fable", "effort": "High!"}):   # the card's model is named and runnable
             assert web.post("/api/ui/runs", json={"request_id": "run-0009", "role": role}).status_code == 400
         first = web.post("/api/ui/runs", json={"request_id": "run-0001",

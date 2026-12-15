@@ -22,6 +22,13 @@ import tomllib
 from urllib.parse import unquote, urlsplit
 from urllib.request import getproxies, proxy_bypass
 
+if __package__ == "tool":  # Root conftest imports tool.verify before tool is on the path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import debt  # noqa: E402
+from main import repo_tools  # noqa: E402
+import wiki  # noqa: E402
+
 
 POLICY = "verification.toml"
 # Untracked files the app itself writes into a checkout, never the task's work: the start hook's records
@@ -640,17 +647,95 @@ def local_judge(repo, command, env, halt, timeout):
     return specs.judge(repo, [command], halt, env=env, timeout=timeout)
 
 
+def initial_record(repo, receipt, head, base_oid, signature, cfg, local_only, halt, deadline, noted):
+    record = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else \
+        carried(repo, receipt.parent, head, base_oid, signature)
+    if record is None and not receipt.is_file():
+        try:
+            owner = "local" if local_only else backend(repo, cfg, halt=halt, deadline=deadline)
+        except Pending:
+            if noted:
+                noted("ci")
+            raise
+        record = {"head": head, "base_oid": base_oid, "environment_digest": signature,
+                  "backend": owner, **{k: cfg[k] for k in ("owner", "workflow_id") if cfg and k in cfg}}
+    if not isinstance(record, dict) or (record.get("head"), record.get("base_oid"), record.get("environment_digest")) != (
+        head, base_oid, signature
+    ) or record.get("backend") not in ("ci", "local"):
+        raise Pending("저장된 최종 검증 기록의 형식·대상이 맞지 않습니다. 재실행하지 않았습니다")
+    return record
+
+
+def select_backend(repo, cfg, record, locks, dispatch, local_only, deadline, halt, noted):
+    head, base_oid = record["head"], record["base_oid"]
+    api = None
+    # A request recorded for a workflow whose file names no dispatch trigger was refused by GitHub, so none
+    # waits there; receipts written before `backend` read the trigger stopped at "already requested" for good.
+    # Only the file read says so, never a failed lookup; the mark stays, so the same head never sends again.
+    if record["backend"] == "ci":
+        if noted:
+            noted("ci")
+        cfg.update({k: record[k] for k in ("owner", "workflow_id") if k in record})
+        api = Actions(repo, cfg)
+        locks.callback(api.close)
+    events = triggers(Path(repo) / ".github" / "workflows" / cfg["workflow"]) if record["backend"] == "ci" else None
+    if dispatch and not local_only and record.get("requested") and events is not None and "workflow_dispatch" not in events:
+        with ci_errors():
+            if read_ci(lambda: latest(repo, api, head, base_oid), dispatch, deadline, halt) is None:
+                record = {"head": head, "base_oid": base_oid, "environment_digest": record["environment_digest"], "backend": "local",
+                          "requested": record["requested"]}
+    return record, api
+
+
+def retry_record(receipt, record, dispatch, again, retry_reason):
+    # A run cut short — over its time, stopped, or left `running` by a dead
+    # server (this lock is held for a live one) — proved nothing either way;
+    # a failure may have been fixed outside the code. `again` names the statuses
+    # the loop's continue may run once more — a local receipt's; CI reads its run.
+    unfinished = dispatch and record["backend"] == "local" and record.get("status") in again
+    retry_reason = retry_reason or ("끝나지 못했거나 코드 밖을 고친 로컬 최종 검사를 계속했다" if unfinished else "")
+    if retry_reason and receipt.is_file():
+        if not dispatch or record["backend"] != "local" or record.get("status") not in {"failed", "running", "incomplete"}:
+            raise ValueError("재시도 사유는 실패·중단된 로컬 검사에만 지정하세요. CI는 기존 실행 화면에서 처리하세요")
+        # Keep the original attempt; a recorded reason is required for an intentional retry.
+        history = [*record.get("history", []), {k: v for k, v in record.items() if k != "history"}]
+        record = {**{k: record[k] for k in ("head", "base_oid", "environment_digest", "backend")},
+                  "history": history, "retry_reason": retry_reason,
+                  **({"requested": record["requested"]} if record.get("requested") else {})}
+    return record
+
+
+def validate_proof(repo, base, records, receipt, record, proof, dispatch, head, base_oid, signature):
+    if not isinstance(proof, dict) or (proof.get("head"), proof.get("base_oid"), proof.get("backend")) != (
+        head, base_oid, record["backend"]
+    ) or record["backend"] == "local" and proof.get("environment_digest") != signature:
+        raise Pending("저장된 통과 증거가 현재 커밋·검사 조건과 다릅니다")
+    try:
+        if identity(repo, base) != (head, base_oid, records):
+            raise Pending("검증 대기 중 커밋·base·결정 기록이 바뀌었습니다")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        if record["backend"] == "ci" and not isinstance(exc, Pending) and transport(exc):
+            raise TransientPending(str(exc)) from exc
+        if dispatch and record["backend"] == "local":
+            record.update(status="incomplete", reason="검증 뒤 커밋·base를 확인하지 못했습니다")
+            record.pop("proof", None)
+            saved(receipt, record)
+        raise
+
+
+def default_command(project, repo, base):
+    gate = wiki.slots_for(project.name, project).get("gate_cmd", "").strip()
+    if not gate:
+        return ""
+    script = repo_tools.source(project, Path(repo), "debt.py")
+    return f"{gate} && {debt.command(base, script)}"
+
+
 def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=FINAL_SECONDS, halt=None,
           judge=local_judge, retry_reason="", noted=None, local_only=False, again=()):
     project = Path(project or repo)
     cfg = policy(repo, project=project)
-    local_command = local_command or (cfg or {}).get("local", "")
-    if not local_command and cfg is None:
-        import debt
-        from wiki import slots_for
-
-        gate = slots_for(project.name, project).get("gate_cmd", "").strip()
-        local_command = " && ".join(filter(None, [gate, debt.command(base)])) if gate else ""
+    local_command = local_command or (cfg.get("local", "") if cfg is not None else default_command(project, repo, base))
     halt = halt or threading.Event()
     deadline = time.monotonic() + seconds
     try:
@@ -668,52 +753,11 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
                                           "inputs": inputs, "records": records, "python": [sys.version, sys.executable]}, sort_keys=True).encode()).hexdigest()
     receipt = common / f"wiki-verification-{head}-{base_oid}-{signature}.json"
     with locked(receipt.with_suffix(".lock")), ExitStack() as locks:
-        record = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else \
-            carried(repo, common, head, base_oid, signature)
-        if record is None and not receipt.is_file():
-            try:
-                owner = "local" if local_only else backend(repo, cfg, halt=halt, deadline=deadline)
-            except Pending:
-                if noted:
-                    noted("ci")
-                raise
-            record = {"head": head, "base_oid": base_oid, "environment_digest": signature,
-                      "backend": owner, **{k: cfg[k] for k in ("owner", "workflow_id") if cfg and k in cfg}}
-        if not isinstance(record, dict) or (record.get("head"), record.get("base_oid"), record.get("environment_digest")) != (
-            head, base_oid, signature
-        ) or record.get("backend") not in ("ci", "local"):
-            raise Pending("저장된 최종 검증 기록의 형식·대상이 맞지 않습니다. 재실행하지 않았습니다")
-        # A request recorded for a workflow whose file names no dispatch trigger was refused by GitHub, so none
-        # waits there; receipts written before `backend` read the trigger stopped at "already requested" for good.
-        # Only the file read says so, never a failed lookup; the mark stays, so the same head never sends again.
-        if record["backend"] == "ci":
-            if noted:
-                noted("ci")
-            cfg.update({k: record[k] for k in ("owner", "workflow_id") if k in record})
-            api = Actions(repo, cfg)
-            locks.callback(api.close)
-        events = triggers(Path(repo) / ".github" / "workflows" / cfg["workflow"]) if record["backend"] == "ci" else None
-        if dispatch and not local_only and record.get("requested") and events is not None and "workflow_dispatch" not in events:
-            with ci_errors():
-                if read_ci(lambda: latest(repo, api, head, base_oid), dispatch, deadline, halt) is None:
-                    record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local",
-                              "requested": record["requested"]}
+        record = initial_record(repo, receipt, head, base_oid, signature, cfg, local_only, halt, deadline, noted)
+        record, api = select_backend(repo, cfg, record, locks, dispatch, local_only, deadline, halt, noted)
         if record["backend"] == "local":
             locks.enter_context(locked(common / "wiki-verification.lock"))
-        # A run cut short — over its time, stopped, or left `running` by a dead
-        # server (this lock is held for a live one) — proved nothing either way;
-        # a failure may have been fixed outside the code. `again` names the statuses
-        # the loop's continue may run once more — a local receipt's; CI reads its run.
-        unfinished = dispatch and record["backend"] == "local" and record.get("status") in again
-        retry_reason = retry_reason or ("끝나지 못했거나 코드 밖을 고친 로컬 최종 검사를 계속했다" if unfinished else "")
-        if retry_reason and receipt.is_file():
-            if not dispatch or record["backend"] != "local" or record.get("status") not in {"failed", "running", "incomplete"}:
-                raise ValueError("재시도 사유는 실패·중단된 로컬 검사에만 지정하세요. CI는 기존 실행 화면에서 처리하세요")
-            # Keep the original attempt; a recorded reason is required for an intentional retry.
-            history = [*record.get("history", []), {k: v for k, v in record.items() if k != "history"}]
-            record = {"head": head, "base_oid": base_oid, "environment_digest": signature, "backend": "local",
-                      "history": history, "retry_reason": retry_reason,
-                      **({"requested": record["requested"]} if record.get("requested") else {})}
+        record = retry_record(receipt, record, dispatch, again, retry_reason)
         if halt.is_set() or time.monotonic() >= deadline:
             raise Pending("최종 검사 시작 전에 중단됐습니다")
         if noted and record["backend"] == "local":
@@ -725,21 +769,7 @@ def final(repo, base, *, project=None, local_command="", dispatch=True, seconds=
                 proof = ci_result(repo, api, head, base_oid, record, receipt, dispatch, deadline, halt)
         else:
             proof = local_result(repo, local_command, record, receipt, dispatch, deadline, halt, judge)
-        if not isinstance(proof, dict) or (proof.get("head"), proof.get("base_oid"), proof.get("backend")) != (
-            head, base_oid, record["backend"]
-        ) or record["backend"] == "local" and proof.get("environment_digest") != signature:
-            raise Pending("저장된 통과 증거가 현재 커밋·검사 조건과 다릅니다")
-        try:
-            if identity(repo, base) != (head, base_oid, records):
-                raise Pending("검증 대기 중 커밋·base·결정 기록이 바뀌었습니다")
-        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-            if record["backend"] == "ci" and not isinstance(exc, Pending) and transport(exc):
-                raise TransientPending(str(exc)) from exc
-            if dispatch and record["backend"] == "local":
-                record.update(status="incomplete", reason="검증 뒤 커밋·base를 확인하지 못했습니다")
-                record.pop("proof", None)
-                saved(receipt, record)
-            raise
+        validate_proof(repo, base, records, receipt, record, proof, dispatch, head, base_oid, signature)
         return proof
 
 

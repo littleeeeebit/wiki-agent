@@ -19,6 +19,8 @@ import debt_ast  # noqa: E402
 from common.process import background_options  # noqa: E402
 
 RATCHET = ".wiki/ratchet.json"
+SUPPORTED_VERSIONS = (1, 2)
+MAX_VERSION = max(SUPPORTED_VERSIONS)
 CAPS = {"new_file_max_lines": 800, "test_file_max_lines": 1500}
 ARTIFACT_BYTES = 256 * 1024
 ARTIFACTS = frozenset(".snap .json .txt .csv .html .xml .yaml .yml".split())
@@ -206,12 +208,20 @@ def validate_structure(data):
             raise ValueError(f"{key}: deferred_imports 오류")
 
 
+class UnsupportedRatchetVersion(ValueError):
+    """The checkout needs a newer ratchet reader."""
+
+
 def load(file: Path, text: str | None = None) -> dict:
     """`.wiki/ratchet.json`, checked: a malformed one fails the gate rather than passing it."""
 
     data = json.loads(file.read_text(encoding="utf-8") if text is None else text)
-    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] < 1:
         raise ValueError(f"{RATCHET}: version 오류")
+    if data["version"] > MAX_VERSION:
+        raise UnsupportedRatchetVersion(
+            f"{RATCHET}: 이 저장소는 version {data['version']} 을 사용하지만 현재 도구는 최대 version {MAX_VERSION} "
+            "까지만 지원한다 — wiki-agent 를 업데이트하고 다시 시작하세요")
     if data["version"] == 2:
         validate_structure(data)
     elif not isinstance(data.get("files"), dict) or not valid_pair(data, CAPS):
@@ -456,12 +466,12 @@ def tighten(root: Path) -> list[str]:
     return [RATCHET] if git(root, "status", "--porcelain", "--", RATCHET).strip() else []
 
 
-def command(base: str = "") -> str:
+def command(base: str = "", script: Path | None = None) -> str:
     """The shell command the final gate appends. A base that is not a plain
     branch name is left out rather than quoted into a shell."""
 
     tail = f" --base {base}" if base and BRANCH.fullmatch(base) and not base.startswith("-") else ""
-    return f'"{sys.executable}" "{HERE / "debt.py"}" check{tail}'
+    return f'"{sys.executable}" "{script or HERE / "debt.py"}" check{tail}'
 
 
 def main() -> int:
@@ -488,7 +498,8 @@ def main() -> int:
             print(f"{RATCHET}: 함수 {len(data['complexity'])}개, 순환 모듈 {len(data['cycles'])}개, "
                   f"지연 import {sum(data['deferred_imports'].values())}개")
         elif args.action == "tighten":
-            print(f"{RATCHET}: {'낮췄다' if tighten(root) else '그대로'}")
+            changed = tighten(root)
+            print(json.dumps({"changed": changed}) if args.json else f"{RATCHET}: {'낮췄다' if changed else '그대로'}")
         else:
             problems, note = check(root, args.base or None)
             for p in problems:

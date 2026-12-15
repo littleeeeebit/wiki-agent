@@ -187,7 +187,7 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
         <div className="flex justify-end">
           <Btn className="mr-auto min-[1100px]:hidden" aria-controls="launch-models" aria-expanded={showModels}
             onClick={() => setShowModels(!showModels)}>모델 설정</Btn>
-          <Btn type="submit" tone="primary" disabled={busy || !sentence.trim() || !picked.length}>{busy ? '시작하는 중…' : '시작'}</Btn>
+          <Btn type="submit" tone="primary" disabled={busy || !sentence.trim() || !picked.length || !models.spec.model || !models.build.model}>{busy ? '시작하는 중…' : '시작'}</Btn>
         </div>
       </form>
     </>

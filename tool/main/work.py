@@ -39,6 +39,9 @@ from workspace import checkout, remove, worktrees
 # changes the project under it, so a hold can never land in between.
 from . import chat_attachments, memory, runtime
 from .query import _lock, current_repo, hold, keep, project, resumable, sse, streaming
+from .work_models import NO_MODEL, instruction, pinned_cell, remember_model
+from .work_models import MissingWorker as MissingWorker, checked_cell as checked_cell
+from .work_models import spec_session as spec_session, work_model as work_model
 
 LOGS = RAW / "work"
 MAX_REPLAY = 200
@@ -551,6 +554,10 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
 
     spec = specs.owner(path)
+    if not (model := (model or "").strip()):
+        raise ValueError(NO_MODEL)
+    if cell := pinned_cell(spec):
+        model, effort, fast = cell["model"].strip(), cell.get("effort", ""), cell.get("fast", False)
     if spec:
         repo = Path(spec["repo"])
     elif repo is None:
@@ -561,9 +568,6 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     secrets, hide = oneshot_needs.agent(spec)
     env = {**release_repair.unshared(spec).get("env", {}), **secrets, **({SECRETS_HELD: "1"} if hide else {}),
            **(oneshot_listening.adapter_env() if (spec or {}).get("oneshot") else {}), **({"WIKI_AGENT_ROLE": role} if role else {})}
-    # A refactoring card's work cell was fixed at its survey's start, a oneshot's at its run's: nothing moves it.
-    if any(((spec or {}).get(k) or {}).get(f) for k, f in (("refactor", "roles"), ("oneshot", "models"))):
-        model, effort, fast = spec["cell"]["model"], spec["cell"]["effort"], spec["cell"].get("fast", False)
     key = str(path)
     bypass = settings()["bypass"]
     # Every row, not the screen's last 200: a long conversation keeps its handoff.
@@ -1017,26 +1021,24 @@ def attached(path: str) -> Run:
 @router.post("/api/work/say")
 def say(body: Order) -> StreamingResponse:
     """Start a turn and stream its session-tagged events to this window."""
-    text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
-    if not text:
-        raise HTTPException(400, "빈 지시")
-    # Held from acceptance, and before the path is checked: from here the
-    # worktree cannot be removed or reset. The repository is taken with the
-    # hold and the path checked against it: a switch does not wait for a
-    # turn, and one landing between the hold and a check against the selected
-    # project turned this turn into a 404. From here the turn's thread owns
-    # the release.
+    cell, text = instruction(body)
+    # Hold before checking the path so a switch or removal cannot invalidate an accepted turn.
+    # The turn thread takes over the release.
     with _lock:
         repo = current_repo()
         release = hold(_busy, _lock, body.path, "이 작업트리의 에이전트가 아직 돌고 있다", kind="turn")
     try:
         path = ours(body.path, repo)
-        chat = session(path, body.model, body.effort, body.fast, repo=repo)
+        try:
+            chat = session(path, body.model, body.effort, body.fast, repo=repo)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         body._repo = repo
         run = begin(path, chat, text, release, Run(chat, person=True), uploads=body if body.attachments else None)
     except BaseException:
         release()
         raise
+    remember_model(repo, cell)
     return streaming(tail(run, -1))
 
 
@@ -1173,12 +1175,8 @@ class Queued(Order):
 @router.post("/api/work/queue")
 def queue(body: Queued) -> dict:
     """Keep one next turn per worktree. Binary input cannot steer a running turn."""
-    text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
-    if not text:
-        raise HTTPException(400, "빈 지시")
-    # A new instruction, as `say` takes one: only in the selected project's
-    # worktrees. A turn left in another after a switch is read, stopped and
-    # answered, never given more work.
+    _, text = instruction(body)
+    # Only the selected project's worktrees can take new instructions.
     with _lock:
         repo = current_repo()
     path = ours(body.path, repo)

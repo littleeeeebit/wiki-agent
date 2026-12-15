@@ -179,18 +179,46 @@ def test_source_version_and_approval_are_bound_to_the_package_on_main(project, m
     client, fake, _ = project
     monkeypatch.setattr(release, "settings", lambda *_: {"version_source": "package.json", "package": {}})
     card = client.get("/api/release/app").json()
-    assert card["package"] == "0.1.0" and not card["unavailable"] and "versions" not in card
-    args = {"remote": card["remote"], "sha": card["sha"], "version": card["package"]}
+    assert card["package"] is True and card["versions"] == {"first": "0.1.0"}
+    args = {"remote": card["remote"], "sha": card["sha"], "version": card["versions"]["first"]}
     assert client.post("/api/release/app/prepare", params={**args, "platform": "other"}).status_code == 400
     assert client.post("/api/release/app/approve", params={**args, "attempt": "../x"}).status_code == 400
     rp.reserve(card["remote"], {**args, "repo": str(release_api.channels.repo_for("app")), "id": "a"*24,
         "state": "prepared", "platform": "windows", "tag": "v0.1.0", "notes": "notes",
         "manifest": [{"name": "setup.exe", "path": "private", "size": 7, "sha256": "1"*64}]})
     reviewed = client.get("/api/release/app").json()["candidate"]
-    assert reviewed["notes"] == "notes" and "path" not in reviewed["files"][0]
+    assert reviewed["version"] == "0.1.0" and reviewed["notes"] == "notes" and "path" not in reviewed["files"][0]
     fake.add("v0.1.0")
     card = client.get("/api/release/app").json()
-    assert card["unavailable"] and "candidate" not in card
+    assert card["versions"]["patch"] == "0.1.1" and "candidate" not in card
+
+
+def test_package_bumps_past_unchanged_seed_and_rechecks_tags(project, monkeypatch):
+    client, fake, first = project
+    fake.add("v0.1.11", target=first)
+    monkeypatch.setattr(release, "settings", lambda *_: {"version_source": "package.json", "package": {}})
+    monkeypatch.setattr(release, "seed", lambda *_: "0.1.11")
+    card = client.get("/api/release/app").json()
+    assert card["versions"] == {"patch": "0.1.12", "minor": "0.2.0", "major": "1.0.0"}
+    assert "unavailable" not in card and card["notes_draft"].count("- change") == 2
+    params = dict(remote=card["remote"], sha=card["sha"], version="0.1.12", platform="windows", bump="patch")
+    path = "/api/release/app/prepare"
+    assert client.post(path, params={**params, "bump": "unknown"}).status_code == 400
+    monkeypatch.setattr(release, "pin", lambda *_: card["sha"])
+    fake.refs["v0.1.12"] = first
+    assert client.post(path, params=params).status_code == 200
+    assert "0.1.13" in pressed_end(client)["error"] and not rp.ledger(card["remote"])["attempts"]
+    received = {}
+
+    def prepare(*args, **kwargs):
+        received.update(kwargs)
+        return {"state": "prepared"}
+
+    monkeypatch.setattr(release_api.release_package, "prepare", prepare)
+    notes = "## Features\n" + "edited\n" * 2000
+    assert client.post(path, params={**params, "version": "0.1.13"}, json={"notes": notes}).status_code == 200
+    assert pressed_end(client)["outcome"] == "prepared"
+    assert received["notes"] == notes and received["bump"] == "patch"
 
 
 def ended(client):
@@ -779,7 +807,7 @@ def test_configure_pins_the_card_and_reuses_the_active_task(project, monkeypatch
     (setup.specs.SPECS / repo.name).mkdir(parents=True)
     monkeypatch.setattr(setup.specs, "load", lambda name, sid: saved[0])
 
-    def pinned(path, sid, at, fields, source, base):
+    def pinned(path, sid, at, fields, source, base, *, cell):
         assert (path, at, base) == (repo, head, "main")
         (setup.specs.SPECS / repo.name / (sid + ".json")).touch()
         saved.append({**fields("check"), "source": source, "id": sid, "state": "작업 중"})
@@ -798,6 +826,89 @@ def test_configure_pins_the_card_and_reuses_the_active_task(project, monkeypatch
     assert client.get(url + "/rehearsal").json()["setup_task"]["pr"] == 7
     saved[0]["state"] = "머지됨"
     assert client.get(url + "/rehearsal").json()["setup_task"] is None
+
+
+def test_prepare_hands_drift_to_setup_once_and_preview_is_read_only(project, monkeypatch):
+    client, *_ = project
+    setup = release_api.release_setup
+    tasks = []
+
+    def start(repo, sha, halt):
+        assert sha == card["sha"] and repo == release_api.channels.repo_for("app")
+        tasks.append({"id": "release-setup", "state": "작업 중", "fault": None})
+        return tasks[-1]
+
+    monkeypatch.setattr(setup, "start", start)
+    monkeypatch.setattr(setup, "active", lambda name: tasks[-1] if tasks else None)
+    repo = release_api.channels.repo_for("app")
+    (repo / "scripts").mkdir()
+    (repo / "scripts/package-release.ps1").write_text("node scripts/release.mjs", encoding="utf-8")
+    (repo / ".wiki").mkdir()
+    (repo / ".wiki/adapter.toml").write_text('[release]\nversion_source = "package.json"\n[release.package]', encoding="utf-8")
+    (repo / "package.json").write_text('{"version":"0.1.0"}', encoding="utf-8")
+    git(repo, "add", ".")
+    head = commit(repo, 1)
+    monkeypatch.setattr(release, "pin", lambda *_: head)
+    monkeypatch.setattr(release, "settings", lambda *_: {"version_source": "package.json", "package": {}})
+    monkeypatch.setattr(release_api.release_package, "prepare", lambda *a, **kw: pytest.fail("ran legacy packager"))
+    url = "/api/release/app"
+    card = client.get(url).json()
+    assert not tasks and not card["setup_task"] and card["package"]
+    assert "package.contract" in card["detection"]["mismatches"]
+    params = dict(sha=card["sha"], remote=card["remote"], platform="both", version="0.1.0")
+    for _ in range(2):
+        result = client.post(url + "/prepare", params=params).json()
+        assert result["handoff"] == "release-setup" and result["setup_task"] == tasks[0]
+        assert result["press"]["state"] == "none" and len(tasks) == 1
+
+
+def test_missing_notes_template_keeps_sync_and_active_task(project, monkeypatch):
+    client, *_ = project
+    task = {"id": "release-setup", "state": "작업 중"}
+    monkeypatch.setattr(release_api.release_setup, "active", lambda name: task)
+    monkeypatch.setattr(release_api.release_detect, "detect", lambda *_: {"status": "partial_drift"})
+    monkeypatch.setattr(release, "settings", lambda *_: {"version_source": "package.json",
+                                                        "package": {"notes_template": "missing.md"}})
+    card = client.get("/api/release/app").json()
+    assert card["unconfigured"] and card["detection"]["status"] == "partial_drift"
+    assert card["sha"] and card["setup_task"]["id"] == task["id"] and "error" not in card
+
+
+@pytest.mark.parametrize("error", [ValueError, OSError, subprocess.SubprocessError])
+@pytest.mark.parametrize("target", ["remote", "detect"])
+def test_prepare_setup_errors_are_conflicts(project, monkeypatch, target, error):
+    client, *_ = project
+
+    def fail(*args):
+        raise error("unavailable")
+
+    monkeypatch.setattr(release if target == "remote" else release_api.release_detect, target, fail)
+    result = client.post("/api/release/app/prepare", params={**SEEN, "version": "0.1.0", "platform": "both"})
+    assert result.status_code == 409 and result.json()["detail"] == "unavailable"
+
+
+def test_missing_local_tree_rechecks_drift_after_pin(project, monkeypatch):
+    client, *_ = project
+    detect = release_api.release_detect
+    original = detect.detect
+    pinned = []
+
+    def inspect(repo, sha):
+        if not pinned:
+            return original(repo, sha)
+        assert sha == SEEN["sha"]
+        return {"status": "partial_drift"}
+
+    monkeypatch.setattr(detect, "detect", inspect)
+    monkeypatch.setattr(release, "pin", lambda *_: pinned.append(True) or SEEN["sha"])
+    monkeypatch.setattr(release_api.release_package, "_build", lambda *_: pytest.fail("ran legacy packager"))
+    result = client.post("/api/release/app/prepare", params={**SEEN, "version": "0.1.0", "platform": "both"})
+    assert result.status_code == 200
+    worker = release_api._presses["app"].get("thread")
+    if worker:
+        worker.join(10)
+    assert pinned and "정비 PR" in release_api.pressed("app")["error"]
+    assert not rp.ledger(SEEN["remote"])["attempts"]
 
 
 def test_partial_drift_keeps_setup_available_when_settings_fail(project, monkeypatch):

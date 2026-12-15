@@ -17,7 +17,8 @@ type Side = 'before' | 'after' | 'overlay' | 'mockup'
 
 /** The refine stage: the one candidate picked, large, its rounds, the request built by right-clicks and pins at the
  * side, and the running screen in its place when it is live. */
-export function Refine({ run, item, screens, t, open, working, live, onLive, act }: {
+export function Refine({ worker, run, item, screens, t, open, working, live, onLive, act }: {
+  worker: import('@/components/UiImprove').WorkerControl
   run: Run; item: Item; screens: Screen[]; t: (s: string) => string; open: boolean; working: boolean
   live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => Promise<boolean>
 }) {
@@ -227,7 +228,8 @@ export function Refine({ run, item, screens, t, open, working, live, onLive, act
               if (ok) { setPins([]); setTargets([]) }
               return ok
             }} />}
-          <Btn className="w-full justify-center" disabled={working || variantBusy} onClick={() => act('adopt')}>이대로 적용 →</Btn>
+          {worker.picker}
+          <Btn className="w-full justify-center" disabled={working || variantBusy || !worker.value.model} onClick={() => act('adopt', worker.value)}>이대로 적용 →</Btn>
           <Btn tone="danger" className="w-full justify-center" disabled={working}
             onClick={() => hold(`후보 ${letter(item.id)} 버림`, () => act('drop'))}>이 후보 버리기</Btn>
         </div>}

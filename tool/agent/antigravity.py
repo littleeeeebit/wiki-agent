@@ -7,6 +7,7 @@ import hashlib
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,7 @@ from . import antigravity_commands, antigravity_edits, read_tools
 from .chat_events import Event
 
 PROFILE = "wiki-agent-managed-v1"
+RUNTIME_NAME = re.compile(r"wiki-agy-session-[0-9a-f]{32}")
 FILE = ".agents/hooks.json"
 POLICY = "WIKI_AGY_POLICY"
 DIGEST = "WIKI_AGY_POLICY_SHA256"
@@ -153,6 +155,7 @@ class Policy:
                  evidence: dict[str, str] | None = None, *, bypass: bool = False,
                  web: dict[str, Callable] | None = None, report: Callable[[Event], None] | None = None,
                  runtime: Path | None = None, command_env: dict[str, str] | None = None,
+                 allowed_runtimes: tuple[Path, ...] = (),
                  results: list[str] | None = None, read_roots=(), local_reads=False, hub_root=None) -> None:
         self.repo = repo.resolve()
         private_temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if runtime is not None and os.name == "nt" else None
@@ -166,7 +169,13 @@ class Policy:
                      "local_reads": local_reads, "hub_root": str(hub_root) if hub_root else None,
                      "read_roots": [str(Path(p).resolve(strict=True)) for p in read_roots]}
         if runtime is not None:
-            self.data["runtime"] = str(runtime.resolve(strict=True))
+            resolved_runtime = runtime.resolve(strict=True)
+            self.data["runtime"] = str(resolved_runtime)
+            prior = [p for p in allowed_runtimes if p.parent == resolved_runtime.parent
+                     and RUNTIME_NAME.fullmatch(p.name) and p.resolve() == p]
+            self.data["allowed_runtimes"] = list(dict.fromkeys(
+                os.path.normcase(str(p)) for p in (resolved_runtime, *prior) if p != self.repo))
+        self.wiring_fault = ""
         content = json.dumps(self.data, ensure_ascii=False).encode("utf-8")
         self.path.write_bytes(content)
         self.env = {POLICY: str(self.path), DIGEST: hashlib.sha256(content).hexdigest(), "WIKI_AGENT_MANAGED": "1"}
@@ -287,7 +296,7 @@ class Policy:
             if guard is not None:
                 guard.close()
 
-    def guard_decision(self, event: dict, peer: tuple[str, int], port: int) -> bool:
+    def guard_decision(self, event: dict, peer: tuple[str, int], port: int) -> bool | str:
         with self._lock:
             pid = _peer_pid(peer, port)
             guard = self._guards.get(pid)
@@ -296,12 +305,18 @@ class Policy:
             try:
                 if event.get("hookEventName") != "PreToolUse":
                     return False
-                verdict = decision(event, loaded(self.env))["decision"]
+                reason, tool = _denial(event, loaded(self.env))
+                verdict = "deny" if reason else "allow"
+                if reason in ("cwd_mismatch", "workspace_mismatch") and self.data.get("runtime"):
+                    self.wiring_fault = f"{tool}: {reason}"
+                    logging.getLogger(__name__).warning("Managed MCP denied by PreToolUse (%s): %s",
+                                                        self.server, self.wiring_fault)
+                call = event.get("toolCall")
                 with self.path.with_name("decisions.jsonl").open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps({"tool": (event.get("toolCall") or {}).get("name"),
-                                             "decision": verdict, "guard_pid": pid,
+                    stream.write(json.dumps({"tool": call.get("name") if isinstance(call, dict) else None,
+                                             "decision": verdict, "reason_code": reason, "guard_pid": pid,
                                              "worker_pid": self._process.pid}) + "\n")
-                return verdict == "allow" and self.bound
+                return reason or self.bound
             finally:
                 self.release_guard(pid)
 
@@ -669,26 +684,69 @@ def read_response(request: dict, data: dict) -> dict:
                 "error": {"code": -32602, "message": "관리 세션 읽기 정책 또는 도구 인수를 확인할 수 없다"}}
 
 
-def decision(event: dict, data: dict) -> dict:
-    denied = {"decision": "deny", "reason": "이 역할의 도구·작업 폴더 범위를 벗어났다"}
-    repo = Path(data.get("runtime", data["repo"])).resolve()
-    if Path(event.get("cwd") or "").resolve() != repo:
-        return denied
-    workspaces = event.get("workspacePaths")
-    if not isinstance(workspaces, list) or [Path(p).resolve() for p in workspaces] != [repo]:
-        return denied
-    call = event.get("toolCall") or {}
-    name, args = call.get("name"), call.get("args") or {}
+def _normalized(path) -> str:
+    return os.path.normcase(str(Path(path).resolve()))
+
+
+def _requested_tool(event: dict, data: dict) -> tuple[str, str]:
+    call = event.get("toolCall")
+    if not isinstance(call, dict):
+        return "invalid_args", ""
+    name, raw_args = call.get("name"), call.get("args")
+    args = {} if raw_args is None else raw_args
     if not isinstance(args, dict):
-        return denied
+        return "invalid_args", ""
+    native = f'mcp_{data["server"]}_'
+    if name == "call_mcp_tool":
+        if args.get("ServerName") != data["server"]:
+            return "unknown_server", ""
+        tool = args.get("ToolName")
+    elif isinstance(name, str) and name.startswith(native):
+        tool = name[len(native):]
+    else:
+        return ("unknown_server" if isinstance(name, str) and name.startswith("mcp_")
+                else "native_tool_denied"), ""
     tools = set(data["tools"])
-    reads = ({name for name, tool in READ_GRANTS.items() if tool in tools}
-             | {name for name, (tool, _) in WEB_GRANTS.items() if tool in tools}
+    reads = ({n for n, t in READ_GRANTS.items() if t in tools}
+             | {n for n, (t, _) in WEB_GRANTS.items() if t in tools}
              | antigravity_edits.granted(data)
              | ({"repo_command", "repo_command_poll"} if antigravity_commands.granted(data) else set()))
-    native = f'mcp_{data["server"]}_'
-    if ((name == "call_mcp_tool" and args.get("ServerName") == data["server"] and args.get("ToolName") in reads)
-            or (isinstance(name, str) and name.startswith(native) and name[len(native):] in reads)):
-        return {"decision": "allow"}
-    # Every role executes through the app; permissive native settings confer no managed grant.
-    return denied
+    if not isinstance(tool, str) or tool not in reads:
+        return "tool_not_granted", ""
+    return "", tool
+
+
+def _path_allowed(path, allowed: set[str], managed: bool) -> bool:
+    try:
+        if not isinstance(path, str):
+            return False
+        if managed and os.path.normcase(str(Path(path))) not in allowed:
+            return False
+        return _normalized(path) in allowed
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _denial(event: dict, data: dict) -> tuple[str, str]:
+    reason, tool = _requested_tool(event, data)
+    if reason:
+        return reason, ""
+    repo = _normalized(data["repo"])
+    managed = bool(data.get("runtime"))
+    allowed = ({os.path.normcase(str(p)) for p in (data["runtime"], *(data.get("allowed_runtimes") or ()))} - {repo}
+               if managed else {repo})
+    if not _path_allowed(event.get("cwd"), allowed, managed):
+        return "cwd_mismatch", tool
+    workspaces = event.get("workspacePaths")
+    if (not isinstance(workspaces, list) or not workspaces
+            or not all(_path_allowed(p, allowed, managed) for p in workspaces)
+            or not managed and len(workspaces) != 1):
+        return "workspace_mismatch", tool
+    return "", tool
+
+
+def decision(event: dict, data: dict) -> dict:
+    reason, _ = _denial(event, data)
+    if reason:
+        return {"decision": "deny", "reason": "이 역할의 도구·작업 폴더 범위를 벗어났다"}
+    return {"decision": "allow"}

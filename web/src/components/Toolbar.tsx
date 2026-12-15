@@ -44,7 +44,7 @@ export function Toolbar({ value, options, busy, onChange, showFast = false }: Pr
   // name that is not on it — a new family, a pinned version — is typed in,
   // and shown as an item of its own once chosen.
   const [typing, setTyping] = useState(false)
-  const listed = options?.models.some((m) => m.id === value.model) ?? true
+  const listed = !value.model || (options?.models.some((m) => m.id === value.model) ?? true)
   const models: Item[] = [
     ...(options?.models.map((m) => ({ value: inn(m.id), label: m.label, note: m.note })) ?? []),
     ...(!listed ? [{ value: value.model, label: value.model, note: '직접 입력' }] : []),
@@ -61,7 +61,7 @@ export function Toolbar({ value, options, busy, onChange, showFast = false }: Pr
         hideLabel
         width="w-auto min-w-32"
         items={models}
-        value={inn(value.model)}
+        value={value.model || (options?.models.some((m) => !m.id) ? NONE : '')}
         disabled={busy || !options}
         onPick={(v) => {
           if (v === CUSTOM) return setTyping(true)
@@ -150,7 +150,7 @@ export function Picker({
         <SelectTrigger size="sm" className={`${width} bg-card text-[12.5px]`}>
           <SelectValue>
             <span className={mono ? 'font-mono text-[12px]' : undefined}>
-              {here?.label ?? '…'}
+              {here?.label ?? (label === '모델' && !value ? '모델 선택' : '…')}
             </span>
           </SelectValue>
         </SelectTrigger>

@@ -100,6 +100,16 @@ def test_a_chosen_effort_wins_and_claude_stays_on_its_own_login(tree):
     assert run["env"] == fixtures
 
 
+def test_explicit_claude_default_omits_model(tree):
+    assert deepseek.provider(deepseek.CLAUDE_DEFAULT) == "claude"
+    assert not deepseek.provider("  ")
+    with pytest.raises(ValueError, match="모델"):
+        ChatSession(tree, model="")._spawn()
+    chat = ChatSession(tree, model="opus")
+    chat.reconfigure(deepseek.CLAUDE_DEFAULT, "low")
+    assert "--model" not in started(chat, tree)["argv"]
+
+
 def test_no_key_refuses_instead_of_falling_back_to_claude(tree):
     (tree.parent / ".env").write_text("DEEPSEEK_API_KEY=\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
@@ -676,7 +686,7 @@ def test_planning_and_merge_maintenance_save_both_sides_of_a_turn_with_its_provi
     with patch.object(work, "remember", keep):
         planning.consume(tmp_path, work.Run(Flash()), "plan it")
         with patch.object(work, "session", lambda *a, **k: Flash()):
-            maintenance.repair(tmp_path, {}, [("a.md", "broken link")])
+            maintenance.repair(tmp_path, {"cell": {"model": Flash.model, "effort": ""}}, [("a.md", "broken link")])
     assert [(r["role"], r["provider"]) for r in rows] == [("user", "deepseek"), ("assistant", "deepseek")] * 2
     # What a later Claude refusal hands on from these saved rows: none of it.
     told = work.handoff(rows + [{"role": "user", "text": "asked claude", "provider": "claude"}], "claude")
@@ -707,7 +717,7 @@ def test_another_provider_is_a_new_conversation():
     session.session_id = "deepseek-thread"
     session.reconfigure("deepseek-flash", "low")   # the same provider keeps its conversation
     assert session.session_id == "deepseek-thread"
-    session.reconfigure(None, None)   # the default model is Claude's
+    session.reconfigure(deepseek.CLAUDE_DEFAULT, None)
     assert session.session_id is None
     rows = [{"role": "assistant", "session_id": "ds", "model": "deepseek-flash"}]
     assert query.resumable(rows, "deepseek") == "ds" and query.resumable(rows, "claude") is None
