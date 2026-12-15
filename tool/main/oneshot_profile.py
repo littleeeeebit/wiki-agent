@@ -32,7 +32,7 @@ KIND_STOPS: dict[str, str] = {}
 STAGE_ORDER = ("spec", "design", "r1", "tests", "build", "measure", "review", "conflict", "split", "board", "frontend",
                "r2", "build-front", "critique", "phone", "pc", "r3", "pr", "done")
 # The sizes S7 sets a PC app's main window to: its frame in physical pixels, as the driver reads it back.
-WINDOWS = ("1280x800", "1024x768", "1440x900", "1920x1080")
+WINDOWS = ("1024x768", "1280x800", "1440x900", "1920x1080")
 # The reference phone S7 shoots (`device` replaces `responsive` for `android`): emulator hardware profiles.
 DEVICES = {"medium-phone": {"label": "보통 폰", "width": 1080, "height": 2400, "dpi": 420},
            "galaxy-s21": {"label": "Galaxy S21", "width": 1080, "height": 2400, "dpi": 421},
@@ -50,7 +50,7 @@ SCHEMA: dict[str, dict] = {
     "ui_language": {"options": ["ko", "en", "both"], "default": "ko"},
     "docs_language": {"options": ["ko", "en"], "default": "", "asked": True},
     "responsive": {"options": ["desktop", "desktop-mobile"], "default": "desktop-mobile"},
-    "llm": {"options": ["none", "anthropic", "openai", "other"], "default": "none"},
+    "llm": {"options": ["none", "anthropic", "openai", "gemini", "deepseek", "qwen", "other"], "default": "none"},
     "github_owner": {"text": True, "default": "", "asked": True},
 }
 FIELDS = {*SCHEMA, "device", "window"}   # every kind's card fields
@@ -143,7 +143,7 @@ def schema(kind: str | list[str] = "webapp") -> dict[str, dict]:
     if len(kinds := _kinds(kind)) > 1:
         fields = {k: f for one in kinds for k, f in schema(one).items()}
     elif own := {"android": ("device", {"options": list(DEVICES), "default": "medium-phone"}),
-                 "desktop": ("window", {"options": list(WINDOWS), "default": WINDOWS[0]})}.get(kinds[0]):
+                 "desktop": ("window", {"options": list(WINDOWS), "default": "1920x1080"})}.get(kinds[0]):
         fields = {(own[0] if k == "responsive" else k): (own[1] if k == "responsive" else f) for k, f in SCHEMA.items()}
     else:
         return SCHEMA

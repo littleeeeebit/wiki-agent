@@ -24,6 +24,10 @@ A short answer for the person, then exactly one fenced block named
 - Change a field only when the request gives a concrete reason: the sentence
   names an AI feature (`llm`), several users with accounts (`auth`), use on
   a phone (`responsive`), and the like. Otherwise leave it out.
+- For `llm`, use the model family the app itself will call. Map Claude to
+  `anthropic`, GPT to `openai`, and Gemini, DeepSeek and Qwen to their
+  matching options, even when the saved value is `other`. Use `other` only
+  for an unlisted family. Ignore the agents building the app.
 - An `android` card has `device` instead of `responsive`: the reference
   phone whose screen is checked. A card for a web app and an Android app
   has both. When the sentence names a phone model in

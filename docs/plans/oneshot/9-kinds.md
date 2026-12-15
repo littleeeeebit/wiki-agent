@@ -221,8 +221,8 @@ owner's desktop round below.
 
 `window` is the size S7 sets the app's main window to. It is the window's
 frame in physical pixels, which the driver sets without activation and reads
-back as `DWMWA_EXTENDED_FRAME_BOUNDS`. The options are `1280x800` (the
-default), `1024x768`, `1440x900` and `1920x1080`, and nothing else is
+back as `DWMWA_EXTENDED_FRAME_BOUNDS`. The options are `1024x768`,
+`1280x800`, `1440x900` and `1920x1080` (the default), and nothing else is
 accepted. The start screen shows `PC 앱` disabled on a host that is not
 Windows, with that reason.
 
