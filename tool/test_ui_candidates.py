@@ -616,6 +616,18 @@ def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mock
     assert len(artifacts) == 7 and sum(p.suffix == ".html" for p in artifacts) == 2
 
 
+def test_mockup_parse_repair_can_reveal_metadata_violations(mockup_run):
+    from main import ui_mockups
+
+    repo, run, parent = mockup_run
+    valid = mockup_reply(["Home", "Other"])
+    html = valid.split("\n```ui-candidate", 1)[0]
+    replies = [html, html + "\n```ui-candidate\n{}\n```", valid]
+    with patch.object(ui_candidates.refactor, "turn", side_effect=replies) as turn:
+        result = ui_mockups.generated(parent.child(run), run, run["candidates"]["items"][0], run["screens"], "mockup", repo)
+    assert turn.call_count == 3 and len(result["html"]) == 2
+
+
 @pytest.mark.parametrize("broken", ["html", "metadata_missing", "metadata_json"])
 def test_mockup_generation_repairs_invalid_output_once_and_child_usage_is_not_double_counted(mockup_run, broken):
     from main import ui_mockups
@@ -791,12 +803,14 @@ def launch_run(tmp_path):
             ui_improve.dropped(repo, tmp_path / "base" / run["id"])
 
 
-@pytest.mark.parametrize("failure", ["exited", "resume", "ready", "seed"])
+@pytest.mark.parametrize("failure", ["exited", "resume", "ready", "seed", "setup"])
 def test_candidate_launch_failures_repair_and_the_next_candidate_finishes(launch_run, failure):
     worker, run = launch_run
     broken = f"import sys\nsys.stderr.write({BUILD_ERROR!r})\nsys.exit(1)\n"
     if failure == "ready":
         run["screens"][0]["ready"] = "window.checkReady()"
+    if failure == "setup":
+        run["profile"]["setup"] = "window.checkReady()"
     if failure == "seed":
         run["profile"]["seed"] = "seed.json"
     run = ui_improve.update(worker.repo.name, worker.rid, profile=run["profile"], screens=run["screens"])
@@ -813,19 +827,19 @@ def test_candidate_launch_failures_repair_and_the_next_candidate_finishes(launch
         calls.append((where.name, repairing, text))
         if repairing:
             assert ("Library.svelte:516:10" if failure in ("exited", "resume") else
-                    "checkReady" if failure == "ready" else "seed.json") in text
+                    "checkReady" if failure in ("ready", "setup") else "seed.json") in text
             assert "\x1b[" not in text
         (where / "serve.py").write_text(broken if where.name == "1" and not repairing else SERVE, encoding="utf-8")
         html = PAGE.replace("<h1>", '<h1 style="color:navy">')
-        if failure == "ready" and (repairing or where.name == "2"):
+        if failure in ("ready", "setup") and (repairing or where.name == "2"):
             html += "<script>window.checkReady = () => true</script>"
         (where / "index.html").write_text(html, encoding="utf-8")
         if failure == "seed" and (repairing or where.name == "2"):
             (where / "seed.json").write_text('[{"method":"GET","path":"/"}]', encoding="utf-8")
         return '```ui-candidate\n{"label":"l","summary":"repaired","answers":[]}\n```'
 
-    # Only the exited cases fail to start; ready and seed cases must reach their own validation.
-    if failure in ("ready", "seed"):
+    # Only the exited cases fail to start. Other cases must reach their own validation.
+    if failure in ("ready", "seed", "setup"):
         broken = SERVE
     with patch.object(ui_improve.refactor, "turn", side_effect=turn):
         while run["phase"] == "build":

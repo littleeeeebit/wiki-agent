@@ -542,7 +542,7 @@ def legacy_built(w: ui_improve.Worker, run: dict) -> dict:
         except refactor.Stop as exc:
             if w.halt.is_set():
                 raise refactor.Stop("cancelled") from exc
-            if exc.reason != "ready" and not (exc.reason == "app" and exc.kind in ("exited", "seed")):
+            if exc.reason != "ready" and not (exc.reason == "app" and exc.kind in ("exited", "seed", "setup")):
                 raise
             launch_failures += 1
             if launch_failures > MAX_LAUNCH_REPAIRS:

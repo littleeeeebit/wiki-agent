@@ -326,6 +326,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   onConfirm: (p: Profile & { screens: string[] }) => void; onShoot: (p: Profile) => void
 }) {
   const [command, setCommand] = useState(proposed.command)
+  const [setup, setSetup] = useState(proposed.setup ?? '')
   // A ready script travels by its tag on the line, `준비 N`: a rename keeps it, a deleted line drops it, and the
   // person may move it; nothing is matched by name or path.
   const scripts = proposed.routes.flatMap((r) => r.ready ? [r.ready] : [])
@@ -351,9 +352,10 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   const screens = picked.filter((n) => parsed.some((r) => r.name === n))
   const formed = !!command.trim() && parsed.length > 0 && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
   const profile = { command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note,
-    ...(proposed.setup ? { setup: proposed.setup } : {}) }
+    ...(setup.trim() ? { setup: setup.trim() } : {}) }
   const shown = (name: string) => previews?.screens.find((s) => s.name === name)
-  const changed = profile.command !== proposed.command || parsed.length !== proposed.routes.length ||
+  const changed = profile.command !== proposed.command || setup.trim() !== (proposed.setup ?? '') ||
+    parsed.length !== proposed.routes.length ||
     parsed.some((r, i) => {
       const old = proposed.routes[i]
       return r.name !== old.name || r.path !== old.path || r.ready !== old.ready || String(r.size) !== String(old.size)
@@ -378,10 +380,10 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
     {run.reused_profile && <p className="text-faint">같은 커밋에서 확인한 실행 명령과 화면 목록을 사용했습니다.</p>}
     {previews?.fault && <div role="alert" className="not-prose flex min-w-0 flex-wrap items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-[12.5px]">
       <div className="min-w-0 flex-1"><ProblemNote problems={[previews.fault]} className="text-destructive" />
-        <p className="mt-1 text-muted-foreground">실행 명령을 고쳐 다시 찍는다.</p>
+        <p className="mt-1 text-muted-foreground">실행 명령이나 앱 초기화 스크립트를 확인하고 다시 찍어 주세요.</p>
       </div>
       {!fixing && <Btn tone="primary" onClick={() => { setFixing(true); window.setTimeout(() => document.getElementById(`${run.id}-command`)?.focus()) }}>
-        명령 고치고 다시 찍기</Btn>}
+        실행 설정 고치기</Btn>}
     </div>}
     <div className="flex flex-wrap items-center gap-3"><RatioSeg width={width} setWidth={setWidth} />
       {preview ? <span role="status" className="text-faint">{stopped ? '멈춤' : '촬영 및 자동 검사 중'} · 미리 선택할 수 있습니다</span>
@@ -423,13 +425,13 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
     {!preview && !previews?.fault && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
       <span className="min-w-0 flex-1 text-muted-foreground">{screens.length
         ? `${screens.length}개 선택 · ${screens.map(t).join(', ')}` : '고칠 화면을 하나 이상 고른다'}</span>
-      {changed ? <span className="text-wait">수정한 명령과 목록으로 다시 찍어 주세요.</span>
+      {changed ? <span className="text-wait">수정한 설정으로 다시 찍어 주세요.</span>
         : blocked && <span className="text-wait">미완료 화면을 다시 검사하거나 선택에서 빼 주세요.</span>}
       <Btn tone="primary" disabled={working || !formed || !screens.length || changed || blocked}
         onClick={() => onConfirm({ ...profile, screens })}>선택한 {screens.length}개 진단 →</Btn>
     </div>}
     {!preview && <details open={fixing} onToggle={(e) => setFixing(e.currentTarget.open)} className={card}>
-      <summary className="cursor-pointer text-muted-foreground">실행 명령과 화면 목록 고치기</summary>
+      <summary className="cursor-pointer text-muted-foreground">실행 명령과 앱 초기화, 화면 목록 고치기</summary>
       <label className="mt-3 block">실행 명령 <span className="text-faint">· PowerShell, 포트는 <code>$env:PORT</code></span>
         <input id={`${run.id}-command`} value={command} onChange={(e) => setCommand(e.target.value)} disabled={working}
           className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
@@ -439,10 +441,9 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
           className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
       {parsed.filter((r) => r.tag).map((r) => <p key={r.name} role="alert" className="mt-2 text-destructive">
         {r.name} — <code>{r.tag}</code> 는 아래 목록에 없는 준비 단계다</p>)}
-      {proposed.setup && <div className="mt-2">
-        <div className="text-faint">앱 초기화 — 앱을 시작할 때마다 한 번 실행한다</div>
-        <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-secondary p-2 font-mono text-[11.5px]">{proposed.setup}</pre>
-      </div>}
+      <label className="mt-3 block">앱 초기화 <span className="text-faint">· 앱 시작 시 한 번 실행할 JavaScript입니다. 비우면 건너뜁니다.</span>
+        <textarea value={setup} onChange={(e) => setSetup(e.target.value)} disabled={working} rows={setup ? 6 : 2}
+          spellCheck={false} className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
       {scripts.map((s, i) => <div key={s} className="mt-2">
         <div className="text-faint">준비 {i + 1} — 찍기 전에 페이지에서 실행한다
           {!parsed.some((r) => r.ready === s) && ' (지금은 어느 화면에도 붙어 있지 않다)'}</div>
@@ -452,7 +453,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</> : '별도 데이터 파일 없이 앱을 실행한다'}</p>
       {proposed.note && <p className="mt-2 text-wait">{t(proposed.note)}</p>}
       <Btn tone={previews?.fault ? 'primary' : 'plain'} className="mt-3" disabled={working || !formed}
-        onClick={() => onShoot(profile)}>이 명령과 목록으로 다시 찍기</Btn>
+        onClick={() => onShoot(profile)}>이 설정으로 다시 찍기</Btn>
     </details>}
   </>
 }

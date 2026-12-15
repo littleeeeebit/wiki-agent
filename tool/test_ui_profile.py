@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from main import refactor, ui_actions, ui_candidates, ui_capture, ui_critic, ui_improve as ui
+from main import ui_live, ui_mockups, ui_sessions
 
 GOOD = {"command": "start", "routes": [{"name": "Home", "path": "/"}]}
 
@@ -58,7 +59,8 @@ def test_helpers_in_real_pages_and_setup_diagnostics(monkeypatch):
         page = browser.new_page()
         page.set_content("<button onclick='window.hit=true'> Go </button><input><textarea></textarea>"
                          "<select><option>x</option></select>")
-        page.route("**/*", lambda route: route.fulfill(status=204, headers={"Access-Control-Allow-Origin": "*"}))
+        page.route("**/*", lambda route: route.fulfill(status=int(route.request.url.split("/")[-1]),
+                                                      headers={"Access-Control-Allow-Origin": "*"}))
         ui.readied(page, {"name": "Home", "ready": """
           const wait = 1, json = 2, sleep = 3;
           let n = 0, events = 0;
@@ -71,7 +73,10 @@ def test_helpers_in_real_pages_and_setup_diagnostics(monkeypatch):
             Object.defineProperty(el, 'value', {set() {throw Error('own setter')}});
             $ui.setValue(el, 'x');
           }
-          if (events !== 6 || await $ui.json('https://example.test/') !== null) throw Error('events or json');
+          if (events !== 6) throw Error('events');
+          for (const status of [200, 201, 204, 205]) {
+            if (await $ui.json('https://example.test/' + status) !== null) throw Error('json');
+          }
         """})
         with pytest.raises(refactor.Stop) as error:
             ui.readied(page, {"name": "Home", "ready": "await $ui.waitFor(() => false, 20)"})
@@ -150,6 +155,80 @@ def test_other_stops_are_never_repaired(monkeypatch, tmp_path):
         ask(monkeypatch, tmp_path, [refactor.Stop("cancelled")])
     assert stop.value.reason == "cancelled"
     refactor.turn.assert_called_once()
+
+
+def test_missing_tag_preserves_schema_and_quotes_unrelated_fences(monkeypatch, tmp_path):
+    said = "```json\n{}\n```"
+    turn = ask(monkeypatch, tmp_path, [said, block(GOOD)])
+    prompt = turn.call_args.args[2]
+    assert prompt.startswith("request\n") and "`ui-profile`" in prompt
+    assert f"\n````\n{said}\n````\n" in prompt
+
+
+def test_setup_survives_empty_data_alert_while_ready_still_stops():
+    from playwright.sync_api import sync_playwright
+
+    html = """<div role="alert">Empty data</div>
+    <script>const req = new XMLHttpRequest(); req.open('GET', '/data', false); req.send();</script>"""
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+
+        def new_page():
+            page = browser.new_page()
+            page.route("**/*", lambda r: r.fulfill(status=404) if r.request.url.endswith("/data")
+                       else r.fulfill(content_type="text/html", body=html))
+            return page
+
+        url = "http://app.test"
+        ui_capture.setup_app(SimpleNamespace(new_page=new_page), url, "await $ui.sleep(250)")
+        page = new_page()
+        pending, failures = ui_capture._watch(page, url, [])
+        page.goto(url)
+        assert failures and "404" in failures[0]
+        with pytest.raises(refactor.Stop) as stopped:
+            ui.readied(page, {"name": "Home", "ready": "await $ui.sleep(1000)"}, pending=pending, failures=failures)
+        assert "Empty data" in stopped.value.detail
+        browser.close()
+
+
+def test_host_mockup_has_helpers(tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    path = tmp_path / "popup.html"
+    path.write_text("<script>window.report = value => document.body.textContent = value</script>", encoding="utf-8")
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        with ui_mockups._loaded(browser, {"ready": "await $ui.sleep(1); window.report('OK')"}, path, 800, 64) as (page, _):
+            assert page.inner_text("body") == "OK"
+        browser.close()
+
+
+@pytest.mark.parametrize("failure", [None, ValueError("failed setup")])
+def test_live_setup_runs_once_before_framing(monkeypatch, tmp_path, failure):
+    calls, browser, stop = Mock(), Mock(), Mock()
+    stop.is_set.return_value = False
+    stop.wait.return_value = True
+    calls.setup.side_effect = failure
+    monkeypatch.setattr(ui_candidates, "place", lambda *args: tmp_path)
+    monkeypatch.setattr(ui_candidates, "checkout", Mock())
+    monkeypatch.setattr(ui_candidates, "screens_of", lambda run: GOOD["routes"])
+    monkeypatch.setattr(ui, "load", Mock(return_value=None))
+    monkeypatch.setattr(ui_live.ui_scan, "application", lambda *args: nullcontext("origin"))
+    monkeypatch.setattr(ui_live, "Relay", lambda origin: Mock(origin="relay"))
+    monkeypatch.setattr(ui_live, "framed", calls.framed)
+    monkeypatch.setattr(ui_live.ui_browser, "run", lambda fn: fn(browser))
+    monkeypatch.setattr(ui_live.oneshot_look, "seeded", calls.seed)
+    monkeypatch.setattr(ui_capture, "setup_app", calls.setup)
+    entry = {"stop": stop, "parent": "app"}
+    ui_live.served(entry, tmp_path, {"id": "r", "profile": {**GOOD, "seed": "data.json", "setup": "init()"}}, {"id": 1})
+    calls.setup.assert_called_once_with(browser, "origin", "init()", halt=stop)
+    assert [c[0] for c in calls.mock_calls] == (["seed", "setup"] if failure else ["seed", "setup", "framed"])
+    assert entry["state"] == ("failed" if failure else "ready")
+
+
+def test_effort_falls_back_to_supported_model_level(monkeypatch):
+    monkeypatch.setattr(ui_sessions.channels, "efforts_of", lambda model: {"medium", "high"})
+    assert ui_sessions.refine_effort({"model": "codex:custom", "effort": "high"}) == "medium"
 
 
 def test_parsing_progress_allows_repair_of_multiple_schema_errors(monkeypatch, tmp_path):

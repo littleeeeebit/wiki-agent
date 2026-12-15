@@ -122,7 +122,8 @@ globalThis.$ui = Object.freeze({
   async json(url, opts) {
     const response = await fetch(url, opts);
     if (!response.ok) throw new Error(response.status + ' ' + await response.text());
-    return response.status === 204 ? null : response.json();
+    const text = await response.text();
+    return text ? JSON.parse(text) : null;
   },
   byText: (selector, text) => [...document.querySelectorAll(selector)].find(el => (el.textContent || '').trim() === text),
   async clickText(selector, text, ms = 15000) {
@@ -189,7 +190,8 @@ def setup_app(browser, url: str, script: str, halt=None):
             opened = page.goto(url.rstrip("/") + "/", wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
             if opened is not None and opened.status >= 400:
                 raise oneshot_look.LaunchFailed("setup", f"앱 초기화 주소가 응답하지 않았다 ({opened.status})")
-            readied(page, {"name": "setup", "ready": script}, errors, 0, pending, failures, halt, timeout=SETUP_MS)
+            readied(page, {"name": "setup", "ready": script}, errors, 0, pending, failures, halt,
+                    timeout=SETUP_MS, early_alert=False)
         finally:
             page.close()
     except refactor.Stop as exc:
@@ -200,7 +202,8 @@ def setup_app(browser, url: str, script: str, halt=None):
         raise oneshot_look.LaunchFailed("setup", diagnostic(str(exc))) from exc
 
 
-def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=(), halt=None, *, timeout=None) -> None:
+def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=(), halt=None, *,
+            timeout=None, early_alert: bool = True) -> None:
     """Keep the deadline outside the page so even a script that never yields can be stopped."""
 
     from playwright.sync_api import TimeoutError as Late
@@ -238,7 +241,7 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
             try:
                 # An optional API can return 404. Only surface it early with a visible screen error.
                 check = "() => window.__uiReady !== null"
-                if failures:
+                if early_alert and failures:
                     check += """ || [...document.querySelectorAll('[role=alert]')].some(el => {
                         if (!el.getClientRects().length || !el.innerText.trim()) return false;
                         window.__uiReady = el.innerText.trim().slice(0, 240);

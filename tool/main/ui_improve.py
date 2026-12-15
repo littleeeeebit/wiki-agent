@@ -338,17 +338,15 @@ def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: 
     for attempt in range(3):
         w.phase = f"{phase}:repair" if attempt else phase
         said = refactor.turn(w, run, prompt, system, path, images, **write)
-        stage = 0
         try:
             value = said if whole else refactor.fenced(tag, said)
-            stage = 1
             return shape(value)
         except refactor.Stop as exc:
             if exc.reason != "format":
                 raise
-            reason = exc.detail
+            stage, reason = 0, exc.detail
         except ValueError as exc:
-            reason = str(exc)
+            stage, reason = 1, str(exc)
         progress = (stage, -len(reason.splitlines()))
         if attempt == 2 or (previous is not None and progress <= previous):
             raise refactor.Stop("format", reason)
@@ -360,8 +358,13 @@ def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: 
             try:
                 block = refactor.block(tag, said)
             except refactor.Stop:
-                block = oneshot_look.excerpt(said, 8000) + "\n"
-            prompt = refactor_survey.REPAIR.format(tag=tag, reason=reason, block=block)
+                excerpt = oneshot_look.excerpt(said, 8000)
+                fence = "`" * max(4, 1 + max(map(len, re.findall(r"`+", excerpt)), default=0))
+                prompt = (f"{text}\n\nYour previous output was refused: {reason}\n"
+                          f"Previous output excerpt:\n{fence}\n{excerpt}\n{fence}\n"
+                          f"Return the complete `{tag}` block with the required fence.")
+            else:
+                prompt = refactor_survey.REPAIR.format(tag=tag, reason=reason, block=block)
         prompt += "\nIf you have the information, skip rereading the repository. Fix only the refusals and return immediately."
         write["effort"] = refine_effort(run.get("role", {}))
 

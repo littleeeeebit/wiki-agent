@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
-from . import oneshot_look, refactor, ui_candidates, ui_improve, ui_scan
+from . import oneshot_look, refactor, ui_browser, ui_candidates, ui_capture, ui_improve, ui_scan
 from .query import current_repo
 
 IDLE = 30 * 60
@@ -225,6 +225,24 @@ def answering(url: str) -> bool:
         return False
 
 
+def _setup(origin, script, stop):
+    from playwright.sync_api import Error
+
+    def initialize(browser):
+        # A disconnect can follow a successful write. Keep the shared browser's retry from replaying it.
+        try:
+            ui_capture.setup_app(browser, origin, script, halt=stop)
+        except (ValueError, refactor.Stop) as exc:
+            return exc
+
+    try:
+        failure = ui_browser.run(initialize)
+    except Error as exc:
+        raise ValueError(ui_capture.diagnostic(str(exc))) from exc
+    if failure is not None:
+        raise failure
+
+
 def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
     """The thread: the candidate's worktree, its app until a stop, `IDLE` or the app's own exit, then the worktree
     gone unless a round is building in it."""
@@ -239,6 +257,10 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
                 contextlib.closing(Relay(origin)) as relay:
             if run["profile"].get("seed"):   # the data the shots were taken with; a `ready` script is the person's
                 oneshot_look.seeded(path, origin, run["profile"]["seed"])
+            if run["profile"].get("setup"):
+                _setup(origin, run["profile"]["setup"], entry["stop"])
+            if entry["stop"].is_set():
+                return
             # The first picked screen; the card opens another one's path on the same origin.
             url = relay.origin + ui_candidates.screens_of(run)[0]["path"]
             entry.update(url=url, state="ready" if framed(url, entry["parent"]) else "refused")
@@ -248,7 +270,8 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
                 if missed == 2:
                     raise ValueError("개발 서버가 멈췄다 — [실시간 보기] 로 다시 띄운다")
     except (ValueError, RuntimeError, OSError, refactor.Stop) as exc:
-        entry.update(state="failed", detail=str(exc))
+        if not entry["stop"].is_set():
+            entry.update(state="failed", detail=str(exc))
     finally:
         global _now
         with _lock:   # idle: off; a failure stays to be read until the next start or `[끄기]`

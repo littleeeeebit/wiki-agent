@@ -8,6 +8,8 @@ import time
 
 from agent import deepseek
 
+from . import channels
+
 IDLE_TTL = 600.0
 MAX_SESSIONS = 4
 _lock = threading.Lock()
@@ -26,11 +28,17 @@ def refine_effort(role: dict, *, deep: bool = False, multi_screen: bool = False,
         return ""
     if deep:
         return base
-    if model == "deepseek-flash":
-        return (base or "high") if take or multi_screen else "low"
-    if base in ("high", "xhigh", "max"):
-        return "medium" if take or multi_screen else "low"
-    return "low" if not base and not take and not multi_screen else base
+    if model == deepseek.MODEL:
+        target = (base or "high") if take or multi_screen else "low"
+    elif base in ("high", "xhigh", "max"):
+        target = "medium" if take or multi_screen else "low"
+    else:
+        target = "low" if not base and not take and not multi_screen else base
+    supported = channels.efforts_of(model)
+    if target in supported:
+        return target
+    return next((e for e in ("minimal", "low", "medium", "high", "xhigh", "max") if e in supported),
+                base if base in supported else "")
 
 
 def _expire():
