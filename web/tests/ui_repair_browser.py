@@ -358,13 +358,13 @@ def main():
         load()
         group = page.get_by_role("group", name="고칠 화면", exact=True)
         expect(group.locator("img")).to_be_visible()
-        expect(group.get_by_text("✓ 자동 검사 통과")).to_have_count(0)
+        expect(group.get_by_text("정적 규칙 위반 없음")).to_have_count(0)
         group.get_by_role("checkbox").uncheck()
         card.update(fault="Timed out", parts={"1920": {"done": True}, "375": {"fault": "Timed out"}})
         run.update(state="waiting", phase="confirm")
         expect(page.get_by_role("button", name="실패한 화면 크기만 다시 검사")).to_be_visible(timeout=10000)
         expect(group.get_by_role("checkbox")).not_to_be_checked()
-        expect(group.get_by_text("✓ 자동 검사 통과")).to_have_count(0)
+        expect(group.get_by_text("정적 규칙 위반 없음")).to_have_count(0)
         expect(group.get_by_text("375px · 촬영 실패", exact=False)).to_be_visible()
         group.get_by_role("checkbox").check()
         confirm = page.get_by_role("button", name="선택한 1개 진단 →")
@@ -373,6 +373,11 @@ def main():
                     parts={"1920": {"done": True}, "375": {"done": True}})
         load()
         expect(confirm).to_be_enabled()
+        expect(group.get_by_text("정적 규칙 위반 없음")).to_be_visible()
+        card["findings"] = [dict(source="audit", tier="floor", rule="blank-canvas", what="Sparse", widths=[1920])]
+        load()
+        expect(group.get_by_text("화면 구성 부족 1")).to_be_visible()
+        card["findings"] = []
         page.get_by_text("실행 명령과 앱 초기화, 화면 목록 고치기").click()
         page.locator("#repair-fixture-command").fill("changed")
         expect(confirm).to_be_disabled()
@@ -383,6 +388,16 @@ def main():
         expect(page.get_by_role("button", name="재개", exact=True)).to_be_visible()
         run.pop("diagnosis")
         run.pop("live")
+        routes = [{"name": f"Page {i}", "path": f"/{i}"} for i in range(17)]
+        run.update(state="waiting", phase="confirm", stopped=None,
+                   proposed={"command": "npm run dev", "routes": routes},
+                   previews={"screens": [{**card, **route} for route in routes], "fault": ""})
+        load()
+        boxes = group.get_by_role("checkbox")
+        expect(boxes).to_have_count(17)
+        for box in boxes.all():
+            box.check()
+        expect(page.get_by_role("button", name="선택한 17개 진단 →")).to_be_enabled()
         fault = "Ready failed: " + "x" * 500 + "\n" + "\n".join(problems)
         assert len(fault) > 2000
         routes = [{"name": name, "path": f"/{name.lower()}"} for name in ("Library", "Settings", "Queue")]

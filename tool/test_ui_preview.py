@@ -12,7 +12,6 @@ from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import pytest
-from fastapi import HTTPException
 from playwright.sync_api import sync_playwright
 
 from common import shell
@@ -56,12 +55,16 @@ def test_discovery_and_confirmation_budgets(tmp_path, monkeypatch):
     profile = ui.profile_shape({**PROFILE, "routes": routes, "backend": {"command": "python server.py"},
                                 "mocks": [{"url": "/data", "json": []}]})
     assert ui.profile_shape(ui.Profile(**profile).model_dump()) == profile
-    assert ui.MAX_ROUTES == 24 and ui.MAX_SELECTED_SCREENS == 12
+    assert ui.MAX_ROUTES == 24
     monkeypatch.setattr(ui, "current_repo", lambda: tmp_path)
     monkeypatch.setattr(ui, "mine", lambda *_: {"phase": "confirm", "state": "waiting"})
-    with pytest.raises(HTTPException) as error:
-        ui.confirm("example", ui.Profile(**profile, screens=[r["name"] for r in routes[:13]]))
-    assert error.value.status_code == 400 and "12" in error.value.detail
+    monkeypatch.setattr(ui, "_checked_previews", Mock())
+    monkeypatch.setattr(ui, "launch", Mock())
+    monkeypatch.setattr(ui, "update", Mock())
+    monkeypatch.setattr(ui, "load", Mock())
+    names = [r["name"] for r in routes[:17]]
+    ui.confirm("example", ui.Profile(**profile, screens=names))
+    assert ui.update.call_args.kwargs["candidates"]["screens"] == names
     with pytest.raises(ValueError):
         ui.profile_shape({**PROFILE, "backend": {"command": "x", "ready": "//outside"}})
     with pytest.raises(ValueError):
@@ -375,3 +378,47 @@ def test_mock_request_checks_headers_and_blank_frame_owner():
     assert not ui_mocks._local_request(req, False)
     del req.frame
     assert not ui_mocks._local_request(req, False)
+
+
+def test_sparse_preview_and_shoot_include_live_audit_and_only_used_empty_mocks(preview, tmp_path, monkeypatch):
+    w, run, launch, asked = preview
+    html = ("<style>main{width:400px}p{height:44px;margin:0 0 40px;color:#eee}span{display:inline-block;"
+            "width:80px;overflow:hidden;white-space:nowrap}</style>"
+            "<header><button>One</button><button>Two</button><button>Three</button></header>"
+            "<main><p>" + "a"*32 + "</p><p>" + "b"*32 + "</p><span>" + "c"*20 +
+            "</span><span>" + "d"*20 + "</span><button>Test</button></main>")
+    mocks = [{"url": "/", "body": html, "content_type": "text/html"},
+             {"url": "/unused", "json": []}, {"url": "/another", "json": []},
+             {"url": "**/comic-choice-comparisons", "json": {"comparisons": []}}]
+    route = {**HOME, "ready": "await $ui.json('/comic-choice-comparisons'); await $ui.json('/another')"}
+    run["proposed"] = ui.profile_shape({**PROFILE, "routes": [route], "mocks": mocks})
+    asked.side_effect = None
+    asked.return_value = run["proposed"]
+    monkeypatch.setattr(ui_scan, "parallel", lambda: False)
+    monkeypatch.setattr(ui_scan, "port", lambda _: 1)
+    monkeypatch.setattr(ui, "detected", lambda *a, **kw: [])
+    monkeypatch.setattr(ui, "WIDTHS", ui.SEEN)
+    with sync_playwright() as p, ui_mocks.session(tmp_path, mocks):
+        browser = p.chromium.launch()
+        url = "http://127.0.0.1:32101"
+        launch.return_value = nullcontext((browser, url))
+        card = ui_steps.previewed(w, run)["previews"]["screens"][0]
+        _, findings, kept = ui.taken(w, browser, url, tmp_path, route, lambda width: tmp_path / f"{width}.png")
+        browser.close()
+    assert asked.call_count == 1 and asked.call_args.args[2] == "preview:repair"
+    prompt = asked.call_args.args[3]
+    assert "For blank-canvas screens" in prompt and "realistic sample items or use ready" in prompt
+    diagnostics = json.loads(prompt.splitlines()[-1])["diagnostics"]["screens"][0]
+    pc = diagnostics["sparse"]["1920"]
+    assert pc["empty_mocks"] == [{"endpoint": "GET /comic-choice-comparisons", "empty_fields": ["comparisons"]},
+                                 {"endpoint": "GET /another", "empty_fields": ["$"]}]
+    m = pc["metrics"]
+    assert m["main_leaves"] == 5 and m["main_controls"] == 1 and m["main_inputs"] == 0
+    assert m["main_text_chars"] == 108  # Plus 11 header characters and three header buttons.
+    assert .017 < m["main_area_ratio"] < .021 and .034 < m["main_bbox_coverage"] < .04
+    assert "metrics" not in kept["1920"]
+    for rows in (card["findings"], findings):
+        assert {f["rule"] for f in rows if f["source"] == "audit"} >= {
+            "blank-canvas", "low-contrast", "text-overflow", "undersized-touch-target"}
+        assert rows[0]["tier"] == "floor" and rows[0]["rule"] == "blank-canvas" and rows[0]["widths"] == [1920]
+        assert not any(f.get("rule") in ("missing-design-contract", "fallback-system-font") for f in rows)

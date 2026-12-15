@@ -59,6 +59,15 @@ def critique_shape(value, controls: dict[str, list[list[str]]]) -> tuple[dict, l
         raise ValueError("`ui-critique` 는 객체다")
     validation = Validation()
     composition = validation.check(composed, value.get("composition"), set(controls), controls=controls)
+    out = validation.check(findings_shape, value, controls)
+    validation.finish()
+    return composition, out
+
+
+def findings_shape(value, controls):
+    if not isinstance(value, dict):
+        raise ValueError("Expected an object with findings")
+    validation = Validation()
     findings = value.get("findings")
     if not isinstance(findings, list):
         validation.errors.append("`findings` 는 발견의 목록이다 (없으면 빈 목록)")
@@ -79,7 +88,7 @@ def critique_shape(value, controls: dict[str, list[list[str]]]) -> tuple[dict, l
                     "what": validation.check(_text, f.get("what"), f"{n}.what", DETAIL),
                     "fix": validation.check(_text, f.get("fix"), f"{n}.fix", DETAIL)})
     validation.finish()
-    return composition, out
+    return out
 
 
 def critique_text(screens: list[dict], shown: list[tuple[str, int, Path]], controls: dict) -> str:
@@ -107,16 +116,58 @@ def critique_text(screens: list[dict], shown: list[tuple[str, int, Path]], contr
             + LABELLED + '\n')
 
 
-def critiqued(w: ui_improve.Worker, run: dict) -> dict:
-    screens, kept = ui_improve.critique_evidence(w, run)
-    shown = [(s["name"], width, Path(s["shots"][str(width)])) for s in screens for width in SEEN][:ui_improve.MAX_IMAGES]
+def batches(screens):
+    batch, count = [], 0
+    for screen in screens:
+        cost = 1 if screen.get("size") else len(SEEN)
+        if count + cost > ui_improve.MAX_IMAGES:
+            yield batch
+            batch, count = [], 0
+        batch.append(screen)
+        count += cost
+    if batch:
+        yield batch
+
+
+def review_batch(w, run, screens, kept):
+    shown = [(s["name"], width, Path(s["shots"][str(width)]))
+             for s in screens for width in (SEEN[:1] if s.get("size") else SEEN)]
     controls = {s["name"]: ui_actions.keyed(kept.get(s["name"], {})) for s in screens}
-    composition, found = ui_improve.asked(
+    return ui_improve.asked(
         w, run, "critique", critique_text(screens, shown, controls), "ui-critique",
         lambda v: critique_shape(v, controls), tuple(p for *_, p in shown))
+
+
+def critiqued(w: ui_improve.Worker, run: dict) -> dict:
+    screens, kept = ui_improve.critique_evidence(w, run)
+    capture_order = screens  # Ready scripts may depend on preceding routes during verification.
+    order = ui_improve.picked(run)
+    if order:
+        screens = sorted(screens, key=lambda s: order.index(s["name"]) if s["name"] in order else len(order))
+    composition, found = {}, []
+    groups = list(batches(screens))
+    for group in groups:
+        verdicts, issues = review_batch(w, run, group, kept)
+        composition.update(verdicts)
+        found.extend(issues)
+    if len(groups) > 1:
+        actions = (a for s in screens for a in composition[s["name"]]["actions"])
+        for number, action in enumerate(actions, 1):
+            action["id"] = number
+        summary = [{"screen": s["name"], "why": composition[s["name"]]["why"],
+                    "issues": [f.get("label", f["what"]) for f in found if f["screen"] == s["name"]]}
+                   for s in screens]
+        prompt = ("Judge only cross-screen consistency. Representative desktop or fixed window images follow "
+                  "the summary order. Report only new inconsistencies. End with a fenced ui-critique block "
+                  '{"findings":[{"screen":"name","width":1920,"tier":"floor | reflex | finish",'
+                  '"label":"...","what":"...","fix":"..."}]} or an empty findings list. '
+                  + LABELLED + "\n" + json.dumps(summary, ensure_ascii=False))
+        images = tuple(Path(s["shots"][str(SEEN[0])]) for s in screens)
+        found.extend(ui_improve.asked(w, run, "critique:consistency", prompt, "ui-critique",
+                                     lambda v: findings_shape(v, composition), images))
     screens = [{**s, "composition": composition[s["name"]],
                 "findings": ui_improve.merged([*s["findings"], *(f for f in found if f["screen"] == s["name"])])}
-               for s in screens]
+               for s in capture_order]
     c = run.get("candidates")
     if c and c["depth"]:   # its depth was picked with its screens, after a diagnosis: the concepts come next
         return w.note(screens=screens, phase="identity")

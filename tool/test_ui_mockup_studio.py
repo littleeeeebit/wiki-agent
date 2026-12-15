@@ -14,7 +14,7 @@ from test_ui_candidates import mockup_reply, mockup_run  # noqa: F401 -- pytest 
 GOOD = """<!doctype html><html><head><style id="ui-design-tokens">
 :root{--ui-bg:white;--ui-surface:white;--ui-ink:black;--ui-accent:blue;--ui-font-sans:Arial}
 </style><style id="ui-shell-styles">body{margin:0;font:16px Arial}</style></head>
-<body><main data-ui-shell="main"><h1>Order history</h1>
+<body><nav data-ui-shell="nav"></nav><main><h1>Order history</h1>
 <p style="margin-top:30vh">Review your orders and returns</p></main></body></html>"""
 
 
@@ -173,7 +173,9 @@ def test_optional_detector_stays_offline_and_honors_stop(tmp_path):
     halt = threading.Event()
     with patch.object(audit.ui_scan, "engine", return_value=["npx", "--yes", "package"]), \
          patch.object(ui_improve, "detected") as detector:
-        assert audit.optional_impeccable_detect(tmp_path, None, {}, [1920], halt) == []
+        status = {}
+        assert audit.optional_impeccable_detect(tmp_path, None, {}, [1920], halt, status=status) == []
+        assert status["impeccable_status"] == "unavailable"
         detector.assert_not_called()
         halt.set()
         with pytest.raises(refactor.Stop) as stopped:
@@ -281,11 +283,49 @@ def test_audit_compact_forms_nontext_controls_and_complex_backgrounds():
             result = audit.audit_page(page, dict(name="Form"), 1920)
             assert result["metrics"]["content_coverage"] < .15
             assert "blank-canvas" not in {i["rule"] for i in result["floor"]}
+            page.set_content('<main><canvas width="1600" height="900"></canvas>Lots of explanatory text</main>')
+            result = audit.audit_page(page, dict(name="Canvas"), 1920, mode="app")
+            assert result["metrics"]["blank_canvas_only"] and result["floor"][0]["rule"] == "blank-canvas"
+            page.evaluate("""() => {
+                const ctx = document.querySelector('canvas').getContext('2d')
+                ctx.fillRect(0,0,800,900)
+            }""")
+            assert not audit.audit_page(page, dict(name="Canvas"), 1920, mode="app")["floor"]
+            page.set_content('<main aria-busy="true" style="height:800px">Still preparing your data</main>')
+            assert audit.audit_page(page, dict(name="Busy"), 1920)["metrics"]["loading_or_empty"]
             page.set_content("<body>Done</body>")
             result = audit.audit_page(page, dict(name="Dialog", size=[300, 200]), 1920)
             assert "blank-canvas" not in {i["rule"] for i in result["floor"]}
         finally:
             page.close()
+    ui_browser.run(check)
+
+
+def test_short_card_row_and_drawing_tools_are_real_content():
+    def check(browser):
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        header = "<header><button>Home</button><button>Account</button><button>Help</button></header>"
+        card = '<article style="width:400px">' + '<div style="height:28px">Character detail</div>' * 7 + '</article>'
+        canvas = '<canvas width="1600" height="900"></canvas>'
+        tools = "".join(f"<button>{name}</button>" for name in ("Pen", "Rub", "Size", "Undo", "Use"))
+
+        def measure(body):
+            page.set_content(header + "<main>" + body + "</main>")
+            return audit.audit_page(page, dict(name="Workspace"), 1920, mode="app")
+
+        try:
+            row = measure('<section style="display:flex">' + card * 3 + '</section>')
+            m = row["metrics"]
+            assert .11 < m["main_bbox_coverage"] < .12 and m["main_leaves"] == 21 and not m["main_inputs"]
+            assert not row["floor"]
+            editor = measure("<div>" + tools + "</div>" + canvas)
+            assert editor["metrics"]["main_controls"] == 5 and not editor["metrics"]["blank_canvas_only"]
+            assert not editor["floor"]
+            empty = measure(canvas)
+            assert empty["metrics"]["blank_canvas_only"] and empty["floor"][0]["rule"] == "blank-canvas"
+        finally:
+            page.close()
+
     ui_browser.run(check)
 
 
@@ -313,3 +353,15 @@ def test_studio_theme_contract_and_missing_baseline(mockup_run):
         job.turn("keystone", screen, "Build", [])
     contract = ui_candidates.theme_contract([screen], "recompose")
     assert contract and contract in turn.call_args.args[2]
+
+
+def test_studio_reports_remaining_floor_after_repair(mockup_run):
+    w, run = setup_studio(mockup_run, 1)
+    empty = GOOD.replace("Order history", "").replace("Review your orders and returns", "Empty")
+    with patch.object(refactor, "turn", return_value=mockup_reply(["Home"], empty)), \
+         patch.object(audit.ui_scan, "engine", side_effect=RuntimeError("offline")):
+        mock.built(w, run)
+    item = ui_improve.load(w.repo.name, w.rid)["candidates"]["items"][0]
+    assert item["studio"]["repaired"] and item["studio"]["impeccable_status"] == "failed"
+    assert any("blank-canvas" in p for p in item["problems"])
+    assert item["rounds"][0]["problems"] == item["problems"]

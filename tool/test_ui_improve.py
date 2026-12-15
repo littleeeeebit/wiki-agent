@@ -82,6 +82,9 @@ def test_detector_findings_take_hallmarks_tiers_and_merge_across_widths():
             {"source": "detect", "tier": "reflex", "rule": "r", "what": "w", "where": "s", "widths": [375]},
             {"source": "page", "tier": "floor", "what": "overflow", "widths": [320]}]
     assert ui_improve.merged(rows) == [rows[2], {**rows[0], "widths": [375, 1920]}]
+    detected = dict(rows[0], rule="low-contrast", tier="floor", widths=[375, 1920])
+    audit = dict(detected, source="audit", what="poor contrast", widths=[375])
+    assert ui_improve.merged([detected, audit]) == [audit, dict(detected, widths=[1920])]
 
 
 def test_detect_reads_findings_from_exit_2_and_stops_on_a_scan_that_failed(tmp_path):
@@ -297,7 +300,8 @@ def test_ready_errors_are_deduplicated_and_bounded():
     assert stop.value.detail.count("x") == 395 and "\n...\n" in stop.value.detail
 
 
-def test_a_reloaded_shot_reports_only_its_current_load_and_ready_errors(tmp_path):
+def test_a_reloaded_shot_reports_only_its_current_load_and_ready_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr("main.ui_page_audit.audit_page", Mock(return_value={}))
     page, handlers, loads = Mock(), {}, []
     page.on.side_effect = handlers.__setitem__
 
@@ -394,7 +398,8 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
             run = ui_steps.previewed(w, run)
         assert run["phase"] == "confirm" and run["state"] == "waiting" and run["previews"]["fault"] == ""
         orders, shown_band, broken = run["previews"]["screens"]
-        assert orders["findings"] == [{**side, "widths": [375, 1920]}] and shown_band["findings"] == [{**side, "widths": [400]}]
+        assert {**side, "widths": [375, 1920]} in orders["findings"]
+        assert {**side, "widths": [400]} in shown_band["findings"]
         assert ui_improve.Path(orders["picture"]).is_file() and "picture" not in broken
         assert "`Broken` 의 준비 단계가 실패했다" in broken["fault"] and broken["fault"].endswith("— nope")
         header = ui_improve.Path(shown_band["picture"]).read_bytes()[16:24]   # the PNG's IHDR width and height
@@ -416,7 +421,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         assert screen["kept"] == {"links": 1, "fields": 1, "buttons": 1, "testids": 1, "headings": 1, "text": 3}
         kept = json.loads((runs / repo.name / "run-0001" / "kept.json").read_text(encoding="utf-8"))
         assert kept["Orders"]["375"]["testids"] == [["go", True]] and kept["Orders"]["375"]["links"] == [["/new", True]]
-        assert [f["widths"] for f in screen["findings"] if "가로로 넘친다" in f["what"]] == [[320]]
+        assert [f["widths"] for f in screen["findings"] if f.get("rule") == "horizontal-overflow"] == [[320]]
         run = ui_critic.critiqued(w, run)
         # The depth question comes next, not a report, with no worktree held while the person reads the verdicts.
         assert (run["phase"], run["state"]) == ("depth", "waiting")

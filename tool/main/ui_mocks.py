@@ -89,7 +89,21 @@ def _local_request(req, fixture):
         return False
 
 
-def install(page, origin, route_mocks=()):
+def trace_empty(trace, method, url, response):
+    if len(trace) >= 16 or "json" not in response.get("content_type", "").lower():
+        return
+    try:
+        value = json.loads(response["body"])
+    except (ValueError, RecursionError):
+        return
+    fields = [k[:80] for k, v in value.items() if v == []] if isinstance(value, dict) else []
+    if fields or value == []:
+        entry = {"endpoint": f"{method} {urlsplit(url).path[:200]}", "empty_fields": fields[:12] or ["$"]}
+        if entry not in trace:
+            trace.append(entry)
+
+
+def install(page, origin, route_mocks=(), *, trace=None):
     origin = origin.rstrip("/")
     current = _current.get()
     if current is None or urlsplit(origin).hostname not in LOCAL:
@@ -130,7 +144,10 @@ def install(page, origin, route_mocks=()):
             response.setdefault("status", item.get("status", 200))
             if "content_type" in item:
                 response["content_type"] = item["content_type"]
-            return route.fulfill(headers=cors, **response)
+            route.fulfill(headers=cors, **response)
+            if trace is not None:
+                trace_empty(trace, method, req.url, response)
+            return
         return route.fallback()
 
     page.route(re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/") if http

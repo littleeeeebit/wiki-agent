@@ -330,9 +330,21 @@ def write_mockups(run: dict, html: dict[str, str], folder: Path) -> dict[str, st
     return paths
 
 
+def remaining_problems(done, studio):
+    problems = [f"{name} · {f.get('rule', 'floor')} · {f['what']}" for name, view in done["views"].items()
+                for f in view["findings"] if f["tier"] == "floor"]
+    problems.extend(f"{i['screen']} · {i['kind']} · {i['detail']}" for i in done["consistency"]["issues"]
+                    if i["severity"] == "critical")
+    status = (studio or {}).get("impeccable_status")
+    if status and status != "done":
+        problems.append(f"Impeccable 초안 검사 미완료 ({status})")
+    return problems
+
+
 def captured_round(w, run: dict, item: dict, folder: Path, targets: list[dict] | None = None,
                    reference_view: dict | None = None) -> tuple[dict, dict]:
-    done = shoot_mockups(w, run, item, folder, targets, reference_view)
+    done = shoot_mockups(w, run, item, folder, targets, reference_view, audit=True)
+    done["problems"] = remaining_problems(done, item.get("studio"))
     # Untouched screens retain their screenshots and boxes; HTML is snapshotted for every round.
     for name, view in done["views"].items():
         done["views"][name] = {**view, "mockup": item["mockups"][name]}
@@ -349,7 +361,7 @@ def save_round(w, run: dict, item: dict, html: dict[str, str], targets: list[dic
     if run["phase"] == "build" and run["state"] != "done":
         run, item = c.put(w, run, item, state="built", mockup_screens=[s["name"] for s in targets] if targets is not None else None)
     done, one = captured_round(w, run, item, folder, targets)
-    return c.put(w, run, item, state="done", rounds=[*item.get("rounds", []), one], problems=[], mockup_screens=None, **done)
+    return c.put(w, run, item, state="done", rounds=[*item.get("rounds", []), one], mockup_screens=None, **done)
 
 
 def built(w, run: dict) -> dict:
@@ -386,9 +398,9 @@ def built(w, run: dict) -> dict:
                 folder.mkdir(parents=True, exist_ok=True)
                 latest, item = c.put(child, latest, item, request={**request, "drawn": c.drawn(child, screens, item, folder)})
                 request = item["request"]
-            images = tuple(map(Path, [*(request.get("drawn") or ()), *((request.get("take") or {}).get("shots") or ())]))[:ui_improve.MAX_IMAGES]
-            task, tools = c.revise_text(latest, targets, item, kept), ""
-            value = generated(child, latest, item, targets, task, path, images, tools)
+            images, manifest = ui_refine.revision_images(request)
+            task = manifest + c.revise_text(latest, targets, item, kept)
+            value = generated(child, latest, item, targets, task, path, images)
             changed_html = value.pop("html")
             changed_targets = [s for s in targets if s["name"] in changed_html]
             html = {**read_mockups(item), **changed_html}

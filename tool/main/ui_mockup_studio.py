@@ -122,7 +122,7 @@ class Studio:
             audit = view["audits"]
             audit["impeccable"] = ui_mockup_audit.optional_impeccable_detect(
                 self.path, path, self.key, ui.SEEN[:1] if self.key.get("size") else ui.SEEN, self.w.halt,
-                color_scheme=mock._scheme(self.run, self.key, self.kept))
+                color_scheme=mock._scheme(self.run, self.key, self.kept), status=audit)
             self.save("polish", draft_html=str(path), draft_shots=view["shots"], draft_audit=audit, keystone_meta=meta)
         shots = pictures(state.get("draft_shots") or {})
         if not shots or not all(p.is_file() for p in shots):
@@ -237,8 +237,12 @@ class Studio:
                     answers=sorted({n for m in state["screen_meta"].values() for n in m["answers"]}))
         studio = dict(stage="done", keystone=self.name, polished=True, repaired=repaired,
                       screens_done=len(self.screens), screens_total=len(self.screens))
+        status = state.get("draft_audit", {}).get("impeccable_status")
+        if status:
+            studio["impeccable_status"] = status
+        done["problems"] = mock.remaining_problems(done, studio)
         one = dict(n=0, request=None, composition=self.item.get("composition"), **done)
-        c.put(self.w, self.run, self.item, studio=studio, state="done", problems=[], rounds=[one], **done)
+        c.put(self.w, self.run, self.item, studio=studio, state="done", rounds=[one], **done)
 
 
 def build_queued(w, run, queued):

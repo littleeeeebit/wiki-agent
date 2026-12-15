@@ -157,13 +157,51 @@ def take_of(take: Take, repo: Path, run: dict, cid: int, *, screen: str = "", sc
     chosen = [take_screen] if take_screen else None
     all_screens = ui_candidates.screens_of(run)
     all_views = ui_candidates.views(other, all_screens)
-    selected_views = ([all_views[take_screen]] if take_screen in all_views else []) if take_screen else list(
-        all_views.values())
-    shots = [v["shots"][str(width)] for v in selected_views for width in ui_improve.SEEN
-             if str(width) in v.get("shots", {})][:ui_improve.MAX_IMAGES]
+    pairs = source_views(all_screens, all_views, chosen)
+    shots = [path for _, _, path in pairs]
     return {"source": other["id"], "part": take.part.strip(), "summary": other.get("summary", ""), "shots": shots,
+            "labels": [f"{name} {width}px" for name, width, _ in pairs],
             "diff": source_text(repo, run, other, screens=chosen),
             **({"screen": take_screen} if take_screen else {})}
+
+
+def source_views(all_screens, all_views, chosen):
+    pairs = [(s["name"], width, all_views[s["name"]]["shots"][str(width)])
+             for s in all_screens if s["name"] in all_views and (not chosen or s["name"] in chosen)
+             for width in (ui_improve.SEEN[:1] if s.get("size") else ui_improve.SEEN)
+             if str(width) in all_views[s["name"]].get("shots", {})]
+    if len(pairs) > ui_improve.MAX_IMAGES:
+        # The first available width for each screen, preferring the desktop.
+        primary = {}
+        for pair in pairs:
+            primary.setdefault(pair[0], pair)
+        pairs = list(primary.values())
+    return pairs
+
+
+def revision_images(request, current=()):
+    """Prefer pinned evidence and one source view per screen. Name every attachment on overflow."""
+    drawn = request.get("drawn") or []
+    take = request.get("take") or {}
+    shots = take.get("shots") or []
+    before = drawn or list(current)
+    cap = ui_improve.MAX_IMAGES
+    if len(before) + len(shots) <= cap:
+        labels = take.get("labels")
+        note = "Source images last, in order: " + ", ".join(labels) + ".\n" if labels else ""
+        return tuple(map(Path, before + shots)), note
+    labels = take.get("labels") or [f"source image {i+1}" for i in range(len(shots))]
+    pairs = list(zip(labels, shots))
+    reserve = min(len(before), cap if drawn else 1)
+    if len(pairs) > cap - reserve:
+        pairs.sort(key=lambda p: not p[0].endswith(f" {ui_improve.SEEN[0]}px"))
+        pairs = pairs[:cap - reserve]
+    before = before[:cap - len(pairs)]
+    note = (f"Image budget: first {len(before)} of {len(drawn or current)} "
+            f"{'pinned' if drawn else 'current'} images, then these source images in order: "
+            + ", ".join(label for label, _ in pairs)
+            + ". Use the supplied text and source for all other views.\n")
+    return tuple(map(Path, before + [path for _, path in pairs])), note
 
 
 def taken(request: dict) -> str:

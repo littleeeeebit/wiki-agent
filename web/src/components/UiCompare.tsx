@@ -163,6 +163,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
           <div className="truncate text-muted-foreground">{references.length
             ? `참고: ${references.map((x) => site(x.url)).join(' · ')}`
             : i.concept?.analogy_domain ? `원리 구성 · ${t(i.concept.analogy_domain)}` : i.concept ? '원리 기반 구성' : ''}</div>
+          {done && !!i.problems?.length && <ProblemNote problems={i.problems} className="text-destructive" />}
           {done ? <ShotButton group={group} index={k + 1} width={width} size={screen.size} />
             : <div style={{ aspectRatio: `${fw} / ${fh}` }} className={cn('flex w-full min-w-0 flex-col overflow-y-auto overflow-x-hidden rounded-md bg-gradient-to-br from-secondary to-background px-4 py-3', phone && 'mx-auto max-w-[280px]')}>
               <div className="my-auto min-w-0 space-y-2">

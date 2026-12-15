@@ -41,7 +41,7 @@ PHONE_HEIGHT = 812
 SEEN = (1920, 375)   # the widths the critic sees: a desktop page and a phone
 KEPT_AT = 1280       # the width whose record the screen counts
 MAX_IMAGES = 24
-MAX_SELECTED_SCREENS = MAX_IMAGES // len(SEEN)
+
 READY_MS = oneshot_look.PAGE_MS   # and how long it may take
 TIERS = ("floor", "reflex", "finish")
 IMPECCABLE = "impeccable@4.13.1"   # pinned: a new rule set would move every finding between two runs
@@ -144,13 +144,22 @@ def merged(found: list[dict]) -> list[dict]:
     """One finding for what several widths share, with every width it showed at, Floor first."""
 
     by: dict[tuple, dict] = {}
+    audited = {(f.get("rule"), width) for f in found if f["source"] == "audit" for width in f["widths"]}
     for f in found:
+        if f["source"] == "detect" and f.get("rule") in {
+                "low-contrast", "text-overflow", "flat-type-hierarchy", "undersized-ui-text"}:
+            widths = [w for w in f["widths"] if (f["rule"], w) not in audited]
+            if not widths:
+                continue
+            f = {**f, "widths": widths}
         key = (f["source"], f.get("rule", ""), f["what"], f.get("where", ""))
         if key in by:
             by[key]["widths"] = sorted({*by[key]["widths"], *f["widths"]})
         else:
             by[key] = dict(f)
-    return sorted(by.values(), key=lambda f: (TIERS.index(f["tier"]), f["source"], f["what"]))
+    return sorted(by.values(), key=lambda f: (TIERS.index(f["tier"]),
+                                              f.get("rule") not in ("blank-canvas", "sparse-content"),
+                                              f["source"], f["what"]))
 
 
 def picked(run: dict) -> list[str]:
@@ -332,6 +341,8 @@ def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: 
     """Allow a second repair after parsing succeeds or the same stage reports fewer violations."""
     from .ui_sessions import refine_effort
 
+    if len(images) > MAX_IMAGES:
+        raise ValueError("Too many images for one UI turn")
     path = where or checkout(w, run)
     prompt = text
     previous = None
@@ -430,6 +441,13 @@ def launched(w: Worker, path: Path, profile: dict):
                             "" if cancelled else getattr(exc, "kind", "")) from None
 
 
+def app_findings(record, errors, wide, width):
+    audit = getattr(record, "audit", {})
+    floor = audit.get("floor", [])
+    wide = wide and not any(f["rule"] == "horizontal-overflow" for f in floor)
+    return merged(floor + audit.get("craft", []) + page_findings(errors, wide, width))
+
+
 def page_findings(errors, wide, width):
     problems = list(dict.fromkeys(errors))
     if wide:
@@ -482,7 +500,7 @@ def taken(w: Worker, browser, url: str, path: Path, route: dict, picture, reach=
                 if scan:
                     w.phase = f"detect {route['name']} {width}"
                     findings = detected(path, ui_scan.port(browser), viewport(route, width)[0], halt=w.halt)
-            findings += page_findings(errors, wide, width)
+            findings += app_findings(record, errors, wide, viewport(route, width)[0])
             if progress is not None:
                 evidence = image.with_suffix(".json")
                 improvement.atomic(evidence, {"kept": record, "findings": findings})
@@ -510,7 +528,7 @@ def _diagnosis(w: Worker, run: dict, path: Path, take=None) -> tuple[list, dict]
     (folder / "shots").mkdir(parents=True, exist_ok=True)
     screens, kept = [], {}
     focus = picked(run)   # the screens picked at the profile: only they are shot
-    inputs = [str(w.repo.resolve()), run["base"], profile, focus, WIDTHS, HEIGHT, PHONE_HEIGHT, IMPECCABLE]
+    inputs = ["app-audit-v1", str(w.repo.resolve()), run["base"], profile, focus, WIDTHS, HEIGHT, PHONE_HEIGHT, IMPECCABLE]
     inputs.append(ui_scan.build_stamp(path, profile["command"]))
     stamp = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     progress = (run.get("diagnosis") or {}) if run.get("diagnosis_base") == stamp else {}
@@ -698,8 +716,6 @@ def confirm(rid: str, body: Profile) -> dict:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         names = body.screens or [body.screen]
-        if len(names) > MAX_SELECTED_SCREENS:
-            raise HTTPException(400, f"한 번에 화면을 최대 {MAX_SELECTED_SCREENS}개까지 선택할 수 있습니다.")
         if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]}:
             raise HTTPException(400, "고칠 화면을 하나 이상 골라라")
         _checked_previews(repo, rid, run, profile, names)
