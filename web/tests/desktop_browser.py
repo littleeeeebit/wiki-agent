@@ -22,6 +22,8 @@ def check_destinations(page, rail):
         link = rail.locator(".destinations").get_by_label(label, exact=True)
         link.click()
         for tab in ("작업", "에이전트", "리뷰"):
+            if tab != "작업":
+                page.get_by_role("tab", name="작업", exact=True).click()
             page.get_by_role("tab", name=tab, exact=True).click()
             assert not page.locator(".conversation-pane").is_visible()
             assert not rail.locator('.destinations').locator('[aria-current="page"], [aria-selected=true]').count()
