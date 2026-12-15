@@ -274,7 +274,7 @@ def session(cid: str) -> ChatSession:
             hub = channels.WIKI.resolve() if repo.resolve() != channels.WIKI.resolve() else None
             roots = (sent,)
             if deepseek.provider(cfg["model"]) == "agy":
-                roots += chat_attachments.original_roots(repo, repo)
+                roots += chat_attachments.original_roots(repo, repo, channels.MAINTENANCE, channels.WIKI)
             chat = ChatSession(repo, tools=tools, local_reads=True,
                                hub_root=hub, read_roots=roots, system=system, model=cfg["model"],
                                effort=cfg["effort"], choices=cid in ("next", "refactor"))

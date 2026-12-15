@@ -64,10 +64,11 @@ def clear_work(repo, path):
         shutil.rmtree(root)
 
 
-def original_roots(repo, path):
+def original_roots(repo, path, maintenance=None, wiki=app_paths.RESOURCES):
     """Use the configured checkout, never a path supplied by the model or the task branch."""
-    from . import channels
-    if channels.MAINTENANCE and repo == channels.WIKI:
+    if maintenance is None:
+        maintenance = (wiki / "maintenance.json").is_file()
+    if maintenance and repo == wiki:
         repo = app_paths.main_of(repo)
     if not repo or not (repo / ".git").exists():
         return ()

@@ -40,6 +40,49 @@ def concept_limits(count: int) -> dict[str, int]:
             "line": 600, "pc": 800 * count, "phone": 800 * count, "take": 300, **DEEP_FIELDS}
 
 
+def _concept(c, n, deep, text, errors):
+    refs = c.get("references")
+    if not isinstance(refs, list) or len(refs) > 2:
+        errors.append(f"{n}번째 컨셉의 `references` 는 http(s) 원본 주소 0~2개의 배열이다")
+        refs = []
+    concept = {key: text(c.get(key), key, f"{n}.") for key in ("name", "label", "line", "pc", "phone")}
+    concept["references"] = []
+    for key in DEEP_FIELDS:
+        if deep or c.get(key) not in (None, ""):
+            concept[key] = text(c.get(key), key, f"{n}.")
+    for i, ref in enumerate(refs, 1):
+        prefix = f"{n}.references.{i}."
+        url = ref.get("url") if isinstance(ref, dict) else None
+        if not is_public_url(url):
+            errors.append(f"`{prefix}url` 은 http(s) 원본 주소다")
+        take = ref.get("take") if isinstance(ref, dict) else None
+        concept["references"].append({"url": url, "take": text(take, "take", prefix)})
+    return concept
+
+
+def _validate_marks(value, actions, result, errors):
+    if actions is not None:
+        try:
+            result["marks"] = ui_actions.marks_shape(value.get("marks", {}), actions)
+        except ValueError as exc:
+            errors.append(str(exc))
+    if value.get("mark_reasons") is not None:
+        reasons = value["mark_reasons"]
+        if not isinstance(reasons, dict):
+            errors.append("mark_reasons 는 유효한 일 번호별 100자 이하의 사유 객체다")
+        else:
+            result["mark_reasons"] = {}
+            action_ids = {str(a["id"]) for a in (actions or ())}
+            for key, reason in reasons.items():
+                key = str(key)
+                if isinstance(reason, str) and not reason.strip():
+                    continue
+                if key not in action_ids or not isinstance(reason, str) or len(reason.strip()) > 100:
+                    errors.append(f"mark_reasons.{key} 는 유효한 일 번호와 100자 이하의 사유가 필요하다")
+                else:
+                    result["mark_reasons"][key] = reason.strip()
+
+
 def concept_shape(value, names: list[str], actions: list[dict] | None = None, *, depth: str = "") -> dict:
     """Two directions with optional references and, for deeper changes, distinct sources of inspiration."""
 
@@ -77,48 +120,13 @@ def concept_shape(value, names: list[str], actions: list[dict] | None = None, *,
     out = []
     deep = depth in ("recompose", "fresh")
     for n, c in enumerate(concepts, 1):
-        refs = c.get("references")
-        if not isinstance(refs, list) or len(refs) > 2:
-            errors.append(f"{n}번째 컨셉의 `references` 는 http(s) 원본 주소 0~2개의 배열이다")
-            refs = []
-        concept = {key: text(c.get(key), key, f"{n}.") for key in ("name", "label", "line", "pc", "phone")}
-        concept["references"] = []
-        for key in DEEP_FIELDS:
-            if deep or c.get(key) not in (None, ""):
-                concept[key] = text(c.get(key), key, f"{n}.")
-        for i, ref in enumerate(refs, 1):
-            prefix = f"{n}.references.{i}."
-            url = ref.get("url") if isinstance(ref, dict) else None
-            if not is_public_url(url):
-                errors.append(f"`{prefix}url` 은 http(s) 원본 주소다")
-            take = ref.get("take") if isinstance(ref, dict) else None
-            concept["references"].append({"url": url, "take": text(take, "take", prefix)})
-        out.append(concept)
+        out.append(_concept(c, n, deep, text, errors))
     if len({c["name"] for c in out}) != len(out):
         errors.append("두 컨셉은 서로 다른 이름의 다른 구성이다")
     if deep and len({" ".join(c["analogy_domain"].lower().split()) for c in out}) != len(out):
         errors.append("두 컨셉의 analogy_domain 은 서로 다른 영역이어야 한다")
     result = {"purposes": purposes, "hold": hold, "label": label, "concepts": out}
-    if actions is not None:
-        try:
-            result["marks"] = ui_actions.marks_shape(value.get("marks", {}), actions)
-        except ValueError as exc:
-            errors.append(str(exc))
-    if value.get("mark_reasons") is not None:
-        reasons = value["mark_reasons"]
-        if not isinstance(reasons, dict):
-            errors.append("mark_reasons 는 유효한 일 번호별 100자 이하의 사유 객체다")
-        else:
-            result["mark_reasons"] = {}
-            action_ids = {str(a["id"]) for a in (actions or ())}
-            for key, reason in reasons.items():
-                key = str(key)
-                if isinstance(reason, str) and not reason.strip():
-                    continue
-                if key not in action_ids or not isinstance(reason, str) or len(reason.strip()) > 100:
-                    errors.append(f"mark_reasons.{key} 는 유효한 일 번호와 100자 이하의 사유가 필요하다")
-                else:
-                    result["mark_reasons"][key] = reason.strip()
+    _validate_marks(value, actions, result, errors)
     if errors:
         raise ValueError("\n".join(errors))
     return result

@@ -38,6 +38,19 @@ BOXES = """() => {
 }""" % MAX_BOXES
 
 
+@ui_improve.router.get("/api/ui/runs/{rid}/action-boxes")
+def action_boxes(rid: str) -> dict:
+    repo = current_repo()
+    run = ui_improve.mine(repo, rid)
+    folder = ui_improve.folder_of(repo.name, rid).resolve()
+    try:
+        kept = json.loads((folder / "kept.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
+    return {"screens": {s["name"]: ui_actions.action_boxes(s, kept.get(s["name"], {}), ui_improve.SEEN, folder)
+                        for s in run.get("screens", []) if ui_actions.of(s)}}
+
+
 def boxed(page, picture: Path) -> None:
     """The page's element boxes beside `picture`; a page that refuses the picker script keeps none."""
 

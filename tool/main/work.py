@@ -37,7 +37,7 @@ from workspace import checkout, remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
-from . import chat_attachments, memory, runtime
+from . import chat_attachments, memory, query, runtime
 from .query import (NO_MODEL, _lock, checked_cell, current_repo, hold, keep, project, remember_model, resumable,
                     sse, streaming, work_model)
 
@@ -131,7 +131,7 @@ def provider_usage(provider: Literal["claude", "codex", "agy"], path: str = "") 
 
 @router.get("/api/providers/usage")
 def all_provider_usage() -> dict:
-    from . import loop, onboarding, query
+    from . import loop, onboarding
 
     with _lock:
         chats = list(_sessions.values()) + list(query._sessions.values())
@@ -583,27 +583,32 @@ def spec_session(path: Path, spec: dict):
     return session(path, cell["model"], cell.get("effort", ""), cell.get("fast", False))
 
 
+def _session_roots(path, repo, spec, gemini, adopted, attachments):
+    if spec:
+        repo = Path(spec["repo"])
+    elif repo is None:
+        repo = Path(checkout(path)[1] or path) if (path / ".git").exists() else path
+    sent = chat_attachments.work_sent_dir(repo, path, spec or {})
+    read_roots = tuple(p for p in (adopted, attachments, sent) if p)
+    if gemini:
+        original = query.channels.repo_for(repo.name) if spec else repo
+        if original and original.is_absolute():
+            read_roots += chat_attachments.original_roots(original, path, query.channels.MAINTENANCE, query.channels.WIKI)
+    return read_roots
+
+
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,
             repo: Path | None = None) -> ChatSession:
     """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
-    from . import channels, oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
+    from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
 
     spec = specs.owner(path)
     if not (model := (model or "").strip()):
         raise ValueError(NO_MODEL)
     if cell := pinned_cell(spec):
         model, effort, fast = cell["model"].strip(), cell.get("effort", ""), cell.get("fast", False)
-    if spec:
-        repo = Path(spec["repo"])
-    elif repo is None:
-        repo = Path(checkout(path)[1] or path) if (path / ".git").exists() else path
-    sent = chat_attachments.work_sent_dir(repo, path, spec or {})
-    read_roots = tuple(p for p in (ui_adopt.adopted_dir(spec), specs.attachment_dir(spec), sent) if p)
     gemini = deepseek.provider(model) == "agy"
-    if gemini:
-        original = channels.repo_for(repo.name) if spec else repo
-        if original and original.is_absolute():
-            read_roots += chat_attachments.original_roots(original, path)
+    read_roots = _session_roots(path, repo, spec, gemini, ui_adopt.adopted_dir(spec), specs.attachment_dir(spec))
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec)
     env = {**release_repair.unshared(spec).get("env", {}), **secrets, **({SECRETS_HELD: "1"} if hide else {}),
