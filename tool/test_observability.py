@@ -17,7 +17,7 @@ import pytest
 
 import decision
 import jev_search
-from agent import chat_session
+from agent import chat_session, deepseek
 from agent.chat_session import Event
 from common.budget import Budget
 from main import app as main_app
@@ -49,7 +49,7 @@ def active(tmp_path, isolated, monkeypatch):
     monkeypatch.setattr(knowledge.DECISIONS, "_items", type(knowledge.DECISIONS._items)())  # no earlier test's verdicts
     monkeypatch.setattr(decision, "evaluate", lambda cfg, state, questions, trace, budget=None, stage="":
                         judge(state, questions, trace, budget, stage))
-    with patch.object(chat_channels, "LOCAL", {}), patch.object(chat, "LOGS", tmp_path / "chat"), \
+    with patch.object(chat_channels, "LOCAL", {"model": deepseek.CLAUDE_DEFAULT}), patch.object(chat, "LOGS", tmp_path / "chat"), \
          patch.object(chat, "_project", None), patch.object(chat, "_config", {}), \
          patch.object(chat, "_sessions", {}), patch.object(chat, "_busy", {}), \
          patch.object(chat, "hits_for", return_value=[]), patch.object(specs, "SPECS", tmp_path / "specs"), \
@@ -445,7 +445,7 @@ def test_the_app_and_the_cli_publish_the_same_decisions_and_evidence_for_one_inp
     snapshot = {"text": "Recent PR #7: OPEN; merged PR #6 supersedes the old plan."}
     with patch.object(jev_search, "prepare", retrieved(d)), patch("agent.ChatSession", Host), \
          patch.object(jev_search, "repository_state", return_value=snapshot):
-        cli = jev_search.answer("데몬 포트는?", str(tmp_path), "", 8, "")
+        cli = jev_search.answer("데몬 포트는?", str(tmp_path), "", 8, chat_channels.LOCAL["model"])
 
     assert snapshot["text"] in _heard[0], "current repository observations must reach the answering host"
     command = commands[0]
@@ -518,7 +518,7 @@ def test_a_run_leaves_langfuse_what_each_request_was_sent_and_gave_back(tmp_path
 
     with patch.object(jev_search, "prepare", retrieved(d)), patch("agent.ChatSession", Host), \
          patch.object(jev_search, "repository_state", return_value={"text": "Recent repository observations"}):
-        summary = jev_search.answer("데몬 포트는?", str(tmp_path), "", 8, "")
+        summary = jev_search.answer("데몬 포트는?", str(tmp_path), "", 8, chat_channels.LOCAL["model"])
     spans = langfuse()
     assert {s["trace_id"] for s in spans} == {summary["run_id"]}, "one trace, its id the run's"
     by = {}

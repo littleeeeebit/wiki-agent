@@ -328,7 +328,10 @@ def test_the_refresh_model_is_chosen_in_the_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(query, "LOGS", tmp_path)
     web = client()
     assert web.get("/api/architecture/settings").json() == {"omm_model": "", "omm_effort": ""}, "none: skipped"
-    assert web.post("/api/architecture/settings", json={"omm_model": "bad name!"}).status_code == 400
+    for invalid in ("bad name!", "codex:bad name!"):
+        assert web.post("/api/architecture/settings", json={"omm_model": invalid}).status_code == 400
+    codex = {"omm_model": "codex:fixture", "omm_effort": "high"}
+    assert web.post("/api/architecture/settings", json=codex).json() == codex == architecture.settings()
     saved = web.post("/api/architecture/settings", json={"omm_model": " haiku ", "omm_effort": "low"}).json()
     assert saved == {"omm_model": "haiku", "omm_effort": "low"} == architecture.settings()
     assert loop.settings({"omm_model": ""})["omm_model"] == "haiku"

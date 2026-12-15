@@ -77,11 +77,12 @@ def test_host_turn_distinguishes_tool_errors_from_terminal_errors(tmp_path, monk
             assert worker.budget.used["tokens"] == 5
         assert worker.active is None
     elif host == "maintenance":
+        spec = {"cell": {"model": chat.model}}
         if failed:
             with pytest.raises(ValueError, match=terminal.text):
-                maintenance.repair(tmp_path, {}, [("lint", "Fix the document")])
+                maintenance.repair(tmp_path, spec, [("lint", "Fix the document")])
         else:
-            assert maintenance.repair(tmp_path, {}, [("lint", "Fix the document")]) is None
+            assert maintenance.repair(tmp_path, spec, [("lint", "Fix the document")]) is None
     else:
         result = improvement_host.propose({"root": str(tmp_path), "limits": {"seconds": None}},
                                           {"goal": "Simplify", "tier": "L1", "files": [], "tests": []},

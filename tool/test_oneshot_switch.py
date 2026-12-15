@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 import setup_chat
 from main import channels, oneshot, oneshot_spec, oneshot_switch, specs
+from test_main import no_machine_settings  # noqa: F401 — isolate the spec store per test
 from test_oneshot_spec import fenced, o, world  # noqa: F401 — `world` is the temporary worktree's fixture
 
 CODEX = [{"id": "codex:gpt-6.2-sol", "is_default": True, "efforts": [{"id": e} for e in ("", "high")]}]
