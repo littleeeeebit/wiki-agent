@@ -159,7 +159,7 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
   )
 
   const icons = { accounts: Monitor, general: Bell, connection: Folder, jev: MessageSquare, review: ShieldCheck, mobile: Smartphone }
-  const sections = { accounts: '계정 및 PC 준비', general: '일반 및 알림', connection: '프로젝트 연결', jev: '질문 · Jev', review: '리뷰', mobile: '휴대폰 연결' }
+  const sections = { accounts: '계정 및 PC 준비', general: '일반 및 알림', connection: '프로젝트 연결', jev: '질문 · 분류 모델', review: '리뷰', mobile: '휴대폰 연결' }
   return (
     <main data-ui-shell="settings" className="preferences-window" aria-label="설정">
       <header className="preferences-header"><div><h1><SlidersHorizontal size={20} />설정</h1></div><h2>{sections[section as keyof typeof sections]}</h2><Btn onClick={onClose}>닫기</Btn></header>
@@ -326,7 +326,8 @@ const LIMIT: { id: keyof JevLimits; label: string; min: number; max: number; ste
 /** Jev: whether it is reachable, how a question uses it, and what a question
  *  may search. The key is never shown or edited here — only whether one exists. */
 function JevPart({ onEdited }: { onEdited: Dispatch<SetStateAction<(() => Promise<void>) | null>> }) {
-  const [jev, setJev] = useState<Jev | null>(null)
+  const [jev, setJev] = useState<api.JevSettings | null>(null)
+  const [model, setModel] = useState('')
   const [mode, setMode] = useState<JevMode>('off')
   const [off, setOff] = useState<string[]>([])
   const [limits, setLimits] = useState<JevLimits | null>(null)
@@ -334,7 +335,9 @@ function JevPart({ onEdited }: { onEdited: Dispatch<SetStateAction<(() => Promis
   const [working, setWorking] = useState('')
   const [fault, setFault] = useState('')
 
-  const seed = useCallback((j: Jev) => {
+  const seed = useCallback((j: api.JevSettings) => {
+    setModel(j.model)
+    setProbe(null)
     setJev(j)
     setMode(saved(j) ?? (j.file_mode || j.mode))   // a canary shows shadow here: the form keeps the file's own mode
     setOff(j.disabled_sources)
@@ -358,35 +361,36 @@ function JevPart({ onEdited }: { onEdited: Dispatch<SetStateAction<(() => Promis
 
   // The file's own mode is sent as none: saving it clears the app's, and the mode follows the file again.
   const stored = jev && mode === jev.file_mode ? null : mode
-  const edited = !!jev && !!limits && (stored !== saved(jev)
+  const changedModel = model !== jev?.model ? model : undefined
+  const edited = !!jev && !!limits && (!!changedModel || stored !== saved(jev)
     || JSON.stringify([...off].sort()) !== JSON.stringify([...jev.disabled_sources].sort())
     || JSON.stringify(limits) !== JSON.stringify(jev.limits))
   // Saved by the window's one [저장].
   useEffect(() => {
-    const store = async () => seed(await api.setJev({ mode: stored, disabled_sources: off, limits: limits! }))
+    const store = async () => seed(await api.setJev({ model: changedModel, mode: stored, disabled_sources: off, limits: limits! }))
     onEdited(edited ? () => store : null)
-  }, [edited, stored, off, limits, onEdited, seed])
+  }, [edited, changedModel, stored, off, limits, onEdited, seed])
 
   if (!jev || !limits) {
-    return <Part title="질문 (Jev)"><p className="text-faint">{fault || '읽는 중…'}</p></Part>
+    return <Part title="질문 · 분류 모델"><p className="text-faint">{fault || '읽는 중…'}</p></Part>
   }
   return (
-    <Part title="질문 (Jev)">
+    <Part title="질문 · 분류 모델">
       <Row label="상태" note={jev.problem ? `${HEALTH[jev.health]} — ${jev.problem}`
-        : `모델 ${jev.model} · 키 ${jev.key ? `있음 (${jev.key_source})` : '없음'}`}>
+        : `저장된 모델 ${jev.model} · 키 ${jev.key ? `있음 (${jev.key_source})` : '없음'}`}>
         <span className="flex items-center gap-2">
           <span role="status" className={`font-mono text-[10.5px] ${jev.health === 'unavailable' ? 'text-destructive' : 'text-faint'}`}>
             {HEALTH[jev.health]}{probe && ` · ${PROBED[probe.health]}${probe.category ? ` (${probe.category})` : ''}`}
           </span>
-          <Btn disabled={working === 'probe' || !jev.key} onClick={() => act('probe', async () => setProbe(await api.probeJev()))}>
+          <Btn disabled={working === 'probe' || !!changedModel || !jev.key} onClick={() => act('probe', async () => setProbe(await api.probeJev()))}>
             {working === 'probe' ? '시험하는 중…' : '연결 시험'}
           </Btn>
         </span>
       </Row>
       <fieldset className="space-y-1.5">
-        <legend className="mb-1">모드 <span className="text-[12.5px] text-faint">· 지금 {jev.mode} ({SOURCE[jev.mode_source]})
+        <legend className="mb-1">분류 모델 켜기 <span className="text-[12.5px] text-faint">· 지금 {jev.mode} ({SOURCE[jev.mode_source]})
           {jev.active_projects.length > 0 && ` · 켬은 지정한 체크아웃 ${jev.active_projects.length}곳에서만`}</span></legend>
-        <div role="radiogroup" aria-label="Jev 모드" className="grid grid-cols-2 gap-1.5">
+        <div role="radiogroup" aria-label="분류 모델 켜기" className="grid grid-cols-2 gap-1.5">
           {MODES.map((m) => (
             <label key={m.label} className={`flex min-h-9 cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 ${
               mode === m.id ? 'border-primary' : 'border-border'}`}>
@@ -400,6 +404,13 @@ function JevPart({ onEdited }: { onEdited: Dispatch<SetStateAction<(() => Promis
           ))}
         </div>
       </fieldset>
+      <Row label="사용할 모델" note={model === 'gemini-decision-2' ? 'Google Gemini API 키를 사용합니다.' : 'TypeSafe API 키를 사용합니다.'}>
+        <select aria-label="사용할 모델" className={field} value={model} disabled={working === 'probe'}
+          onChange={(e) => setModel(e.target.value)}>
+          {!jev.models.includes(jev.model) && <option value={jev.model}>{jev.model}</option>}
+          {jev.models.map((id) => <option key={id} value={id}>{id}</option>)}
+        </select>
+      </Row>
       <fieldset>
         <legend className="mb-1">찾는 곳 <span className="text-[12.5px] text-faint">· 끈 곳은 질문이 찾지 않는다</span></legend>
         <div className="flex flex-wrap gap-x-4 gap-y-1">

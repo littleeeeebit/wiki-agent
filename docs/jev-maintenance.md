@@ -65,7 +65,7 @@ validator remains available for checks; it does not gate normal conversation.
 | --- | --- | --- |
 | `TYPESAFE_API_KEY` | The hub's `.env` | The key; never displayed or traced |
 | `WIKI_JEV_MODE` | `.env`, overridden by the app's saved settings | `off`, `shadow` or `active` |
-| `WIKI_JEV_MODEL` | `.env` | The Jev model |
+| `WIKI_JEV_MODEL` | `.env` | Classification model, default `jev-1.14.0`. A model selected in Settings overrides this value for new runs. `jev-1.14.0` uses `TYPESAFE_API_KEY`. Selecting `gemini-decision-2` sends the same decision inputs to the [Google Decisions API](https://aistudio.google.com/docs/decisions-api) with `GEMINI_API_KEY`. |
 | `WIKI_GRAPH_RETRIEVAL` | `.env` | `off` restores RRF alone |
 | Mode, disabled source families, limits, canary checkouts | `raw/jev/settings.json`, written by the app's settings and `tool/eval/rollout.py` | Read by each new run; a run in flight keeps its own |
 | `LANGFUSE_*` | `.env` | Where run traces go (`tool/main/tracing.py`) |
@@ -149,6 +149,14 @@ The frozen datasets, gates, policy fit and the exact command order are in
 [stage 10, reproduction](plans/jev/10-evaluation-rollout.md#reproduction). The
 code is under `tool/eval/`. Read that stage's recorded choices before changing
 a threshold: accepted gate versions are owner decisions, not accidents.
+
+Each selectable model reads `policy.json` and `relation-policy.json` under
+`eval/jev/<model>/`. The first covers seven retrieval decisions. The second
+covers claim support, question coverage and faithfulness. Run
+`python tool/eval/policy.py` and then repeat with `--relation` to refit
+the selected model from its saved calibration scores. Only `--collect`
+makes paid requests. Keep held-out cases out of both fits. Files directly
+under `eval/jev/` retain the Jev 1.13 calibration for historical runs.
 
 For review selection research, see
 [criteria, evidence and measured limits](research/review-routing-and-evidence.md).

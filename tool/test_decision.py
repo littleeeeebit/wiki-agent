@@ -78,7 +78,7 @@ def test_the_file_key_is_used_and_never_enters_the_environment(tmp_path, monkeyp
     assert cfg.key == "file-secret" and cfg.key_source == "file"
     assert os.environ["TYPESAFE_API_KEY"] == "env-secret"
     status = cfg.status()
-    assert status == {"mode": "shadow", "model": "jev-1.13.0", "key": True, "key_source": "file",
+    assert status == {"mode": "shadow", "model": "jev-1.14.0", "key": True, "key_source": "file",
                       "health": "configured", "problem": "", "file": "jev.env", "mode_source": "default",
                       "disabled_sources": [], "limits": {"seconds": 15.0, "calls": 6, "candidates": 40},
                       "active_projects": [], "canary": False, "file_mode": "shadow"}
@@ -136,21 +136,24 @@ def test_unreadable_configuration_is_not_configured(tmp_path, monkeypatch):
 
 # -- Transport --------------------------------------------------------------
 
-CFG = decision.Config("active", "jev-1.13.0", "file", key="test-key")
+CFG = decision.Config("active", "jev-1.14.0", "file", key="test-key")
 
 
-def connection(monkeypatch, status=200, payload=None, delay=0.0, fail=None):
+def connection(monkeypatch, status=200, payload=None, delay=0.0, fail=None, gemini=False):
     """A fake `HTTPSConnection`; the requests it saw."""
 
     sent = []
 
     class Connection:
         def __init__(self, host, timeout):
-            assert host == "api.typesafe.ai"
+            assert host == ("generativelanguage.googleapis.com" if gemini else "api.typesafe.ai")
 
         def request(self, method, path, body, headers):
-            assert method == "POST" and path == "/v1/systemone"
-            assert headers["Authorization"] == "Bearer test-key"
+            assert method == "POST" and path == ("/v1beta/decisions" if gemini else "/v1/systemone")
+            if gemini:
+                assert headers["x-goog-api-key"] == "google-test" and "Authorization" not in headers
+            else:
+                assert headers["Authorization"] == "Bearer test-key" and "x-goog-api-key" not in headers
             sent.append(json.loads(body))
             if fail:
                 raise fail
@@ -166,14 +169,38 @@ def connection(monkeypatch, status=200, payload=None, delay=0.0, fail=None):
         def close(self):
             pass
 
-    monkeypatch.setattr(decision, "resolve", lambda end, cancel: "192.0.2.1")
-    monkeypatch.setattr(decision, "connection", lambda address, timeout: Connection(decision.HOST, timeout))
+    monkeypatch.setattr(decision, "resolve", lambda end, cancel, host=decision.HOST: host)
+    monkeypatch.setattr(decision, "connection", lambda address, timeout: Connection(address, timeout))
     return sent
 
 
 def noul_payload(value):
-    return {"model": "jev-1.13.0", "answers": {"q": {"type": "noul", "noul": value}},
+    return {"model": "jev-1.14.0", "answers": {"q": {"type": "noul", "noul": value}},
             "usage": {"input_tokens": 20, "output_tokens": 1}}
+
+
+def test_saved_model_routes_requests_and_survives_mode_changes(tmp_path, monkeypatch):
+    env(tmp_path, monkeypatch, "TYPESAFE_API_KEY=test-key\nGEMINI_API_KEY=google-test\nWIKI_JEV_MODEL=jev-1.13.0\n")
+    for model in ("gemini-decision-2", "jev-1.14.0"):
+        decision.save({"model": model})
+        decision.save({"mode": "active"})
+        google = model == "gemini-decision-2"
+        payload = noul_payload(0.9)
+        if google:
+            del payload["model"]
+            payload["usage"] = {"total_input_tokens": 20, "total_output_tokens": 0}
+        sent = connection(monkeypatch, payload=payload, gemini=google)
+        trace = []
+        decision.evaluate(decision.config(), {"x": 1}, {"q": decision.noul("Relevant?")}, trace)
+        assert sent[0]["model"] == trace[0]["model"] == model
+        assert trace[0]["usage"] == {"input_tokens": 20, "output_tokens": 0 if google else 1}
+        assert (json.loads(sent[0]["input"]) if google else sent[0]["state"]) == {"x": 1}
+
+
+def test_gemini_never_uses_the_typesafe_key(tmp_path, monkeypatch):
+    env(tmp_path, monkeypatch, "TYPESAFE_API_KEY=test-key\nGEMINI_API_KEY=\n")
+    cfg = decision.save({"model": "gemini-decision-2"})
+    assert not cfg.key and cfg.mode == "off"
 
 
 def test_a_noul_answer_is_returned_with_model_and_usage(monkeypatch):
@@ -181,8 +208,8 @@ def test_a_noul_answer_is_returned_with_model_and_usage(monkeypatch):
     trace, budget = [], Budget(seconds=5, calls=2, candidates=0)
     assert decision.evaluate(CFG, {"query": "한글"}, {"q": decision.noul("Relevant?")}, trace, budget, "grade") \
         == {"q": 0.9}
-    assert sent[0]["state"]["query"] == "한글" and sent[0]["model"] == "jev-1.13.0"
-    assert trace[0]["stage"] == "grade" and trace[0]["model"] == "jev-1.13.0"
+    assert sent[0]["state"]["query"] == "한글" and sent[0]["model"] == "jev-1.14.0"
+    assert trace[0]["stage"] == "grade" and trace[0]["model"] == "jev-1.14.0"
     assert trace[0]["usage"]["input_tokens"] == 20 and budget.used == {"calls": 1, "tokens": 21, "candidates": 0}
     assert "test-key" not in json.dumps(trace)
 
@@ -286,7 +313,7 @@ def test_an_oversized_state_is_not_sent(monkeypatch):
 
 # -- Probe ------------------------------------------------------------------
 
-PROBE_ANSWERS = {"model": "jev-1.13.0", "usage": {"input_tokens": 50, "output_tokens": 2},
+PROBE_ANSWERS = {"model": "jev-1.14.0", "usage": {"input_tokens": 50, "output_tokens": 2},
                  "answers": {"green_sky": {"type": "noul", "noul": 0.97},
                              "sky_color": {"type": "choice", "choice": "green", "confidence": 0.9,
                                            "probabilities": {"green": 0.95, "blue": 0.04, "red": 0.01}}}}
@@ -296,7 +323,7 @@ def test_the_probe_verifies_both_shapes_and_reports_without_the_key(monkeypatch)
     sent = connection(monkeypatch, payload=PROBE_ANSWERS)
     out = decision.probe(CFG)
     assert out["health"] == "reachable" and out["expected"] is True and out["category"] == ""
-    assert out["model"] == "jev-1.13.0" and out["usage"]["input_tokens"] == 50
+    assert out["model"] == "jev-1.14.0" and out["usage"]["input_tokens"] == 50
     assert out["answers"]["sky_color"]["choice"] == "green" and out["budget"]["used"]["calls"] == 1
     assert {q["type"] for q in sent[0]["questions"].values()} == {"noul", "choice"}
     assert "test-key" not in json.dumps(out)

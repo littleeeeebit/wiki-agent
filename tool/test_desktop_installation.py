@@ -132,6 +132,9 @@ def test_external_briefings_share_server_storage_across_channels(tmp_path, stora
     screen.mkdir()
     (screen / "index.html").write_text("<!doctype html><title>Fixture</title>", encoding="utf-8")
     resources = build_desktop.stage(tmp_path / "설치 폴더/payload", "0.1.0", "fixture-head", screen=screen)
+    for model in build_desktop.MODELS:
+        folder = resources / "eval" / "jev" / model
+        assert {p.name for p in folder.iterdir()} == {"policy.json", "relation-policy.json"}
     if storage == "source":
         (resources / "release.json").unlink()
     project = tmp_path / "팀 프로젝트"

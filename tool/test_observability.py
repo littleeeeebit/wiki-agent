@@ -121,11 +121,14 @@ def test_switched_off_sources_are_not_searched_and_the_limits_bound_the_run(tmp_
 
 def test_the_settings_route_saves_and_never_shows_the_key(active):
     screen = web()
-    saved = screen.post("/api/jev/settings", json={"mode": "shadow", "disabled_sources": ["papers"],
+    saved = screen.post("/api/jev/settings", json={"mode": "shadow", "model": "gemini-decision-2", "disabled_sources": ["papers"],
                                                    "limits": {"calls": 4}})
     assert saved.status_code == 200 and KEY not in saved.text
     assert saved.json()["mode"] == "shadow" and saved.json()["mode_source"] == "app"
     assert saved.json()["disabled_sources"] == ["papers"] and saved.json()["limits"]["calls"] == 4
+    assert saved.json()["models"] == ["jev-1.14.0", "gemini-decision-2"]
+    assert screen.post("/api/jev/settings", json={"model": "unknown"}).status_code == 400
+    assert screen.get("/api/jev").json()["model"] == "gemini-decision-2"
     refused = screen.post("/api/jev/settings", json={"mode": "loud"})
     assert refused.status_code == 400 and screen.get("/api/jev").json()["mode"] == "shadow"
     status = screen.get("/api/knowledge/status").json()

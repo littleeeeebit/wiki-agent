@@ -1,0 +1,1241 @@
+{
+ "schema": "jev-calibration-scores/1",
+ "model": "jev-1.14.0",
+ "prompt_version": "add8f96309a9b603",
+ "dataset_sha256": "a184e348d1f6197716efa4e825acef00093b4aafebc61f5297b85b9cbcb9bd6c",
+ "collected_at": "2026-12-15T22:18:59+00:00",
+ "answers": {
+  "v01": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "supports",
+    "confidence": 0.97,
+    "probabilities": {
+     "supports": 0.98,
+     "contradicts": 0.0,
+     "insufficient": 0.02
+    }
+   },
+   "relation_c3": {
+    "choice": "contradicts",
+    "confidence": 0.98,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.99,
+     "insufficient": 0.01
+    }
+   },
+   "relation_c4": {
+    "choice": "contradicts",
+    "confidence": 0.97,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.98,
+     "insufficient": 0.02
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "answers",
+    "confidence": 1.0,
+    "probabilities": {
+     "answers": 1.0,
+     "partly": 0.0,
+     "no": 0.0
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "no",
+    "confidence": 1.0,
+    "probabilities": {
+     "answers": 0.0,
+     "partly": 0.0,
+     "no": 1.0
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "answers",
+    "confidence": 0.98,
+    "probabilities": {
+     "answers": 0.99,
+     "partly": 0.0,
+     "no": 0.01
+    }
+   },
+   "answers_c4_r0": {
+    "choice": "no",
+    "confidence": 0.96,
+    "probabilities": {
+     "answers": 0.0,
+     "partly": 0.03,
+     "no": 0.97
+    }
+   }
+  },
+  "v02": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "insufficient",
+    "confidence": 0.97,
+    "probabilities": {
+     "supports": 0.02,
+     "contradicts": 0.0,
+     "insufficient": 0.98
+    }
+   },
+   "relation_c3": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c4": {
+    "choice": "contradicts",
+    "confidence": 0.85,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.9,
+     "insufficient": 0.1
+    }
+   },
+   "relation_c5": {
+    "choice": "insufficient",
+    "confidence": 0.67,
+    "probabilities": {
+     "supports": 0.01,
+     "contradicts": 0.21,
+     "insufficient": 0.78
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "no",
+    "confidence": 0.91,
+    "probabilities": {
+     "answers": 0.02,
+     "partly": 0.04,
+     "no": 0.94
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "answers",
+    "confidence": 0.82,
+    "probabilities": {
+     "answers": 0.88,
+     "partly": 0.1,
+     "no": 0.02
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "answers",
+    "confidence": 0.96,
+    "probabilities": {
+     "answers": 0.97,
+     "partly": 0.03,
+     "no": 0.0
+    }
+   },
+   "answers_c4_r0": {
+    "choice": "answers",
+    "confidence": 0.34,
+    "probabilities": {
+     "answers": 0.56,
+     "partly": 0.13,
+     "no": 0.31
+    }
+   },
+   "answers_c5_r0": {
+    "choice": "no",
+    "confidence": 0.94,
+    "probabilities": {
+     "answers": 0.02,
+     "partly": 0.02,
+     "no": 0.96
+    }
+   }
+  },
+  "v03": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "contradicts",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 1.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c3": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c4": {
+    "choice": "contradicts",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 1.0,
+     "insufficient": 0.0
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "answers",
+    "confidence": 1.0,
+    "probabilities": {
+     "answers": 1.0,
+     "partly": 0.0,
+     "no": 0.0
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "answers",
+    "confidence": 0.96,
+    "probabilities": {
+     "answers": 0.97,
+     "partly": 0.0,
+     "no": 0.03
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "no",
+    "confidence": 0.3,
+    "probabilities": {
+     "answers": 0.28,
+     "partly": 0.19,
+     "no": 0.53
+    }
+   },
+   "answers_c4_r0": {
+    "choice": "no",
+    "confidence": 0.83,
+    "probabilities": {
+     "answers": 0.01,
+     "partly": 0.1,
+     "no": 0.89
+    }
+   }
+  },
+  "v04": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "insufficient",
+    "confidence": 0.73,
+    "probabilities": {
+     "supports": 0.02,
+     "contradicts": 0.16,
+     "insufficient": 0.82
+    }
+   },
+   "relation_c3": {
+    "choice": "contradicts",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 1.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c4": {
+    "choice": "insufficient",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.0,
+     "insufficient": 1.0
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "answers",
+    "confidence": 0.98,
+    "probabilities": {
+     "answers": 0.99,
+     "partly": 0.01,
+     "no": 0.0
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "partly",
+    "confidence": 0.33,
+    "probabilities": {
+     "answers": 0.04,
+     "partly": 0.55,
+     "no": 0.41
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "partly",
+    "confidence": 0.52,
+    "probabilities": {
+     "answers": 0.15,
+     "partly": 0.68,
+     "no": 0.17
+    }
+   },
+   "answers_c4_r0": {
+    "choice": "no",
+    "confidence": 1.0,
+    "probabilities": {
+     "answers": 0.0,
+     "partly": 0.0,
+     "no": 1.0
+    }
+   }
+  },
+  "v05": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "contradicts",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 1.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c3": {
+    "choice": "supports",
+    "confidence": 0.94,
+    "probabilities": {
+     "supports": 0.96,
+     "contradicts": 0.0,
+     "insufficient": 0.04
+    }
+   },
+   "relation_c4": {
+    "choice": "contradicts",
+    "confidence": 0.98,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.99,
+     "insufficient": 0.01
+    }
+   },
+   "relation_c5": {
+    "choice": "contradicts",
+    "confidence": 0.92,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.95,
+     "insufficient": 0.05
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "answers",
+    "confidence": 1.0,
+    "probabilities": {
+     "answers": 1.0,
+     "partly": 0.0,
+     "no": 0.0
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "no",
+    "confidence": 0.89,
+    "probabilities": {
+     "answers": 0.0,
+     "partly": 0.07,
+     "no": 0.93
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "no",
+    "confidence": 0.97,
+    "probabilities": {
+     "answers": 0.0,
+     "partly": 0.02,
+     "no": 0.98
+    }
+   },
+   "answers_c4_r0": {
+    "choice": "answers",
+    "confidence": 0.96,
+    "probabilities": {
+     "answers": 0.97,
+     "partly": 0.0,
+     "no": 0.03
+    }
+   },
+   "answers_c5_r0": {
+    "choice": "no",
+    "confidence": 0.98,
+    "probabilities": {
+     "answers": 0.01,
+     "partly": 0.0,
+     "no": 0.99
+    }
+   }
+  },
+  "v06": {
+   "relation_c1": {
+    "choice": "insufficient",
+    "confidence": 0.98,
+    "probabilities": {
+     "supports": 0.01,
+     "contradicts": 0.0,
+     "insufficient": 0.99
+    }
+   },
+   "relation_c2": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c3": {
+    "choice": "insufficient",
+    "confidence": 0.88,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.08,
+     "insufficient": 0.92
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "answers",
+    "confidence": 0.96,
+    "probabilities": {
+     "answers": 0.97,
+     "partly": 0.01,
+     "no": 0.02
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "answers",
+    "confidence": 0.89,
+    "probabilities": {
+     "answers": 0.93,
+     "partly": 0.03,
+     "no": 0.04
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "answers",
+    "confidence": 0.76,
+    "probabilities": {
+     "answers": 0.84,
+     "partly": 0.02,
+     "no": 0.14
+    }
+   }
+  },
+  "v07": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "supports",
+    "confidence": 0.98,
+    "probabilities": {
+     "supports": 0.99,
+     "contradicts": 0.0,
+     "insufficient": 0.01
+    }
+   },
+   "relation_c3": {
+    "choice": "contradicts",
+    "confidence": 0.85,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.9,
+     "insufficient": 0.1
+    }
+   },
+   "relation_c4": {
+    "choice": "insufficient",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.0,
+     "insufficient": 1.0
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "answers",
+    "confidence": 0.34,
+    "probabilities": {
+     "answers": 0.56,
+     "partly": 0.42,
+     "no": 0.02
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "no",
+    "confidence": 0.64,
+    "probabilities": {
+     "answers": 0.01,
+     "partly": 0.23,
+     "no": 0.76
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "no",
+    "confidence": 0.04,
+    "probabilities": {
+     "answers": 0.34,
+     "partly": 0.3,
+     "no": 0.36
+    }
+   },
+   "answers_c4_r0": {
+    "choice": "no",
+    "confidence": 0.74,
+    "probabilities": {
+     "answers": 0.01,
+     "partly": 0.16,
+     "no": 0.83
+    }
+   }
+  },
+  "v08": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "contradicts",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 1.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c3": {
+    "choice": "insufficient",
+    "confidence": 0.72,
+    "probabilities": {
+     "supports": 0.18,
+     "contradicts": 0.01,
+     "insufficient": 0.81
+    }
+   },
+   "relation_c4": {
+    "choice": "contradicts",
+    "confidence": 0.98,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.99,
+     "insufficient": 0.01
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "answers",
+    "confidence": 1.0,
+    "probabilities": {
+     "answers": 1.0,
+     "partly": 0.0,
+     "no": 0.0
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "no",
+    "confidence": 0.8,
+    "probabilities": {
+     "answers": 0.05,
+     "partly": 0.08,
+     "no": 0.87
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "no",
+    "confidence": 0.09,
+    "probabilities": {
+     "answers": 0.39,
+     "partly": 0.22,
+     "no": 0.39
+    }
+   },
+   "answers_c4_r0": {
+    "choice": "answers",
+    "confidence": 0.96,
+    "probabilities": {
+     "answers": 0.97,
+     "partly": 0.0,
+     "no": 0.03
+    }
+   }
+  },
+  "v09": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "contradicts",
+    "confidence": 0.97,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.98,
+     "insufficient": 0.02
+    }
+   },
+   "relation_c3": {
+    "choice": "insufficient",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.0,
+     "insufficient": 1.0
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "answers",
+    "confidence": 0.97,
+    "probabilities": {
+     "answers": 0.98,
+     "partly": 0.01,
+     "no": 0.01
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "partly",
+    "confidence": 0.34,
+    "probabilities": {
+     "answers": 0.12,
+     "partly": 0.56,
+     "no": 0.32
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "no",
+    "confidence": 0.82,
+    "probabilities": {
+     "answers": 0.0,
+     "partly": 0.12,
+     "no": 0.88
+    }
+   }
+  },
+  "v10": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "insufficient",
+    "confidence": 0.92,
+    "probabilities": {
+     "supports": 0.05,
+     "contradicts": 0.0,
+     "insufficient": 0.95
+    }
+   },
+   "relation_c3": {
+    "choice": "insufficient",
+    "confidence": 0.98,
+    "probabilities": {
+     "supports": 0.01,
+     "contradicts": 0.0,
+     "insufficient": 0.99
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "answers",
+    "confidence": 1.0,
+    "probabilities": {
+     "answers": 1.0,
+     "partly": 0.0,
+     "no": 0.0
+    }
+   },
+   "answers_c1_r1": {
+    "choice": "no",
+    "confidence": 1.0,
+    "probabilities": {
+     "answers": 0.0,
+     "partly": 0.0,
+     "no": 1.0
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "no",
+    "confidence": 0.73,
+    "probabilities": {
+     "answers": 0.16,
+     "partly": 0.02,
+     "no": 0.82
+    }
+   },
+   "answers_c2_r1": {
+    "choice": "answers",
+    "confidence": 0.77,
+    "probabilities": {
+     "answers": 0.85,
+     "partly": 0.06,
+     "no": 0.09
+    }
+   },
+   "answers_c3_r0": {
+    "choice": "no",
+    "confidence": 1.0,
+    "probabilities": {
+     "answers": 0.0,
+     "partly": 0.0,
+     "no": 1.0
+    }
+   },
+   "answers_c3_r1": {
+    "choice": "answers",
+    "confidence": 0.96,
+    "probabilities": {
+     "answers": 0.97,
+     "partly": 0.01,
+     "no": 0.02
+    }
+   }
+  },
+  "v11": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 0.88,
+    "probabilities": {
+     "supports": 0.92,
+     "contradicts": 0.0,
+     "insufficient": 0.08
+    }
+   },
+   "relation_c2": {
+    "choice": "supports",
+    "confidence": 0.94,
+    "probabilities": {
+     "supports": 0.96,
+     "contradicts": 0.01,
+     "insufficient": 0.03
+    }
+   },
+   "relation_c3": {
+    "choice": "supports",
+    "confidence": 0.97,
+    "probabilities": {
+     "supports": 0.98,
+     "contradicts": 0.0,
+     "insufficient": 0.02
+    }
+   },
+   "relation_c4": {
+    "choice": "contradicts",
+    "confidence": 0.98,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.99,
+     "insufficient": 0.01
+    }
+   },
+   "relation_c5": {
+    "choice": "insufficient",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.0,
+     "insufficient": 1.0
+    }
+   },
+   "relation_c6": {
+    "choice": "insufficient",
+    "confidence": 0.94,
+    "probabilities": {
+     "supports": 0.03,
+     "contradicts": 0.01,
+     "insufficient": 0.96
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "no",
+    "confidence": 0.6,
+    "probabilities": {
+     "answers": 0.02,
+     "partly": 0.25,
+     "no": 0.73
+    }
+   },
+   "answers_c2_r0": {
+    "choice": "no",
+    "confidence": 0.83,
+    "probabilities": {
+     "answers": 0.01,
+     "partly": 0.1,
+     "no": 0.89
+    }
+   }
+  },
+  "v12": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "supports",
+    "confidence": 0.34,
+    "probabilities": {
+     "supports": 0.56,
+     "contradicts": 0.06,
+     "insufficient": 0.38
+    }
+   },
+   "relation_c3": {
+    "choice": "contradicts",
+    "confidence": 0.98,
+    "probabilities": {
+     "supports": 0.0,
+     "contradicts": 0.99,
+     "insufficient": 0.01
+    }
+   },
+   "relation_c4": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "answers_c1_r0": {
+    "choice": "no",
+    "confidence": 0.79,
+    "probabilities": {
+     "answers": 0.01,
+     "partly": 0.13,
+     "no": 0.86
+    }
+   },
+   "answers_c4_r0": {
+    "choice": "no",
+    "confidence": 0.3,
+    "probabilities": {
+     "answers": 0.02,
+     "partly": 0.45,
+     "no": 0.53
+    }
+   }
+  },
+  "f01": {
+   "faithful_c1": {
+    "choice": "faithful",
+    "confidence": 0.98,
+    "probabilities": {
+     "faithful": 0.99,
+     "adds": 0.01,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c2": {
+    "choice": "faithful",
+    "confidence": 0.49,
+    "probabilities": {
+     "faithful": 0.66,
+     "adds": 0.31,
+     "contradicts": 0.03
+    }
+   },
+   "faithful_c3": {
+    "choice": "adds",
+    "confidence": 1.0,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 1.0,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c4": {
+    "choice": "contradicts",
+    "confidence": 0.98,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 0.01,
+     "contradicts": 0.99
+    }
+   }
+  },
+  "f02": {
+   "faithful_c1": {
+    "choice": "adds",
+    "confidence": 1.0,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 1.0,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c2": {
+    "choice": "adds",
+    "confidence": 0.49,
+    "probabilities": {
+     "faithful": 0.34,
+     "adds": 0.66,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c3": {
+    "choice": "faithful",
+    "confidence": 1.0,
+    "probabilities": {
+     "faithful": 1.0,
+     "adds": 0.0,
+     "contradicts": 0.0
+    }
+   }
+  },
+  "f03": {
+   "faithful_c1": {
+    "choice": "faithful",
+    "confidence": 0.97,
+    "probabilities": {
+     "faithful": 0.98,
+     "adds": 0.02,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c2": {
+    "choice": "contradicts",
+    "confidence": 0.98,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 0.01,
+     "contradicts": 0.99
+    }
+   },
+   "faithful_c3": {
+    "choice": "adds",
+    "confidence": 1.0,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 1.0,
+     "contradicts": 0.0
+    }
+   }
+  },
+  "f04": {
+   "faithful_c1": {
+    "choice": "faithful",
+    "confidence": 0.4,
+    "probabilities": {
+     "faithful": 0.6,
+     "adds": 0.4,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c2": {
+    "choice": "adds",
+    "confidence": 1.0,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 1.0,
+     "contradicts": 0.0
+    }
+   }
+  },
+  "f05": {
+   "faithful_c1": {
+    "choice": "faithful",
+    "confidence": 0.77,
+    "probabilities": {
+     "faithful": 0.85,
+     "adds": 0.14,
+     "contradicts": 0.01
+    }
+   },
+   "faithful_c2": {
+    "choice": "adds",
+    "confidence": 0.97,
+    "probabilities": {
+     "faithful": 0.02,
+     "adds": 0.98,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c3": {
+    "choice": "contradicts",
+    "confidence": 0.67,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 0.22,
+     "contradicts": 0.78
+    }
+   }
+  },
+  "f06": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "faithful_c2": {
+    "choice": "faithful",
+    "confidence": 0.82,
+    "probabilities": {
+     "faithful": 0.88,
+     "adds": 0.12,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c3": {
+    "choice": "contradicts",
+    "confidence": 0.83,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 0.11,
+     "contradicts": 0.89
+    }
+   },
+   "faithful_c4": {
+    "choice": "adds",
+    "confidence": 0.79,
+    "probabilities": {
+     "faithful": 0.14,
+     "adds": 0.86,
+     "contradicts": 0.0
+    }
+   }
+  },
+  "f07": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "relation_c2": {
+    "choice": "supports",
+    "confidence": 0.72,
+    "probabilities": {
+     "supports": 0.81,
+     "contradicts": 0.01,
+     "insufficient": 0.18
+    }
+   },
+   "faithful_c3": {
+    "choice": "faithful",
+    "confidence": 0.7,
+    "probabilities": {
+     "faithful": 0.8,
+     "adds": 0.18,
+     "contradicts": 0.02
+    }
+   },
+   "faithful_c4": {
+    "choice": "adds",
+    "confidence": 1.0,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 1.0,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c5": {
+    "choice": "adds",
+    "confidence": 0.91,
+    "probabilities": {
+     "faithful": 0.02,
+     "adds": 0.94,
+     "contradicts": 0.04
+    }
+   }
+  },
+  "f08": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "faithful_c2": {
+    "choice": "faithful",
+    "confidence": 0.4,
+    "probabilities": {
+     "faithful": 0.6,
+     "adds": 0.4,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c3": {
+    "choice": "adds",
+    "confidence": 1.0,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 1.0,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c4": {
+    "choice": "faithful",
+    "confidence": 0.7,
+    "probabilities": {
+     "faithful": 0.8,
+     "adds": 0.2,
+     "contradicts": 0.0
+    }
+   }
+  },
+  "f09": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "faithful_c2": {
+    "choice": "faithful",
+    "confidence": 0.7,
+    "probabilities": {
+     "faithful": 0.8,
+     "adds": 0.18,
+     "contradicts": 0.02
+    }
+   },
+   "faithful_c3": {
+    "choice": "contradicts",
+    "confidence": 0.98,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 0.01,
+     "contradicts": 0.99
+    }
+   },
+   "faithful_c4": {
+    "choice": "contradicts",
+    "confidence": 0.91,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 0.06,
+     "contradicts": 0.94
+    }
+   }
+  },
+  "f10": {
+   "relation_c1": {
+    "choice": "supports",
+    "confidence": 1.0,
+    "probabilities": {
+     "supports": 1.0,
+     "contradicts": 0.0,
+     "insufficient": 0.0
+    }
+   },
+   "faithful_c2": {
+    "choice": "faithful",
+    "confidence": 0.89,
+    "probabilities": {
+     "faithful": 0.93,
+     "adds": 0.07,
+     "contradicts": 0.0
+    }
+   },
+   "faithful_c3": {
+    "choice": "adds",
+    "confidence": 0.97,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 0.98,
+     "contradicts": 0.02
+    }
+   },
+   "faithful_c4": {
+    "choice": "contradicts",
+    "confidence": 0.94,
+    "probabilities": {
+     "faithful": 0.0,
+     "adds": 0.04,
+     "contradicts": 0.96
+    }
+   }
+  }
+ },
+ "costs": {
+  "requests": 22,
+  "median_ms": 173.5,
+  "input_tokens": 45065,
+  "output_tokens": 5616,
+  "elapsed_ms": 3876
+ },
+ "answers_sha256": "e31ca4121e64ccc41266c372bf75d89198862a9707dcddb6f590286f3cc44ae7",
+ "faithful_sha256": "0821a8709f8c4e35ca0c19e398b6625a68123536e9b86f477d721ef0dff0bea8"
+}

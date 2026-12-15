@@ -61,9 +61,10 @@ def main():
             return loop
         if path == "loops":
             return {"turns": [{"repo": "other-window"}], "loops": [], "answers": 0}
-        if path == "jev":
+        if path in ("jev", "jev/settings"):
             return {"mode": "off", "mode_source": "default", "file_mode": "off", "canary": False,
-                    "active_projects": [], "model": "Jev", "key": False, "key_source": "none", "health": "disabled",
+                    "active_projects": [], "models": ["jev-1.14.0", "gemini-decision-2"],
+                    "model": body["model"] if path == "jev/settings" else "jev-1.14.0", "key": False, "key_source": "none", "health": "disabled",
                     "problem": "", "disabled_sources": [], "limits": {"seconds": 30, "calls": 8, "candidates": 40}}
         return fixture(path, request.method)
 
@@ -125,9 +126,16 @@ def main():
         page.get_by_role("button", name="변경 사항 저장").click()
         page.wait_for_function("[...document.querySelectorAll('button')].some(b => b.textContent === '변경 사항 저장' && b.disabled)")
         assert loop["rounds"] == 15 and ("measure/settings", {"muted": True}) in writes, writes
-        for category in ("계정 및 PC 준비", "일반 및 알림", "프로젝트 연결", "질문 · Jev", "리뷰", "휴대폰 연결"):
+        for category in ("계정 및 PC 준비", "일반 및 알림", "프로젝트 연결", "질문 · 분류 모델", "리뷰", "휴대폰 연결"):
             page.get_by_role("button", name=category, exact=True).click()
             assert not page.get_by_role("dialog", name="설정", exact=True).count()
+            if category == "질문 · 분류 모델":
+                picker = page.get_by_label("사용할 모델", exact=True)
+                expect(picker).to_have_value("jev-1.14.0")
+                picker.select_option("gemini-decision-2")
+                page.get_by_role("button", name="변경 사항 저장").click()
+                expect(page.get_by_role("button", name="변경 사항 저장")).to_be_disabled()
+                assert any(p == "jev/settings" and b["model"] == "gemini-decision-2" for p, b in writes)
         page.get_by_role("button", name="계정 및 PC 준비", exact=True).click()
         for screen in ("settings", "onboarding"):
             if screen == "onboarding":

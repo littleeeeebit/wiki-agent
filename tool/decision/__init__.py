@@ -13,7 +13,7 @@ every call, so a changed key reaches a long-running server on its next
 request, and the key is never copied into the process environment. What
 leaves this module about the key is whether it exists and where it came from.
 The app's settings (`save`, stage 9) sit beside it in `raw/jev/settings.json`:
-a mode over the file's, the source families a question may search, a
+a mode and model over the file's, the source families a question may search, a
 question's limits, and (stage 10) the checkouts active mode is limited to.
 Both are read into one `Config`, which a run keeps to its end. The app never
 writes the key.
@@ -37,14 +37,17 @@ from pathlib import Path
 from common import settings
 from common.budget import PROBE, QUESTION, Budget
 
-__all__ = ("Config", "JevError", "MODES", "choice", "config", "env_file", "evaluate", "noul", "probe", "score",
+__all__ = ("Config", "JevError", "MODELS", "MODES", "choice", "config", "env_file", "evaluate", "noul", "probe", "score",
            "DEFER", "STATUSES", "UNSURE", "Cache", "request", "decide", "checked", "final", "settled_by", "Policy",
            "policy", "verdict", "claims", "CODE_SETTLES",
            "FAMILIES", "LIMITS", "save", "settings_file", "MAX_BODY", "wire")
 
 HOST = "api.typesafe.ai"
 PATH = "/v1/systemone"
-MODEL = "jev-1.13.0"
+MODEL = "jev-1.14.0"
+GEMINI = "gemini-decision-2"
+MODELS = (MODEL, GEMINI)
+GOOGLE_HOST = "generativelanguage.googleapis.com"
 MODES = ("off", "shadow", "active")
 # The source families a question may search, as `main.knowledge.available` names them.
 FAMILIES = ("hub", "documents", "memory", "papers", "research")
@@ -60,6 +63,7 @@ IN_FLIGHT = threading.BoundedSemaphore(MAX_IN_FLIGHT)
 # reused before it is looked up again.
 RESOLVED_SECONDS = 300.0
 RESOLVED: dict = {"found": None, "at": 0.0, "lookup": None}
+GOOGLE_RESOLVED = RESOLVED.copy()
 _RESOLVING = threading.Lock()
 
 
@@ -123,8 +127,11 @@ class Config:
 def checked_settings(data: object) -> dict:
     """The app's settings, validated; `ValueError` names what is wrong."""
 
-    if not isinstance(data, dict) or not set(data) <= {"mode", "disabled_sources", "limits", "active_projects"}:
-        raise ValueError("settings are mode, disabled_sources, limits and active_projects")
+    if not isinstance(data, dict) or not set(data) <= {"mode", "model", "disabled_sources", "limits", "active_projects"}:
+        raise ValueError("settings are mode, model, disabled_sources, limits and active_projects")
+    model = data.get("model")
+    if model is not None and model not in MODELS:
+        raise ValueError(f"model is one of {', '.join(MODELS)}")
     mode, disabled, limits = data.get("mode"), data.get("disabled_sources") or [], data.get("limits") or {}
     canary = data.get("active_projects") or []
     if not isinstance(canary, list) or not all(isinstance(p, str) and Path(p).is_absolute() for p in canary):
@@ -143,7 +150,7 @@ def checked_settings(data: object) -> dict:
         if type(value) not in (int, float) or not low <= value <= high or (type(low) is int and value % 1):
             raise ValueError(f"{name} is between {low} and {high}")
         out[name] = type(low)(value)
-    return {"mode": mode, "disabled_sources": sorted(set(disabled)), "limits": out,
+    return {"mode": mode, "model": model, "disabled_sources": sorted(set(disabled)), "limits": out,
             "active_projects": sorted({canonical(p) for p in canary})}
 
 
@@ -157,12 +164,13 @@ def canonical(project: str | Path) -> str:
 def save(data: dict) -> Config:
     """Write the app's settings — `mode` none leaves the mode to the file —
     and return the snapshot they make. A new run reads them; a run in flight
-    keeps the snapshot it started with. `active_projects` left out keeps the
-    list already saved: the window's settings form does not carry it."""
+    keeps the snapshot it started with. Omitted model and active_projects
+    keep their saved values across mode changes."""
 
     path = settings_file()
-    if "active_projects" not in data and path.exists():
-        data = {**data, "active_projects": json.loads(path.read_text(encoding="utf-8")).get("active_projects", [])}
+    if path.exists() and ("active_projects" not in data or "model" not in data):
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        data = {"active_projects": previous.get("active_projects"), "model": previous.get("model"), **data}
     checked = checked_settings(data)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -173,7 +181,7 @@ def save(data: dict) -> Config:
 
 def config(project: str | Path | None = None) -> Config:
     """The current settings for a question or choice in `project`. Precedence
-    per name: file entry, environment, default; the mode the app saved
+    per name: file entry, environment, default; the mode and model the app saved
     (`save`) over all three. Active mode with `active_projects` saved is a
     canary (stage 10): active only in those checkouts, shadow in every other
     and wherever the project is not known.
@@ -189,9 +197,15 @@ def config(project: str | Path | None = None) -> Config:
         found = settings.entries(env_file())
     except (OSError, ValueError):
         return Config("off", MODEL, "unreadable", "unreadable_config")
-    key, source = settings.pick(found, "TYPESAFE_API_KEY")
-    key = key or ""
     model = settings.pick(found, "WIKI_JEV_MODEL")[0] or MODEL
+    try:
+        path = settings_file()
+        saved = checked_settings(json.loads(path.read_text(encoding="utf-8")) if path.exists() else {})
+    except (OSError, ValueError):
+        return Config("off", model, "unreadable", "unreadable_settings", mode_source="app")
+    model = saved["model"] or model
+    key, source = settings.pick(found, "GEMINI_API_KEY" if model == GEMINI else "TYPESAFE_API_KEY")
+    key = key or ""
     raw, mode_source = settings.pick(found, "WIKI_JEV_MODE")
     mode = (raw or "").lower()
     problem = ""
@@ -201,11 +215,6 @@ def config(project: str | Path | None = None) -> Config:
         legacy = settings.pick(found, "WIKI_JEV")[0] == "on"
         mode, mode_source = ("active" if legacy else "shadow" if key else "off"), ("legacy" if legacy else "default")
     key_source = source if key else "default"
-    try:
-        path = settings_file()
-        saved = checked_settings(json.loads(path.read_text(encoding="utf-8")) if path.exists() else {})
-    except (OSError, ValueError):
-        return Config("off", model, key_source, "unreadable_settings", key, "app")
     file_mode = mode
     if saved["mode"] and not problem:
         mode, mode_source = saved["mode"], "app"
@@ -311,7 +320,8 @@ def category(status: int) -> str:
 def wire(model: str, state: dict, questions: dict) -> bytes:
     """The request body exactly as it is sent."""
 
-    return json.dumps({"model": model, "state": state, "questions": questions}, ensure_ascii=False).encode("utf-8")
+    evidence = {"input": json.dumps(state, ensure_ascii=False)} if model == GEMINI else {"state": state}
+    return json.dumps({"model": model, **evidence, "questions": questions}, ensure_ascii=False).encode("utf-8")
 
 
 def evaluate(cfg: Config, state: dict, questions: dict, trace: list[dict],
@@ -356,7 +366,13 @@ def evaluate(cfg: Config, state: dict, questions: dict, trace: list[dict],
         if len(body) > MAX_BODY:
             raise JevError("state_too_large")
         budget = budget or Budget(**PROBE)
-        payload = send(cfg.key, body, budget.call(), budget.cancel, dispatched)
+        payload = send(cfg.key, body, budget.call(), budget.cancel, dispatched, cfg.model == GEMINI)
+        if cfg.model == GEMINI and isinstance(payload.get("usage"), dict):
+            # Decisions identifies the model only in the request.
+            payload.setdefault("model", cfg.model)
+            usage = payload["usage"]
+            payload["usage"] = {"input_tokens": usage.get("total_input_tokens"),
+                                "output_tokens": usage.get("total_output_tokens")}
         model, usage, answers = payload.get("model"), payload.get("usage"), payload.get("answers")
         entry.update(model=model, usage=usage)
         # The responding model and the tokens spent are part of the answer:
@@ -386,35 +402,37 @@ class Lookup(threading.Thread):
     whose trust store is read from the system. Both run here, where callers
     stop waiting at their own deadline."""
 
-    def __init__(self):
+    def __init__(self, host=HOST):
         super().__init__(daemon=True)
+        self.host = host
         self.target: tuple | None = None  # (family, type, proto, sockaddr)
         self.context: ssl.SSLContext | None = None
 
     def run(self) -> None:
         try:
-            family, kind, proto, _name, sockaddr = socket.getaddrinfo(HOST, 443, type=socket.SOCK_STREAM)[0]
+            family, kind, proto, _name, sockaddr = socket.getaddrinfo(self.host, 443, type=socket.SOCK_STREAM)[0]
             self.context = ssl.create_default_context()
             self.target = (family, kind, proto, sockaddr)
         except (OSError, UnicodeError, IndexError, ValueError):
             pass
 
 
-def resolve(end: float, cancel: threading.Event) -> Lookup:
+def resolve(end: float, cancel: threading.Event, host=HOST) -> Lookup:
     """HOST's target and TLS context, found outside every in-flight slot: a
     stalled lookup holds no slot, and at most one lookup runs at a time — a
     caller that finds one running waits on it rather than starting another."""
 
+    cache = GOOGLE_RESOLVED if host == GOOGLE_HOST else RESOLVED
     with _RESOLVING:
-        if RESOLVED["found"] and time.monotonic() - RESOLVED["at"] < RESOLVED_SECONDS:
-            return RESOLVED["found"]
-        lookup = RESOLVED["lookup"]
+        if cache["found"] and time.monotonic() - cache["at"] < RESOLVED_SECONDS:
+            return cache["found"]
+        lookup = cache["lookup"]
         if lookup is None or not lookup.is_alive():
-            lookup = RESOLVED["lookup"] = Lookup()
+            lookup = cache["lookup"] = Lookup(host)
             try:
                 lookup.start()
             except RuntimeError as exc:
-                RESOLVED["lookup"] = None
+                cache["lookup"] = None
                 raise JevError("network") from exc
     while lookup.is_alive():
         if cancel.is_set():
@@ -425,7 +443,7 @@ def resolve(end: float, cancel: threading.Event) -> Lookup:
     if lookup.target is None:
         raise JevError("network")
     with _RESOLVING:
-        RESOLVED.update(found=lookup, at=time.monotonic())
+        cache.update(found=lookup, at=time.monotonic())
     return lookup
 
 
@@ -440,7 +458,7 @@ class Pinned(http.client.HTTPSConnection):
     stopped, no new socket starts, so a cancelled call sends nothing."""
 
     def __init__(self, found: Lookup, timeout: float):
-        super().__init__(HOST, timeout=timeout, context=found.context)
+        super().__init__(found.host, timeout=timeout, context=found.context)
         self.target = found.target
         self.live: socket.socket | None = None
         self.stopped = False
@@ -488,7 +506,7 @@ def connection(found: Lookup, timeout: float) -> http.client.HTTPSConnection:
     return Pinned(found, timeout)
 
 
-def send(key: str, body: bytes, timeout: float, cancel: threading.Event, dispatched=None) -> dict:
+def send(key: str, body: bytes, timeout: float, cancel: threading.Event, dispatched=None, gemini=False) -> dict:
     """POST in a worker thread, waited on in slices so a cancel is heard.
     `dispatched()` is called, on that thread, once the request is written
     whole — not for one that was busy, unresolved, refused or cut short.
@@ -512,7 +530,7 @@ def send(key: str, body: bytes, timeout: float, cancel: threading.Event, dispatc
     def halted() -> str | None:
         return "cancelled" if cancel.is_set() else "timeout" if time.monotonic() >= end else None
 
-    found = resolve(end, cancel)
+    found = resolve(end, cancel, GOOGLE_HOST) if gemini else resolve(end, cancel)
     while not IN_FLIGHT.acquire(timeout=max(0.0, min(0.05, end - time.monotonic()))):
         if cancel.is_set():
             raise JevError("cancelled")
@@ -531,8 +549,9 @@ def send(key: str, body: bytes, timeout: float, cancel: threading.Event, dispatc
 
     def request():
         try:
-            conn.request("POST", PATH, body=body,
-                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+            auth = {"x-goog-api-key": key} if gemini else {"Authorization": f"Bearer {key}"}
+            conn.request("POST", "/v1beta/decisions" if gemini else PATH, body=body,
+                         headers={**auth, "Content-Type": "application/json"})
             if dispatched:   # written whole: the server has it, billed whatever comes back
                 dispatched()
             response = conn.getresponse()

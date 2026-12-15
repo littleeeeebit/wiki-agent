@@ -56,9 +56,9 @@ type Note = NonNullable<RunSummary['notes']>[number]
 /** One note code in words. */
 export function note(n: Note): string {
   switch (n.code) {
-    case 'mode_off': return 'Jev 가 꺼져 있어 기본 검색으로 답했다'
-    case 'mode_shadow': return 'Jev 는 그림자 모드 — 판단만 기록하고 답은 기본대로 했다'
-    case 'settings_problem': return `Jev 설정을 쓸 수 없다 (${String(n.detail ?? '')})`
+    case 'mode_off': return '분류 모델이 꺼져 있어 기본 검색으로 답했다'
+    case 'mode_shadow': return '분류 모델은 그림자 모드 — 판단만 기록하고 답은 기본대로 했다'
+    case 'settings_problem': return `분류 모델 설정을 쓸 수 없다 (${String(n.detail ?? '')})`
     case 'sources_disabled': return `설정에서 끈 곳은 찾지 않았다: ${((n.sources as string[]) ?? []).map((s) => FAMILY[s] ?? s).join(', ')}`
     case 'fallback': return `판단을 못 해 기본 검색으로 대신했다${n.reason ? ` (${n.reason})` : ''}`
     case 'source_unavailable': return `찾는 곳 하나를 읽지 못했다 (${String(n.detail ?? '')})`
@@ -67,7 +67,7 @@ export function note(n: Note): string {
     case 'no_evidence': return '근거를 하나도 찾지 못했다'
     case 'evidence_missing': return `근거를 못 찾은 부분: ${String(n.text || n.requirement)}`
     case 'threshold_not_met': return `확신이 기준에 못 미친 주장 ${String(n.claims)}개는 싣지 않았다`
-    case 'host_checked': return `Jev 가 확신하지 못한 판단은 답하는 모델이 대신했다 — 그렇게 실은 주장 ${String(n.claims)}개 (Jev 검증 아님)`
+    case 'host_checked': return `분류 모델이 확신하지 못한 판단은 답하는 모델이 대신했다 — 그렇게 실은 주장 ${String(n.claims)}개 (분류 모델 검증 아님)`
     case 'verification_unavailable': return `근거 대조를 하지 못했다${n.reason ? ` (${n.reason})` : ''}`
     case 'unknown_citations': return `존재하지 않는 근거 표시는 출처에서 제외했다: ${((n.ids as string[]) ?? []).join(', ')}`
     case 'cancelled': return '멈춤을 눌러 멈췄다. 게시한 것이 없다'

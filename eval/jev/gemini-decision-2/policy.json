@@ -1,0 +1,136 @@
+{
+ "schema": "jev-policy/1",
+ "model": "gemini-decision-2",
+ "prompt_version": "ccbb381abb5c1940",
+ "normalization_version": "original_english",
+ "dataset": {
+  "path": "eval/jev/calibration.json",
+  "sha256": "b6f269f0d9542d3e9f8c8fd5cc982dd51697f2fb3bf9393160b250b07007d91a",
+  "split": "calibration",
+  "cases": 89
+ },
+ "rules": {
+  "route": {
+   "no": 0.2,
+   "yes": 0.8
+  },
+  "source": {
+   "no": 0.4,
+   "yes": 0.9
+  },
+  "useful": {
+   "no": 0.05,
+   "yes": 0.7
+  },
+  "coverage": {
+   "no": 0.2,
+   "yes": 0.6
+  },
+  "conflict": {
+   "no": 0.2,
+   "yes": 0.8
+  },
+  "redirect": {
+   "no": 0.25,
+   "yes": 0.8
+  },
+  "repair": {
+   "confidence": 0.5,
+   "margin": 0.2
+  }
+ },
+ "errors": {
+  "route": {
+   "n": 89,
+   "positives": 83,
+   "fitted": true,
+   "cost": 0,
+   "provisional_cost": 0,
+   "counts": {
+    "negative_no": 6,
+    "positive_yes": 81,
+    "positive_uncertain": 2
+   }
+  },
+  "source": {
+   "n": 192,
+   "positives": 48,
+   "fitted": true,
+   "cost": 14.0,
+   "provisional_cost": 29.5,
+   "counts": {
+    "negative_no": 116,
+    "positive_uncertain": 28,
+    "negative_uncertain": 28,
+    "positive_yes": 20
+   }
+  },
+  "useful": {
+   "n": 159,
+   "positives": 76,
+   "fitted": true,
+   "cost": 4.0,
+   "provisional_cost": 12.5,
+   "counts": {
+    "positive_yes": 73,
+    "negative_no": 78,
+    "negative_uncertain": 5,
+    "positive_uncertain": 3
+   }
+  },
+  "coverage": {
+   "n": 83,
+   "positives": 48,
+   "fitted": true,
+   "cost": 1,
+   "provisional_cost": 5,
+   "counts": {
+    "positive_yes": 47,
+    "negative_no": 35,
+    "positive_no": 1
+   }
+  },
+  "conflict": {
+   "n": 159,
+   "positives": 8,
+   "fitted": true,
+   "cost": 40,
+   "provisional_cost": 40,
+   "counts": {
+    "negative_no": 151,
+    "positive_no": 8
+   }
+  },
+  "redirect": {
+   "n": 159,
+   "positives": 9,
+   "fitted": true,
+   "cost": 0,
+   "provisional_cost": 0.5,
+   "counts": {
+    "negative_no": 150,
+    "positive_yes": 9
+   }
+  },
+  "repair": {
+   "n": 29,
+   "fitted": true,
+   "cost": 1,
+   "provisional_cost": 2,
+   "counts": {
+    "accepted_right": 24,
+    "deferred_wrong": 1,
+    "deferred_right": 4
+   }
+  }
+ },
+ "costs": {
+  "requests": 172,
+  "median_ms": 286.0,
+  "input_tokens": 142598,
+  "output_tokens": 0,
+  "elapsed_ms": 50579
+ },
+ "fitted_at": "2026-12-15T22:25:13+00:00",
+ "note": "Error rates on the calibration split only; not a calibration claim. The relation Choice (stage 7) and kinds without enough labels stay provisional. Stage 10 holds the held-out evaluation."
+}

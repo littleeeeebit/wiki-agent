@@ -2,12 +2,12 @@
 
 Fit the decision workflow's per-decision thresholds (stage 6 of
 `docs/plans/jev/`) on the labelled calibration split, and write the policy
-artifact `decision.policy` reads (`eval/jev/policy.json`).
+artifact `decision.policy` reads (`eval/jev/<model>/policy.json`).
 
 `--collect` asks Jev each case as the workflow asks it — a route request,
 then one judge request over the case's passages, with the workflow's own
 questions (`main.knowledge.route_questions`, `judge_questions`) — and saves
-the scores (`eval/jev/calibration.scores.json`). Without it, the saved scores
+the scores (`eval/jev/<model>/calibration.scores.json`). Without it, the saved scores
 are fitted again and nothing is sent.
 
 Each Noul kind gets the `no`/`yes` pair, on a 0.05 grid, with the lowest
@@ -23,7 +23,7 @@ evaluates held-out data.
 
 `--relation` fits stage 7's relation Choice instead, on its own split
 (`eval/jev/relation.json`), prompt (`decision.claims`) and artifact
-(`eval/jev/relation-policy.json`): one request a case, shaped as the answer
+(`eval/jev/<model>/relation-policy.json`): one request a case, shaped as the answer
 path sends it. Accepting `supports` for a claim the passages do not state —
 false acceptance, an unsupported claim published — costs ten times a
 supported claim withheld; the two are counted apart. The same request asks
@@ -57,6 +57,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import decision  # noqa: E402
+from decision.policy import model_path  # noqa: E402
 from common.budget import Budget  # noqa: E402
 from main.knowledge import (DESCRIBED, PROMPT_VERSION, PROMPTS, REPAIR_ORDER, REPAIRS,  # noqa: E402
                             conflicted, judge_questions, route_questions)
@@ -490,21 +491,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     defaults = (RELATION_DATASET, RELATION_SCORES, RELATION_ARTIFACT) if args.relation else (DATASET, SCORE_FILE,
                                                                                             ARTIFACT)
-    dataset_path, score_path, out_path = (given or default for given, default in
-                                          zip((args.dataset, args.scores, args.out), defaults))
-    dataset_path = dataset_path.resolve()
+    cfg = decision.config()
+    dataset_path = (args.dataset or defaults[0]).resolve()
+    score_path = args.scores or model_path(cfg.model, defaults[1])
     dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
     if args.collect:
-        cfg = decision.config()
         if cfg.mode == "off" or not cfg.key:
             parser.error(f"Jev is not configured: {cfg.status()}")
         scores = {**(collect_relation if args.relation else collect)(dataset, cfg),
                   "dataset_sha256": sha(dataset_path.read_bytes())}
+        score_path.parent.mkdir(parents=True, exist_ok=True)
         score_path.write_text(json.dumps(scores, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     scores = json.loads(score_path.read_text(encoding="utf-8"))
     if scores.get("dataset_sha256") != sha(dataset_path.read_bytes()):
         parser.error("the scores are for another version of the dataset; collect again")
     out = (relation_artifact if args.relation else artifact)(dataset_path, dataset, scores)
+    out_path = args.out or model_path(scores["model"], defaults[2])
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(json.dumps({k: out[k] for k in ("model", "rules", "errors", "costs")}, ensure_ascii=False, indent=1))
     return 0

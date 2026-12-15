@@ -86,7 +86,7 @@ export function RunDetails({ runId, onPeek, onMapRun }: {
               <span className="font-heading text-[11px] font-semibold text-faint">결과 </span>
               {OUTCOME[run.outcome] ?? run.outcome}
               {run.retrieval?.fallback && ' · 기본 검색으로 대신함'}
-              {run.settings && <span className="font-mono text-[10.5px] text-faint"> · Jev {run.settings.mode}</span>}
+              {run.settings && <span className="font-mono text-[10.5px] text-faint"> · {run.settings.model} {run.settings.mode}</span>}
             </p>
             {(run.notes?.length ?? 0) > 0 && (
               <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">

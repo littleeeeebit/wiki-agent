@@ -494,10 +494,11 @@ export type RunSummary = {
   notes?: { code: string; reason?: string; [k: string]: unknown }[]
 }
 
-export const getJev = () => get('/api/jev').then((r) => json<Jev>(r, 'Jev 설정'))
-export const probeJev = () => post('/api/jev/probe').then((r) => json<Probe>(r, 'Jev 연결 시험'))
-export const setJev = (body: { mode: JevMode | null; disabled_sources: string[]; limits: JevLimits }) =>
-  post('/api/jev/settings', body).then((r) => json<Jev>(r, 'Jev 설정'))
+export type JevSettings = Jev & { models: string[] }
+export const getJev = () => get('/api/jev').then((r) => json<JevSettings>(r, '분류 모델 설정'))
+export const probeJev = () => post('/api/jev/probe').then((r) => json<Probe>(r, '분류 모델 연결 시험'))
+export const setJev = (body: { model?: string; mode: JevMode | null; disabled_sources: string[]; limits: JevLimits }) =>
+  post('/api/jev/settings', body).then((r) => json<JevSettings>(r, '분류 모델 설정'))
 export const getKnowledge = () => get('/api/knowledge/status').then((r) => json<KnowledgeStatus>(r, '질문 상태'))
 export const getRun = (id: string) => get(`/api/knowledge/runs/${id}`).then((r) => json<RunSummary>(r, '실행'))
 export const cancelRun = (id: string) =>

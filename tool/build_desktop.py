@@ -18,6 +18,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from agent import build_antigravity_guard, cli_command
+from decision import MODELS
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_VERSION = "3.14.10"
@@ -27,7 +28,8 @@ REPOSITORY = "littleeeeebit/wiki-agent"
 DEFAULT_UPDATE_FEED = f"https://github.com/{REPOSITORY}/releases/latest/download/latest.json"
 FOLDERS = ("tool", "operator", "craft", "skills", "docs", "adapters")
 FILES = ("SCHEMA.md", "ENFORCEMENT.md", "MAINTENANCE.md", "README.md", "index.md", "DESIGN.md",
-         "requirements-hooks.txt", "requirements-chat.txt", "eval/jev/policy.json")
+         "requirements-hooks.txt", "requirements-chat.txt", "eval/jev/policy.json", "eval/jev/relation-policy.json",
+         *(f"eval/jev/{model}/{name}" for model in MODELS for name in ("policy.json", "relation-policy.json")))
 
 
 def run(argv, *, cwd: Path | None = None, **kwargs):

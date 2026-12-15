@@ -976,7 +976,7 @@ def test_the_relation_rule_is_its_own_prompt_and_policy():
 
 def test_the_committed_relation_policy_is_fitted_for_the_prompt_in_use():
     path = Path(__file__).resolve().parents[1] / "eval" / "jev" / "relation-policy.json"
-    fitted = decision.policy(decision.MODEL, path, prompt_version=decision.claims.VERSION)
+    fitted = decision.policy(MODEL, path, prompt_version=decision.claims.VERSION)
     assert set(fitted.fitted) == {"relation", "answers", "faithful"}, \
         f"refit with tool/eval/policy.py --relation --collect: {fitted.problem}"
     for kind in ("relation", "answers", "faithful"):

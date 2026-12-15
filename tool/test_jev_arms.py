@@ -103,7 +103,7 @@ def test_a_jev_arm_reserves_before_it_sends_and_keeps_what_it_paid_for(tmp_path,
 
     sent, replies = [], {}
 
-    def send(key, body, timeout, cancel, dispatched=None):
+    def send(key, body, timeout, cancel, dispatched=None, gemini=False):
         request = json.loads(body)
         sent.append(request["state"]["n"])
         if dispatched:
