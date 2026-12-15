@@ -15,6 +15,7 @@ stops the loop and removes the token folder.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import secrets
@@ -103,7 +104,30 @@ def _single_members(pairs):
     return dict(pairs)
 
 
-def rewritten_json(raw: bytes, key: str) -> bytes:
+TOKEN_FIELDS = {"input_tokens": "in", "output_tokens": "out",
+                "cache_read_input_tokens": "cache_read", "cache_creation_input_tokens": "cache_write"}
+
+
+def record_usage(value, request: dict) -> None:
+    """Messages deltas are cumulative within one response, including cached token fields."""
+    if not isinstance(value, dict):
+        return
+    source = value.get("message") if value.get("type") == "message_start" else value
+    usage = source.get("usage") if isinstance(source, dict) else None
+    if isinstance(usage, dict):
+        for field, name in TOKEN_FIELDS.items():
+            count = usage.get(field)
+            if type(count) is int and count >= 0:
+                request[name] = count
+
+
+def turn_tokens(requests: list[dict]) -> dict | None:
+    if not requests or any("in" not in counts or "out" not in counts for counts in requests):
+        return None
+    return {name: sum(counts.get(name, 0) for counts in requests) for name in TOKEN_FIELDS.values()}
+
+
+def rewritten_json(raw: bytes, key: str, observe=None) -> bytes:
     """`raw` decoded, the key gone from every string, and written again by the relay: what goes on is only this
     serialization, never the bytes that came, so nothing the redactor did not read can reach a caller. Raises
     ValueError for anything that is not plainly JSON (a member named twice, a number Python will not convert,
@@ -111,7 +135,10 @@ def rewritten_json(raw: bytes, key: str) -> bytes:
 
     try:
         value = json.loads(raw, object_pairs_hook=_single_members)
-        return json.dumps(_redact(value, key), allow_nan=False).encode("ascii")
+        cleaned = json.dumps(_redact(value, key), allow_nan=False).encode("ascii")
+        if observe is not None:
+            observe(value)
+        return cleaned
     except RecursionError as exc:   # nested deeper than Python decodes, while another parser might: never passed on
         raise TooDeep from exc
 
@@ -128,10 +155,28 @@ class Events:
     the fields read here are the fields any of them reads, blank lines included. A CR is a line end at once; an LF right after it, even in the next chunk,
     is dropped. A BOM split across chunks waits for its last byte."""
 
-    def __init__(self, key: str):
+    def __init__(self, key: str, usage=None):
+        self.usage = usage
+        self.provisional = {}
         self.key, self.pending, self.after_cr = key, b"", False
         self.line_start, self.held = True, b""   # at the start of a line; the first bytes of a BOM seen there
         self.broken = False   # an event could not go on: the stream ends after the events before it
+
+    def _observe(self, value):
+        if self.usage is None or not isinstance(value, dict):
+            return
+        kind = value.get("type")
+        if kind == "error":
+            self._invalidate()
+        elif kind == "message_stop":
+            self.usage.update(self.provisional)
+        elif kind in ("message_start", "message_delta"):
+            record_usage(value, self.provisional)
+
+    def _invalidate(self):
+        if self.usage is not None:
+            self.usage.clear()
+            self.usage = None
 
     def _unbom(self, data: bytes) -> bytes:
         data, self.held = self.held + data, b""
@@ -170,12 +215,13 @@ class Events:
             while (end := self.pending.find(b"\n\n")) >= 0:
                 if end > LONGEST_EVENT:   # measured before it is cleaned or sent, however it arrived
                     raise ValueError("an event past LONGEST_EVENT")
-                out.append(clean_event(self.pending[:end], self.key) + b"\n\n")
+                out.append(clean_event(self.pending[:end], self.key, self._observe) + b"\n\n")
                 self.pending = self.pending[end + 2:]
             # The first newline of a delimiter still waiting for its second is not part of the event.
             if len(self.pending) - self.pending.endswith(b"\n") > LONGEST_EVENT:
                 raise ValueError("an event past LONGEST_EVENT")
         except ValueError:
+            self._invalidate()
             self.broken, self.pending = True, b""
         return out
 
@@ -183,10 +229,14 @@ class Events:
         """At the end of the stream: an unfinished event goes out cleaned."""
 
         rest, self.pending, self.held = self.pending + self.held, b"", b""   # a BOM never finished is just bytes
-        return clean_event(rest, self.key) if rest else b""
+        try:
+            return clean_event(rest, self.key, self._observe) if rest else b""
+        except ValueError:
+            self._invalidate()
+            raise
 
 
-def clean_event(event: bytes, key: str) -> bytes:
+def clean_event(event: bytes, key: str, observe=None) -> bytes:
     """One LF-framed event (without its blank line) with the key gone: literal in every field, and its data, which
     DeepSeek's Anthropic stream always sends as JSON, written again by `rewritten_json`. Data that is not plainly
     JSON raises ValueError, and the stream ends there."""
@@ -197,20 +247,21 @@ def clean_event(event: bytes, key: str) -> bytes:
     data = [line[5:].removeprefix(b" ") for line, is_data in zip(lines, field) if is_data]
     if not data:
         return event
-    fixed = rewritten_json(b"\n".join(data), key)
+    fixed = rewritten_json(b"\n".join(data), key, observe)
     out = b"\n".join([line for line, is_data in zip(lines, field) if not is_data] + [b"data: " + fixed])
     if len(out) > LONGEST_EVENT:   # ASCII escapes can grow it sixfold: the whole event that goes out, measured as
         raise ValueError("an event past LONGEST_EVENT once written again")   # it came, before its blank line
     return out
 
 
-def clean_body(body: bytes, key: str) -> bytes:
+def clean_body(body: bytes, key: str, usage=None) -> bytes:
     """A JSON answer written again by `rewritten_json` (ValueError when it is not plainly JSON, or past
     `LONGEST_BODY` once written); an empty one stays."""
 
     if not body.strip():
         return body
-    cleaned = rewritten_json(body, key)
+    observe = None if usage is None else lambda value: record_usage(value, usage)
+    cleaned = rewritten_json(body, key, observe)
     if len(cleaned) > LONGEST_BODY:
         raise ValueError("an answer past LONGEST_BODY once written again")
     return cleaned
@@ -250,6 +301,8 @@ class Relay:
         self.upstream_port = parts.port or (443 if self.tls else 80)
         self.env = env
         self.token = secrets.token_urlsafe(32)
+        self._turns: dict[str, list[dict]] = {}
+        self._lock = threading.Lock()
         self.tasks: set[asyncio.Task] = set()
         self.writers: set[asyncio.StreamWriter] = set()   # until their transport is gone, not just their task
         self.reapers: set[asyncio.Task] = set()
@@ -291,14 +344,33 @@ class Relay:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
-    def admitted(self, headers: list[tuple[str, str]]) -> bool:
+    @contextmanager
+    def measure(self, token: str):
+        """A session token is valid only during its current turn. In-flight replies keep their original bucket."""
+        requests = []
+        with self._lock:
+            self._turns[token] = requests
+        try:
+            yield requests
+        finally:
+            with self._lock:
+                self._turns.pop(token)
+
+    def _admit(self, headers: list[tuple[str, str]]) -> list[dict] | None:
         """The request carries the token, at most once in each credential header, and no other credential."""
 
         given = {name: [v for k, v in headers if k == name]
                  for name in ("x-api-key", "authorization", "proxy-authorization")}
         sent = given["x-api-key"] + given["authorization"]
-        return (bool(sent) and not given["proxy-authorization"] and all(len(v) <= 1 for v in given.values())
-                and all(v in (self.token, f"Bearer {self.token}") for v in sent))
+        if not sent or given["proxy-authorization"] or any(len(v) > 1 for v in given.values()):
+            return None
+        token = sent[0].removeprefix("Bearer ")
+        if not all(v in (token, f"Bearer {token}") for v in sent):
+            return None
+        if token == self.token:
+            return []
+        with self._lock:
+            return self._turns.get(token)
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # A connection counts until its transport is gone, lingering included; full, or closing: aborted unread.
@@ -364,7 +436,8 @@ class Relay:
         def fail(status: int, message: str):   # a HEAD's answer carries no body, or h11 refuses to send it
             return answer(conn, writer, status, message, head=method == "HEAD")
 
-        if not self.admitted(headers):   # before any body is read
+        turn = self._admit(headers)
+        if turn is None:   # before any body is read
             return await fail(401, "DeepSeek 중계: 이 앱이 준 토큰이 아니다")
         if method not in ("GET", "POST"):
             return await fail(405, f"DeepSeek 중계가 넘기지 않는 방식: {method}")
@@ -387,7 +460,7 @@ class Relay:
         key = settings.entries(self.env).get("DEEPSEEK_API_KEY")
         if not key:
             return await fail(503, "DeepSeek 키가 없다: 허브의 .env 에 DEEPSEEK_API_KEY 를 넣어라")
-        work = asyncio.ensure_future(self._forward(conn, writer, method, path, headers, bytes(body), key))
+        work = asyncio.ensure_future(self._forward(conn, writer, method, path, headers, bytes(body), key, turn))
         gone = asyncio.ensure_future(hangup(reader))
         try:
             await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
@@ -396,7 +469,7 @@ class Relay:
                 task.cancel()
             await asyncio.gather(work, gone, return_exceptions=True)
 
-    async def _forward(self, conn, writer, method: str, path: str, headers, body: bytes, key: str) -> None:
+    async def _forward(self, conn, writer, method: str, path: str, headers, body: bytes, key: str, turn: list) -> None:
         """One fresh connection to DeepSeek for this request, owned by this task: cancelling the task anywhere
         (connecting, the TLS handshake, sending, waiting, streaming) closes it, since asyncio closes a transport
         whose setup is cancelled and the `finally` aborts it after."""
@@ -428,7 +501,11 @@ class Relay:
                 pass
             if not isinstance(reply, h11.Response):
                 raise ConnectionError("DeepSeek closed before it answered")
-            await self._stream(conn, writer, reply, next_up, key)
+            usage = None
+            if method == "POST" and path.partition("?")[0] == "/v1/messages" and reply.status_code == 200:
+                usage = {}
+                turn.append(usage)
+            await self._stream(conn, writer, reply, next_up, key, usage)
         except (OSError, asyncio.TimeoutError, h11.ProtocolError) as exc:
             if conn.our_state is h11.SEND_RESPONSE:
                 await answer(conn, writer, 502, f"DeepSeek 에 닿지 못했다 — {type(exc).__name__}")
@@ -436,7 +513,7 @@ class Relay:
         finally:
             up_writer.transport.abort()
 
-    async def _stream(self, conn, writer, reply: h11.Response, next_up, key: str) -> None:
+    async def _stream(self, conn, writer, reply: h11.Response, next_up, key: str, usage) -> None:
         async def chunks():
             while isinstance(event := await next_up(), h11.Data):
                 yield bytes(event.data)
@@ -467,7 +544,7 @@ class Relay:
             # What is not plainly JSON the scrubber cannot read the way a client might: it does not go on. Written
             # again before any of the answer is sent.
             try:
-                cleaned = clean_body(bytes(body), key)
+                cleaned = clean_body(bytes(body), key, usage)
             except ValueError:
                 return await answer(conn, writer, 502, "DeepSeek 의 답이 읽을 수 있는 JSON 이 아니다 — 넘기지 않는다")
             writer.write(conn.send(start))
@@ -476,7 +553,7 @@ class Relay:
             return await drained(writer)
         writer.write(conn.send(start))
         await drained(writer)
-        events = Events(key)
+        events = Events(key, usage)
         async for chunk in chunks():
             ready = events.feed(chunk)   # a whole event goes on the moment it is complete
             if ready:

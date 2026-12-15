@@ -1,13 +1,10 @@
-"""DeepSeek V4.1 Flash, run by the Claude CLI against DeepSeek's Anthropic-compatible endpoint.
+"""DeepSeek V4.1 Flash, run through DeepSeek Harness (DSH) ACP with dsh-purge-community.
 
-The CLI stays the same and only where it sends requests, and with which key, changes. So every harness the app
-gives Claude (tools, hooks, permission prompts, `--resume`) runs unchanged. DeepSeek honours `output_config.effort`
-at `low`, `high` and `max`. Without a level it thinks at `high`, so the app asks for `max` unless one is chosen.
-The key is the hub's `.env` `DEEPSEEK_API_KEY`, and only this process's loopback `Relay` holds it. The CLI's endpoint
-is the relay and its key a per-process token, read through `apiKeyHelper` (`tool/deepseek_key.py`), so neither is in
-the environment the CLI's tools and hooks inherit. The endpoint, the key helper and the model names go in
-`--settings`, which outranks the user's, the project's and the local settings. Managed policy outranks `--settings`
-and may still send a turn elsewhere, but what it carries there is the token, never the DeepSeek key.
+DSH (`dsh --profile acp`) runs the DeepSeek model and loads the installed `dsh-purge-community` stack automatically
+(`tool/agent/deepseek_dsh.py`). DeepSeek honours `reasoning_effort` at `low`, `high` and `max`; without a choice the
+app asks for `max`. The real key lives in the hub's `.env` (`DEEPSEEK_API_KEY`) and only this process's loopback
+`Relay` holds it. DSH receives the relay URL (`DEEPSEEK_BASE_URL`) and a per-process token (`DEEPSEEK_API_KEY`), so the
+real DeepSeek key never enters the DSH process or the tools it spawns.
 """
 
 from __future__ import annotations

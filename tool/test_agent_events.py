@@ -586,6 +586,27 @@ def test_a_turn_cut_off_at_capacity_after_it_worked_is_continued_never_redone(mo
     assert not any(e.kind == "error" for e in events), "the refusal itself never ends the turn"
 
 
+@pytest.mark.parametrize("unknown", [True, False])
+def test_terminal_error_keeps_retry_usage(monkeypatch, unknown):
+    first = {"usage_unknown": True} if unknown else {"tokens": {"in": 10, "out": 3}}
+    chat, _ = _busy_session([[("error", "at capacity", first)],
+                             [("error", "terminal failure", {"tokens": {"in": 20, "out": 7}})]], monkeypatch)
+    last = list(chat.say("initial"))[-1]
+    assert last.kind == "error"
+    if unknown:
+        assert last.meta["usage_unknown"] is True and "tokens" not in last.meta
+    else:
+        assert last.meta["tokens"] == {"in": 30, "out": 10}
+
+
+def test_unsent_retry_keeps_measured_usage(monkeypatch):
+    tokens = {"in": 10, "out": 3}
+    chat, _ = _busy_session([[("error", "at capacity", {"tokens": tokens})],
+                             [("error", "failed to launch", {"unsent": True})]], monkeypatch)
+    last = list(chat.say("initial"))[-1]
+    assert last.meta["tokens"] == tokens and "unsent" not in last.meta
+
+
 def test_a_continued_turn_reports_what_its_cut_off_attempts_spent_too(monkeypatch):
     """Planning and refactoring charge their allowance from the last `done`: the
     continuation's usage alone would let a phase run past its ceiling."""
@@ -891,11 +912,30 @@ sys.stdin.read()
 
 
 def test_deepseek_omits_claude_json_schema(tree):
+    from agent import deepseek_dsh
+    from test_deepseek import FAKE_DSH
+
+    (tree.parent / ".env").write_text("DEEPSEEK_API_KEY=sk-fixture\n", encoding="utf-8")
+    seen = tree.parent / "dsh-seen.json"
+    real_popen = subprocess.Popen
+    held = chat_session.deepseek.Relay(chat_session.deepseek.URL, tree.parent / ".env")
     session = ChatSession(tree, model=chat_session.deepseek.MODEL, tools="", isolated=True,
                           output_schema={"type": "object"})
-    with patch.object(chat_session.deepseek, "flags", return_value={}):
-        command, events = run(session, CLAUDE_ANSWERS, tree)
-    assert "--json-schema" not in command and events[-1].text == "ran"
+    try:
+        def spawn(command, **kwargs):
+            return real_popen([sys.executable, "-X", "utf8", "-c", FAKE_DSH, str(seen), *command], **kwargs)
+
+        with patch.object(chat_session.deepseek.settings, "HUB", tree.parent), \
+             patch.object(chat_session.deepseek, "_relay", held), \
+             patch.object(chat_session.subprocess, "Popen", spawn), \
+             patch.object(chat_session, "cli_command", side_effect=lambda name: [name]), \
+             patch.object(deepseek_dsh, "ensure_purge_profile", return_value=tree.parent / "acp"):
+            events = list(session.say("hi"))
+    finally:
+        session.close()
+        held.close()
+    recorded = json.loads(seen.read_text(encoding="utf-8"))
+    assert "--json-schema" not in recorded["argv"] and events[-1].text == "ok"
 
 
 def test_codex_exec_removes_schema_file_on_spawn_failure(tree):

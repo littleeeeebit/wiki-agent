@@ -54,6 +54,31 @@ def charged(meta: dict, carried: dict | None, cost: float | None) -> dict:
     return out
 
 
+def _carry_tokens(carried, busy, worked):
+    tokens = busy.meta.get("tokens") or {}
+    if carried is None or busy.meta.get("usage_unknown"):
+        return None
+    if type(tokens.get("in")) is not int or type(tokens.get("out")) is not int:
+        return None if worked else carried
+    for key, n in tokens.items():
+        if n is None or type(n) is int:
+            carried[key] = None if n is None or carried.get(key, 0) is None else carried.get(key, 0) + n
+    return carried
+
+
+def _error_usage(meta, carried, *, sent):
+    if carried is None or meta.get("usage_unknown"):
+        meta.pop("tokens", None)
+        meta["usage_unknown"] = True
+    elif carried:
+        # A cancelled wait or unsent retry incurred no additional tokens.
+        if not sent:
+            meta["tokens"] = dict(carried)
+        else:
+            meta = charged(meta, carried, 0.0)
+    return meta
+
+
 def patiently(once, over, mark):
     """The events of `once(again)` — one turn — sent again while the provider
     refuses it as full, the longest wait repeating, until it is taken or
@@ -84,19 +109,16 @@ def patiently(once, over, mark):
                     event.meta = charged(event.meta, carried, cost)
                 elif event.kind == "error" and attempt:   # the attempts before it went out: never unsent, spend kept
                     sent = not (event.meta or {}).get("unsent")   # this attempt went out too: its own cost never came
-                    event.meta = {k: v for k, v in (event.meta or {}).items() if k != "unsent"} | spent(sent)
+                    meta = {k: v for k, v in (event.meta or {}).items() if k != "unsent"} | spent(sent)
+                    event.meta = _error_usage(meta, carried, sent=sent)
                 yield event
         finally:
             turn.close()
         if busy is None:
             return
-        tokens, price = busy.meta.get("tokens") or {}, busy.meta.get("cost_usd")
-        if carried is not None and type(tokens.get("in")) is int and type(tokens.get("out")) is int:
-            for key, n in tokens.items():   # a count reported as unknown stays unknown
-                if n is None or type(n) is int:
-                    carried[key] = None if n is None or carried.get(key, 0) is None else carried.get(key, 0) + n
-        elif worked:
-            carried = None
+        worked = worked or bool(busy.meta.get("followup_started"))
+        carried = _carry_tokens(carried, busy, worked)
+        price = busy.meta.get("cost_usd")
         if isinstance(price, (int, float)):
             paid, reported = paid + price, True
             cost = None if cost is None else cost + price
@@ -113,5 +135,5 @@ def patiently(once, over, mark):
         while not over() and time.monotonic() < ends:
             time.sleep(0.25)
         if over():   # what the refused attempts reported is spent: it goes with the stop, never re-estimated
-            yield mark(Event("error", "멈췄다.", spent(False)))
+            yield mark(Event("error", "멈췄다.", _error_usage(spent(False), carried, sent=False)))
             return
