@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Btn, Modal } from '@/components/Modal'
-import { get, json, post } from '@/lib/api'
+import { get, json, post, type Options } from '@/lib/api'
+import { Toolbar, type Choice as Worker } from '@/components/Toolbar'
 import { cn } from '@/lib/utils'
 
 type Bump = 'patch' | 'minor' | 'major'
@@ -21,6 +22,7 @@ type Choice = Bump | 'first'
 type SetupTask = { id: string; state: string; pr?: number; fault?: string }
 type PressResult = { press: Press; setup_task?: SetupTask; handoff?: 'release-setup' }
 type Card = {
+  worker?: Worker
   detection?: { status: 'configured' | 'unconfigured_detectable' | 'partial_drift' | 'not_applicable'; summary: string }
   setup_task?: SetupTask | null
   deferred?: boolean
@@ -88,13 +90,13 @@ const SHIPS = { android: 'Android APK', desktop: 'Windows 설치 파일 (코드 
 const minutes = (from: number, to: number) => `${Math.max(1, Math.round((to - from) / 60))}분`
 
 /** The project row's `배포` button and the card it opens. */
-export function ReleaseButton({ name, disabled }: { name: string; disabled: boolean }) {
+export function ReleaseButton({ name, options, disabled }: { name: string; options: Options | null; disabled: boolean }) {
   const [open, setOpen] = useState(false)
   return (
     <>
       <Btn disabled={disabled} onClick={() => setOpen(true)}
         title="정식 버전 링크를 공유하거나 새 버전을 빌드하고 게시한다">배포</Btn>
-      {open && <ReleaseCard name={name} onClose={() => setOpen(false)} />}
+      {open && <ReleaseCard name={name} options={options} onClose={() => setOpen(false)} />}
     </>
   )
 }
@@ -102,8 +104,10 @@ export function ReleaseButton({ name, disabled }: { name: string; disabled: bool
 /** One project's release card: the last production version, how far `main` is ahead, the version each choice
  *  would publish, and its two buttons: the publish button, pressed twice, publishes the version shown; the test
  *  build runs the unpublished rehearsal, which builds twice with a disposable test key. */
-export function ReleaseCard({ name, onClose }: { name: string; onClose: () => void }) {
+export function ReleaseCard({ name, options, onClose }: { name: string; options: Options | null; onClose: () => void }) {
   const [card, setCard] = useState<Card | null>(null)
+  const [selectedWorker, setWorker] = useState<Worker>()
+  const worker = selectedWorker ?? card?.worker ?? { model: '', effort: '' }
   // The test build's state, apart from the card. Every answer that carries it, a card read, a state read, a
   // start's or a stop's, goes through `adopt`: within one server the one with the larger `rev` is kept.
   const [run, setRun] = useState<Rehearsal | null>(null)
@@ -429,7 +433,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
     setBusy(n)
     setFault('')
     try {
-      const answer = post(`${at(name)}/configure?sha=${encodeURIComponent(sha)}`)
+      const answer = post(`${at(name)}/configure?sha=${encodeURIComponent(sha)}`, { worker })
         .then((r) => json<{ setup_task: SetupTask }>(r, '배포 설정'))
       const result = await within(answer, ACTION_MS)
       if (n === era.current.n) setCard((c) => c && { ...c, setup_task: result.setup_task })
@@ -507,11 +511,14 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
                   href={`https://${card.remote}/pull/${card.setup_task.pr}`} target="_blank" rel="noreferrer">PR #{card.setup_task.pr}</a></>}
                 {card.setup_task.fault && <p className="text-destructive">{card.setup_task.fault}</p>}
                 {card.package && <p>정비 PR이 머지되면 바로 설치 파일을 준비할 수 있습니다.</p>}
-              </div> : (drift || card.detection?.status === 'unconfigured_detectable') &&
-                <Btn disabled={busy !== null || stale || !card.sha || publishing || shown?.state === 'running'}
+              </div> : (drift || card.detection?.status === 'unconfigured_detectable') && <>
+                <p>{worker.model ? '작업 모델' : 'PR을 만들 작업 모델을 선택하세요.'}</p>
+                <Toolbar value={worker} options={options} busy={busy !== null} showFast onChange={setWorker} />
+                <Btn disabled={!worker.model.trim() || busy !== null || stale || !card.sha || publishing || shown?.state === 'running'}
                   onClick={() => card.sha && void configure(card.sha)}>
                   {drift ? '배포 설정 동기화 PR 만들기' : '배포 설정 PR 만들기'}
-                </Btn>}
+                </Btn>
+              </>}
               {card.guide
                 ? <> <a className="text-primary underline" href={card.guide} target="_blank" rel="noreferrer">프로젝트 배포 절차 보기</a></>
                 : !card.detection && 'main의 .wiki/adapter.toml에 [release] 설정이 필요합니다.'}
@@ -553,7 +560,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
         설치 파일 준비를 누르면 먼저 배포 설정 정비 PR을 만듭니다. 머지 후 다시 준비해 주세요.
       </p>}
       {card?.package && next && card.remote && card.sha && !card.error && (
-        <PackageRelease key={noteKey} version={next} bump={choice} candidate={card.candidate}
+        <PackageRelease key={noteKey} version={next} bump={choice} candidate={card.candidate} worker={drift ? worker : undefined}
           notes={edits[noteKey] ?? card.notes_by_version?.[next] ?? card.notes_draft ?? ''}
           setNotes={(notes) => setEdits((cur) => ({ ...cur, [noteKey]: notes }))}
           platform={target?.sha === card.sha && target.remote === card.remote ? target.platform : card.candidate?.platform ?? 'both'}
@@ -609,7 +616,8 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
 const PLATFORMS = { windows: 'Windows만', android: 'Android만', both: 'Windows와 Android' }
 const STAGES = { checking: '소스와 이전 배포 확인 중', building: '설치 파일 빌드 중', verifying: '버전과 파일 무결성 검증 중' }
 
-function PackageRelease({ name, version, bump, remote, sha, candidate, notes, setNotes, disabled, send, platform, setPlatform }: {
+function PackageRelease({ name, version, bump, remote, sha, candidate, notes, setNotes, disabled, send, platform, setPlatform, worker }: {
+  worker?: Worker
   platform: Platform; setPlatform: (platform: Platform) => void
   name: string; version: string; remote: string; sha: string; candidate?: Candidate; disabled: boolean
   bump: Bump | null; notes: string; setNotes: (notes: string) => void
@@ -625,7 +633,7 @@ function PackageRelease({ name, version, bump, remote, sha, candidate, notes, se
       params.set('platform', platform)
       if (bump) params.set('bump', bump)
     }
-    void send(() => post(`${at(name)}/${approve ? 'approve' : 'prepare'}?${params}`, approve ? undefined : { notes })
+    void send(() => post(`${at(name)}/${approve ? 'approve' : 'prepare'}?${params}`, approve ? undefined : { notes, worker })
       .then((r) => json<PressResult>(r, '배포')))
   }
   return (
@@ -640,7 +648,8 @@ function PackageRelease({ name, version, bump, remote, sha, candidate, notes, se
           disabled={disabled} onChange={(e) => { setPlatform(e.target.value as Platform); setConfirmed('') }}>
           {Object.entries(PLATFORMS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
-        <Btn disabled={disabled || !notes.trim()} onClick={() => submit(false)}>설치 파일 준비</Btn>
+        <Btn disabled={disabled || !notes.trim() || (worker !== undefined && !worker.model.trim())}
+          onClick={() => submit(false)}>설치 파일 준비</Btn>
       </div>
       <p className="text-muted-foreground">Windows는 유료 인증서 없이 배포합니다. PC 보안 설정에 따라 경고가 나타나거나 실행이 차단될 수 있습니다.
         Android는 기존 키로 서명합니다. 키가 없다면 Windows만 선택하세요. 준비 단계에서는 게시하지 않습니다.</p>

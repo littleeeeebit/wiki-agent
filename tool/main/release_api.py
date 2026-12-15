@@ -109,6 +109,9 @@ def card(repo: Path) -> dict:
     info = {"detection": detection, "setup_task": public_task(release_setup.active(repo.name)),
             "remote": name, "sha": sha, "last": prior and prior["tag_name"], "ahead": count,
             "attempt": public_attempt(attempts[-1]) if attempts else None, "key": key(name)}
+    if detection["status"] in release_detect.NEEDS_SETUP:
+        cell = release_repair.release_cell(repo)
+        info["worker"] = {"model": cell.get("model", ""), "effort": cell.get("effort", ""), "fast": cell.get("fast", False)}
     if cfg is None:
         guide = "docs/releases/procedure.md"
         if release.git(repo, "ls-tree", "--name-only", sha, "--", guide).strip() == guide:
@@ -285,14 +288,14 @@ def get_rehearsal(name: str) -> dict:
 
 
 @router.post("/api/release/{name}/configure")
-def configure(name: str, sha: str | None = None) -> dict:
+def configure(name: str, sha: str | None = None, worker: dict | None = Body(default=None, embed=True)) -> dict:
     halt = threading.Event()
     with _lock:
         if runtime.stopping.is_set():
             raise HTTPException(503, "서버가 종료 중입니다.")
         _configures.add(halt)
     try:
-        return {"setup_task": public_task(release_setup.start(_repo(name), sha, halt))}
+        return {"setup_task": public_task(release_setup.start(_repo(name), sha, halt, worker))}
     except release.Stopped as exc:
         raise HTTPException(503, "서버가 종료 중입니다.") from exc
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
@@ -414,7 +417,7 @@ def _begin(name: str, repo: Path, version: str, work, *, preparing: bool = False
 
 @router.post("/api/release/{name}/prepare")
 def prepare(name: str, version: str, remote: str, sha: str, platform: str, bump: str = "",
-            notes: str | None = Body(default=None, embed=True)) -> dict:
+            notes: str | None = Body(default=None, embed=True), worker: dict | None = Body(default=None, embed=True)) -> dict:
     repo = _repo(name)
     if bump and bump not in release.BUMPS:
         raise HTTPException(400, f"{bump} 는 고를 수 있는 버전 올림이 아니다")
@@ -434,7 +437,7 @@ def prepare(name: str, version: str, remote: str, sha: str, platform: str, bump:
                     raise
                 status = None  # Recheck after prepare fetches and pins the missing commit.
             if status in release_detect.NEEDS_SETUP:
-                return {**configure(name, sha), "handoff": "release-setup", "press": pressed(name)}
+                return {**configure(name, sha, worker), "handoff": "release-setup", "press": pressed(name)}
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(409, public(str(exc))) from exc
 
