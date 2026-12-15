@@ -128,7 +128,7 @@ html[data-mobile-layout=desktop] [data-ui-shell=workspace] {
 }
 html[data-mobile-layout=portrait] [data-ui-shell=workspace] {
   &[data-mobile-pane=task] .mobile-navigation {padding-block:0 env(safe-area-inset-bottom)}
-  &[data-mobile-pane=task] .mobile-navigation button {min-height:48px;gap:0}
+  &[data-mobile-pane=task] .mobile-navigation button {min-height:44px;gap:0}
   .mobile-header {background:var(--ui-bg)}
   .mobile-header .new-window {width:44px;height:44px;flex:none}
   .project-switch {background:url('./assets/station/i-mark.svg') no-repeat left center/29px;padding-left:36px}
@@ -137,7 +137,9 @@ html[data-mobile-layout=portrait] [data-ui-shell=workspace] {
   &[data-mobile-pane=task] {
     grid-template-rows:auto minmax(0,1fr) auto;
     .mobile-header {flex-wrap:wrap;row-gap:0}
-    .mobile-header h1 {order:1;flex:0 0 100%;padding-bottom:6px}
+    .mobile-header h1 {order:1;flex:0 0 100%}
+    .task-view-tabs {min-height:44px}
+    .task-pane .composer > .send-row {padding-block:0}
   }
   .mobile-navigation {gap:2px;padding:5px 4px calc(5px + env(safe-area-inset-bottom));background:var(--ui-bg)}
   .mobile-navigation button {display:flex;flex:1;min-width:0;flex-direction:column;justify-content:center;align-items:center;gap:4px;min-height:56px;border-radius:8px;font-size:12px;color:var(--ui-muted)}

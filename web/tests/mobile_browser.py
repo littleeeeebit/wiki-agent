@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 import uvicorn
 from browser_fixture import fixture, page_of, pair_fixture, start
 
@@ -126,7 +126,10 @@ def inspect_modes(page):
     assert not page.locator(".task-pane").get_by_role("combobox").count()
     toggle = page.get_by_role("button", name="작업 옵션 열기", exact=True)
     toggle.click()
-    page.locator(".task-pane").get_by_role("combobox").first.wait_for()
+    task = page.locator(".task-pane")
+    task.get_by_role("combobox", name="모델").click()
+    page.get_by_role("option", name="Claude 기본", exact=True).click()
+    expect(task.get_by_role("textbox", name="질문 또는 지시", exact=True)).to_be_enabled()
     page.get_by_label("사용 토큰", exact=True).wait_for(state="attached")
     page.get_by_role("button", name="작업 옵션 닫기", exact=True).click()
     assert not page.locator(".task-pane").get_by_role("combobox").count()
@@ -135,6 +138,9 @@ def inspect_modes(page):
     for width, height, mode in ((320, 740, 'portrait'), (400, 800, 'portrait')):
         select_app_mode(page, mode)
         page.set_viewport_size({"width": width, "height": height})
+        title = page.locator(".mobile-header .portrait-title")
+        expect(title).to_have_text("fixture-task")
+        expect(title).to_be_in_viewport(ratio=1)
         measured = page.evaluate("""() => {
           const session = document.querySelector('[aria-label="에이전트 세션"]');
           const reading = session.querySelector('.overflow-y-auto').getBoundingClientRect();
@@ -144,23 +150,28 @@ def inspect_modes(page):
           return { mode: document.documentElement.dataset.mobileLayout,
             document: document.documentElement.scrollWidth,
             columns: getComputedStyle(document.querySelector('.app-shell')).gridTemplateColumns,
-            header: header.height, reading: reading.height, composerBottom: composer.bottom,
+            header: header.height, headerBottom: header.bottom, readingTop: reading.top,
+            reading: reading.height, composerTop: composer.top, composerBottom: composer.bottom,
             contentShare: reading.height / innerHeight, changes: changes.height,
+            minTargetHeight: Math.min(...[...document.querySelectorAll('.mobile-navigation button')]
+              .map(button => button.getBoundingClientRect().height)),
             navigationTop: document.querySelector('.mobile-navigation').getBoundingClientRect().top,
             navigationWidth: document.querySelector('.mobile-navigation').getBoundingClientRect().width,
             navigationDirection: getComputedStyle(document.querySelector('.mobile-navigation')).flexDirection,
             pane: document.querySelector('.task-pane').getBoundingClientRect().toJSON() };
         }""")
         assert measured["mode"] == mode and measured["document"] <= width, measured
-        assert measured["header"] == 48, measured
+        assert measured["headerBottom"] <= measured["readingTop"], measured
+        assert measured["readingTop"] + measured["reading"] <= measured["composerTop"] + 1, measured
         assert len(measured["columns"].split()) == 1, measured
         # The requested fixed diff disclosure now occupies one row outside the transcript.
         assert measured["reading"] >= height * 0.70 - measured["changes"], measured
         assert measured["changes"] <= 48, measured
+        assert measured["minTargetHeight"] >= 44, measured
         assert measured["composerBottom"] <= measured["navigationTop"] + 1, measured
         assert not page.get_by_text("Synthetic conversation visible on the phone.", exact=True).first.is_visible()
         print(json.dumps({"width": width, "height": height, **measured}))
-        if width in (400, 844):
+        if width == 400:
             page.screenshot(path=str(ROOT / "artifacts" / f"mobile-focused-{width}-fixture.png"))
     # Public native-shell hint reserves the menu target without another toolbar.
     assert page.locator('.mobile-header').evaluate("e => parseInt(getComputedStyle(e).paddingInlineStart)") == 56
@@ -375,6 +386,7 @@ def main():
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch()
+                print("Chromium", browser.version)
                 errors = []
                 page = page_of(browser, errors, viewport={"width": 1440, "height": 900})
                 (ROOT / "artifacts").mkdir(exist_ok=True)
