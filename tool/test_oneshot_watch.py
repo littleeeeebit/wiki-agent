@@ -715,19 +715,19 @@ def test_video_clips_without_active_watch_fail_but_audio_only_and_partial_runs_d
 
 
 def test_evaluator_accepts_gemini_ids_and_efforts_only_in_its_own_role():
+    roles = {"spec": {"model": "opus"}, "build": {"model": "sonnet"}}
     with patch.dict(oneshot.ROLES, {"review": lambda: {"model": "opus", "effort": "high"}}):
         for model in ("", "gemini:gemini-4-hydrogen", "gemini:a_1.2-3"):
             for effort in ("", "low", "medium", "high"):
-                assert oneshot_switch.checked(oneshot.Models(evaluator={"model": model, "effort": effort}))["evaluator"] == {
-                    "model": model, "effort": effort}
+                evaluator = {"model": model, "effort": effort}
+                assert oneshot_switch.checked(oneshot.Models(**roles, evaluator=evaluator))["evaluator"] == evaluator
         for model in ("gemini:", "gemini:Bad", "gemini:../x", "gemini:x:y", "gemini:" + "a" * 65):
-            with pytest.raises(HTTPException):
-                oneshot_switch.checked(oneshot.Models(evaluator={"model": model}))
-        for role in ({"model": "gemini:valid", "effort": "max"},):
-            with pytest.raises(HTTPException):
-                oneshot_switch.checked(oneshot.Models(evaluator=role))
-        with pytest.raises(HTTPException):
-            oneshot_switch.checked(oneshot.Models(build={"model": "gemini:valid"}))
+            with pytest.raises(HTTPException, match="evaluator Gemini"):
+                oneshot_switch.checked(oneshot.Models(**roles, evaluator={"model": model}))
+        with pytest.raises(HTTPException, match="evaluator Gemini"):
+            oneshot_switch.checked(oneshot.Models(**roles, evaluator={"model": "gemini:valid", "effort": "max"}))
+        with pytest.raises(HTTPException, match="build"):
+            oneshot_switch.checked(oneshot.Models(spec=roles["spec"], build={"model": "gemini:valid"}))
 
 
 def test_evaluator_switch_needs_key_and_never_creates_builder_handoff(world):  # noqa: F811

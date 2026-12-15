@@ -1338,7 +1338,7 @@ def test_the_spec_holds_the_runs_models_and_its_work_cell_never_moves(world):
     assert specs.load("budget-tracker", oneshot.BRANCH)["cell"] == {**MODELS["build"], "fast": False}
 
 
-def test_a_default_build_model_is_not_filled_in_by_the_review_loops_start(world):
+def test_a_legacy_empty_build_model_waits_for_an_explicit_worker(world):
     default = {**MODELS, "build": {"model": "", "effort": ""}}
     finished(world, made(world, models=default))
     spec = specs.load("budget-tracker", oneshot.BRANCH)
@@ -1354,8 +1354,11 @@ def test_a_default_build_model_is_not_filled_in_by_the_review_loops_start(world)
 
     with patch.object(work, "ChatSession", Chat), patch.dict(work._sessions, clear=True):
         with pytest.raises(ValueError, match="작업 모델"):
-            work.session(Path(spec["worktree"]), "codex:gpt-6.1-sol", "high")
-    assert not made_with
+            work.session(Path(spec["worktree"]), "", "")
+        assert not made_with
+        work.session(Path(spec["worktree"]), "haiku", "low")
+    assert made_with == [("haiku", "low")]
+    assert specs.load("budget-tracker", oneshot.BRANCH)["cell"] == {"model": "haiku", "effort": "low", "fast": False}
 
 
 def test_a_named_review_model_keeps_its_default_effort_after_the_pr(world, tmp_path):

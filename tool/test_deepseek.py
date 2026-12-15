@@ -686,7 +686,7 @@ def test_planning_and_merge_maintenance_save_both_sides_of_a_turn_with_its_provi
     with patch.object(work, "remember", keep):
         planning.consume(tmp_path, work.Run(Flash()), "plan it")
         with patch.object(work, "session", lambda *a, **k: Flash()):
-            maintenance.repair(tmp_path, {}, [("a.md", "broken link")])
+            maintenance.repair(tmp_path, {"cell": {"model": Flash.model, "effort": ""}}, [("a.md", "broken link")])
     assert [(r["role"], r["provider"]) for r in rows] == [("user", "deepseek"), ("assistant", "deepseek")] * 2
     # What a later Claude refusal hands on from these saved rows: none of it.
     told = work.handoff(rows + [{"role": "user", "text": "asked claude", "provider": "claude"}], "claude")

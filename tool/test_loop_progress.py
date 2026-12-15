@@ -563,7 +563,7 @@ def test_a_stopped_loop_sends_no_turn(tmp_path, where):
 
     path = tmp_path / "proj-worktrees" / "t1"
     with patch.object(work, "session", session), patch.object(work, "begin", begin):
-        assert loop.told(spot, {}, path, "x") is None
+        assert loop.told(spot, {"cell": {"model": "sonnet"}}, path, "x") is None
     assert cell.sent == [] and str(path) not in work._busy
 
 
@@ -635,7 +635,7 @@ def test_external_implementer_keeps_its_branch_and_can_add_remote_review_rounds(
 def test_an_answered_escalation_ends_the_step_unless_the_turn_was_stopped(tmp_path):
     """`handoff.applied` leaves the author's answer owed; the turn that escalated ends the step, and a new one
     sends it (`handed`). A work pane's Stop on that turn stops the loop with the answer still owed."""
-    store = {"rev": 2, "handoff_owed": None}
+    store = {"rev": 2, "handoff_owed": None, "cell": {"model": "sonnet"}}
     halted, reporting = [], []
 
     def begin(path, chat, text, release, run):
@@ -652,16 +652,16 @@ def test_an_answered_escalation_ends_the_step_unless_the_turn_was_stopped(tmp_pa
     with patch.object(work, "session", lambda *a: Hangs()), patch.object(work, "begin", begin), \
             patch.object(specs, "load", lambda *a: dict(store)), patch.object(loop, "stop", return_value=False) as stop:
         with pytest.raises(loop.Revised):
-            loop.turn(loop.Loop("proj", "t1"), {}, where, "fix R1")
+            loop.turn(loop.Loop("proj", "t1"), dict(store), where, "fix R1")
         # An answer owed from before is not this turn's: a cleanup turn sent ahead of it finishes. A done-report
         # it saved never carried the answer, so it becomes the baseline the delivery's report is measured from.
         # The owner's report from their own turn, saved while the loop was stopped, is not moved: it still counts.
         store["report_at"] = {"rev": 2, "turn": "owner", "head": "h"}
         with patch.object(loop, "own", side_effect=lambda lp, **f: store.update(f) or dict(store)):
-            assert loop.turn(loop.Loop("proj", "t1"), {}, where, "cleanup") == "escalated" and not stop.called
+            assert loop.turn(loop.Loop("proj", "t1"), dict(store), where, "cleanup") == "escalated" and not stop.called
             assert store["handoff_owed"] == {"kind": "spec-update", "rev": 2}
             reporting.append(True)
-            assert loop.turn(loop.Loop("proj", "t1"), {}, where, "cleanup") == "escalated" and not stop.called
+            assert loop.turn(loop.Loop("proj", "t1"), dict(store), where, "cleanup") == "escalated" and not stop.called
         assert store["handoff_owed"] == {"kind": "spec-update", "rev": 2, "report_at": store["report_at"]}
         assert store["report_at"]["turn"] not in (None, "owner")
         reporting.clear()
@@ -670,14 +670,14 @@ def test_an_answered_escalation_ends_the_step_unless_the_turn_was_stopped(tmp_pa
         sending = loop.Loop("proj", "t1")
         sending.handing = {"rev": 2, "owed": {"kind": "guidance", "rev": 2, "text": "older"}, "turns": []}
         with pytest.raises(loop.Revised):
-            loop.turn(sending, {}, where, "the older answer")
+            loop.turn(sending, dict(store), where, "the older answer")
         halted.append(True)
         store["handoff_owed"] = None
         # Any turn the work pane stopped stops the loop: no answer of it is judged or retried. It is raised, so
         # a repair that committed code keeps its cleanup baseline (`sweep.held`).
         for _ in range(2):
             with pytest.raises(loop.Halted):
-                loop.turn(loop.Loop("proj", "t1"), {}, where, "fix R1")
+                loop.turn(loop.Loop("proj", "t1"), dict(store), where, "fix R1")
         assert not stop.called and store["handoff_owed"]
         with patch.object(loop, "stepped", side_effect=loop.Halted):
             assert loop.step(loop.Loop("proj", "t1")) is False
