@@ -40,8 +40,8 @@ The profile is additive; existing experiments keep their configuration.
   under `raw/refactor/<scope>/<name>/`. `drive` initializes, runs rounds until a
   winner or the second round, then hands off or returns `split` with every
   candidate's reason.
-- Debt for scoring is `lines over cap + dup + block over 80`, summed over the
-  step's scope, so a split file scores and a mere move does not. Reward is the
+- Scoring sums structural excess, cyclic edges, deferred imports, duplicated
+  lines and block length over 80 across the step's scope. Reward is the
   fraction of that debt removed. An L0–L1 step's scope is its listed files, for
   edits and credit alike; L2–L3 own the files' directories, where new files go.
 - Tasks: `preserve` (frozen tests, then the ratchet; failures go to stderr and

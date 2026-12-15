@@ -1,28 +1,20 @@
 # Stage 1 — scanner and ratchet
 
-Measure debt the same way in any repository, and make every final gate refuse
-to let it grow.
+Run `python tool/debt.py scan --top 15` to rank tracked and new code, skipping ignored files and symlinks. Physical lines, lines in repeated six-line blocks, longest indented body and 180-day Git churn are advisory. Each point of structural debt weighs more than the bounded size and duplication contribution at equal churn. Scan reports maximum CC and nesting, high-CC function count, cycle membership and deferred imports.
 
-## Work
+## Python checks
 
-`tool/debt.py` measures tracked and new code files (an extension allowlist,
-symlinks and undecodable files skipped):
+Production `.py` files outside the scanner's test patterns must parse. Each sync or async function starts at CC 1. Add one for each if (including elif), conditional expression, for or async for, while, except handler, assert, boolean link, comprehension generator or filter, and match case except an unguarded catch-all. Nesting counts if, for, while, try, with and match, including async and exception-group forms. An elif stays at its if's depth. A nested function starts fresh and class bodies do not count toward the enclosing function.
 
-| Metric | Meaning |
-| --- | --- |
-| `lines` | Physical lines |
-| `dup` | Lines inside a block of six significant lines that appears elsewhere; blank, punctuation-only, import and comment lines are not significant |
-| `block` | Longest indented body under a header ending in `:` or `{`, containers excluded — an approximate function length |
-| `churn` | Commits touching the file in the last 180 days |
+The default ceilings are CC 20 and nesting 5. Each function freezes only the metrics above their respective ceilings under its path and qualified name. For example, a function with CC 25 and nesting 2 stores only `{"cc": 25}`. Its nesting may still reach 5. Tightening removes each metric as it returns within its ceiling and drops the function after the last one clears. Repeated definitions have ordinal suffixes.
 
-`scan` ranks by `(lines + dup) × (1 + churn)`. `init` writes
-`.wiki/ratchet.json` with an entry for every file over its cap or holding a
-duplicate. `check` fails when a file exceeds its entry, or, without one,
-exceeds 800 lines (1,500 for test files) or holds any duplicate. Against the
-merge base it also fails a raised entry without a new `reason`, and raised caps
-or added `exclude` globs without a new top-level `reason`. A malformed file
-fails. `tighten` lowers entries to current numbers, drops entries the caps now
-cover and entries for deleted files, and never raises.
+Every directed edge within a strongly connected component is frozen, including imports inside functions. Local relative imports and resolved same-package absolute imports are counted per function and target. The scanner resolves package names and the `tool` and `src` source roots. Other script directories support bare sibling imports without claiming an installed package of the same name. Static analysis does not execute dynamic imports.
+
+## Adoption and maintenance
+
+Run `python tool/debt.py init` once or `python tool/debt.py migrate` for an existing v1 file. Version 1 still protects opted-in test artifacts and ignores old code budgets. Version 2 stores limits, exclusions, over-limit function metrics, cyclic adjacency lists, deferred counts and fixture budgets. Only artifact budget changes retain the reason workflow.
+
+The hub runs `check` after Ruff each round and in local and CI verification. During migration the scanner reads the v1 merge base’s Python blobs to establish its structural values. Added entries, increases, wider exclusions, downgrades and deletion fail. `tighten` lowers each frozen value independently, removes resolved entries and tracks eligible new test artifacts.
 
 ## Contracts
 
@@ -43,12 +35,8 @@ the output.
 
 ## Tests
 
-`tool/test_debt.py`: duplicate detection and its noise filters, block length,
-every check rule including reasons and a malformed file, tighten only lowering,
-and the gate command running the check through a shell with a hostile base
-refused.
+`tool/test_debt.py` covers diagnostics, frozen metrics, migration, byte budgets, merge-base checks and the shell command.
 
 ## Rollback
 
-Revert the `specs.required` line to drop enforcement; `tighten` and the
-committed baselines are inert without it.
+Restore the matching scanner, verification commands and baseline together.

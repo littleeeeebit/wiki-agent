@@ -393,6 +393,14 @@ def korean_prose(wiki: Path = WIKI) -> list[tuple[str, str]]:
     return found
 
 
+def writes_stdout(call: ast.Call) -> bool:
+    name = ast.unparse(call.func)
+    if name != "json.dump":
+        return name in ("print", "sys.stdout.write")
+    stream = call.args[1] if len(call.args) > 1 else next((k.value for k in call.keywords if k.arg == "fp"), None)
+    return stream is None or ast.unparse(stream) in ("stdout", "sys.stdout", "sys.__stdout__")
+
+
 def fragile_tools(wiki: Path = WIKI) -> list[str]:
     """`tool/*.py` that writes to stdout without pinning its encoding.
 
@@ -415,7 +423,7 @@ def fragile_tools(wiki: Path = WIKI) -> list[str]:
     for path in sorted(directory.rglob("*.py")):
         calls = [n for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
                  if isinstance(n, ast.Call)]
-        writes = any(ast.unparse(n.func) in ("print", "json.dump", "sys.stdout.write") for n in calls)
+        writes = any(writes_stdout(n) for n in calls)
         fixed = any(ast.unparse(n.func) == "sys.stdout.reconfigure" and any(
             k.arg == "encoding" and isinstance(k.value, ast.Constant) and k.value.value == "utf-8"
             for k in n.keywords

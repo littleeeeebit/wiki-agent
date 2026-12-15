@@ -24,7 +24,7 @@
 - 기존 불변식 유지:
   - Stage 1~3(8폭 진단·비평·초기 후보 병렬 생성)과 Stage 5(채택·실소스 이식) 계약은 그대로 유지.
   - 레거시 커밋 기반 실행(`legacy_built`) 호환성 유지.
-  - `python tool/debt.py check` (`.wiki/ratchet.json` 줄 수 제한 및 6줄 이상 중복 블록 금지) 준수.
+  - `python tool/debt.py check`로 Python 함수의 복잡도와 중첩 깊이, 순환 의존성과 지연 import가 허용 기준을 넘지 않는지 확인한다.
 
 ### 비목표
 - HTML 목업 생성 자체를 제거하거나 실제 앱 실시간 편집(Live A/B)으로 되돌리지 않는다.
@@ -34,8 +34,7 @@
 
 ## 3. 모듈 분리 및 설계 제약 (Debt/Ratchet 준수)
 
-`.wiki/ratchet.json` 및 `tool/debt.py` 규정에 따라:
-- `tool/agent/chat_session.py`(1519줄, 상한 도달), `tool/main/ui_candidates.py`(795줄), `tool/main/ui_improve.py`(764줄)의 줄 수 증가를 최소화한다.
+- 기존 모듈의 연동 코드는 간결하게 유지하고 `.wiki/ratchet.json`의 구조 기준을 지킨다.
 - 신규 로직은 다음 전용 모듈로 분리한다:
   1. `tool/main/ui_sessions.py` — 4단계 목업 전용 추론 강도 결정, 도구 없는 경량 세션 옵션, 후보별 워밍 세션 풀(TTL·해제·동시성 가드).
   2. `tool/main/ui_browser.py` — 스레드 안전한 워밍 Headless Chromium 매니저(지연 시작, 유휴 자동 종료, 죽은 브라우저 자동 복구, 종료 훅 연동) 및 빠른 로컬 HTML 로드 헬퍼.
@@ -153,7 +152,7 @@
   - Claude / DeepSeek: `isolated=True` 모드(`--setting-sources ""`, `disableAllHooks: True`, `--strict-mcp-config`)를 사용해 사용자/프로젝트 훅·MCP·CLAUDE.md 로딩을 건너뛴다. 워밍 세션은 프로세스가 살아 있는 동안 같은 `stream-json` 파이프로 다음 턴을 보내므로 `--no-session-persistence`가 켜져 있어도 프로세스 내 멀티턴 대화와 프롬프트 캐시가 그대로 유지된다.
   - Codex (`app-server`): 현재 `chat_session.py`의 `source_only`는 `set(self.tools.split(",")) in (SOURCE_TOOLS, SOURCE_TOOLS | WEB_TOOLS)`만 체크해 `tools=""`일 때 오히려 `source_only=False`가 되어 모든 MCP·스킬·셸 도구가 켜지는 문제가 있다.
     - `tools=""` + `not write`일 때 `source_only`와 동일하게 `apps`, `plugins`, `computer_use`, `request_permissions_tool`, `memories`, `shell_tool`, `unified_exec`, `browser_use`, `web_search="disabled"`, `mcp_servers.*.enabled=False`를 적용하고 `dynamicTools`를 등록하지 않으며, `skill_config()` 스캔을 생략한다.
-    - `chat_session.py`는 ratchet 상한(1519줄)에 있으므로, 최소 줄 수(기존 조건식 정리 또는 `tool/agent/` 헬퍼 위임)로 적용해 `debt.py check`를 통과해야 한다.
+    - `chat_session.py`의 함수 복잡도와 중첩 깊이는 허용 범위 안에서 유지하고 순환 의존성이나 함수 내부의 지연 import를 추가하지 않는다.
   - Antigravity (`agy:`): 이미 `tools == ""`일 때 MCP 도구를 0개로 바인딩하므로 워밍 세션 재사용으로 ACP 부팅 비용을 절감한다.
 
 #### C. 후보별 워밍 세션 풀 (`tool/main/ui_sessions.py`)
@@ -208,11 +207,11 @@
 ### 수정 파일
 1. `tool/main/ui_mockups.py` — `selected()` 스코프 축소, `PATCH` 강화, `apply_patch()`/`mockup_blocks()` 내성 매칭, `built()`에서 Stage 4 worktree 생성/삭제 제거, `generated()`에 `effort`/`isolated`/`git_check`/`session_key` 전달, `shoot_mockups()`의 `ui_browser` 전환 및 빠른 페인트 대기.
 2. `tool/main/ui_variants.py` — `Ask.deep`, `mockup_variants()`의 1-Turn 3-변형 생성(`ui-variants`) + 부분/실패 시 병렬 폴백, worktree 미생성 경로 지원.
-3. `tool/main/ui_candidates.py` — `Revision`에 `screen`, `scope`, `deep` 추가, `revise_text()` 국소 수정 시 경량 프롬프트 및 `drawn()`의 `ui_browser` 사용. (800줄 상한 엄수)
-4. `tool/main/ui_improve.py` — `asked()`의 경량 `:repair` 및 `effort`/`isolated`/`git_check`/`session_key` 전달, `close_all()`/`removed()`에서 `ui_sessions` 및 `ui_browser` 정리 호출. (800줄 상한 엄수)
+3. `tool/main/ui_candidates.py` — `Revision`에 `screen`, `scope`, `deep` 추가, `revise_text()` 국소 수정 시 경량 프롬프트 및 `drawn()`의 `ui_browser` 사용.
+4. `tool/main/ui_improve.py` — `asked()`의 경량 `:repair` 및 `effort`/`isolated`/`git_check`/`session_key` 전달, `close_all()`/`removed()`에서 `ui_sessions` 및 `ui_browser` 정리 호출.
 5. `tool/main/ui_adopt.py` — `adopt`, `restore`, `drop` 시 `ui_sessions.invalidate()` 호출.
 6. `tool/main/refactor.py` — `turn()`에 `effort`, `isolated`, `git_check`, `session_key` 선택 인자 지원 및 `ui_sessions` 워밍 세션 연동.
-7. `tool/agent/chat_session.py` — `tools == ""`이고 `not write`일 때 Codex `app-server`에서도 불필요한 MCP/스킬/도구 비활성화 (ratchet 1519줄 상한 엄수).
+7. `tool/agent/chat_session.py` — `tools == ""`이고 `not write`일 때 Codex `app-server`에서도 불필요한 MCP 서버와 스킬, 도구를 비활성화한다.
 8. `tool/prompts/ui-builder.md` — 국소 수정 시 `ui-patch` 강제 우선 지침 반영.
 9. `web/src/components/UiRefine.tsx`, `web/src/components/UiRevise.tsx` — 다중 화면 시 `이 화면만`/`모든 화면 함께` 스코프 토글 및 `빠른 다듬기`/`깊게 다시 짜기` 토글 추가, 요청 body에 `screen`, `scope`, `deep` 전달.
 10. `tool/test_ui_candidates.py` — 변경된 호출 옵션 및 1-Turn `mockup_variants` 계약 반영(기존 불변식 테스트 유지).
