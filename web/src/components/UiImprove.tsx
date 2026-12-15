@@ -14,9 +14,8 @@ import { cn } from '@/lib/utils'
 
 // `tool/main/ui_improve.py`: one diagnosis of one repository at one base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
-type Finding = { source: 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
+type Finding = { source: 'audit' | 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
   rule?: string; name?: string; where?: string; fix?: string; screen?: string; label?: string }
-const MAX_SELECTED_SCREENS = 12
 type Mocks = Record<string, unknown>[]
 type Route = { mocks?: Mocks; name: string; path: string; ready?: string; size?: [number, number] }
 type Capture = { done?: boolean; fault?: string; picture?: string }
@@ -67,7 +66,7 @@ const TIER: Record<Tier, { label: string; note: string }> = {
   reflex: { label: '생성형 기본값', note: '근거를 남기면 둘 수 있다' },
   finish: { label: '마감', note: '보고만 한다' },
 }
-const SOURCE: Record<Finding['source'], string> = { detect: 'Impeccable', page: '화면 검사', critic: '비평' }
+const SOURCE: Record<Finding['source'], string> = { audit: '화면 품질 검사', detect: 'Impeccable', page: '화면 검사', critic: '비평' }
 
 /** Findings counted by tier, in one line. */
 export const tierCounts = (findings: { tier: string }[]) =>
@@ -373,7 +372,6 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   const toggle = (name: string) => setPicked((p) => p.includes(name) ? p.filter((n) => n !== name) : [...p, name])
   // Only names still on a line go: a renamed or deleted line drops its pick.
   const screens = picked.filter((n) => parsed.some((r) => r.name === n))
-  const overLimit = screens.length > MAX_SELECTED_SCREENS
   const formed = !!command.trim() && parsed.length > 0 && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
   const profile = { mocks: proposed.mocks,
     backend: backend.trim() ? { command: backend.trim(), ready: backendReady.trim() || '/' } : undefined,
@@ -416,7 +414,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
     </div>}
     <div className="flex flex-wrap items-center gap-3"><RatioSeg width={width} setWidth={setWidth} />
       {preview ? <span role="status" className="text-faint">{stopped ? '멈춤' : run.live?.phase?.startsWith('preview:repair') ? '실행 설정 보정 중' : '촬영 및 자동 검사 중'} · 미리 선택할 수 있습니다</span>
-        : checked && <span className="text-faint">Impeccable 자동 검사 많은 순</span>}
+        : checked && <span className="text-faint">자동 검사 발견 많은 순</span>}
       {!preview && incomplete && !changed && <Btn disabled={working} onClick={() => onShoot(proposed)}>실패한 화면 크기만 다시 검사</Btn>}</div>
     <div role="group" aria-label="고칠 화면" className="grid gap-4 @2xl:grid-cols-2">
       {listed.map((r, i) => {
@@ -447,7 +445,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
               problems={[`${r.size?.[0] ?? w}px · ${part.picture ? '자동 검사 미완료' : '촬영 실패'} — ${t(part.fault)}`]} />
           })}
           {pending && !stopped && current && <span className="flex items-center gap-2 text-faint"><Spinner />촬영 및 검사 중</span>}
-          {p?.findings && (p.findings.length > 0 || (!pending && !p.fault)) ? <Checked found={p.findings} t={t} />
+          {p?.findings && (p.findings.length > 0 || (!pending && !p.fault && !previews?.fault && widths.every((w) => p.parts?.[w]?.done && p.pictures?.[w]))) ? <Checked found={p.findings} t={t} />
             : !!p?.errors?.length && <p className="break-words text-[12px] text-wait">{p.errors.map(t).join(' · ')}</p>}
         </div>
       })}
@@ -455,10 +453,9 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
     {!preview && !previews?.fault && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
       <span className="min-w-0 flex-1 text-muted-foreground">{screens.length
         ? `${screens.length}개 선택 · ${screens.map(t).join(', ')}` : '고칠 화면을 하나 이상 고른다'}</span>
-      {overLimit && <span role="alert" className="text-wait">한 번에 최대 {MAX_SELECTED_SCREENS}개까지 선택할 수 있습니다.</span>}
       {changed ? <span className="text-wait">수정한 설정으로 다시 찍어 주세요.</span>
         : blocked && <span className="text-wait">미완료 화면을 다시 검사하거나 선택에서 빼 주세요.</span>}
-      <Btn tone="primary" disabled={working || !formed || !screens.length || overLimit || changed || blocked}
+      <Btn tone="primary" disabled={working || !formed || !screens.length || changed || blocked}
         onClick={() => onConfirm({ ...profile, screens })}>선택한 {screens.length}개 진단 →</Btn>
     </div>}
     {!preview && <details open={fixing} onToggle={(e) => setFixing(e.currentTarget.open)} className={card}>
@@ -499,12 +496,13 @@ const chip = 'rounded px-1.5 text-[11.5px]'
 
 /** What the detector found on a screen before the pick: how many, a sideways overflow on the phone, and the first. */
 function Checked({ found, t }: { found: Finding[]; t: (s: string) => string }) {
-  if (!found.length) return <div><span className={cn(chip, 'bg-added/15 text-added')}>✓ 자동 검사 통과</span></div>
+  if (!found.length) return <div><span className={cn(chip, 'bg-secondary text-muted-foreground')}>정적 규칙 위반 없음</span></div>
   const floor = found.some((f) => f.tier === 'floor')
-  const wide = found.some((f) => f.what.startsWith('가로로 넘친다') && f.widths.some((w) => w < 800))
+  const sparse = found.some((f) => f.rule === 'blank-canvas' || f.rule === 'sparse-content')
+  const wide = found.some((f) => (f.rule === 'horizontal-overflow' || f.what.startsWith('가로로 넘친다')) && f.widths.some((w) => w < 800))
   return <div className="min-w-0 space-y-1">
     <div className="flex flex-wrap gap-1.5">
-      <span className={cn(chip, floor ? 'bg-destructive/15 text-destructive' : 'bg-wait/15 text-wait')}>자동 검사 {found.length}</span>
+      <span className={cn(chip, floor ? 'bg-destructive/15 text-destructive' : 'bg-wait/15 text-wait')}>{sparse ? '화면 구성 부족' : '자동 검사'} {found.length}</span>
       {wide && <span className={cn(chip, 'bg-secondary text-muted-foreground')}>휴대폰 넘침</span>}</div>
     <p className="truncate text-[12px] text-muted-foreground" title={found.map((f) => t(f.name || f.what)).join('\n')}>
       {t(found[0].name || found[0].what)}</p>

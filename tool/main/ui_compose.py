@@ -176,7 +176,7 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
             break
     item.pop("sync_anchor")
     focus = item.pop("auto_focus", False)
-    item.update(state="done", rounds=[*item.get("rounds", []), one], problems=[])
+    item.update(state="done", rounds=[*item.get("rounds", []), one])
     with ui_improve._files:
         latest = ui_improve.load(w.repo.name, w.rid)["candidates"]
         if focus:

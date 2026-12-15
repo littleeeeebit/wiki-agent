@@ -359,7 +359,7 @@ def accept_mockup(repo: Path, run: dict, item: dict, one: dict, screen: dict, ht
             first = ui_candidates.screens_of(run)[0]["name"]
             done.update(mockups=paths, shots=done["views"][first]["shots"])
             saved_round.update(done)
-            saved = {**current, **accepted, **done, "state": "done", "problems": [], "mockup_screens": None,
+            saved = {**current, **accepted, **done, "state": "done", "mockup_screens": None,
                      "rounds": [*current.get("rounds", []), saved_round]}
             result = changed(repo, rid, latest, saved)
             clear_mockup_variants(repo, rid, cid)

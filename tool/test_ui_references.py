@@ -50,11 +50,11 @@ def test_overflow_reserves_both_reference_widths_and_round_robins_previous_candi
     assert len(empty) == 24 and empty[19] == Path("7-375.png")
 
 
-def test_overflow_keeps_previous_views_at_a_custom_width(monkeypatch):
+def test_every_target_precedes_previous_views_at_a_custom_width(monkeypatch):
     monkeypatch.setattr(ui, "SEEN", (1280,))
     screens = [screen(i) for i in range(3)]
     images, _ = refs.allocate_images(screens, {}, [candidate(1, screens)], cap=3)
-    assert images == (Path("0-1280.png"), Path("1-0-1280.png"), Path("1-1-1280.png"))
+    assert images == (Path("0-1280.png"), Path("1-1280.png"), Path("2-1280.png"))
 
 
 def test_small_build_retains_order_and_deduplicates_shared_viewports():
@@ -294,8 +294,11 @@ def test_small_caps_preserve_the_current_screen_and_empty_inputs_are_safe(cap):
     item = {"concept": {"references": [{"url": "https://example.org", "shots": shots("ref")}]}}
     images, manifest = refs.allocate_images(screens, item, earlier, cap=cap)
     assert len(images) == cap and bool(manifest["current"]) == bool(cap)
+    assert len({p[0] for p in manifest["current"]}) == min(2, cap)
     if cap >= 3:
-        assert manifest["refs"] and manifest["earlier"]
+        assert manifest["refs"]
+    if cap >= 4:
+        assert manifest["earlier"]
     assert refs.allocate_images([], {}, [{"id": 1, "shots": shots("old")}], cap=cap)[0] == ()
 
 
@@ -371,3 +374,75 @@ def test_retry_preserves_concept_indices_and_stops_before_verification_on_cancel
         result = refs.curate_references(worker(), {}, [], originals, tmp_path, "", shoot=shoot)
         assert result == [{"references": []}, {"references": [second]}]
         assert turns.call_args.args[5] == (tmp_path / "good.png",)
+
+
+def test_large_selection_critique_identity_and_take(tmp_path, monkeypatch):
+    from main import ui_critic, ui_refine
+
+    screens = [screen(i) for i in range(17)]
+    screens[1]["size"] = [400, 300]
+    names = [s["name"] for s in reversed(screens)]
+    kept = {n: {"1920": {"elements": [[["id:save"], True]]}} for n in names}
+    (tmp_path / "kept.json").write_bytes(json.dumps(kept).encode())
+    run = {"candidates": {"screens": names, "depth": "polish"}}
+    w = SimpleNamespace(repo=tmp_path, rid="batch", halt=threading.Event(), note=lambda **kw: {**run, **kw})
+    monkeypatch.setattr(ui, "critique_evidence", lambda *_: (screens, kept))
+    monkeypatch.setattr(ui, "folder_of", lambda *_: tmp_path)
+    monkeypatch.setattr(ui, "removed", Mock())
+    monkeypatch.setattr(c, "referenced", lambda w, value, folder: value)
+    monkeypatch.setattr(refs, "curate_references", lambda w, run, screens, value, *a, **kw: value)
+    turns = []
+
+    def ask(w, run, phase, prompt, tag, shape, images, **kw):
+        assert len(images) <= ui.MAX_IMAGES
+        turns.append((phase, images))
+        if phase == "identity":
+            block = refactor.fenced(tag, concepts(prompt))
+            return shape({**block, "marks": {str(i+1): "keep" for i in range(len(names))}})
+        if phase == "critique:consistency":
+            assert "400" in prompt and "Allowed widths" in prompt and f"`fix` {ui_critic.DETAIL}" in prompt
+            finding = dict(screen="1", width=400, tier="reflex", label="l", what="w", fix="f")
+            with pytest.raises(ValueError):
+                shape({"findings": [dict(finding, screen="0")]})
+            return shape({"findings": [finding]})
+        batch = list(dict.fromkeys(p.name.split("-")[0] for p in images))
+        return shape({"composition": [dict(screen=n, wrong=False, label="l", why="y",
+                                           actions=[{"do": "Save", "keys": ["id:save"]}]) for n in reversed(batch)],
+                      "findings": []})
+
+    monkeypatch.setattr(ui, "asked", ask)
+    run = ui_critic.critiqued(w, run)
+    assert [s["composition"]["actions"][0]["id"] for s in c.screens_of(run)] == list(range(1, 18))
+    assert run["screens"][1]["findings"][0]["widths"] == [400]
+    assert [p for _, images in turns[:2] for p in images] == [
+        Path(f"{n}-{width}.png") for n in names for width in (ui.SEEN[:1] if n == "1" else ui.SEEN)]
+    group = c.identified(w, run)["candidates"]
+    primary = tuple(Path(f"{n}-1920.png") for n in names)
+    assert turns[2:] == [("critique:consistency", primary), ("identity", primary)]
+    assert [p["screen"] for p in group["purposes"]] == names and len(group["marks"]) == 17
+    other = dict(candidate(2, screens), state="done")
+    run["candidates"]["items"] = [other]
+    take = ui_refine.take_of(ui_refine.Take(source=2, part="heading"), tmp_path, run, 1, scope="all")
+    images, note = ui_refine.revision_images({"take": take, "drawn": ["pin.png"]})
+    assert images == (Path("pin.png"), *(Path(f"2-{n}-1920.png") for n in names))
+    images, note = ui_refine.revision_images({"take": take}, primary)
+    assert len(images) == 24 and images[-1] == Path("2-0-1920.png") and "0 1920px" in note
+    assert c.shown(screens, {"preset": "mix"}, [other])[:17] == tuple(reversed(primary))
+
+
+@pytest.mark.parametrize("count", [17, 24, 35])
+def test_revision_overflow_reserves_current_and_source_images(count):
+    from main import ui_refine
+
+    current = [Path(f"current-{n}.png") for n in range(17)]
+    shots = [Path(f"source-{n}.png") for n in range(count)]
+    request = {"take": {"shots": shots}}
+    images, _ = ui_refine.revision_images(request, current)
+    assert len(images) == ui.MAX_IMAGES and images[0] == current[0] and images[-1] in shots
+    if count == 17:
+        assert images == tuple(current[:7] + shots)
+    images, _ = ui_refine.revision_images(request)
+    assert images == tuple(shots[:ui.MAX_IMAGES])
+    pins = [Path(f"pin-{n}.png") for n in range(25)]
+    images, _ = ui_refine.revision_images({**request, "drawn": pins}, current)
+    assert images == tuple(pins[:ui.MAX_IMAGES])

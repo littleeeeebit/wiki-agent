@@ -119,6 +119,9 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str]):
                                       "replace shared shell and layout components in place using #ui-shell-styles and data-ui-shell.",
                                "why": "Preserve the approved system. Remaining consistency issues: " +
                                       json.dumps((item.get("consistency") or {}).get("issues", []), ensure_ascii=False)})
+    if item.get("problems"):
+        block["decisions"].append({"what": "Check remaining mockup issues against the rendered application.",
+                                   "why": json.dumps(item["problems"], ensure_ascii=False)})
     if contract.strip():
         block["decisions"].extend({"what": line, "why": "Approved action contract; preserve live wiring and queried selectors"
                                    if index == 0 else ""}
@@ -223,7 +226,7 @@ def restore(rid: str, cid: int, body: Back) -> dict:
             request = {"text": f"{body.round}회차로 돌아간다", "pins": [], "back": body.round}
             back = {**rounds[body.round], "n": len(rounds), "request": request}
             restored = {**item, **back, "consistency": back.get("consistency"),
-                        "rounds": [*rounds, back], "state": "done", "problems": []}
+                        "rounds": [*rounds, back], "state": "done", "problems": back.get("problems", [])}
             result = ui_improve.update(repo.name, rid, candidates={**run["candidates"], "items": [
                 restored if i["id"] == cid else i for i in run["candidates"]["items"]]})
         else:

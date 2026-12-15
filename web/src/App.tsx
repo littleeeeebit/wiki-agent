@@ -791,7 +791,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
             setDesktopView('workspace')
             setLandscapeView('workspace')
           }} /></div>}
-        {view === 'projects' && <div className="min-h-0 flex-1"><Projects current={repo} /></div>}
+        {view === 'projects' && <div className="min-h-0 flex-1"><Projects current={repo} options={options} /></div>}
       </main>
 
       <section aria-label="작업" className={cn('task-pane flex min-h-0 min-w-0 flex-col', maintenance && 'order-2')}>

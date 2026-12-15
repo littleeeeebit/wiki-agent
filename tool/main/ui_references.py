@@ -318,7 +318,7 @@ def allocate_images(screens, item, earlier, *, cap=None):
         previous = [p for width in widths for row in zip_longest(
             *[[p for p in group if p[-2] == width] for group in groups]) for p in row if p]
         reserve = max(4, cap // 3) if item.get("preset") == "mix" else max(2, min(4, cap // 6))
-        available = cap - int(bool(current) and cap > 0)
+        available = cap - min(cap, len({p[0] for p in current}))
         nr = min(len(refs), max(4, min(6, cap // 4)), available - int(bool(previous) and available > 1))
         np = min(len(previous), reserve, available - nr)
         budget = cap - nr - np
