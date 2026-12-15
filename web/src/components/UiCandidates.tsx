@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { ActionMarks } from '@/components/UiActionMarks'
 import { Btn } from '@/components/Modal'
 import { Compare, diffTitle, measured } from '@/components/UiCompare'
 import { DEPTH_NAME, tierCounts, type WorkerControl, type Run, type Screen as Diagnosed } from '@/components/UiImprove'
@@ -55,6 +56,7 @@ export type Item = Design & { id: number; preset: string; brief: string; concept
 // `adopted`: the candidate that became an ordinary task, and the task that reverts it once merged.
 export type Candidates = { screens?: string[]; screen?: string; depth: string; identity: string; label?: string; items: Item[]
   purposes?: { screen: string; purpose: string; typed?: boolean }[]; hold?: string; concepts?: Concept[]; marks?: Record<string, string>
+  ai_marks?: Record<string, string>; mark_reasons?: Record<string, string>
   adopted?: { id: number; task: string; revert?: string }; focus?: number | null }   // `focus`: opened to refine
 export type Act = (path: string, body?: unknown, method?: string) => Promise<boolean>   // true: it went through
 
@@ -73,7 +75,6 @@ export const site = (url: string) => { try { return new URL(url).hostname.replac
 /** What a person can do on a screen, found by any of its keys, and where it sits now; the run marks each keep,
  * hide or drop. */
 export type Action = { id: number; do: string; keys: string[]; where?: string }
-const MARKS: [string, string][] = [['keep', '남김'], ['hide', '숨겨도 됨'], ['drop', '빼도 됨']]
 // Each depth: what it holds, and what it changes.
 const DEPTHS: [string, string, string][] = [
   ['polish', '색·글꼴·구성 유지', '발견된 문제만 고친다. 구성이 틀렸으면 다시 짜기를 권한다.'],
@@ -93,7 +94,7 @@ export function Stages({ worker, run, screens, working, onAct, t, live, onLive, 
     onPick={(depth) => void onAct(`${path}/candidates/depth`, { depth }, 'PUT')}
     onBack={() => void onAct(`${path}/back`, { to: 'confirm' })} />
   if (run.phase === 'identity') return <Finding run={run} />
-  if (run.phase === 'presets' && c.concepts) return <Direction candidates={c} screens={screens}
+  if (run.phase === 'presets' && c.concepts) return <Direction key={path} path={path} candidates={c} screens={screens}
     working={working || run.state !== 'waiting'} t={t} act={(tail, body, method) => onAct(`${path}/candidates/${tail}`, body, method)}
     onConfirm={(marks) => void onAct(`${path}/candidates/concepts`, marks && { marks })}
     onBack={() => void onAct(`${path}/back`, { to: 'depth' })} />
@@ -183,13 +184,14 @@ function Finding({ run }: { run: Run }) {
 }
 
 /** Stage 2, last: each screen's purpose, the actions' marks, and the two concepts with their references. */
-function Direction({ candidates, screens, working, t, act, onConfirm, onBack }: {
-  candidates: Candidates; screens: Diagnosed[]; working: boolean; t: (s: string) => string
+function Direction({ path, candidates, screens, working, t, act, onConfirm, onBack }: {
+  path: string; candidates: Candidates; screens: Diagnosed[]; working: boolean; t: (s: string) => string
   act: Act   // under the run's `candidates/`
   onConfirm: (marks?: Record<string, string>) => void; onBack: () => void
 }) {
-  const [marks, setMarks] = useState<Record<string, string>>(candidates.marks ?? {})
   const listed = screens.filter((s) => s.composition?.actions?.length)
+  const [marks, setMarks] = useState<Record<string, string>>(() => Object.fromEntries(
+    listed.flatMap(s => s.composition!.actions!.map(a => [a.id, candidates.marks?.[a.id] ?? 'keep']))))
   const concepts = candidates.concepts ?? []
   return <>
     <div className={card}>
@@ -200,27 +202,8 @@ function Direction({ candidates, screens, working, t, act, onConfirm, onBack }: 
       {candidates.hold && <p className="mt-3 border-l-2 border-primary/60 pl-3 text-muted-foreground">
         {DEPTH_NAME[candidates.depth] ?? candidates.depth} · 유지: {t(candidates.hold)}</p>}
     </div>
-    {candidates.marks && listed.length > 0 && <div className={card}>
-      <div className={heading}>남길 일과 뺄 일</div>
-      <table className="mt-2 w-full text-left">
-        <thead className="text-[11.5px] text-faint"><tr><th className="py-1.5 font-normal">할 수 있는 일</th>
-          <th className="py-1.5 font-normal">지금 위치</th><th className="py-1.5 font-normal">표시</th></tr></thead>
-        {listed.map((s) => <tbody key={s.name} className="divide-y divide-border border-t border-border">
-          {listed.length > 1 && <tr><td colSpan={3} className="pt-3 font-semibold">{t(s.name)}</td></tr>}
-          {s.composition!.actions!.map((a) => <tr key={a.id}>
-            <td className="py-2 pr-3">{t(a.do)}</td>
-            <td className="py-2 pr-3 text-muted-foreground">{a.where ? t(a.where) : '—'}</td>
-            <td className="py-2"><Seg label={`${t(a.do)} 표시`} value={marks[String(a.id)] ?? 'keep'}
-              onChange={(v) => setMarks({ ...marks, [String(a.id)]: v })}
-              options={MARKS.map(([v, label]) => [v, v === 'drop' && (marks[String(a.id)] ?? 'keep') === 'drop'
-                ? <span key={v} className="text-destructive">{label}</span> : label])} /></td>
-          </tr>)}
-        </tbody>)}
-        <tbody className="border-t border-border"><tr><td className="py-2 pr-3">약관·동의 문구와 링크</td>
-          <td className="py-2 pr-3 text-muted-foreground">—</td>
-          <td className="py-2"><span className="rounded bg-secondary px-2 py-0.5 text-[12px]">항상 남김</span></td></tr></tbody>
-      </table>
-    </div>}
+    {candidates.marks && listed.length > 0 && <ActionMarks path={path} candidates={candidates}
+      screens={listed} marks={marks} setMarks={setMarks} working={working} t={t} />}
     <h3 className={heading}>서로 다른 구성 {concepts.length}개와 참고 사이트</h3>
     <div className="grid gap-4 @4xl:grid-cols-2">{concepts.map((c, n) => <ConceptCard key={c.name} concept={c}
       title={`후보 ${letter(n + 1)} · ${c.name}`} t={t} />)}</div>

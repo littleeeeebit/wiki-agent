@@ -19,6 +19,48 @@ def patched(tmp_path, repo):
     return stack
 
 
+def test_direction_boxes_and_draft_marks(tmp_path):
+    repo = _repo(tmp_path)
+    web, url = client(), "/api/ui/runs/run-0001"
+    stack = patched(tmp_path, repo)
+    for p in stack:
+        p.start()
+    try:
+        pc, phone = tmp_path / "1920.png", tmp_path / "375.png"
+        for picture in (pc, phone):
+            picture.write_bytes(bytes(16) + (200).to_bytes(4, "big") + (400).to_bytes(4, "big"))
+            ui_improve.improvement.atomic(picture.with_suffix(".boxes.json"), [
+                [0, 0, 200, 400, "", "div", "Go", ""], [20, 40, 40, 40, "", "button", "Go", ""],
+                [0, 390, 50, 20, "", "input", "", '<input name="size">'],
+                [0, 10, 20, 16, "", "label", "CFG", "<label>CFG</label>"],
+                [0, 30, 80, 32, "", "input", "CFG", '<input class="truncated']])
+        actions = [{"id": 1, "keys": ["text:Go", "name:size"]}, {"id": 2, "keys": ["id:x", "label:CFG"]}]
+        screen = {"name": "Home", "shots": {"1920": str(pc), "375": str(phone)}, "composition": {"actions": actions}}
+        ai = {"1": "hide", "2": "keep"}
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, "run-0001"), {
+            "id": "run-0001", "created": 0, "state": "waiting", "phase": "presets", "screens": [screen],
+            "candidates": {"screens": ["Home"], "concepts": [{}], "marks": ai, "ai_marks": ai}})
+        ui_improve.improvement.atomic(ui_improve.folder_of(repo.name, "run-0001") / "kept.json", {"Home": {
+            "1920": {"elements": [[["text:Go"], True], [["name:size"], True], [["id:x"], False]],
+                     "element_boxes": [[0, 0, 20, 40], [100, 200, 20, 40], None]},
+            "375": {"elements": [[["id:x"], True]]}}})
+        data = web.get(url + "/action-boxes").json()["screens"]["Home"]
+        assert data["visible_at"] == {"1": ["1920", "375"], "2": ["375"]}
+        assert data["widths"]["1920"] == {"size": [200, 400], "actions": {"1": [[0, 0, .1, .1], [.5, .5, .1, .1]]}}
+        assert data["widths"]["375"]["actions"]["1"] == [[0, .975, .25, .025], [.1, .1, .2, .1]]
+        assert data["widths"]["375"]["actions"]["2"] == [[0, .075, .4, .08]]
+        draft = {"1": "keep", "2": "drop"}
+        assert web.put(url + "/candidates/marks", json={"marks": {}}).status_code == 400
+        assert web.put(url + "/candidates/marks", json={"marks": draft}).status_code == 200
+        saved = ui_improve.load(repo.name, "run-0001")["candidates"]
+        assert saved["marks"] == draft and saved["ai_marks"] == ai
+        ui_improve.update(repo.name, "run-0001", phase="build")
+        assert web.put(url + "/candidates/marks", json={"marks": ai}).status_code == 409
+    finally:
+        for p in stack:
+            p.stop()
+
+
 def test_the_person_corrects_a_purpose_and_adds_a_reference_site_only_at_the_direction(tmp_path):
     repo = _repo(tmp_path)
     web, url = client(), "/api/ui/runs/run-0001/candidates"

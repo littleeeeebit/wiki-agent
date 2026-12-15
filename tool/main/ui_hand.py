@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from . import ui_candidates, ui_improve
+from . import ui_actions, ui_candidates, ui_improve
 from .ui_mockups import source_text
 from .query import current_repo
 
@@ -32,6 +32,23 @@ def directing(repo: Path, rid: str) -> tuple[dict, dict]:
     if run["state"] != "waiting" or run["phase"] != "presets" or not c.get("concepts"):
         raise HTTPException(409, "후보 방향을 확인하는 단계에서만 고친다")
     return run, c
+
+
+class Marks(BaseModel):
+    marks: dict[str, str]
+
+
+@ui_improve.router.put("/api/ui/runs/{rid}/candidates/marks")
+def save_marks(rid: str, body: Marks) -> dict:
+    repo = current_repo()
+    with ui_improve._files:
+        run, c = directing(repo, rid)
+        try:
+            marks = ui_actions.marks_shape(body.marks, ui_actions.everyone(ui_candidates.screens_of(run)))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        ui_improve.update(repo.name, rid, candidates={**c, "marks": marks})
+        return {"marks": marks}
 
 
 class Purpose(BaseModel):

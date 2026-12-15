@@ -1,6 +1,7 @@
 """The `[화면 개선]` kept check by actions (`main/ui_actions.py`): placeless keys, the marks, the builder's folded
 list, and the reach check that clicks a folded action's opener in a real browser."""
 
+import json
 import subprocess
 import sys
 
@@ -12,12 +13,21 @@ from main import ui_actions, ui_improve
 MENU = """<!doctype html><html><body>
 <button aria-label="Menu" onclick="document.getElementById('m').innerHTML = '<a href=&quot;/out&quot;>Sign out</a>'">
 =</button><nav id="m"></nav><a href="/terms">Terms of use</a><button id="hidden-save" style="display:none">Save</button>
-<input name="query" placeholder="Search orders"></body></html>"""
+<input><input name="query" placeholder="Search orders"></body></html>"""
 SERVE = ("import http.server, os\nhttp.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])),"
          " http.server.SimpleHTTPRequestHandler).serve_forever()\n")
 SIGN_OUT = {"id": 1, "do": "Sign out", "keys": ["href:/out", "text:Sign out"]}
 SAVE = {"id": 2, "do": "Save", "keys": ["id:hidden-save"]}
 SEARCH = {"id": 3, "do": "Search orders", "keys": ["name:query"]}
+
+
+@pytest.mark.parametrize("tag", ["textarea", "select", "button", "a"])
+def test_legacy_label_survives_truncated_control_html(tmp_path, tag):
+    picture = tmp_path / "1920.png"
+    rows = [[0, 0, 10, 16, "", "label", "Prompt", "<label>Prompt</label>"],
+            [0, 20, 80, 32, "", tag, "Prompt", f'<{tag} class="truncated']]
+    picture.with_suffix(".boxes.json").write_text(json.dumps(rows), encoding="utf-8")
+    assert ui_actions.legacy_boxes(picture)["label:Prompt"] == [0, 20, 80, 32]
 
 
 def test_actions_name_known_controls_and_every_action_takes_one_mark():
@@ -68,6 +78,9 @@ def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_mar
             browser.close()
     assert ["label:Menu", "text:="] in [keys for keys, _ in after["elements"]]
     assert [["id:hidden-save", "text:Save"], False] in after["elements"]   # in the page, not shown
+    assert len(after["elements"]) == len(after["element_boxes"]) == 4
+    assert after["element_boxes"][2] is None
+    assert after["element_boxes"][3][2] > 0
     assert "href:/out" in after["reached"]["label:Menu"] and after["reached"]["label:Nothing"] is None
     marks = {"1": "hide", "2": "keep", "3": "keep"}
     folded = [{"action": 1, "opener": "label:Menu"}]

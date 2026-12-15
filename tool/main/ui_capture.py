@@ -52,6 +52,16 @@ KEPT = """() => {
   paint(dark ? '#121212' : '#ffffff');
   const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
   const theme = 0.2126*r + 0.7152*g + 0.0722*b < 128 ? 'dark' : 'light';
+  const controls = all(CONTROLS).map(e => {
+    const keys = [...ATTRS.map(([k, a]) => [k, e.getAttribute(a)]),
+      ['text', (e.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80)]].filter(([, v]) => v)
+      .map(([k, v]) => k + ':' + v);
+    const shown = !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
+    const r = e.getBoundingClientRect();
+    const box = shown && r.width > 0 && r.height > 0
+      ? [r.left + scrollX, r.top + scrollY, r.width, r.height].map(Math.round) : null;
+    return {keys, shown, box};
+  }).filter(({keys}) => keys.length);
   return {
     theme,
     links: all('a[href]').map(a => [a.getAttribute('href'), !!said(a)]),
@@ -61,10 +71,8 @@ KEPT = """() => {
     testids: all('[data-testid]').map(e => [e.getAttribute('data-testid'), !!said(e)]),
     headings: all('h1, h2, h3, h4, h5, h6').map((e, i) => [key(e, i), !!said(e)]),
     text: [...new Set(lines)].slice(0, 2000),
-    elements: all(CONTROLS).map(e => [[...ATTRS.map(([k, a]) => [k, e.getAttribute(a)]),
-        ['text', (e.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80)]].filter(([, v]) => v)
-        .map(([k, v]) => k + ':' + v), !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'])
-      .filter(([keys]) => keys.length),
+    elements: controls.map(({keys, shown}) => [keys, shown]),
+    element_boxes: controls.map(({box}) => box),
   };
 }""".replace("CONTROLS", repr("a[href], button, [role=button], [role=link], [role=tab], [role=menuitem], "
                               "[role=switch], [role=checkbox], input, select, textarea, summary, [data-testid]")) \

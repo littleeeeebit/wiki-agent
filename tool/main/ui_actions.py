@@ -11,7 +11,9 @@ keys the project's tests or scripts name, and terms and consent links stay whate
 
 from __future__ import annotations
 
+import html
 import json
+import math
 import re
 import subprocess
 from pathlib import Path
@@ -116,6 +118,81 @@ def of(screen: dict) -> list[dict]:
 
 def everyone(screens: list[dict]) -> list[dict]:
     return [a for s in screens for a in of(s)]
+
+
+def valid_box(box) -> bool:
+    return (isinstance(box, list) and len(box) == 4
+            and all(isinstance(v, (float, int)) and math.isfinite(v) for v in box)
+            and box[2] > 0 and box[3] > 0)
+
+
+def legacy_boxes(picture: Path) -> dict:
+    """Index the smallest matching element per key, ignoring attributes of nested tags."""
+    try:
+        rows = json.loads(picture.with_suffix(".boxes.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    attrs = {attr: kind for kind, attr in ATTRS.items()}
+    out = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, list) or len(row) < 8 or not valid_box(row[:4]):
+            continue
+        box = row[:4]
+        keys = ["text:" + " ".join(str(row[6]).split())[:80]]
+        # BOXES falls back to aria-label for controls without innerText, even when outerHTML cuts it off.
+        if row[5] in ("input", "textarea", "select", "button", "a") and row[6]:
+            keys.append(f"label:{row[6]}")
+        for name, value in re.findall(r'\s([\w-]+)="([^"]*)"', str(row[7]).split(">", 1)[0]):
+            if name in attrs:
+                keys.append(f"{attrs[name]}:{html.unescape(value)}")
+        for key in keys:
+            if key not in out or box[2] * box[3] < out[key][2] * out[key][3]:
+                out[key] = box
+    return out
+
+
+def action_boxes(screen: dict, records: dict, widths: tuple) -> dict:
+    from .ui_refine import size_of
+
+    actions = {str(a["id"]): set(a["keys"]) for a in of(screen)}
+    visible = {key: [] for key in actions}
+    shots, result = screen.get("shots", {}), {}
+    fixed = screen.get("size")
+    for width in ([fixed[0]] if fixed else widths):
+        label = str(width)
+        source = label if label in shots or not fixed else next(iter(shots), label)
+        record = records.get(source, {})
+        elements = record.get("elements", [])
+        boxes = record.get("element_boxes")
+        picture = Path(shots.get(source, ""))
+        try:
+            w, h = size_of(picture)
+        except OSError:
+            w = h = 0
+        legacy = legacy_boxes(picture) if boxes is None and w and h else {}
+        positions = {}
+        for aid, keys in actions.items():
+            matches = [i for i, (own, _) in enumerate(elements) if keys.intersection(own)]
+            shown = [elements[i][1] for i in matches if isinstance(elements[i][1], bool)]
+            raw = ([boxes[i] for i in matches if i < len(boxes)] if boxes is not None
+                   else [legacy[k] for k in sorted(keys) if k in legacy])
+            rects = []
+            for box in raw:
+                if not w or not h or not valid_box(box):
+                    continue
+                x, y, bw, bh = box
+                left, top = max(0, x), max(0, y)
+                right, bottom = min(w, x + bw), min(h, y + bh)
+                rect = [left / w, top / h, (right - left) / w, (bottom - top) / h]
+                if right > left and bottom > top and rect not in rects:
+                    rects.append(rect)
+            if any(shown) or (not shown and rects):
+                visible[aid].append(label)
+                if rects:
+                    positions[aid] = rects
+        if w and h:
+            result[label] = {"size": [w, h], "actions": positions}
+    return {"widths": result, "visible_at": visible}
 
 
 def marked(screens: list[dict], kept: dict) -> bool:

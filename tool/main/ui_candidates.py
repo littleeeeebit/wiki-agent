@@ -198,7 +198,9 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
             + ("" if depth == "polish" else '"interaction_archetype": "...", "analogy_domain": "...", '
                '"structural_transfer": "...", ')
             + '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}]"
-            + (', "marks": {"<number>": "keep | hide | drop", one per action}}. ' if marked else "}. ")
+            + (', "marks": {"<number>": "keep | hide | drop", one per action}, '
+               '"mark_reasons": {"<number>": "brief reason"}}. Reasons are optional, only for hide or drop, '
+               'at most 100 characters each. ' if marked else "}. ")
             + ui_improve.LABELLED + f"\nMaximum characters per string, including spaces: {limits}. "
             "These are totals across all selected screens for each layout and hold. State shared rules once, "
             "then only the differences per screen. Keep well below the limits. Check both concepts before returning.\n")
@@ -359,7 +361,8 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
     identity = identity_of(value["purposes"], value["hold"])
     return w.note(candidates={**c, "depth": depth, "identity": identity, "label": value["label"], "items": [],
                               "purposes": value["purposes"], "hold": value["hold"], "concepts": concepts,
-                              **({"marks": value["marks"]} if marked else {})},
+                              **({"marks": value["marks"], "ai_marks": dict(value["marks"]),
+                                  "mark_reasons": value.get("mark_reasons", {})} if marked else {})},
                   phase="presets", state="waiting")
 
 

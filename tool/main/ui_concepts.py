@@ -104,6 +104,20 @@ def concept_shape(value, names: list[str], actions: list[dict] | None = None, *,
             result["marks"] = ui_actions.marks_shape(value.get("marks", {}), actions)
         except ValueError as exc:
             errors.append(str(exc))
+    if value.get("mark_reasons") is not None:
+        reasons = value["mark_reasons"]
+        if not isinstance(reasons, dict):
+            errors.append("mark_reasons 는 유효한 일 번호별 100자 이하의 사유 객체다")
+        else:
+            result["mark_reasons"] = {}
+            for key, reason in reasons.items():
+                key = str(key)
+                if isinstance(reason, str) and not reason.strip():
+                    continue
+                if key not in result.get("marks", {}) or not isinstance(reason, str) or len(reason.strip()) > 100:
+                    errors.append(f"mark_reasons.{key} 는 유효한 일 번호와 100자 이하의 사유가 필요하다")
+                else:
+                    result["mark_reasons"][key] = reason.strip()
     if errors:
         raise ValueError("\n".join(errors))
     return result
