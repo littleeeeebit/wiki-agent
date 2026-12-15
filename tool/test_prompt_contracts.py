@@ -22,9 +22,20 @@ def _check_design_tokens(design_text: str, css_text: str) -> None:
     end = design_text.find("\n---", 3)
     assert design_text.startswith("---") and end > 0
     meta = yaml.safe_load(design_text[3:end])
-    root_vars = _css_vars(re.search(r":root\s*\{(.*?)\n\}", css_text, re.S).group(1))
-    dark_vars = _css_vars(re.search(r"\.dark\s*\{(.*?)\n\}", css_text, re.S).group(1))
-    theme_vars = _css_vars(re.search(r"@theme\s+inline\s*\{(.*?)\n\}", css_text, re.S).group(1))
+
+    def block(selector: str) -> dict[str, str]:
+        match = re.search(r"^" + re.escape(selector) + r"\s*\{([^{}]*)\}", css_text, re.M)
+        assert match, f"missing CSS block {selector}"
+        return _css_vars(match[1])
+
+    defaults = block(":root, .dark")
+    light = defaults | block("html.light")
+    aliases = block(":root") | block("@theme inline")
+
+    def resolve(name: str, palette: dict[str, str]) -> str:
+        value = aliases[name]
+        ref = re.fullmatch(r"var\((--[\w-]+)\)", value)
+        return palette[ref[1]] if ref else value
 
     mapping = {
         "ground": "--background",
@@ -53,15 +64,17 @@ def _check_design_tokens(design_text: str, css_text: str) -> None:
         "map-decision": "--map-decision",
     }
     colors = meta["colors"]
-    dark = colors["dark"]
-    for token, css_name in mapping.items():
-        assert colors[token] == root_vars.get(css_name), f"light {token} ({css_name}) diverged"
-        assert dark[token] == dark_vars.get(css_name), f"dark {token} ({css_name}) diverged"
-    assert colors["map-ladder"] == [root_vars.get(f"--map-l{i}") for i in range(1, 6)]
-    assert dark["map-ladder"] == [dark_vars.get(f"--map-l{i}") for i in range(1, 6)]
-    assert meta["rounded"]["radius"] == root_vars.get("--radius")
-    for font_key in ("sans", "heading", "mono"):
-        assert meta["typography"][font_key] == theme_vars.get(f"--font-{font_key}")
+    for mode, expected, palette in (("light", colors, light), ("dark", colors["dark"], defaults)):
+        for token, css_name in mapping.items():
+            assert expected[token] == resolve(css_name, palette), f"{mode} {token} ({css_name}) diverged"
+        assert expected["map-ladder"] == [resolve(f"--map-l{i}", palette) for i in range(1, 6)]
+        # The base control uses the small radius. Panels use the medium radius.
+        assert meta["rounded"]["sm"] == resolve("--radius", palette)
+        assert meta["rounded"]["radius"] == palette["--ui-radius-md"]
+        assert meta["rounded"]["lg"] == palette["--ui-radius-lg"]
+        for font_key in ("sans", "heading", "mono"):
+            stack = resolve(f"--font-{font_key}", palette)
+            assert meta["typography"][font_key] == stack.replace("'", '"')
 
 
 def test_design_md_tokens_match_web_css():
@@ -71,11 +84,18 @@ def test_design_md_tokens_match_web_css():
     )
 
 
-def test_design_token_check_catches_drift():
+@pytest.mark.parametrize("selector, name, mismatch", [
+    (":root", "--wait", "light wait"),
+    (":root, .dark", "--ui-wait", "dark wait"),
+    ("html.light", "--ui-bg", "light ground"),
+])
+def test_design_token_check_catches_drift(selector, name, mismatch):
     design = (ROOT / "DESIGN.md").read_text(encoding="utf-8")
     css = (ROOT / "web/src/index.css").read_text(encoding="utf-8")
-    mutated = re.sub(r"--wait:[^;]+;", "--wait: invalid;", css, count=1)
-    with pytest.raises(AssertionError, match="light wait"):
+    pattern = rf"^({re.escape(selector)}\s*\{{[^}}]*?{name}\s*:)[^;]+;"
+    mutated = re.sub(pattern, r"\1 invalid;", css, count=1, flags=re.M)
+    assert mutated != css
+    with pytest.raises(AssertionError, match=mismatch):
         _check_design_tokens(design, mutated)
 
 
