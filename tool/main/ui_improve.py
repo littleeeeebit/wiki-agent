@@ -666,6 +666,21 @@ def runs() -> dict:
     return {"repo": repo.name, "widths": list(WIDTHS), "runs": [live(repo, r) for r in listing(repo.name)]}
 
 
+@router.get("/api/ui/runs/{rid}/action-boxes")
+def action_boxes(rid: str) -> dict:
+    from . import ui_actions
+
+    repo = current_repo()
+    run = mine(repo, rid)
+    folder = folder_of(repo.name, rid).resolve()
+    try:
+        kept = json.loads((folder / "kept.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
+    return {"screens": {s["name"]: ui_actions.action_boxes(s, kept.get(s["name"], {}), SEEN, folder)
+                        for s in run.get("screens", []) if ui_actions.of(s)}}
+
+
 @router.post("/api/ui/runs")
 def start(body: Start) -> dict:
     """A new diagnosis; the same request twice is one run. One open run a repository: a second waits for it."""

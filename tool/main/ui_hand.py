@@ -34,6 +34,20 @@ def directing(repo: Path, rid: str) -> tuple[dict, dict]:
     return run, c
 
 
+class Marks(BaseModel):
+    marks: dict[str, str]
+
+
+@ui_improve.router.put("/api/ui/runs/{rid}/candidates/marks")
+def save_marks(rid: str, body: Marks) -> dict:
+    repo = current_repo()
+    with ui_improve._files:
+        run, c = directing(repo, rid)
+        marks = ui_candidates.validated_marks(run, body.marks)
+        ui_improve.update(repo.name, rid, candidates={**c, "marks": marks})
+        return {"marks": marks}
+
+
 class Purpose(BaseModel):
     screen: str
     purpose: str = Field(min_length=1, max_length=300)

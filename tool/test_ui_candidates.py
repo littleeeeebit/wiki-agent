@@ -43,6 +43,22 @@ def test_two_concepts_differ_hold_the_purposes_and_a_candidate_answers_known_fin
     good = {"purposes": [{"screen": "Home", "purpose": "find an order"}], "hold": "", "label": "l",
             "concepts": [one, {**one, "name": "Feed"}]}
     got = ui_candidates.concept_shape(good, ["Home"])
+    marked = {**good, "marks": {"1": "hide"}}
+    actions = [{"id": 1}]
+    assert ui_candidates.concept_shape(marked, ["Home"], actions) == marked
+    explained = {**marked, "mark_reasons": {"1": "Rarely used"}}
+    assert ui_candidates.concept_shape(explained, ["Home"], actions) == explained
+    assert ui_candidates.concept_shape({**marked, "mark_reasons": None}, ["Home"], actions) == marked
+    reasons = {1: "  Rarely used  ", "2": "  "}
+    assert ui_candidates.concept_shape({**marked, "mark_reasons": reasons}, ["Home"], actions) == explained
+    trimmed = ui_candidates.concept_shape({**marked, "mark_reasons": {1: " " + "x" * 100}}, ["Home"], actions)
+    assert trimmed["mark_reasons"] == {"1": "x" * 100}
+    with pytest.raises(ValueError, match="marks.1") as invalid:
+        ui_candidates.concept_shape({**explained, "marks": {}}, ["Home"], actions)
+    assert "mark_reasons" not in str(invalid.value)
+    for reasons in ([], {"2": "Unknown"}, {"1": 3}, {"1": "x" * 101}):
+        with pytest.raises(ValueError, match="mark_reasons"):
+            ui_candidates.concept_shape({**marked, "mark_reasons": reasons}, ["Home"], actions)
     assert [c["name"] for c in got["concepts"]] == ["Split", "Feed"] and got["purposes"][0]["purpose"] == "find an order"
     for bad in ({**good, "concepts": [one]}, {**good, "concepts": [one, one]},   # two, and different
                 {**good, "purposes": []}, {**good, "label": ""},

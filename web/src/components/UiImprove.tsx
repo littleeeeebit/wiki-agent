@@ -163,6 +163,7 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen }: {
   const findings = (run.screens ?? []).flatMap((s) => s.findings)
   const items = run.candidates?.items ?? []
   const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '', f.label ?? '']),
+    ...Object.values(run.candidates?.mark_reasons ?? {}),
     run.proposed?.note ?? '', ...(run.proposed?.routes ?? []).map((r) => r.name),
     ...(run.previews?.screens ?? []).flatMap((s) => [s.fault ?? '', ...(s.errors ?? []),
       ...(s.findings ?? []).flatMap((f) => [f.name ?? '', f.what])]), run.candidates?.identity ?? '', run.candidates?.label ?? '',

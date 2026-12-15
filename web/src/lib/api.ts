@@ -247,8 +247,9 @@ export async function json<T>(res: Response, what: string): Promise<T> {
   return res.json()
 }
 
-export const post = async (url: string, body?: unknown, method = 'POST', owner?: string) =>
+export const post = async (url: string, body?: unknown, method = 'POST', owner?: string, options?: Pick<RequestInit, 'keepalive'>) =>
   fetch(url, {
+    ...options,
     method,
     headers: { 'Content-Type': 'application/json', ...(await scoped(url, owner)) },
     body: body === undefined ? undefined : JSON.stringify(body),
