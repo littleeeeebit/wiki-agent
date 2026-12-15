@@ -9,6 +9,20 @@ import pytest
 
 from main import release, release_rehearsal
 
+
+@pytest.mark.parametrize("invalid", [
+    {"contract": "2"}, {"contract": True}, {"contract": 0}, {"contract": -1}, {"contract": 2.0},
+    {"notes_template": "../notes.md"}, {"notes_template": "C:/notes.md"}, {"notes_template": 1},
+    {"notes_marker": True}, {"notes_marker": "two\nlines"}, {"features_max_chars": True},
+    {"features_max_chars": 0}, {"features_max_chars": "600"},
+])
+def test_package_settings_reject_invalid_values(invalid):
+    package = {"build": "build", "application_id": "ai.x.app", "abi": "arm64-v8a", "product_name": "app",
+               "publisher": "p", "certificate": "a" * 64, **invalid}
+    with pytest.raises(ValueError, match=next(iter(invalid))):
+        release.checked_settings({"version_source": "package.json", "package": package})
+
+
 ANDROID = {"build": "build", "artifact": "app.apk", "application_id": "ai.x.app", "abi": "arm64-v8a"}
 TABLE = """agents = ["claude"]
 
