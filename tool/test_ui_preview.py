@@ -1,0 +1,279 @@
+"""Profile discovery, bounded preview repairs and isolated browser data."""
+
+import json
+import os
+import sys
+import threading
+import time
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+from urllib.parse import urlsplit
+
+import pytest
+from fastapi import HTTPException
+from playwright.sync_api import sync_playwright
+
+from common import shell
+from main import oneshot_look as look, refactor, ui_capture, ui_improve as ui, ui_mocks, ui_scan, ui_steps
+
+HOME = {"name": "Home", "path": "/"}
+PROFILE = {"command": "npm run dev", "routes": [HOME]}
+PYTHON = f'& "{sys.executable}"' if os.name == "nt" else f'"{sys.executable}"'
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PowerShell contract")
+def test_refused_targets_repair_before_launch(tmp_path, monkeypatch):
+    invalid = {**PROFILE, "command": "Start-Job { param($y) & $y }", "backend": {"command": '& "$env:HOME/python"'}}
+    with pytest.raises(ValueError) as e:
+        ui.profile_shape(invalid)
+    assert str(e.value).count("literal executable") == 2
+    for token in ("& $var", "Start-Job", "verification.toml", "conda run", "$env:API_PORT", "$ui.fixture", "mocks"):
+        assert token in ui.PROFILE_PROMPT
+    valid = {**PROFILE, "backend": {"command": "python api.py"}}
+    turn = Mock(side_effect=["\x60\x60\x60ui-profile\n" + json.dumps(p) + "\n\x60\x60\x60" for p in [invalid, valid]])
+    monkeypatch.setattr(refactor, "turn", turn)
+    w = SimpleNamespace()
+    result = ui.asked(w, {}, "profile", ui.PROFILE_PROMPT, "ui-profile", ui.profile_shape, where=tmp_path)
+    assert result["backend"]["ready"] == "/" and w.phase == "profile:repair"
+    assert "literal executable" in turn.call_args.args[2]
+
+
+@pytest.mark.parametrize("item", [
+    {}, {"ws": " "}, {"ws": "**", "body": ""}, {"url": "**", "body": 1}, {"url": "**", "body": "", "json": []},
+    {"url": "**", "file": "../x"}, {"url": "**", "file": "C:x"}, {"url": "**", "file": "/x"},
+    {"url": "**", "json": None, "status": 600}, {"url": "**", "json": {}, "method": []},
+    {"url": "**", "body": "", "content_type": "\n"}, {"url": "**", "body": "x" * 131073},
+])
+def test_invalid_mocks(item):
+    with pytest.raises(ValueError, match="mocks"):
+        ui.profile_shape({**PROFILE, "routes": [{**HOME, "mocks": [item]}]})
+
+
+def test_discovery_and_confirmation_budgets(tmp_path, monkeypatch):
+    routes = [{"name": str(i), "path": f"/{i}", "mocks": [{"ws": "/events"}]} for i in range(24)]
+    profile = ui.profile_shape({**PROFILE, "routes": routes, "backend": {"command": "python server.py"},
+                                "mocks": [{"url": "/data", "json": []}]})
+    assert ui.profile_shape(ui.Profile(**profile).model_dump()) == profile
+    assert ui.MAX_ROUTES == 24 and ui.MAX_SELECTED_SCREENS == 12
+    monkeypatch.setattr(ui, "current_repo", lambda: tmp_path)
+    monkeypatch.setattr(ui, "mine", lambda *_: {"phase": "confirm", "state": "waiting"})
+    with pytest.raises(HTTPException) as error:
+        ui.confirm("example", ui.Profile(**profile, screens=[r["name"] for r in routes[:13]]))
+    assert error.value.status_code == 400 and "12" in error.value.detail
+    with pytest.raises(ValueError):
+        ui.profile_shape({**PROFILE, "backend": {"command": "x", "ready": "//outside"}})
+    with pytest.raises(ValueError):
+        ui.profile_shape({**PROFILE, "mocks": [{"ws": "**"}] * 65})
+
+
+@pytest.fixture
+def preview(tmp_path, monkeypatch):
+    run = {"proposed": ui.profile_shape(PROFILE), "role": {"effort": "high"}}
+
+    def note(**fields):
+        run.update(fields)
+        return run
+
+    w = SimpleNamespace(halt=threading.Event(), repo=tmp_path, rid="preview-1", note=note)
+    monkeypatch.setattr(ui, "folder_of", lambda *_: tmp_path)
+    monkeypatch.setattr(ui, "checkout", lambda *_: tmp_path)
+    asked = Mock(side_effect=[{**run["proposed"], "command": c} for c in ("second", "third")])
+    monkeypatch.setattr(ui, "asked", asked)
+    launch = Mock()
+    monkeypatch.setattr(ui, "launched", launch)
+    return w, run, launch, asked
+
+
+def test_repair_bound_and_failure_context(preview):
+    w, run, launch, asked = preview
+    launch.side_effect = [refactor.Stop("app", k + " log", k) for k in ("exited", "setup", "seed")]
+    result = ui_steps.previewed(w, run)
+    assert result["phase"] == "confirm" and result["previews"]["fault"] == "seed log"
+    assert asked.call_count == 2 and launch.call_count == 3
+    for call, kind in zip(asked.call_args_list, ("exited", "setup")):
+        assert kind + " log" in call.args[3] and call.kwargs["effort"] == "low"
+    assert run["proposed"]["command"] == "third"
+
+
+@pytest.mark.parametrize("case", ["same", "unchanged", "ready", "manual", "cancel"])
+def test_stops_without_progress_or_permission(preview, case, monkeypatch):
+    w, run, launch, asked = preview
+    launch.side_effect = refactor.Stop("app", "bind", "bind")
+    if case == "ready":
+        launch.side_effect = None
+        launch.return_value = nullcontext((Mock(), "http://local"))
+        monkeypatch.setattr(ui_scan, "parallel", lambda: False)
+        monkeypatch.setattr(ui, "captured", Mock(side_effect=refactor.Stop("ready", "GET /data 500")))
+    if case == "unchanged":
+        asked.side_effect = [run["proposed"]]
+    if case == "cancel":
+        w.halt.set()
+        with pytest.raises(refactor.Stop, match="cancelled"):
+            ui_steps.previewed(w, run)
+        assert not launch.called and not asked.called
+        return
+    if case == "manual":
+        run.update(state="waiting", phase="confirm")
+        monkeypatch.setattr(ui_steps, "current_repo", lambda: w.repo)
+        monkeypatch.setattr(ui, "mine", lambda *_: run)
+        monkeypatch.setattr(ui, "update", lambda *_, **kw: w.note(**kw))
+        monkeypatch.setattr(ui, "launch", Mock())
+        monkeypatch.setattr(ui, "load", lambda *_: run)
+        ui_steps.repreview(w.rid, ui.Profile(**PROFILE))
+    assert ui_steps.previewed(w, run)["state"] == "waiting"
+    assert asked.call_count == int(case != "manual")
+    assert launch.call_count == (1 if case in ("manual", "unchanged") else 2)
+    if case == "ready":
+        assert "GET /data 500" in asked.call_args.args[3]
+
+
+def test_two_owned_servers(tmp_path):
+    (tmp_path / "serve.py").write_text("""
+from http.server import HTTPServer, BaseHTTPRequestHandler
+import os, sys, pathlib, urllib.request
+port, api = int(os.environ['PORT']), int(os.environ['API_PORT'])
+backend = sys.argv[1] == 'backend'
+if backend:
+    assert port == api
+else:
+    assert port != api
+    assert urllib.request.urlopen(f'http://127.0.0.1:{api}/health').status == 200
+    pathlib.Path('api').write_text(str(api))
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if not backend or self.path == '/health' else 404)
+        self.end_headers()
+HTTPServer(('127.0.0.1', port), Handler).serve_forever()
+""", encoding="utf8")
+    profile = {"backend": {"command": PYTHON + " serve.py backend", "ready": "/health"}}
+    with ui_scan.application(tmp_path, PYTHON + " serve.py front", tmp_path, look.never, profile) as url:
+        ports = [urlsplit(url).port, int((tmp_path / "api").read_text())]
+        assert all(look.listeners(p) for p in ports)
+    deadline = time.monotonic() + 10
+    while any(look.listeners(p) for p in ports) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not any(look.listeners(p) for p in ports)
+
+
+def test_ipv6_only_early_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(look, "READY_SECONDS", 20)
+    with pytest.raises(look.LaunchFailed, match="--host 127.0.0.1") as err:
+        port = "$env:PORT" if os.name == "nt" else "$PORT"
+        with look.served(tmp_path, PYTHON + f" -m http.server {port} --bind ::1", tmp_path):
+            pytest.fail("IPv6-only server accepted")
+    assert err.value.kind == "bind"
+
+
+def test_real_browser_overlays_and_fixture_boundary(tmp_path):
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "demo.txt").write_text("sample", encoding="utf8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private").write_text("secret", encoding="utf8")
+    try:
+        (root / "link").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(root / "link"))
+    origin = "http://127.0.0.1:32101"
+    api = "http://127.0.0.1:32102"
+    mocks = [{"url": "/", "body": "<p>Home</p>", "content_type": "text/html"},
+             {"url": "**/items", "json": [1]}, {"url": "/file", "file": "demo.txt"},
+             {"url": "/blocked", "file": "link/private"}, {"ws": "**/events"},
+             {"url": "/save*", "method": "POST", "body": "saved", "status": 201}]
+    script = """
+        if ((await $ui.json('/items'))[0] !== 1) throw Error('setup');
+        if (await (await $ui.fixture('demo.txt')).text() !== 'sample') throw Error('fixture');
+    """
+    route = {**HOME, "mocks": [{"url": "/items", "json": [2]}], "ready": """
+        if ((await $ui.json('/items'))[0] !== 2) throw Error('priority');
+        if (await (await fetch('/file')).text() !== 'sample') throw Error('file');
+        for (const path of ['..','../outside/private','link/private','C:/x','/absolute']) {
+            if ((await $ui.fixture(path)).status !== 403) throw Error(path);
+        }
+        if ((await fetch('/blocked')).status !== 403) throw Error('escaped');
+        const r = await fetch('http://localhost:32102/save?x=1', {
+            method:'POST', headers:{'Content-Type':'application/json'}, body:'{}', credentials:'include'
+        });
+        if (r.status !== 201 || await r.text() !== 'saved') throw Error('CORS');
+        await new Promise((resolve,reject) => {
+            const ws = new WebSocket('ws://127.0.0.1:32102/events');
+            ws.onopen = resolve;
+            ws.onerror = () => reject(Error('socket'));
+        });
+    """}
+    with sync_playwright() as p, ui_mocks.session(root, mocks, api):
+        browser = p.chromium.launch()
+        ui_capture.setup_app(browser, origin + "/", script)
+        with ui_capture.captured(browser, origin, route, 375, None) as (kept, errors, _):
+            assert kept["text"] == ["Home"] and not errors
+        page = browser.new_page()
+        page.route("https://outside.invalid/**", lambda r: r.fulfill(body="outside"))
+        ui_mocks.install(page, origin)
+        assert page.goto("https://outside.invalid/items").text() == "outside"
+        page.goto(origin)
+        pending, failures = ui_capture._watch(page, origin, [], api + "/")
+        ui_mocks.install(page, origin, [{"url": "/bad", "status": 503, "body": "error"}])
+        page.evaluate("fetch('http://localhost:32102/bad').then(r=>r.text())")
+        assert not pending and "503" in failures[-1]
+        browser.close()
+
+
+def test_success_after_repair_and_halt_during_repair(preview, monkeypatch):
+    w, run, launch, asked = preview
+    launch.side_effect = [refactor.Stop("app", "setup failure", "setup"), nullcontext((Mock(), "http://local"))]
+    monkeypatch.setattr(ui_scan, "parallel", lambda: False)
+    monkeypatch.setattr(ui_scan, "port", lambda _: 1234)
+    monkeypatch.setattr(ui, "captured", lambda *a, **kw: nullcontext(({}, [], False)))
+    monkeypatch.setattr(ui, "detected", lambda *a, **kw: [])
+    result = ui_steps.previewed(w, run)
+    assert result["proposed"]["command"] == "second"
+    assert result["previews"]["screens"][0]["parts"]["375"]["done"]
+    assert launch.call_count == 2 and asked.call_count == 1
+    launch.side_effect = refactor.Stop("app", "different failure", "bind")
+    asked.side_effect = lambda *a, **kw: w.halt.set()
+    with pytest.raises(refactor.Stop, match="cancelled"):
+        ui_steps.previewed(w, run)
+    assert launch.call_count == 3 and run["proposed"]["command"] == "second"
+
+
+def test_backend_failure_keeps_log(tmp_path):
+    (tmp_path / "fail.py").write_text("print('api crashed')\nraise SystemExit(2)", encoding="utf8")
+    profile = {"backend": {"command": PYTHON + " fail.py"}}
+    with pytest.raises(look.LaunchFailed, match="backend") as error:
+        with ui_scan.application(tmp_path, "unused", tmp_path, look.never, profile):
+            pytest.fail("frontend started")
+    assert error.value.kind == "exited" and "api crashed" in str(error.value)
+
+
+def test_optional_backend_ready_defaults_only_for_empty_strings_and_null():
+    for ready in (None, ""):
+        profile = ui.profile_shape({**PROFILE, "backend": {"command": "python api.py", "ready": ready}})
+        assert profile["backend"]["ready"] == "/"
+    with pytest.raises(ValueError, match="backend ready"):
+        ui.profile_shape({**PROFILE, "backend": {"command": "python api.py", "ready": 0}})
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PowerShell contract")
+def test_install_refusal_has_no_literal_target_hint(monkeypatch):
+    monkeypatch.setattr(shell, "resolve", Mock(side_effect=shell.Refusal(shell.INSTALL_CONTROL)))
+    with pytest.raises(ValueError, match=shell.INSTALL_CONTROL) as error:
+        ui.profile_shape(PROFILE)
+    assert "literal executable" not in str(error.value)
+
+
+def test_new_setup_failure_after_ready_repair_uses_remaining_attempt(preview, monkeypatch):
+    w, run, launch, asked = preview
+    active = nullcontext((Mock(), "http://local"))
+    launch.side_effect = [active, refactor.Stop("app", "setup typo", "setup"), active]
+    monkeypatch.setattr(ui_scan, "parallel", lambda: False)
+    monkeypatch.setattr(ui_scan, "port", lambda _: 1234)
+    monkeypatch.setattr(ui, "detected", lambda *a, **kw: [])
+    monkeypatch.setattr(ui, "captured", Mock(side_effect=[
+        refactor.Stop("ready", "missing"), refactor.Stop("ready", "missing"),
+        nullcontext(({}, [], False)), nullcontext(({}, [], False))]))
+    result = ui_steps.previewed(w, run)
+    assert asked.call_count == 2 and "setup typo" in asked.call_args.args[3]
+    assert result["previews"]["screens"][0]["parts"]["375"]["done"]

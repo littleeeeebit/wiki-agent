@@ -16,14 +16,16 @@ import { cn } from '@/lib/utils'
 type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
   rule?: string; name?: string; where?: string; fix?: string; screen?: string; label?: string }
-type Route = { name: string; path: string; ready?: string; size?: [number, number] }
+const MAX_SELECTED_SCREENS = 12
+type Mocks = Record<string, unknown>[]
+type Route = { mocks?: Mocks; name: string; path: string; ready?: string; size?: [number, number] }
 type Capture = { done?: boolean; fault?: string; picture?: string }
 /** Each proposed screen shot before the pick, at PC and phone: its pictures and what the detector found there, or
  * the error its script or page met. */
 type Previews = { screens: { name: string; picture?: string; pictures?: Record<string, string>; fault?: string
   parts?: Record<string, Capture>
   errors?: string[]; findings?: Finding[] }[]; fault: string }
-type Profile = { command: string; seed?: string; setup?: string; routes: Route[]; note: string }
+type Profile = { backend?: { command: string; ready?: string }; mocks?: Mocks; command: string; seed?: string; setup?: string; routes: Route[]; note: string }
 export type Screen = Route & { shots: Record<string, string>; findings: Finding[]; kept: Record<string, number>
   composition?: { wrong: boolean; label: string; why: string; actions?: Action[] } }
 // `at`: when each phase began; `history` and `pr`: the adopted candidate's task, as the apply stage shows it.
@@ -326,23 +328,29 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   onConfirm: (p: Profile & { screens: string[] }) => void; onShoot: (p: Profile) => void
 }) {
   const [command, setCommand] = useState(proposed.command)
+  const [backend, setBackend] = useState(proposed.backend?.command ?? '')
   const [setup, setSetup] = useState(proposed.setup ?? '')
   // A ready script travels by its tag on the line, `준비 N`: a rename keeps it, a deleted line drops it, and the
   // person may move it; nothing is matched by name or path.
   const scripts = proposed.routes.flatMap((r) => r.ready ? [r.ready] : [])
+  const fixtures = proposed.routes.flatMap((r) => r.mocks ? [r.mocks] : [])
   const tagged = (r: Route) => (r.ready ? ` | 준비 ${scripts.indexOf(r.ready) + 1}` : '')
+    + (r.mocks ? ` | 픽스처 ${fixtures.indexOf(r.mocks) + 1}` : '')
     + (r.size ? ` | ${r.size[0]}x${r.size[1]}` : '')
   const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}${tagged(r)}`).join('\n'))
   const parsed: (Route & { tag?: string })[] = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
     const [name = '', path = '', ...tags] = l.split('|').map((p) => p.trim())
+    let mocks: Mocks | undefined
     let ready: string | undefined, size: [number, number] | undefined, tag = ''
     for (const x of tags.filter(Boolean)) {
       const n = /^준비 (\d+)$/.exec(x)?.[1], s = /^(\d+)x(\d+)$/.exec(x)
-      if (n && scripts[Number(n) - 1]) ready = scripts[Number(n) - 1]
+      const f = /^픽스처 (\d+)$/.exec(x)?.[1]
+      if (f && fixtures[Number(f) - 1]) mocks = fixtures[Number(f) - 1]
+      else if (n && scripts[Number(n) - 1]) ready = scripts[Number(n) - 1]
       else if (s) size = [Number(s[1]), Number(s[2])]
       else tag = x
     }
-    return { name, path, ...(ready ? { ready } : {}), ...(size ? { size } : {}), ...(tag ? { tag } : {}) }
+    return { name, path, ...(mocks ? { mocks } : {}), ...(ready ? { ready } : {}), ...(size ? { size } : {}), ...(tag ? { tag } : {}) }
   })
   const [width, setWidth] = useState(PC)
   const [fixing, setFixing] = useState(!!previews?.fault)
@@ -350,15 +358,20 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   const toggle = (name: string) => setPicked((p) => p.includes(name) ? p.filter((n) => n !== name) : [...p, name])
   // Only names still on a line go: a renamed or deleted line drops its pick.
   const screens = picked.filter((n) => parsed.some((r) => r.name === n))
+  const overLimit = screens.length > MAX_SELECTED_SCREENS
   const formed = !!command.trim() && parsed.length > 0 && parsed.every((r) => r.name && r.path.startsWith('/') && !r.tag)
-  const profile = { command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note,
+  const profile = { mocks: proposed.mocks,
+    backend: backend.trim() ? { ...proposed.backend, command: backend.trim() } : undefined,
+    command: command.trim(), seed: proposed.seed ?? '', routes: parsed, note: proposed.note,
     ...(setup.trim() ? { setup: setup.trim() } : {}) }
   const shown = (name: string) => previews?.screens.find((s) => s.name === name)
-  const changed = profile.command !== proposed.command || setup.trim() !== (proposed.setup ?? '') ||
+  const changed = JSON.stringify(profile.backend) !== JSON.stringify(proposed.backend) ||
+    profile.command !== proposed.command || setup.trim() !== (proposed.setup ?? '') ||
     parsed.length !== proposed.routes.length ||
     parsed.some((r, i) => {
       const old = proposed.routes[i]
-      return r.name !== old.name || r.path !== old.path || r.ready !== old.ready || String(r.size) !== String(old.size)
+      return r.mocks !== old.mocks || r.name !== old.name || r.path !== old.path ||
+        r.ready !== old.ready || String(r.size) !== String(old.size)
     })
   const blocked = screens.some((n) => {
     const card = shown(n)
@@ -386,7 +399,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         실행 설정 고치기</Btn>}
     </div>}
     <div className="flex flex-wrap items-center gap-3"><RatioSeg width={width} setWidth={setWidth} />
-      {preview ? <span role="status" className="text-faint">{stopped ? '멈춤' : '촬영 및 자동 검사 중'} · 미리 선택할 수 있습니다</span>
+      {preview ? <span role="status" className="text-faint">{stopped ? '멈춤' : run.live?.phase?.startsWith('preview:repair') ? '실행 설정 보정 중' : '촬영 및 자동 검사 중'} · 미리 선택할 수 있습니다</span>
         : checked && <span className="text-faint">Impeccable 자동 검사 많은 순</span>}
       {!preview && incomplete && !changed && <Btn disabled={working} onClick={() => onShoot(proposed)}>실패한 화면 크기만 다시 검사</Btn>}</div>
     <div role="group" aria-label="고칠 화면" className="grid gap-4 @2xl:grid-cols-2">
@@ -409,6 +422,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
           <label className="flex min-w-0 cursor-pointer items-center gap-2">
             <input type="checkbox" checked={on} disabled={working && !preview} onChange={() => toggle(r.name)} className="size-4 accent-primary" />
             <span className="truncate font-heading text-[14px] font-semibold" title={r.name}>{t(r.name)}</span>
+            {(r.mocks?.length || proposed.mocks?.length) ? <span className="shrink-0 rounded bg-secondary px-1.5 text-xs">픽스처</span> : null}
             <span className="ml-auto shrink-0 font-mono text-[11px] text-faint">{r.size ? `${r.size[0]}×${r.size[1]}` : r.path}</span>
           </label>
           {widths.map((w) => {
@@ -425,9 +439,10 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
     {!preview && !previews?.fault && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
       <span className="min-w-0 flex-1 text-muted-foreground">{screens.length
         ? `${screens.length}개 선택 · ${screens.map(t).join(', ')}` : '고칠 화면을 하나 이상 고른다'}</span>
+      {overLimit && <span role="alert" className="text-wait">한 번에 최대 {MAX_SELECTED_SCREENS}개까지 선택할 수 있습니다.</span>}
       {changed ? <span className="text-wait">수정한 설정으로 다시 찍어 주세요.</span>
         : blocked && <span className="text-wait">미완료 화면을 다시 검사하거나 선택에서 빼 주세요.</span>}
-      <Btn tone="primary" disabled={working || !formed || !screens.length || changed || blocked}
+      <Btn tone="primary" disabled={working || !formed || !screens.length || overLimit || changed || blocked}
         onClick={() => onConfirm({ ...profile, screens })}>선택한 {screens.length}개 진단 →</Btn>
     </div>}
     {!preview && <details open={fixing} onToggle={(e) => setFixing(e.currentTarget.open)} className={card}>
@@ -435,12 +450,15 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
       <label className="mt-3 block">실행 명령 <span className="text-faint">· PowerShell, 포트는 <code>$env:PORT</code></span>
         <input id={`${run.id}-command`} value={command} onChange={(e) => setCommand(e.target.value)} disabled={working}
           className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
+      <label className="mt-3 block">백엔드 명령 <span className="text-faint">· 선택 사항, 포트는 <code>$env:API_PORT</code></span>
+        <input value={backend} onChange={(e) => setBackend(e.target.value)} disabled={working}
+          className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
       <label className="mt-3 block">화면 <span className="text-faint">· 한 줄에 하나, <code>이름 | 경로</code>, 준비 단계가 있으면
-        <code>| 준비 N</code></span>
+        <code>| 준비 N</code>, 픽스처가 있으면 <code>| 픽스처 N</code></span>
         <textarea value={routes} onChange={(e) => setRoutes(e.target.value)} disabled={working} rows={Math.max(3, parsed.length + 1)}
           className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
       {parsed.filter((r) => r.tag).map((r) => <p key={r.name} role="alert" className="mt-2 text-destructive">
-        {r.name} — <code>{r.tag}</code> 는 아래 목록에 없는 준비 단계다</p>)}
+        {r.name} — <code>{r.tag}</code> 는 알 수 없는 화면 설정입니다</p>)}
       <label className="mt-3 block">앱 초기화 <span className="text-faint">· 앱 시작 시 한 번 실행할 JavaScript입니다. 비우면 건너뜁니다.</span>
         <textarea value={setup} onChange={(e) => setSetup(e.target.value)} disabled={working} rows={setup ? 6 : 2}
           spellCheck={false} className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
