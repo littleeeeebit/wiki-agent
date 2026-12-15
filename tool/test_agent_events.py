@@ -891,11 +891,30 @@ sys.stdin.read()
 
 
 def test_deepseek_omits_claude_json_schema(tree):
+    from agent import deepseek_dsh
+    from test_deepseek import FAKE_DSH
+
+    (tree.parent / ".env").write_text("DEEPSEEK_API_KEY=sk-fixture\n", encoding="utf-8")
+    seen = tree.parent / "dsh-seen.json"
+    real_popen = subprocess.Popen
+    held = chat_session.deepseek.Relay(chat_session.deepseek.URL, tree.parent / ".env")
     session = ChatSession(tree, model=chat_session.deepseek.MODEL, tools="", isolated=True,
                           output_schema={"type": "object"})
-    with patch.object(chat_session.deepseek, "flags", return_value={}):
-        command, events = run(session, CLAUDE_ANSWERS, tree)
-    assert "--json-schema" not in command and events[-1].text == "ran"
+    try:
+        def spawn(command, **kwargs):
+            return real_popen([sys.executable, "-X", "utf8", "-c", FAKE_DSH, str(seen), *command], **kwargs)
+
+        with patch.object(chat_session.deepseek.settings, "HUB", tree.parent), \
+             patch.object(chat_session.deepseek, "_relay", held), \
+             patch.object(chat_session.subprocess, "Popen", spawn), \
+             patch.object(chat_session, "cli_command", side_effect=lambda name: [name]), \
+             patch.object(deepseek_dsh, "ensure_purge_profile", return_value=tree.parent / "acp"):
+            events = list(session.say("hi"))
+    finally:
+        session.close()
+        held.close()
+    recorded = json.loads(seen.read_text(encoding="utf-8"))
+    assert "--json-schema" not in recorded["argv"] and events[-1].text == "ok"
 
 
 def test_codex_exec_removes_schema_file_on_spawn_failure(tree):

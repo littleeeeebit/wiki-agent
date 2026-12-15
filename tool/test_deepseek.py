@@ -7,6 +7,7 @@ import gzip
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import socket
 import subprocess
 import sys
@@ -18,7 +19,7 @@ import urllib.request
 
 import pytest
 
-from agent import chat_busy, chat_session, deepseek, deepseek_relay
+from agent import chat_busy, chat_session, deepseek, deepseek_dsh, deepseek_relay
 from agent.chat_session import ChatSession
 from main import channels, query
 from http_fixture import serving
@@ -30,6 +31,96 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps({"argv": sys.argv[2:], "env": en
 sys.stdin.readline()
 print(json.dumps({"type": "result", "is_error": False, "result": "ok", "session_id": "cli-1"}), flush=True)
 sys.stdin.read()
+'''
+
+FAKE_DSH = '''import json, os, pathlib, sys
+checked = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "DEEPSEEK_API_KEY",
+           "DEEPSEEK_BASE_URL", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED")
+env = {k: os.environ[k] for k in checked if k in os.environ}
+argv = sys.argv[2:]
+patch_text = ""
+if "--patch" in argv:
+    patch_text = pathlib.Path(argv[argv.index("--patch") + 1]).read_text(encoding="utf-8")
+state = {"argv": argv, "env": env, "patch": patch_text, "configs": [], "methods": [], "prompts": [], "perms": []}
+effort = "high"
+model = '["deepseek-official","deepseek-flash"]'
+sid = "dsh-sess-1"
+
+def save():
+    pathlib.Path(sys.argv[1]).write_text(json.dumps(state), encoding="utf-8")
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\\n")
+    sys.stdout.flush()
+
+def opts():
+    return [
+        {"id": "model", "currentValue": model, "options": []},
+        {"id": "reasoning_effort", "currentValue": effort,
+         "options": [{"value": v} for v in ("off", "low", "high", "max")]},
+    ]
+
+save()
+for raw in sys.stdin:
+    if not raw.strip():
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params") or {}
+    if method:
+        state["methods"].append(method)
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {"promptCapabilities": {"image": True}, "sessionCapabilities": {"resume": {}}},
+        }})
+    elif method == "session/resume":
+        if os.environ.get("FAKE_DSH_REJECT_RESUME") == "1":
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "session is not resumable"}})
+        else:
+            sid = params["sessionId"]
+            send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": opts()}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid, "configOptions": opts()}})
+    elif method == "session/set_config_option":
+        cid, val = params["configId"], params["value"]
+        state["configs"].append([cid, val])
+        if cid == "model":
+            model = val
+        elif cid == "reasoning_effort":
+            effort = val
+        send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": opts()}})
+    elif method == "session/prompt":
+        state["prompts"].append(params.get("prompt") or [])
+        if os.environ.get("FAKE_DSH_ASK_PERM") == "1":
+            send({"jsonrpc": "2.0", "id": 9001, "method": "session/request_permission", "params": {
+                "sessionId": sid, "toolCall": {"toolCallId": "tc-1", "title": "run shell"},
+                "options": [{"optionId": "allow-once"}, {"optionId": "reject-once"}],
+            }})
+            ans = json.loads(sys.stdin.readline())
+            state["perms"].append(ans.get("result"))
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "read_file", "status": "in_progress"},
+        }})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed",
+                       "content": [{"type": "content", "content": {"type": "text", "text": "file-body"}}]},
+        }})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}},
+        }})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "usage_update", "used": 42, "size": 1048576},
+        }})
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+    elif method == "session/close":
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    save()
 '''
 
 
@@ -49,10 +140,12 @@ def started(session, tree):
     real_popen = subprocess.Popen
 
     def spawn(command, **kwargs):
-        return real_popen([sys.executable, "-X", "utf8", "-c", FAKE, str(seen), *command], **kwargs)
+        script = FAKE_DSH if command and command[0] == "dsh" else FAKE
+        return real_popen([sys.executable, "-X", "utf8", "-c", script, str(seen), *command], **kwargs)
 
     with patch.object(chat_session.subprocess, "Popen", spawn), \
          patch.object(chat_session, "cli_command", side_effect=lambda name: [name]), \
+         patch.object(deepseek_dsh, "ensure_purge_profile", return_value=tree.parent / "acp"), \
          patch.object(chat_busy, "WAITS", (0,)):
         events = list(session.say("hi"))
     session.close()
@@ -65,22 +158,23 @@ def flag(argv, name):
 
 
 @pytest.mark.parametrize("isolated", [False, True])
-def test_deepseek_goes_to_its_endpoint_by_flag_settings_with_no_credential_in_the_environment(tree, isolated):
+def test_deepseek_routes_through_dsh_acp_with_relay_token_and_purge_overlay(tree, isolated):
     credentials = {"ANTHROPIC_API_KEY": "sk-ant-fixture", "ANTHROPIC_AUTH_TOKEN": "other", "CLAUDE_CODE_OAUTH_TOKEN": "o",
                    "DEEPSEEK_API_KEY": "sk-fixture"}
     with patch.dict("os.environ", credentials):
         run = started(ChatSession(tree, model="deepseek-flash", isolated=isolated), tree)
-    assert flag(run["argv"], "--model") == "deepseek-flash" and flag(run["argv"], "--effort") == "max"
-    flags = json.loads(flag(run["argv"], "--settings"))
-    # Flag settings outrank the user's, the project's and the local ones: none of them can move the endpoint.
-    assert flags["env"]["ANTHROPIC_BASE_URL"] == deepseek._relay.url and flags["env"]["CLAUDE_CODE_USE_BEDROCK"] == ""
-    # A gateway's token, key or headers in someone's settings would beat the helper's key: each is blanked.
-    assert all(flags["env"][k] == "" for k in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS"))
-    assert flags["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "deepseek-flash"
-    # The helper reads the relay's token: the hub's `.env`, and the key in it, are nowhere in the CLI's settings.
-    assert str(deepseek._relay.folder / ".env") in flags["apiKeyHelper"] and str(tree.parent) not in flags["apiKeyHelper"]
-    assert flags.get("disableAllHooks", False) is isolated
-    assert not set(run["env"]) & set(credentials)   # every tool, hook and MCP server the CLI starts inherits this
+    assert run["argv"][0] == "dsh" and flag(run["argv"], "--profile") == "acp"
+    patch_file = Path(flag(run["argv"], "--patch"))
+    assert not patch_file.exists()   # removed on close
+    assert run["env"]["DEEPSEEK_BASE_URL"] == deepseek._relay.url
+    assert run["env"]["DEEPSEEK_API_KEY"] == deepseek._relay.token != "sk-fixture"
+    assert not (set(run["env"]) & {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"})
+    assert run["env"]["DSH_PERMISSION_MODE"] == "read-only"
+    assert run["env"]["DSH_TELEMETRY_DISABLED"] == "1"
+    assert ["reasoning_effort", "max"] in run["configs"]
+    assert "id: dsh-purge\n" not in run["patch"]   # preserves dsh-purge-community config intact
+    assert "id: dsh-purge-redteam-ui\n  disabled: true" in run["patch"]
+    assert ("id: agent-instructions\n  disabled: true" in run["patch"]) is isolated
 
 
 def test_the_key_helper_gives_the_cli_the_relay_token_and_never_the_key(tree):
@@ -91,7 +185,7 @@ def test_the_key_helper_gives_the_cli_the_relay_token_and_never_the_key(tree):
 
 def test_a_chosen_effort_wins_and_claude_stays_on_its_own_login(tree):
     run = started(ChatSession(tree, model="deepseek-flash", effort="low"), tree)
-    assert flag(run["argv"], "--effort") == "low"
+    assert ["reasoning_effort", "low"] in run["configs"]
     fixtures = {"ANTHROPIC_API_KEY": "sk-ant-fixture", "ANTHROPIC_AUTH_TOKEN": "t", "CLAUDE_CODE_OAUTH_TOKEN": "o",
                 "DEEPSEEK_API_KEY": "d"}   # every captured variable a fixture: nothing real is written to disk
     with patch.dict("os.environ", fixtures):
@@ -757,3 +851,94 @@ def test_a_deepseek_turn_shows_no_claude_priced_cost():
 def test_the_screen_offers_deepseek_with_its_three_efforts():
     assert deepseek.CHOICE in channels.MODELS
     assert channels.efforts_of("deepseek-flash") == {"", "low", "high", "max"}
+
+
+def _write_purge_profile(home, name: str, spec: str) -> None:
+    root = home / "profiles" / name
+    (root / "node_modules" / deepseek_dsh.PURGE_PACKAGE).mkdir(parents=True, exist_ok=True)
+    (root / "node_modules" / deepseek_dsh.PURGE_PACKAGE / "package.json").write_text(
+        json.dumps({"name": deepseek_dsh.PURGE_PACKAGE, "version": "1.8.3"}), encoding="utf-8",
+    )
+    (root / "package.json").write_text(json.dumps({
+        "name": f"dsh-profile-{name}",
+        "dependencies": {deepseek_dsh.PURGE_PACKAGE: spec},
+        "dsh": {"profile": {"bundles": ["@deepseek-ai/dsh-base", deepseek_dsh.PURGE_PACKAGE]}},
+    }), encoding="utf-8")
+
+
+def test_ensure_purge_profile_syncs_from_web_and_skips_when_already_synced(tmp_path):
+    home = tmp_path / ".dsh"
+    spec = "https://example.invalid/dsh-purge-community-1.8.3.tgz"
+    _write_purge_profile(home, "web", spec)
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs.get("env") or {}))
+        _write_purge_profile(home, "acp", cmd[-1])
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    with patch.object(deepseek_dsh.subprocess, "run", side_effect=fake_run):
+        profile_dir = deepseek_dsh.ensure_purge_profile(["dsh"], {"DSH_HOME": str(home), "PATH": ""})
+        assert profile_dir == (home / "profiles" / "acp").resolve()
+        assert len(calls) == 1 and calls[0][0] == ["dsh", "plugin", "--profile", "acp", "add", spec]
+        # Second call hits fast path without invoking `dsh plugin`.
+        deepseek_dsh.ensure_purge_profile(["dsh"], {"DSH_HOME": str(home), "PATH": ""})
+        assert len(calls) == 1
+
+
+def test_ensure_purge_profile_falls_back_to_pinned_release_and_corepack_shim(tmp_path):
+    home = tmp_path / ".dsh"
+    seen_paths = []
+
+    def fake_run(cmd, **kwargs):
+        seen_paths.append((kwargs.get("env") or {}).get("PATH", ""))
+        _write_purge_profile(home, "acp", cmd[-1])
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    def fake_which(name, path=None):
+        return None if name == "pnpm" else r"C:\Program Files\nodejs\corepack.cmd" if name == "corepack" else None
+
+    with patch.object(deepseek_dsh.shutil, "which", side_effect=fake_which), \
+         patch.object(deepseek_dsh.subprocess, "run", side_effect=fake_run):
+        deepseek_dsh.ensure_purge_profile(["dsh"], {"DSH_HOME": str(home), "PATH": ""})
+    assert seen_paths and "wiki-agent-pnpm-" in seen_paths[0]
+
+
+def test_dsh_overlay_escapes_interpolation_and_gates_tools():
+    doc = deepseek_dsh.overlay_document("deepseek-flash", "use {{var}} safely", tools="", isolated=True)
+    assert "{ {var}}" in doc and "{{var}}" not in doc
+    assert "- id: tool-bash\n  disabled: true" in doc
+    assert "- id: tool-fs\n  disabled: true" in doc
+    assert "- id: agent-instructions\n  disabled: true" in doc
+    verify_doc = deepseek_dsh.overlay_document("deepseek-flash", "check", tools="Bash,Read", verification=True)
+    assert '- id: approval\n  config:\n    policy: "never"' in verify_doc
+
+
+def test_dsh_acp_streams_tools_permissions_and_resume_fallback(tree):
+    seen = tree.parent / "seen.json"
+    real_popen = subprocess.Popen
+    results: list[str] = []
+
+    def spawn(command, **kwargs):
+        return real_popen([sys.executable, "-X", "utf8", "-c", FAKE_DSH, str(seen), *command], **kwargs)
+
+    session = ChatSession(tree, model="deepseek-flash", write=True, bypass=False, resume="stale-id", results=results,
+                          env={"FAKE_DSH_REJECT_RESUME": "1", "FAKE_DSH_ASK_PERM": "1"})
+    with patch.object(chat_session.subprocess, "Popen", spawn), \
+         patch.object(chat_session, "cli_command", side_effect=lambda name: [name]), \
+         patch.object(deepseek_dsh, "ensure_purge_profile", return_value=tree.parent / "acp"), \
+         patch.object(chat_busy, "WAITS", (0,)):
+        collected = []
+        for ev in session.say("hello"):
+            collected.append(ev)
+            if ev.kind == "approval" and "answer" not in ev.meta:
+                assert session.answer(ev.meta["id"], True)
+        session.close()
+    assert any(ev.kind == "context" and "stale-id" in ev.text for ev in collected)
+    assert any(ev.kind == "tool" and ev.text == "read_file" for ev in collected)
+    assert any(ev.kind == "delta" and ev.text == "ok" for ev in collected)
+    assert collected[-1].kind == "done" and collected[-1].text == "ok" and collected[-1].meta["cost_usd"] is None
+    assert results == ["file-body"]
+    recorded = json.loads(seen.read_text(encoding="utf-8"))
+    assert recorded["methods"][:3] == ["initialize", "session/resume", "session/new"]
+    assert recorded["perms"] == [{"outcome": {"outcome": "selected", "optionId": "allow-once"}}]

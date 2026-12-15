@@ -36,6 +36,7 @@ from common import question_list, worktree_home
 from common.host import INSTRUCTIONS, environment, skill_config
 from common.process import SUSPENDED, contained, killed, resumed, terminated
 from .chat_antigravity import AntigravitySession
+from .chat_deepseek import DeepSeekSession
 
 from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
@@ -163,7 +164,7 @@ def _normalized_model(model: str | None) -> str | None:
     return (model or "").strip() or None
 
 
-class ChatSession(AntigravitySession):
+class ChatSession(AntigravitySession, DeepSeekSession):
     """One channel's live conversation. One turn runs at a time."""
 
     READ_PROFILE = read_tools.PROFILE
@@ -254,6 +255,11 @@ class ChatSession(AntigravitySession):
         self._agy_session = None
         self._agy_runtime: Path | None = None
         self._agy_started = False
+        self._dsh_client = None
+        self._dsh_patch: str | None = None
+        self._dsh_started = False
+        self._dsh_stop: threading.Event | None = None
+        self._dsh_approvals: dict[str, tuple] = {}
         self._web = dict(web or {})
         # `settled(answer)`: the answer closes the work. Background tasks still
         # running after one are left over, not awaited (`_drain`).
@@ -343,6 +349,10 @@ class ChatSession(AntigravitySession):
         return bool(self.model and self.model.startswith("agy:"))
 
     @property
+    def is_deepseek(self) -> bool:
+        return deepseek.provider(self.model) == "deepseek"
+
+    @property
     def app(self) -> bool:
         """A Codex session on `codex app-server`: every one but the isolated
         explanation, which `exec` runs with the user's config left out —
@@ -356,7 +366,7 @@ class ChatSession(AntigravitySession):
         preamble's `choices` block as they are."""
         if self.is_codex:
             return CODEX_ASKS if (self.write or self.choices) and self.app else ""
-        if self.is_agy:
+        if self.is_agy or self.is_deepseek:
             return CODEX_ASKS if self.write or self.choices else ""
         return CLAUDE_ASKS if self.write else ""
 
@@ -403,11 +413,19 @@ class ChatSession(AntigravitySession):
             cmd += ["--resume", self._resume]
         return cmd
 
+    def _spawn_acp(self) -> bool:
+        if self.is_agy:
+            self._spawn_agy()
+            return True
+        if self.is_deepseek:
+            self._spawn_dsh()
+            return True
+        return False
+
     def _spawn(self) -> None:
         if not self.model:
             raise ValueError("모델을 먼저 선택하세요")
-        if self.is_agy:
-            self._spawn_agy()
+        if self._spawn_acp():
             return
         cmd = [
             "claude", "-p",
@@ -576,12 +594,14 @@ class ChatSession(AntigravitySession):
     def alive(self) -> bool:
         if self._agy_session is not None:
             return bool(self._agy_policy and self._agy_policy.bound and not self._agy_session.failed.is_set())
+        if self._dsh_client is not None:
+            return self._proc is not None and self._proc.poll() is None and not self._dsh_client.failed.is_set()
         return self._proc is not None and self._proc.poll() is None
 
     def ensure(self) -> None:
         with self._start:
             if not self.alive:
-                if self._proc is not None or self._job or self._agy_stack is not None:
+                if self._proc is not None or self._job or self._agy_stack is not None or self._dsh_client is not None:
                     # A provider that died between turns: its job still
                     # holds what it started. Gone with it, not overwritten.
                     self.close()
@@ -706,6 +726,8 @@ class ChatSession(AntigravitySession):
 
         policy = self._agy_policy
         if policy is not None and policy.answer(approval_id, allow, scope, answers):
+            return True
+        if self._dsh_answer(approval_id, allow):
             return True
         if scope == "session" and allow and approval_id in self._pending and self._pending[approval_id][2] is None:
             raise ValueError("이 요청은 세션 동안 허용할 수 없다")
@@ -921,6 +943,10 @@ class ChatSession(AntigravitySession):
             self._agy_stop.set()
         if self._agy_policy is not None:
             self._agy_policy.retire()
+        if self._dsh_client is not None:
+            self._dsh_client.cancel()
+        if self._dsh_stop is not None:
+            self._dsh_stop.set()
         if self._proc is not None:
             # Its whole tree: a background child holding the stdout pipe
             # would otherwise keep the turn waiting after the stop.
@@ -937,6 +963,12 @@ class ChatSession(AntigravitySession):
             prompt, self._prompt = self._prompt, None
             agy_stack, self._agy_stack = self._agy_stack, None
             agy_session, self._agy_session = self._agy_session, None
+            dsh_client, self._dsh_client = self._dsh_client, None
+            dsh_patch, self._dsh_patch = self._dsh_patch, None
+            if self._dsh_stop is not None:
+                self._dsh_stop.set()
+                self._dsh_stop = None
+            self._dsh_approvals.clear()
             if self._agy_stop is not None:
                 self._agy_stop.set()
                 self._agy_policy.retire()
@@ -945,6 +977,8 @@ class ChatSession(AntigravitySession):
                 policy, self._agy_policy = self._agy_policy, None
         if agy_session is not None:
             agy_session.cancel()
+        if dsh_client is not None:
+            dsh_client.close()
         if policy:
             policy.retire()
         self._pending.clear()
@@ -969,6 +1003,8 @@ class ChatSession(AntigravitySession):
             terminated(job)
             if prompt:
                 Path(prompt).unlink(missing_ok=True)
+            if dsh_patch:
+                Path(dsh_patch).unlink(missing_ok=True)
             if policy:
                 policy.close()
 
@@ -1014,6 +1050,8 @@ class ChatSession(AntigravitySession):
                 return
             if self.is_agy:
                 yield from self._say_agy(text, halt, again, images, timeout=TURN_TIMEOUT, **({"audio": audio} if audio else {}))
+            elif self.is_deepseek:
+                yield from self._say_dsh(text, halt, again, images, timeout=TURN_TIMEOUT)
             else:
                 yield from self._say_cli(text, again, images, audio)
         finally:
