@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import sync_playwright
 import uvicorn
-from browser_fixture import fixture, start
+from browser_fixture import fixture, page_of, start
 
 ROOT = Path(__file__).resolve().parents[2]
 APK_FIXTURE = b"synthetic-apk-download" + bytes(range(256)) * 8192
@@ -375,11 +375,8 @@ def main():
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch()
-                page = browser.new_page(viewport={"width": 1440, "height": 900})
                 errors = []
-                page.on("pageerror", lambda error: errors.append(str(error)))
-                page.route("https://fonts.googleapis.com/**", lambda route: route.abort())
-                page.route("https://fonts.gstatic.com/**", lambda route: route.abort())
+                page = page_of(browser, errors, viewport={"width": 1440, "height": 900})
                 (ROOT / "artifacts").mkdir(exist_ok=True)
                 base = f"http://127.0.0.1:{mobile.companion.port}"
                 page.goto(base)
@@ -457,10 +454,7 @@ def main():
                     print("PASS: packaged install QR and link use public releases without a local APK or tunnel")
 
                 # Exercise remote UI locally, without publishing data or needing DNS.
-                mock_phone = browser.new_page(viewport={"width": 400, "height": 800})
-                mock_phone.on("pageerror", lambda error: errors.append(str(error)))
-                mock_phone.route("https://fonts.googleapis.com/**", lambda route: route.abort())
-                mock_phone.route("https://fonts.gstatic.com/**", lambda route: route.abort())
+                mock_phone = page_of(browser, errors, viewport={"width": 400, "height": 800})
                 mock_phone.route("**/api/mobile/status", lambda route: route.fulfill(
                     json={"local": False, "paired": True}))
 
@@ -507,10 +501,7 @@ def main():
                     android.add_init_script("""Object.defineProperty(window, '__TAURI_INTERNALS__', {
                       value: { invoke() { throw new Error('Android called a desktop command') } }
                     })""")
-                    companion = android.new_page()
-                    companion.on("pageerror", lambda error: errors.append(str(error)))
-                    companion.route("https://fonts.googleapis.com/**", lambda route: route.abort())
-                    companion.route("https://fonts.gstatic.com/**", lambda route: route.abort())
+                    companion = page_of(android, errors)
                     companion.route("**/api/mobile/status", lambda route: route.fulfill(json={"local": False, "paired": True}))
                     companion.route_web_socket("**/api/mobile/request", bridge)
                     companion.goto(base)
@@ -529,10 +520,7 @@ def main():
                     # The first click must produce a QR without a second pairing click.
                     settings.get_by_role("textbox", name="휴대폰 연결 링크", exact=True).wait_for(timeout=180000)
                     link = settings.get_by_role("textbox", name="휴대폰 연결 링크", exact=True).input_value()
-                    phone = browser.new_page(viewport={"width": 400, "height": 800})
-                    phone.on("pageerror", lambda error: errors.append(str(error)))
-                    phone.route("https://fonts.googleapis.com/**", lambda route: route.abort())
-                    phone.route("https://fonts.gstatic.com/**", lambda route: route.abort())
+                    phone = page_of(browser, errors, viewport={"width": 400, "height": 800})
                     # Only this synthetic fixture is published. No user repository or record is served.
                     phone.goto(mobile.companion.origin + "/mobile-install", timeout=60000)
                     with phone.expect_download() as download:

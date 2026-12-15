@@ -1,7 +1,8 @@
 import { Bell, Folder, MessageSquare, Monitor, RefreshCw, ShieldCheck, SlidersHorizontal, Smartphone } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Dispatch, ReactNode, SetStateAction } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
 import { Btn } from '@/components/Modal'
+import { Part, Row } from '@/components/SettingsParts'
 import { SetupPanel } from '@/components/Onboarding'
 import { DeepSearchRows } from '@/components/DeepSearchSettings'
 import { openPreferences, settingsChanged } from '@/lib/desktop'
@@ -299,27 +300,6 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       <footer className="preferences-footer"><span role="status">{edited ? '저장하지 않은 변경 사항이 있다' : '설정이 저장되어 있다 · 계정 작업은 즉시 적용된다'}</span>
         <Btn tone="primary" disabled={!edited || !!working} onClick={save}>{working === 'save' ? '저장하는 중…' : '변경 사항 저장'}</Btn></footer>
     </main>
-  )
-}
-
-function Part({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="settings-part">
-      <h2 className="font-heading text-[14px] font-semibold">{title}</h2>
-      {children}
-    </section>
-  )
-}
-
-function Row({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
-  return (
-    <label className="settings-row">
-      <span className="min-w-0">
-        <span className="block">{label}</span>
-        {note && <span className="block text-[12.5px] text-faint">{note}</span>}
-      </span>
-      <span className="shrink-0">{children}</span>
-    </label>
   )
 }
 
