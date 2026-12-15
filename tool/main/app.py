@@ -45,12 +45,6 @@ from . import onboarding
 from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, repo_tools, ui_improve, verify_main
 from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_refine, ui_steps, ui_variants  # noqa: F401 — register routes
 
-from . import chat_attachments, ui_adoption_verify
-
-# UI capture depends on both pipelines. Bind it once before review recovery.
-loop.ui_adoption_verify = ui_adoption_verify
-chat_attachments.ui_roots = ui_adoption_verify.roots
-
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
 # `text/plain`. The browser then refuses `<script type="module">` silently:
 # nothing in the console, just an empty screen. It really did go blank that

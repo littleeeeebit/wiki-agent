@@ -9,8 +9,9 @@ from fastapi import HTTPException
 
 import improvement
 from agent import read_tools
+from common import paths as app_paths
 
-from . import chat_attachments, loop, specs, ui_actions, ui_adopt, ui_capture, ui_consistency, ui_improve, verification
+from . import chat_attachments, specs, ui_actions, ui_adopt, ui_capture, ui_consistency, ui_improve, verification
 
 # Walk common disclosure controls, including unannotated openers. Avoid submitting forms
 # and leaving the isolated application. Rediscover controls after each transition.
@@ -19,7 +20,15 @@ SELECTOR = ("a[href],button,summary,[role=button],[role=tab],[role=menuitem],"
 CONTROLS = r"""selector => [...document.querySelectorAll(selector)].map((el,index) => {
   if (!el.checkVisibility({opacityProperty:true,visibilityProperty:true}) || !el.getClientRects().length ||
       el.matches(':disabled,[aria-disabled=true], [download], [target=_blank]') ||
-      (el.form && el.type==='submit') || (el.href && new URL(el.href,location.href).origin!==location.origin)) return null
+      (el.form && el.type==='submit')) return null
+  const link = el.closest('a[href]')
+  if (link) {
+    try {
+      const href = typeof link.href === 'string' ? link.href : link.href?.animVal ?? link.getAttribute('href')
+      const url = new URL(href, link.baseURI)
+      if (!['http:', 'https:'].includes(url.protocol) || url.origin !== location.origin) return null
+    } catch { return null }
+  }
   const label = (el.ariaLabel || el.innerText || el.title || el.id || el.className || el.tagName).toString().trim().slice(0,80)
   if (/delete|remove|logout|sign out|purchase|submit|삭제|결제|로그아웃/i.test(label)) return null
   const priority = el.closest('nav,header,dialog,[role=navigation],[role=dialog],[role=menu],[role=tablist]') ||
@@ -36,7 +45,8 @@ def live_dir(spec):
     pr = spec.get("pr") or {}
     if (spec.get("review_profile") == "ui_adoption" and isinstance(pr.get("number"), int)
             and re.fullmatch("[0-9a-f]{40}", pr.get("head") or "")):
-        return chat_attachments.directory(loop.REVIEW, spec["repo"], str(pr["number"]), "ui-adoption", pr["head"])
+        return chat_attachments.directory(app_paths.RAW / "review", spec["repo"], str(pr["number"]),
+                                          "ui-adoption", pr["head"])
 
 
 def roots(spec):
@@ -92,37 +102,46 @@ def walk(page, load, halt, folder, stem, findings):
     from playwright.sync_api import Error
 
     clicks, reached = [], set()
-    controls = page.evaluate(CONTROLS, SELECTOR)
+    check(halt)
+    try:
+        controls = page.evaluate(CONTROLS, SELECTOR)
+    except Error as exc:
+        check(halt)
+        findings.append(f"Control discovery failed: {ui_capture.diagnostic(str(exc))[:160]}")
+        return clicks, reached
     for index, control in enumerate(controls[:10]):
         check(halt)
-        if index:
-            load()
-            if control not in page.evaluate(CONTROLS, SELECTOR):
-                findings.append(f"Control changed on reload: {ui_capture.diagnostic(control['label'])}")
-                continue
-        for depth in range(2):
-            check(halt)
-            label = ui_capture.diagnostic(control["label"])
-            before = page.evaluate(STATE)
-            try:
+        label = ui_capture.diagnostic(control["label"])
+        try:
+            if index:
+                load()
+                if control not in page.evaluate(CONTROLS, SELECTOR):
+                    findings.append(f"Control changed on reload: {label}")
+                    continue
+            for depth in range(2):
+                check(halt)
+                label = ui_capture.diagnostic(control["label"])
+                before = page.evaluate(STATE)
                 page.locator(SELECTOR).nth(control["index"]).click(timeout=1500)
                 page.wait_for_timeout(250)
-            except Error as exc:
-                findings.append(f"Click failed {label}: {ui_capture.diagnostic(str(exc))[:160]}")
-                break
+                check(halt)
+                page.wait_for_load_state("domcontentloaded", timeout=5000)
+                shot = f"{stem}-click-{len(clicks)+1}.png"
+                page.screenshot(path=folder / shot, timeout=5000)
+                clicks.append(dict(label=label, image=shot, depth=depth))
+                reached.update(visible(page.evaluate(ui_capture.KEPT)))
+                if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+                    findings.append(f"Overflow after {label}")
+                if before == page.evaluate(STATE):
+                    findings.append(f"Possible dead click: {label}")
+                    break
+                control = next((c for c in page.evaluate(CONTROLS, SELECTOR)
+                                if c not in controls and c["priority"]), None)
+                if not control:
+                    break
+        except Error as exc:
             check(halt)
-            shot = f"{stem}-click-{len(clicks)+1}.png"
-            page.screenshot(path=folder / shot, timeout=5000)
-            clicks.append(dict(label=label, image=shot, depth=depth))
-            reached.update(visible(page.evaluate(ui_capture.KEPT)))
-            if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
-                findings.append(f"Overflow after {label}")
-            if before == page.evaluate(STATE):
-                findings.append(f"Possible dead click: {label}")
-                break
-            control = next((c for c in page.evaluate(CONTROLS, SELECTOR) if c not in controls and c["priority"]), None)
-            if not control:
-                break
+            findings.append(f"Click failed {label}: {ui_capture.diagnostic(str(exc))[:160]}")
     if len(controls) > 10:
         findings.append(f"Walk limited to 10 of {len(controls)} controls. Inspect remaining handlers.")
     return clicks, reached

@@ -40,7 +40,7 @@ BOXES = """() => {
 
 @ui_improve.router.get("/api/ui/runs/{rid}/action-boxes")
 def action_boxes(rid: str) -> dict:
-    repo = current_repo()
+    repo = ui_improve.current_repo()
     run = ui_improve.mine(repo, rid)
     folder = ui_improve.folder_of(repo.name, rid).resolve()
     try:

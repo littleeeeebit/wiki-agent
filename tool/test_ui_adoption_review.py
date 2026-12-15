@@ -2,6 +2,8 @@
 
 import json
 import struct
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from test_ui_improve import SERVE
 
 
 def test_live_review_and_evidence_invalidation(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(verify.app_paths, "RAW", world.tmp)
     monkeypatch.setattr(ui_improve, "RUNS", world.tmp / "ui" / "runs")
     spec = pr_spec(world, "visual", 1, "theme.css")
     path = Path(spec["worktree"])
@@ -114,3 +117,85 @@ def test_cancelled_review_never_launches():
     halt.set()
     with pytest.raises(ValueError, match="cancelled"):
         verify.capture(None, None, {}, "", "", [], halt)
+
+
+def test_review_without_app_bootstrap(tmp_path):
+    script = """
+import sys
+from pathlib import Path
+from main import chat_attachments, loop, review_contract, ui_improve
+
+root = Path(sys.argv[1])
+chat_attachments.app_paths.RAW = root
+ui_improve.RUNS = root / "runs"
+loop.REVIEW = root / "review"
+head = "a" * 40
+spec = dict(repo="proj", id="task", source=dict(focus="ui", run="run1"),
+            review_profile="ui_adoption", pr=dict(number=1, head=head))
+approved = ui_improve.RUNS / "proj/run1/adopted"
+live = loop.REVIEW / "proj/1/ui-adoption" / head
+for folder in (approved, live):
+    folder.mkdir(parents=True)
+roots, note = chat_attachments.shared(spec, root)
+assert set(roots) == {approved, live}
+assert all(str(folder) in chat_attachments.spec_note(spec) for folder in roots)
+assert "missing or stale" in review_contract.merge_problem(root, root, spec, head, "b"*40)
+assert "main.app" not in sys.modules
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)], cwd=Path(__file__).parent,
+                            capture_output=True, encoding="utf-8", errors="replace")
+    assert result.returncode == 0, result.stderr
+
+
+def test_walk_handles_navigation_and_invalid_links(tmp_path, monkeypatch):
+    from playwright.sync_api import Error, sync_playwright
+
+    html = """<nav><a href="http://[">Invalid</a>
+        <svg width="160" height="30"><a href="https://outside.invalid/" aria-label="Outside">
+          <text y="20">Outside</text></a></svg>
+        <a href="/next">Next</a>
+        <button>Interrupted</button><button>Timeout</button><button>Reload</button><button>Last</button></nav>"""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        requests = []
+
+        def serve(route):
+            requests.append(route.request.url)
+            route.fulfill(content_type="text/html", body=html if route.request.url.endswith("/") else "<h1>Next</h1>")
+
+        page.route("**/*", serve)
+
+        def load():
+            page.goto("http://localhost/")
+
+        load()
+        screenshot, evaluate = page.screenshot, page.evaluate
+        attempts = []
+
+        def shot(**kwargs):
+            attempts.append(page.url)
+            if len(attempts) == 3:
+                raise Error("Screenshot timeout")
+            return screenshot(**kwargs)
+
+        def inspect(expression, *args):
+            if len(attempts) == 2 and expression == verify.ui_capture.KEPT:
+                raise Error("Execution context was destroyed")
+            if len(attempts) == 3 and expression == verify.CONTROLS and not reload_errors:
+                reload_errors.append("Reload interrupted")
+                raise Error(reload_errors[0])
+            return evaluate(expression, *args)
+
+        monkeypatch.setattr(page, "screenshot", shot)
+        monkeypatch.setattr(page, "evaluate", inspect)
+        findings, reload_errors = [], []
+        clicks, _ = verify.walk(page, load, threading.Event(), tmp_path, "view", findings)
+        assert attempts[0] == "http://localhost/next"
+        assert all(url.startswith("http://localhost/") for url in requests)
+        assert [c["label"] for c in clicks] == ["Next", "Interrupted", "Last"]
+        assert all((tmp_path / c["image"]).is_file() for c in clicks)
+        assert any("Execution context" in f for f in findings)
+        assert any("Screenshot timeout" in f for f in findings)
+        assert any("Reload interrupted" in f for f in findings)
+        browser.close()

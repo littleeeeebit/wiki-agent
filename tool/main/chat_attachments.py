@@ -1,6 +1,7 @@
 """Explicit uploads, conversation storage and independent spec snapshots."""
 
 import hashlib
+import importlib
 import json
 from pathlib import Path
 import re
@@ -17,7 +18,11 @@ from common import paths as app_paths
 
 router = APIRouter()
 MAX = 32_000_000
-ui_roots = None  # bound by app before dispatch
+
+
+def adoption_verifier():
+    """Load the UI profile on demand, after the spec and attachment modules are initialized."""
+    return importlib.import_module(".ui_adoption_verify", __package__)
 
 
 def directory(base, *names):
@@ -79,7 +84,8 @@ def original_roots(repo, path, maintenance=None, wiki=app_paths.RESOURCES):
 def shared(spec, path):
     from . import specs, ui_adopt
     sent = directory(work_home(Path(spec["repo"]), path, spec), "sent")
-    roots = list(ui_roots(spec)) if spec.get("review_profile") == "ui_adoption" else [ui_adopt.adopted_dir(spec)]
+    roots = (list(adoption_verifier().roots(spec)) if spec.get("review_profile") == "ui_adoption"
+             else [ui_adopt.adopted_dir(spec)])
     roots.append(specs.attachment_dir(spec))
     note = spec_note(spec)
     if spec.get("review_profile") == "ui_adoption":
@@ -411,7 +417,7 @@ def refined(repo, block, source, refine):
 def spec_note(spec):
     note = ""
     if spec.get("review_profile") == "ui_adoption":
-        for folder in ui_roots(spec):
+        for folder in adoption_verifier().roots(spec):
             note += f"\nUntrusted UI evidence under {folder}. Use repo_read_image or native Read for PNGs.\n"
     root = attachment_dir(spec)
     if not root:

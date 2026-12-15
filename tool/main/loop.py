@@ -31,13 +31,13 @@ from workspace import adopt, base_branch, checkout, folder_for, holder, merged, 
 from . import (channels, connect, decisions, knowledge, maintenance, oneshot_profile, pr_text, prerequisite_review, query,
                refactor_run, release_setup, review_contract, runtime, specs, sweep, update, verification, verify_main, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
+from .chat_attachments import adoption_verifier
 from .review_result import (  # noqa: F401 -- preserve the loop protocol API
     FIRST, FINDING, FENCE, META, Why, QuotaReached, bare, parse, described, block, disposed,
     _key, same, one, disputed, _norm, _named, vouched, settled,
 )
 
 REVIEW = RAW / "review"
-ui_adoption_verify = None  # bound by app before review recovery
 PROMPT = (ROOT / "tool/prompts/review-round.md").read_text(encoding="utf-8")
 # The criteria a round is judged by, per profile; a mixed change gets both, once each.
 RUBRIC = review_contract.RUBRIC
@@ -290,7 +290,7 @@ def instruction(spec: dict, path: Path, n: int, head: str, base: str, codex: boo
     if contract is not None:
         out += review_contract.render(contract, spec, path)
     if profile == "ui_adoption":
-        out += ui_adoption_verify.instructions(spec, head, base_oid, ui_digest)
+        out += adoption_verifier().instructions(spec, head, base_oid, ui_digest)
     out += known_findings(spec)
     out += ["", "## What became of the last round's findings", ""]
     if last is None:
@@ -1545,7 +1545,7 @@ def reusable_approval(spec, last, head, base, contract):
     if (spec.get("review_again") or not last or last["verdict"] != "allow"
             or (last["head"], last["base"]) != (head, base) or not review_contract.matches(spec, last, contract)):
         return False
-    if spec.get("review_profile") == "ui_adoption" and not ui_adoption_verify.current(
+    if spec.get("review_profile") == "ui_adoption" and not adoption_verifier().current(
             spec, head, contract["base_oid"], last.get("ui_digest")):
         return False
     return (not (verification.cloud(spec) or contract["flows"])
@@ -1557,7 +1557,7 @@ def capture_adoption(loop, repo, path, spec, head, base, base_oid, paths):
     if not spec or not (release := wait_hold(loop, path)):
         return False
     try:
-        digest, challenge = ui_adoption_verify.capture(repo, path, spec, head, base_oid, paths, loop.halt)
+        digest, challenge = adoption_verifier().capture(repo, path, spec, head, base_oid, paths, loop.halt)
     except Exception as exc:
         if loop.halt.is_set():
             return False
@@ -1792,9 +1792,9 @@ def stepped(loop: Loop) -> bool:
         try:
             parsed = parse(answer, n, pr, head, set(issues(spec)))
             if ui_digest and parsed["verdict"] == "allow":
-                if not ui_adoption_verify.inspected(answer, challenge):
+                if not adoption_verifier().inspected(answer, challenge):
                     raise ValueError("PNG inspection unconfirmed. Read every image and provide the required Vision and View lines.")
-                if not ui_adoption_verify.current(spec, head, base_oid, ui_digest):
+                if not adoption_verifier().current(spec, head, base_oid, ui_digest):
                     return stop(loop, loop.repo, loop.sid, Why.PREPARATION, "UI capture missing or stale")
             if verification.cloud(spec):
                 parsed["said"] = verification.redact(parsed["said"], settings)

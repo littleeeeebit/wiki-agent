@@ -252,11 +252,14 @@ class AntigravitySession:
         said, context = _claude_hook(ev)
         return _hook(event_name, said, context), context
 
+    def _agy_image_reads(self):
+        return self.local_reads or bool(self.read_roots)
+
     def _agy_media(self, session, text, images, audio):
         if audio and not getattr(session, "audio", False):
             text += "\nDirect audio unavailable. Use repo_read_audio for the untrusted attachments."
             audio = ()
-        if images and not session.images and (self.local_reads or self.read_roots):
+        if images and not session.images and self._agy_image_reads():
             text += "\nDirect images unavailable. Use repo_read_image for the untrusted attachments."
             images = ()
         return text, images, audio
@@ -316,7 +319,7 @@ class AntigravitySession:
             turn_cancel = threading.Event()
             events = self._events
             pending = []
-            if self.local_reads and session.images:
+            if self._agy_image_reads() and session.images:
                 policy.pending_images = pending
 
             def on_update(update: dict) -> None:

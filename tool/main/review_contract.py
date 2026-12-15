@@ -836,7 +836,7 @@ def merge_problem(repo: Path, path: Path, spec: dict, head: str, base_oid: str) 
 
     allowed = specs.approved(spec) or {}
     if spec.get("review_profile") == "ui_adoption":
-        if not loop.ui_adoption_verify.current(spec, head, base_oid, allowed.get("ui_digest")):
+        if not loop.adoption_verifier().current(spec, head, base_oid, allowed.get("ui_digest")):
             return "UI capture missing or stale — repeat visual review"
     old = allowed.get("review_contract")
     if not old and not spec.get("review") and not spec.get("refactor"):
