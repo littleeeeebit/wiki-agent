@@ -125,6 +125,20 @@ def bare(line: str) -> str:
     return line.strip().strip("*`#> ").strip()
 
 
+def _extract_findings(lines: list[str]) -> list[dict]:
+    findings: list[dict] = []
+    for line in lines:
+        found = FINDING.match(line.strip())
+        if found:
+            findings.append({"grade": found[1], "file": found[2], "line": int(found[3]),
+                             "head": line.strip(), "body": []})
+        elif findings:
+            findings[-1]["body"].append(line)
+    for f in findings:
+        f["body"] = "\n".join(f["body"]).strip()
+    return findings
+
+
 def parse(text: str, n: int, pr: int, head: str, known: set[str] = frozenset()) -> dict:
     """Parse round/head, findings and verdict; validate metadata against known ids.
     Missing or limited metadata leaves that finding without identity."""
@@ -153,16 +167,7 @@ def parse(text: str, n: int, pr: int, head: str, known: set[str] = frozenset()) 
         verdict = "deny"
     else:
         raise ValueError("마지막 줄이 `머지 허용` 이나 `머지 불가` 가 아니다")
-    findings: list[dict] = []
-    for line in lines[1:-1]:
-        found = FINDING.match(line.strip())
-        if found:
-            findings.append({"grade": found[1], "file": found[2], "line": int(found[3]),
-                             "head": line.strip(), "body": []})
-        elif findings:
-            findings[-1]["body"].append(line)
-    for f in findings:
-        f["body"] = "\n".join(f["body"]).strip()
+    findings = _extract_findings(lines[1:-1])
     if metas:
         try:
             meta = json.loads(metas[-1])
@@ -172,6 +177,8 @@ def parse(text: str, n: int, pr: int, head: str, known: set[str] = frozenset()) 
             if not m.get("limited"):
                 f["meta"] = m
     counts = {g: sum(f["grade"] == g for f in findings) for g in ("P0", "P1", "P2")}
+    if verdict == "deny" and not (counts["P0"] or counts["P1"]):
+        raise ValueError("머지 불가에는 P0 또는 P1 발견이 필요하다")
     identity = "limited" if any("meta" not in f for f in findings) else "full"
     return {"verdict": verdict, "findings": findings, "counts": counts, "said": last, "identity": identity}
 

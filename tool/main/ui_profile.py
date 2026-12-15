@@ -17,6 +17,61 @@ HEIGHT = (32, 2160)
 SIZE_RANGE = f"[{WIDTH[0]}..{WIDTH[1]}, {HEIGHT[0]}..{HEIGHT[1]}]"
 
 
+def _profile_backend(value: dict, field, errors: list[str]) -> dict:
+    backend = value.get("backend")
+    if backend is None or backend == {}:
+        return {}
+    if not isinstance(backend, dict):
+        errors.append("backend 는 객체여야 한다")
+        return {}
+    cmd = field(backend, "command", "backend ")
+    raw_ready = backend.get("ready")
+    ready = "/" if raw_ready in (None, "") else raw_ready
+    if not isinstance(ready, str) or not re.fullmatch(r"/(?!/)[^\s\\]*", ready):
+        errors.append("backend ready 는 공백 없이 / 로 시작하는 경로다")
+    return {"backend": {"command": cmd, "ready": ready}}
+
+
+def _profile_mocks(obj: dict, mock_lists: list, errors: list[str], prefix: str = "") -> dict:
+    items = obj.get("mocks")
+    if items is None:
+        return {}
+    if not isinstance(items, list):
+        errors.append(f"{prefix}mocks 는 목록이어야 한다")
+        return {}
+    if not items:
+        return {}
+    mock_lists.append(items)
+    for i, item in enumerate(items, 1):
+        if not ui_mocks.valid(item):
+            errors.append(f"{prefix}mocks[{i}]의 URL, 메서드, 상태, 본문 또는 파일 경로를 확인하세요")
+    return {"mocks": items}
+
+
+def _profile_route(n: int, r, field, mock_lists: list, seen: set, errors: list[str]) -> dict | None:
+    if not isinstance(r, dict):
+        errors.append(f"{n}번째 화면은 `name` 과 `path` 를 가진 객체다")
+        return None
+    name = field(r, "name", f"{n}번째 화면의 ")
+    label = " ".join(name[:PROFILE_LIMITS["name"]].splitlines())
+    prefix = f"{n}번째 화면(`{label}`)의 " if label else f"{n}번째 화면의 "
+    path = field(r, "path", prefix)
+    if path and (not path.startswith("/") or path.startswith("//") or re.search(r"\s", path)):
+        errors.append(f"{prefix}`path` 는 공백 없이 `/` 로 시작하는 앱 안의 경로다")
+    ready = field(r, "ready", prefix, optional=True)
+    if name and name in seen:
+        errors.append(f"{prefix}`name` 이 두 번 나온다")
+    if path and (path, ready) in seen:
+        errors.append(f"{prefix}`path` 와 `ready` 조합이 두 번 나온다")
+    seen |= {name, (path, ready)}
+    size = r.get("size")
+    if size is not None and not (isinstance(size, list) and len(size) == 2 and all(
+            type(v) is int for v in size) and WIDTH[0] <= size[0] <= WIDTH[1] and HEIGHT[0] <= size[1] <= HEIGHT[1]):
+        errors.append(f"{prefix}`size` 는 {SIZE_RANGE} 범위의 정수 두 개다")
+    return {"name": name, "path": path, **({"ready": ready} if ready else {}),
+            **({"size": size} if size else {}), **_profile_mocks(r, mock_lists, errors, prefix)}
+
+
 def profile_shape(value) -> dict:
     if not isinstance(value, dict):
         raise ValueError("화면 프로필은 객체다")
@@ -48,62 +103,17 @@ def profile_shape(value) -> dict:
         return raw.strip()
 
     command = field(value, "command")
-    extra = {}
-    backend = value.get("backend")
-    if backend is not None and backend != {}:
-        if not isinstance(backend, dict):
-            errors.append("backend 는 객체여야 한다")
-        else:
-            cmd = field(backend, "command", "backend ")
-            raw_ready = backend.get("ready")
-            ready = "/" if raw_ready in (None, "") else raw_ready
-            if not isinstance(ready, str) or not re.fullmatch(r"/(?!/)[^\s\\]*", ready):
-                errors.append("backend ready 는 공백 없이 / 로 시작하는 경로다")
-            extra["backend"] = {"command": cmd, "ready": ready}
-    mock_lists = []
-
-    def mocks(obj, prefix=""):
-        items = obj.get("mocks")
-        if items is None:
-            return {}
-        if not isinstance(items, list):
-            errors.append(f"{prefix}mocks 는 목록이어야 한다")
-        elif items:
-            mock_lists.append(items)
-            for i, item in enumerate(items, 1):
-                if not ui_mocks.valid(item):
-                    errors.append(f"{prefix}mocks[{i}]의 URL, 메서드, 상태, 본문 또는 파일 경로를 확인하세요")
-            return {"mocks": items}
-        return {}
-
-    extra.update(mocks(value))
+    mock_lists: list = []
+    extra = {**_profile_backend(value, field, errors), **_profile_mocks(value, mock_lists, errors)}
     setup = field(value, "setup", optional=True)
     routes = value.get("routes")
     if not isinstance(routes, list) or not 1 <= len(routes) <= MAX_ROUTES:
         errors.append(f"`routes` 는 화면 1~{MAX_ROUTES}개의 목록이다")
     out, seen = [], set()
     for n, r in enumerate(routes if isinstance(routes, list) else [], 1):
-        if not isinstance(r, dict):
-            errors.append(f"{n}번째 화면은 `name` 과 `path` 를 가진 객체다")
-            continue
-        name = field(r, "name", f"{n}번째 화면의 ")
-        label = " ".join(name[:PROFILE_LIMITS["name"]].splitlines())
-        prefix = f"{n}번째 화면(`{label}`)의 " if label else f"{n}번째 화면의 "
-        path = field(r, "path", prefix)
-        if path and (not path.startswith("/") or path.startswith("//") or re.search(r"\s", path)):
-            errors.append(f"{prefix}`path` 는 공백 없이 `/` 로 시작하는 앱 안의 경로다")
-        ready = field(r, "ready", prefix, optional=True)
-        if name and name in seen:
-            errors.append(f"{prefix}`name` 이 두 번 나온다")
-        if path and (path, ready) in seen:
-            errors.append(f"{prefix}`path` 와 `ready` 조합이 두 번 나온다")
-        seen |= {name, (path, ready)}
-        size = r.get("size")
-        if size is not None and not (isinstance(size, list) and len(size) == 2 and all(
-                type(v) is int for v in size) and WIDTH[0] <= size[0] <= WIDTH[1] and HEIGHT[0] <= size[1] <= HEIGHT[1]):
-            errors.append(f"{prefix}`size` 는 {SIZE_RANGE} 범위의 정수 두 개다")
-        out.append({"name": name, "path": path, **({"ready": ready} if ready else {}),
-                    **({"size": size} if size else {}), **mocks(r, prefix)})
+        parsed = _profile_route(n, r, field, mock_lists, seen, errors)
+        if parsed is not None:
+            out.append(parsed)
     seed = value.get("seed") or ""
     if not isinstance(seed, str) or seed and (not seed.endswith(".json") or PureWindowsPath(seed).anchor
                                               or ".." in PureWindowsPath(seed).parts or re.search(r"\s", seed)):

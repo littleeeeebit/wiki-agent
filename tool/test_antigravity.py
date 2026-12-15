@@ -384,11 +384,14 @@ def test_native_guard_consults_only_its_own_live_policy(tmp_path, http_client):
     helper = tmp_path / "native guard.exe"
     build_guard(helper)
     worker, _ = http_client()
-    with antigravity.Policy(tmp_path, "Read", False, None) as held:
+    runtime = tmp_path / ("wiki-agy-session-" + "a" * 32)
+    runtime.mkdir()
+    old = tmp_path / ("wiki-agy-session-" + "b" * 32)
+    with antigravity.Policy(tmp_path, "Read", False, None, runtime=runtime, allowed_runtimes=(old,)) as held:
         port = str(urlsplit(held.listen()["url"]).port)
         held.bind(worker.pid, int(worker._handle))
-        allowed = {**event(tmp_path, "call_mcp_tool", {"ServerName": held.server, "ToolName": "repo_read"}),
-                   "hookEventName": "PreToolUse"}
+        allowed = {**event(runtime, "call_mcp_tool", {"ServerName": held.server, "ToolName": "repo_read"}),
+                   "workspacePaths": [str(old)], "hookEventName": "PreToolUse"}
         denied = {**allowed, "toolCall": {"name": "write_file", "args": {}}}
 
         def invoke(value, *, bind=True):
@@ -397,23 +400,30 @@ def test_native_guard_consults_only_its_own_live_policy(tmp_path, http_client):
                     held.bind_guard(child.pid, int(child._handle))
                 stdout, _ = child.communicate(json.dumps(value).encode(), timeout=5)
                 assert child.returncode == 0
-                return json.loads(stdout)["decision"]
+                return json.loads(stdout)
 
-        assert invoke(allowed) == "allow"
-        assert invoke(denied) == "deny"
-        assert invoke(allowed, bind=False) == "deny"
-        assert invoke({**allowed, "hookEventName": "PostToolUse"}) == "deny"
-        assert invoke({**allowed, "cwd": str(tmp_path.parent)}) == "deny"
+        assert invoke(allowed) == {"decision": "allow"}
+        assert invoke(denied) == {"decision": "deny", "reason": "native_tool_denied"}
+        assert not held.wiring_fault
+        assert invoke(allowed, bind=False) == {"decision": "deny"}
+        assert invoke({**allowed, "hookEventName": "PostToolUse"}) == {"decision": "deny"}
+        assert invoke({**allowed, "cwd": str(tmp_path.parent)}) == {"decision": "deny", "reason": "cwd_mismatch"}
+        assert held.wiring_fault == "repo_read: cwd_mismatch"
+        mixed = {**allowed, "workspacePaths": [str(old), str(tmp_path)]}
+        assert invoke(mixed) == {"decision": "deny", "reason": "workspace_mismatch"}
+        assert held.wiring_fault == "repo_read: workspace_mismatch"
         # `agy` embeds the entire user prompt as `lastUserInput`; events >100 KB must still be decided, >4 MB denied.
         large_input = "가" * 80_000
-        assert invoke({**allowed, "lastUserInput": large_input}) == "allow"
-        assert invoke({**denied, "lastUserInput": large_input}) == "deny"
-        assert invoke({**allowed, "lastUserInput": "x" * 4_000_001}) == "deny"
+        assert invoke({**allowed, "lastUserInput": large_input}) == {"decision": "allow"}
+        assert invoke({**denied, "lastUserInput": large_input}) == {"decision": "deny", "reason": "native_tool_denied"}
+        assert invoke({**allowed, "lastUserInput": "x" * 4_000_001}) == {"decision": "deny"}
         decisions = list(map(json.loads, held.path.with_name("decisions.jsonl").read_bytes().splitlines()))
-        assert [d["decision"] for d in decisions] == ["allow", "deny", "deny", "allow", "deny"]
+        assert [d["decision"] for d in decisions] == ["allow", "deny", "deny", "deny", "allow", "deny"]
+        assert [d["reason_code"] for d in decisions][:4] == [
+            "", "native_tool_denied", "cwd_mismatch", "workspace_mismatch"]
         assert all(d["worker_pid"] == worker.pid and d["guard_pid"] != worker.pid for d in decisions)
         held.retire()
-        assert invoke(allowed, bind=False) == "deny"
+        assert invoke(allowed, bind=False) == {"decision": "deny"}
     assert json.loads(subprocess.check_output([str(helper), port], input=b"{}", timeout=5)) == {"decision": "deny"}
 
 
@@ -1361,7 +1371,8 @@ def test_mcp_command_activity_tracks_start_output_and_completion(tmp_path, monke
         assert any(e.meta.get("tool") == "commandExecution" for e in events) == reporting
 
 
-def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("early_close", [False, True])
+def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path, monkeypatch, early_close):
     from agent.antigravity_acp import PreviousSessionUnavailable
 
     wired(tmp_path)
@@ -1398,6 +1409,7 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         bound = True
         retired = False
         waiting = False
+        wiring_fault = ''
         last_activity = 123.0
 
         def retire(self):
@@ -1416,6 +1428,7 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         self._agy_stop = threading.Event()
         yield FakeSession("fresh-sess-1", self.model.removeprefix("agy:"))
         self._agy_policy = self._agy_stop = None
+        on_close(tmp_path)
 
     monkeypatch.setattr(ChatSession, "_antigravity_worker", fake_worker)
     chat = ChatSession(tmp_path, tools="Read", model="agy:gemini-4-neon-high", resume="missing-session")
@@ -1430,6 +1443,22 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         reply = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h.\n"
         done = list(chat.say("continue"))[-1]
         assert done.kind == "done" and done.meta["error"] and done.meta["quota_exhausted"] and done.text == reply
+        FakePolicy.wiring_fault = "repo_read: workspace_mismatch"
+        reply = "A seemingly valid answer"
+        saves = []
+        monkeypatch.setattr("agent.antigravity_worker.save_conversation", lambda *args: saves.append(args))
+        if early_close:
+            chat.ensure()
+            stream = chat._say_agy("retry", timeout=5)
+            assert next(stream).kind == "delta"
+            stream.close()
+            assert not saves and chat.session_id is chat._resume is chat._agy_session is None
+            return
+        events = list(chat.say("retry"))
+        assert not saves
+        assert events[-1].kind == "error" and FakePolicy.wiring_fault in events[-1].text
+        assert all(ev.kind != "done" for ev in events)
+        assert chat.session_id is chat._resume is chat._agy_session is None
         # Switching to another provider clears session_id, usage and quota.
         chat.reconfigure("opus", "high")
         assert chat.session_id is None and chat.usage == {} and not chat.is_agy
@@ -1513,3 +1542,94 @@ def test_expired_approval_resolves_the_pending_card(tmp_path, monkeypatch):
     assert [event["kind"] for event in run.events] == ["approval", "answered"]
     assert run.events[-1]["meta"] == {"id": "edit", "allow": False, "by": "timeout"}
     assert not work.waiting(str(tmp_path))
+
+
+def _proto_string(tag, value):
+    size = len(value)
+    length = bytearray()
+    while size >= 128:
+        length.append(128 | (size & 127))
+        size >>= 7
+    return tag + bytes(length) + bytes([size]) + value
+
+
+@pytest.mark.parametrize("tag", [b"\x22", b"\x2a", b"\x7a", b"\x82\x01"])
+def test_runtime_lineage_and_legacy_backup(tmp_path, monkeypatch, tag):
+    import sqlite3
+    from contextlib import closing
+    from agent import antigravity_worker as worker
+
+    monkeypatch.setenv("WIKI_DATA_HOME", str(tmp_path))
+    sid = "session-id"
+    old, second, third, repo = [tmp_path / ("wiki-agy-session-" + c * 32) for c in "abcd"]
+    db = old / "home/.gemini/antigravity-cli/conversations" / f"{sid}.db"
+    db.parent.mkdir(parents=True)
+    uris = [repo, second / "child", tmp_path.parent / third.name, tmp_path / ".." / tmp_path.name / third.name]
+    parent_uri = tmp_path.as_uri()
+    if os.name == "nt":
+        parent_uri = "file:///" + parent_uri[8:].swapcase()
+        if tag in (b"\x2a", b"\x82\x01"):
+            parent_uri = parent_uri[:8] + parent_uri[8:].replace(":", "%3A")
+    uri = (parent_uri + "/" + old.name).encode()
+    if tag in (b"\x22", b"\x2a"):
+        blob = _proto_string(b"\x0a", _proto_string(b"\x0a", uri) + _proto_string(tag, b""))
+    else:
+        blob = _proto_string(b"\x3a", uri) + _proto_string(tag, b"")
+    blob += b"".join(_proto_string(b"\x3a", p.as_uri().encode()) for p in uris)
+    blob += _proto_string(b"\x22", third.as_uri().encode())
+    blob += _proto_string(b"\x3a", second.as_uri().encode() + b"x")[:-1]
+    with closing(sqlite3.connect(db)) as con:
+        con.execute("CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB)")
+        con.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (blob,))
+        con.commit()
+    assert worker.save_conversation(old, sid)
+    saved = worker._session_store(sid)
+    meta = saved / "meta.json"
+    assert json.loads(meta.read_bytes())["origin_runtime"] == old.name
+    meta.unlink()
+    backup = saved / "conversations" / db.name
+    before = backup.read_bytes()
+    assert worker.restored_runtimes(sid, tmp_path, repo) == (old,)
+    assert backup.read_bytes() == before
+    unresolved = tmp_path / "alias" / ".." / second.name
+    (tmp_path / "alias").mkdir()
+    second.mkdir()
+    prior = worker.restored_runtimes(sid, unresolved.parent, repo)
+    with antigravity.Policy(repo, "Read", False, None, runtime=unresolved, allowed_runtimes=prior) as policy:
+        assert policy.data["runtime"] == str(second.resolve())
+        call = event(second, f"mcp_{policy.server}_repo_read")
+        call["workspacePaths"] = [str(old)]
+        assert antigravity.decision(call, policy.data) == {"decision": "allow"}
+    for runtime in (second, third):
+        assert worker.restore_conversation(runtime, sid)
+        assert worker.save_conversation(runtime, sid)
+    assert worker.restored_runtimes(sid, tmp_path, repo) == (old, second, third)
+    assert json.loads(meta.read_bytes())["origin_runtime"] == old.name
+    bad = [repo.name, "../" + third.name, str(second), third.name + "/sub", old.name + "x", None]
+    meta.write_text(json.dumps({"origin_runtime": old.name, "runtimes": bad}), encoding="utf-8")
+    assert worker.restored_runtimes(sid, tmp_path, repo) == (old,)
+
+
+def test_resumed_policy_requires_every_workspace_and_the_current_server(tmp_path):
+    repo = tmp_path / "checkout"
+    old, new = [tmp_path / ("wiki-agy-session-" + c * 32) for c in "ab"]
+    new.mkdir()
+    with antigravity.Policy(repo, "Read", False, None, runtime=new, allowed_runtimes=(old, repo)) as held:
+        for cwd in (new, old):
+            call = event(cwd, "call_mcp_tool", {"ServerName": held.server, "ToolName": "repo_read"})
+            for paths in ([old], [old, new], [], [old, repo], [tmp_path], [new, tmp_path]):
+                result = antigravity.decision({**call, "workspacePaths": list(map(str, paths))}, held.data)
+                assert (result["decision"] == "allow") == (paths in ([old], [old, new]))
+            assert antigravity.decision(event(cwd, f"mcp_{held.server}_pr_diff"), held.data) == {"decision": "allow"}
+            for name in ("read_file", "run_command", "mcp_other_repo_read", "call_mcp_tool"):
+                denied = event(cwd, name, {"ServerName": "other", "ToolName": "repo_read"})
+                assert antigravity.decision(denied, held.data)["decision"] == "deny"
+
+
+@pytest.mark.parametrize("args", [None, [], "", False, 0])
+def test_native_mcp_accepts_null_but_not_other_non_object_args(tmp_path, args):
+    with antigravity.Policy(tmp_path, "Read", False, None) as policy:
+        call = event(tmp_path, f"mcp_{policy.server}_pr_diff")
+        call["toolCall"]["args"] = args
+        result = antigravity.decision(call, policy.data)
+        assert result["decision"] == ("allow" if args is None else "deny")

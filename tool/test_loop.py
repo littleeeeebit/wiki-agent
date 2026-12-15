@@ -3263,3 +3263,99 @@ def test_the_rail_reads_again_only_the_spec_files_that_changed(tmp_path, monkeyp
     monkeypatch.setattr(specs, "load", real)
     assert [(r["id"], r["state"]) for r in loop.looping()] == [
         ("fix-new", "멈춤"), ("fix-done", "리뷰 대기"), ("fix-late", "리뷰 R1")]
+
+
+def test_empty_denial_retries_format_without_repair(world):
+    spec = pr_spec(world, "empty-denial", 7)
+    Reviewer.replies = [deny(), deny()]
+    with patch.object(loop, "corrected") as repair:
+        result = looped(spec["id"])
+    assert result["stopped"]["reason"] == loop.Why.FORMAT.value
+    assert len(Reviewer.made[0].heard) == 2 and not repair.called
+
+
+@pytest.mark.parametrize("recover", [True, False, "format"])
+def test_resumed_reviewer_runtime_failure_gets_one_fresh_attempt(world, monkeypatch, recover):
+    spec = pr_spec(world, "broken-review", 7)
+    saved = loop.folder("proj", 7) / "session.json"
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text(json.dumps({"provider": "codex", "tools_profile": loop.READ_PROFILE,
+                                 "session_id": "broken"}), encoding="utf-8")
+    say, calls = Reviewer.say, []
+
+    def broken(cell, text, halt=None):
+        calls.append(cell.session_id)
+        if recover and len(calls) >= 2:
+            yield from say(cell, text, halt)
+        else:
+            cell.session_id = None
+            yield Event("error", "workspace_mismatch", {})
+
+    monkeypatch.setattr(Reviewer, "say", broken)
+    if recover == "format":
+        Reviewer.replies = ["missing header", allow]
+    with patch.object(loop, "corrected") as repair:
+        result = looped(spec["id"])
+    assert calls[:2] == ["broken", None] and not repair.called
+    assert len(calls) == (3 if recover == "format" else 2)
+    if recover:
+        assert result["state"] == "머지 가능"
+    else:
+        assert result["stopped"]["reason"] == loop.Why.EXTERNAL.value and not saved.exists()
+
+
+@pytest.mark.parametrize("disposition", [None, []])
+def test_saved_empty_denial_cannot_repeat_same_head(world, disposition):
+    spec = pr_spec(world, "empty-saved", 7)
+    record = {"n": 1, "head": spec["pr"]["head"], "base": "main", "verdict": "deny",
+              "items": [], "disposition": disposition, "findings": {"P0": 0, "P1": 0, "P2": 0}}
+    specs.update("proj", spec["id"], rounds=[record])
+    result = looped(spec["id"])
+    assert result["stopped"]["reason"] == loop.Why.FORMAT.value
+    assert not Reviewer.made and not Worker.made
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_inactive_review_keeps_session_on_runtime_error(world, monkeypatch, deleted):
+    spec = pr_spec(world, "inactive-review", 7)
+    saved = loop.folder("proj", 7) / "session.json"
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text(json.dumps({"provider": "codex", "tools_profile": loop.READ_PROFILE,
+                                 "session_id": "valid"}), encoding="utf-8")
+
+    def interrupted(*args):
+        specs.update("proj", spec["id"], state="멈춤")
+        if deleted:
+            monkeypatch.setattr(specs, "load", lambda *args: None)
+        raise RuntimeError("review stopped")
+
+    with patch.object(loop, "ask", side_effect=interrupted) as ask, patch.object(loop, "refused_cell") as discard:
+        looped(spec["id"])
+    assert ask.call_count == 1 and not discard.called and len(Reviewer.made) == 1
+    assert saved.exists() and not saved.with_name("handoff.md").exists()
+
+
+@pytest.mark.parametrize("case", ["transient", "twice", "format"])
+def test_transient_review_errors_preserve_the_cell_and_session(world, monkeypatch, case):
+    spec = pr_spec(world, "temporary-error", 7)
+    say, calls = Reviewer.say, []
+    Reviewer.replies = ["missing header"] if case == "format" else [allow]
+
+    def unstable(cell, text, halt=None):
+        calls.append(cell.id)
+        if (case == "format" and len(calls) == 1) or (case == "transient" and len(calls) == 2):
+            yield from say(cell, text, halt)
+        else:
+            yield Event("error", "timeout", {})
+
+    monkeypatch.setattr(Reviewer, "say", unstable)
+    result = looped(spec["id"])
+    assert len(calls) == 2 and calls[0] == calls[1]
+    folder = loop.folder("proj", 7)
+    assert not (folder / "handoff.md").exists()
+    if case == "transient":
+        assert result["state"] == "머지 가능"
+    else:
+        assert result["stopped"]["reason"] == loop.Why.EXTERNAL.value
+    if case == "format":
+        assert json.loads((folder / "session.json").read_bytes())["session_id"] == Reviewer.made[0].session_id

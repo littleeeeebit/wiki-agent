@@ -666,6 +666,23 @@ def start(body: Start) -> dict:
     return load(repo.name, run["id"])
 
 
+def _checked_previews(repo: Path, rid: str, run: dict, profile: dict, names: list[str]) -> None:
+    previews = run.get("previews") or {}
+    if profile != run.get("proposed") or run.get("preview_base") != run.get("base") or previews.get("fault"):
+        raise HTTPException(409, "현재 명령과 화면 목록으로 미리보기를 다시 찍어 주세요.")
+    cards = {s["name"]: s for s in previews.get("screens", [])}
+    for n, route in enumerate(profile["routes"], 1):
+        if route["name"] not in names:
+            continue
+        card = cards.get(route["name"], {})
+        for width in SEEN[:1] if route.get("size") else SEEN:
+            part = card.get("parts", {}).get(str(width), {})
+            image = folder_of(repo.name, rid) / "previews" / f"{n}-{width}.png"
+            if (card.get("fault") or part.get("fault") or not part.get("done")
+                    or part.get("picture") != str(image) or not image.is_file()):
+                raise HTTPException(409, f"‘{route['name']}’ 미리보기를 다시 검사하거나 선택에서 빼 주세요.")
+
+
 @router.put("/api/ui/runs/{rid}/profile")
 def confirm(rid: str, body: Profile) -> dict:
     """The person's profile, the proposal as they left it; the shots start from it."""
@@ -684,21 +701,7 @@ def confirm(rid: str, body: Profile) -> dict:
             raise HTTPException(400, f"한 번에 화면을 최대 {MAX_SELECTED_SCREENS}개까지 선택할 수 있습니다.")
         if not names or len(set(names)) != len(names) or not set(names) <= {r["name"] for r in profile["routes"]}:
             raise HTTPException(400, "고칠 화면을 하나 이상 골라라")
-        previews = run.get("previews") or {}
-        if (profile != run.get("proposed") or run.get("preview_base") != run.get("base")
-                or previews.get("fault")):
-            raise HTTPException(409, "현재 명령과 화면 목록으로 미리보기를 다시 찍어 주세요.")
-        cards = {s["name"]: s for s in previews.get("screens", [])}
-        for n, route in enumerate(profile["routes"], 1):
-            if route["name"] not in names:
-                continue
-            card = cards.get(route["name"], {})
-            for width in SEEN[:1] if route.get("size") else SEEN:
-                part = card.get("parts", {}).get(str(width), {})
-                image = folder_of(repo.name, rid) / "previews" / f"{n}-{width}.png"
-                if (card.get("fault") or part.get("fault") or not part.get("done")
-                        or part.get("picture") != str(image) or not image.is_file()):
-                    raise HTTPException(409, f"‘{route['name']}’ 미리보기를 다시 검사하거나 선택에서 빼 주세요.")
+        _checked_previews(repo, rid, run, profile, names)
         # The depth is asked after the diagnosis (`ui_candidates.deepened`), with the critic's verdict in view.
         run = update(repo.name, rid, profile=profile, phase="shoot", state="stopped", diagnosis=None,
                      candidates={"screens": names, "depth": "", "identity": "", "items": []})

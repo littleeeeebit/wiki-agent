@@ -104,3 +104,9 @@ def test_a_disposition_id_counts_only_when_this_round_gave_it_to_that_finding():
     assert [f["disposition"] for f in completed] == ["disagree", None]
     ambiguous = loop.vouched(said("[P1] a.py:1 — reworded", None), shared)
     assert all(f["disposition"] is None for f in loop.settled(shared, ambiguous))
+
+
+@pytest.mark.parametrize("body", ["", "[P2] a.py:1 — name"])
+def test_denial_needs_an_actionable_finding(body):
+    with pytest.raises(ValueError, match="P0"):
+        loop.parse(f"Round 1 · PR #12 · abcdef0\n{body}\n머지 불가 — blocked", 1, 12, "abcdef012345", set())
