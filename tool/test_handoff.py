@@ -130,15 +130,16 @@ def test_guidance_keeps_the_spec_and_resumes_the_implementer(task):
     assert spec["rev"] == 1 and spec["escalations"][0]["answer"]["kind"] == "guidance"
 
 
-def test_the_authors_turn_shows_in_the_implementers_turn():
+def test_the_authors_turn_shows_in_the_implementers_turn(tmp_path):
     """2026-12-03, owner P0: the screen showed only the handoff line while the author worked, so its steps and
     its answer go into the implementer's turn, under the implementer's session the screen follows."""
 
     class Chat:
         def __init__(self, *a, **k):
-            pass
+            self.roots = k.get("read_roots")
 
         def say(self, text, halt):
+            assert self.roots == (tmp_path,)
             yield SimpleNamespace(kind="tool", text="Read src/gemini.rs", meta={})
             # A command's output chunk: a secret split across chunks would pass the per-event mask, so none go.
             yield SimpleNamespace(kind="tool", text="sk-part", meta={"tool": "commandExecution", "item_id": "i1"})
@@ -154,7 +155,7 @@ def test_the_authors_turn_shows_in_the_implementers_turn():
 
     run = Run()
     with patch("main.agent_session.ChatSession", Chat):
-        final = handoff.ask(Path("."), {"model": "opus", "effort": "high"}, "system", "text", run)
+        final = handoff.ask(Path("."), {"model": "opus", "effort": "high"}, "system", "text", run, (tmp_path,))
     shown = [(e["kind"], e["text"], e["session_id"]) for e in run.events]
     # Its words go as `said`: a `progress` after the implementer's answer would empty it on the live screen.
     assert [k for k, _, _ in shown] == ["tool", "said", "said"] and {s for _, _, s in shown} == {"c"}

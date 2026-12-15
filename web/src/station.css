@@ -406,8 +406,9 @@ html[data-mobile-layout=landscape] [data-ui-shell=workspace] {
   .composer-controls {max-height:30vh;overflow:auto}
 }
 
+.composer > .attachment-status:has(> [role=status]:only-child:empty) {padding:0}
+
 /* Keep the draft and send target above a landscape software keyboard. */
 @media(max-height:260px) {
   [data-focus]:has(.composer > .send-row:focus-within) :is(.query-toolbar,.composer-controls) {display:none}
-  [data-focus] .composer > .attachment-status:has([role=status]:only-child:empty) {padding:0}
 }

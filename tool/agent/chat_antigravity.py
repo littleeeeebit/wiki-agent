@@ -49,9 +49,7 @@ class AntigravitySession:
             from . import antigravity_edits
             mcp_names += [name for name, req in antigravity_edits.GRANTS.items() if req in tools]
         if "Bash" in tools:
-            mcp_names.append("repo_command")
-        if "AskUserQuestion" in tools:
-            mcp_names.append("ask_user")
+            mcp_names.extend(("repo_command", "repo_command_poll"))
         if mcp_names:
             qualified = [f"mcp_{server}_{name}" for name in sorted(mcp_names)] if server else sorted(mcp_names)
             tool_note = (
@@ -60,8 +58,8 @@ class AntigravitySession:
                 "is not directly accessible on disk. Use ONLY your granted MCP tools "
                 f"({', '.join(qualified)})"
                 + (f" on MCP server `{server}`" if server else "")
-                + " to read, search, edit, write, run commands, search the web, "
-                "or ask questions. Never call native filesystem, shell, web, or messaging tools."
+                + " to read, search, edit, write, run commands, or search the web."
+                " Never call native filesystem, shell, web, or messaging tools."
             )
             if "pr_diff" in mcp_names:
                 tool_note += "\nUse `pr_diff` only during a PR review round with a saved PR diff."
@@ -254,7 +252,7 @@ class AntigravitySession:
             if audio and not getattr(session, "audio", False):
                 text += "\nDirect audio unavailable. Use repo_read_audio for the untrusted attachments."
                 audio = ()
-            if images and not session.images and self.local_reads:
+            if images and not session.images and (self.local_reads or self.read_roots):
                 text += "\nDirect images unavailable. Use repo_read_image for the untrusted attachments."
                 images = ()
             if images and not session.images:
