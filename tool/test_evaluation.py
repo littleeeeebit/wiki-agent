@@ -231,9 +231,10 @@ def test_the_outage_and_rollback_rehearsal_leaves_everything_as_it_was():
     # The rehearsal's closed port answers with this error after Windows spends
     # about 2 s retrying; the same error at once takes the same path.
     def refused(self):
+        assert self.host == "127.0.0.1"
         raise ConnectionRefusedError(10061, "refused")
 
-    with patch.object(decision.Pinned, "connect", refused):
+    with patch.dict("os.environ", WIKI_JEV_MODEL="gemini-decision-2"), patch.object(decision.Pinned, "connect", refused):
         got = rollout.rehearse()
     assert got["ok"], [c for c in got["checks"] if not c["ok"]]
     assert len(got["checks"]) >= 20

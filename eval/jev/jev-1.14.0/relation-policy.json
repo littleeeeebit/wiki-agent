@@ -1,0 +1,105 @@
+{
+ "schema": "jev-policy/1",
+ "model": "jev-1.14.0",
+ "prompt_version": "add8f96309a9b603",
+ "normalization_version": "original_english",
+ "dataset": {
+  "path": "eval/jev/relation.json",
+  "sha256": "a184e348d1f6197716efa4e825acef00093b4aafebc61f5297b85b9cbcb9bd6c",
+  "split": "calibration",
+  "cases": 12,
+  "claims": 49,
+  "answers": {
+   "path": "eval/jev/answers.json",
+   "sha256": "e31ca4121e64ccc41266c372bf75d89198862a9707dcddb6f590286f3cc44ae7",
+   "pairs": 46
+  },
+  "faithful": {
+   "path": "eval/jev/faithful.json",
+   "sha256": "0821a8709f8c4e35ca0c19e398b6625a68123536e9b86f477d721ef0dff0bea8",
+   "claims": 30
+  }
+ },
+ "rules": {
+  "relation": {
+   "confidence": 0.6,
+   "margin": 0.2
+  },
+  "answers": {
+   "confidence": 0.6,
+   "margin": 0.2
+  },
+  "faithful": {
+   "confidence": 0.6,
+   "margin": 0.2
+  }
+ },
+ "errors": {
+  "relation": {
+   "n": 49,
+   "supports": 20,
+   "fitted": true,
+   "cost": 0.2,
+   "counts": {
+    "false_acceptance": 0,
+    "false_rejection": 0,
+    "mislabelled": 1,
+    "right": 48
+   },
+   "provisional_cost": 0.2,
+   "provisional_counts": {
+    "false_acceptance": 0,
+    "false_rejection": 0,
+    "mislabelled": 1,
+    "right": 48
+   }
+  },
+  "answers": {
+   "n": 46,
+   "answers": 24,
+   "fitted": true,
+   "cost": 7.800000000000001,
+   "counts": {
+    "false_acceptance": 0,
+    "false_rejection": 6,
+    "mislabelled": 9,
+    "right": 31
+   },
+   "provisional_cost": 7.8,
+   "provisional_counts": {
+    "false_acceptance": 0,
+    "false_rejection": 6,
+    "mislabelled": 9,
+    "right": 31
+   }
+  },
+  "faithful": {
+   "n": 30,
+   "faithful": 13,
+   "fitted": true,
+   "cost": 4.2,
+   "counts": {
+    "false_acceptance": 0,
+    "false_rejection": 4,
+    "mislabelled": 1,
+    "right": 25
+   },
+   "provisional_cost": 4.2,
+   "provisional_counts": {
+    "false_acceptance": 0,
+    "false_rejection": 4,
+    "mislabelled": 1,
+    "right": 25
+   }
+  }
+ },
+ "costs": {
+  "requests": 22,
+  "median_ms": 173.5,
+  "input_tokens": 45065,
+  "output_tokens": 5616,
+  "elapsed_ms": 3876
+ },
+ "fitted_at": "2026-12-15T22:25:13+00:00",
+ "note": "Error rates on the relation calibration split only; not a calibration claim. False acceptance (an unsupported claim accepted as supported) and false rejection are counted apart. Stage 10 holds the held-out evaluation."
+}

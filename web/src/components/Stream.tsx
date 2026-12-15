@@ -211,7 +211,7 @@ function Checked({ v }: { v: Verification }) {
       ? [v.status === 'complete' ? '대화로 답함' : '대화로 일부 답함', '출처를 찾지 않았고, 대화에 있던 내용만 옮겼다']
       : v.host_checked
         ? [v.status === 'complete' ? '모델 확인' : v.status === 'partial' ? '모델 확인 · 부분 답' : CHECKED[v.status][0],
-          'Jev 가 확신하지 못한 부분은 답하는 모델이 근거와 대조했다 (Jev 검증 아님)']
+          '분류 모델이 확신하지 못한 부분은 답하는 모델이 근거와 대조했다 (분류 모델 검증 아님)']
         : CHECKED[v.status]
   const missing = v.status === 'complete' ? 0 : v.missing_requirements.length
   return (

@@ -20,8 +20,9 @@ import hashlib
 import json
 from pathlib import Path
 
+from common.paths import RESOURCES
 from . import choice
-from .policy import Policy, verdict
+from .policy import Policy, model_path, policy, verdict
 
 RELATIONS = ("supports", "contradicts", "insufficient")
 ARTIFACT = Path("eval") / "jev" / "relation-policy.json"
@@ -78,6 +79,10 @@ FAITHFUL_OPTIONS = {"faithful": "Every fact it states is given by its grounds, d
                     "contradicts": "It states something its grounds contradict, or works them out wrongly."}
 VERSION = hashlib.sha256(json.dumps([PROMPT, OPTIONS, ANSWER_PROMPT, ANSWER_OPTIONS, SET_PROMPT, SET_OPTIONS,
                                      FAITHFUL_PROMPT, FAITHFUL_OPTIONS], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def fitted_policy(model: str) -> Policy:
+    return policy(model, RESOURCES / model_path(model, ARTIFACT), prompt_version=VERSION)
 
 
 def state(question: str, passages: list[dict], claims: list[dict], requirements: list[dict] = (),

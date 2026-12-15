@@ -1474,12 +1474,16 @@ def test_a_live_run_s_committed_tape_replays_exactly():
     assert [t["to"] for t in again["transitions"]][-2:] == ["assess", "ready"]
 
 
-def test_the_committed_policy_is_fitted_for_the_model_and_prompts_in_use():
-    fitted = decision.policy(decision.MODEL, EVAL / "policy.json", prompt_version=knowledge.PROMPT_VERSION)
+@pytest.mark.parametrize("model", [MODEL, *decision.MODELS])
+def test_the_committed_policy_only_fits_its_calibrated_model_and_prompts(model):
+    fitted = decision.policy(model, prompt_version=knowledge.PROMPT_VERSION, kind_versions=knowledge.KIND_VERSIONS)
+    if model in decision.MODELS:
+        assert fitted.source == f"eval/jev/{model}/policy.json"
+        assert decision.policy(model, EVAL / "policy.json").problem == "artifact_for_another_model"
     assert fitted.version.startswith("fitted-"), f"refit with tool/eval/policy.py --collect: {fitted.problem}"
     assert set(fitted.fitted) == {"route", "source", "useful", "coverage", "conflict", "redirect", "repair"}
     assert fitted.provenance["dataset"]["split"] == "calibration"
-    other = decision.policy(decision.MODEL, EVAL / "policy.json", prompt_version="another")
+    other = decision.policy(model, prompt_version="another")
     assert other.problem == "artifact_for_other_prompts" and other.fitted == ()
 
 

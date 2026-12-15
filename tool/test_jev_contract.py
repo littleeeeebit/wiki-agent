@@ -164,7 +164,7 @@ def test_an_external_repair_keeps_each_grading_request_sent_even_when_the_fetch_
     monkeypatch.setattr(providers, "arxiv", lambda query=None, ids=None, n=5, seconds=0: [paper])
     sent = []
 
-    def send(key, body, seconds, cancel, dispatched):
+    def send(key, body, seconds, cancel, dispatched, gemini=False):
         # Jev answers the grading with tokens spent and nothing usable: sent, billed, failed.
         sent.append(body)
         dispatched()
@@ -264,7 +264,7 @@ def test_a_jev_request_is_sent_only_once_the_transport_wrote_it(monkeypatch):
 
 
 def test_a_failed_jev_decision_is_a_call_with_its_tokens_only_when_it_went_out(monkeypatch):
-    def send(key, body, seconds, cancel, dispatched):
+    def send(key, body, seconds, cancel, dispatched, gemini=False):
         dispatched()
         return {"model": "jev-x", "usage": {"input_tokens": 20, "output_tokens": 2}, "answers": {}}
 
@@ -284,7 +284,7 @@ def test_a_failed_jev_decision_is_a_call_with_its_tokens_only_when_it_went_out(m
 
 
 def test_malformed_usage_is_no_count_and_never_stops_retrieval(monkeypatch):
-    def send(key, body, seconds, cancel, dispatched):
+    def send(key, body, seconds, cancel, dispatched, gemini=False):
         dispatched()
         return {"model": "jev-x", "usage": "not-an-object", "answers": {}}
 
@@ -436,6 +436,22 @@ def test_default_policy_reads_resources_while_explicit_policy_keeps_its_override
     assert default.source == "eval/jev/policy.json"
     explicit = decision.policy(MODEL, data / module.ARTIFACT, knowledge.PROMPT_VERSION)
     assert explicit.fitted == ("route",) and explicit.rules["route"]["yes"] == 0.7
+
+
+@pytest.mark.parametrize("model, source_no, faithful", [
+    ("jev-1.14.0", 0.35, 0.6), ("gemini-decision-2", 0.4, 0.8),
+])
+def test_model_switch_loads_both_calibrations(model, source_no, faithful):
+    cfg = decision.Config("active", model, "file")
+    retrieval = decision.policy(model, prompt_version=knowledge.PROMPT_VERSION)
+    claims = decision.claims.fitted_policy(model)
+    assert retrieval.rules["source"]["no"] == source_no
+    assert claims.rules["faithful"]["confidence"] == faithful
+    assert set(claims.fitted) == {"relation", "answers", "faithful"}
+    assert all(not error["counts"]["false_acceptance"] for error in claims.provenance["errors"].values())
+    policies = knowledge.manifest(cfg)["policies"]
+    assert policies["retrieval"]["version"] == retrieval.version
+    assert policies["claims"]["version"] == claims.version
 
 
 def test_coverage_names_every_owner_and_what_is_still_provisional():

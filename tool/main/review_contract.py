@@ -622,13 +622,13 @@ def shadow_questions(state: dict) -> tuple[dict, str]:
     return qs, "review-contract-shadow-3:" + verification.sha({"rubric": SHADOW, "questions": qs})[:16]
 
 
-def fit_body(state: dict) -> dict | None:
+def fit_body(state: dict, model: str = "m" * 64) -> dict | None:
     """`state` fitted in place until it and its own questions fit Jev's request body in UTF-8 bytes;
     `None` when they cannot. The questions shrink with the grounds, so each cut is measured again:
     24,000 characters alone sent nothing for a task with fifteen registered flows (`state_too_large`)."""
     while True:
         qs = {k: q["question"] for k, q in shadow_questions(state)[0].items()}
-        over = len(decision.wire("m" * 64, state, qs)) - decision.MAX_BODY
+        over = len(decision.wire(model, state, qs)) - decision.MAX_BODY
         chars = len(json.dumps(state, ensure_ascii=False))
         if over <= 0 and chars <= CONTEXT_CHARS:
             return state
@@ -709,7 +709,7 @@ def shadow(spec: dict, paths: list[str] | None, contract: dict, halt, *, budget=
         # Normalization changes prose, never which original ground an answer names.
         for original, normalized in zip(grounds, state_en["grounds"]):
             normalized["id"] = original["id"]
-        if fit_body(state_en) is None:   # English can run longer than the Korean it came from
+        if fit_body(state_en, cfg.model) is None:   # English can run longer than the Korean it came from
             raise ValueError("normalized_context_too_large")
         kept = {g["id"] for g in state_en["grounds"]}
         out.update(context_refs=[r for r in out["context_refs"] if r in kept],

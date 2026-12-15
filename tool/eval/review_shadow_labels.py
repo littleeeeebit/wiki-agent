@@ -59,7 +59,7 @@ def records() -> list[tuple[str, str, dict]]:
 def shown(request: dict) -> dict:
     """The state as the current shadow question would send it."""
     state = copy.deepcopy(request["state_en"])
-    if contract.fit_body(state) is None:
+    if contract.fit_body(state, request["model"]) is None:
         raise ValueError("state does not fit the shadow request body")
     return state
 

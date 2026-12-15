@@ -45,7 +45,7 @@ def sample(case: dict, cfg=None, rebuild: bool = False) -> dict:
     result, trace = record["result"], []
     if cfg is not None:
         state = copy.deepcopy(req["state_en"])
-        if rebuild and contract.fit_body(state) is None:
+        if rebuild and contract.fit_body(state, cfg.model) is None:
             raise ValueError("frozen state does not fit the current request body")
         qs, version = contract.shadow_questions(state)
         stale = qs != req["questions"] or version != req["prompt_version"] or req["policy_version"] != contract.POLICY.version

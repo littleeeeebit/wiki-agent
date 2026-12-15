@@ -322,6 +322,7 @@ DOCUMENTED = (
     'python tool/eval/compare.py raw/eval/jev/fixed-heldout --experiment fixed',
     'python tool/eval/dataset.py --calibration',
     'python tool/eval/dataset.py --check',
+    'python tool/eval/policy.py',
     'python tool/eval/policy.py --collect',
     'python tool/eval/policy.py --laya <result zip>...',
     'python tool/eval/report.py raw/eval/jev/compare-heldout raw/eval/jev/fixed-heldout raw/eval/jev/actions-heldout --out raw/eval/jev/report-heldout.json',

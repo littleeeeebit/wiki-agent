@@ -7,7 +7,7 @@ answer into `yes`, `no` or `uncertain`; what each means is the caller's
 
 The thresholds start as the prototype's 0.2/0.8, labelled provisional: they
 were never fitted on this wiki. `tool/eval/policy.py` fits them on a labelled
-calibration split and writes `eval/jev/policy.json`; a kind that file holds
+calibration split and writes `eval/jev/<model>/policy.json`; a kind that file holds
 for the model in use replaces the provisional one, and says it was fitted.
 Fitted is a measured error rate on that split, not a claim that the model is
 calibrated here — stage 10 holds the held-out evaluation.
@@ -22,6 +22,9 @@ from pathlib import Path
 
 from common.paths import RESOURCES
 
+MODEL = "jev-1.14.0"
+GEMINI = "gemini-decision-2"
+MODELS = (MODEL, GEMINI)
 PROVISIONAL_VERSION = "provisional-1"
 ARTIFACT = Path("eval") / "jev" / "policy.json"
 
@@ -80,6 +83,11 @@ def provisional() -> Policy:
     return Policy(PROVISIONAL_VERSION, {k: dict(v) for k, v in PROVISIONAL.items()})
 
 
+def model_path(model: str, path: Path) -> Path:
+    """Only supported IDs may form paths. Historical scores keep their original location."""
+    return path.parent / model / path.name if model in MODELS else path
+
+
 def policy(model: str, path: Path | None = None, prompt_version: str | None = None,
            kind_versions: dict[str, str] | None = None) -> Policy:
     """The policy for `model` asked with `prompt_version`: fitted kinds from
@@ -92,7 +100,7 @@ def policy(model: str, path: Path | None = None, prompt_version: str | None = No
     to its own prompt digest: its rule counts as fitted only when the
     artifact's `kind_versions` names the same digest (reliability PR 4)."""
 
-    path = path or RESOURCES / ARTIFACT
+    path = path or RESOURCES / model_path(model, ARTIFACT)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:

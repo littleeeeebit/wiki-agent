@@ -191,7 +191,7 @@ PROMPTS = {
 PROMPT_VERSION = hashlib.sha256(json.dumps(PROMPTS, sort_keys=True).encode()).hexdigest()[:16]
 # Asked beside the route when code split the query into several parts: a line
 # pasted for the assistant to work on is not a requirement evidence must meet.
-# Kept out of PROMPTS, whose digest the fitted `eval/jev/policy.json` is bound
+# Kept out of PROMPTS, whose digest the fitted `eval/jev/<model>/policy.json` is bound
 # to: its text is in every question and so in every cache key, and its
 # thresholds stay provisional until it is fitted. A question someone else asked,
 # quoted, is material too (v7 M1): the host read it as a request beside the
@@ -352,7 +352,7 @@ def manifest(cfg: decision.Config) -> dict:
     policy's fitted and provisional decision kinds for `cfg`'s model."""
 
     retrieval_ = decision.policy(cfg.model, prompt_version=PROMPT_VERSION, kind_versions=KIND_VERSIONS)
-    claims = decision.policy(cfg.model, HUB / decision.claims.ARTIFACT, prompt_version=decision.claims.VERSION)
+    claims = decision.claims.fitted_policy(cfg.model)
     return {"schema_version": MANIFEST, **behavior(), "model": cfg.model,
             "policies": {"retrieval": fitted(retrieval_, ("route", "source", "useful", "conflict", "redirect",
                                                           "coverage", "repair", "ask", "analysis", "progress")),
@@ -1468,7 +1468,7 @@ class Grounding:
         self.said = said
         self.cancel = cancel or threading.Event()
         self.evaluate = evaluate or functools.partial(decision.evaluate, cfg)
-        self.pol = decision.policy(cfg.model, HUB / decision.claims.ARTIFACT, prompt_version=decision.claims.VERSION)
+        self.pol = decision.claims.fitted_policy(cfg.model)
         spent = (dossier.get("budget") or {})
         limits, used = spent.get("limits") or {}, spent.get("used") or {}
         self.calls = limits.get("calls", RESERVE) - used.get("calls", 0) if limits else RESERVE

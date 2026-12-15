@@ -578,7 +578,7 @@ def jev_status() -> dict:
     from . import decisions  # `decisions` imports this module
 
     cfg = decision.config(current_repo() if claimed.get() is not None else None)
-    return {**cfg.status(), "agent_decisions": decisions.coverage(cfg)}
+    return {**cfg.status(), "models": decision.MODELS, "agent_decisions": decisions.coverage(cfg)}
 
 
 @router.post("/api/jev/probe")
@@ -590,6 +590,7 @@ def jev_probe() -> dict:
 
 
 class JevSettings(BaseModel):
+    model: str | None = None
     mode: str | None = None          # none: `.env` decides
     disabled_sources: list[str] = []
     limits: dict = {}
@@ -604,7 +605,7 @@ def jev_settings(body: JevSettings) -> dict:
     what it started with. The key is not among them."""
 
     try:
-        decision.save(body.model_dump(exclude={"active_projects"} if body.active_projects is None else set()))
+        decision.save(body.model_dump(exclude_none=True))
     except ValueError as exc:
         raise HTTPException(400, f"설정을 저장하지 않았다 — {exc}") from exc
     return jev_status()
