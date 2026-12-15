@@ -168,8 +168,9 @@ def test_package_budget_counts_builds_and_keeps_the_quiet_limit(tmp_path, monkey
 
 def test_package_template_and_notes_contract(monkeypatch):
     cfg = {"notes_template": "template.md", "notes_marker": "<!-- approved -->", "features_max_chars": 5}
-    template = "<!-- approved -->\r\nv{{VERSION}}\n## Features\r\n{{FEATURES}}\r\n"
-    monkeypatch.setattr(release, "git", lambda repo, op, *args: {"ls-tree": "", "show": template, "log": "a\tbcd"}[op])
+    template = "\ufeff<!-- approved -->\r\nv{{VERSION}}\r## Features\r\n{{FEATURES}}\r\n"
+    git = {"ls-tree": "100644 blob abc\ttemplate.md\0", "show": template, "log": "a\tbcd"}
+    monkeypatch.setattr(release, "git", lambda repo, op, *args: git[op])
     draft = release_package.drafts(None, SHA, OTHER, ["1.0.0"], cfg)["1.0.0"]
     assert draft == "<!-- approved -->\nv1.0.0\n## Features\n- abc\n"
     release_package.validate_notes(draft, cfg)
@@ -188,9 +189,18 @@ def test_package_features_count_single_hash_lines_until_next_level_two_heading()
 
 
 def test_package_committed_draft_normalizes_mixed_line_endings(monkeypatch):
-    git = {"ls-tree": "docs/releases/1.0.0.md\n", "show": "## Features\r\nfirst\nsecond\r\n"}
+    git = {"ls-tree": "100755 blob abc\tdocs/releases/1.0.0.md\0", "show": "\ufeff## Features\r\nfirst\rsecond\r\n"}
     monkeypatch.setattr(release, "git", lambda repo, op, *args: git[op])
     assert release_package.drafts(None, SHA, OTHER, ["1.0.0"], {}) == {"1.0.0": "## Features\nfirst\nsecond\n"}
+
+
+@pytest.mark.parametrize("mode", ["120000 blob", "040000 tree", "160000 commit"])
+def test_package_notes_skip_nonfiles_and_refuse_nonfile_templates(monkeypatch, mode):
+    git = {"ls-tree": f"{mode} abc\tdocs/releases/1.0.0.md\0", "log": "fallback"}
+    monkeypatch.setattr(release, "git", lambda repo, op, *args: git[op])
+    assert "- fallback" in release_package.drafts(None, SHA, OTHER, ["1.0.0"], {})["1.0.0"]
+    with pytest.raises(ValueError, match="notes_template"):
+        release_package.drafts(None, SHA, OTHER, ["1.0.0"], {"notes_template": "docs/releases/1.0.0.md"})
 
 
 @pytest.mark.parametrize("platform", ["both", "windows", "android"])
@@ -204,9 +214,9 @@ def test_approval_uses_the_same_files_and_never_rebuilds_or_replaces_keys(deskto
     if not committed:
         fake.add("v0.1.0", target=OTHER)
     chosen = "0.1.0" if committed else "0.1.1"
-    git = {"rev-parse": SHA, "status": ""}
+    git = {"rev-parse": SHA, "status": "", "ls-tree": ""}
     if committed:
-        git.update({"ls-tree": "docs/releases/0.1.0.md\n", "show": notes})
+        git.update({"ls-tree": "100644 blob abc\tdocs/releases/0.1.0.md\0", "show": notes})
     monkeypatch.setattr(release, "git", lambda repo, op, *args: git[op])
 
     def package(src, repo, cfg, kit, version, selected, halt, injected):
@@ -234,7 +244,7 @@ def test_approval_uses_the_same_files_and_never_rebuilds_or_replaces_keys(deskto
     with pytest.raises(ValueError, match="승인"):
         rp.publish(repo, "0.1.0", None)
     stages = []
-    options = {} if committed else {"bump": "patch", "notes": notes.replace("\n", "\r\n")}
+    options = {} if committed else {"bump": "patch", "notes": "\ufeff" + notes.replace("\n", "\r")}
     if not committed:
         for invalid in ("no marker", notes + "x" * 31):
             with pytest.raises(ValueError, match="릴리스|Features"):

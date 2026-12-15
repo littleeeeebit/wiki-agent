@@ -555,7 +555,7 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
       {card?.package && next && card.remote && card.sha && !card.error && (
         <PackageRelease key={noteKey} version={next} bump={choice} candidate={card.candidate}
           notes={edits[noteKey] ?? card.notes_by_version?.[next] ?? card.notes_draft ?? ''}
-          setNotes={(notes) => setEdits({ ...edits, [noteKey]: notes })}
+          setNotes={(notes) => setEdits((cur) => ({ ...cur, [noteKey]: notes }))}
           platform={target?.sha === card.sha && target.remote === card.remote ? target.platform : card.candidate?.platform ?? 'both'}
           setPlatform={(platform) => setTarget({ sha: card.sha!, remote: card.remote!, platform })}
           remote={card.remote} sha={card.sha} name={name} disabled={!!card.setup_task || busy !== null || stale || publishing || shown?.state === 'running'} send={send} />

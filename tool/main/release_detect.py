@@ -1,10 +1,13 @@
 """Read the same release inputs from a checkout or a pinned Git tree without running project code."""
 
 import json
+import os
 import posixpath
 import re
 import tomllib
 from pathlib import Path, PureWindowsPath
+
+from common import is_junction
 
 from . import release
 
@@ -22,12 +25,12 @@ NEEDS_SETUP = ("unconfigured_detectable", "partial_drift")
 def _notes_contract(text):
     hints = {}
     marker = re.search(r"""["'](<!--[^\r\n]*?-->)["']""", text)
-    if marker and re.search(r"## Features|approved|\bnotes\b|\bupdates\b", text, re.I):
+    if marker and re.search(r"## Features|approved|marker|\b(?:contains|lines)\s*\(", text, re.I):
         hints["notes_marker"] = marker[1]
     if "## Features" in text:
-        limit = re.search(r"(?:count\(\)|\.length)\s*(?:<=|>|-le|-gt)\s*(\d+)\b", text, re.I)
+        limit = re.search(r"\b(?:max_?features|features_?max)\w*\s*(?::\s*\w+)?\s*=\s*([1-9]\d*)\b", text, re.I)
         if not limit:
-            limit = re.search(r"\b(?:max_?features|features_?max)\w*\s*(?::\s*\w+)?\s*=\s*(\d+)\b", text, re.I)
+            limit = re.search(r"(?:count\(\)|\.length)\s*(?:<=|>|-le|-gt)\s*([1-9]\d*)\b", text, re.I)
         if limit:
             hints["features_max_chars"] = int(limit[1])
     return hints
@@ -44,12 +47,33 @@ def _package_script(text):
 
 
 def _version_guard(script):
-    source = r"\$(?:\w+\.)*\w*version\b"
+    source = r"\$(?:(?:package|pkg|config|cargo|tauri|source|committed)\.?)?version\b"
     injected = r"\$env:RELEASE_VERSION\b"
     for left, right in ((source, injected), (injected, source)):
         if re.search(rf"{left}\s*-c?ne\s*{right}|-not\s*\(\s*{left}\s*-c?eq\s*{right}\s*\)", script, re.I):
             return True
     return False
+
+
+def _local(repo, path):
+    node = repo
+    for part in path.relative_to(repo).parts:
+        node = node / part
+        if node.is_symlink() or is_junction(node):
+            return False
+    return path.resolve().is_relative_to(repo.resolve())
+
+
+def _local_rust(repo, root):
+    if not _local(repo, root):
+        return
+    for folder, dirs, files in os.walk(root):
+        base = Path(folder)
+        dirs[:] = [d for d in dirs if d != "tests" and _local(repo, base / d)]
+        for file in files:
+            name = (base / file).relative_to(repo).as_posix()
+            if file.endswith(".rs") and _regular(repo, None, name):
+                yield name
 
 
 def _rust_files(repo, sha):
@@ -64,22 +88,44 @@ def _rust_files(repo, sha):
             if hits.returncode in (0, 1):
                 files.intersection_update(line.partition(":")[2] for line in hits.stdout.split("\0"))
     else:
-        if (repo / root).is_symlink() or (repo / "src-tauri").is_symlink():
-            return []
-        files = (p.relative_to(repo).as_posix() for p in (repo / root).rglob("*.rs")
-                 if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(repo.resolve()))
+        files = _local_rust(repo, repo / root)
     return sorted(f for f in files if f.endswith(".rs") and not f.endswith(("_tests.rs", "_test.rs"))
                   and "/tests/" not in f)
+
+
+def _production(text):
+    """Skip debug/test statements and balanced items, ignoring braces in strings and comments."""
+    cfg = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:test|debug_assertions)\s*\)\s*\]")
+    tokens = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/|[{};]', re.S)
+    parts, start = [], 0
+    while match := cfg.search(text, start):
+        parts.append(text[start:match.start()])
+        depth = 0
+        for token in tokens.finditer(text, match.end()):
+            value = token[0]
+            if value == "{":
+                depth += 1
+            elif value == "}":
+                depth -= 1
+            if depth == 0 and value in ("}", ";"):
+                start = token.end()
+                break
+        else:
+            start = match.end()
+            break
+    return "".join(parts) + text[start:]
 
 
 def _runtime_drift(name, text, build):
     if not name.endswith("/updates.rs") and not re.search(r"installed_version|releases", text):
         return False
     cargo = r'\benv!\s*\(\s*"CARGO_PKG_VERSION"\s*\)'
-    if not re.search(cargo, text) or re.search(r'option_env!\s*\(\s*"RELEASE_VERSION"\s*\)', text):
+    if not re.search(cargo, text):
         return False
-    production = r'(?:#\[cfg\(not\(debug_assertions\)\)\]|\binstalled_version\b)[^;]*?' + cargo
-    return "RELEASE_VERSION" not in build or "rustc-env=" not in build or bool(re.search(production, text))
+    production = _production(text)
+    if re.search(r'option_env!\s*\(\s*"RELEASE_VERSION"\s*\)', production):
+        return False
+    return "RELEASE_VERSION" not in build or "rustc-env=" not in build or bool(re.search(cargo, production))
 
 
 def _package_drift(read, package, draft, rust, strict):
@@ -123,13 +169,14 @@ def _managed_drift(result, cfg, kinds, bundle):
 
 def _regular(repo, sha, name):
     file = PureWindowsPath(name)
-    if file.anchor or ".." in file.parts or ":" in name:
+    if not file.name or file.anchor or ".." in file.parts or ":" in name:
         return False
+    name = file.as_posix()
     if sha:
         row = release.git(repo, "ls-tree", sha, "--", ":(literal)" + name)
         return row.startswith(("100644 ", "100755 "))
     local = repo / name
-    return not local.is_symlink() and local.is_file() and local.resolve().is_relative_to(repo.resolve())
+    return _local(repo, local) and local.is_file()
 
 
 def detect(repo: Path, sha: str | None = None, *, strict_package: bool = False) -> dict:
@@ -137,7 +184,7 @@ def detect(repo: Path, sha: str | None = None, *, strict_package: bool = False) 
         rows = release.git(repo, "ls-tree", "-r", "-z", sha, "--", *FILES).split("\0")
         names = {row.split("\t", 1)[1] for row in rows if row.startswith(("100644 ", "100755 "))}
     else:
-        names = {f for f in FILES if (repo / f).is_file() and not (repo / f).is_symlink()}
+        names = {f for f in FILES if _regular(repo, None, f)}
 
     def read(name):
         if name not in names:

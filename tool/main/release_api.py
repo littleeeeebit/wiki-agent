@@ -121,15 +121,15 @@ def card(repo: Path) -> dict:
     info.update(versions=versions, refused=refused)
     if "package" in cfg:
         base = since or (prior and prior["tag_name"])
-        drafts = release_package.drafts(repo, sha, base, versions.values(), cfg["package"])
+        try:
+            drafts = release_package.drafts(repo, sha, base, versions.values(), cfg["package"])
+        except ValueError:
+            if detection["status"] == "partial_drift":
+                return {**info, "unconfigured": True}
+            raise
         info.update(package=True, notes_draft=next(iter(drafts.values()), ""), notes_by_version=drafts)
-        last = attempts[-1] if attempts else {}
-        if (last.get("state") == "prepared" and last["sha"] == sha and last["repo"] == str(repo)
-                and last["version"] in versions.values() and not release_package.unavailable(last["version"], prior, taken)):
-            info["candidate"] = {"id": last["id"], "version": last["version"],
-                                 "platform": last["platform"], "notes": last["notes"],
-                                 "folder": str(release.place(repo, last["id"])),
-                                 "files": [{k: m[k] for k in ("name", "size", "sha256")} for m in last["manifest"]]}
+        if attempts:
+            _candidate(info, attempts[-1], repo, prior, taken)
         return info
     return {**info, "kinds": [k for k in release.KINDS if k in cfg],
             "first_apk": "android" in cfg and release_publish.latest(listed, release_publish.APK) is None}
@@ -145,6 +145,15 @@ def public(text: str | None) -> str | None:
     text = re.sub(r"(?i)\b(basic|bearer|token)\s+[A-Za-z0-9+/=._-]{6,}", r"\1 [redacted]", text)
     return re.sub(r"(?i)((?:^|[^\w.-])[\w.-]*(?:token|jwt|sig|signature|secret|password|key|credential|auth)[\w.-]*=)[^&\s]+",
                   r"\1[redacted]", text)
+
+
+def _candidate(info, last, repo, prior, taken):
+    if (last.get("state") == "prepared" and last["sha"] == info["sha"] and last["repo"] == str(repo)
+            and last["version"] in info["versions"].values() and not release_package.unavailable(last["version"], prior, taken)):
+        info["candidate"] = {"id": last["id"], "version": last["version"],
+                             "platform": last["platform"], "notes": last["notes"],
+                             "folder": str(release.place(repo, last["id"])),
+                             "files": [{k: m[k] for k in ("name", "size", "sha256")} for m in last["manifest"]]}
 
 
 def public_task(task):
@@ -413,15 +422,21 @@ def prepare(name: str, version: str, remote: str, sha: str, platform: str, bump:
         raise HTTPException(400, "배포 대상을 선택하세요.")
     if task := release_setup.active(name):
         return {"setup_task": public_task(task), "handoff": "release-setup", "press": pressed(name)}
-    if re.fullmatch(r"[0-9a-f]{40}", sha):
-        try:
-            status = release_detect.detect(repo, sha)["status"]
-        except ValueError:
-            status = None  # A missing local tree still goes through prepare's remote pin check.
-        if status in release_detect.NEEDS_SETUP:
-            if release.remote(repo) != remote:
-                raise HTTPException(409, "저장소가 바뀌었습니다. 카드를 다시 열어 주세요.")
-            return {**configure(name, sha), "handoff": "release-setup", "press": pressed(name)}
+    try:
+        if release.remote(repo) != remote:
+            raise ValueError("저장소가 바뀌었습니다. 카드를 다시 열어 주세요.")
+        if re.fullmatch(r"[0-9a-f]{40}", sha):
+            try:
+                status = release_detect.detect(repo, sha)["status"]
+            except ValueError as exc:
+                if not str(exc).startswith("git ls-tree") or not release.ran(
+                        ["git", "cat-file", "-e", sha], 120, cwd=repo).returncode:
+                    raise
+                status = None  # Recheck after prepare fetches and pins the missing commit.
+            if status in release_detect.NEEDS_SETUP:
+                return {**configure(name, sha), "handoff": "release-setup", "press": pressed(name)}
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, public(str(exc))) from exc
 
     def progress(stage: str):
         with _lock:

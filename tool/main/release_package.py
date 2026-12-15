@@ -16,7 +16,7 @@ from pathlib import Path
 import android_owned
 
 from . import github_release as gh
-from . import release, release_desktop, release_publish as publish, specs
+from . import release, release_desktop, release_detect, release_publish as publish, specs
 
 PLATFORMS = {"windows": ("desktop",), "android": ("android",), "both": ("android", "desktop")}
 
@@ -31,22 +31,29 @@ def unavailable(version: str, prior: dict | None, tags: list[str]) -> str:
 CONTROLS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 
 
+def _normalize_notes(text):
+    return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def drafts(repo, sha, since, versions, cfg):
     paths = {v: f"docs/releases/{v}.md" for v in versions}
     if not paths:
         return {}
-    tracked = release.git(repo, "ls-tree", "--name-only", sha, "--", *paths.values()).splitlines()
+    rows = release.git(repo, "ls-tree", "-z", sha, "--", *paths.values()).split("\0")
+    tracked = {row.partition("\t")[2] for row in rows if row.startswith(("100644 ", "100755 "))}
+    source = cfg.get("notes_template")
+    if source and not release_detect._regular(repo, sha, source):
+        raise ValueError("notes_template 경로에 일반 파일이 필요합니다.")
     result = {}
     template = None
     for version, path in paths.items():
-        if path in tracked and (notes := release.git(repo, "show", f"{sha}:{path}")).strip():
-            result[version] = notes.replace("\r\n", "\n")
+        if path in tracked and (notes := _normalize_notes(release.git(repo, "show", f"{sha}:{path}"))).strip():
+            result[version] = notes
             continue
         if template is None:
             features = CONTROLS.sub("", publish.notes(repo, sha, since, False))[:cfg.get("features_max_chars")]
             marker = cfg["notes_marker"] + "\n\n" if "notes_marker" in cfg else ""
-            template = (release.git(repo, "show", f"{sha}:{cfg['notes_template']}").replace("\r\n", "\n")
-                        if "notes_template" in cfg
+            template = (_normalize_notes(release.git(repo, "show", f"{sha}:{source}")) if source
                         else marker + "## Features\n\n{{FEATURES}}\n")
         result[version] = template.replace("{{VERSION}}", version).replace("{{FEATURES}}", features)
     return result
@@ -123,6 +130,8 @@ def prepare(repo: Path, remote: str, sha: str, version: str, platform: str, halt
     progress("checking")
     if platform not in PLATFORMS or release.remote(repo) != remote or release.pin(repo) != sha:
         raise ValueError("저장소, main 또는 배포 대상이 바뀌었습니다. 카드를 다시 열어 주세요.")
+    if release_detect.detect(repo, sha)["status"] in release_detect.NEEDS_SETUP:
+        raise ValueError("배포 설정 정비가 필요합니다. 카드를 다시 열어 정비 PR을 먼저 진행하세요.")
     cfg = release.settings(repo, sha)
     if "package" not in cfg:
         raise ValueError("프로젝트 패키지 설정과 버전을 다시 확인하세요.")
@@ -138,7 +147,7 @@ def prepare(repo: Path, remote: str, sha: str, version: str, platform: str, halt
     if notes is None:
         since = prior and (gh.tag(slug, prior["tag_name"]) or prior["tag_name"])
         notes = drafts(repo, sha, since, [version], cfg["package"])[version]
-    notes = notes.replace("\r\n", "\n")
+    notes = _normalize_notes(notes)
     validate_notes(notes, cfg["package"])
     kit = release.tools({"android": cfg["package"]}) if "android" in kinds else {}
     attempt = secrets.token_hex(12)

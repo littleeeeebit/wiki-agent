@@ -118,7 +118,9 @@ def package_script(command, mode):
 
 
 def declared(path, head, survey):
-    info = release_detect.detect(path, head, strict_package=True)
+    info = release_detect.detect(path, head, strict_package=not survey)
+    if survey and info["mode"] == "package":
+        return {}, "", {}
     if info["status"] in release_detect.NEEDS_SETUP:
         raise ValueError("배포 설정이 누락되었거나 일치하지 않습니다 — " + info["summary"])
     try:
@@ -134,10 +136,14 @@ def declared(path, head, survey):
     regular(path, head, package_script(cfg["package"]["build"], info["mode"]))
     if template := cfg["package"].get("notes_template"):
         regular(path, head, template)
+        if "{{FEATURES}}" not in release.git(path, "show", f"{head}:{template}"):
+            raise ValueError("notes_template 파일에 {{FEATURES}}를 포함하세요.")
     return {}, first, {}
 
 
 def survey_needs_build(path, first, head):
+    if release_detect.detect(path, head)["mode"] == "package":
+        return False
     if not first or release_detect.detect(path, first)["status"] in release_detect.NEEDS_SETUP:
         return True
 

@@ -859,6 +859,55 @@ def test_prepare_hands_drift_to_setup_once_and_preview_is_read_only(project, mon
         assert result["press"]["state"] == "none" and len(tasks) == 1
 
 
+def test_missing_notes_template_keeps_sync_and_active_task(project, monkeypatch):
+    client, *_ = project
+    task = {"id": "release-setup", "state": "작업 중"}
+    monkeypatch.setattr(release_api.release_setup, "active", lambda name: task)
+    monkeypatch.setattr(release_api.release_detect, "detect", lambda *_: {"status": "partial_drift"})
+    monkeypatch.setattr(release, "settings", lambda *_: {"version_source": "package.json",
+                                                        "package": {"notes_template": "missing.md"}})
+    card = client.get("/api/release/app").json()
+    assert card["unconfigured"] and card["detection"]["status"] == "partial_drift"
+    assert card["sha"] and card["setup_task"]["id"] == task["id"] and "error" not in card
+
+
+@pytest.mark.parametrize("error", [ValueError, OSError, subprocess.SubprocessError])
+@pytest.mark.parametrize("target", ["remote", "detect"])
+def test_prepare_setup_errors_are_conflicts(project, monkeypatch, target, error):
+    client, *_ = project
+
+    def fail(*args):
+        raise error("unavailable")
+
+    monkeypatch.setattr(release if target == "remote" else release_api.release_detect, target, fail)
+    result = client.post("/api/release/app/prepare", params={**SEEN, "version": "0.1.0", "platform": "both"})
+    assert result.status_code == 409 and result.json()["detail"] == "unavailable"
+
+
+def test_missing_local_tree_rechecks_drift_after_pin(project, monkeypatch):
+    client, *_ = project
+    detect = release_api.release_detect
+    original = detect.detect
+    pinned = []
+
+    def inspect(repo, sha):
+        if not pinned:
+            return original(repo, sha)
+        assert sha == SEEN["sha"]
+        return {"status": "partial_drift"}
+
+    monkeypatch.setattr(detect, "detect", inspect)
+    monkeypatch.setattr(release, "pin", lambda *_: pinned.append(True) or SEEN["sha"])
+    monkeypatch.setattr(release_api.release_package, "_build", lambda *_: pytest.fail("ran legacy packager"))
+    result = client.post("/api/release/app/prepare", params={**SEEN, "version": "0.1.0", "platform": "both"})
+    assert result.status_code == 200
+    worker = release_api._presses["app"].get("thread")
+    if worker:
+        worker.join(10)
+    assert pinned and "정비 PR" in release_api.pressed("app")["error"]
+    assert not rp.ledger(SEEN["remote"])["attempts"]
+
+
 def test_partial_drift_keeps_setup_available_when_settings_fail(project, monkeypatch):
     client, *_ = project
     info = {"status": "partial_drift", "missing_kinds": ["desktop"]}

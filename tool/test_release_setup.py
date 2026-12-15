@@ -98,11 +98,63 @@ def test_package_contract_never_runs_script(app):
     assert detect.detect(app)["status"] == "partial_drift"
     with pytest.raises(ValueError, match="경로"):
         release_setup.declared(app, save(app), False)
+    put(app, "docs/template.md", "## Features\n{{VERSION}}")
+    with pytest.raises(ValueError, match="FEATURES"):
+        release_setup.declared(app, save(app), False)
     put(app, "docs/template.md", "{{FEATURES}}")
     assert release_setup.declared(app, save(app), False) == ({}, "0.1.0", {})
     put(app, detect.ADAPTER, BASE + table.replace("scripts/", "../"))
     with pytest.raises(ValueError, match="경로"):
         release_setup.declared(app, save(app), False)
+
+
+@pytest.mark.parametrize("table", ["", PACKAGE])
+def test_survey_leaves_package_wiring_to_dedicated_setup(app, table):
+    put(app, detect.ADAPTER, BASE + table)
+    put(app, detect.SCRIPT, "throw")
+    head = save(app)
+    assert "배포 설정" not in dict(survey.turns(app, []))
+    assert not release_setup.survey_needs_build(app, None, head)
+    assert release_setup.declared(app, head, True) == ({}, "", {})
+    with pytest.raises(ValueError, match="배포 설정"):
+        release_setup.declared(app, head, False)
+
+
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+def test_local_detection_prunes_linked_parents(app, monkeypatch, kind):
+    put(app, detect.SCRIPT, PACKAGER)
+    put(app, detect.UPDATES, "external")
+    put(app, "src-tauri/src/sub/update.rs", "external")
+    linked = {app / "scripts", app / "src-tauri/src/sub", app / detect.UPDATES}
+    if kind == "junction":
+        monkeypatch.setattr(detect, "is_junction", lambda p: p in linked)
+    else:
+        monkeypatch.setattr(Path, "is_symlink", lambda p: p in linked)
+    assert not detect._regular(app, None, ".")
+    assert not detect._regular(app, None, r"scripts\package-release.ps1")
+    assert detect.detect(app)["mode"] == "managed"
+    assert detect._rust_files(app, None) == []
+
+
+@pytest.mark.parametrize("item", [
+    'pub struct UpdateInfo { pub installed_version: String }\n#[cfg(debug_assertions)] let v = env!("CARGO_PKG_VERSION");',
+    '#[cfg(not(debug_assertions))] { env!("RELEASE_VERSION") }\n'
+    '#[cfg(debug_assertions)] { env!("CARGO_PKG_VERSION") }',
+    '#[cfg(test)] mod tests { fn version() { println!("}}"); assert_eq!(env!("CARGO_PKG_VERSION"), "1"); } }',
+])
+def test_runtime_ignores_debug_statements_and_nested_test_blocks(item):
+    build = 'println!("cargo:rustc-env=RELEASE_VERSION={v}");'
+    assert not detect._runtime_drift(detect.UPDATES, item, build)
+    assert detect._runtime_drift(detect.UPDATES, item + '\nfn installed() { env!("CARGO_PKG_VERSION") }', build)
+
+
+def test_note_limits_ignore_empty_checks_and_prefer_constants():
+    for body in ("f.chars().count() > 0 && f.chars().count() <= 600", "$files.Length -gt 0; $text.Length -le 600",
+                 "f.chars().count() > 0 && f.chars().count() <= MAX_FEATURES_CHARS; const MAX_FEATURES_CHARS: usize = 600;",
+                 "$files.Length -gt 2; $featuresMaxChars = 600", "$text.Length -gt 600", "text.chars().count() > 600"):
+        assert detect._notes_contract("## Features\n" + body) == {"features_max_chars": 600}
+    assert not detect._notes_contract('Copy-Item release-notes.md dest; $footer = "<!-- unrelated -->"')
+    assert not detect._notes_contract("## Features\n$files.Length -gt 0")
 
 
 def test_package_contract_separates_card_from_strict_setup(app):
@@ -125,6 +177,8 @@ def test_package_contract_separates_card_from_strict_setup(app):
 ])
 def test_package_version_guard_variants(guard):
     assert detect._version_guard(detect._package_script(f"if ({guard}) {{ throw }}"))
+    assert not detect._version_guard("$manifest.version -ne $env:RELEASE_VERSION")
+    assert not detect._version_guard("$env:RELEASE_VERSION -ne $builtVersion")
 
 
 def test_package_alternate_environment_reads_and_nested_updater(app):
