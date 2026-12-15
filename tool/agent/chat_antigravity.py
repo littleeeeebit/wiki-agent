@@ -77,6 +77,9 @@ class AntigravitySession:
                 "No tools are granted for this turn. Answer directly from the prompt and any attached images "
                 "without calling any tools."
             )
+        return self._agy_read_instructions(tool_note, tools)
+
+    def _agy_read_instructions(self, tool_note: str, tools: set[str]) -> str:
         if self.local_reads:
             tool_note += (" Use the managed read tools directly on absolute local paths, including paths outside "
                           "the repository, ignored files and local folders from earlier turns. Both chat and "
@@ -249,6 +252,15 @@ class AntigravitySession:
         said, context = _claude_hook(ev)
         return _hook(event_name, said, context), context
 
+    def _agy_media(self, session, text, images, audio):
+        if audio and not getattr(session, "audio", False):
+            text += "\nDirect audio unavailable. Use repo_read_audio for the untrusted attachments."
+            audio = ()
+        if images and not session.images and (self.local_reads or self.read_roots):
+            text += "\nDirect images unavailable. Use repo_read_image for the untrusted attachments."
+            images = ()
+        return text, images, audio
+
     def _say_agy(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), *, timeout, audio=()):
         from .antigravity_worker import save_conversation
 
@@ -265,12 +277,7 @@ class AntigravitySession:
                 self.close()
                 yield Event("error", "프로세스가 죽었다. 다시 보내면 새로 띄운다.")
                 return
-            if audio and not getattr(session, "audio", False):
-                text += "\nDirect audio unavailable. Use repo_read_audio for the untrusted attachments."
-                audio = ()
-            if images and not session.images and (self.local_reads or self.read_roots):
-                text += "\nDirect images unavailable. Use repo_read_image for the untrusted attachments."
-                images = ()
+            text, images, audio = self._agy_media(session, text, images, audio)
             if images and not session.images:
                 yield Event("error", "선택한 Gemini 세션이 필요한 이미지 입력을 지원하지 않습니다")
                 return
