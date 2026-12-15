@@ -298,6 +298,11 @@ def test_image_execution_records_only_the_text_summary(reference, tmp_path, monk
             "name": "repo_read_image", "arguments": {"path": str(png)}}}, ("127.0.0.1", 1), 2)
         assert response["result"]["content"][1]["type"] == "image"
         assert results == ["Image: screen.png (image/png, 15 bytes)"]
+        policy.pending_images = []
+        queued = policy.execute({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "repo_read_image", "arguments": {"path": str(png)}}}, ("127.0.0.1", 1), 2)
+        assert len(queued["result"]["content"]) == 1
+        assert policy.pending_images == [(str(png), response["result"]["content"][1])]
         policy._process = None
 
 

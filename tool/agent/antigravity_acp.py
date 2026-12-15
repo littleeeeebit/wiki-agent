@@ -175,11 +175,11 @@ class Session:
         except (OSError, ValueError):
             pass
 
-    def prompt(self, text: str, images=(), *, audio=(), on_update=None, cancel_event=None,
+    def prompt(self, text: str, images=(), *, audio=(), image_blocks=(), on_update=None, cancel_event=None,
                is_waiting=None, last_activity=None, timeout: float = 600.0) -> dict:
         if not self.id:
             raise RuntimeError("열려 있는 Gemini ACP 세션이 없습니다")
-        blocks = []
+        blocks = list(image_blocks)
         for path in audio:
             if not self.audio:
                 raise ValueError("오디오 입력을 지원하지 않습니다")
