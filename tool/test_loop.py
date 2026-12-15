@@ -3263,3 +3263,50 @@ def test_the_rail_reads_again_only_the_spec_files_that_changed(tmp_path, monkeyp
     monkeypatch.setattr(specs, "load", real)
     assert [(r["id"], r["state"]) for r in loop.looping()] == [
         ("fix-new", "멈춤"), ("fix-done", "리뷰 대기"), ("fix-late", "리뷰 R1")]
+
+
+def test_empty_denial_retries_format_without_repair(world):
+    spec = pr_spec(world, "empty-denial", 7)
+    Reviewer.replies = [deny(), deny()]
+    with patch.object(loop, "corrected") as repair:
+        result = looped(spec["id"])
+    assert result["stopped"]["reason"] == loop.Why.FORMAT.value
+    assert len(Reviewer.made[0].heard) == 2 and not repair.called
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_resumed_reviewer_runtime_failure_gets_one_fresh_attempt(world, monkeypatch, recover):
+    spec = pr_spec(world, "broken-review", 7)
+    saved = loop.folder("proj", 7) / "session.json"
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text(json.dumps({"provider": "codex", "tools_profile": loop.READ_PROFILE,
+                                 "session_id": "broken"}), encoding="utf-8")
+    say, calls = Reviewer.say, []
+
+    def broken(cell, text, halt=None):
+        calls.append(cell.session_id)
+        if recover and len(calls) == 2:
+            yield from say(cell, text, halt)
+        else:
+            cell.session_id = None
+            yield Event("error", "workspace_mismatch", {})
+
+    monkeypatch.setattr(Reviewer, "say", broken)
+    with patch.object(loop, "corrected") as repair:
+        result = looped(spec["id"])
+    assert calls == ["broken", None] and not repair.called
+    if recover:
+        assert result["state"] == "머지 가능"
+    else:
+        assert result["stopped"]["reason"] == loop.Why.EXTERNAL.value and not saved.exists()
+
+
+@pytest.mark.parametrize("disposition", [None, []])
+def test_saved_empty_denial_cannot_repeat_same_head(world, disposition):
+    spec = pr_spec(world, "empty-saved", 7)
+    record = {"n": 1, "head": spec["pr"]["head"], "base": "main", "verdict": "deny",
+              "items": [], "disposition": disposition, "findings": {"P0": 0, "P1": 0, "P2": 0}}
+    specs.update("proj", spec["id"], rounds=[record])
+    result = looped(spec["id"])
+    assert result["stopped"]["reason"] == loop.Why.FORMAT.value
+    assert not Reviewer.made and not Worker.made

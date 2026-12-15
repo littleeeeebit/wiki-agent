@@ -1156,6 +1156,10 @@ def shipped(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: str
             if local != head and not specs.sh(["git", "merge-base", "--is-ancestor", local, head], path).returncode:
                 specs.sh(["git", "merge", "--ff-only", head], path, 60)
                 local = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
+            rounds = counted(spec)
+            if (local == head and rounds and rounds[-1].get("head") == head
+                    and rounds[-1].get("verdict") == "deny" and not rounds[-1].get("disposition")):
+                return stop(loop, loop.repo, loop.sid, Why.FORMAT, "수정 커밋과 처리 보고가 모두 없다")
             clean = not specs.dirty(path)
             chosen = specs.for_round(repo, path, spec, base)
             if local == head and clean and reusable(spec, head, chosen):
@@ -1721,6 +1725,7 @@ def stepped(loop: Loop) -> bool:
     parsed, why, ask_for = None, "", f"Review the instruction below (recorded at `{order}`):\n\n{review_instruction}"
     first = ask_for
     for attempt in range(2):
+        resumed = bool(chat.session_id)
         try:
             answer = ask(loop, chat, ask_for, review_instruction)
         except RuntimeError as exc:
@@ -1734,8 +1739,11 @@ def stepped(loop: Loop) -> bool:
                 # `refused_cell` closed that conversation: a new one, same model and effort, from its handoff.
                 chat, ask_for = cell(specs.load(loop.repo, loop.sid) or spec, path), first
                 continue
-            why = f"리뷰 셀이 답하지 못했다 — {detail}"
-            continue
+            refused_cell(specs.load(loop.repo, loop.sid) or spec, deepseek.of(chat))
+            if resumed and not attempt:
+                chat, ask_for = cell(specs.load(loop.repo, loop.sid) or spec, path), first
+                continue
+            return stop(loop, loop.repo, loop.sid, Why.EXTERNAL, f"리뷰 셀이 답하지 못했다 — {detail}")
         if verification.cloud(spec):
             integrity = verification.checkout_proven(path, head)
             if integrity:
@@ -1855,6 +1863,9 @@ def corrected(loop: Loop, spec: dict, repo: Path, path: Path) -> bool:
     record = rounds[-1]
     n, head, base = record["n"], record["head"], record["base"]
 
+    serious = [f for f in record.get("items") or [] if f["grade"] != "P2"]
+    if not serious:
+        return stop(loop, loop.repo, loop.sid, Why.FORMAT, f"R{n}에서 고칠 P0 또는 P1 발견이 없다")
     spec = change(loop, f"고치는 중 R{n}")
     if spec is None:
         return False
@@ -1865,7 +1876,6 @@ def corrected(loop: Loop, spec: dict, repo: Path, path: Path) -> bool:
     if researched is None:
         return False
     spec = specs.load(loop.repo, loop.sid) or spec
-    serious = [f for f in record.get("items") or [] if f["grade"] != "P2"]
     # Jev may gather the context the findings touch first. The verdict, the
     # cap and the merge conditions above are settled; this only shapes the turn.
     against = [d["finding"] for d in (rounds[-2].get("disposition") or [] if len(rounds) > 1 else [])

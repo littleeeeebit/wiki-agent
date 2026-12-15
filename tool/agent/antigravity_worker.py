@@ -65,6 +65,44 @@ def _session_store(session_id: str) -> Path | None:
     return _local_store("wiki-agent-agy-sessions") / session_id
 
 
+def restored_runtimes(session_id: str, parent: Path, repo: Path | None = None) -> tuple[Path, ...]:
+    saved = _session_store(session_id)
+    if saved is None:
+        return ()
+    db = saved / "conversations" / f"{session_id}.db"
+    if not db.is_file():
+        return ()
+    parent = parent.resolve()
+    try:
+        meta = json.loads((saved / "meta.json").read_bytes())
+    except FileNotFoundError:
+        # Legacy ACP stores workspace URIs inside a binary protobuf.
+        try:
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+                row = conn.execute("SELECT data FROM trajectory_metadata_blob WHERE id='main'").fetchone()
+        except sqlite3.Error:
+            return ()
+        if not row or not isinstance(row[0], bytes):
+            return ()
+        pattern = re.escape(parent.as_uri()) + r"/(" + antigravity.RUNTIME_NAME.pattern + r")(?=$|[\x00-\x20])"
+        names = re.findall(pattern, row[0].decode("utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return ()
+    else:
+        if not isinstance(meta, dict) or not isinstance(meta.get("runtimes"), list):
+            return ()
+        names = [meta.get("origin_runtime"), *meta["runtimes"]]
+    paths = []
+    for name in names:
+        if isinstance(name, str) and antigravity.RUNTIME_NAME.fullmatch(name):
+            path = parent / name
+            if path != repo and path not in paths and path.resolve() == path:
+                paths.append(path)
+                if len(paths) == 128:
+                    break
+    return tuple(paths)
+
+
 def restore_conversation(runtime: Path, session_id: str) -> bool:
     """Restore only this session's conversation database and brain folder into a fresh private runtime."""
     saved = _session_store(session_id)
@@ -91,6 +129,7 @@ def save_conversation(runtime: Path, session_id: str) -> bool:
     src_db = src_root / "conversations" / f"{session_id}.db"
     if not src_db.is_file():
         return False
+    prior = restored_runtimes(session_id, runtime.parent)
     conv_dir = saved / "conversations"
     conv_dir.mkdir(parents=True, exist_ok=True)
     staged = conv_dir / f".{session_id}-{uuid.uuid4().hex}.db"
@@ -103,6 +142,14 @@ def save_conversation(runtime: Path, session_id: str) -> bool:
         raise OSError("Gemini 대화 백업에 실패했습니다") from exc
     finally:
         staged.unlink(missing_ok=True)
+    names = list(dict.fromkeys(p.name for p in (*prior, runtime)))
+    meta = {"origin_runtime": names[0], "runtimes": names[:1] + names[1:][-127:]}
+    staged_meta = staged.with_suffix(".json")
+    try:
+        staged_meta.write_text(json.dumps(meta), encoding="utf-8")
+        staged_meta.replace(saved / "meta.json")
+    finally:
+        staged_meta.unlink(missing_ok=True)
     src_brain = src_root / "brain" / session_id
     if src_brain.is_dir():
         dst_brain = saved / "brain" / session_id

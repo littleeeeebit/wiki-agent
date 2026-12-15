@@ -26,13 +26,16 @@ def update_usage(used, usage):
 
 
 class AntigravitySession:
-    def _bind_antigravity(self, runtime: Path | None = None, *, check_wiring: bool = True) -> antigravity.Policy:
+    def _bind_antigravity(self, runtime: Path | None = None, *, check_wiring: bool = True,
+                          resume_id: str | None = None) -> antigravity.Policy:
         if check_wiring:
             antigravity.checked(self.repo)
         if self._agy_policy is not None:
             raise RuntimeError("Antigravity 프로세스 정책이 이미 있다")
+        from .antigravity_worker import restored_runtimes
+        prior = restored_runtimes(resume_id, runtime.parent, self.repo.resolve()) if runtime and resume_id else ()
         policy = antigravity.Policy(self.repo, self.tools, self.write, self.verification, self.evidence,
-                                    bypass=self.bypass, web=self._web, runtime=runtime,
+                                    bypass=self.bypass, web=self._web, runtime=runtime, allowed_runtimes=prior,
                                     command_env=self._coding_env if self.write and not self.verification else self._env,
                                     results=self.results, read_roots=self.read_roots,
                                     local_reads=self.local_reads, hub_root=self.hub_root,
@@ -99,7 +102,7 @@ class AntigravitySession:
         effective_resume = self._resume if resume_id is None else (resume_id or None)
         launch_instructions = "" if instructions == "__managed__" else instructions
         with ExitStack() as stack:
-            if check_wiring and not launch_instructions and resume_id is None and on_close is None:
+            if check_wiring and not launch_instructions and not effective_resume and resume_id is None and on_close is None:
                 inputs = stack.enter_context(launch_inputs(self.repo))
             else:
                 inputs = stack.enter_context(launch_inputs(
@@ -107,7 +110,7 @@ class AntigravitySession:
                     resume_id=effective_resume, on_close=on_close))
             leases, token, sid, job_name, job, binary, runtime, env, profile, guard = inputs
             with self._halting:
-                policy = self._bind_antigravity(runtime, check_wiring=check_wiring)
+                policy = self._bind_antigravity(runtime, check_wiring=check_wiring, resume_id=effective_resume)
                 stop = self._agy_stop = threading.Event()
                 self._agy_runtime = runtime
 
@@ -184,7 +187,7 @@ class AntigravitySession:
         saved_id = [""]
 
         def persist(runtime: Path) -> None:
-            if saved_id[0] and not self.isolated:
+            if saved_id[0] and saved_id[0] == self.session_id and not self.isolated:
                 save_conversation(runtime, saved_id[0])
 
         resume = self._resume
@@ -354,6 +357,10 @@ class AntigravitySession:
                             u = update.get("usage") or update
                             has_usage = update_usage(used, u) or has_usage
                         continue
+                    if kind in ("__agy_error__", "__agy_done__") and policy.wiring_fault:
+                        self.session_id = self._resume = None
+                        yield Event("error", f"Gemini 관리 도구가 자체 검사기에 차단됐다 — {policy.wiring_fault}")
+                        return
                     if kind == "__agy_error__":
                         if self._turn_stopped(halt):
                             yield Event("error", "멈췄다.")

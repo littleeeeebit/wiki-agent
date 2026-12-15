@@ -172,6 +172,8 @@ def parse(text: str, n: int, pr: int, head: str, known: set[str] = frozenset()) 
             if not m.get("limited"):
                 f["meta"] = m
     counts = {g: sum(f["grade"] == g for f in findings) for g in ("P0", "P1", "P2")}
+    if verdict == "deny" and not (counts["P0"] or counts["P1"]):
+        raise ValueError("머지 불가에는 P0 또는 P1 발견이 필요하다")
     identity = "limited" if any("meta" not in f for f in findings) else "full"
     return {"verdict": verdict, "findings": findings, "counts": counts, "said": last, "identity": identity}
 
