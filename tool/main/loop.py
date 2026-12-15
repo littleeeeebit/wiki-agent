@@ -1229,8 +1229,7 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
     record = {**record, "ok": ok, "code": verdict.get("code"), "reason": reason, "finished_at": time.time(),
               "tail": verdict["tail"], "elapsed_seconds": verdict.get("elapsed_seconds"), "pending": verdict.get("pending", False)}
     if verdict.get("backend"):
-        record["backend"] = verdict["backend"]
-        record["ci_retryable"] = verdict.get("ci_retryable", False)
+        record.update(backend=verdict["backend"], ci_retryable=verdict.get("ci_retryable", False))
     if ok:
         record["verification"] = verdict["verification"]
     specs.validate(loop.repo, loop.sid, loop.born, phase=None, final=record)
