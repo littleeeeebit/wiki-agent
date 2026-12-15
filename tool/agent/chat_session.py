@@ -486,7 +486,7 @@ class ChatSession(AntigravitySession):
                     # Exec and Claude never share a process. Reuse prompt file cleanup on failure and close.
                     fd, prompt = tempfile.mkstemp(prefix="wiki-agent-schema-", suffix=".json")
                     with os.fdopen(fd, "w", encoding="utf-8") as file:
-                        json.dump(self.output_schema, file)
+                        file.write(json.dumps(self.output_schema))
                     cmd[-1:] = ["--output-schema", prompt, "-"]
                 else:
                     # Claude injects StructuredOutput even with --tools "" (2.1.339).
