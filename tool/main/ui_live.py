@@ -273,7 +273,7 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
                 if missed == 2:
                     raise ValueError("개발 서버가 멈췄다 — [실시간 보기] 로 다시 띄운다")
     except (ValueError, RuntimeError, OSError, refactor.Stop) as exc:
-        if not entry["stop"].is_set():
+        if not (entry.get("stop") and entry["stop"].is_set()):
             entry.update(state="failed", detail=str(exc))
     finally:
         global _now
