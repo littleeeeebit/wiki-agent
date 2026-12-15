@@ -140,15 +140,21 @@ def check_hover(button):
 
 
 @pytest.mark.parametrize("response", [None, 200, 409], ids=["draft", "late-success", "late-refusal"])
-def test_portrait_plan_return(screen, response):
+@pytest.mark.parametrize("via", ["portrait-list", "one-shot"])
+def test_plan_return(screen, via, response):
+    # Returning to a retained draft starts a new visit. Neither an earlier
+    # success nor an earlier error may replace what the user is editing.
     page, url = screen
+    if via == "one-shot":
+        page.set_viewport_size({"width": 1440, "height": 900})
     pending, loaded = [], []
     page.route("**/api/plans", lambda route: pending.append(route))
     page.on("request", lambda request: loaded.append(request.url))
     page.goto(url)
     tasks = page.locator(".mobile-navigation").get_by_text("목록", exact=True)
     planning = page.get_by_role("tab", name="계획", exact=True)
-    tasks.click()
+    if via == "portrait-list":
+        tasks.click()
     planning.click()
     form = page.locator(".plan-page")
     goal = form.get_by_label("목표")
@@ -160,9 +166,15 @@ def test_portrait_plan_return(screen, response):
         with page.expect_request("**/api/plans"):
             start.click()
         expect(form.get_by_text("시작하는 중…")).to_be_disabled()
-    tasks.click()
-    expect(planning).to_have_attribute("aria-selected", "false")
-    planning.click()
+    if via == "portrait-list":
+        tasks.click()
+        expect(planning).to_have_attribute("aria-selected", "false")
+        planning.click()
+    else:
+        page.get_by_role("button", name="메뉴", exact=True).click()
+        page.get_by_role("tablist", name="창").get_by_role("tab", name="원샷").click()
+        expect(form).to_be_hidden()
+        page.get_by_role("tab", name="유지보수", exact=True).click()
     if response:
         goal.scroll_into_view_if_needed()
     expect(goal).to_be_in_viewport()

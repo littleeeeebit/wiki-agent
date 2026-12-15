@@ -49,7 +49,7 @@ const choiceOf = (s: api.TaskIdentity) => `spec:${s.repo}/${s.id}/${s.born}`
 /** One window in three columns: the project's tasks on the left, the wiki —
  *  its conversation, its map, or every project — in the middle, and the
  *  selected task's agent, review and shell on the right. */
-export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onTheme: () => void }) {
+export default function App({ windowActive, theme, onTheme }: { windowActive: boolean; theme: 'dark' | 'light'; onTheme: () => void }) {
   const [channels, setChannels] = useState<Channel[]>([])
   const [options, setOptions] = useState<Options | null>(null)
   const [fault, setFault] = useState('')
@@ -768,7 +768,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
             maintenance={maintenance}
           />
         </div>
-        <PlanStart repo={repo} open={view === 'plan'} active={showDestination} options={options} onClose={() => navigate('chat')}
+        <PlanStart repo={repo} open={view === 'plan'} active={windowActive && showDestination} options={options} onClose={() => navigate('chat')}
           onStarted={spec => { if (expected.current === repo) { navigate('chat'); planned(spec) } }} />
         {mapped && (
           <div className={cn('min-h-0 flex-1', view !== 'map' && 'hidden')}>

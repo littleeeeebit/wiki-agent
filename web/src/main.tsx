@@ -61,7 +61,7 @@ function Windows() {
   if (mode === 'oneshot' && !opened) setOpened(true)
   return (
     <>
-      <div hidden={mode !== 'main'}><App theme={theme} onTheme={onTheme} /></div>
+      <div hidden={mode !== 'main'}><App windowActive={mode === 'main'} theme={theme} onTheme={onTheme} /></div>
       {opened && <div hidden={mode !== 'oneshot'}><OneshotWindow theme={theme} onTheme={onTheme} /></div>}
       <MainVerifyCard />
     </>
