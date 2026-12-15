@@ -1,12 +1,21 @@
+import { useSyncExternalStore } from 'react'
+
 /** The desktop remains the only owner of execution. Remote requests reuse its
  *  HTTP routes over WebSocket because temporary tunnels buffer SSE. */
 export let remote = false
 const compact = window.matchMedia('(max-width: 1100px)')
 let chosenMode: 'portrait' | 'landscape' = 'portrait'
+const listeners = new Set<() => void>()
+const subscribeLayout = (notify: () => void) => {
+  listeners.add(notify)
+  return () => { listeners.delete(notify) }
+}
+export const useMobileLayout = () => useSyncExternalStore(subscribeLayout, () => document.documentElement.dataset.mobileLayout)
 const applyLayout = () => {
   const root = document.documentElement
   root.dataset.mobileClient = remote ? 'remote' : 'local'
   root.dataset.mobileLayout = remote ? chosenMode : compact.matches ? 'portrait' : 'desktop'
+  listeners.forEach(notify => notify())
 }
 // Only an explicit APK menu choice sets the mobile mode. Never infer it from
 // viewport shape, orientation sensors, auto-rotate or the keyboard's height.

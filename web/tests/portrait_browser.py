@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import fixture, page_of, served
+from browser_fixture import fixture, page_of, pair_fixture, served
 
 
 @pytest.fixture(scope="module")
@@ -113,6 +113,10 @@ def test_filled_action_hover(screen, theme, action):
         page.get_by_role("button", name="프로젝트 · 연결", exact=True).click()
     button = page.get_by_role("button", name=action, exact=True)
     expect(button).to_be_enabled()
+    check_hover(button)
+
+
+def check_hover(button):
     button.hover()
     ratio = button.evaluate("""async b => {
       await Promise.all(b.getAnimations().map(a => a.finished))
@@ -131,5 +135,62 @@ def test_filled_action_hover(screen, theme, action):
       const r = luminance(s.color) / luminance(s.backgroundColor)
       return Math.max(r, 1/r)
     }""")
-    print(theme, action, round(ratio, 2))
+    print(round(ratio, 2))
     assert ratio >= 4.5
+
+
+def test_portrait_plan_return(screen):
+    page, url = screen
+    page.goto(url)
+    tasks = page.locator(".mobile-navigation").get_by_text("목록", exact=True)
+    planning = page.get_by_role("tab", name="계획", exact=True)
+    tasks.click()
+    planning.click()
+    goal = page.locator(".plan-page").get_by_label("목표")
+    goal.fill("Draft goal")
+    tasks.click()
+    expect(planning).to_have_attribute("aria-selected", "false")
+    planning.click()
+    expect(goal).to_be_in_viewport()
+    expect(goal).to_have_value("Draft goal")
+
+
+@pytest.mark.parametrize("width", [375, 1440])
+def test_task_project_refusal(screen, width):
+    page, url = screen
+    page.set_viewport_size({"width": width, "height": 812})
+    options = fixture("options", "GET")
+    options["projects"].append({**options["projects"][0], "id": "second"})
+    page.route("**/api/options", lambda route: route.fulfill(json=options))
+    page.route("**/api/config/wiki", lambda route: route.fulfill(status=409, json={"detail": "Switch refused"}))
+    page.goto(url)
+    if width == 375:
+        page.locator(".mobile-navigation").get_by_text("작업", exact=True).click()
+    else:
+        page.get_by_role("tab", name="작업", exact=True).click()
+    picker = page.get_by_role("combobox", name="프로젝트", exact=True)
+    expect(picker).to_contain_text("fixture")
+    picker.click()
+    page.get_by_role("option", name="second", exact=True).click()
+    alert = page.get_by_role("alert").filter(has_text="Switch refused")
+    expect(alert).to_be_in_viewport(ratio=1)
+    expect(picker).to_contain_text("fixture")
+    alert.get_by_text("닫기").click()
+    expect(alert).to_have_count(0)
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_landscape_selected_hover(screen, theme):
+    page, url = screen
+    pair_fixture(page)
+    page.set_viewport_size({"width": 844, "height": 390})
+    page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
+    page.goto(url)
+    expect(page.locator("html")).to_have_attribute("data-mobile-client", "remote")
+    page.evaluate("window.dispatchEvent(new CustomEvent('mobile-screen-mode', {detail: 'landscape'}))")
+    group = page.get_by_role("group", name="가로 작업 공간")
+    for label in ("함께", "대화", "작업"):
+        button = group.get_by_role("button", name=label, exact=True)
+        button.click()
+        expect(button).to_have_attribute("aria-pressed", "true")
+        check_hover(button)

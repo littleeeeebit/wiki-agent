@@ -82,6 +82,13 @@ def check_plan_ownership(page, picker):
     release()
     expect(start).to_be_enabled()
     assert submit() == key
+    page.get_by_role("tab", name="지도", exact=True).click()
+    tab.click()
+    release()
+    expect(start).to_be_enabled()
+    goal.fill("Revise the first project")
+    assert submit() != key
+    assert requests[-1].request.post_data_json["goal"] == "Revise the first project"
     picker(page).click()
     page.get_by_role("option", name="fixture-b", exact=True).click()
     expect(picker(page)).to_contain_text("fixture-b")
@@ -90,7 +97,7 @@ def check_plan_ownership(page, picker):
     release()
     expect(goal).to_have_value("Plan the second project")
     assert not any("original-plan-tree" in req for req in loaded)
-    assert len(requests) == 2
+    assert len(requests) == 3
 
 
 def main():

@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import sync_playwright
 import uvicorn
-from browser_fixture import fixture, page_of, start
+from browser_fixture import fixture, page_of, pair_fixture, start
 
 ROOT = Path(__file__).resolve().parents[2]
 APK_FIXTURE = b"synthetic-apk-download" + bytes(range(256)) * 8192
@@ -455,22 +455,7 @@ def main():
 
                 # Exercise remote UI locally, without publishing data or needing DNS.
                 mock_phone = page_of(browser, errors, viewport={"width": 400, "height": 800})
-                mock_phone.route("**/api/mobile/status", lambda route: route.fulfill(
-                    json={"local": False, "paired": True}))
-
-                def bridge(ws):
-                    def answer(message):
-                        request = json.loads(message)
-                        path = request["url"].removeprefix("/api/").split("?")[0]
-                        stream = path.endswith("events") or path.startswith("say/")
-                        ws.send(json.dumps({"status": 200, "headers": [["content-type",
-                            "text/event-stream" if stream else "application/json"]]}))
-                        ws.send(b"data: null\n\n" if stream else json.dumps(fixture(path, request["method"])).encode())
-                        if not path.endswith("events"):
-                            ws.close(code=1000)
-                    ws.on_message(answer)
-
-                mock_phone.route_web_socket("**/api/mobile/request", bridge)
+                pair_fixture(mock_phone)
                 mock_phone.goto(base)
                 manifest = mock_phone.evaluate("fetch('/manifest.webmanifest').then(r => r.json())")
                 assert manifest["display"] == "standalone" and {
@@ -502,8 +487,7 @@ def main():
                       value: { invoke() { throw new Error('Android called a desktop command') } }
                     })""")
                     companion = page_of(android, errors)
-                    companion.route("**/api/mobile/status", lambda route: route.fulfill(json={"local": False, "paired": True}))
-                    companion.route_web_socket("**/api/mobile/request", bridge)
+                    pair_fixture(companion)
                     companion.goto(base)
                     inspect_phone(companion, 400, 800)
                     inspect_modes(companion)

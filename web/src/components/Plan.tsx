@@ -37,8 +37,8 @@ function PlanForm({ repo, active, options, onClose, onStarted, onPending }: Plan
   onPending: (busy: boolean) => void
 }) {
   const form = useRef<HTMLElement>(null)
-  // One key per form: a second press sends the same key and gets the same plan.
-  const [key] = useState(() => crypto.randomUUID())
+  // The server binds each request ID to one input revision, even after a late success.
+  const requests = useRef(new Map<string, string>())
   const [goal, setGoal] = useState('')
   const [context, setContext] = useState('')
   const [slug, setSlug] = useState('')
@@ -66,11 +66,15 @@ function PlanForm({ repo, active, options, onClose, onStarted, onPending }: Plan
     setWorking(true)
     onPending(true)
     try {
-      const spec = await api.startPlan({
-        request_id: key, goal, context, slug, stages: stages ? Number(stages) : null,
+      const input = {
+        goal, context, slug, stages: stages ? Number(stages) : null,
         roles: { planner: roles.planner, reviser: roles.reviser, reviewer: roles.reviewer },
         limits: { ...limits, calls: Math.floor(limits.calls), tokens: Math.floor(limits.tokens) },
-      }, repo)
+      }
+      const revision = JSON.stringify(input)
+      const key = requests.current.get(revision) ?? crypto.randomUUID()
+      requests.current.set(revision, key)
+      const spec = await api.startPlan({ ...input, request_id: key }, repo)
       if (ownsScreen()) onStarted(spec)
     } catch (err) {
       if (ownsScreen()) setFault(String(err instanceof Error ? err.message : err))

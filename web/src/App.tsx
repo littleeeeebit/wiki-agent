@@ -1,6 +1,7 @@
 import { ClipboardList, Folder, History, List, ListOrdered, Map as MapIcon, Menu, MessagesSquare, Network, Plus, ShieldCheck } from 'lucide-react'
 import { PlanStart } from '@/components/Plan'
 import { desktopHost } from '@/lib/host'
+import { useMobileLayout } from '@/lib/mobile'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Agent } from '@/components/Agent'
@@ -622,6 +623,9 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
 
   const pane = desktopView ?? (selected && view === 'chat' ? 'workspace' : 'chat')
   const visiblePane = peek && pane === 'chat' ? 'workspace' : pane
+  const layout = useMobileLayout()
+  const showDestination = layout === 'portrait' ? mobilePane === 'chat'
+    : layout === 'landscape' ? landscapeView !== 'task' : visiblePane !== 'task'
   const navigate = (v: View) => {
     setDesktopView(null)
     if (v === 'map') setMapped(true)
@@ -661,7 +665,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
             aria-expanded={landscapeRail} onClick={() => setLandscapeRail((open) => !open)}>목록</Btn>
           <div role="group" aria-label="가로 작업 공간" className="flex rounded-md border border-border">
             {([{ id: 'workspace', label: '함께' }, { id: 'chat', label: '대화' }, { id: 'task', label: '작업' }] as const).map((pane) => (
-              <Btn key={pane.id} tone="ghost" aria-pressed={landscapeView === pane.id}
+              <Btn key={pane.id} tone={landscapeView === pane.id ? 'primary' : 'ghost'} aria-pressed={landscapeView === pane.id}
                 className={landscapeView === pane.id ? 'landscape-selected' : 'text-muted-foreground'}
                 onClick={() => { setLandscapeView(pane.id); setView('chat') }}>{pane.label}</Btn>
             ))}
@@ -694,12 +698,9 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
         theme={theme}
         repo={repo}
         options={options}
-        // Only what the server refuses the switch for. A running turn or loop
-        // keeps its own repository and stays on the rail (`others`), so it no
-        // longer pins the picker; a short worktree request is refused by the
-        // server with its reason.
+        // Running tasks keep their own repository. The server can still refuse a switch.
         projectBusy={queryBusy}
-        view={visiblePane === 'task' ? null : view}
+        view={showDestination ? view : null}
         tasks={list}
         others={others}
         selected={selected}
@@ -731,6 +732,10 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
         }}
       />
 
+      {fault && <div role="alert" className="workspace-fault">
+        <span className="min-w-0 flex-1 whitespace-pre-wrap">{fault}</span>
+        <button type="button" className="shrink-0 hover:underline" onClick={() => setFault('')}>닫기</button>
+      </div>}
       <main aria-label={maintenance ? '참고' : undefined} className={cn('conversation-pane flex min-h-0 min-w-0 flex-col',
         maintenance ? cn('order-3 border-l border-border', !drawer && 'hidden') : 'border-r border-border')}>
         {maintenance && <header className="flex items-center gap-3 p-2">
@@ -738,12 +743,6 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
           {(['chat', 'map', 'architecture', 'suite'] as const).map((v, i) =>
             <Btn key={v} aria-pressed={view === v} onClick={() => navigate(v)}>{['대화', '지도', '앱 구조', '스위트'][i]}</Btn>)}
         </header>}
-        {fault && (
-          <div role="alert" className="flex items-start gap-2 border-b border-destructive/30 bg-destructive/10 px-5 py-2 text-[12.5px] text-destructive">
-            <span className="min-w-0 flex-1 whitespace-pre-wrap">{fault}</span>
-            <button type="button" className="shrink-0 hover:underline" onClick={() => setFault('')}>닫기</button>
-          </div>
-        )}
         {/* The conversation and the map stay mounted: an answer streaming in
             one focus is not cut by a look at the map, nor the map redrawn. */}
         <div className={cn('min-h-0 flex-1', view !== 'chat' && 'hidden')}>
@@ -768,7 +767,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
             maintenance={maintenance}
           />
         </div>
-        <PlanStart repo={repo} active={view === 'plan' && visiblePane !== 'task'} options={options} onClose={() => navigate('chat')}
+        <PlanStart repo={repo} active={view === 'plan' && (layout !== 'desktop' || visiblePane !== 'task')} options={options} onClose={() => navigate('chat')}
           onStarted={spec => { if (expected.current === repo) { navigate('chat'); planned(spec) } }} />
         {mapped && (
           <div className={cn('min-h-0 flex-1', view !== 'map' && 'hidden')}>
