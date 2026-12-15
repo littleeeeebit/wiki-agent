@@ -515,8 +515,8 @@ export default function App() {
   const choice = pinned ?? choices[choiceKey] ?? (empty ? undefined : task?.spec?.cell ?? other?.cell) ?? NO_CHOICE
   const setChoice = (c: Choice) => setChoices((all) => ({ ...all, [choiceKey]: c }))
 
-  const order = useCallback(async (text: string) => {
-    await work.send(path, text, choice)
+  const order = useCallback(async (text: string, batches?: import('./lib/attachments').Attachment[]) => {
+    await work.send(path, text, choice, batches)
     refresh()
     api.getSwitch().then(setSw).catch(() => {})
   }, [path, choice, work, refresh])
@@ -867,7 +867,7 @@ export default function App() {
                 onStop={(turn) => work.stop(path, turn).catch((err) => setFault(String(err)))}
                 onSteer={(turn, text) => void work.steer(path, turn, text)}
                 queued={work.queued[path]}
-                onQueue={(turn, text) => void work.queue(path, turn, text, choice, sender)}
+                onQueue={(turn, text, batches) => void work.queue(path, turn, text, choice, sender, batches)}
                 // A shared checkout's refusals are each its sender's, by spec in either project's rail; `at` keeps
                 // the place in the path's list.
                 refused={(work.refused[path] ?? []).map((r, at) => ({ ...r, at })).filter((r) => !r.from || r.from === sender)}

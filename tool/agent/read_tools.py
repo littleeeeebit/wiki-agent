@@ -130,6 +130,11 @@ class ReadError(ValueError):
     message = "읽기 범위 밖이다. 외부 파일은 첨부 버튼으로 추가해 달라고 요청하라."
 
 
+    def __init__(self, message: str | None = None):
+        self.message = message or self.message
+        super().__init__(self.message)
+
+
 class OutsideScopeError(ReadError):
     pass
 
@@ -260,7 +265,20 @@ def audio(repo, args, evidence=None, **options):
 
 def image(repo, args, evidence=None, **options):
     data = _media(repo, args, evidence, **options)
-    mime = image_type(Path(args["path"]).suffix.lower(), data)
+    return _image(Path(args["path"]), data)
+
+
+def scoped_audio(path: Path, scopes: tuple[Path, ...], limit: int = IMAGE_BYTES) -> tuple[str, bytes]:
+    data = scoped_bytes(path, scopes, limit)
+    return audio_type(path.suffix.lower(), data), data
+
+
+def scoped_image(path: Path, scopes: tuple[Path, ...], limit: int = IMAGE_BYTES) -> tuple[str, bytes]:
+    return _image(path, scoped_bytes(path, scopes, limit))
+
+
+def _image(path, data):
+    mime = image_type(path.suffix.lower(), data)
     if not mime:
         raise ValueError("지원하지 않는 이미지 형식이다")
     return mime, data

@@ -59,9 +59,7 @@ SLOTS = ("gate_cmd", "review_dir", "scratch_dirs", "live_cmd", "server_stop")   
 PROFILES = ("plan", "code", "mixed")
 PROFILE_VERSION = 1
 
-# Every state a spec can be in. The list is the stage 3 plan's table; this
-# stage moves through the first three, `머지됨` and `멈춤`, and the review loop
-# of stage 4 uses the rest.
+# Spec and review loop states.
 STATE = re.compile(r"정리됨|작업 중|PR #\d+|리뷰 대기|리뷰 R\d+|고치는 중 R\d+|머지 가능|머지 대기|머지됨|멈춤")
 
 # A named block at the end of an answer: a fenced block whose info string is
@@ -119,10 +117,7 @@ def load(repo: str, sid: str) -> dict | None:
 
 
 def save(spec: dict) -> None:
-    """Written whole to a temporary file and swapped in, so a reader never
-    sees half a spec. Every save is told to the screens: the loop moves specs
-    with nobody asking."""
-
+    """Atomically replace the spec and publish its new state."""
     with _files:
         file = file_of(spec["repo"], spec["id"])
         birth = spec["history"][0]["ts"]
@@ -135,6 +130,8 @@ def save(spec: dict) -> None:
                     raise HTTPException(410, "삭제한 작업은 다시 저장할 수 없다")
         if current is not None and "original" in current:   # the person's words stay as first stored
             spec["original"] = current["original"]
+        if current and current.get("attachments"):  # A running turn may save a snapshot from before an upload.
+            spec["attachments"] = list({a["id"]: a for a in current["attachments"] + spec.get("attachments", [])}.values())
         file.parent.mkdir(parents=True, exist_ok=True)
         temporary = file.with_suffix(".tmp")
         temporary.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -1771,6 +1768,8 @@ def _check(path: Path, run, final: str):
     repo = channels.repo_for(spec["repo"]) if spec else None
     if spec is None or repo is None:
         return None
+    if asks(final):
+        work.notice("에이전트가 답을 기다린다", f"{spec['repo']} · {spec['id']}")
     if spec.get("planning") and spec["planning"].get("phase") != "handoff" and spec["state"] == "작업 중":
         # A plan goes up through `planning` only; a done report here publishes nothing.
         return None

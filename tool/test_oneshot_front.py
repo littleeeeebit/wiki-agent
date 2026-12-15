@@ -142,7 +142,7 @@ def test_the_split_holds_the_tree_and_sends_the_queued_instruction_when_it_lets_
     try:
         with asking, patch.object(front, "served", served), \
              patch.object(work, "session", lambda *a: SimpleNamespace(id="c", parent_id=None)), \
-             patch.object(work, "begin", lambda path, chat, text, release, run: (begun.append(text), release())):
+             patch.object(work, "begin", lambda path, chat, text, release, run, *, uploads=None: (begun.append(text), release())):
             front.split("budget")
         assert o()["stage"] == "board" and begun == ["다음 지시"] and str(world) not in work._busy
     finally:

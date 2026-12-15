@@ -355,9 +355,7 @@ class ChatSession(AntigravitySession):
         if self.is_codex:
             return CODEX_ASKS if (self.write or self.choices) and self.app else ""
         if self.is_agy:
-            if self.write and "AskUserQuestion" in self.tools.split(","):
-                return CLAUDE_ASKS.replace("AskUserQuestion", "ask_user")
-            return CODEX_ASKS if self.choices else ""
+            return CODEX_ASKS if self.write or self.choices else ""
         return CLAUDE_ASKS if self.write else ""
 
     @property
@@ -984,10 +982,10 @@ class ChatSession(AntigravitySession):
 
 
     def _say(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), audio: tuple = ()):
-        if audio and self.local_reads and not (self.app or self.is_agy):
+        if audio and (self.local_reads or self.read_roots) and not (self.app or self.is_agy):
             text += "\nDirect audio is unavailable. Refer to the attached metadata."
             audio = ()
-        if audio and not self.app and not (self.local_reads and self.is_agy):
+        if audio and not (self.app or self.is_agy):
             yield Event("error", "오디오는 Codex app-server 세션에서만 보낼 수 있다.", {"unsent": True})
             return
         if images and self.is_codex and not self.app:   # a turn's images are never dropped: `exec` carries none
