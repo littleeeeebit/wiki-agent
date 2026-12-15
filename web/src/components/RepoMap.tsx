@@ -151,6 +151,7 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
   const [fault, setFault] = useState('')
   const [layer, setLayer] = useState<Layer>('repo')
   const [picked, setPicked] = useState<string | null>(null)
+  const [listView, setListView] = useState<boolean | null>(null)
   const [query, setQuery] = useState('')
   const [listed, setListed] = useState<'orphans' | 'findings' | null>(null)
   const board = useRef<SVGSVGElement>(null)
@@ -202,8 +203,9 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
   const title = (id: string) => drawn?.list.find((e) => e.dot.id === id)?.dot.label ?? id
 
   return (
-    <section aria-label="지도" className="flex h-full min-h-0 flex-col">
+    <section data-list={listView ?? 'auto'} aria-label="지도" className="flex h-full min-h-0 flex-col">
       <div className="map-toolbar flex h-11 shrink-0 items-center gap-3 border-b border-border bg-card px-5">
+        <h2>저장소 지도</h2>
         <div role="radiogroup" aria-label="층" className="flex h-7 shrink-0 rounded-md border border-border p-0.5">
           {[...LAYERS, ...(path ? [{ id: 'run' as Layer, label: '이번 질문 경로' }] : [])].map((l) => (
             <button key={l.id} type="button" role="radio" aria-checked={layer === l.id} onClick={() => setLayer(l.id)}
@@ -213,7 +215,7 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
             </button>
           ))}
         </div>
-        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="찾기" aria-label="노드 찾기"
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="문서 또는 규칙 찾기" aria-label="노드 찾기"
           className="h-7 w-28 min-w-0 rounded-md border border-input bg-background px-2 text-[12.5px]" />
         {drawn && <Btn tone="ghost" onClick={() => handle.current?.reset()}>되돌리기</Btn>}
         {data && layer !== 'run' && (
@@ -228,9 +230,19 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
             ))}
           </p>
         )}
+        <div className="map-mode">
+          <button onClick={() => setListView(false)}>지도</button>
+          <button onClick={() => setListView(true)}>목록</button>
+        </div>
       </div>
 
       <div className="relative min-h-0 flex-1">
+        <div className="node-list">
+          {drawn?.list.filter(({dot}) => dot.label.toLowerCase().includes(query.toLowerCase())).map(({dot}) =>
+            <button key={dot.id} aria-label={dot.label} onClick={() => setPicked(dot.id)}>
+              {dot.label}<small>{dot.id}</small>
+            </button>)}
+        </div>
         {fault && <p role="alert" className="p-5 text-[12.5px] text-destructive">지도를 못 읽었다 — {fault}</p>}
         {!drawn && !fault && <p className="p-5 text-[13.5px] text-faint">지도를 그리는 중…</p>}
         <svg ref={board} className={cn('map-board size-full', !drawn && 'hidden')} role="img"

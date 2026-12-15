@@ -128,7 +128,9 @@ export function RefactorSurvey({ repo, mode, generation, options, korean, busy, 
     } catch (err) { setFault(String(err instanceof Error ? err.message : err)) }
     finally { setWorking(false); setRevision((n) => n + 1) }
   }
-  return <div className="mb-5 space-y-3">
+  return <div className="refactor-page mb-5 space-y-3">
+    <h2>리팩터링.</h2>
+    <div className="refactor-setup">
     <div role="radiogroup" aria-label="리팩터링 모드" className="grid gap-2 md:grid-cols-3">
       {/* The purpose on the card; what a mode changes and leaves alone in its tooltip. */}
       {MODES.map((m) => <button key={m.id} type="button" role="radio" aria-checked={m.id === mode}
@@ -162,6 +164,7 @@ export function RefactorSurvey({ repo, mode, generation, options, korean, busy, 
       {!runs && !fault && <p role="status" className="mt-2 text-faint">조사 기록을 읽는 중…</p>}
       {live && live.mode !== mode && <p className="mt-2 text-wait">다른 모드의 조사 `{live.id}` 가 진행 중이다 — {REFACTOR_MODE[live.mode]}</p>}
       {runs && !latest && <p className="mt-2 text-faint">이 모드로 한 조사가 아직 없다.</p>}
+    </div>
     </div>
     {latest && <Report run={latest} korean={korean} working={working} onAct={act} />}
     {rechecks.map((r) => <Report key={r.id} run={r} korean={korean} working={working} onAct={act} />)}

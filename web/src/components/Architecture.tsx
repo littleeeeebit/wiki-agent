@@ -132,6 +132,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
       {svg && node && <ArchitectureDiagram key={`${repo}:${node.path}:${pictureKey}`} svg={svg} path={node.path}
         childPaths={data?.nodes.filter((item) => item.path.startsWith(`${node.path}/`) && item.path.split('/').length === node.path.split('/').length + 1).map((item) => item.path) ?? []}
         navigate={setSelected} />}
+      <aside className="structure-notes"><h3>구조 설명</h3>
       <p className="max-w-prose whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-muted-foreground">{showProse(node?.description ?? '')}</p>
       {([['context', '맥락'], ['constraint', '제약'], ['concern', '유의점'], ['todo', '할 일'], ['note', '메모']] as const)
         .map(([field, label]) => node?.[field] && <details key={field}>
@@ -140,7 +141,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
         </details>)}
       {node?.diagram && <details><summary className="cursor-pointer text-[12.5px]">Mermaid 원본</summary>
         <pre className="mt-2 overflow-auto font-mono text-[12px]">{node.diagram}</pre>
-      </details>}
+      </details>}</aside>
     </div>
   </section>
 }

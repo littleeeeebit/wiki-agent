@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Btn, Modal } from '@/components/Modal'
+import { Btn } from '@/components/Modal'
 import { Toolbar } from '@/components/Toolbar'
 import { Questions } from '@/components/Questions'
 import * as api from '@/lib/api'
@@ -56,55 +56,63 @@ export function PlanStart({ options, onClose, onStarted }: {
   }
 
   return (
-    <Modal title="계획 세우기" wide locked={working} onClose={onClose} foot={(
-      <>
+    <section className="plan-page" aria-label="계획 세우기">
+      <div className="plan-body">
+        <div className="space-y-5">
+          <h2>계획 세우기</h2>
+          <label className="block space-y-1">
+            <span className="font-heading text-[11px] font-semibold text-faint">목표</span>
+            <textarea className={field} rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
+          </label>
+          <label className="block space-y-1">
+            <span className="font-heading text-[11px] font-semibold text-faint">맥락 — 진행 상황, 막힌 것, 꼭 볼 문서</span>
+            <textarea className={field} rows={3} value={context} onChange={(e) => setContext(e.target.value)} />
+          </label>
+          <div className="flex gap-3">
+            <label className="block flex-1 space-y-1">
+              <span className="font-heading text-[11px] font-semibold text-faint">폴더 이름 (docs/plans/…)</span>
+              <input className={`${field} font-mono`} placeholder="비우면 자동" value={slug}
+                onChange={(e) => setSlug(e.target.value)} />
+            </label>
+            <label className="block w-28 space-y-1">
+              <span className="font-heading text-[11px] font-semibold text-faint">단계 수</span>
+              <input className={field} type="number" min={1} max={10} placeholder="계획자가" value={stages}
+                onChange={(e) => setStages(e.target.value)} />
+            </label>
+          </div>
+        </div>
+        <aside className="space-y-6">
+          <h3>계획 설정</h3>
+          <details open><summary>역할별 모델</summary>
+          <div className="space-y-2">
+            {ROLES.map((r) => (
+              <div key={r.key} className="flex items-center gap-3">
+                <div className="w-16 shrink-0 font-heading text-[11px] font-semibold" title={r.note}>{r.label}</div>
+                <Toolbar value={roles[r.key]} options={options} busy={working}
+                  onChange={(next) => setRoles((prev) => ({ ...prev, [r.key]: next }))} />
+              </div>
+            ))}
+          </div>
+          </details>
+          <h3>사용 한도</h3>
+          <div className="flex gap-3">
+            {([['시간 (분)', minutes, setMinutes], ['호출 (턴)', calls, setCalls], ['토큰', tokens, setTokens]] as const)
+              .map(([label, value, set]) => (
+                <label key={label} className="block flex-1 space-y-1">
+                  <span className="font-heading text-[11px] font-semibold text-faint">{label}</span>
+                  <input className={field} type="number" min={1} required value={value}
+                    onChange={(e) => set(e.target.value)} />
+                </label>
+              ))}
+          </div>
+          {fault && <p role="alert" className="whitespace-pre-wrap text-destructive">{fault}</p>}
+        </aside>
+      </div>
+      <footer><span className="mr-auto truncate">docs/plans/{slug || '…'}</span>
         <Btn disabled={working} onClick={onClose}>취소</Btn>
         <Btn tone="primary" disabled={!ready} onClick={() => void submit()}>{working ? '시작하는 중…' : '계획 시작 ▸'}</Btn>
-      </>
-    )}>
-      <div className="space-y-3">
-        <label className="block space-y-1">
-          <span className="font-heading text-[11px] font-semibold text-faint">목표</span>
-          <textarea className={field} rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
-        </label>
-        <label className="block space-y-1">
-          <span className="font-heading text-[11px] font-semibold text-faint">맥락 — 진행 상황, 막힌 것, 꼭 볼 문서</span>
-          <textarea className={field} rows={3} value={context} onChange={(e) => setContext(e.target.value)} />
-        </label>
-        <div className="flex gap-3">
-          <label className="block flex-1 space-y-1">
-            <span className="font-heading text-[11px] font-semibold text-faint">폴더 이름 (docs/plans/…)</span>
-            <input className={`${field} font-mono`} placeholder="비우면 자동" value={slug}
-              onChange={(e) => setSlug(e.target.value)} />
-          </label>
-          <label className="block w-28 space-y-1">
-            <span className="font-heading text-[11px] font-semibold text-faint">단계 수</span>
-            <input className={field} type="number" min={1} max={10} placeholder="계획자가" value={stages}
-              onChange={(e) => setStages(e.target.value)} />
-          </label>
-        </div>
-        <div className="space-y-2">
-          {ROLES.map((r) => (
-            <div key={r.key} className="flex items-center gap-3">
-              <div className="w-16 shrink-0 font-heading text-[11px] font-semibold" title={r.note}>{r.label}</div>
-              <Toolbar value={roles[r.key]} options={options} busy={working}
-                onChange={(next) => setRoles((prev) => ({ ...prev, [r.key]: next }))} />
-            </div>
-          ))}
-        </div>
-        <div className="flex gap-3">
-          {([['시간 (분)', minutes, setMinutes], ['호출 (턴)', calls, setCalls], ['토큰', tokens, setTokens]] as const)
-            .map(([label, value, set]) => (
-              <label key={label} className="block flex-1 space-y-1">
-                <span className="font-heading text-[11px] font-semibold text-faint">{label}</span>
-                <input className={field} type="number" min={1} required value={value}
-                  onChange={(e) => set(e.target.value)} />
-              </label>
-            ))}
-        </div>
-        {fault && <p role="alert" className="whitespace-pre-wrap text-destructive">{fault}</p>}
-      </div>
-    </Modal>
+      </footer>
+    </section>
   )
 }
 

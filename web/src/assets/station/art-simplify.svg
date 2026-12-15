@@ -1,0 +1,14 @@
+<svg id="art-simplify" viewBox="0 0 100 96" xmlns="http://www.w3.org/2000/svg">
+    <g fill="none" stroke="#7fa9c9" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3">
+      <path d="M11 29 50 9l39 20-39 20zM11 29v26m78-26v26M50 49v30" opacity=".4" stroke-dasharray="2 4"></path>
+      <path d="m14 48 36-19 36 19-36 19z" fill="#7fa9c9" fill-opacity=".12"></path>
+      <path d="m14 48 36 19 36-19v6L50 73 14 54z" fill="#7fa9c9" fill-opacity=".24"></path>
+      <path d="m28 41 36 19m-20-27 36 19M28 55l36-19M43 63l36-19M50 67v6" opacity=".6"></path>
+      <path d="m15 29 15-8 15 8-15 8zM35 19l15-8 15 8-15 8zM55 29l15-8 15 8-15 8z" fill="#7fa9c9" fill-opacity=".16"></path>
+      <path d="M15 29v5l15 8 15-8v-5M30 37v5M55 29v5l15 8 15-8v-5M70 37v5M35 19v4l15 8 15-8v-4"></path>
+      <path d="M30 42v7m40-7v7m-20-18v9" stroke-dasharray="2 3"></path>
+      <path d="M31 66v4l19 10 19-10v-4M50 80v6m-4-4 4 4 4-4" stroke="#7fa9c9"></path>
+      <path d="m35 39 15-8 15 8-15 8z" fill="#7fa9c9" fill-opacity=".5" stroke="#7fa9c9"></path>
+      <path d="M35 39v5l15 8 15-8v-5M50 47v5" stroke="#7fa9c9"></path>
+    </g>
+  </svg>

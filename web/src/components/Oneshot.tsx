@@ -111,6 +111,7 @@ export function useAct(done: (run: OneshotRun) => void) {
 }
 
 export function Intake({ busy, act }: { busy: boolean; act: Act }) {
+  const [showModels, setShowModels] = useState(false)
   const [sentence, setSentence] = useState('')
   const [path, setPath] = useState('')
   const [kinds, setKinds] = useState<string[]>([])   // nothing preselected: the owner picks every kind
@@ -140,7 +141,7 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
 
   return (
     <>
-      <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); void act(() => api.startOneshot(sentence, path, models, picked)) }}>
+      <form className="launch-form flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); void act(() => api.startOneshot(sentence, path, models, picked)) }}>
         <label className="flex flex-col gap-1.5">
           <span className="font-semibold">무엇을 만들고 싶은가</span>
           <textarea value={sentence} onChange={(e) => setSentence(e.target.value)} rows={4} maxLength={2000}
@@ -180,9 +181,12 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
             </div>
           )}
         </div>
+        <div id="launch-models" className="launch-models" data-open={showModels}><h2>모델 설정</h2>
         <ModelPicker value={models} busy={busy} onChange={setModels}
-          legend="모델 — 실행이 멈췄을 때만 [모델 바꾸기] 로 바꿀 수 있다" />
+          legend="모델 — 실행이 멈췄을 때만 [모델 바꾸기] 로 바꿀 수 있다" /></div>
         <div className="flex justify-end">
+          <Btn className="mr-auto min-[1100px]:hidden" aria-controls="launch-models" aria-expanded={showModels}
+            onClick={() => setShowModels(!showModels)}>모델 설정</Btn>
           <Btn type="submit" tone="primary" disabled={busy || !sentence.trim() || !picked.length}>{busy ? '시작하는 중…' : '시작'}</Btn>
         </div>
       </form>

@@ -117,11 +117,11 @@ export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
   return <PictureRoot.Provider value={repo}><div className="mb-5 space-y-4">
     {fault && <p role="alert" className="whitespace-pre-wrap break-words rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12.5px] text-destructive">{fault}</p>}
     {!runs && !fault && <p role="status" className="text-faint">진단 기록을 읽는 중…</p>}
-    {runs && starting && <>
+    {runs && starting && <div className="diagnosis">
       <Title text="고칠 화면 고르기" line="프로젝트 파일을 바꾸지 않고 화면 목록과 지금 모습을 먼저 찍는다." />
       <StepBar at={0} notes={['고르기', '깊이·목적', '2개 비교', '우클릭·요청', '작업·PR']} />
-      <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
-        <div className="min-w-0 flex-1"><div className={heading}>화면 진단 시작</div>
+      <div className="diagnosis-card">
+        <div className="w-full">
           <p className="mt-1 text-muted-foreground">앱 실행 명령과 화면 경로를 읽고 미리보기를 찍는다.</p></div>
         <span className="text-muted-foreground">모델</span>
         <Toolbar value={role} options={options} busy={busy || working}
@@ -133,7 +133,7 @@ export function UiSurvey({ repo, korean, busy, options, onOpen, onSpecs }: {
           onClick={() => { setFresh(false); void act('/api/ui/runs', { request_id: crypto.randomUUID(), role, rediscover }) }}>화면 진단 시작</Btn>
         {latest && <Btn tone="ghost" disabled={working} onClick={() => setFresh(false)}>취소</Btn>}
       </div>
-    </>}
+    </div>}
     {latest && !starting && <Report key={latest.id} run={latest} korean={korean} working={working} onAct={act}
       onFresh={() => setFresh(true)} onOpen={onOpen} />}
   </div></PictureRoot.Provider>

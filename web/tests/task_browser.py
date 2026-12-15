@@ -303,6 +303,8 @@ def main():
                 if width == 400:
                     page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="선택한 작업").click()
                     page.get_by_role("button", name="작업 옵션 열기", exact=True).click()
+                else:
+                    page.get_by_role("tab", name="함께", exact=True).click()
                 agent = page.get_by_label("에이전트 세션", exact=True)
                 picker = agent.get_by_role("combobox").first
                 picker.wait_for()
@@ -488,7 +490,7 @@ def main():
             for width in (1440, 400):
                 page.set_viewport_size({"width": width, "height": 900})
                 if width == 400:
-                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="대화", exact=True).click()
+                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="스위트", exact=True).click()
                     assert page.get_by_role("button", name="스위트", exact=True).bounding_box()["height"] >= 44
                 suite.wait_for(state="visible")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -509,7 +511,7 @@ def main():
             for width in (1440, 400):
                 page.set_viewport_size({"width": width, "height": 900})
                 if width == 400:
-                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="대화", exact=True).click()
+                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="앱 구조", exact=True).click()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 assert add_omm.bounding_box()["height"] >= 44
             page.set_viewport_size({"width": 1440, "height": 900})
@@ -593,12 +595,13 @@ def main():
             for width in (1440, 400):
                 page.set_viewport_size({"width": width, "height": 900})
                 if width == 400:
-                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="대화", exact=True).click()
+                    page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="앱 구조", exact=True).click()
                     page.get_by_role("group", name="actual/" + last_diagram + " 구조 도표").wait_for()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.screenshot(path=str(ROOT / "artifacts" / f"architecture-{width}-fixture.png"))
             page.set_viewport_size({"width": 1440, "height": 900})
             page.get_by_role("tab", name="대화", exact=True).click()
+            page.get_by_role("tab", name="함께", exact=True).click()
             page.get_by_label("사용 토큰", exact=True).filter(has_text="1,234 → 56 토큰").wait_for()
             limits = page.get_by_label("CLI 사용 한도", exact=True)
             limits.get_by_text("Claude", exact=True).wait_for()
@@ -748,6 +751,7 @@ def main():
                         pr={"number": 7, "url": "https://example.com/pull/7", "base": "main", "head": "a" * 40})
             page.set_viewport_size({"width": 400, "height": 900})
             page.reload()
+            page.get_by_role("button", name="작업 목록", exact=True).click()
             page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
             page.get_by_role("tab", name="리뷰", exact=True).click()
             page.get_by_role("button", name="머지 ▸", exact=True).click()
@@ -770,6 +774,7 @@ def main():
             # the selection must follow it to the worktree key the list then gives it.
             worktrees_open.clear()
             page.reload()
+            page.get_by_role("button", name="작업 목록", exact=True).click()
             page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
             with page.expect_response(lambda r: r.url.endswith("/api/worktrees")):
                 worktrees_open.set()

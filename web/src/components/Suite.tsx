@@ -51,7 +51,7 @@ export function Suite({ repo, korean, progressOn = korean, onPeek, onOpen }: {
     <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
       {!data && !fault && <p role="status" className="text-[13.5px] text-muted-foreground">실행 목록을 읽는 중…</p>}
       {data && !rows.length && <p className="text-[13.5px] text-muted-foreground">표시할 셀 실행이 없다.</p>}
-      <ul className="space-y-2">{rows.map((cell) => <Cell key={cell.id} repo={repo} cell={cell}
+      <ul className="run-table space-y-2">{rows.map((cell) => <Cell key={cell.id} repo={repo} cell={cell}
         korean={korean && (progressOn || !ACTIVE.has(cell.status))} onPeek={onPeek} onOpen={onOpen} />)}</ul>
     </div>
   </section>
@@ -64,7 +64,7 @@ function Cell({ repo, cell, korean, onPeek, onOpen }: {
   const started = cell.started_at ? new Date(cell.started_at * 1000).toLocaleString('ko-KR') : '시간 기록 없음'
   const duration = cell.started_at && cell.finished_at ? Math.max(0, Math.round(cell.finished_at - cell.started_at)) : null
   return <li className="min-w-0 rounded-md border border-border bg-card">
-    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details name="execution" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="min-h-11 cursor-pointer px-3 py-3 text-[12.5px] focus-visible:outline-2 focus-visible:outline-primary">
         <span className="font-heading font-semibold">{KIND[cell.kind]} · {cell.target}{cell.pr ? ` · PR #${cell.pr}` : ''}</span>
         <span className={cn('ml-2', cell.status === 'failed' ? 'text-destructive' : cell.status === 'waiting'
@@ -72,7 +72,8 @@ function Cell({ repo, cell, korean, onPeek, onOpen }: {
         <span className="mt-1 block break-all text-[12.5px] text-muted-foreground">{cell.model || '모델 기록 없음'}</span>
         <span className="mt-1 block font-mono text-[10.5px] text-muted-foreground">{started}{duration !== null ? ` · ${duration}초` : ''}</span>
       </summary>
-      {open && <Detail repo={repo} cell={cell} korean={korean} onPeek={onPeek} onOpen={onOpen} />}
+      {open && <div className="run-detail"><h3>{cell.target}</h3><p>{STATUS[cell.status]} · {started}</p>
+        <Detail repo={repo} cell={cell} korean={korean} onPeek={onPeek} onOpen={onOpen} /></div>}
     </details>
   </li>
 }

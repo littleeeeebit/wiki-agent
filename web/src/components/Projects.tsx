@@ -87,10 +87,13 @@ export function Projects({ current }: { current: string }) {
 
   return (
     <section aria-label="모든 프로젝트" className="flex h-full min-h-0 flex-col">
+      <h2>프로젝트 · 연결</h2>
       <div className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-card px-5 font-mono text-[10.5px] text-faint">
         <span>연결 완료 {count('연결 완료')}</span>
         <span>일부 {count('일부')}</span>
-        <Rewire working={working} disabled={!!working || rows.length === 0} act={act} />
+      </div>
+      <div className="project-actions">
+        <div><h3>Git 저장소 연결</h3>
         {typing ? (
           <form className="flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void addTyped() }}>
             <input aria-label="연결할 저장소 폴더 경로" placeholder="저장소 폴더 경로" value={typed}
@@ -104,8 +107,10 @@ export function Projects({ current }: { current: string }) {
             {working === 'folder' ? '폴더 고르는 중…' : '폴더 찾기'}
           </Btn>
         )}
+        </div>
+        <div><h3>원샷으로 시작</h3>
         <Btn className="font-sans" disabled={!!working} onClick={() => go('oneshot', 'new')}
-          title="원샷 창에서 빈 폴더와 만들고 싶은 것 한두 문장으로 새 저장소를 시작한다">새 프로젝트</Btn>
+          title="원샷 창에서 빈 폴더와 만들고 싶은 것 한두 문장으로 새 저장소를 시작한다">새 프로젝트</Btn></div>
       </div>
       <PowerShell status={powershell} read={read} disabled={!!working} />
       {hub && hub.branch !== 'main' && (
@@ -119,6 +124,9 @@ export function Projects({ current }: { current: string }) {
           {fault}
         </div>
       )}
+      <div className="flex items-center justify-between"><h3>모든 프로젝트</h3>
+        <Rewire working={working} disabled={!!working || rows.length === 0} act={act} />
+      </div>
       <ul className="projects-list min-h-0 flex-1 divide-y divide-border overflow-y-auto">
         {rows.map((r) => (
           <li key={r.id} className={cn('px-5 py-3 text-[12.5px]', r.id === current && 'bg-secondary/40')}>

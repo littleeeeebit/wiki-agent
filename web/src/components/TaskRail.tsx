@@ -1,8 +1,9 @@
+import { CalendarDays, History, Map as MapIcon, Network, PanelLeftClose, PanelLeftOpen, Sun, Moon, Menu } from 'lucide-react'
 import { desktopHost } from '@/lib/host'
 import { useEffect, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { AppWindow, FolderGit2, Plus, Repeat, Settings as Gear } from 'lucide-react'
+import { AppWindow, FolderGit2, Plus, Settings as Gear } from 'lucide-react'
 import { Btn, Modal } from '@/components/Modal'
 import { Picker } from '@/components/Toolbar'
 import type { Item } from '@/components/Toolbar'
@@ -15,9 +16,13 @@ import { ProviderUsage } from '@/components/ProviderUsage'
 import { UpdateCard } from '@/components/UpdateCard'
 
 /** What the middle pane shows. */
-export type View = 'chat' | 'map' | 'architecture' | 'suite' | 'projects'
+export type View = 'chat' | 'map' | 'architecture' | 'suite' | 'projects' | 'plan'
 
 type Props = {
+  expanded: boolean
+  theme: string
+  onToggle: () => void
+  onTheme: () => void
   repo: string
   options: Options | null
   projectBusy: boolean
@@ -101,8 +106,6 @@ export function TaskRail(props: Props) {
       shared: !t.path || t.spec?.workspace_mode === 'branch' || !!t.row?.primary, x: e.clientX, y: e.clientY })
   } : undefined)
 
-  const projects: Item[] = options?.projects.map((p) => ({ value: p.id, label: p.id,
-    note: p.state === '일부' ? p.state : undefined })) ?? []
   // The current project's state when the wiki is not wholly attached: the
   // rail says so and offers [연결] right there.
   const state = options?.projects.find((p) => p.id === repo)?.state
@@ -124,7 +127,7 @@ export function TaskRail(props: Props) {
   const loopLabel = looping ? '루프를 여는 중…' : `리뷰 루프 (${pickable.length})`
 
   return (
-    <aside className="flex h-full min-h-0 flex-col border-r border-sidebar-border bg-sidebar">
+    <aside data-ui-shell="rail" className="flex h-full min-h-0 flex-col border-r border-sidebar-border bg-sidebar">
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-sidebar-border px-3 max-[1280px]:justify-center max-[1280px]:px-0">
         <span className={cn('font-heading text-[15px] font-semibold', WIDE)}>
           wiki-agent{props.maintenance && <span className="ml-1.5 text-wait">유지보수</span>}</span>
@@ -135,6 +138,8 @@ export function TaskRail(props: Props) {
               <AppWindow className="size-4" />
             </button>
           )}
+          {!props.maintenance && <button className="rail-collapse" aria-label={props.expanded ? '작업 목록 접기' : '작업 목록 펼치기'}
+            onClick={props.onToggle}>{props.expanded ? <PanelLeftClose /> : <PanelLeftOpen />}</button>}
           <button type="button" onClick={props.onSettings} aria-label="설정" title="설정"
             className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
             <Gear className="size-4" />
@@ -149,9 +154,16 @@ export function TaskRail(props: Props) {
       </> : <>
       <div className={cn('shrink-0 space-y-2 border-b border-sidebar-border p-3', WIDE)}>
         <div className="rail-primary space-y-2">
-        <ModeSwitch mode="main" />
-        <Picker label="프로젝트" hideLabel width="w-full" mono items={projects} value={repo}
-          disabled={props.projectBusy || !options} onPick={(v) => v && v !== repo && props.onProject(v)} />
+        <div className="destinations" role="tablist" aria-label="가운데">
+          {([['plan', '계획', CalendarDays], ['map', '지도', MapIcon], ['architecture', '앱 구조', Network],
+            ['suite', '스위트', History], ['projects', '프로젝트 · 연결', FolderGit2]] as const).map(([id, label, Icon]) =>
+            <button key={id} role={id === 'projects' ? 'button' : 'tab'} aria-label={label}
+              aria-current={view === id ? 'page' : undefined} aria-selected={id === 'projects' ? undefined : view === id}
+              onClick={() => props.onView(view === id ? 'chat' : id)}>
+              <Icon size={19} /><span>{label}{id === 'projects' && unwired && ' · ' + unwired}</span>
+            </button>)}
+        </div>
+        <strong className="rail-title">작업 목록</strong>
         <button type="button" onClick={props.onNew}
           aria-label="새 작업" className="rail-new-task flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-sidebar-border text-[12.5px] hover:bg-sidebar-accent"
           title="다음 작업 대화에 한 줄 명세 틀을 넣는다. 명세의 [시작] 이 작업트리를 만든다">
@@ -169,16 +181,10 @@ export function TaskRail(props: Props) {
           aria-expanded={toolsOpen} aria-controls="rail-tools" onClick={() => setToolsOpen((open) => !open)}>
           프로젝트 · 리뷰 <span aria-hidden>{toolsOpen ? '−' : '+'}</span>
         </button>
+        <div className="landscape-only hidden"><ProjectPicker {...props} /></div>
         <div id="rail-tools" data-open={toolsOpen} className="grid grid-cols-2 gap-1.5">
-          {/* The current project's wiki, when not wholly attached, is said here: one way to [연결]. */}
-          <button type="button" aria-pressed={view === 'projects'} aria-label="프로젝트 · 연결"
-            onClick={() => props.onView(view === 'projects' ? 'chat' : 'projects')}
-            className={cn('flex h-7 items-center justify-center gap-1.5 rounded-md border border-sidebar-border px-2 text-[12.5px] hover:bg-sidebar-accent',
-              view === 'projects' && 'bg-sidebar-accent')}>
-            {unwired ? <><span aria-hidden className="size-2 shrink-0 rounded-full bg-wait" />
-              위키 {unwired} · 연결</> : '프로젝트 · 연결'}
-          </button>
-          <button type="button" disabled={pickable.length === 0 || looping} onClick={openLoop}
+          <ModeSwitch mode="main" />
+          <button type="button" aria-label={loopLabel} disabled={pickable.length === 0 || looping} onClick={openLoop}
             className="h-7 rounded-md border border-sidebar-border px-2 text-[12.5px] hover:bg-sidebar-accent disabled:opacity-40"
             title="명세 없는 PR 과 멈춘 루프를 리뷰 루프에 넣는다">
             {loopLabel}
@@ -187,35 +193,7 @@ export function TaskRail(props: Props) {
         {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}
       </div>
 
-      <div className={cn('flex shrink-0 flex-col items-center gap-1 border-b border-sidebar-border py-2', NARROW)}>
-        <OneshotIcon />
-        <button type="button" aria-label="새 작업" title="새 작업" onClick={props.onNew}
-          className="grid size-8 place-items-center rounded-md hover:bg-sidebar-accent">
-          <Plus className="size-4" />
-        </button>
-        {WINDOWS && (
-          <button type="button" aria-label="새 창" title="새 창 — 다른 프로젝트를 나란히 본다" onClick={newWindow}
-            className="grid size-8 place-items-center rounded-md hover:bg-sidebar-accent">
-            <AppWindow className="size-4" />
-          </button>
-        )}
-        <button type="button" aria-pressed={view === 'projects'} aria-label="프로젝트 · 연결"
-          title={`프로젝트 · 연결 — 지금 ${repo}${unwired ? ` (위키 ${unwired})` : ''}`}
-          onClick={() => props.onView(view === 'projects' ? 'chat' : 'projects')}
-          className={cn('relative grid size-8 place-items-center rounded-md hover:bg-sidebar-accent', view === 'projects' && 'bg-sidebar-accent')}>
-          <FolderGit2 className="size-4" />
-          {unwired && <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-wait" />}
-        </button>
-        <button type="button" aria-label={loopLabel} title={loopLabel} disabled={pickable.length === 0 || looping} onClick={openLoop}
-          className="relative grid size-8 place-items-center rounded-md hover:bg-sidebar-accent disabled:opacity-40">
-          <Repeat className="size-4" />
-          {pickable.length > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 rounded-full bg-primary px-1 font-mono text-[10.5px] text-primary-foreground">
-              {pickable.length}
-            </span>
-          )}
-        </button>
-      </div>
+      <div className="collapsed-mode"><OneshotIcon /></div>
       </>}
 
       <nav aria-label="작업" className="min-h-0 flex-1 overflow-y-auto px-2 py-2 max-[1280px]:px-1">
@@ -258,6 +236,11 @@ export function TaskRail(props: Props) {
       {props.maintenance && <MainStatus />}
       <UpdateCard />
       <ProviderUsage />
+      {!props.maintenance && <div className="rail-footer">
+        <button aria-expanded={toolsOpen} onClick={() => setToolsOpen(!toolsOpen)}><Menu size={18} /> 메뉴</button>
+        <button onClick={props.onTheme} aria-label={props.theme === 'dark' ? '밝은 테마' : '어두운 테마'}>
+          {props.theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}</button>
+      </div>}
 
       {menu && (
         <div role="menu" style={{ left: menu.x, top: menu.y }}
@@ -400,4 +383,11 @@ function Row({ task: t, selected, onSelect, onMenu, title }: {
       <span className={cn('sr-only', NARROW)}>{tip}</span>
     </button>
   )
+}
+
+export function ProjectPicker({ options, repo, projectBusy, onProject }: Pick<Props, 'options' | 'repo' | 'projectBusy' | 'onProject'>) {
+  const projects: Item[] = options?.projects.map((p) => ({ value: p.id, label: p.id,
+    note: p.state === '일부' ? p.state : undefined })) ?? []
+  return <Picker label="프로젝트" hideLabel width="w-full" items={projects} value={repo}
+    disabled={projectBusy || !options} onPick={v => v && v !== repo && onProject(v)} />
 }

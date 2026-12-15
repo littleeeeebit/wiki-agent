@@ -92,10 +92,10 @@ def inspect_phone(page, width, height):
     assert measured["input"] == "16px" and min(measured["targets"]) >= 44, measured
     assert settings_width >= 44, settings_width
     page.get_by_role("button", name="옵션", exact=True).click()
-    page.locator('.mobile-header').get_by_role("button", name="지도", exact=True).click()
+    nav.get_by_role("button", name="지도", exact=True).click()
     page.get_by_role("button", name="되돌리기", exact=True).wait_for()
     assert page.locator('.map-toolbar').evaluate("e => e.scrollWidth <= e.clientWidth"), "map controls overflow"
-    page.locator('.mobile-header').get_by_role("button", name="대화", exact=True).click()
+    nav.get_by_role("button", name="대화", exact=True).click()
     print(json.dumps({"width": width, "height": height, **measured}))
 
 
@@ -113,22 +113,23 @@ def inspect_modes(page):
     # A preference from the former three-pane UI must not restore it.
     page.evaluate("localStorage.setItem('mobile-layout', 'landscape')")
     page.reload()
-    page.get_by_text("fixture-task", exact=True).wait_for()
     nav = page.get_by_role("navigation", name="화면", exact=True)
     nav.get_by_role("button", name="작업 목록").click()
+    page.get_by_text("fixture-task", exact=True).wait_for()
     page.get_by_role("button", name="프로젝트 · 리뷰", exact=True).click()
     page.get_by_role("button", name="프로젝트 · 연결", exact=True).wait_for()
+    page.get_by_role("tab", name="원샷").wait_for()
     page.get_by_role("button", name="프로젝트 · 리뷰", exact=True).click()
-    assert not page.get_by_role("button", name="프로젝트 · 연결", exact=True).is_visible()
+    assert not page.get_by_role("tab", name="원샷").is_visible()
     page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
     page.get_by_text("Synthetic task reply.", exact=True).wait_for()
-    assert not page.get_by_role("combobox").count()
+    assert not page.locator(".task-pane").get_by_role("combobox").count()
     toggle = page.get_by_role("button", name="작업 옵션 열기", exact=True)
     toggle.click()
-    page.get_by_role("combobox").first.wait_for()
+    page.locator(".task-pane").get_by_role("combobox").first.wait_for()
     page.get_by_label("사용 토큰", exact=True).wait_for(state="attached")
     page.get_by_role("button", name="작업 옵션 닫기", exact=True).click()
-    assert not page.get_by_role("combobox").count()
+    assert not page.locator(".task-pane").get_by_role("combobox").count()
     assert not page.get_by_label("연결 및 사용량", exact=True).count()
     # Measure content, not merely the absence of a horizontal scrollbar.
     for width, height, mode in ((320, 740, 'portrait'), (400, 800, 'portrait')):
@@ -496,6 +497,7 @@ def main():
                 mock_phone.get_by_text("PC에 연결할 수 없습니다", exact=True).wait_for()
                 mock_phone.context.set_offline(False)
                 mock_phone.reload()
+                mock_phone.get_by_role("button", name="작업 목록", exact=True).click()
                 mock_phone.get_by_text("fixture-task", exact=True).wait_for()
                 print("PASS: offline shell without cached conversations")
                 inspect_modes(mock_phone)

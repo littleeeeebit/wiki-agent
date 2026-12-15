@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 
 type Props = {
+  controls?: React.ReactNode
   busy: boolean
   cid?: string
   onSend: (text: string, batches?: Attachment[]) => void
@@ -18,7 +19,7 @@ type Props = {
   max?: number
 }
 
-export function Composer({ cid, busy, onSend, seed, placeholder, disabled, max = 200 }: Props) {
+export function Composer({ controls, cid, busy, onSend, seed, placeholder, disabled, max = 200 }: Props) {
   const [text, setText] = useState('')
   const box = useRef<HTMLTextAreaElement>(null)
 
@@ -80,6 +81,7 @@ export function Composer({ cid, busy, onSend, seed, placeholder, disabled, max =
       onPaste={cid ? e => {
         if (e.clipboardData.files.length) { e.preventDefault(); void add(Promise.resolve(picked(e.clipboardData.files))) }
       } : undefined}>
+      {controls}
       {cid && <div className="mx-auto max-w-3xl px-5">
         <AttachmentTray scope={cid} batches={batches} remove={remove} />
         <div role="status" className="text-xs">{loading ? '첨부 처리 중…' : notice}</div>

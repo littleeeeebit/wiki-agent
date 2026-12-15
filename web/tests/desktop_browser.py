@@ -40,13 +40,36 @@ def main():
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            page = browser.new_page()
+            page = browser.new_page(color_scheme="light", viewport={"width": 1920, "height": 1080})
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.route("https://fonts.googleapis.com/**", lambda route: route.abort())
             page.route("https://fonts.gstatic.com/**", lambda route: route.abort())
 
             page.goto(f"http://127.0.0.1:{sock.getsockname()[1]}")
+            rail = page.locator(".app-shell > aside")
+            rail.wait_for()
+            assert page.locator("html").evaluate("e => e.classList.contains('dark')")
+            draft = page.locator(".conversation-pane textarea").first
+            draft.fill("Unsent workspace question")
+            for label in ("계획", "지도"):
+                rail.get_by_role("tab", name=label, exact=True).click()
+                assert rail.bounding_box()["width"] == 268
+                if label == "계획":
+                    plan = page.get_by_role("region", name="계획 세우기")
+                    plan.get_by_label("목표").fill("Review the workspace")
+                    assert plan.get_by_role("button", name="계획 시작 ▸").is_disabled()
+                    plan.get_by_role("button", name="취소").click()
+                else:
+                    page.get_by_role("tab", name="대화", exact=True).click()
+                assert draft.input_value() == "Unsent workspace question"
+            rail.get_by_role("button", name="작업 목록 접기").click()
+            assert rail.bounding_box()["width"] < 268
+            rail.get_by_role("button", name="작업 목록 펼치기").click()
+            rail.get_by_role("button", name="밝은 테마").click()
+            page.wait_for_function("localStorage.theme === 'light'")
+            page.reload()
+            rail.get_by_role("button", name="어두운 테마").click()
             page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
             page.get_by_text("Synthetic task reply.", exact=True).wait_for()
             for width, height in ((1280, 800), (1440, 900), (1680, 1050), (1920, 1200), (2560, 1600),
