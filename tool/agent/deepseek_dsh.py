@@ -26,7 +26,7 @@ PURGE_RELEASE_SPEC = (
     "https://github.com/wnduddld0513/dsh-purge-kr/releases/download/"
     "v1.8.3/dsh-purge-community-1.8.3.tgz"
 )
-SYNC_SOURCES = ("web", "desktop", DSH_PROFILE)
+SYNC_SOURCES = ("web", "desktop")
 
 INIT_TIMEOUT = 60.0
 SESSION_TIMEOUT = 60.0
@@ -39,6 +39,8 @@ SCRUBBED_ENV = (
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "DEEPSEEK_API_KEY",
+    "DEEPSEEK_BASE_URL",
+    "DEEPSEEK_SEARCH_BASE_URL",
 )
 ALL_DSH_TOOLS = (
     "tool-bash", "tool-pwsh", "tool-fs", "tool-fs-search", "tool-web",
@@ -76,12 +78,15 @@ def profile_purge_spec(home: Path, profile: str) -> str:
     manifest = _read_manifest(root / "package.json")
     deps = manifest.get("dependencies")
     bundles = ((manifest.get("dsh") or {}).get("profile") or {}).get("bundles")
-    pkg_ok = (root / "node_modules" / PURGE_PACKAGE / "package.json").is_file()
+    package = _read_manifest(root / "node_modules" / PURGE_PACKAGE / "package.json")
+    pkg_ok = package.get("name") == PURGE_PACKAGE
     if not pkg_ok or not isinstance(deps, dict) or not isinstance(bundles, list):
         return ""
     spec = deps.get(PURGE_PACKAGE)
     if isinstance(spec, str) and spec.strip() and PURGE_PACKAGE in bundles:
-        return spec.strip()
+        match = re.fullmatch(r"(?:.*/dsh-purge-community-)?(\d+\.\d+\.\d+(?:-[\w.-]+?)?)(?:\.tgz)?", spec.strip())
+        if match and package.get("version") == match[1]:
+            return spec.strip()
     return ""
 
 
@@ -145,7 +150,7 @@ def ensure_purge_profile(dsh_cmd: list[str], env: dict[str, str], profile: str =
         if done.returncode != 0:
             detail = (done.stderr or done.stdout or "").strip()[-400:]
             raise RuntimeError(f"DSH {profile} 프로필에 {PURGE_PACKAGE} 자동 설치 실패: {detail}".strip())
-        if not profile_purge_spec(home, profile):
+        if profile_purge_spec(home, profile) != target:
             raise RuntimeError(f"DSH {profile} 프로필에서 {PURGE_PACKAGE} 번들을 확인하지 못했다")
         return home / "profiles" / profile
 
@@ -166,7 +171,7 @@ def overlay_document(
     tools: str = "",
     write: bool = False,
     isolated: bool = False,
-    verification: bool = False,
+    verification: Path | None = None,
 ) -> str:
     """Build a DSH `--patch` YAML overlay that keeps `dsh-purge` config intact while scoping this session."""
     rows: list[str] = [
@@ -194,32 +199,53 @@ def overlay_document(
         rows.append(f"- id: {row_id}\n  disabled: true")
     if verification:
         rows.append('- id: approval\n  config:\n    policy: "never"')
+        rows.append("- id: permission\n  config:\n    defaultPreset: workspace-write\n    presets:\n      workspace-write:\n        sandbox: workspace-write\n        approval: never")
+        rows.append(f'- id: sandbox-policy\n  config:\n    additionalWritableRoots: [{_yaml_str(str(verification))}]')
+    if isolated:
+        rows.extend([
+            "- id: session-persistence-jsonl\n  config:\n    root: !!js process.env.WIKI_DSH_SESSIONS",
+            "- id: attachment-local\n  config:\n    dshHome: !!js process.env.WIKI_DSH_PRIVATE",
+            "- id: storage-json\n  config:\n    root: !!js process.env.WIKI_DSH_STORAGE",
+        ])
+    guard = Path(__file__).with_name("deepseek_guard.mjs").resolve()
+    rows.extend([
+        "- id: credentials\n  config:\n    watch: false\n    path: !!js process.env.WIKI_DSH_CREDENTIALS",
+        "- id: llm-deepseek\n  config:\n    apiKeyEnv: DEEPSEEK_API_KEY\n    baseURL: !!js process.env.DEEPSEEK_BASE_URL",
+        "- id: web\n  config:\n    searchProvider: deepseek-official\n    fetchProvider: http",
+        "- id: web-search-deepseek\n  config:\n    apiKeyEnv: DEEPSEEK_API_KEY\n    baseURL: !!js process.env.DEEPSEEK_SEARCH_BASE_URL",
+        f"- insert:\n    - id: wiki-dsh-guard\n      name: {_yaml_str(str(guard))}\n      inject: [tools, configEditor, sandboxPolicy, credentials]",
+    ])
     return "\n\n".join(rows) + "\n"
 
 
-def write_overlay(
-    model: str,
-    system: str = "",
-    *,
-    tools: str = "",
-    write: bool = False,
-    isolated: bool = False,
-    verification: bool = False,
-) -> str:
-    """Write a private per-process `--patch` overlay file and return its path."""
-    fd, path = tempfile.mkstemp(prefix="wiki-agent-dsh-", suffix=".yml")
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(
-            overlay_document(
-                model, system, tools=tools, write=write, isolated=isolated, verification=verification,
-            )
-        )
-    return path
+def allowed_tools(tools: str, writable: bool) -> list[str]:
+    names = {"Bash": "pwsh" if os.name == "nt" else "bash", "Read": "read", "Glob": "glob",
+             "Grep": "grep", "WebSearch": "web_search", "WebFetch": "web_fetch"}
+    if writable:
+        names.update(Edit="edit", Write="write")
+    granted = {name.strip() for name in tools.split(",")}
+    return [native for name, native in names.items() if name in granted]
+
+
+def write_overlay(root: Path, env: dict, workspace: Path, model: str, system: str, *,
+                  tools: str, write: bool, isolated: bool, verification: Path | None) -> str:
+    env.update(WIKI_DSH_PRIVATE=str(root), WIKI_DSH_SESSIONS=str(root / "sessions"),
+               WIKI_DSH_STORAGE=str(root / "storage"), WIKI_DSH_CREDENTIALS=str(root / "credentials"),
+               WIKI_DSH_POLICY=json.dumps(dict(root=str(root), workspace=str(workspace.resolve()), isolated=isolated,
+                                               mode=env["DSH_PERMISSION_MODE"], relay=env["DEEPSEEK_BASE_URL"],
+                                               allow=allowed_tools(tools, write or verification is not None))))
+    patch = root / "overlay.yml"
+    patch.write_text(overlay_document(model, system, tools=tools, write=write, isolated=isolated,
+                                     verification=verification), encoding="utf-8")
+    return str(patch)
 
 
 def dsh_environment(base: dict[str, str], relay_url: str, relay_token: str, permission_mode: str) -> dict[str, str]:
     """Environment for `dsh --profile acp`: relay URL + per-process token only, never the real key."""
-    cleaned = {k: v for k, v in base.items() if k not in SCRUBBED_ENV}
+    cleaned = {k: v for k, v in base.items() if k.upper() not in SCRUBBED_ENV}
+    if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", relay_url) or not relay_token:
+        raise ValueError("Invalid DeepSeek relay")
+    cleaned["DEEPSEEK_SEARCH_BASE_URL"] = relay_url + "/v1"
     cleaned["DEEPSEEK_BASE_URL"] = relay_url
     cleaned["DEEPSEEK_API_KEY"] = relay_token
     cleaned["DSH_PERMISSION_MODE"] = permission_mode
@@ -235,8 +261,8 @@ class DshAcpClient:
     """JSON-RPC 2.0 NDJSON client speaking `@deepseek-ai/dsh-acp` over stdio pipes."""
 
     def __init__(self, stdin_stream, stdout_stream, stderr_stream) -> None:
-        self._writer = stdin_stream
-        self._write_lock = threading.Lock()
+        self._outbox = queue.SimpleQueue()
+        self._pending_permissions = set()
         self._inbox: queue.Queue[dict | None] = queue.Queue(maxsize=2048)
         self.failed = threading.Event()
         self.stderr: deque[str] = deque(maxlen=20)
@@ -272,21 +298,38 @@ class DshAcpClient:
             except (OSError, ValueError):
                 pass
 
-        for target in (pump_out, pump_err):
+        def pump_in() -> None:
+            try:
+                while data := self._outbox.get():
+                    view = memoryview(data)
+                    while view:
+                        count = stdin_stream.write(view)
+                        if not count:
+                            raise OSError("Closed DSH pipe")
+                        view = view[count:]
+                    stdin_stream.flush()
+            except (OSError, ValueError):
+                self.failed.set()
+                try:
+                    self._inbox.put_nowait(None)
+                except queue.Full:
+                    pass
+
+        for target in (pump_out, pump_err, pump_in):
             threading.Thread(target=target, daemon=True).start()
 
     def _stderr_tail(self) -> str:
         return "".join(self.stderr).strip()[-400:]
 
     def send_raw(self, payload: dict) -> bool:
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
-        try:
-            with self._write_lock:
-                self._writer.write(data)
-                self._writer.flush()
-            return True
-        except (OSError, ValueError):
+        if self.failed.is_set():
             return False
+        self._outbox.put(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
+        return True
+
+    def abort(self) -> None:
+        self.failed.set()
+        self._outbox.put(None)
 
     def _poll(self, deadline: float, step: float | None = None):
         left = max(0.0, deadline - time.monotonic())
@@ -388,7 +431,9 @@ class DshAcpClient:
 
     def reply_permission(self, rid, option_id: str | None) -> bool:
         outcome = {"outcome": "selected", "optionId": option_id} if option_id else {"outcome": "cancelled"}
-        return self.send_raw({"jsonrpc": "2.0", "id": rid, "result": {"outcome": outcome}})
+        sent = self.send_raw({"jsonrpc": "2.0", "id": rid, "result": {"outcome": outcome}})
+        self._pending_permissions.discard(rid)
+        return sent
 
     def _build_prompt_blocks(self, text: str, images: tuple) -> list[dict]:
         blocks: list[dict] = []
@@ -453,11 +498,15 @@ class DshAcpClient:
             raise RuntimeError("DeepSeek DSH ACP 프롬프트 전송에 실패했다")
         deadline = time.monotonic() + timeout
         cancelled = False
+        waiting = False
         while True:
             if cancel_event is not None and cancel_event.is_set() and not cancelled:
                 self.cancel()
                 cancelled = True
                 deadline = min(deadline, time.monotonic() + 3.0)
+            if not cancelled and (waiting or self._pending_permissions):
+                waiting = bool(self._pending_permissions)
+                deadline = time.monotonic() + timeout + (0.2 if waiting else 0)
             msg = self._poll(deadline, step=0.2)
             if msg is False:
                 continue
@@ -474,6 +523,7 @@ class DshAcpClient:
     def _handle_server_request(self, msg: dict, on_permission) -> None:
         rid, method = msg.get("id"), msg.get("method")
         if method == "session/request_permission" and on_permission is not None:
+            self._pending_permissions.add(rid)
             on_permission(rid, msg.get("params") or {})
             return
         if method == "session/request_permission":
@@ -485,12 +535,16 @@ class DshAcpClient:
             "error": {"code": -32601, "message": f"{method} is not supported"},
         })
 
-    def close(self) -> None:
+    def close(self) -> bool:
         if not self.id or self.failed.is_set():
+            self.abort()
             self.id = ""
-            return
+            return False
         sid, self.id = self.id, ""
         try:
-            self._request("session/close", {"sessionId": sid}, 5.0)
+            self._request("session/close", {"sessionId": sid}, 1.0)
+            return True
         except Exception:
-            pass
+            return False
+        finally:
+            self.abort()

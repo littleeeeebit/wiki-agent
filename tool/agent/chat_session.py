@@ -256,7 +256,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._agy_runtime: Path | None = None
         self._agy_started = False
         self._dsh_client = None
-        self._dsh_patch: str | None = None
+        self._dsh_private = None
+        self._dsh_followups: list[str] = []
         self._dsh_started = False
         self._dsh_stop: threading.Event | None = None
         self._dsh_approvals: dict[str, tuple] = {}
@@ -752,6 +753,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         with self._steering:
             if not self._open:
                 return False
+            if self.is_deepseek:
+                self._dsh_followups.append(text)
+                return True
             if self.app:
                 if not self._turn_id:
                     return False
@@ -944,7 +948,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         if self._agy_policy is not None:
             self._agy_policy.retire()
         if self._dsh_client is not None:
-            self._dsh_client.cancel()
+            self._dsh_client.abort()
         if self._dsh_stop is not None:
             self._dsh_stop.set()
         if self._proc is not None:
@@ -964,7 +968,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             agy_stack, self._agy_stack = self._agy_stack, None
             agy_session, self._agy_session = self._agy_session, None
             dsh_client, self._dsh_client = self._dsh_client, None
-            dsh_patch, self._dsh_patch = self._dsh_patch, None
+            dsh_private, self._dsh_private = self._dsh_private, None
             if self._dsh_stop is not None:
                 self._dsh_stop.set()
                 self._dsh_stop = None
@@ -977,8 +981,11 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 policy, self._agy_policy = self._agy_policy, None
         if agy_session is not None:
             agy_session.cancel()
-        if dsh_client is not None:
-            dsh_client.close()
+        if dsh_client is not None and (self._open or not dsh_client.close()):
+            dsh_client.abort()
+            killed(job)
+            if proc is not None and proc.poll() is None:
+                proc.kill()
         if policy:
             policy.retire()
         self._pending.clear()
@@ -1003,8 +1010,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             terminated(job)
             if prompt:
                 Path(prompt).unlink(missing_ok=True)
-            if dsh_patch:
-                Path(dsh_patch).unlink(missing_ok=True)
+            if dsh_private:
+                dsh_private.cleanup()
             if policy:
                 policy.close()
 

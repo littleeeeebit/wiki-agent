@@ -6,13 +6,14 @@ import os
 from pathlib import Path
 import queue
 import sys
+import tempfile
 import threading
 import time
 import uuid
 
 from common.process import SUSPENDED, contained, resumed
 from . import chat_busy, deepseek, deepseek_dsh
-from .chat_events import Event, merged
+from .chat_events import Event
 
 JOB_PREFIX = "wiki-agent-dsh-"
 
@@ -28,28 +29,11 @@ def _extract_tool_text(items: list) -> str:
     return "\n".join(parts)
 
 
-def _dsh_apply_usage(update: dict, used: dict[str, int]) -> bool:
-    changed = False
-    if type(update.get("used")) is int:
-        used["in"] = update["used"]
-        changed = True
-    nested = update.get("usage")
-    if isinstance(nested, dict):
-        for dest, src in (("in", "inputTokens"), ("out", "outputTokens"),
-                          ("cache_read", "cachedReadTokens"), ("reasoning", "thoughtTokens")):
-            if type(nested.get(src)) is int:
-                used[dest] = nested[src]
-                changed = True
-    return changed
-
-
 def _dsh_update_events(
     update: dict,
     current: str,
-    used: dict[str, int],
-    has_usage: bool,
     results: list[str] | None,
-) -> tuple[str, bool, list[Event]]:
+) -> tuple[str, list[Event]]:
     kind = update.get("sessionUpdate")
     out: list[Event] = []
     if kind == "agent_message_chunk":
@@ -69,12 +53,28 @@ def _dsh_update_events(
         if results is not None and isinstance(update.get("content"), list):
             if text := _extract_tool_text(update["content"]):
                 results.append(text)
-        if update.get("status") == "failed":
+        if web := update.get("web_tool"):
+            ok = update["status"] == "completed"
+            out.append(Event("tool", web, {"tool": web, "web_success": ok, "error": not ok}))
+        elif update.get("status") == "failed":
             detail = str(update.get("title") or "도구 실행 실패")
             out.append(Event("tool", detail[:200], {"tool": str(update.get("kind") or "tool"), "error": True}))
-    elif kind == "usage_update":
-        has_usage = _dsh_apply_usage(update, used) or has_usage
-    return current, has_usage, out
+    # ACP usage_update measures whole-session occupancy, not billable turn usage.
+    return current, out
+
+
+def _track_call(calls: dict, update: dict) -> dict:
+    key = update.get("toolCallId")
+    kind = update.get("sessionUpdate")
+    if not isinstance(key, str) or not key:
+        return update
+    if kind == "tool_call":
+        calls[key] = update if key not in calls else {}
+    elif kind == "tool_call_update" and update.get("status") in ("completed", "failed"):
+        call = calls.pop(key, {})
+        if call.get("title") in ("web_search", "web_fetch"):
+            return {**update, "web_tool": call["title"]}
+    return update
 
 
 class DeepSeekSession:
@@ -83,7 +83,7 @@ class DeepSeekSession:
     def _dsh_permission_mode(self) -> str:
         if self.bypass:
             return "danger-full-access"
-        if self.write or self.verification is not None:
+        if self.verification is not None:
             return "workspace-write"
         return "read-only"
 
@@ -101,13 +101,23 @@ class DeepSeekSession:
         run_env = deepseek_dsh.dsh_environment(named, held.url, held.token, self._dsh_permission_mode())
         deepseek_dsh.ensure_purge_profile(dsh_cmd, run_env)
 
+        private = tempfile.TemporaryDirectory(prefix="wiki-dsh-")
+        self._dsh_private = private
+        # Windows ACL confinement only grants the workspace, and requires temp outside it.
+        workspace = self.verification or self.repo
+        system = self.system + self.asking
+        if self.verification:
+            system += f"\nReview source at {self.repo.resolve()}. Write verification artifacts under {workspace}."
+            for name in ("TEMP", "TMP", "TMPDIR"):
+                run_env[name] = private.name
         patch_path = deepseek_dsh.write_overlay(
+            Path(private.name), run_env, workspace,
             self.model,
-            self.system + self.asking,
+            system,
             tools=self.tools,
             write=self.write,
             isolated=self.isolated,
-            verification=self.verification is not None,
+            verification=self.verification,
         )
         cmd = [*dsh_cmd, "--profile", deepseek_dsh.DSH_PROFILE, "--patch", patch_path]
         proc = None
@@ -115,7 +125,7 @@ class DeepSeekSession:
         try:
             proc = popen(
                 cmd,
-                cwd=str(self.repo),
+                cwd=str(workspace),
                 env=run_env,
                 stdin=-1,
                 stdout=-1,
@@ -126,14 +136,13 @@ class DeepSeekSession:
             )
             job = contained(proc, JOB_PREFIX + self.job_uuid)
             with self._halting:
-                self._proc, self._job, self._dsh_patch = proc, job, patch_path
+                self._proc, self._job = proc, job
                 self._dsh_stop = threading.Event()
-                patch_path = ""
             if not self._register_live():
                 self.close()
                 raise OSError("서버가 꺼지는 중이라 새 세션을 시작하지 않는다")
             resumed(proc)
-            if self._halt is not None and self._halt.is_set():
+            if self._turn_stopped(self._halt):
                 self._kill()
                 return
             client = deepseek_dsh.DshAcpClient(proc.stdin, proc.stdout, proc.stderr)
@@ -142,21 +151,21 @@ class DeepSeekSession:
             want_effort = deepseek.effort(self.model, self.effort)
             resume_id = self._resume
             try:
-                client.open(self.repo, self.model, want_effort, resume=resume_id)
+                client.open(workspace, self.model, want_effort, resume=resume_id)
             except deepseek_dsh.PreviousSessionUnavailable:
                 if not resume_id:
                     raise
                 self._lost = resume_id
                 self._resume = None
-                client.open(self.repo, self.model, want_effort, resume=None)
+                client.open(workspace, self.model, want_effort, resume=None)
+            if (Path(private.name) / "ready").read_text(encoding="utf-8") != client.id:
+                raise RuntimeError("DSH 세션 권한 검증 실패")
             self.session_id = client.id
             self.model_name = client.model or self.model
             self.connection_ms = round((time.monotonic() - self._boot_at) * 1000)
-            if self._halt is not None and self._halt.is_set():
+            if self._turn_stopped(self._halt):
                 self._kill()
         except BaseException:
-            if patch_path:
-                Path(patch_path).unlink(missing_ok=True)
             self.close()
             raise
 
@@ -168,24 +177,38 @@ class DeepSeekSession:
         client, rid = entry
         return client.reply_permission(rid, "allow-once" if allow else "reject-once")
 
-    def _dsh_permission_event(self, client: deepseek_dsh.DshAcpClient, rid, params: dict) -> Event:
-        tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
-        call_id = str(tool_call.get("toolCallId") or rid)
-        title = str(tool_call.get("title") or f"DSH 도구 승인 ({call_id})")
-        if self.bypass or self.verification is not None:
-            client.reply_permission(rid, "allow-once")
-            who = "verification" if self.verification is not None else "session"
-            return Event("approval", title, {"id": call_id, "tool": "dsh", "input": tool_call,
-                                             "answer": "allow", "by": who})
-        if not self.write:
-            client.reply_permission(rid, "reject-once")
-            return Event("approval", title, {"id": call_id, "tool": "dsh", "input": tool_call,
-                                             "answer": "deny", "by": "read"})
-        key = uuid.uuid4().hex
+    def _dsh_in_scope(self, tool: str, args: dict) -> bool:
+        if not self.write or args.get("sandbox_permissions") != "workspace-write":
+            return False
+        if tool not in deepseek_dsh.allowed_tools(self.tools, True):
+            return False
+        if tool in ("edit", "write"):
+            target = args.get("file_path")
+        elif tool in ("bash", "pwsh") and isinstance(args.get("command"), str):
+            target = args.get("workdir", ".")
+        else:
+            return False
+        try:
+            return isinstance(target, str) and bool(target.strip()) and not self._outside(target)
+        except (OSError, ValueError, RuntimeError):
+            return False
+
+    def _dsh_permission_event(self, client, rid, params: dict, calls: dict) -> Event:
+        request = params.get("toolCall")
+        key = request.get("toolCallId") if isinstance(request, dict) else None
+        call = calls.get(key, {}) if isinstance(key, str) and params.get("sessionId") == client.id else {}
+        tool = str(call.get("title") or "unknown")
+        args = call.get("rawInput")
+        args = args if isinstance(args, dict) else {}
+        title = f"{tool} {args.get('file_path') or args.get('command') or ''}".strip()
+        meta = {"id": key, "tool": tool, "input": args}
+        if self.bypass or not self._dsh_in_scope(tool, args):
+            client.reply_permission(rid, "allow-once" if self.bypass else "reject-once")
+            return Event("approval", title, {**meta, "answer": "allow" if self.bypass else "deny", "by": "session"})
+        approval = uuid.uuid4().hex
         with self._halting:
-            self._dsh_approvals[key] = (client, rid)
-        return Event("approval", title, {"id": key, "request": call_id, "tool": "dsh",
-                                         "input": tool_call, "session": False})
+            self._dsh_approvals[approval] = (client, rid)
+        return Event("approval", title, {**meta, "id": approval, "request": key, "session": False})
 
     def _dsh_pre_hooks(self, text: str) -> tuple[list[Event], str]:
         if self.isolated or not (self.repo / ".git").exists():
@@ -207,12 +230,8 @@ class DeepSeekSession:
             prefixes.append(ctx.strip())
         return hook_events, "\n\n".join([*prefixes, text]) if prefixes else text
 
-    def _dsh_finish_events(self, result: dict, current: str, used: dict[str, int],
-                           has_usage: bool, started: float, halt: threading.Event | None) -> tuple[bool, list[Event]]:
+    def _dsh_finish_events(self, result: dict, current: str, started: float, halt) -> tuple[bool, list[Event]]:
         stop_reason = str(result.get("stopReason") or "end_turn")
-        if has_usage:
-            self.usage = {"input_tokens": used["in"], "output_tokens": used["out"],
-                          "cost_usd": None, "scope": "turn"}
         if stop_reason == "cancelled" or (halt is not None and halt.is_set()):
             return False, [Event("error", "멈췄다.")]
         refused = stop_reason == "refusal"
@@ -230,7 +249,6 @@ class DeepSeekSession:
             "error": not completed,
             "refused": refused,
             **({"cut": True} if stop_reason == "max_tokens" else {}),
-            **({"tokens": used} if has_usage else {}),
         }))
         return completed, out
 
@@ -255,69 +273,67 @@ class DeepSeekSession:
             yield from hook_events
 
             started = time.monotonic()
-            turn_cancel = threading.Event()
-            events = self._events
-
-            def on_update(update: dict) -> None:
-                events.put({"type": "__dsh_update__", "update": update})
-
-            def on_permission(rid, params: dict) -> None:
-                events.put({"type": "__dsh_perm__", "event": self._dsh_permission_event(client, rid, params)})
-
-            def worker() -> None:
-                try:
-                    result = client.prompt(
-                        prompt_text, images, on_update=on_update, on_permission=on_permission,
-                        cancel_event=turn_cancel, timeout=timeout,
-                    )
-                    events.put({"type": "__dsh_done__", "result": result})
-                except Exception as exc:
-                    events.put({"type": "__dsh_error__", "message": str(exc) or type(exc).__name__})
-
-            runner = threading.Thread(target=worker, name="dsh-acp-prompt", daemon=True)
-            runner.start()
-
-            def drain_dsh():
-                nonlocal completed
-                current = ""
-                used = {"in": 0, "out": 0, "cache_read": 0, "reasoning": 0}
-                has_usage = False
-                while True:
-                    if self._turn_stopped(halt):
-                        turn_cancel.set()
-                        client.cancel()
-                    try:
-                        ev = events.get(timeout=0.25)
-                    except queue.Empty:
-                        if not runner.is_alive():
-                            yield Event("error", "DeepSeek DSH ACP 응답 스레드가 예기치 않게 종료됐다.")
-                            return
-                        continue
-                    kind = ev.get("type")
-                    if kind == "__dsh_perm__":
-                        yield ev["event"]
-                    elif kind == "__dsh_update__":
-                        current, has_usage, out = _dsh_update_events(
-                            ev.get("update") or {}, current, used, has_usage, self.results,
-                        )
-                        yield from out
-                    elif kind == "__dsh_error__":
-                        msg = "멈췄다." if self._turn_stopped(halt) else str(ev.get("message") or "DeepSeek DSH 요청 실패")
-                        yield Event("error", msg)
-                        return
-                    elif kind == "__dsh_done__":
-                        completed, out = self._dsh_finish_events(
-                            ev.get("result") or {}, current, used, has_usage, started, halt,
-                        )
-                        yield from out
-                        return
-
-            try:
-                for event in merged(drain_dsh()):
-                    yield event
-            finally:
-                turn_cancel.set()
-                runner.join(timeout=5)
+            self.usage = {}
+            with self._steering:
+                self._open = True
+            result, current = yield from self._dsh_stream(client, prompt_text, images, halt, timeout)
+            if result is not None:
+                completed, out = self._dsh_finish_events(result, current, started, halt)
+                yield from out
         finally:
+            with self._steering:
+                self._open = False
+                self._dsh_followups.clear()
             if not completed or self.isolated:
                 self.close()
+
+    def _dsh_stream(self, client, text, images, halt, timeout):
+        while True:
+            result, current = yield from self._dsh_prompt(client, text, images, halt, timeout)
+            with self._steering:
+                if not self._dsh_followups or not result or result.get("stopReason") != "end_turn":
+                    self._open = False
+                    return result, current
+                text = "\n\n".join(self._dsh_followups)
+                self._dsh_followups.clear()
+            images = ()
+            if current:
+                yield Event("progress", current)
+
+    def _dsh_prompt(self, client, text, images, halt, timeout):
+        events = queue.Queue()
+        calls = {}
+
+        def on_update(update):
+            events.put(("update", _track_call(calls, update)))
+
+        def on_permission(rid, params):
+            events.put(("permission", self._dsh_permission_event(client, rid, params, calls)))
+
+        def worker():
+            try:
+                result = client.prompt(text, images, on_update=on_update, on_permission=on_permission,
+                                       cancel_event=self._dsh_stop, timeout=timeout)
+                events.put(("done", result))
+            except Exception as exc:
+                events.put(("error", str(exc) or type(exc).__name__))
+
+        threading.Thread(target=worker, name="dsh-acp-prompt", daemon=True).start()
+        current = ""
+        while not self._turn_stopped(halt) and self._dsh_client is client:
+            try:
+                kind, value = events.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if kind == "permission":
+                yield value
+            elif kind == "update":
+                current, out = _dsh_update_events(value, current, self.results)
+                yield from out
+            elif kind == "error":
+                yield Event("error", value)
+                return None, ""
+            else:
+                return value, current
+        yield Event("error", "멈췄다.")
+        return None, ""
