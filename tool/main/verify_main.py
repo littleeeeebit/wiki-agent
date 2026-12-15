@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 
 from agent import cli_command
 from common import layout
+from common.paths import main_of as main_of
 
 from . import channels, mobile, update
 from .channels import WIKI
@@ -60,11 +61,6 @@ def write(path: Path, data: dict) -> None:
     swap = path.with_suffix(".tmp")
     swap.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     swap.replace(path)
-
-
-def main_of(clone: Path) -> Path | None:
-    found = read(clone / "maintenance.json")
-    return Path(found["main"]) if found and found.get("main") else None
 
 
 def verdicts(clone: Path, task: str) -> list[dict]:

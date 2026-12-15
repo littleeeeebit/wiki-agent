@@ -213,9 +213,14 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="붙은 저장소의 지식 그래프를 만든다")
     parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--picture", action="store_true")
     args = parser.parse_args()
 
     repo = args.repo.expanduser().resolve()
+    if args.picture:
+        print(json.dumps(picture(repo), ensure_ascii=False))
+        return 0
     data = write(repo)
     if data is None:
         print(f"`.wiki/corpus.json` 이 없다. `{corpus.rebuild(repo)}` 를 먼저 돌려라.")

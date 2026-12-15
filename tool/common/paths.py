@@ -16,6 +16,15 @@ def release() -> dict:
     return json.loads((RESOURCES / "release.json").read_text(encoding="utf-8")) if PACKAGED else {}
 
 
+def main_of(clone: Path) -> Path | None:
+    try:
+        info = json.loads((clone / "maintenance.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    main = info.get("main") if isinstance(info, dict) else None
+    return Path(main) if isinstance(main, str) and main.strip() else None
+
+
 def onboarding_file(data: Path = DATA, *, packaged: bool | None = None) -> Path:
     is_packaged = PACKAGED if packaged is None else packaged
     marker = data / "maintenance.json"

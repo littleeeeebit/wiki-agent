@@ -191,6 +191,27 @@ def test_only_the_checkouts_owner_rebuilds_its_screen(monkeypatch):
     assert built == [1]
 
 
+def test_backend_drift_uses_the_local_checkout(checkouts):
+    local, other = checkouts
+    assert update.backend_drift() is None
+    (other / "tool").mkdir(exist_ok=True)
+    (other / "tool/backend.py").write_text("x = 1", encoding="utf-8")
+    git(other, "add", "tool/backend.py")
+    git(other, "commit", "-qm", "backend")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    assert not update.status(force=True)["backend_changed"]
+    git(local, "merge", "--ff-only", "origin/main")
+    assert update.check()["backend_changed"]
+    assert update.backend_drift() == {"running": update.STARTED[:7], "disk": git(local, "rev-parse", "HEAD")[:7],
+                                      "tool_changed": True}
+    git(other, "commit", "-q", "--allow-empty", "-m", "newer remote")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    git(local, "fetch", "-q", "origin", "main")
+    found = update.check()
+    assert found["state"] == "available" and not found["on_disk"]
+    assert found["backend_changed"]
+
+
 def test_offers_pulls_and_waits_for_restart(checkouts):
     local, other = checkouts
     assert update.status(force=True)["state"] == "current"

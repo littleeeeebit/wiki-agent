@@ -150,10 +150,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="대상 저장소의 지식을 검진한다")
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--no-wiring", action="store_true", help="작업트리에서: 훅 배선은 원본 체크아웃에서 본다")
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
     repo = args.repo.expanduser().resolve()
     findings = check(repo, wiring=not args.no_wiring)
+
+    if args.json:
+        print(json.dumps({"findings": findings}, ensure_ascii=False))
+        return int(bool(findings))
 
     print(f"# repo_lint — {repo.name}\n")
     if not findings:

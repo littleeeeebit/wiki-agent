@@ -65,6 +65,22 @@ _prepared = ""    # the HEAD whose packages and screen `apply` brought up to dat
 _failed = ""      # why the last preparation stopped; shown until one succeeds
 
 
+def backend_drift() -> dict | None:
+    if PACKAGED or not STARTED:
+        return None
+    try:
+        result = git("rev-parse", "HEAD", timeout=5)
+        head = result.stdout.strip()
+        if result.returncode or not head or head == STARTED:
+            return None
+        diff = git("diff", "--quiet", STARTED, head, "--", "tool/", timeout=5)
+        if diff.returncode in (0, 1):
+            return {"running": STARTED[:7], "disk": head[:7], "tool_changed": bool(diff.returncode)}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return None
+
+
 def check() -> dict:
     """Read the current checkout and the last fetched origin/main."""
 
@@ -85,33 +101,43 @@ def check() -> dict:
         ahead, behind = map(int, git("rev-list", "--left-right", "--count", f"{STARTED}...{remote}").stdout.split())
         if not behind:
             return {"state": "current", "running": STARTED[:7]}
-        pulled = remote == head or (head != STARTED and ancestor(remote, head))
-        past_cap = channels.MAINTENANCE and pulled and head != remote
-        target = head if pulled and not past_cap else remote
-        span = f"{STARTED}..{target}"
-        details = {"running": STARTED[:7], "remote": remote[:7], "target": target[:7],
-                   "behind": behind if target == remote else int(git("rev-list", "--count", span).stdout),
-                   "follows_main": channels.MAINTENANCE, "on_disk": pulled}
-        if channels.MAINTENANCE and remote != tip:
-            details["waiting_for_main"] = int(git("rev-list", "--count", f"{remote}..{tip}").stdout)
-        if pulled and not past_cap and (head == _prepared or not steps(changed(STARTED, head))):
-            return {"state": "ready", **details}
-        rows = git("log", f"--max-count={SHOWN}", "--format=%h%x1f%s%x1f%cI", span).stdout.splitlines()
-        tree = git("status", "--porcelain=v1", "--branch", "--untracked-files=no")
-        if tree.returncode:
-            return {"state": "unknown"}
-        branch, *changes = tree.stdout.splitlines()
-        diverged = bool(ahead) if head == STARTED else not pulled and not ancestor(head, remote)
-        blocked = ("유지보수 체크아웃이 메인 앱이 실행한 커밋보다 앞서 있습니다" if past_cap
-                   else "main 브랜치에서만 업데이트할 수 있습니다" if branch.split("...", 1)[0] != "## main"
-                   else "커밋하지 않은 변경이 있습니다" if changes
-                   else "로컬 main 이 origin/main 과 갈라졌습니다" if diverged
-                   else "")
-        return {"state": "available", **details,
-                "commits": [dict(zip(("sha", "subject", "at"), r.split("\x1f"))) for r in rows],
-                "blocked": blocked, **({"error": _failed} if _failed else {})}
+        return offer(tip, head, remote, ahead, behind)
     except (OSError, subprocess.SubprocessError, ValueError):
         return {"state": "unknown"}
+
+
+def offer(tip: str, head: str, remote: str, ahead: int, behind: int) -> dict:
+    pulled = remote == head or (head != STARTED and ancestor(remote, head))
+    past_cap = channels.MAINTENANCE and pulled and head != remote
+    target = head if pulled and not past_cap else remote
+    span = f"{STARTED}..{target}"
+    disk_paths = changed(STARTED, head) if head != STARTED else []
+    details = {"backend_changed": any(p.startswith("tool/") for p in disk_paths),
+               "running": STARTED[:7], "remote": remote[:7], "target": target[:7],
+               "behind": behind if target == remote else int(git("rev-list", "--count", span).stdout),
+               "follows_main": channels.MAINTENANCE, "on_disk": pulled}
+    if channels.MAINTENANCE and remote != tip:
+        details["waiting_for_main"] = int(git("rev-list", "--count", f"{remote}..{tip}").stdout)
+    if pulled and not past_cap and (head == _prepared or not steps(disk_paths)):
+        return {"state": "ready", **details}
+    diverged = bool(ahead) if head == STARTED else not pulled and not ancestor(head, remote)
+    return available(details, span, past_cap, diverged)
+
+
+def available(details: dict, span: str, past_cap: bool, diverged: bool) -> dict:
+    rows = git("log", f"--max-count={SHOWN}", "--format=%h%x1f%s%x1f%cI", span).stdout.splitlines()
+    tree = git("status", "--porcelain=v1", "--branch", "--untracked-files=no")
+    if tree.returncode:
+        return {"state": "unknown"}
+    branch, *changes = tree.stdout.splitlines()
+    blocked = ("유지보수 체크아웃이 메인 앱이 실행한 커밋보다 앞서 있습니다" if past_cap
+               else "main 브랜치에서만 업데이트할 수 있습니다" if branch.split("...", 1)[0] != "## main"
+               else "커밋하지 않은 변경이 있습니다" if changes
+               else "로컬 main 이 origin/main 과 갈라졌습니다" if diverged
+               else "")
+    return {"state": "available", **details,
+            "commits": [dict(zip(("sha", "subject", "at"), r.split("\x1f"))) for r in rows],
+            "blocked": blocked, **({"error": _failed} if _failed else {})}
 
 
 def main_ran() -> str:

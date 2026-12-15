@@ -1,0 +1,102 @@
+"""Merge preparation and surveys must use the right checkout's disk tools."""
+
+import json
+import subprocess
+import threading
+from unittest.mock import Mock
+
+import pytest
+
+import debt
+from main import maintenance, refactor, repo_tools, specs
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), "-c", "user.name=test", "-c", "user.email=t@t", *args],
+                                   encoding="utf-8", errors="replace").strip()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    (root / "tool").mkdir(parents=True)
+    git(root, "init", "-q", "-b", "pr")
+    monkeypatch.setattr(specs, "update", Mock())
+    monkeypatch.setattr(maintenance.runtime, "stopping", threading.Event())
+    monkeypatch.setattr(specs, "merge_progress", Mock())
+    return root
+
+
+def prepare(repo, path):
+    git(path, "add", "-A")
+    git(path, "commit", "-qm", "fixture")
+    head = git(path, "rev-parse", "HEAD")
+    spec = {"repo": repo.name, "rev": 1, "pr": {"number": 1}, "id": "pr"}
+    assert maintenance.prepare(repo, path, spec, head, "main") == head
+
+
+def test_stale_server_and_external_scripts_are_both_ignored(repo, monkeypatch):
+    (repo / "tool/debt.py").write_text("raise RuntimeError('external script ran')", encoding="utf-8")
+    (repo / "a.py").write_text("def f(x):\n" + "    if x: return x\n" * 25, encoding="utf-8")
+    assert debt.init(repo)["version"] == 2
+    for name in ("load", "tighten", "scan"):
+        monkeypatch.setattr(debt, name, Mock(side_effect=ValueError(".wiki/ratchet.json: version 1 이 아니다")))
+    prepare(repo, repo)
+    assert "a.py" in {row["path"] for row in refactor.hotspots(repo)}
+
+
+@pytest.mark.parametrize("maintenance_clone", [False, True])
+def test_schema_upgrade_uses_the_linked_worktree(repo, tmp_path, monkeypatch, maintenance_clone):
+    git(repo, "commit", "--allow-empty", "-qm", "base")
+    path = tmp_path / "linked"
+    git(repo, "worktree", "add", "--detach", str(path))
+    hub = repo
+    if maintenance_clone:
+        hub = tmp_path / "maintenance"
+        hub.mkdir()
+        (hub / "maintenance.json").write_text(json.dumps({"main": str(repo)}), encoding="utf-8")
+    monkeypatch.setattr(repo_tools, "WIKI", hub)
+    (path / "tool").mkdir()
+    (path / ".wiki").mkdir()
+    (path / debt.RATCHET).write_text('{"version": 3}', encoding="utf-8")
+    (path / "tool/debt.py").write_text(
+        'import json, sys\nfrom pathlib import Path\n'
+        'assert sys.argv[1] == "tighten" and "--json" in sys.argv\n'
+        'assert json.loads((Path(sys.argv[3]) / ".wiki/ratchet.json").read_text(encoding="utf-8"))["version"] == 3\n'
+        'print(json.dumps({"changed": []}))\n', encoding="utf-8")
+    (path / "tool/lint.py").write_text('print(\'{"findings": []}\')', encoding="utf-8")
+    prepare(repo, path)
+
+
+def test_an_unregistered_target_cannot_claim_the_hub_git_directory(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(repo_tools, "WIKI", repo)
+    target = tmp_path / "other"
+    target.mkdir()
+    (target / ".git").write_text(f"gitdir: {(repo / '.git').as_posix()}\n", encoding="utf-8")
+    assert not repo_tools.is_hub(target)
+
+
+def test_old_worktree_clis_keep_their_tighten_result_and_fall_back_for_lint(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(repo_tools, "WIKI", repo)
+    (repo / "tool/lint.py").write_text('print(\'{"findings": [["hub", "fallback"]]}\')', encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    path = tmp_path / "old"
+    git(repo, "worktree", "add", "--detach", str(path))
+    (path / "tool/debt.py").write_text('print(".wiki/ratchet.json: 낮췄다")', encoding="utf-8")
+    (path / "tool/lint.py").write_text(
+        'import argparse\np = argparse.ArgumentParser()\np.add_argument("--wiki")\n'
+        'p.add_argument("--adapters")\np.parse_args()\n', encoding="utf-8")
+    assert repo_tools.debt_tighten(repo, path) == [debt.RATCHET]
+    assert repo_tools.hub_lint(repo, path) == [("hub", "fallback")]
+
+
+def test_future_schema_blocks_external_merge(repo):
+    (repo / ".wiki").mkdir()
+    (repo / debt.RATCHET).write_text('{"version": 99}', encoding="utf-8")
+    advice = "version 99.*version 2.*업데이트.*다시 시작"
+    for action in (debt.check, debt.tighten):
+        with pytest.raises(debt.UnsupportedRatchetVersion, match=advice):
+            action(repo)
+    with pytest.raises(ValueError, match=advice):
+        prepare(repo, repo)

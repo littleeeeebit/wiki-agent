@@ -39,7 +39,7 @@ from session_state import active_page, decisions, plans, steps_block
 from wiki import adapter_path, slots_for
 from workspace import TASK, create, folder_for
 
-from . import channels, gate_eta, handoff, pr_text, prerequisite_review, query, review_contract, runtime, sweep, work
+from . import channels, gate_eta, handoff, pr_text, prerequisite_review, query, repo_tools, review_contract, runtime, sweep, work
 from .chat_attachments import attachment_dir, refined, relocate, snapshot as attachment_snapshot, spec_note
 from .pr_text import body_of
 from .decisions import extra_check, recommend, registered
@@ -806,14 +806,7 @@ def _prs(repo: Path) -> str:
 
 
 def _warnings(repo: Path) -> str:
-    if repo.resolve() == channels.WIKI.resolve():
-        import lint
-
-        found = lint.check()[2]
-    else:
-        import repo_lint
-
-        found = repo_lint.check(repo)
+    found = repo_tools.hub_lint(repo, repo) if repo_tools.is_hub(repo) else repo_tools.repo_lint(repo)
     return "\n".join(f"- {kind}: {message}" for kind, message in found[:MAX_WARNINGS])
 
 

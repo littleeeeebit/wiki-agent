@@ -513,9 +513,15 @@ def test_failed_merge_preparation_preserves_files_and_never_merges(world, failur
         (path / ".omm").mkdir()
     with patch.object(maintenance.architecture, "changed", side_effect=ValueError("Scan failed")), \
          patch.object(maintenance, "findings", return_value=[("lint", "Unresolved")] if failure == "lint" else []), \
-         patch.object(maintenance, "repair"):
+         patch.object(maintenance, "repair"), \
+         patch.object(loop.update, "backend_drift", return_value={"running": "1111111", "disk": "2222222",
+                                                                  "tool_changed": True}):
         response = client().post(f"/api/specs/{spec['id']}/merge", json={"head": spec["pr"]["head"]})
     assert response.status_code == 409
+    assert "1111111" in response.text and "2222222" in response.text and "재시작" in response.text
+    records = map(json.loads, (world.tmp / "errors.jsonl").read_text(encoding="utf-8").splitlines())
+    logged = next(row for row in records if row["source"] == "merge-preparation")
+    assert (logged["server_started"], logged["disk_head"]) == ("1111111", "2222222")
     assert not any(c[:3] == ["gh", "pr", "merge"] for c in world.hub.calls)
     assert not specs.load("proj", spec["id"]).get("merge_request")
     if failure == "dirty":

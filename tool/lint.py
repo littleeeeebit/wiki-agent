@@ -9,6 +9,7 @@ import argparse
 import ast
 import hashlib
 import io
+import json
 import re
 import subprocess
 import sys
@@ -954,9 +955,14 @@ def main() -> int:
              "무시 대상이 아닌 `.md` 는 아직 `git add` 안 한 것도 본다. "
              "여러 번 줄 수 있다",
     )
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
     loaded, declared, findings = check(args.wiki, args.adapters, args.repo)
+
+    if args.json:
+        print(json.dumps({"findings": findings}, ensure_ascii=False))
+        return int(any(not args.check or kind != "모순(슬롯)" for kind, _ in findings))
 
     print(f"# lint — 페이지 {len(loaded)}장\n")
 

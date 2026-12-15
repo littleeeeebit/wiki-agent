@@ -2484,21 +2484,19 @@ def defer_ci(repo: Path, spec: dict, exc: Exception) -> None:
     raise Deferred(409, str(exc)) from exc
 
 
-def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) -> dict:
-    sid = spec["id"]
-    if spec["state"] != "머지 가능":
-        raise HTTPException(409, f"머지할 수 있는 상태가 아니다 — {spec['state']}")
-    allowed = specs.approved(spec)
-    if allowed is None:
-        raise HTTPException(409, "리뷰가 허용한 라운드가 없다")
-    n = spec["pr"]["number"]
-    if body.head != allowed["head"]:
-        if not verification.cloud(spec):
-            kick(repo.name, sid)
-        raise HTTPException(409, "리뷰 뒤 새 커밋 — 새 라운드를 받는다")
-    if unchecked := verify_main.unverified(spec, allowed["head"]):
-        raise HTTPException(409, unchecked)
-    path = Path(spec.get("worktree") or repo)
+def preparation_failure(repo: Path, sid: str, exc: Exception) -> str:
+    message = f"머지 준비 실패 — {exc}"
+    metadata = {}
+    drift = update.backend_drift()
+    if drift and drift["tool_changed"]:
+        metadata = {"server_started": drift["running"], "disk_head": drift["disk"]}
+        message += f" (실행 중인 서버 커밋 {drift['running']} 이 디스크 {drift['disk']} 보다 뒤처짐 — 앱 재시작 필요)"
+    errorlog.record("merge-preparation", exc, repo=repo.name, spec=sid, **metadata)
+    return message
+
+
+def require_merge_proof(repo: Path, path: Path, spec: dict, allowed: dict) -> None:
+    sid, n = spec["id"], spec["pr"]["number"]
     if verification.cloud(spec):
         try:
             current_head, current_base = pr_head(repo, n)
@@ -2523,6 +2521,10 @@ def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) ->
         else:
             kick(repo.name, sid)
         raise HTTPException(409, f"{unproven} — 최종 게이트를 다시 돌린다")
+
+
+def preview_merge_base(repo: Path, path: Path, spec: dict, allowed: dict, prepare: bool) -> str:
+    sid, n = spec["id"], spec["pr"]["number"]
     try:
         _, base = pr_head(repo, n)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -2544,38 +2546,11 @@ def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) ->
     if not preview["ok"]:
         kick(repo.name, sid)
         raise HTTPException(409, f"{base}와 병합 충돌 — 기존 승인을 해제하고 병합 수정 후 새 리뷰를 받는다")
-    if prepare:
-        from . import maintenance
+    return base
 
-        release = hold(work._busy, _lock, str(path), "작업이 끝난 뒤 머지를 요청하세요", kind="turn")
-        try:
-            prepared = maintenance.prepare(repo, path, spec, allowed["head"], base)
-            with specs._files:
-                fresh = specs.load(repo.name, sid)
-                if fresh["rev"] != spec["rev"] or fresh["state"] != "머지 가능":
-                    raise ValueError("머지 준비 중 명세가 바뀌었다")
-                specs.update(repo.name, sid,
-                             merge_request={"head": prepared, "base": base, "rev": spec["rev"], "pr": n},
-                             pr={**spec["pr"], "head": prepared}, fault=None)
-        except Exception as exc:
-            specs.update(repo.name, sid, merge_request=None, fault=f"머지 준비 실패 — {exc}")
-            errorlog.record("merge-preparation", exc, repo=repo.name, spec=sid)
-            raise HTTPException(409, f"머지 준비 실패 — {exc}") from exc
-        finally:
-            release()
-        if prepared != allowed["head"]:
-            # A click authorizes this maintenance commit and document-only
-            # repairs of it (`requested_merge`), never a later code change.
-            specs.merge_progress(repo.name, sid, "준비 커밋 독립 리뷰·최종 게이트 진행 중", "waiting_review")
-            kick(repo.name, sid)
-            return specs.view(repo, specs.load(repo.name, sid))
-        # Recheck GitHub, base and gate after a potentially long maintenance run.
-        return _merge_spec(repo, specs.load(repo.name, sid), body, prepare=False)
-    else:
-        request = spec.get("merge_request") or {}
-        if (request.get("head"), request.get("base"), request.get("rev"), request.get("pr")) != (
-                allowed["head"], base, spec["rev"], n):
-            raise HTTPException(409, "사용자가 요청한 커밋의 머지가 아니다")
+
+def submit_merge(repo: Path, path: Path, spec: dict, allowed: dict, base: str) -> dict:
+    sid, n = spec["id"], spec["pr"]["number"]
     release = hold(work._busy, _lock, str(path), "작업이 끝난 뒤 머지를 요청하세요", kind="turn")
     try:
         if (spec.get("validation") or {}).get("final", {}).get("verification"):
@@ -2609,22 +2584,77 @@ def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) ->
     finally:
         release()
     if done.returncode:
-        try:
-            moved = pr_head(repo, n)[0] != allowed["head"]
-        except (RuntimeError, ValueError):
-            moved = False
-        if moved:
-            if not verification.cloud(spec):
-                kick(repo.name, sid)
-            raise HTTPException(409, "리뷰 뒤 새 커밋 — GitHub 이 머지를 거절했다. 새 라운드를 받는다")
-        preview = merge_preview(path, allowed["head"], base)
-        if not preview["ok"]:
-            kick(repo.name, sid)
-            raise HTTPException(409, f"머지 직전 {base}가 이동하여 충돌 — 병합 수정 후 새 리뷰를 받는다")
-        raise HTTPException(409, f"머지하지 못했다 — {specs.said(done)}")
+        rejected_merge(repo, path, spec, allowed, base, done)
     specs.merge_progress(repo.name, sid, "GitHub 실제 머지 결과 확인 중", "queued")
     landed(repo, spec)
     return specs.view(repo, specs.load(repo.name, sid))
+
+
+def rejected_merge(repo: Path, path: Path, spec: dict, allowed: dict, base: str, done) -> None:
+    sid, n = spec["id"], spec["pr"]["number"]
+    try:
+        moved = pr_head(repo, n)[0] != allowed["head"]
+    except (RuntimeError, ValueError):
+        moved = False
+    if moved:
+        if not verification.cloud(spec):
+            kick(repo.name, sid)
+        raise HTTPException(409, "리뷰 뒤 새 커밋 — GitHub 이 머지를 거절했다. 새 라운드를 받는다")
+    preview = merge_preview(path, allowed["head"], base)
+    if not preview["ok"]:
+        kick(repo.name, sid)
+        raise HTTPException(409, f"머지 직전 {base}가 이동하여 충돌 — 병합 수정 후 새 리뷰를 받는다")
+    raise HTTPException(409, f"머지하지 못했다 — {specs.said(done)}")
+
+
+def _merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) -> dict:
+    sid = spec["id"]
+    if spec["state"] != "머지 가능":
+        raise HTTPException(409, f"머지할 수 있는 상태가 아니다 — {spec['state']}")
+    allowed = specs.approved(spec)
+    if allowed is None:
+        raise HTTPException(409, "리뷰가 허용한 라운드가 없다")
+    n = spec["pr"]["number"]
+    if body.head != allowed["head"]:
+        if not verification.cloud(spec):
+            kick(repo.name, sid)
+        raise HTTPException(409, "리뷰 뒤 새 커밋 — 새 라운드를 받는다")
+    if unchecked := verify_main.unverified(spec, allowed["head"]):
+        raise HTTPException(409, unchecked)
+    path = Path(spec.get("worktree") or repo)
+    require_merge_proof(repo, path, spec, allowed)
+    base = preview_merge_base(repo, path, spec, allowed, prepare)
+    if prepare:
+        release = hold(work._busy, _lock, str(path), "작업이 끝난 뒤 머지를 요청하세요", kind="turn")
+        try:
+            prepared = maintenance.prepare(repo, path, spec, allowed["head"], base)
+            with specs._files:
+                fresh = specs.load(repo.name, sid)
+                if fresh["rev"] != spec["rev"] or fresh["state"] != "머지 가능":
+                    raise ValueError("머지 준비 중 명세가 바뀌었다")
+                specs.update(repo.name, sid,
+                             merge_request={"head": prepared, "base": base, "rev": spec["rev"], "pr": n},
+                             pr={**spec["pr"], "head": prepared}, fault=None)
+        except Exception as exc:
+            message = preparation_failure(repo, sid, exc)
+            specs.update(repo.name, sid, merge_request=None, fault=message)
+            raise HTTPException(409, message) from exc
+        finally:
+            release()
+        if prepared != allowed["head"]:
+            # A click authorizes this maintenance commit and document-only
+            # repairs of it (`requested_merge`), never a later code change.
+            specs.merge_progress(repo.name, sid, "준비 커밋 독립 리뷰·최종 게이트 진행 중", "waiting_review")
+            kick(repo.name, sid)
+            return specs.view(repo, specs.load(repo.name, sid))
+        # Recheck GitHub, base and gate after a potentially long maintenance run.
+        return _merge_spec(repo, specs.load(repo.name, sid), body, prepare=False)
+    else:
+        request = spec.get("merge_request") or {}
+        if (request.get("head"), request.get("base"), request.get("rev"), request.get("pr")) != (
+                allowed["head"], base, spec["rev"], n):
+            raise HTTPException(409, "사용자가 요청한 커밋의 머지가 아니다")
+    return submit_merge(repo, path, spec, allowed, base)
 
 
 class Settle(BaseModel):

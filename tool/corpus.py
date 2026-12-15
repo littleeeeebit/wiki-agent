@@ -121,6 +121,7 @@ def main() -> int:
     )
     parser.add_argument("--catalog", action="store_true", help="목록만 찍는다")
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
     root = args.project.expanduser().resolve()
@@ -134,6 +135,9 @@ def main() -> int:
         return 0
 
     docs = collect(root, args.roots)
+    if args.json:
+        print(json.dumps(docs, ensure_ascii=False))
+        return 0
     if not docs:
         print("문서를 못 찾았다.", file=sys.stderr)
         return 2
