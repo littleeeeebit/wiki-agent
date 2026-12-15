@@ -246,13 +246,15 @@ def owned(apps: Tree, port: int) -> bool | None:
 
 
 @contextmanager
-def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = None):
+def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = None, *,
+           port=None, ready_path="/"):
     """The app running from `cmd` in `tree` on a free port with its data in `data`: its URL.
     Every process it started is killed on the way out; a tree it cannot own is never started, and
     a port another program took meanwhile is refused before a request goes to it. `base` is the environment it
     starts from, the server's own when `None`."""
 
-    port = free_port()
+    port = port or free_port()
+    ipv6_since = None
     env = {**(os.environ if base is None else base), "PORT": str(port), "APP_DATA_DIR": str(data), "PYTHONUNBUFFERED": "1"}
     argv, use_shell = shell.launch("gate", command=cmd)
     log = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
@@ -276,18 +278,33 @@ def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = 
                 raise LaunchFailed("port", f"다른 프로그램이 포트 {port} 를 잡았다 — 앱이 띄운 프로세스가 아니라 요청을 보내지 않았다")
             if mine and proc.poll() is None:   # an answer from a port whose launcher exited is someone else's
                 try:
-                    with urllib.request.urlopen(url + "/", timeout=5) as answer:
+                    with urllib.request.urlopen(url + ready_path, timeout=5) as answer:
                         if answer.status == 200 and proc.poll() is None:
                             break
-                except (urllib.error.URLError, OSError):
-                    pass
+                except (urllib.error.URLError, OSError) as exc:
+                    if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError):
+                        try:
+                            with socket.create_connection(("::1", port), timeout=0.5):
+                                ipv6_since = ipv6_since or time.monotonic()
+                        except OSError:
+                            ipv6_since = None
+                        if ipv6_since and time.monotonic() - ipv6_since >= 3:
+                            log.seek(0)
+                            raise LaunchFailed("bind", f"[::1]:{port} 만 응답합니다. --host 127.0.0.1 을 지정하세요.\n"
+                                               + excerpt(log.read())) from None
+                    else:
+                        ipv6_since = None
+                else:
+                    ipv6_since = None
+            else:
+                ipv6_since = None
             if proc.poll() is not None or time.monotonic() > deadline:
                 log.seek(0)
                 code = proc.poll()   # None: still running at the deadline, a first build for instance
                 why = f"{READY_SECONDS}초 안에 응답하지 않았다 — 명령은 아직 실행 중이었다 (첫 빌드가 길 수 있다)" \
                     if code is None else f"명령이 먼저 끝났다 (종료 코드 {code})"
                 raise LaunchFailed("timeout" if code is None else "exited",
-                                   f"`live_cmd` 가 {url}/ 에 앱을 띄우지 못했다 — {why}\n\n{excerpt(log.read())}")
+                                   f"`live_cmd` 가 {url}{ready_path} 에 앱을 띄우지 못했다 — {why}\n\n{excerpt(log.read())}")
             time.sleep(0.5)
         yield url
     finally:

@@ -32,7 +32,7 @@ Chosen by the owner on 2026-10-05 from offered options.
 | Proposer | A native write session inside the runner, for the refactor profile only; usage is recorded without a ceiling |
 | Modes | Quick cleanup (metric scan, L0–L1, no plan), module restructure (audit of a chosen module, L0–L2, short plan), full (whole-repo audit, L0–L3, plan series) |
 | Risk tiers | L0 mechanical, L1 inside a module, L2 across module boundaries, L3 contract change |
-| Detection | Lines, duplicated blocks, longest block and git churn (`tool/debt.py`) |
+| Detection | Python structural metrics, lines, duplicated blocks, longest block and Git churn (`tool/debt.py`) |
 | Preservation | Characterization tests are written first, must pass on today's code, then frozen |
 | Selection | Preservation is mandatory; among survivors the largest metric improvement wins |
 | Candidates | L0 one, L1 two, L2–L3 three |
@@ -40,7 +40,7 @@ Chosen by the owner on 2026-10-05 from offered options.
 | Continuation | L0–L1 continue after review passes; L2–L3 wait for approval; merge is always a person's |
 | Concurrency | L2–L3 refuse to start beside an open task and block new tasks in that repository while running |
 | Budget | No file-count, time, call or token limit; available usage appears only in execution details |
-| Recurrence | A per-file ratchet with an 800-line cap for new files, checked by every final gate |
+| Recurrence | Freeze exceptional Python functions, cyclic import edges and deferred local imports |
 | Screen | A conversation focus immediately after Next Task; modes are selected in its header |
 | Hub | Runs in a worktree only; the server restarts by hand after merge |
 

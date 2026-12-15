@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import markdown_emphasis  # noqa: E402
-from lint import check, korean_prose  # noqa: E402
+from lint import check, fragile_tools, korean_prose  # noqa: E402
 
 PAGE = """---
 scope: {scope}
@@ -68,6 +68,13 @@ def _tool(root: Path, name: str, source: str) -> None:
 
 
 FIXED = 'import sys\nsys.stdout.reconfigure(encoding="utf-8")\n'
+
+
+def test_json_dump_to_file_does_not_require_stdout_configuration(tmp_path):
+    _tool(tmp_path, "file.py", "json.dump(data, file)")
+    _tool(tmp_path, "console.py", "json.dump(data, sys.stdout)")
+    _tool(tmp_path, "keyword.py", "json.dump(data, fp=sys.stdout)")
+    assert fragile_tools(tmp_path) == ["console.py", "keyword.py"]
 
 
 def _clean_tool(root: Path, name: str, source: str) -> None:

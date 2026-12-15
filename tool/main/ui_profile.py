@@ -1,10 +1,15 @@
 """App launch and per-screen capture contract."""
 
+import os
 import re
 from pathlib import PureWindowsPath
 
-MAX_ROUTES = 12
-PROFILE_LIMITS = {"command": 800, "name": 80, "path": 200, "ready": 4000, "setup": 8000}
+from common import shell
+
+from . import ui_mocks
+
+MAX_ROUTES = 24
+PROFILE_LIMITS = {"command": 800, "name": 80, "path": 200, "ready": 4000, "setup": 8000, "mocks": 64, "mock_bytes": 131072}
 READY = PROFILE_LIMITS["ready"]
 SETUP = PROFILE_LIMITS["setup"]
 WIDTH = (160, 3840)
@@ -30,10 +35,48 @@ def profile_shape(value) -> dict:
         if not optional and not raw.strip():
             errors.append(f"{prefix}`{key}` 는 비울 수 없다")
         if key == "command" and re.search(r"[\r\n]", raw):
-            errors.append("`command` 는 개행 없는 한 줄이어야 한다")
+            errors.append(f"{prefix}`command` 는 개행 없는 한 줄이어야 한다")
+        elif key == "command" and os.name == "nt" and raw.strip() and len(raw) <= limit:
+            try:
+                shell.resolve("gate", command=raw.strip())
+            except shell.Refusal as exc:
+                hint = f" {LITERAL}" if "실행 대상" in str(exc) and shell.INSTALL_CONTROL not in str(exc) else ""
+                errors.append(f"{prefix}`command`: {exc}{hint}")
+            else:
+                if any(call.program == "start-job" for call in shell.invocations(raw)):
+                    errors.append(f"{prefix}`command`: 별도 프로세스는 backend 로 지정하세요. {LITERAL}")
         return raw.strip()
 
     command = field(value, "command")
+    extra = {}
+    backend = value.get("backend")
+    if backend is not None and backend != {}:
+        if not isinstance(backend, dict):
+            errors.append("backend 는 객체여야 한다")
+        else:
+            cmd = field(backend, "command", "backend ")
+            raw_ready = backend.get("ready")
+            ready = "/" if raw_ready in (None, "") else raw_ready
+            if not isinstance(ready, str) or not re.fullmatch(r"/(?!/)[^\s\\]*", ready):
+                errors.append("backend ready 는 공백 없이 / 로 시작하는 경로다")
+            extra["backend"] = {"command": cmd, "ready": ready}
+    mock_lists = []
+
+    def mocks(obj, prefix=""):
+        items = obj.get("mocks")
+        if items is None:
+            return {}
+        if not isinstance(items, list):
+            errors.append(f"{prefix}mocks 는 목록이어야 한다")
+        elif items:
+            mock_lists.append(items)
+            for i, item in enumerate(items, 1):
+                if not ui_mocks.valid(item):
+                    errors.append(f"{prefix}mocks[{i}]의 URL, 메서드, 상태, 본문 또는 파일 경로를 확인하세요")
+            return {"mocks": items}
+        return {}
+
+    extra.update(mocks(value))
     setup = field(value, "setup", optional=True)
     routes = value.get("routes")
     if not isinstance(routes, list) or not 1 <= len(routes) <= MAX_ROUTES:
@@ -59,18 +102,29 @@ def profile_shape(value) -> dict:
         if size is not None and not (isinstance(size, list) and len(size) == 2 and all(
                 type(v) is int for v in size) and WIDTH[0] <= size[0] <= WIDTH[1] and HEIGHT[0] <= size[1] <= HEIGHT[1]):
             errors.append(f"{prefix}`size` 는 {SIZE_RANGE} 범위의 정수 두 개다")
-        out.append({"name": name, "path": path, **({"ready": ready} if ready else {}), **({"size": size} if size else {})})
+        out.append({"name": name, "path": path, **({"ready": ready} if ready else {}),
+                    **({"size": size} if size else {}), **mocks(r, prefix)})
     seed = value.get("seed") or ""
     if not isinstance(seed, str) or seed and (not seed.endswith(".json") or PureWindowsPath(seed).anchor
                                               or ".." in PureWindowsPath(seed).parts or re.search(r"\s", seed)):
         # `\x.json` and `C:x.json` are not absolute to `Path`, yet each leaves the worktree once joined to it
         errors.append("`seed` 는 저장소 안의 `.json` 파일 경로이거나 비어 있다")
+    try:
+        size = ui_mocks.byte_count(mock_lists)
+    except (TypeError, ValueError):
+        errors.append("mocks 는 NaN이나 Infinity 없이 JSON으로 변환할 수 있어야 합니다.")
+    else:
+        if sum(map(len, mock_lists)) > PROFILE_LIMITS["mocks"] or size > PROFILE_LIMITS["mock_bytes"]:
+            errors.append(f"mocks 합계는 {PROFILE_LIMITS['mocks']}개, {PROFILE_LIMITS['mock_bytes']}바이트 이하다")
     if errors:
         raise ValueError("\n".join(errors))
     note = value.get("note")
-    return {"command": command, "seed": seed, "routes": out, **({"setup": setup} if setup else {}),
+    return {**extra, "command": command, "seed": seed, "routes": out, **({"setup": setup} if setup else {}),
             "note": note.strip() if isinstance(note, str) else ""}
 
+
+LITERAL = ('Use literal executable targets only (python, npm, conda run or a literal path). '
+           'Never use & $var, & "$env:...", . $var or Start-Job. Check verification.toml, .venv and conda run.')
 
 PROFILE_PROMPT = (
     "Propose how this repository's web frontend is started for screenshots, and which screens it has. Read the "
@@ -80,6 +134,10 @@ PROFILE_PROMPT = (
     "binds to 127.0.0.1 on the port given in the environment variable `PORT` (`$env:PORT`) and answers `GET /` with 200, "
     "for example Vite's dev script given the flags --host 127.0.0.1 --port $env:PORT --strictPort. Install steps do not belong in "
     "it: the worktree takes the checkout's installed node_modules.\n\n"
+    f"{LITERAL} For separate servers add optional `backend` with a single-line `command` under the same rules "
+    'and optional `ready` path (default "/", leading /, no whitespace, GET must return 200). Start the backend '
+    "on 127.0.0.1:$env:API_PORT. Both processes receive API_PORT. Configure the frontend proxy or API base "
+    "accordingly. The harness starts and waits for the backend first.\n\n"
     "The screens are judged as a person sees them in use, so they are shot with data. The app starts on an empty "
     "data folder (`$env:APP_DATA_DIR`). Prefer the command that serves the app's real API, with the project's own "
     "stand-ins for outside services when it has them, over a frontend dev server whose API calls answer nothing. "
@@ -92,6 +150,17 @@ PROFILE_PROMPT = (
     "Never duplicate this work in `ready`. Both scripts have $ui.sleep(ms), $ui.waitFor(fn, ms=15000, step=100) "
     "for sync or async polling until truthy, $ui.json(url, opts) for fetch, $ui.byText(selector, text) for exact "
     "trimmed text, $ui.clickText(selector, text, ms=15000) and $ui.setValue(el, value).\n\n"
+    "First use the real API, seed and setup. In setup and ready, await (await $ui.fixture('samples/a.png')).blob() "
+    "for a worktree upload. No server patches. Second, never omit or leave screens empty for GPU inference, "
+    "missing keys, daemons or folders without upload APIs. Use route-level `mocks` matching the real app schema "
+    "and sample image file responses. Third, if the backend cannot run, launch the frontend with global "
+    "`mocks` and silent WebSocket stubs. Loopback only. Route mocks override global ones. "
+    'Each list contains {"url":"**/loras","json":[...]} or {"url":"/img/*","file":"samples/a.png"} '
+    'or {"ws":"**/events"}. HTTP uses a URL glob, optional method (GET default or * for any), status '
+    '(100..599, default 200), content_type and exactly one of json, body (string), file (relative worktree path '
+    'without whitespace or traversal). '
+    f"Across all lists allow {PROFILE_LIMITS['mocks']} entries and {PROFILE_LIMITS['mock_bytes']} UTF-8 bytes "
+    "of compact JSON (`mock_bytes`).\n\n"
     f"List 1 to {MAX_ROUTES} routes. Use unique nonempty names and unique (path, ready) pairs. "
     f"Character limits: `name` {PROFILE_LIMITS['name']}, `path` {PROFILE_LIMITS['path']} (start with /, "
     f"no leading // or whitespace), `ready` {READY}. Optional `size` is two integers {SIZE_RANGE}. "

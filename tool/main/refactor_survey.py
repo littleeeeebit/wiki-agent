@@ -548,7 +548,8 @@ def mapped(w, run: dict) -> dict:
     path = checkout(w, run)
     rows = refactor.hotspots(path, 30)
     table = "\n".join(f"- {r['path']}: {r['lines']} lines, {r['dup']} duplicated, longest block {r['block']}, "
-                      f"{r['churn']} commits in 180 days" for r in rows) or "(nothing over the caps)"
+                      f"{r['churn']} commits in 180 days, max CC {r['max_cc']}, max nesting {r['max_nesting']}, "
+                      f"cyclic {r['in_cycle']}, deferred imports {r['deferred_imports']}" for r in rows) or "(no hotspots)"
     gate = run["baseline"]
     text = (f"Base commit: {run['base']}.\n\n{omm(w, run, path)}\n\n"
             f"Reference measurements (size is not debt by itself):\n{table}\n\n"

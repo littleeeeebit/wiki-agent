@@ -384,7 +384,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
         assert not (repo / "web" / "node_modules" / ".vite").exists()
         # Before the pick, every proposed screen as it is now: a picture, or the error its script met in its place.
         band = {"name": "Band", "path": "/", "size": [400, 64], "ready": "document.body.style.background = 'red'"}
-        run = ui_improve.update(repo.name, run["id"], phase="preview", proposed=ui_improve.profile_shape({
+        run = ui_improve.update(repo.name, run["id"], phase="preview", manual_profile=True, proposed=ui_improve.profile_shape({
             "command": f'& "{sys.executable}" serve.py', "note": "", "routes": [
                 {"name": "Orders", "path": "/"}, band, {"name": "Broken", "path": "/", "ready": "throw new Error('nope')"}]}))
         # The detector at PC and phone width, once for a host-sized screen: one finding with the widths it showed at.

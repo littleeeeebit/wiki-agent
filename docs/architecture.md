@@ -329,10 +329,10 @@ estimate `t / p`; a chain of commands keeps its history alone. The two are
 combined by precision in log space, so the progress line counts for more as it
 nears its end.
 
-The final gate ends with the debt ratchet, `tool/debt.py check`, for every
-repository; one without `.wiki/ratchet.json` passes it. Files may not grow
-past their entries, and new files stay under the caps with no duplicated
-block. Clicking Merge lowers the entries to what the PR achieved. The
+The hub runs `tool/debt.py check` each round and during final verification.
+Version 2 protects Python function complexity and nesting, cyclic dependencies,
+deferred imports and fixture budgets. Line counts and duplication guide surveys.
+Merge preparation tightens the baseline. The
 [refactor plan](plans/refactor/0-overview.md) records the rules and the
 refactoring workflow built on them.
 
