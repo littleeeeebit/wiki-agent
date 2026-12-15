@@ -73,6 +73,11 @@ def main():
     update_observations = []
     native = {"prepared": None, "pending": None, "prepareCalls": 0, "actions": []}
 
+    def wait_for_install(page):
+        # An async predicate returns a truthy Promise even before the fixture consumes the package.
+        page.wait_for_function("window.__updateActions?.includes('package_install')")
+        assert native["prepared"] is None
+
     def update_action(command, version):
         if command == "package_install":
             if native["pending"] is not None:
@@ -298,7 +303,7 @@ def main():
         assert page.evaluate("async () => (await window.__fixtureNativeState()).actions") == ["package_prepare"]
         page.once("dialog", lambda dialog: dialog.accept())
         install.click()
-        page.wait_for_function("window.__updateActions?.includes('package_install')")
+        wait_for_install(page)
         install_calls = page.evaluate("window.__updateCalls.filter(c => c.command === 'package_install')")
         assert install_calls == [{"command": "package_install", "args": {"version": "0.1.7"}}]
         update_observations.append({"discoveredVersion": "0.1.8", "installedVersion": "0.1.7",
@@ -342,14 +347,14 @@ def main():
             if phase == "install":
                 page.once("dialog", lambda dialog: dialog.accept())
                 newer_install.click()
-                page.wait_for_function("async () => (await window.__fixtureNativeState()).prepared === null")
+                wait_for_install(page)
             page.evaluate("window.__resolvePrepared()")
             page.clock.run_for(50)
             if phase != "install":
                 expect(page.get_by_role("status").filter(has_text=f"서명 확인을 마친 {expected}")).to_be_visible()
                 page.once("dialog", lambda dialog: dialog.accept())
                 newer_install.click()
-                page.wait_for_function("async () => (await window.__fixtureNativeState()).prepared === null")
+                wait_for_install(page)
             expect(newer_install).to_have_count(0)
             update_observations.append({"latePreparedReplyAfter": phase, "staleVersion": "0.1.7",
                                         "preparedAfterAttempt": expected, "staleReplyIgnored": True})
@@ -410,7 +415,7 @@ def main():
         assert native["prepared"] == "0.1.8"
         page.once("dialog", lambda dialog: dialog.accept())
         page.get_by_role("button", name="업데이트 설치", exact=True).click()
-        page.wait_for_function("async () => (await window.__fixtureNativeState()).prepared === null")
+        wait_for_install(page)
         assert page.evaluate("window.__updateCalls.filter(c => c.command === 'package_install').map(c => c.args.version)") == ["0.1.8"]
         update_observations.append({"replacementChoice": "0.1.8", "failedReplacementKept": "0.1.7",
                                     "retryPrepared": "0.1.8", "cancelKept": "0.1.8", "installedVersion": "0.1.8", "workContinued": True})
@@ -476,7 +481,7 @@ def main():
                     assert page.evaluate("window.__preparedEvents ?? 0") == events
                 page.once("dialog", lambda dialog: dialog.accept())
                 install.click()
-                page.wait_for_function("async () => (await window.__fixtureNativeState()).prepared === null")
+                wait_for_install(page)
                 expect(install).to_have_count(0)
             assert page.evaluate("window.__updateCalls.filter(c => c.command === 'package_install').map(c => c.args.version)") == (
                 ["0.1.7"] if expected is None else ["0.1.7", expected])

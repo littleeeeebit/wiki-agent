@@ -120,7 +120,7 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
         <div className="flex items-center justify-between gap-3"><p>이 PC에서 사용할 에이전트를 선택하세요.</p>
           <Btn disabled={locked} onClick={() => void act('/detect')}>상태 확인</Btn></div>
         <div className="account-table">
-          <div className="account-row account-heading"><span>사용할 계정</span><span>설치 · 로그인 상태</span><span>관리</span></div>
+          <div className="account-row account-heading"><span>사용할 계정</span><span className="account-status"><span>설치 버전</span><span>로그인 상태</span></span><span>관리</span></div>
           {(['codex', 'claude', 'agy', 'gh'] as const).map((name) => {
             const tool = detected?.tools[name]
             const auth = detected?.accounts[name]
@@ -129,9 +129,14 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
                 : <label className="flex items-center gap-2 font-semibold"><input type="checkbox" aria-label={`${names[name]} 사용`}
                   checked={state.agents.includes(name)} disabled={locked || state.agents.length === 1 && state.agents.includes(name)}
                   onChange={(event) => void act('/configure', { agents: event.target.checked ? [...state.agents, name] : state.agents.filter((a) => a !== name) })} />{names[name]}</label>}
-              <div><p role="status">{!tool ? '확인 중…' : !tool.ready ? (name === 'agy' ? '실행 파일 확인 필요' : '설치 필요') : auth?.authenticated ? '연결됨' : '로그인 필요'}</p>
-                <p className="text-muted-foreground break-all text-[12px]">{tool?.ready ? tool.version : tool?.error}{auth?.error}</p></div>
-              {name === 'agy' ? <div className="space-y-1">
+              <div className="account-status">
+                <p className="text-muted-foreground break-all text-[12px]">{tool?.ready ? tool.version : tool?.error}</p>
+                <p role="status" className={!tool ? 'text-muted-foreground' : tool.ready && auth?.authenticated ? 'text-added' : 'text-wait'}>
+                  {!tool ? '확인 중…' : !tool.ready ? (name === 'agy' ? '실행 파일 확인 필요' : '설치 필요') : auth?.authenticated ? '연결됨' : '로그인 필요'}
+                  {auth?.error && <span className="block break-all text-[12px]">{auth.error}</span>}
+                </p>
+              </div>
+              {name === 'agy' ? <div className="account-path space-y-1">
                 <label>Antigravity CLI 실행 파일<input className="w-full" value={agyPath ?? (state.agy_path || tool?.path || '')}
                   onChange={(event) => setAgyPath(event.target.value)} /></label>
                 <Btn disabled={locked || agyPath === null} onClick={() => void act('/configure', { agents: state.agents, agy_path: agyPath })}>경로 저장</Btn>

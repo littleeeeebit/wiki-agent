@@ -5,6 +5,7 @@
 // measures stays.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronRight, List, Network, RotateCcw } from 'lucide-react'
 import { Answer } from '@/components/Answer'
 import { Btn } from '@/components/Modal'
 import { mountGraph } from '@/graph/engine'
@@ -201,6 +202,18 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
 
   const entry = drawn?.list.find((e) => e.dot.id === picked) ?? null
   const title = (id: string) => drawn?.list.find((e) => e.dot.id === id)?.dot.label ?? id
+  const matches = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    const degree = new Map<string, number>()
+    for (const { a, b } of drawn?.lines ?? []) {
+      degree.set(a, (degree.get(a) ?? 0) + 1)
+      degree.set(b, (degree.get(b) ?? 0) + 1)
+    }
+    return (drawn?.list ?? []).filter(({ dot, path }) => !term || dot.label.toLowerCase().includes(term)
+      || path.toLowerCase().includes(term)).map(({ dot, path, repo }) => ({
+        dot, detail: layer === 'hub' ? `${repo} · 이어진 규칙 ${degree.get(dot.id) ?? 0}` : path || dot.id,
+      }))
+  }, [drawn, layer, query])
 
   return (
     <section data-list={listView ?? 'auto'} aria-label="지도" className="flex h-full min-h-0 flex-col">
@@ -217,7 +230,7 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
         </div>
         <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="문서 또는 규칙 찾기" aria-label="노드 찾기"
           className="min-w-0 rounded-md border border-input bg-background px-3" />
-        {drawn && <Btn tone="ghost" onClick={() => handle.current?.reset()}>되돌리기</Btn>}
+        {drawn && <Btn tone="ghost" onClick={() => handle.current?.reset()}><RotateCcw size={16} />되돌리기</Btn>}
         {data && layer !== 'run' && (
           <p className="map-metrics">
             <span title="이 저장소의 문서·지식 페이지·모듈·결정 기록">페이지 {data.metrics.pages}</span>
@@ -231,21 +244,22 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
           </p>
         )}
         <div className="map-mode">
-          <button aria-pressed={listView === false} onClick={() => setListView(false)}>지도</button>
-          <button aria-pressed={listView === true} onClick={() => setListView(true)}>목록</button>
+          <button aria-pressed={listView === false} onClick={() => setListView(false)}><Network size={16} />전체 지도</button>
+          <button aria-pressed={listView === true} onClick={() => setListView(true)}><List size={16} />목록</button>
         </div>
       </div>
 
       <div className="map-canvas relative min-h-0 flex-1">
         {drawn && <div className="node-list">
-          {drawn.list.filter(({dot}) => dot.label.toLowerCase().includes(query.toLowerCase())).map(({dot}) =>
-            <button key={dot.id} aria-label={dot.label} onClick={() => setPicked(dot.id)}>
-              {dot.label}<small>{dot.id}</small>
+          <h3>{LAYERS.find((item) => item.id === layer)?.label ?? '이번 질문 경로'} <span>{matches.length}</span></h3>
+          {matches.map(({dot, detail}) =>
+            <button key={dot.id} aria-label={dot.label} aria-pressed={picked === dot.id} onClick={() => setPicked(dot.id)}>
+              <i style={{ background: dot.fill }} /><span>{dot.label}<small>{detail}</small></span><ChevronRight size={17} />
             </button>)}
         </div>}
         {fault && <p role="alert" className="p-5 text-[12.5px] text-destructive">지도를 못 읽었다 — {fault}</p>}
         {!drawn && !fault && <p className="p-5 text-[13.5px] text-faint">지도를 그리는 중…</p>}
-        <svg ref={board} className={cn('map-board size-full', !drawn && 'hidden')} role="img"
+        <svg ref={board} className={cn('map-board size-full', !drawn && 'hidden')} role="group"
           aria-label={layer === 'run' ? `${repo} — 이번 질문이 지나간 경로` : `${repo} 지도`} />
         {listed && data && layer !== 'run' && !entry && (
           <ListPanel data={data} listed={listed} onAsk={onAsk} onClose={() => setListed(null)}

@@ -79,8 +79,8 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
         if (ticket !== renderGeneration.current) return
         const dark = theme === 'dark'
         mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', htmlLabels: false,
-          flowchart: { htmlLabels: false, useMaxWidth: false },
-          themeVariables: { fontFamily: 'IBM Plex Sans KR, system-ui, sans-serif', fontSize: '12px',
+          flowchart: { htmlLabels: false, useMaxWidth: false, padding: 28, wrappingWidth: 260 },
+          themeVariables: { fontFamily: 'IBM Plex Sans KR, system-ui, sans-serif', fontSize: '16px',
             primaryColor: dark ? '#232830' : '#ecebe6', primaryTextColor: dark ? '#eceae5' : '#16181d',
             primaryBorderColor: dark ? '#a8aeb6' : '#4a5058', lineColor: dark ? '#a8aeb6' : '#4a5058',
             edgeLabelBackground: dark ? '#1c1f25' : '#ffffff' } })
@@ -105,7 +105,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
       {data?.installed && <span className="font-mono text-[10.5px] text-muted-foreground">.omm · PR 머지 후 갱신</span>}
     </div>
     <div className="architecture-content min-h-0 flex-1 overflow-auto">
-      {node && <nav aria-label="구조 경로" className="flex flex-wrap gap-2 text-[12.5px]">
+      {node && node.path !== 'overall-architecture' && <nav aria-label="구조 경로" className="flex flex-wrap gap-2 text-[12.5px]">
         <button type="button" className="min-h-9 rounded-md border border-border px-2" onClick={() => setSelected('overall-architecture')}>전체 구조</button>
         {node.path.split('/').slice(0, -1).map((_, index, parts) => {
           const parent = parts.slice(0, index + 1).join('/')
