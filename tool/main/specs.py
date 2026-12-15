@@ -1309,8 +1309,8 @@ def local_required(repo: Path, spec: dict) -> str:
     path = Path(spec.get("worktree") or repo)
     cfg = verify.policy(path, project=repo)
     gate = cfg["local"] if cfg else gate_of(repo, path) or spec["done"][0]
-    return " && ".join(filter(None, [gate, "" if cfg else debt.command(own_base(spec)),
-                                    review_contract.preservation_command(spec)]))
+    ratchet = "" if cfg else debt.command(own_base(spec), repo_tools.source(repo, path, "debt.py"))
+    return " && ".join(filter(None, [gate, ratchet, review_contract.preservation_command(spec)]))
 
 
 def rounded(repo: Path, path: Path, spec: dict, base: str, halt: threading.Event,

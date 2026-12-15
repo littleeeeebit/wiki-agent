@@ -88,6 +88,11 @@ def check() -> dict:
         return {"state": "current", "packaged": True}
     if (WIKI / "raw" / "verifying.json").is_file():   # a maintenance fix is checked out on purpose (`verify_main`)
         return {"state": "verifying", "running": STARTED[:7]}
+    drift = backend_drift()
+    return {**remote_state(), "backend_changed": bool(drift and drift["tool_changed"])}
+
+
+def remote_state() -> dict:
     try:
         refs = git("rev-parse", "origin/main", "HEAD")
         if refs.returncode:
@@ -111,14 +116,12 @@ def offer(tip: str, head: str, remote: str, ahead: int, behind: int) -> dict:
     past_cap = channels.MAINTENANCE and pulled and head != remote
     target = head if pulled and not past_cap else remote
     span = f"{STARTED}..{target}"
-    disk_paths = changed(STARTED, head) if head != STARTED else []
-    details = {"backend_changed": any(p.startswith("tool/") for p in disk_paths),
-               "running": STARTED[:7], "remote": remote[:7], "target": target[:7],
+    details = {"running": STARTED[:7], "remote": remote[:7], "target": target[:7],
                "behind": behind if target == remote else int(git("rev-list", "--count", span).stdout),
                "follows_main": channels.MAINTENANCE, "on_disk": pulled}
     if channels.MAINTENANCE and remote != tip:
         details["waiting_for_main"] = int(git("rev-list", "--count", f"{remote}..{tip}").stdout)
-    if pulled and not past_cap and (head == _prepared or not steps(disk_paths)):
+    if pulled and not past_cap and (head == _prepared or not steps(changed(STARTED, head))):
         return {"state": "ready", **details}
     diverged = bool(ahead) if head == STARTED else not pulled and not ancestor(head, remote)
     return available(details, span, past_cap, diverged)

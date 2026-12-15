@@ -153,7 +153,7 @@ def set_aside(path: Path, spec: dict) -> bool:
 def findings(repo: Path, path: Path) -> list[tuple[str, str]]:
     if repo_tools.is_hub(repo):
         # Machine wiring belongs to the original checkout, not a linked PR tree.
-        return [f for f in repo_tools.hub_lint(repo, path) if f[0] != "모순(슬롯)"]
+        return [f for f in repo_tools.hub_lint(repo, path, wiring=False) if f[0] != "모순(슬롯)"]
     return repo_tools.repo_lint(path, wiring=False)
 
 

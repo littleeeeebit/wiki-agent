@@ -51,19 +51,24 @@ def run(repo: Path, path: Path, name: str, *args, structured=True):
                             env={**os.environ, "PYTHONUTF8": "1", "PYTHONPATH": ""},
                             timeout=300, **background_options())
     unknown = result.stderr.partition("unrecognized arguments:")[2].split()
-    if result.returncode == 2 and "--json" in unknown and script.resolve() != (WIKI / "tool" / name).resolve():
-        return run(WIKI, WIKI, name, *args)
+    if (result.returncode == 2 and {"--json", "--no-wiring"}.intersection(unknown)
+            and script.resolve() != (WIKI / "tool" / name).resolve()):
+        return run(WIKI, WIKI, name, *args, structured=structured)
     lint = name in ("lint.py", "repo_lint.py")
     if result.returncode and not (lint and result.returncode == 1 and result.stdout.strip()):
         raise ValueError((result.stderr + result.stdout).strip() or f"{name} 실패 ({result.returncode})")
     if structured:
         # Older debt CLIs accepted --json for scan but printed a sentence for tighten.
-        if name == "debt.py" and args[0] == "tighten":
+        if name == "debt.py" and args[:1] == ("tighten",):
             if result.stdout.strip() == ".wiki/ratchet.json: 그대로":
                 return {"changed": []}
             if result.stdout.strip() == ".wiki/ratchet.json: 낮췄다":
                 return {"changed": [".wiki/ratchet.json"]}
-        data = json.loads(result.stdout)
+        try:
+            data = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{name} JSON 오류 — stderr: {result.stderr.strip()[-500:]} "
+                             f"stdout: {result.stdout.strip()[:500]}") from exc
         return [tuple(row) for row in data["findings"]] if lint else data
 
 
@@ -78,8 +83,9 @@ def debt_scan(repo: Path) -> list[dict]:
     return run(repo, repo, "debt.py", "scan", "--repo", repo.resolve(), "--top", sys.maxsize)
 
 
-def hub_lint(repo: Path, path: Path) -> list[tuple[str, str]]:
-    return run(repo, path, "lint.py", "--wiki", path.resolve(), "--adapters", repo.resolve() / "adapters")
+def hub_lint(repo: Path, path: Path, wiring=True) -> list[tuple[str, str]]:
+    flags = [] if wiring else ["--no-wiring"]
+    return run(repo, path, "lint.py", "--wiki", path.resolve(), "--adapters", repo.resolve() / "adapters", *flags)
 
 
 def repo_lint(path: Path, wiring=True) -> list[tuple[str, str]]:

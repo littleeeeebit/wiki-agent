@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tokenize
+import tomllib
 from collections import Counter
 from pathlib import Path
 
@@ -21,6 +22,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import markdown_emphasis  # noqa: E402
+from apply import wiring_drift  # noqa: E402
+from doc_lint import check as doc_check  # noqa: E402
+from shell_lint import check as shell_check  # noqa: E402
 from wiki import (  # noqa: E402
     SCOPES, WIKI, hub_pages, links_of, metadata_errors, resolve,
 )
@@ -30,6 +34,7 @@ def check(
     wiki: Path = WIKI,
     adapters: Path | None = None,
     repos: list[Path] | None = None,
+    wiring: bool = True,
 ) -> tuple[dict[str, tuple[dict, str, Path]], set[frozenset[str]], list[tuple[str, str]]]:
     """Read the pages and produce findings. `main` does the printing.
 
@@ -46,8 +51,7 @@ def check(
     findings: list[tuple[str, str]] = []
     for name, (_meta, _body, path) in loaded.items():
         findings.extend(("페이지 형식 오류", f"`{name}`: {error}") for error in metadata_errors(path))
-    if wiki.resolve() == WIKI.resolve():
-        from apply import wiring_drift
+    if wiring and wiki.resolve() == WIKI.resolve():
         findings += wiring_drift(wiki)
     findings += fragile_io(wiki)
     findings += loud_emphasis(wiki)
@@ -59,11 +63,17 @@ def check(
     findings += missing_hook_guards(wiki, loaded)
     findings += pipeline_imports(wiki)
     findings += pipeline_surface(wiki)
-    from shell_lint import check as shell_check
-    from doc_lint import check as doc_check
     declared, doc_findings = doc_check(wiki, loaded, names)
     findings += shell_check(wiki) + doc_findings
+    inbound = page_links(loaded, names, findings)
+    check_sources(wiki, loaded, repos, findings)
+    check_slots(adapters, findings)
+    check_missing_links(loaded, names, inbound, declared, findings)
+    check_prose_and_outputs(wiki, findings)
+    return loaded, declared, findings
 
+
+def page_links(loaded, names, findings):
     # --- 1. Broken links
     inbound: dict[str, set[str]] = {name: set() for name in names}
     for name, (meta, body, _path) in loaded.items():
@@ -82,6 +92,10 @@ def check(
                 f"`{name}` 를 아무도 링크하지 않는다",
             ))
 
+    return inbound
+
+
+def check_sources(wiki, loaded, repos, findings):
     # --- 3. Stale statements, and only the ones a machine is sure of
     for name, (meta, body, _path) in loaded.items():
         severity = str(meta.get("severity") or "")
@@ -111,11 +125,12 @@ def check(
                         f"`{name}` 가 `{ref}` 를 가리키는데 `{repo.name}` 에 없다",
                     ))
 
+
+def check_slots(adapters, findings):
     # --- 4. Slot differences across adapters are independent of page splits.
     slot_values: dict[str, dict[str, str]] = {}
     if adapters.is_dir():
         for path in sorted(adapters.glob("*.toml")):
-            import tomllib
             data = tomllib.loads(path.read_text(encoding="utf-8"))
             for slot, value in (data.get("slots") or {}).items():
                 slot_values.setdefault(slot, {})[path.stem] = str(value)
@@ -131,6 +146,8 @@ def check(
                 "슬롯은 원래 그러라고 있다",
             ))
 
+
+def check_missing_links(loaded, names, inbound, declared, findings):
     # --- 5. Missing links
     #
     # Measured by whether two pages are injected into the same utterance. Two
@@ -161,6 +178,8 @@ def check(
                     f"(공유 트리거 {shared[:2]}) 서로 링크하지 않는다",
                 ))
 
+
+def check_prose_and_outputs(wiki, findings):
     # --- 7. Tools that leave their encoding to the environment
     for name in fragile_tools(wiki):
         findings.append((
@@ -199,8 +218,6 @@ def check(
                 f"`{where}`: {line} — `operator/english-progress` 는 에이전트가 "
                 "쓰는 것을 영어로 둔다. 인용하는 한국어는 한 줄 안에서 백틱으로 감싸라",
             ))
-
-    return loaded, declared, findings
 
 
 HANGUL = re.compile(r"[가-힣]")
@@ -948,6 +965,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="위키의 썩은 자리를 찾는다")
     parser.add_argument("--wiki", type=Path, default=WIKI)
     parser.add_argument("--adapters", type=Path, default=None)
+    parser.add_argument("--no-wiring", action="store_true", help="작업트리에서: 훅 배선은 원본 체크아웃에서 본다")
     parser.add_argument("--check", action="store_true", help="게이트용: 슬롯 값 차이만 종료 코드에서 제외")
     parser.add_argument(
         "--repo", action="append", type=Path, default=[],
@@ -958,7 +976,7 @@ def main() -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    loaded, declared, findings = check(args.wiki, args.adapters, args.repo)
+    loaded, declared, findings = check(args.wiki, args.adapters, args.repo, wiring=not args.no_wiring)
 
     if args.json:
         print(json.dumps({"findings": findings}, ensure_ascii=False))

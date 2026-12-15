@@ -466,12 +466,12 @@ def tighten(root: Path) -> list[str]:
     return [RATCHET] if git(root, "status", "--porcelain", "--", RATCHET).strip() else []
 
 
-def command(base: str = "") -> str:
+def command(base: str = "", script: Path | None = None) -> str:
     """The shell command the final gate appends. A base that is not a plain
     branch name is left out rather than quoted into a shell."""
 
     tail = f" --base {base}" if base and BRANCH.fullmatch(base) and not base.startswith("-") else ""
-    return f'"{sys.executable}" "{HERE / "debt.py"}" check{tail}'
+    return f'"{sys.executable}" "{script or HERE / "debt.py"}" check{tail}'
 
 
 def main() -> int:
