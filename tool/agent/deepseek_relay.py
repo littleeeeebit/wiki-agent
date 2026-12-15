@@ -121,13 +121,13 @@ def record_usage(value, request: dict) -> None:
                 request[name] = count
 
 
-def turn_tokens(requests: list[dict]) -> dict:
+def turn_tokens(requests: list[dict]) -> dict | None:
     if not requests or any("in" not in counts or "out" not in counts for counts in requests):
-        return {}
+        return None
     return {name: sum(counts.get(name, 0) for counts in requests) for name in TOKEN_FIELDS.values()}
 
 
-def rewritten_json(raw: bytes, key: str, usage=None) -> bytes:
+def rewritten_json(raw: bytes, key: str, observe=None) -> bytes:
     """`raw` decoded, the key gone from every string, and written again by the relay: what goes on is only this
     serialization, never the bytes that came, so nothing the redactor did not read can reach a caller. Raises
     ValueError for anything that is not plainly JSON (a member named twice, a number Python will not convert,
@@ -136,8 +136,8 @@ def rewritten_json(raw: bytes, key: str, usage=None) -> bytes:
     try:
         value = json.loads(raw, object_pairs_hook=_single_members)
         cleaned = json.dumps(_redact(value, key), allow_nan=False).encode("ascii")
-        if usage is not None:
-            record_usage(value, usage)
+        if observe is not None:
+            observe(value)
         return cleaned
     except RecursionError as exc:   # nested deeper than Python decodes, while another parser might: never passed on
         raise TooDeep from exc
@@ -157,9 +157,26 @@ class Events:
 
     def __init__(self, key: str, usage=None):
         self.usage = usage
+        self.provisional = {}
         self.key, self.pending, self.after_cr = key, b"", False
         self.line_start, self.held = True, b""   # at the start of a line; the first bytes of a BOM seen there
         self.broken = False   # an event could not go on: the stream ends after the events before it
+
+    def _observe(self, value):
+        if self.usage is None or not isinstance(value, dict):
+            return
+        kind = value.get("type")
+        if kind == "error":
+            self._invalidate()
+        elif kind == "message_stop":
+            self.usage.update(self.provisional)
+        elif kind in ("message_start", "message_delta"):
+            record_usage(value, self.provisional)
+
+    def _invalidate(self):
+        if self.usage is not None:
+            self.usage.clear()
+            self.usage = None
 
     def _unbom(self, data: bytes) -> bytes:
         data, self.held = self.held + data, b""
@@ -198,12 +215,13 @@ class Events:
             while (end := self.pending.find(b"\n\n")) >= 0:
                 if end > LONGEST_EVENT:   # measured before it is cleaned or sent, however it arrived
                     raise ValueError("an event past LONGEST_EVENT")
-                out.append(clean_event(self.pending[:end], self.key, self.usage) + b"\n\n")
+                out.append(clean_event(self.pending[:end], self.key, self._observe) + b"\n\n")
                 self.pending = self.pending[end + 2:]
             # The first newline of a delimiter still waiting for its second is not part of the event.
             if len(self.pending) - self.pending.endswith(b"\n") > LONGEST_EVENT:
                 raise ValueError("an event past LONGEST_EVENT")
         except ValueError:
+            self._invalidate()
             self.broken, self.pending = True, b""
         return out
 
@@ -211,10 +229,14 @@ class Events:
         """At the end of the stream: an unfinished event goes out cleaned."""
 
         rest, self.pending, self.held = self.pending + self.held, b"", b""   # a BOM never finished is just bytes
-        return clean_event(rest, self.key, self.usage) if rest else b""
+        try:
+            return clean_event(rest, self.key, self._observe) if rest else b""
+        except ValueError:
+            self._invalidate()
+            raise
 
 
-def clean_event(event: bytes, key: str, usage=None) -> bytes:
+def clean_event(event: bytes, key: str, observe=None) -> bytes:
     """One LF-framed event (without its blank line) with the key gone: literal in every field, and its data, which
     DeepSeek's Anthropic stream always sends as JSON, written again by `rewritten_json`. Data that is not plainly
     JSON raises ValueError, and the stream ends there."""
@@ -225,7 +247,7 @@ def clean_event(event: bytes, key: str, usage=None) -> bytes:
     data = [line[5:].removeprefix(b" ") for line, is_data in zip(lines, field) if is_data]
     if not data:
         return event
-    fixed = rewritten_json(b"\n".join(data), key, usage)
+    fixed = rewritten_json(b"\n".join(data), key, observe)
     out = b"\n".join([line for line, is_data in zip(lines, field) if not is_data] + [b"data: " + fixed])
     if len(out) > LONGEST_EVENT:   # ASCII escapes can grow it sixfold: the whole event that goes out, measured as
         raise ValueError("an event past LONGEST_EVENT once written again")   # it came, before its blank line
@@ -238,7 +260,8 @@ def clean_body(body: bytes, key: str, usage=None) -> bytes:
 
     if not body.strip():
         return body
-    cleaned = rewritten_json(body, key, usage)
+    observe = None if usage is None else lambda value: record_usage(value, usage)
+    cleaned = rewritten_json(body, key, observe)
     if len(cleaned) > LONGEST_BODY:
         raise ValueError("an answer past LONGEST_BODY once written again")
     return cleaned

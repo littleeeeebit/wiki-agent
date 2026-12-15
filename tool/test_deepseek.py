@@ -243,7 +243,8 @@ def upstream():
                         b'data: {"type":"message_start","message":{"usage":{"input_tokens":10,'
                         b'"output_tokens":1,"cache_read_input_tokens":4}}}\n\n'
                         b'data: {"type":"message_delta","usage":{"output_tokens":3}}\n\n'
-                        b'data: {"type":"message_delta","usage":{"output_tokens":7}}\n\n')
+                        b'data: {"type":"message_delta","usage":{"output_tokens":7}}\n\n'
+                        b'data: {"type":"message_stop"}\n\n')
                 else:
                     self.wfile.write(b'{"text":"sk-fixture","usage":{"input_tokens":5,"output_tokens":2,'
                                      b'"cache_creation_input_tokens":3}}')
@@ -1185,3 +1186,92 @@ def test_dsh_relay_measures_each_call_once_and_planner_continues(tree, upstream)
 def test_dsh_missing_or_partial_response_usage_remains_unknown():
     assert not deepseek_relay.turn_tokens([])
     assert not deepseek_relay.turn_tokens([{"in": 5, "out": 2}, {"in": 1}])
+
+
+@pytest.mark.parametrize("work", ["tool_call", "tool_call_update", "agent_message_chunk"])
+def test_dsh_continue_owns_started_followup(tree, work):
+    seen = []
+
+    def answer(text, images, **kw):
+        seen.append(text)
+        if len(seen) == 1:
+            assert session.steer("append once")
+        if len(seen) == 2:
+            kw["on_update"]({"sessionUpdate": work, "title": "write", "toolCallId": "1",
+                             "status": "completed", "content": {"type": "text", "text": "partial"}})
+            raise RuntimeError("at capacity")
+        kw["on_update"]({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}})
+        return {"stopReason": "end_turn"}
+
+    session = mock_dsh(tree, answer)
+    with patch.object(chat_busy, "WAITS", (0,)):
+        events = list(session.say("initial"))
+    session.close()
+    assert seen == ["initial", "append once", chat_busy.CONTINUE]
+    assert [event.kind for event in events].count("done") == 1
+
+
+@pytest.mark.parametrize("failure", ["at capacity", "pipe closed"])
+def test_dsh_started_and_unsent_followups_are_distinct(tree, failure):
+    seen = []
+
+    def answer(text, images, **kw):
+        seen.append(text)
+        if text == "initial":
+            assert session.steer("append once")
+        if text == "append once":
+            kw["on_update"]({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "write"})
+            kw["on_update"]({"sessionUpdate": "tool_call_update", "toolCallId": "1", "status": "completed"})
+            assert session.steer("later")
+            raise RuntimeError(failure)
+        kw["on_update"]({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}})
+        return {"stopReason": "end_turn"}
+
+    session = mock_dsh(tree, answer)
+    with patch.object(chat_busy, "WAITS", (0,)):
+        last = list(session.say("initial"))[-1]
+    session.close()
+    if failure == "at capacity":
+        assert seen == ["initial", "append once", chat_busy.CONTINUE, "later"]
+        assert last.kind == "done"
+    else:
+        assert last.kind == "error"
+        assert last.meta["completion_unknown"] == ["append once"]
+        assert last.meta["undelivered"] == ["later"]
+
+
+@pytest.mark.parametrize("tail", [
+    b'',
+    b'data: {"type":"error","error":{"type":"overloaded_error"}}\n\n',
+    b'data: {"type":"error"}\n\ndata: {"type":"message_stop"}\n\n',
+    b'data: {"type":"message_stop"}\n\ndata: invalid\n\n',
+])
+def test_dsh_interrupted_stream_invalidates_whole_turn(tail):
+    request = {}
+    stream = deepseek_relay.Events("fixture", request)
+    stream.feed(b'data: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}\n\n')
+    assert deepseek_relay.turn_tokens([request]) is None
+    stream.feed(tail)
+    stream.rest()
+    assert deepseek_relay.turn_tokens([request, {"in": 20, "out": 7}]) is None
+
+
+def test_dsh_incomplete_usage_survives_retry_before_output(tree):
+    seen = []
+
+    def answer(text, images, **kw):
+        seen.append(text)
+        requests = deepseek._relay._admit([("x-api-key", session._dsh_token)])
+        if len(seen) == 1:
+            requests.append({})
+            raise RuntimeError("at capacity")
+        requests.append({"in": 20, "out": 7})
+        kw["on_update"]({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}})
+        return {"stopReason": "end_turn"}
+
+    session = mock_dsh(tree, answer)
+    with patch.object(chat_busy, "WAITS", (0,)):
+        last = list(session.say("initial"))[-1]
+    session.close()
+    assert last.kind == "done" and last.meta["tokens"]["in"] is None
+    assert not session.usage

@@ -36,7 +36,7 @@ from common import question_list, worktree_home
 from common.host import INSTRUCTIONS, environment, skill_config
 from common.process import SUSPENDED, contained, killed, resumed, terminated
 from .chat_antigravity import AntigravitySession
-from .chat_deepseek import DeepSeekSession
+from .chat_deepseek import DeepSeekSession, DshFollowups
 
 from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
@@ -257,7 +257,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._agy_started = False
         self._dsh_client = None
         self._dsh_private = None
-        self._dsh_followups: list[str] = []
+        self._dsh_followups = DshFollowups()
         self._dsh_token = uuid.uuid4().hex
         self._dsh_started = False
         self._dsh_stop: threading.Event | None = None
@@ -755,10 +755,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if not self._open:
                 return False
             if self.is_deepseek:
-                if text in self._dsh_followups:
-                    return False
-                self._dsh_followups.append(text)
-                return True
+                return self._dsh_followups.enqueue(text)
             if self.app:
                 if not self._turn_id:
                     return False
@@ -1030,8 +1027,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             return event
         ended = self._ended = threading.Event()   # this say's own: the next one cannot clear it
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
-        pending = []
-        options = {"followups": pending} if self.is_deepseek else {}
+        pending = DshFollowups() if self.is_deepseek else None
+        options = {"followups": pending} if pending is not None else {}
 
         def attempt(again):
             try:
@@ -1042,11 +1039,10 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 yield Event("error", f"추가 지시를 이어서 보낼 수 없습니다 ({type(exc).__name__}).")
 
         for event in chat_busy.patiently(attempt, over, mark):
+            if pending is not None and event.kind == "done":
+                self._dsh_usage(event.meta.get("tokens"))
             if pending and event.kind in ("error", "done"):
-                event.kind = "error"
-                event.meta["undelivered"] = list(pending)
-                event.text += "\n전달하지 못한 추가 지시가 있습니다. 다시 보내 주세요."
-                pending.clear()
+                pending.report(event)
             yield event
 
     def _say(self, text: str, halt: threading.Event | None = None, again: bool = False,

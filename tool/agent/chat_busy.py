@@ -54,6 +54,18 @@ def charged(meta: dict, carried: dict | None, cost: float | None) -> dict:
     return out
 
 
+def _carry_tokens(carried, busy, worked):
+    tokens = busy.meta.get("tokens") or {}
+    if carried is None or busy.meta.get("usage_unknown"):
+        return None
+    if type(tokens.get("in")) is not int or type(tokens.get("out")) is not int:
+        return None if worked else carried
+    for key, n in tokens.items():
+        if n is None or type(n) is int:
+            carried[key] = None if n is None or carried.get(key, 0) is None else carried.get(key, 0) + n
+    return carried
+
+
 def patiently(once, over, mark):
     """The events of `once(again)` — one turn — sent again while the provider
     refuses it as full, the longest wait repeating, until it is taken or
@@ -90,13 +102,9 @@ def patiently(once, over, mark):
             turn.close()
         if busy is None:
             return
-        tokens, price = busy.meta.get("tokens") or {}, busy.meta.get("cost_usd")
-        if carried is not None and type(tokens.get("in")) is int and type(tokens.get("out")) is int:
-            for key, n in tokens.items():   # a count reported as unknown stays unknown
-                if n is None or type(n) is int:
-                    carried[key] = None if n is None or carried.get(key, 0) is None else carried.get(key, 0) + n
-        elif worked:
-            carried = None
+        worked = worked or bool(busy.meta.get("followup_started"))
+        carried = _carry_tokens(carried, busy, worked)
+        price = busy.meta.get("cost_usd")
         if isinstance(price, (int, float)):
             paid, reported = paid + price, True
             cost = None if cost is None else cost + price

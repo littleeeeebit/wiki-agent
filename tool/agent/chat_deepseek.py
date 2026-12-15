@@ -77,6 +77,46 @@ def _track_call(calls: dict, update: dict) -> dict:
     return update
 
 
+class DshFollowups:
+    """One logical turn, shared by all capacity retries."""
+
+    def __init__(self):
+        self.queued = []
+        self.active = []
+        self.started = False
+
+    def __bool__(self):
+        return bool(self.queued or self.active)
+
+    def enqueue(self, text):
+        if text in self.active or text in self.queued:
+            return False
+        self.queued.append(text)
+        return True
+
+    def retry(self):
+        # CONTINUE owns a batch that already did work. Only retry untouched input.
+        if self.active and not self.started:
+            self.queued[:0] = self.active
+            self.active = []
+
+    def advance(self):
+        self.active, self.queued = self.queued, []
+        self.started = False
+        return "\n\n".join(self.active)
+
+    def report(self, event):
+        event.kind = "error"
+        if self.active:
+            event.meta["completion_unknown"] = self.active
+            event.text += "\n보낸 추가 지시의 완료 여부가 불확실합니다. 작업 결과를 먼저 확인하세요."
+            self.active = []
+        if self.queued:
+            event.meta["undelivered"] = self.queued
+            event.text += "\n아직 보내지 못한 추가 지시가 있습니다."
+            self.queued = []
+
+
 class DeepSeekSession:
     """Mixin giving ChatSession a native DSH ACP + dsh-purge-community backend for DeepSeek."""
 
@@ -232,6 +272,12 @@ class DeepSeekSession:
             prefixes.append(ctx.strip())
         return hook_events, "\n\n".join([*prefixes, text]) if prefixes else text
 
+    def _dsh_usage(self, tokens):
+        self.usage = {}
+        if tokens and type(tokens.get("in")) is int and type(tokens.get("out")) is int:
+            self.usage = {field: tokens.get(name) for field, name in deepseek_relay.TOKEN_FIELDS.items()}
+            self.usage.update(scope="turn", cost_usd=None)
+
     def _dsh_finish_events(self, result: dict, current: str, started: float, halt, tokens=None) -> tuple[bool, list[Event]]:
         stop_reason = str(result.get("stopReason") or "end_turn")
         if stop_reason == "cancelled" or (halt is not None and halt.is_set()):
@@ -278,14 +324,13 @@ class DeepSeekSession:
             started = time.monotonic()
             self.usage = {}
             with self._steering:
-                self._dsh_followups = followups if followups is not None else []
+                self._dsh_followups = followups if followups is not None else DshFollowups()
+                self._dsh_followups.retry()
                 self._open = True
             with deepseek.relay().measure(self._dsh_token) as requests:
                 result, current = yield from self._dsh_stream(client, prompt_text, images, halt, timeout, requests)
             tokens = deepseek_relay.turn_tokens(requests)
-            if tokens:
-                self.usage = {field: tokens[name] for field, name in deepseek_relay.TOKEN_FIELDS.items()}
-                self.usage.update(scope="turn", cost_usd=None)
+            self._dsh_usage(tokens)
             if result is not None:
                 completed, out = self._dsh_finish_events(result, current, started, halt, tokens)
                 yield from out
@@ -296,20 +341,17 @@ class DeepSeekSession:
                 self.close()
 
     def _dsh_stream(self, client, text, images, halt, timeout, requests):
-        # A capacity retry keeps the same list. Acknowledge a batch only after ACP accepts its prompt.
-        sent = 0
+        batches = self._dsh_followups
         while True:
             result, current = yield from self._dsh_prompt(client, text, images, halt, timeout, requests)
             with self._steering:
                 if not result or result.get("stopReason") not in ("end_turn", "max_tokens"):
                     self._open = False
                     return result, current
-                del self._dsh_followups[:sent]
-                if not self._dsh_followups:
+                text = batches.advance()
+                if not batches.active:
                     self._open = False
                     return result, current
-                sent = len(self._dsh_followups)
-                text = "\n\n".join(self._dsh_followups)
             images = ()
             if current:
                 yield Event("progress", current)
@@ -317,8 +359,11 @@ class DeepSeekSession:
     def _dsh_prompt(self, client, text, images, halt, timeout, requests):
         events = queue.Queue()
         calls = {}
+        batches = self._dsh_followups
 
         def on_update(update):
+            if batches.active and update.get("sessionUpdate") in ("agent_message_chunk", "tool_call", "tool_call_update"):
+                batches.started = True
             events.put(("update", _track_call(calls, update)))
 
         def on_permission(rid, params):
@@ -348,7 +393,9 @@ class DeepSeekSession:
                 with self._steering:
                     self._open = False
                 tokens = deepseek_relay.turn_tokens(requests)
-                yield Event("error", value, {"tokens": tokens} if tokens else {})
+                meta = {"tokens": tokens} if tokens else {"usage_unknown": bool(requests)}
+                meta["followup_started"] = batches.started
+                yield Event("error", value, meta)
                 return None, ""
             else:
                 return value, current
