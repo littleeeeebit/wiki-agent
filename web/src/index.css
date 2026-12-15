@@ -287,6 +287,18 @@ html[data-mobile-layout=desktop] .app-shell {
     &[data-pane=workspace] {grid-template-columns:var(--rail) minmax(0,1.1fr) minmax(0,1fr)}
     &[data-landscape-rail=false] {
       --rail:76px;
+      .task-rail {padding-inline:6px}
+      .provider-limits, .rail-update {padding:8px 0;overflow:visible;overflow-wrap:anywhere}
+      .rail-update > button {
+        width:100%; height:auto; min-height:40px; padding:4px 2px; justify-content:center;
+        white-space:normal; word-break:keep-all;
+      }
+      details[name=rail-popover] > div {
+        position:fixed; inset-inline-start:var(--rail); bottom:0; z-index:40;
+        width:240px; max-height:45dvh; overflow-y:auto; overflow-wrap:anywhere;
+        margin:0; padding:12px; background:var(--card);
+        border:1px solid var(--border); border-radius:var(--radius);
+      }
       .rail-expanded {display:none}
       .rail-folded {display:block}
       .rail-brand,.rail-footer {flex-direction:column;height:auto}
@@ -387,7 +399,7 @@ html[data-mobile-layout=portrait] .app-shell {
     grid-template-rows:auto minmax(0,1fr) auto;
     .mobile-header {flex-wrap:wrap;row-gap:0}
     .mobile-header h1 {order:1;flex:0 0 100%}
-    .task-view-tabs {min-height:44px}
+    .task-view-tabs {min-height:44px;padding-block:0}
     .task-pane .composer > .send-row {padding-block:0}
   }
   .mobile-navigation {gap:2px;padding:9px 4px calc(6px + env(safe-area-inset-bottom));background:var(--ui-bg)}
@@ -434,16 +446,6 @@ html[data-mobile-client="remote"][data-mobile-layout="landscape"] {
     .query-options[data-open="true"] { max-height: 35dvh; overflow-y: auto; }
     .composer textarea { max-height: max(44px, 20dvh) !important; }
     .task-pane .prose-answer, .conversation-pane .prose-answer { max-width: 75ch; }
-}
-
-@media (min-width: 1101px) and (max-width: 1279px) {
-    :root[data-mobile-layout="desktop"] .provider-limits { padding: 8px 4px; overflow: visible; }
-    :root[data-mobile-layout="desktop"] .provider-limits details > div {
-        position: fixed; left: var(--rail); bottom: 0; z-index: 40;
-        width: 240px; max-height: 45dvh; overflow-y: auto;
-        margin: 0; padding: 12px; background: var(--card);
-        border: 1px solid var(--border); border-radius: var(--radius);
-    }
 }
 
 /* Remote touch targets also hold when the APK has a wide WebView viewport. */
@@ -896,7 +898,7 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
   .preferences-nav button[aria-current]::after {content:"";width:5px;height:5px;background:currentColor;border-radius:50%;margin-left:auto}
   .preferences-nav button:has(.lucide-refresh-cw) {margin-top:auto;border-top:1px solid var(--ui-border)}
   .preferences-header button {min-width:76px;border:1px solid var(--ui-control);background:transparent;border-radius:8px;justify-content:center}
-  .preferences-header button::before {content:"×";color:var(--ui-muted);margin-right:6px}
+  .preferences-header button::before {content:"×" / "";color:var(--ui-muted);margin-right:6px}
   .preferences-footer button {min-width:146px}
   .setup-tabs {padding:0;gap:10px}
   .setup-tabs button {border-bottom:3px solid transparent;border-radius:0}
@@ -1037,10 +1039,21 @@ html[data-mobile-layout=landscape] [data-ui-shell=workspace] {
   .rail-primary h2 {font-size:13px}
   .destinations button {font-size:13px;gap:5px;padding:4px}
   .task-rail {padding-inline:6px}
+  .rail-footer {flex-wrap:wrap}
+  .rail-footer > .rail-expanded {flex-basis:100%}
   > aside {overflow:auto}
   > aside nav {min-height:100px}
   .query-toolbar nav {flex-wrap:nowrap;overflow:auto}
-  .composer-controls {max-height:30vh;overflow:auto}
+  [data-focus] > details {padding-block:0}
+  .composer-controls {max-height:30vh;overflow:auto;flex-wrap:nowrap}
+  @media(max-height:260px) {
+    [data-focus]:has(> .query-toolbar + details:not([open]) + .query-content) {
+      display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);
+      > details {padding-inline:4px}
+      > details summary {display:flex;align-items:center}
+      .query-content {grid-column:1/-1}
+    }
+  }
 }
 
 .composer > .attachment-status:has(> [role=status]:only-child:empty) {padding:0}

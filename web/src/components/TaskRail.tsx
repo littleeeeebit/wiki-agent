@@ -1,5 +1,6 @@
 import { Inbox, CalendarDays, History, Map as MapIcon, Network, PanelLeftClose, PanelLeftOpen, Sun, Moon, ShieldCheck } from 'lucide-react'
 import { desktopHost } from '@/lib/host'
+import { useMobileLayout } from '@/lib/mobile'
 import { useEffect, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -75,6 +76,8 @@ export function NewWindowButton() {
  *  tasks in the order a person reads them: what they have to do, what runs,
  *  what waits to be started. Finished work is not shown at all. */
 export function TaskRail(props: Props) {
+  const desktop = useMobileLayout() === 'desktop'
+  const folded = desktop && !props.maintenance && !props.expanded
   const { repo, options, view, tasks, selected, prs } = props
   const [fault, setFault] = useState('')
   const [looping, setLooping] = useState(false)
@@ -215,8 +218,8 @@ export function TaskRail(props: Props) {
       </nav>
 
       {props.maintenance && <MainStatus />}
-      <UpdateCard />
-      <ProviderUsage />
+      <UpdateCard folded={folded} />
+      <ProviderUsage folded={folded} desktop={desktop} />
       {!props.maintenance && <>
         <div className="rail-actions rail-expanded">
           <button type="button" aria-label={loopLabel} disabled={pickable.length === 0 || looping} onClick={openLoop}
@@ -231,8 +234,10 @@ export function TaskRail(props: Props) {
       </>}
       <div className="rail-footer">
         {!props.maintenance && <div className={WIDE}><ModeSwitch mode="main" /></div>}
-        <NewWindowButton />
-        <button onClick={props.onSettings} aria-label="설정" title="설정"><Gear size={18} /></button>
+        {desktop && <>
+          <NewWindowButton />
+          <button onClick={props.onSettings} aria-label="설정" title="설정"><Gear size={18} /></button>
+        </>}
         <button onClick={props.onTheme} aria-label={props.theme === 'dark' ? '밝은 테마' : '어두운 테마'}>
           {props.theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}</button>
       </div>

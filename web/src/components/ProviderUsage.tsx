@@ -31,8 +31,7 @@ export function TokenUsage({ model, path }: { model: string; path?: string }) {
 }
 
 /** Account limits belong to the whole workspace, including query and review CLIs. */
-export function ProviderUsage() {
-  const [open, setOpen] = useState(() => document.documentElement.dataset.mobileLayout === 'desktop' && window.innerWidth >= 1280)
+export function ProviderUsage({ folded, desktop }: { folded: boolean; desktop: boolean }) {
   const [rows, setRows] = useState<api.ProviderStatus[]>([])
   const [error, setError] = useState('')
   useEffect(() => {
@@ -49,10 +48,9 @@ export function ProviderUsage() {
     return () => { alive = false; clearTimeout(timer) }
   }, [])
   return <div aria-label="CLI 사용 한도" className="provider-limits shrink-0 max-h-[35dvh] overflow-y-auto border-t border-sidebar-border p-3 text-[12.5px] leading-relaxed tabular-nums">
-    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details key={String(folded)} name={folded ? 'rail-popover' : undefined} open={desktop && !folded}>
       <summary className="cursor-pointer font-heading text-[11px] font-semibold text-muted-foreground">
-        <span className="rail-expanded max-[1280px]:hidden">CLI 사용 한도</span>
-        <span className="rail-folded min-[1280px]:hidden">한도</span>
+        {folded ? '한도' : 'CLI 사용 한도'}
       </summary>
       <div className="mt-2 space-y-3">
         {rows.map((data) => <div key={data.provider}>

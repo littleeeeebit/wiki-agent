@@ -24,7 +24,7 @@ const RESTART = navigator.userAgent.includes('Windows') ? 'tool\\app.cmd' : 'too
 
 /** Orca's update card: quiet until there is something, never a dialog, and
  *  "나중에" hides only the version it was pressed for. */
-export function UpdateCard() {
+export function UpdateCard({ folded }: { folded: boolean }) {
   const [data, setData] = useState<UpdateState | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -71,7 +71,7 @@ export function UpdateCard() {
     {restartAction}
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </>
-  if (data.stale) return <section aria-label="업데이트" className="shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">
+  if (data.stale) return <section aria-label="업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">
     {restartNotice}
     <p role="status">업데이트 확인 실패{data.behind != null && ` · 마지막 확인 기준 ${data.behind}개 커밋`}</p>
     <Btn disabled={busy} onClick={async () => {
@@ -81,7 +81,7 @@ export function UpdateCard() {
     }}>다시 확인</Btn>
   </section>
   if (data.state !== 'available' && data.state !== 'ready') return restartNotice
-    ? <section aria-label="업데이트" className="shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">{restartNotice}</section>
+    ? <section aria-label="업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">{restartNotice}</section>
     : null
   if (data.state === 'available' && !data.backend_changed && data.later === data.remote) return null
   const ready = data.state === 'ready'
@@ -99,15 +99,14 @@ export function UpdateCard() {
       setBusy(false)
     }
   }
-  return <div aria-label="업데이트" className="shrink-0 border-t border-sidebar-border p-3 text-[12.5px] leading-relaxed">
+  return <div aria-label="업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px] leading-relaxed">
     {warning}
-    <details open={data.backend_changed || undefined}>
+    <details key={String(folded)} name={folded ? 'rail-popover' : undefined} open={!folded && data.backend_changed}>
       <summary className="cursor-pointer font-heading text-[11px] font-semibold text-st-ready">
-        <span className="rail-expanded max-[1280px]:hidden">{summary}</span>
-        <span className="rail-folded min-[1280px]:hidden">업데이트</span>
+        {folded ? '업데이트' : summary}
       </summary>
       <div className="mt-2 space-y-2">
-        <p className="min-[1280px]:hidden">{summary}</p>
+        {folded && <p>{summary}</p>}
         <p className="text-muted-foreground">실행 중 <code>{data.running}</code> → 적용 목표 <code>{data.target ?? data.remote}</code>
           {' '}({data.follows_main ? '메인 앱이 실행한 main' : data.target && data.target !== data.remote ? '현재 체크아웃' : 'origin/main'})</p>
         {!!data.waiting_for_main && <p>이후 {data.waiting_for_main}개 커밋은 메인 앱이 해당 버전으로 시작하면 받을 수 있습니다.</p>}
@@ -224,7 +223,7 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
     }
     finally { if (mine === generation.current) { await readPrepared(mine); setBusy(false) } }
   }
-  if (!windowed) return <section aria-label="설치 업데이트" className="border-t border-sidebar-border p-3 text-[12.5px]">
+  if (!windowed) return <section aria-label="설치 업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">
     <Btn onClick={() => void openPreferences('updates').catch((e) => setError(String(e)))}>{update?.available ? `새 버전 ${update.version}` : '업데이트 확인'}</Btn>
     {recovery && <p role="status" className="text-destructive">{recovery}</p>}
     {error && <p role="alert" className="text-destructive">{error}</p>}

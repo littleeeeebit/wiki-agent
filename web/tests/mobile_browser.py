@@ -116,11 +116,10 @@ def inspect_modes(page):
     nav = page.get_by_role("navigation", name="화면", exact=True)
     nav.get_by_role("button", name="작업 목록").click()
     page.get_by_text("fixture-task", exact=True).wait_for()
-    page.get_by_role("button", name="프로젝트 · 리뷰", exact=True).click()
     page.get_by_role("button", name="프로젝트 · 연결", exact=True).wait_for()
-    page.get_by_role("tab", name="원샷").wait_for()
-    page.get_by_role("button", name="프로젝트 · 리뷰", exact=True).click()
-    assert not page.get_by_role("tab", name="원샷").is_visible()
+    rail = page.locator(".app-shell > aside")
+    expect(rail.get_by_role("tablist", name="창").get_by_role("tab", name="원샷")).to_be_visible()
+    expect(rail.get_by_role("button", name="리뷰 루프")).to_be_visible()
     page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
     page.get_by_text("Synthetic task reply.", exact=True).wait_for()
     assert not page.locator(".task-pane").get_by_role("combobox").count()
@@ -179,8 +178,9 @@ def inspect_modes(page):
     for theme in ('dark', 'light'):
         page.evaluate("theme => { document.documentElement.classList.remove('dark', 'light'); document.documentElement.classList.add(theme) }", theme)
         measured = page.evaluate("""() => {
-          const rgb = color => color.match(/[\\d.]+/g).slice(0, 3).map(Number);
-          const luminance = color => rgb(color).map(v => v / 255)
+          // Chromium serializes color-mix as color(srgb ...) with channels already in [0, 1].
+          const luminance = color => color.match(/[\\d.]+/g).slice(0, 3)
+            .map(v => Number(v) / (color.startsWith('color(srgb ') ? 1 : 255))
             .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
             .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
           const selected = document.querySelector('.mobile-navigation button[aria-pressed="true"]');
@@ -268,6 +268,12 @@ def inspect_landscape_workspace(page):
     for width, height in ((740, 320), (800, 360), (844, 390), (932, 430), (1100, 800)):
         page.set_viewport_size({'width': width, 'height': height})
         assert task.is_visible() and chat.is_visible() and page.locator('.app-shell > aside').is_visible()
+        expect(page.get_by_role("button", name="설정", exact=True)).to_have_count(1)
+        assert page.locator(".rail-footer").evaluate("""footer => {
+          const rail = footer.closest('aside')
+          return rail.scrollWidth <= rail.clientWidth && footer.scrollWidth <= footer.clientWidth &&
+            [...footer.querySelectorAll('button')].every(b => b.scrollWidth <= b.clientWidth)
+        }"""), width
         assert page.get_by_text('Synthetic task reply.', exact=True).is_visible()
         assert page.get_by_text('Synthetic conversation visible on the phone.', exact=True).first.is_visible()
         measured = page.evaluate("""() => ({
