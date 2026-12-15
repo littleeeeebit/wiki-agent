@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Btn, Modal } from '@/components/Modal'
 import { get, json, post } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -18,7 +18,10 @@ type Platform = 'windows' | 'android' | 'both'
 type Candidate = { id: string; platform: Platform; notes: string; folder: string; files: { name: string; sha256: string; size: number }[] }
 type Choice = Bump | 'first'
 /** `tool/main/release_api.py`: what a press would publish, read from origin's main and GitHub. */
+type SetupTask = { id: string; state: string; pr?: number; fault?: string }
 type Card = {
+  detection?: { status: 'configured' | 'unconfigured_detectable' | 'partial_drift' | 'not_applicable'; summary: string }
+  setup_task?: SetupTask | null
   deferred?: boolean
   remote?: string; sha?: string; last?: string | null; ahead?: number | null; versions?: Partial<Record<Choice, string>>
   unconfigured?: boolean; guide?: string
@@ -47,7 +50,7 @@ const ACTION_MS = 15_000
 const at = (name: string) => `/api/release/${encodeURIComponent(name)}`
 const getCard = (name: string) => get(at(name), undefined, AbortSignal.timeout(CARD_MS)).then((r) => json<Card>(r, '배포 카드'))
 const getRehearsal = (name: string) => get(`${at(name)}/rehearsal`, undefined, AbortSignal.timeout(STATE_MS))
-  .then((r) => json<{ rehearsal: Rehearsal; press: Press; settled: number }>(r, '시험 빌드'))
+  .then((r) => json<{ rehearsal: Rehearsal; press: Press; settled: number; setup_task?: SetupTask | null }>(r, '시험 빌드'))
 // The commit the card showed goes with the start: a main that moved since is refused, never built unseen.
 const startRehearsal = (name: string, sha?: string) => post(`${at(name)}/rehearse${sha ? `?sha=${sha}` : ''}`)
   .then((r) => json<{ rehearsal: Rehearsal }>(r, '시험 빌드'))
@@ -275,6 +278,14 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   }, [name, adopt, ticket, takePress])
   useEffect(() => { read() }, [read, again])
 
+  const updateSetup = useEffectEvent((task: SetupTask | null) => {
+    if (task) setCard((c) => c && { ...c, setup_task: task })
+    else if (card?.setup_task) {
+      setCard(null)
+      setAgain((n) => n + 1)
+    }
+  })
+
   // While the card is open its state is read every five seconds, one bounded read at a time, so a start whose
   // answer was lost, or that the server admits late, is still found, and a failed read is tried again.
   useEffect(() => {
@@ -284,7 +295,10 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
       out = true
       const t = ticket()
       getRehearsal(name).then((r) => {
-        adopt(r.rehearsal, t)
+        const taken = adopt(r.rehearsal, t)
+        if (taken && t.n === era.current.n && r.rehearsal.boot === era.current.boot && r.setup_task !== undefined) {
+          updateSetup(r.setup_task)
+        }
         takePress(r.press, r.rehearsal.boot)
         // A press or a sweep that ended after the shown card began reading changed the ledger and maybe GitHub.
         // Only a card read that lands moves `settledRead`, so a failed read is asked for again on the next poll.
@@ -308,7 +322,8 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
     const timer = setInterval(read, 15000)
     return () => clearInterval(timer)
   }, [stale, read])
-  const unread = !!previewFault || !!card?.error || card?.unconfigured
+  const drift = card?.detection?.status === 'partial_drift'
+  const unread = !!previewFault || !!card?.error || card?.unconfigured || drift
 
   // A refused stop's answer: the server that just answered the person's own stop has this build state, so the
   // card follows it whatever it was following, in whichever era, and drops any hold. However the answers
@@ -403,6 +418,22 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   // An attempt the ledger holds pending with no press of this server on it: GitHub stopped answering, or the
   // server stopped it. The person carries it on.
   const stuck = card?.attempt?.state === 'pending' && press?.state !== 'running'
+  async function configure(sha: string) {
+    const n = era.current.n
+    setBusy(n)
+    setFault('')
+    try {
+      const answer = post(`${at(name)}/configure?sha=${encodeURIComponent(sha)}`)
+        .then((r) => json<{ setup_task: SetupTask }>(r, '배포 설정'))
+      const result = await within(answer, ACTION_MS)
+      if (n === era.current.n) setCard((c) => c && { ...c, setup_task: result.setup_task })
+    } catch (err) {
+      if (n === era.current.n) setFault(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy((b) => b === n ? null : b)
+    }
+  }
+
   async function send(call: () => Promise<{ press: Press }>) {
     setArmed(null)
     setFault('')
@@ -453,15 +484,28 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
             : '아직 없음'}</dd>
           <dt className="text-faint">{card.last ? '이후 main 커밋 수' : 'main 커밋 수'}</dt>
           <dd className="font-mono">{card.ahead ?? '모름'}</dd>
-          {card.unconfigured ? <>
-            <dt className="text-faint">새 버전 게시</dt>
-            <dd className="break-words">
-              main의 <code>.wiki/adapter.toml</code>에 <code>[release]</code> 설정이 없어 여기서 빌드하거나 게시할 수 없습니다.
+          {(card.unconfigured || drift || card.setup_task) && <>
+            <dt className="text-faint">배포 설정</dt>
+            <dd className="space-y-2 break-words">
+              <p className={drift ? 'text-destructive' : undefined}>
+                {drift && '동기화 필요 · '}{card.detection?.summary}
+              </p>
+              {card.setup_task ? <div role="status">
+                {card.setup_task.id} · {card.setup_task.state}
+                {card.setup_task.pr && card.remote && <> · <a className="text-primary underline"
+                  href={`https://${card.remote}/pull/${card.setup_task.pr}`} target="_blank" rel="noreferrer">PR #{card.setup_task.pr}</a></>}
+                {card.setup_task.fault && <p className="text-destructive">{card.setup_task.fault}</p>}
+              </div> : (drift || card.detection?.status === 'unconfigured_detectable') &&
+                <Btn disabled={busy !== null || stale || !card.sha || publishing || shown?.state === 'running'}
+                  onClick={() => card.sha && void configure(card.sha)}>
+                  {drift ? '배포 설정 동기화 PR 만들기' : '배포 설정 PR 만들기'}
+                </Btn>}
               {card.guide
                 ? <> <a className="text-primary underline" href={card.guide} target="_blank" rel="noreferrer">프로젝트 배포 절차 보기</a></>
-                : ' 이 화면에서 게시하려면 프로젝트의 빌드 명령과 설치 파일 경로를 설정해 main에 반영하세요.'}
+                : !card.detection && 'main의 .wiki/adapter.toml에 [release] 설정이 필요합니다.'}
             </dd>
-          </> : !card.package && <>
+          </>}
+          {!card.unconfigured && !card.package && <>
           <dt className="text-faint">올리는 것</dt>
           <dd>{ships.map((k) => SHIPS[k]).join(' · ') || '모름'}
             {mixed && <label className="mt-1 flex items-center gap-2">

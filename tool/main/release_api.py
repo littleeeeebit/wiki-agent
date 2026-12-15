@@ -27,6 +27,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
 from . import channels, release, release_package, release_publish, release_rehearsal, release_repair, runtime
+from . import release_detect, release_setup
 from . import github_release as gh
 
 router = APIRouter()
@@ -39,6 +40,7 @@ _presses: dict[str, dict] = {}   # project name -> this server's last press: run
 _sweep: list[dict] = []   # this lifespan's startup sweep (`recover`): its halt and its thread
 _settled = [0]   # how many presses and sweeps have ended in this process: a card read across one is read again
 _lock = threading.Lock()
+_configures: set[threading.Event] = set()
 _deadline: list[float] = []   # when shutdown stops waiting: set by its first `close_all`, kept by any later one
 # Every snapshot of a run carries `boot`, a fresh random name for each server lifespan, and `rev`, the run's
 # change within it. Only `rev`s of one boot are compared; the card treats another boot as a new server and starts
@@ -68,9 +70,15 @@ def card(repo: Path) -> dict:
 
     name = release.remote(repo)
     sha = release.pin(repo, REF)
+    detection = release_detect.detect(repo, sha)
     try:
         cfg = release.settings(repo, sha)
+        first = release.seed(repo, sha, cfg["version_source"])
     except release.NoReleaseSettings:
+        cfg = None
+    except ValueError:
+        if detection["status"] != "partial_drift":
+            raise
         cfg = None
     slug = gh.slug(name)
     listed = gh.releases(slug)
@@ -87,7 +95,8 @@ def card(repo: Path) -> dict:
     else:
         count = ahead(repo, None, sha)
     attempts = release_publish.ledger(name)["attempts"]
-    info = {"remote": name, "sha": sha, "last": prior and prior["tag_name"], "ahead": count,
+    info = {"detection": detection, "setup_task": public_task(release_setup.active(repo.name)),
+            "remote": name, "sha": sha, "last": prior and prior["tag_name"], "ahead": count,
             "attempt": public_attempt(attempts[-1]) if attempts else None, "key": key(name)}
     if cfg is None:
         guide = "docs/releases/procedure.md"
@@ -95,7 +104,6 @@ def card(repo: Path) -> dict:
             info["guide"] = f"https://{name}/blob/{sha}/{guide}"
         return {**info, "unconfigured": True}
 
-    first = release.seed(repo, sha, cfg["version_source"])
     taken = gh.tags(slug)
     if "package" in cfg:
         info["package"] = first
@@ -128,6 +136,10 @@ def public(text: str | None) -> str | None:
     text = re.sub(r"(?i)\b(basic|bearer|token)\s+[A-Za-z0-9+/=._-]{6,}", r"\1 [redacted]", text)
     return re.sub(r"(?i)((?:^|[^\w.-])[\w.-]*(?:token|jwt|sig|signature|secret|password|key|credential|auth)[\w.-]*=)[^&\s]+",
                   r"\1[redacted]", text)
+
+
+def public_task(task):
+    return {**task, "fault": public(task.get("fault"))} if task else None
 
 
 def public_attempt(record: dict) -> dict:
@@ -250,7 +262,26 @@ def get_rehearsal(name: str) -> dict:
     _repo(name)
     with _lock:
         settled = _settled[0]
-    return {"rehearsal": shown(name), "press": pressed(name), "settled": settled}
+    return {"rehearsal": shown(name), "press": pressed(name), "settled": settled,
+            "setup_task": public_task(release_setup.active(name))}
+
+
+@router.post("/api/release/{name}/configure")
+def configure(name: str, sha: str | None = None) -> dict:
+    halt = threading.Event()
+    with _lock:
+        if runtime.stopping.is_set():
+            raise HTTPException(503, "서버가 종료 중입니다.")
+        _configures.add(halt)
+    try:
+        return {"setup_task": public_task(release_setup.start(_repo(name), sha, halt))}
+    except release.Stopped as exc:
+        raise HTTPException(503, "서버가 종료 중입니다.") from exc
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, public(str(exc))) from exc
+    finally:
+        with _lock:
+            _configures.discard(halt)
 
 
 @router.post("/api/release/{name}/rehearse")
@@ -429,6 +460,8 @@ def close_all() -> None:
     the next server's `recover`."""
 
     with _lock:   # after `runtime.stopping`, so no start is admitted past this snapshot
+        for halt in _configures:
+            halt.set()
         running = [(name, run) for name, run in _runs.items() if run.get("state") == "running"]
         running += [(name, press) for name, press in _presses.items() if press.get("state") == "running"]
         for sweep in _sweep:   # one that has not started yet stops before its first remote

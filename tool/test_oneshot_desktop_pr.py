@@ -347,13 +347,17 @@ def test_with_an_android_app_a_change_after_the_approved_build_never_reaches_the
     assert "built from the commit R3 approved" in oneshot_pr.readme_text(spec())
 
 
-def test_tauri_is_read_off_the_pc_apps_own_stack_parts():
+def test_tauri_is_read_off_the_pc_apps_own_stack_parts(tmp_path):
     one = {"intent": {"kind": "desktop"}, "stack": [{"part": "ui", "choice": "Tauri 2 (web view)"},
                                                     {"part": "build", "choice": "npm run build"}]}
     assert oneshot_pr.tauri(one)
     several = {"intent": {"kind": "android", "kinds": ["android", "desktop"]},
                "stack": [{"part": "android.ui", "choice": "Tauri 2 mobile"}, {"part": "desktop.ui", "choice": "WinUI 3"}]}
     assert not oneshot_pr.tauri(several)
+    (tmp_path / "src-tauri").mkdir()
+    (tmp_path / "src-tauri/tauri.conf.json").write_text("{}", encoding="utf-8")
+    assert oneshot_pr.tauri(several, tmp_path)
+    assert oneshot_pr.tauri({**several, "stack": [{"part": "core", "choice": "Tauri"}]})
     several["stack"][1]["choice"] = "TAURI 2"
     assert oneshot_pr.tauri(several)
 
