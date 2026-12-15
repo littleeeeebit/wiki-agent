@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Btn, Modal } from '@/components/Modal'
 import { get, json, post } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -278,6 +278,14 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   }, [name, adopt, ticket, takePress])
   useEffect(() => { read() }, [read, again])
 
+  const updateSetup = useEffectEvent((task: SetupTask | null) => {
+    if (task) setCard((c) => c && { ...c, setup_task: task })
+    else if (card?.setup_task) {
+      setCard(null)
+      setAgain((n) => n + 1)
+    }
+  })
+
   // While the card is open its state is read every five seconds, one bounded read at a time, so a start whose
   // answer was lost, or that the server admits late, is still found, and a failed read is tried again.
   useEffect(() => {
@@ -287,10 +295,10 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
       out = true
       const t = ticket()
       getRehearsal(name).then((r) => {
-        if (t.n === era.current.n && r.setup_task !== undefined) {
-          setCard((c) => c && (c.setup_task || r.setup_task) ? { ...c, setup_task: r.setup_task } : c)
+        const taken = adopt(r.rehearsal, t)
+        if (taken && t.n === era.current.n && r.rehearsal.boot === era.current.boot && r.setup_task !== undefined) {
+          updateSetup(r.setup_task)
         }
-        adopt(r.rehearsal, t)
         takePress(r.press, r.rehearsal.boot)
         // A press or a sweep that ended after the shown card began reading changed the ledger and maybe GitHub.
         // Only a card read that lands moves `settledRead`, so a failed read is asked for again on the next poll.
@@ -314,7 +322,8 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
     const timer = setInterval(read, 15000)
     return () => clearInterval(timer)
   }, [stale, read])
-  const unread = !!previewFault || !!card?.error || card?.unconfigured
+  const drift = card?.detection?.status === 'partial_drift'
+  const unread = !!previewFault || !!card?.error || card?.unconfigured || drift
 
   // A refused stop's answer: the server that just answered the person's own stop has this build state, so the
   // card follows it whatever it was following, in whichever era, and drops any hold. However the answers
@@ -409,14 +418,14 @@ export function ReleaseCard({ name, onClose }: { name: string; onClose: () => vo
   // An attempt the ledger holds pending with no press of this server on it: GitHub stopped answering, or the
   // server stopped it. The person carries it on.
   const stuck = card?.attempt?.state === 'pending' && press?.state !== 'running'
-  const drift = card?.detection?.status === 'partial_drift'
   async function configure(sha: string) {
     const n = era.current.n
     setBusy(n)
     setFault('')
     try {
-      const response = await post(`${at(name)}/configure?sha=${encodeURIComponent(sha)}`)
-      const result = await json<{ setup_task: SetupTask }>(response, '배포 설정')
+      const answer = post(`${at(name)}/configure?sha=${encodeURIComponent(sha)}`)
+        .then((r) => json<{ setup_task: SetupTask }>(r, '배포 설정'))
+      const result = await within(answer, ACTION_MS)
       if (n === era.current.n) setCard((c) => c && { ...c, setup_task: result.setup_task })
     } catch (err) {
       if (n === era.current.n) setFault(err instanceof Error ? err.message : String(err))

@@ -792,3 +792,26 @@ def test_configure_pins_the_card_and_reuses_the_active_task(project, monkeypatch
     assert client.post(url + "/configure").json()["setup_task"] == task and len(saved) == 1
     saved[0]["pr"] = {"number": 7}
     assert client.get(url).json()["setup_task"]["pr"] == 7
+    assert client.get(url + "/rehearsal").json()["setup_task"]["pr"] == 7
+    saved[0]["state"] = "머지됨"
+    assert client.get(url + "/rehearsal").json()["setup_task"] is None
+
+
+def test_partial_drift_keeps_setup_available_when_settings_fail(project, monkeypatch):
+    client, *_ = project
+    info = {"status": "partial_drift", "missing_kinds": ["desktop"]}
+    monkeypatch.setattr(release_api.release_detect, "detect", lambda *args: info)
+
+    def broken(*args):
+        raise ValueError("invalid settings")
+
+    monkeypatch.setattr(release, "settings", broken)
+    card = client.get("/api/release/app").json()
+    assert card["unconfigured"] and card["detection"] == info and card["sha"] and "error" not in card
+
+
+def test_shutdown_refuses_setup_before_start(project, monkeypatch):
+    client, *_ = project
+    monkeypatch.setattr(release_api.release_setup, "start", lambda *args: pytest.fail("started"))
+    release_api.runtime.stopping.set()
+    assert client.post("/api/release/app/configure").status_code == 503

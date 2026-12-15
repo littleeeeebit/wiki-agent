@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 import subprocess
 import threading
 import time
@@ -12,7 +13,7 @@ from common import errorlog
 
 from . import adapter_file, release, release_detect, release_repair, release_verify, specs
 
-_starting = threading.Lock()
+_starting = {}
 OUT = ["Changes outside [release] in .wiki/adapter.toml", "Signing, publishing, accessing credentials",
        "Unrelated code changes or changing the app's identity or version"]
 
@@ -20,7 +21,7 @@ OUT = ["Changes outside [release] in .wiki/adapter.toml", "Signing, publishing, 
 def instruction(info):
     contract = ("Use [release.package] with build, product_name, publisher, application_id, abi and certificate "
                 "(lowercase SHA-256 from existing evidence only). Check scripts/package-release.ps1 and the release "
-                "procedure. Never run the signed packager." if info["mode"] == "package" else
+                "procedure. Use pwsh -NoProfile -File scripts/package-release.ps1 -Prepare. Never run the signed packager." if info["mode"] == "package" else
                 "For each detected kind write [release.android] (build, artifact, application_id, abi) or "
                 "[release.desktop] (build, artifact, exe, product_name, publisher). Build unsigned release APK "
                 "and/or Windows NSIS. Use RELEASE_VERSION and Android RELEASE_VERSION_CODE at build time. Pass "
@@ -40,7 +41,7 @@ def active(name):
 
 
 def start(repo, sha=None):
-    with _starting:
+    with _starting.setdefault(repo.resolve(), threading.Lock()):
         if prior := active(repo.name):
             return prior
         head = release.pin(repo, "origin/main")
@@ -71,6 +72,36 @@ def regular(path, head, name):
         raise ValueError(f"배포 파일 경로를 확인하세요 — {name}")
 
 
+def package_script(command, mode):
+    """Accept only a PowerShell file invocation with literal arguments."""
+    invalid = "[release.package] 빌드 명령과 스크립트 경로를 확인하세요. pwsh -File로 파일 하나만 실행하세요."
+    if re.search(r"[;&|\x60$<>\r\n()%!^]", command):
+        raise ValueError(invalid)
+    try:
+        args = shlex.split(command.replace("\\", "/"))
+    except ValueError as exc:
+        raise ValueError(invalid) from exc
+    if not args or args[0].lower() not in ("pwsh", "pwsh.exe", "powershell", "powershell.exe"):
+        raise ValueError(invalid)
+    i = 1
+    while i < len(args) and args[i].lower() in ("-noprofile", "-noninteractive", "-nologo"):
+        i += 1
+    if len(args) < i + 2 or args[i].lower() not in ("-file", "-f"):
+        raise ValueError(invalid)
+    script = PureWindowsPath(args[i + 1])
+    if script.anchor or ".." in script.parts or script.suffix.lower() != ".ps1" or ":" in str(script):
+        raise ValueError(invalid)
+    if mode == "package" and script.as_posix() != release_detect.SCRIPT:
+        raise ValueError(invalid)
+    reserved = ("-command", "-commandwithargs", "-encodedcommand", "-encodedarguments", "-file")
+    for arg in args[i + 2:]:
+        if not re.fullmatch(r"-?[a-zA-Z0-9_][a-zA-Z0-9_.-]*", arg) or ".." in arg:
+            raise ValueError(invalid)
+        if arg.lower().endswith((".ps1", ".exe", ".bat", ".cmd")) or any(opt.startswith(arg.lower()) for opt in reserved):
+            raise ValueError(invalid)
+    return script.as_posix()
+
+
 def declared(path, head, survey):
     info = release_detect.detect(path, head)
     if info["status"] in release_detect.NEEDS_SETUP:
@@ -85,12 +116,7 @@ def declared(path, head, survey):
     first = release.seed(path, head, cfg["version_source"])
     if "package" not in cfg:
         return release_verify.next_build(cfg, first)
-    scripts = re.findall(r"""[^\s"']+\.ps1\b""", cfg["package"]["build"], re.I)
-    if not scripts or (info["mode"] == "package" and not any(
-            PureWindowsPath(s).as_posix() == release_detect.SCRIPT for s in scripts)):
-        raise ValueError("[release.package] 빌드 스크립트 경로가 없습니다.")
-    for script in scripts:
-        regular(path, head, script)
+    regular(path, head, package_script(cfg["package"]["build"], info["mode"]))
     return {}, first, {}
 
 
@@ -128,6 +154,13 @@ def refusal(path, spec, halt, head=None):
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         return errorlog.redact(f"배포 설정 검사 실패 — {exc}")
     return ""
+
+
+def blocked(loop, head, reason):
+    record = {"head": head, "command": "배포 설정", "ok": False, "code": None, "reason": reason,
+              "tail": reason, "pending": False, "finished_at": time.time()}
+    specs.validate(loop.repo, loop.sid, loop.born, phase=None, final=record)
+    return None if loop.halt.is_set() else record
 
 
 def rejected(reason, head, chosen):

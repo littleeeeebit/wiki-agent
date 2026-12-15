@@ -59,7 +59,10 @@ def kept(path, base, head, tree=False):
     from . import release
 
     name = ".wiki/adapter.toml"
-    before = release.git(path, "show", f"{base}:{name}")
-    if tree:
-        kept_outside_release(before, (path / name).read_text(encoding="utf-8"))
-    return kept_outside_release(before, release.git(path, "show", f"{head}:{name}"))
+    try:
+        before = release.git(path, "show", f"{base}:{name}")
+        if tree:
+            kept_outside_release(before, (path / name).read_bytes().decode("utf-8"))
+        return kept_outside_release(before, release.git(path, "show", f"{head}:{name}"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"`{name}` 를 읽지 못했다 — {exc}") from exc

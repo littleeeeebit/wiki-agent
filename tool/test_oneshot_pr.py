@@ -184,6 +184,14 @@ def test_s8_refuses_an_adapter_changed_outside_release_before_its_gate_runs(fini
     assert not (tree / "ran.txt").exists()   # the changed gate never ran
 
 
+def test_missing_worktree_adapter_is_a_readable_s8_refusal(finished):
+    tree, _ = finished
+    (tree / ".wiki/adapter.toml").unlink()
+    with pytest.raises(ValueError, match="adapter.toml.*읽지 못했다") as exc:
+        oneshot_pr.kept_adapter(tree, o(), "HEAD", tree=True)
+    assert isinstance(exc.value.__cause__, FileNotFoundError)
+
+
 def test_a_stopped_s8_reads_no_adapter_and_runs_no_gate(finished):
     tree, _ = finished
     readme(tree)

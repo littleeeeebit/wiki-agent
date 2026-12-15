@@ -1185,7 +1185,6 @@ def shipped(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: str
 def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: str) -> dict | None:
     """Persist one owned final result; interruption never leaves a passing record."""
 
-    cmd = specs.required(repo, spec)
     previous = (spec.get("validation") or {}).get("final") or {}
     research, done = ((spec.get("local_verification") or {}).get("research") or [{}])[-1], previous.get("finished_at")
     retry = research.get("note", "") if not previous.get("ok") and previous.get("head") == head \
@@ -1203,6 +1202,9 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
     if release is None:
         return None
     try:
+        if why := release_setup.refusal(path, spec, loop.halt):
+            return release_setup.blocked(loop, head, why)
+        cmd = specs.required(repo, spec)
         maintenance.set_aside(path, spec)
         record = {"head": head, "base_oid": specs.current_merge_base(path, base, head), "command": cmd,
                   "environment_digest": specs.digest(repo, path, cmd), "ok": False, "code": None,
@@ -1224,15 +1226,14 @@ def finalized(loop: Loop, spec: dict, repo: Path, path: Path, head: str, base: s
     ok = verdict["ok"] and verdict["head"] == head and verdict["verification"]["base_oid"] == record["base_oid"]
     reason = verdict["reason"] if not verdict["ok"] else "" if ok else "검증 커밋·base가 리뷰와 다릅니다"
     record = {**record, "ok": ok, "code": verdict.get("code"), "reason": reason, "finished_at": time.time(),
-              "tail": verdict["tail"], "elapsed_seconds": verdict.get("elapsed_seconds")}
-    record["pending"] = verdict.get("pending", False)
+              "tail": verdict["tail"], "elapsed_seconds": verdict.get("elapsed_seconds"), "pending": verdict.get("pending", False)}
     if verdict.get("backend"):
         record["backend"] = verdict["backend"]
         record["ci_retryable"] = verdict.get("ci_retryable", False)
     if ok:
         record["verification"] = verdict["verification"]
     specs.validate(loop.repo, loop.sid, loop.born, phase=None, final=record)
-    return None if loop.halt.is_set() else {**record, "tail": verdict["tail"]}
+    return None if loop.halt.is_set() else record
 
 
 def review_read(spec: dict, read, *args):

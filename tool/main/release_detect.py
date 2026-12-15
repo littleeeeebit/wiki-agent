@@ -1,6 +1,7 @@
 """Read the same release inputs from a checkout or a pinned Git tree without running project code."""
 
 import json
+import posixpath
 import re
 import tomllib
 from pathlib import Path, PureWindowsPath
@@ -18,14 +19,18 @@ NEEDS_SETUP = ("unconfigured_detectable", "partial_drift")
 
 def detect(repo: Path, sha: str | None = None) -> dict:
     if sha:
-        names = set(release.git(repo, "ls-tree", "-r", "--name-only", sha, "--", *FILES).splitlines())
+        rows = release.git(repo, "ls-tree", "-r", "-z", sha, "--", *FILES).split("\0")
+        names = {row.split("\t", 1)[1] for row in rows if row.startswith(("100644 ", "100755 "))}
     else:
         names = {f for f in FILES if (repo / f).is_file() and not (repo / f).is_symlink()}
 
     def read(name):
         if name not in names:
             return ""
-        return release.git(repo, "show", f"{sha}:{name}") if sha else (repo / name).read_text(encoding="utf-8")
+        try:
+            return release.git(repo, "show", f"{sha}:{name}") if sha else (repo / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return ""
 
     def table(name):
         try:
@@ -57,18 +62,27 @@ def detect(repo: Path, sha: str | None = None) -> dict:
     cfg = adapter.get("release") if isinstance(adapter.get("release"), dict) else {}
     current = cfg.get("version_source")
     sources = [CONF, CARGO, "package.json"]
-    if isinstance(current, str) and current.endswith((".json", ".toml")) and current not in FILES:
-        file = PureWindowsPath(current)
-        if not file.anchor and ".." not in file.parts and ":" not in current:
-            if sha:
-                if release.git(repo, "ls-tree", sha, "--", ":(literal)" + current).startswith(("100644 ", "100755 ")):
-                    names.add(current)
-            elif (repo / current).is_file() and (repo / current).resolve().is_relative_to(repo.resolve()):
-                names.add(current)
-        if current in names:
-            sources.append(current)
+    version = conf.get("version")
+    if isinstance(version, str) and version.endswith(".json"):
+        reference = posixpath.normpath(posixpath.join(posixpath.dirname(CONF), version.replace("\\", "/")))
+        sources = [reference, "package.json", CARGO]
+    if isinstance(current, str) and current.endswith((".json", ".toml")):
+        sources.append(current)
     versions = {}
-    for name in sources:
+    for name in dict.fromkeys(sources):
+        if name not in FILES:
+            file = PureWindowsPath(name)
+            if file.anchor or ".." in file.parts or ":" in name:
+                continue
+            if sha:
+                row = release.git(repo, "ls-tree", sha, "--", ":(literal)" + name)
+                if not row.startswith(("100644 ", "100755 ")):
+                    continue
+            else:
+                local = repo / name
+                if local.is_symlink() or not local.is_file() or not local.resolve().is_relative_to(repo.resolve()):
+                    continue
+            names.add(name)
         data = conf if name == CONF else table(name)
         if name.endswith(".toml") and isinstance(data.get("package"), dict):
             data = data["package"]

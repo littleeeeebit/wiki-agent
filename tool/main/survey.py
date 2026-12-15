@@ -399,10 +399,11 @@ def settle(path: Path, first: str, release_base: str = '') -> list[str]:
             if restored.returncode:
                 raise ValueError(f"배포 설정 전 어댑터를 복원하지 못했다 — {specs.said(restored)}")
             reverted.append(ADAPTER)
-        allowed.update(f for f in release_detect.GRADLE if f in existed and (path / f).is_file())
-        if "version.json" not in existed and (path / "version.json").is_file():
+        allowed.update(f for f in release_detect.GRADLE if f in existed and (path / f).is_file() and not (path / f).is_symlink())
+        version = path / "version.json"
+        if "version.json" not in existed and version.is_file() and not version.is_symlink():
             try:
-                data = json.loads((path / "version.json").read_text(encoding="utf-8"))
+                data = json.loads(version.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 data = None
             if isinstance(data, dict) and list(data) == ["version"] and isinstance(data["version"], str):

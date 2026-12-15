@@ -2,6 +2,8 @@
 
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -83,8 +85,8 @@ def test_targets_and_packager_precedence(app):
 
 def test_package_contract_never_runs_script(app):
     put(app, detect.SCRIPT, "throw")
-    table = ANDROID.replace("release.android", "release.package").replace('build = "build"', 'build = "pwsh ' +
-            detect.SCRIPT + '"') + 'product_name = "app"\npublisher = "p"\ncertificate = "' + "a" * 64 + '"'
+    table = ANDROID.replace("release.android", "release.package").replace('build = "build"', 'build = "pwsh -NoProfile -File ' +
+            detect.SCRIPT + ' -Prepare"') + 'product_name = "app"\npublisher = "p"\ncertificate = "' + "a" * 64 + '"'
     put(app, detect.ADAPTER, BASE + table)
     assert release_setup.declared(app, save(app), False) == ({}, "0.1.0", {})
     put(app, detect.ADAPTER, BASE + table.replace("scripts/", "../"))
@@ -220,13 +222,104 @@ def test_final_gate_rechecks_the_reviewed_head_under_hold(app, monkeypatch, gate
         "ok": gate_ok, "head": "reviewed", "verification": {"base_oid": "base"}, "reason": "gate", "tail": ""})
     checked = []
 
-    def check(path, task, halt, head):
+    def check(path, task, halt, head=None):
         assert held and (path, task, halt) == (app, spec, current.halt)
         checked.append(head)
-        return failure
+        return failure if head else ""
 
     monkeypatch.setattr(release_setup, "refusal", check)
     result = loop.finalized(current, spec, app, app, "reviewed", "main")
-    assert not held and checked == (["reviewed"] if gate_ok else [])
+    assert not held and checked == ([None, "reviewed"] if gate_ok else [None])
     assert result == saved[-1] and result["ok"] == (gate_ok and not failure)
     assert result["reason"] == (failure if gate_ok else "gate")
+
+
+def test_final_gate_rejects_tampered_slots_before_reading_the_command(app, monkeypatch):
+    spec = {"adapter": "release", "start_head": save(app)}
+    put(app, detect.ADAPTER, BASE.replace("check", "changed") + ANDROID)
+    head = save(app)
+    current = SimpleNamespace(repo=None, sid=None, born=1, halt=threading.Event())
+    saved, released = [], []
+    monkeypatch.setattr(loop, "wait_hold", lambda *args: lambda: released.append(True))
+    monkeypatch.setattr(specs, "load", lambda *args: spec)
+    monkeypatch.setattr(specs, "validate", lambda *args, **kw: saved.append(kw))
+    monkeypatch.setattr(specs, "required", lambda *a: pytest.fail("read untrusted gate"))
+    monkeypatch.setattr(specs.verify, "verdict", lambda *a, **kw: pytest.fail("ran untrusted gate"))
+    result = loop.finalized(current, spec, app, app, head, "main")
+    assert released and saved == [{"phase": None, "final": result}]
+    assert result["head"] == head and not result["ok"] and "밖" in result["reason"]
+
+
+@pytest.mark.parametrize("command", [
+    "pwsh scripts/package-release.ps1", "other -File scripts/package-release.ps1",
+    "pwsh -EncodedCommand data -File scripts/package-release.ps1", "pwsh -c scripts/package-release.ps1",
+    "pwsh -File other.ps1", "pwsh -File ../scripts/package-release.ps1",
+    "pwsh -File C:/scripts/package-release.ps1", "pwsh -File //host/scripts/package-release.ps1",
+    *["pwsh -File scripts/package-release.ps1 " + tail for tail in (
+        "; next", "&& next", "| next", "$(next)", "\nnext", "\x60next", "> file", "< file",
+        "-Command next", "-c next", "-EncodedCommand abc", "-enc abc", "-File other.ps1",
+        "other.ps1", "../other.exe", "/tmp/file", "D:\\file", "%PATH%", "--% next")],
+])
+def test_package_accepts_only_one_literal_script(command):
+    with pytest.raises(ValueError):
+        release_setup.package_script(command, "package")
+
+
+def test_package_accepts_quoted_windows_script_and_literal_arguments():
+    command = r'PowerShell.exe -NoProfile -f ".\scripts\package-release.ps1" -Prepare -Platform win-x64'
+    assert release_setup.package_script(command, "package") == detect.SCRIPT
+
+
+def test_setup_fetch_does_not_block_another_project(tmp_path, monkeypatch):
+    entered, leave = threading.Event(), threading.Event()
+
+    def pin(path, ref):
+        if path.name == "slow":
+            entered.set()
+            assert leave.wait(10)
+        return "new"
+
+    monkeypatch.setattr(release, "pin", pin)
+    monkeypatch.setattr(release_setup, "active", lambda name: None)
+    with ThreadPoolExecutor(2) as pool:
+        slow = pool.submit(release_setup.start, tmp_path / "slow", "old")
+        try:
+            assert entered.wait(5)
+            with pytest.raises(ValueError, match="main"):
+                pool.submit(release_setup.start, tmp_path / "fast", "old").result(5)
+        finally:
+            leave.set()
+        with pytest.raises(ValueError, match="main"):
+            slow.result(5)
+
+
+@pytest.mark.parametrize("source", ["package.json", "frontend/package.json"])
+def test_tauri_version_reference_beats_cargo_and_unreadable_gradle(app, source):
+    put(app, detect.CONF, json.dumps({"version": "../" + source}))
+    put(app, source, '{"version":"2.0.0"}')
+    (app / detect.GRADLE[0]).write_bytes(b"\xff")
+    put(app, detect.ADAPTER, BASE + ANDROID.replace(detect.CONF, source) + DESKTOP)
+    for ref in (None, save(app)):
+        info = detect.detect(app, ref)
+        assert info["status"] == "configured" and info["draft"]["version_source"] == source
+
+
+def test_git_tree_ignores_packager_symlink_and_gradle_gitlink(app):
+    first = save(app)
+    blob = git(app, "rev-parse", "HEAD:" + detect.CONF)
+    git(app, "update-index", "--add", "--cacheinfo", "120000", blob, detect.SCRIPT)
+    git(app, "update-index", "--add", "--cacheinfo", "160000", first, detect.GRADLE[0])
+    info = detect.detect(app, git(app, "write-tree"))
+    assert info["mode"] == "managed" and info["kinds"] == ["desktop"]
+
+
+def test_local_symlinks_are_excluded_from_detection_and_survey_exceptions(app, monkeypatch):
+    first = save(app)
+    put(app, "version.json", '{"version":"0.1.0"}')
+    put(app, detect.ADAPTER, BASE + ANDROID.replace(detect.CONF, "version.json") + DESKTOP)
+    put(app, detect.GRADLE[0], "modified")
+    real = Path.is_symlink
+    links = {app / "version.json", app / detect.GRADLE[0]}
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path in links or real(path))
+    assert "version_source" in detect.detect(app)["mismatches"]
+    assert set(survey.settle(app, first, first)) == {"version.json", detect.GRADLE[0]}
