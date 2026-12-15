@@ -77,7 +77,7 @@ def optional_impeccable_detect(where, html_file, screen, widths, halt, *, color_
             status["impeccable_status"] = "failed"
         return []
     finally:
-        if status is not None and time.monotonic() >= deadline:
+        if status is not None and status.get("impeccable_status") != "done" and time.monotonic() >= deadline:
             status["impeccable_status"] = "timeout"
         if halt.is_set():
             raise refactor.Stop("cancelled")

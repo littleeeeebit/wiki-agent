@@ -30,7 +30,7 @@ export type Composition = { system: number; screens: Record<string, number>; not
 type Design = { composition?: Composition; consistency?: { anchor: string; repaired?: boolean
   issues: { severity: 'warning' | 'critical'; screen: string; width: number; kind: string; detail: string }[] } }
 export type Round = Design & { n: number; commit?: string; mockups?: Record<string, string>; summary: string; label?: string; answers: number[]; request: Request | null
-  shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[]; views?: Record<string, View> }
+  shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[]; views?: Record<string, View>; problems?: string[] }
 // A composition concept: its idea, its PC and phone layouts, and the original pages it draws on, shot by the server.
 export type Concept = { name: string; label: string; line: string; pc: string; phone: string
   interaction_archetype?: string; analogy_domain?: string; structural_transfer?: string

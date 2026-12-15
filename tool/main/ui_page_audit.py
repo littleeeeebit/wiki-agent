@@ -1,7 +1,16 @@
 """Rendered page checks shared by the app and mockup captures."""
 
 MEASURE = r"""phone => {
-  const root = document.documentElement, body = document.body, base = getComputedStyle(body)
+  const root = document.documentElement, body = document.body
+  const m = {scroll_width:root.scrollWidth, inner_width:innerWidth, scroll_height:root.scrollHeight,
+    text_chars:0, body_font:'', low_contrast_count:0, heading_ratio:null, font_loaded:false, shell:false, missing:[],
+    main_leaves:0, main_controls:0, main_inputs:0, main_area_ratio:0, main_bbox_coverage:0, main_text_chars:0,
+    content_coverage:0, loading_or_empty:false, blank_canvas_only:false, canvas_editor:false,
+    native_controls:0, undersized_targets:0, undersized_text:0, controls:0}
+  if (!body) return m
+  const base = getComputedStyle(body)
+  m.body_font=base.fontFamily
+  m.text_chars=body.innerText.trim().length
   let ctx
   function rgb(color) {
     if (color.startsWith('rgb')) return color.match(/[\d.]+/g).map(Number)
@@ -34,6 +43,7 @@ MEASURE = r"""phone => {
     return sum + [0.2126,0.7152,0.0722][i]*(v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4)
   },.05)
   function blankCanvas(el) {
+    if (!el.width || !el.height) return true
     const sample=document.createElement('canvas')
     sample.width=sample.height=32
     const ctx=sample.getContext('2d')
@@ -43,15 +53,12 @@ MEASURE = r"""phone => {
       return pixels.every(v=>v===pixels[0])
     } catch { return false }
   }
-  const shell='header,nav,[role=banner],[role=navigation],[data-ui-shell]'
+  const shell='header:not(main header,article header,section header,aside header),nav,' +
+    '[role=banner],[role=navigation],[data-ui-shell]:not([data-ui-shell="main"])'
   const area=innerWidth*innerHeight
   let emptyArea=0, largeCanvas=false, busy=false
   const words=[]
   let left=innerWidth, top=innerHeight, right=0, bottom=0, samples=0, heading=0
-  const m = {scroll_width:root.scrollWidth, inner_width:innerWidth, scroll_height:root.scrollHeight,
-    text_chars:body.innerText.trim().length, body_font:base.fontFamily, low_contrast_count:0,
-    main_leaves:0, main_controls:0, main_inputs:0, main_area_ratio:0,
-    native_controls:0, undersized_targets:0, undersized_text:0, controls:0}
   for (const el of [body,...body.querySelectorAll('*')]) {
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) continue

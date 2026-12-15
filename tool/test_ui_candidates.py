@@ -992,6 +992,18 @@ def test_verification_shoots_in_diagnosis_order_and_keeps_picked_views_and_paths
         ("shot", 1, "Orders"), ("shot", 1, "Again"), ("detect", 1, "Orders"), ("detect", 1, "Again")]
 
 
+def test_legacy_revision_attaches_fixed_window_once(verification_run):
+    worker, run, state, _ = verification_run
+    orders, again = run["screens"]
+    orders["size"] = [400, 300]
+    item = run["candidates"]["items"][0]
+    item.update(state="revise", request={"text": "Adjust layout", "pins": []},
+                views={s["name"]: {"shots": s["shots"]} for s in run["screens"]})
+    ui_candidates.legacy_built(worker, run)
+    assert state.builds[0][1] == ui_candidates.seen([again, orders])
+    assert len(state.builds[0][1]) == 3
+
+
 def test_an_unpicked_predecessor_prepares_shared_state_without_shots(verification_run):
     worker, run, state, _ = verification_run
     run["candidates"]["screens"] = ["Again"]

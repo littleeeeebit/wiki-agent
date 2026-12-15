@@ -447,6 +447,8 @@ def main():
         assert requests[-1] == ("revert", requests[-2][1])
         del candidates["adopted"], run["task"]
         first = candidates["items"][0]
+        first["problems"] = ["Current issue"]
+        first["rounds"][0]["problems"] = ["Earlier issue"]
         first.update(state="done", consistency={"issues": [
             {"screen": "Settings", "width": 375, "kind": "shell", "severity": "critical", "detail": "bottom-nav"}]})
         first["views"]["Settings"] = first["views"]["Library"]
@@ -456,6 +458,8 @@ def main():
         load()
         warning = page.get_by_text("⚠ 불일치 1건", exact=True)
         expect(warning).to_be_visible()
+        column = page.locator("section.grid-rows-subgrid").filter(has_text="Current issue").first
+        expect(column.locator(":scope > *")).to_have_count(11)
         expect(page.get_by_role("button", name="전체 A", exact=True)).to_have_count(0)
         warning.press("Enter")
         expect(page.get_by_text("Settings · 375px · shell · bottom-nav", exact=True)).to_be_visible()
@@ -488,6 +492,12 @@ def main():
         load()
         alert = page.get_by_role("alert").filter(has_text="화면 일관성")
         expect(alert).to_contain_text("Settings · 375px · shell · bottom-nav")
+        tabs = page.get_by_role("tablist", name="회차", exact=True).get_by_role("tab")
+        expect(page.get_by_text("Current issue", exact=True)).to_be_visible()
+        tabs.first.click()
+        expect(page.get_by_text("Earlier issue", exact=True)).to_be_visible()
+        expect(page.get_by_text("Current issue", exact=True)).to_have_count(0)
+        tabs.last.click()
         page.get_by_role("tab", name="Settings", exact=True).click()
         expect(alert.get_by_role("button")).to_have_count(0)
         page.get_by_role("tab", name="Library", exact=True).click()
@@ -498,6 +508,7 @@ def main():
         run.update(screens=[screen])
         candidates.update(screens=["Library"])
         load()
+        expect(column.locator(":scope > *")).to_have_count(10)
         page.get_by_role("button", name="A + B 맞춤 조합", exact=True).click()
         expect(submit).to_be_disabled()
         page.get_by_role("tablist", name="레이아웃·구성 기준").get_by_role("tab", name="후보 B").click()

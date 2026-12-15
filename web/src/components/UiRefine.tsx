@@ -198,7 +198,7 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
           element={variantElement} setElement={setVariantElement} variants={item.variants} making={item.state === 'variants'}
           working={working || !done} t={t} next={next}
           act={(tail, body) => act(tail, tail === 'variants' ? { ...(body as object), screen: screen.name } : body)} />}
-        {done && !!item.problems?.length && <ProblemNote problems={item.problems} className="text-destructive" />}
+        {done && !!shown.problems?.length && <ProblemNote problems={shown.problems} className="text-destructive" />}
         {hasMockup && item.state === 'variants' ? null : !done ? <>
           <div className="font-heading text-[13.5px] font-semibold">{next}회차 만드는 중</div>
           {item.request && <div className="rounded-md bg-secondary p-2.5">{asked(item.request, t, many)}

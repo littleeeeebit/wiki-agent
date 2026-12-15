@@ -89,6 +89,43 @@ def preview(tmp_path, monkeypatch):
     return w, run, launch, asked
 
 
+@pytest.mark.parametrize("rule", ["blank-canvas", "sparse-content"])
+def test_profile_rejects_sparse_cached_preview(preview, monkeypatch, rule):
+    w, run, _, asked = preview
+    old = dict(id="prior", origin=str(w.repo.resolve()), preview_base="abc", proposed=run["proposed"],
+               previews={"screens": [{"pictures": {"1920": "shot.png"}, "findings": [{"rule": rule}]}]})
+    monkeypatch.setattr(ui, "listing", lambda _: [old])
+    ui.profiled(w, {**run, "base": "abc"})
+    asked.assert_called_once()
+
+
+def test_repair_progress_from_capture_failure_to_sparse_content(preview, monkeypatch):
+    w, run, _, asked = preview
+
+    def card(part):
+        return {"fault": "", "screens": [{"name": "Home", "parts": {"1920": part}}]}
+
+    failed = card({"fault": "timeout"})
+    sparse = card({"picture": "shot.png", "findings": [{"rule": "blank-canvas"}]})
+    for previous in (1, [1, 1], (1, 1)):
+        assert ui_steps._preview_failure(sparse, previous)[0] == (0, 1)
+    assert ui_steps._preview_failure(sparse, [0, 1]) == (None, None)
+    monkeypatch.setattr(ui_steps, "_preview", Mock(side_effect=[failed, sparse, card({"picture": "fixed.png"})]))
+    result = ui_steps.previewed(w, run)
+    assert asked.call_count == 2 and result["proposed"]["command"] == "third"
+    assert "For blank-canvas screens" in asked.call_args.args[3]
+
+
+def test_empty_trace_accepts_only_small_successful_utf8_json():
+    trace = []
+    for body, status in [(b"[]", 404), (None, 200), ([], 200), (b"\xff", 200),
+                         (b" " * 262144 + b"[]", 200), ('{"key":"' + "é" * 140000 + '","items":[]}', 200)]:
+        ui_mocks.trace_empty(trace, "GET", "/items", dict(body=body, status=status, content_type="application/json"))
+    assert trace == []
+    ui_mocks.trace_empty(trace, "GET", "/items", dict(body=b'{"items":[]}', content_type="application/json"))
+    assert trace == [{"endpoint": "GET /items", "empty_fields": ["items"]}]
+
+
 def test_repair_bound_and_failure_context(preview):
     w, run, launch, asked = preview
     launch.side_effect = [refactor.Stop("app", k + " log", k) for k in ("exited", "setup", "seed")]

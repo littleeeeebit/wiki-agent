@@ -388,6 +388,10 @@ def based(w: Worker, run: dict) -> dict:
     return w.note(phase="profile")
 
 
+def sparse_content(card):
+    return any(f.get("rule") in ("blank-canvas", "sparse-content") for f in card.get("findings", []))
+
+
 def profiled(w: Worker, run: dict) -> dict:
     # A command is executable. Never borrow it from another checkout with the same basename or a different base.
     if not run.get("rediscover"):
@@ -397,7 +401,8 @@ def profiled(w: Worker, run: dict) -> dict:
                 continue
             previews = old.get("previews") or {}
             cards = previews.get("screens", [])
-            if previews.get("fault") or not cards or any(s.get("fault") or not s.get("pictures") for s in cards):
+            if previews.get("fault") or not cards or any(
+                    s.get("fault") or not s.get("pictures") or sparse_content(s) for s in cards):
                 continue
             try:
                 profile = profile_shape(old.get("proposed"))

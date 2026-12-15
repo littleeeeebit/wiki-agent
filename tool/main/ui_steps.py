@@ -144,22 +144,27 @@ def _remaining(old, new, previews):
                         for before, after, card in zip(old["routes"], new["routes"], previews["screens"])]}
 
 
-def _preview_failure(previews: dict, previous) -> tuple[str | int | None, dict | None]:
+def _preview_failure(previews: dict, previous) -> tuple[str | tuple[int, int] | None, dict | None]:
     if previews["fault"]:
         failure = re.sub(r"(?<=:)\d{2,5}\b", "PORT", previews["fault"])
         return (None, None) if failure == previous else (failure, {"kind": previews["kind"], "app": previews["fault"]})
     failed = []
+    fault_count = 0
     for screen in previews["screens"]:
         fault = next((p["fault"] for p in screen["parts"].values() if p.get("fault") and not p.get("picture")), None)
         sparse = {width: {"metrics": p.get("metrics"), "empty_mocks": p.get("empty_mocks", [])}
                   for width, p in screen["parts"].items()
-                  if any(f.get("rule") in ("blank-canvas", "sparse-content") for f in p.get("findings", []))}
+                  if ui_improve.sparse_content(p)}
+        fault_count += bool(fault)
         if fault or sparse:
             failed.append({"name": screen["name"], "fault": fault or "blank-canvas", "sparse": sparse,
                            "errors": screen.get("errors", [])})
-    if not failed or isinstance(previous, int) and len(failed) >= previous:
+    progress = (fault_count, len(failed))
+    if isinstance(previous, int):
+        previous = (previous, previous)
+    if not failed or isinstance(previous, (tuple, list)) and progress >= tuple(previous):
         return None, None
-    return len(failed), {"screens": failed}
+    return progress, {"screens": failed}
 
 
 def previewed(w: ui_improve.Worker, run: dict) -> dict:

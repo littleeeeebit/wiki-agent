@@ -90,10 +90,18 @@ def _local_request(req, fixture):
 
 
 def trace_empty(trace, method, url, response):
-    if len(trace) >= 16 or "json" not in response.get("content_type", "").lower():
+    if len(trace) >= 16 or response.get("status", 200) >= 400 or "json" not in response.get("content_type", "").lower():
+        return
+    body = response.get("body")
+    limit = 256 * 1024
+    if not isinstance(body, (str, bytes)) or len(body) > limit:
         return
     try:
-        value = json.loads(response["body"])
+        if isinstance(body, bytes):
+            body = body.decode("utf-8")
+        elif len(body.encode("utf-8")) > limit:
+            return
+        value = json.loads(body)
     except (ValueError, RecursionError):
         return
     fields = [k[:80] for k, v in value.items() if v == []] if isinstance(value, dict) else []

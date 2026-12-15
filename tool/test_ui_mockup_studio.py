@@ -1,6 +1,7 @@
 """Exercise studio turns with controlled replies and real browser captures."""
 # ruff: noqa: F811 -- pytest injects the imported fixture by name
 import threading
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
@@ -14,8 +15,29 @@ from test_ui_candidates import mockup_reply, mockup_run  # noqa: F401 -- pytest 
 GOOD = """<!doctype html><html><head><style id="ui-design-tokens">
 :root{--ui-bg:white;--ui-surface:white;--ui-ink:black;--ui-accent:blue;--ui-font-sans:Arial}
 </style><style id="ui-shell-styles">body{margin:0;font:16px Arial}</style></head>
-<body><nav data-ui-shell="nav"></nav><main><h1>Order history</h1>
+<body><main data-ui-shell="main"><h1>Order history</h1>
 <p style="margin-top:30vh">Review your orders and returns</p></main></body></html>"""
+
+
+def test_shell_keeps_main_and_section_headers_and_handles_missing_body():
+    def check(browser):
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        try:
+            page.set_content(GOOD.replace("<body>", "<body><header>App title</header>").replace(
+                "<h1>Order history</h1>", '<section><header style="height:48px">Order history</header></section>'))
+            result = audit.audit_page(page, dict(name="Orders"), 1920)
+            assert not result["floor"]
+            assert result["metrics"]["main_text_chars"] == len("Order historyReview your orders and returns")
+            page.set_content('<canvas width="0" height="0" style="width:1600px;height:900px"></canvas>')
+            result = audit.audit_page(page, dict(name="Empty"), 1920, mode="app")
+            assert result["metrics"]["blank_canvas_only"] and result["floor"][0]["rule"] == "blank-canvas"
+            page.goto('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>')
+            assert page.evaluate("document.body === null")
+            result = audit.audit_page(page, dict(name="SVG"), 1920, mode="app")
+            assert result["metrics"]["main_leaves"] == 0 and result["floor"][0]["rule"] == "blank-canvas"
+        finally:
+            page.close()
+    ui_browser.run(check)
 
 
 def test_select_keystone():
@@ -167,6 +189,20 @@ def test_anchor_failure_releases_waiter(mockup_run):
     with patch.object(refactor, "turn", side_effect=RuntimeError("failed")) as turn, pytest.raises(RuntimeError, match="failed"):
         mock.built(w, run)
     assert turn.call_count == 1 and w.halt.is_set()
+
+
+def test_detector_cleanup_after_deadline_keeps_completed_result(tmp_path):
+    (tmp_path / "DevToolsActivePort").write_bytes(b"1234")
+    status = {}
+    with patch.object(audit, "time") as clock, patch.object(audit.ui_scan, "engine", return_value=["engine"]), \
+         patch.object(audit.tempfile, "TemporaryDirectory", return_value=nullcontext(tmp_path)), \
+         patch("playwright.sync_api.sync_playwright") as playwright, patch.object(mock, "_loaded"), \
+         patch.object(ui_improve, "detected", return_value=[{"rule": "test"}]):
+        clock.monotonic.return_value = 0
+        context = playwright.return_value.__enter__.return_value.chromium.launch_persistent_context.return_value
+        context.close.side_effect = lambda: setattr(clock.monotonic, "return_value", 16)
+        found = audit.optional_impeccable_detect(tmp_path, None, {}, [1920, 375], threading.Event(), status=status)
+        assert len(found) == 2 and status["impeccable_status"] == "done"
 
 
 def test_optional_detector_stays_offline_and_honors_stop(tmp_path):

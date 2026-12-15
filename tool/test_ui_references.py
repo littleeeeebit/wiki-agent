@@ -380,7 +380,7 @@ def test_large_selection_critique_identity_and_take(tmp_path, monkeypatch):
     from main import ui_critic, ui_refine
 
     screens = [screen(i) for i in range(17)]
-    screens[1]["size"] = [320, 200]
+    screens[1]["size"] = [400, 300]
     names = [s["name"] for s in reversed(screens)]
     kept = {n: {"1920": {"elements": [[["id:save"], True]]}} for n in names}
     (tmp_path / "kept.json").write_bytes(json.dumps(kept).encode())
@@ -400,7 +400,11 @@ def test_large_selection_critique_identity_and_take(tmp_path, monkeypatch):
             block = refactor.fenced(tag, concepts(prompt))
             return shape({**block, "marks": {str(i+1): "keep" for i in range(len(names))}})
         if phase == "critique:consistency":
-            return shape({"findings": [dict(screen="0", width=1920, tier="reflex", label="l", what="w", fix="f")]})
+            assert "400" in prompt and "Allowed widths" in prompt and f"`fix` {ui_critic.DETAIL}" in prompt
+            finding = dict(screen="1", width=400, tier="reflex", label="l", what="w", fix="f")
+            with pytest.raises(ValueError):
+                shape({"findings": [dict(finding, screen="0")]})
+            return shape({"findings": [finding]})
         batch = list(dict.fromkeys(p.name.split("-")[0] for p in images))
         return shape({"composition": [dict(screen=n, wrong=False, label="l", why="y",
                                            actions=[{"do": "Save", "keys": ["id:save"]}]) for n in reversed(batch)],
@@ -409,7 +413,7 @@ def test_large_selection_critique_identity_and_take(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "asked", ask)
     run = ui_critic.critiqued(w, run)
     assert [s["composition"]["actions"][0]["id"] for s in c.screens_of(run)] == list(range(1, 18))
-    assert run["screens"][0]["findings"][0]["what"] == "w"
+    assert run["screens"][1]["findings"][0]["widths"] == [400]
     assert [p for _, images in turns[:2] for p in images] == [
         Path(f"{n}-{width}.png") for n in names for width in (ui.SEEN[:1] if n == "1" else ui.SEEN)]
     group = c.identified(w, run)["candidates"]

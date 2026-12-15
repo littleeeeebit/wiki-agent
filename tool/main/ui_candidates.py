@@ -511,7 +511,8 @@ def legacy_built(w: ui_improve.Worker, run: dict) -> dict:
                 task = revise_text(run, screens, item, at)
                 if item["request"]["pins"] and not item["request"].get("drawn"):
                     run, item = put(w, run, item, request={**item["request"], "drawn": drawn(w, screens, item, folder)})
-                current = list(views(item, screens).values())
+                by_name = views(item, screens)
+                current = [{**by_name[s["name"]], "size": s.get("size")} for s in screens if s["name"] in by_name]
                 images, manifest = ui_refine.revision_images(item["request"], seen(current))
                 task = manifest + task
             else:
