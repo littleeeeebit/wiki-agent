@@ -1144,7 +1144,12 @@ def test_dsh_accepted_steering_survives_retry_or_reports_undelivered(tree, bound
     if boundary in ("failure", "cancel"):
         assert events[-1].kind == "error" and events[-1].meta["undelivered"] == ["must do this"]
     else:
-        assert seen[-1] == "must do this"
+        expected = {
+            "max_tokens": ["initial", "must do this"],
+            "capacity": ["initial", "initial", "must do this"],
+            "followup_capacity": ["initial", "must do this", chat_busy.CONTINUE],
+        }
+        assert seen == expected[boundary]
         assert sum(event.kind == "done" for event in events) == 1
     assert not session._dsh_followups and not session.steer("late")
 
@@ -1275,3 +1280,46 @@ def test_dsh_incomplete_usage_survives_retry_before_output(tree):
     session.close()
     assert last.kind == "done" and last.meta["tokens"]["in"] is None
     assert not session.usage
+
+
+def test_dsh_isolated_turn_declines_steering_even_across_retry(tree):
+    seen, accepted = [], []
+
+    def answer(text, images, **kw):
+        seen.append(text)
+        accepted.append(session.steer("append once"))
+        if len(seen) == 1:
+            raise RuntimeError("at capacity")
+        kw["on_update"]({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}})
+        return {"stopReason": "end_turn"}
+
+    session = mock_dsh(tree, answer)
+    session.isolated = True
+    with patch.object(chat_busy, "WAITS", (0,)):
+        events = list(session.say("initial"))
+    assert accepted == [False, False] and seen == ["initial", "initial"]
+    assert events[-1].kind == "done"
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+def test_dsh_unresumable_batch_reports_uncertain_completion(tree, isolated):
+    seen = []
+
+    def answer(text, images, **kw):
+        seen.append(text)
+        if len(seen) == 1:
+            assert session.steer("append once")
+        if len(seen) == 2:
+            session.isolated = isolated
+            session._lost = "missing"
+            raise RuntimeError("at capacity")
+        kw["on_update"]({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}})
+        return {"stopReason": "end_turn"}
+
+    session = mock_dsh(tree, answer)
+    with patch.object(chat_busy, "WAITS", (0,)):
+        events = list(session.say("initial"))
+    session.close()
+    assert seen == ["initial", "append once"]
+    assert events[-1].kind == "error" and events[-1].meta["completion_unknown"] == ["append once"]
+    assert not any(e.kind == "done" for e in events)

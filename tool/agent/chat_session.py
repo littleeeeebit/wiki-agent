@@ -755,7 +755,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if not self._open:
                 return False
             if self.is_deepseek:
-                return self._dsh_followups.enqueue(text)
+                return not self.isolated and self._dsh_followups.enqueue(text)
             if self.app:
                 if not self._turn_id:
                     return False
@@ -1031,6 +1031,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         options = {"followups": pending} if pending is not None else {}
 
         def attempt(again):
+            if self.isolated and pending and pending.active:
+                yield Event("error", "격리 세션의 추가 지시는 이어서 처리할 수 없습니다.")
+                return
             try:
                 yield from self._say(text, halt, again and not self.isolated, images, audio, **options)
             except Exception as exc:
@@ -1039,7 +1042,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 yield Event("error", f"추가 지시를 이어서 보낼 수 없습니다 ({type(exc).__name__}).")
 
         for event in chat_busy.patiently(attempt, over, mark):
-            if pending is not None and event.kind == "done":
+            if pending is not None and event.kind in ("done", "error"):
                 self._dsh_usage(event.meta.get("tokens"))
             if pending and event.kind in ("error", "done"):
                 pending.report(event)

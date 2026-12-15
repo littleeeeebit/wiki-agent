@@ -66,6 +66,19 @@ def _carry_tokens(carried, busy, worked):
     return carried
 
 
+def _error_usage(meta, carried, *, sent):
+    if carried is None or meta.get("usage_unknown"):
+        meta.pop("tokens", None)
+        meta["usage_unknown"] = True
+    elif carried:
+        # A cancelled wait or unsent retry incurred no additional tokens.
+        if not sent:
+            meta["tokens"] = dict(carried)
+        else:
+            meta = charged(meta, carried, 0.0)
+    return meta
+
+
 def patiently(once, over, mark):
     """The events of `once(again)` — one turn — sent again while the provider
     refuses it as full, the longest wait repeating, until it is taken or
@@ -96,7 +109,8 @@ def patiently(once, over, mark):
                     event.meta = charged(event.meta, carried, cost)
                 elif event.kind == "error" and attempt:   # the attempts before it went out: never unsent, spend kept
                     sent = not (event.meta or {}).get("unsent")   # this attempt went out too: its own cost never came
-                    event.meta = {k: v for k, v in (event.meta or {}).items() if k != "unsent"} | spent(sent)
+                    meta = {k: v for k, v in (event.meta or {}).items() if k != "unsent"} | spent(sent)
+                    event.meta = _error_usage(meta, carried, sent=sent)
                 yield event
         finally:
             turn.close()
@@ -121,5 +135,5 @@ def patiently(once, over, mark):
         while not over() and time.monotonic() < ends:
             time.sleep(0.25)
         if over():   # what the refused attempts reported is spent: it goes with the stop, never re-estimated
-            yield mark(Event("error", "멈췄다.", spent(False)))
+            yield mark(Event("error", "멈췄다.", _error_usage(spent(False), carried, sent=False)))
             return

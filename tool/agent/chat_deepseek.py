@@ -83,7 +83,6 @@ class DshFollowups:
     def __init__(self):
         self.queued = []
         self.active = []
-        self.started = False
 
     def __bool__(self):
         return bool(self.queued or self.active)
@@ -94,15 +93,9 @@ class DshFollowups:
         self.queued.append(text)
         return True
 
-    def retry(self):
-        # CONTINUE owns a batch that already did work. Only retry untouched input.
-        if self.active and not self.started:
-            self.queued[:0] = self.active
-            self.active = []
-
     def advance(self):
+        # DSH persists prompts before the first ACP update. Only CONTINUE may resume an active batch.
         self.active, self.queued = self.queued, []
-        self.started = False
         return "\n\n".join(self.active)
 
     def report(self, event):
@@ -325,7 +318,6 @@ class DeepSeekSession:
             self.usage = {}
             with self._steering:
                 self._dsh_followups = followups if followups is not None else DshFollowups()
-                self._dsh_followups.retry()
                 self._open = True
             with deepseek.relay().measure(self._dsh_token) as requests:
                 result, current = yield from self._dsh_stream(client, prompt_text, images, halt, timeout, requests)
@@ -362,8 +354,6 @@ class DeepSeekSession:
         batches = self._dsh_followups
 
         def on_update(update):
-            if batches.active and update.get("sessionUpdate") in ("agent_message_chunk", "tool_call", "tool_call_update"):
-                batches.started = True
             events.put(("update", _track_call(calls, update)))
 
         def on_permission(rid, params):
@@ -394,7 +384,7 @@ class DeepSeekSession:
                     self._open = False
                 tokens = deepseek_relay.turn_tokens(requests)
                 meta = {"tokens": tokens} if tokens else {"usage_unknown": bool(requests)}
-                meta["followup_started"] = batches.started
+                meta["followup_started"] = bool(batches.active)
                 yield Event("error", value, meta)
                 return None, ""
             else:

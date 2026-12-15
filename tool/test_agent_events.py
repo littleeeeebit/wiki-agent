@@ -586,6 +586,27 @@ def test_a_turn_cut_off_at_capacity_after_it_worked_is_continued_never_redone(mo
     assert not any(e.kind == "error" for e in events), "the refusal itself never ends the turn"
 
 
+@pytest.mark.parametrize("unknown", [True, False])
+def test_terminal_error_keeps_retry_usage(monkeypatch, unknown):
+    first = {"usage_unknown": True} if unknown else {"tokens": {"in": 10, "out": 3}}
+    chat, _ = _busy_session([[("error", "at capacity", first)],
+                             [("error", "terminal failure", {"tokens": {"in": 20, "out": 7}})]], monkeypatch)
+    last = list(chat.say("initial"))[-1]
+    assert last.kind == "error"
+    if unknown:
+        assert last.meta["usage_unknown"] is True and "tokens" not in last.meta
+    else:
+        assert last.meta["tokens"] == {"in": 30, "out": 10}
+
+
+def test_unsent_retry_keeps_measured_usage(monkeypatch):
+    tokens = {"in": 10, "out": 3}
+    chat, _ = _busy_session([[("error", "at capacity", {"tokens": tokens})],
+                             [("error", "failed to launch", {"unsent": True})]], monkeypatch)
+    last = list(chat.say("initial"))[-1]
+    assert last.meta["tokens"] == tokens and "unsent" not in last.meta
+
+
 def test_a_continued_turn_reports_what_its_cut_off_attempts_spent_too(monkeypatch):
     """Planning and refactoring charge their allowance from the last `done`: the
     continuation's usage alone would let a phase run past its ceiling."""
