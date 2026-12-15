@@ -204,7 +204,7 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
 
   return (
     <section data-list={listView ?? 'auto'} aria-label="지도" className="flex h-full min-h-0 flex-col">
-      <div className="map-toolbar flex shrink-0 items-center border-b border-border">
+      <div className="map-toolbar">
         <h2>저장소 지도</h2>
         <div role="radiogroup" aria-label="층" className="flex shrink-0 rounded-md border border-border p-0.5">
           {[...LAYERS, ...(path ? [{ id: 'run' as Layer, label: '이번 질문 경로' }] : [])].map((l) => (
@@ -219,7 +219,7 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
           className="min-w-0 rounded-md border border-input bg-background px-3" />
         {drawn && <Btn tone="ghost" onClick={() => handle.current?.reset()}>되돌리기</Btn>}
         {data && layer !== 'run' && (
-          <p className="ml-auto flex shrink-0 gap-3 font-mono text-[10.5px] text-faint">
+          <p className="map-metrics">
             <span title="이 저장소의 문서·지식 페이지·모듈·결정 기록">페이지 {data.metrics.pages}</span>
             {(['orphans', 'findings'] as const).map((k) => (
               <button key={k} type="button" aria-pressed={listed === k} onClick={() => { setListed(listed === k ? null : k); setPicked(null) }}
@@ -231,12 +231,12 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
           </p>
         )}
         <div className="map-mode">
-          <button onClick={() => setListView(false)}>지도</button>
-          <button onClick={() => setListView(true)}>목록</button>
+          <button aria-pressed={listView === false} onClick={() => setListView(false)}>지도</button>
+          <button aria-pressed={listView === true} onClick={() => setListView(true)}>목록</button>
         </div>
       </div>
 
-      <div className="relative min-h-0 flex-1">
+      <div className="map-canvas relative min-h-0 flex-1">
         {drawn && <div className="node-list">
           {drawn.list.filter(({dot}) => dot.label.toLowerCase().includes(query.toLowerCase())).map(({dot}) =>
             <button key={dot.id} aria-label={dot.label} onClick={() => setPicked(dot.id)}>

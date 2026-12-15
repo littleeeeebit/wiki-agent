@@ -1,3 +1,4 @@
+import { ListChecks, SlidersHorizontal } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Toolbar } from '@/components/Toolbar'
@@ -11,7 +12,7 @@ const ROLES: { key: 'planner' | 'reviser' | 'reviewer'; label: string; note: str
   { key: 'reviewer', label: '리뷰어', note: '따로 연 읽기 전용 세션. 계획자와 같은 세션은 되지 않는다' },
 ]
 
-const field = 'w-full rounded-md border border-border bg-background px-2 py-1.5 text-[12.5px]'
+const field = 'w-full rounded-md border border-input bg-background'
 
 /** `[계획]`: a goal, three roles and the limits, all submitted before anything
  *  starts. The server makes the plan's worktree and spec and runs the planner;
@@ -90,7 +91,7 @@ function PlanForm({ repo, active, options, onClose, onStarted, onPending }: Plan
     <section ref={form} className="plan-page" aria-label="계획 세우기">
       <div className="plan-body">
         <div className="space-y-5">
-          <h2>계획 세우기</h2>
+          <h2><ListChecks />계획 세우기</h2>
           <label className="block space-y-1">
             <span className="font-heading text-[11px] font-semibold text-faint">목표</span>
             <textarea className={field} rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
@@ -113,7 +114,7 @@ function PlanForm({ repo, active, options, onClose, onStarted, onPending }: Plan
           </div>
         </div>
         <aside className="space-y-6">
-          <h3>계획 설정</h3>
+          <h3><SlidersHorizontal />계획 설정</h3>
           <details open><summary>역할별 모델</summary>
           <div className="space-y-2">
             {ROLES.map((r) => (

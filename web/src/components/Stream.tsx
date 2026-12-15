@@ -44,7 +44,7 @@ export function Stream({ scope = '', messages, korean, remote, onPeek, onDecide,
   return (
     // `contain: size`: the composer below changes size and text as one types,
     // and without it the whole conversation was laid out again on every key.
-    <div className="flex-1 overflow-y-auto [contain:size]">
+    <div className="conversation-stream flex-1 overflow-y-auto [contain:size]">
       <div className={cn('mx-auto px-6 py-6', wide ? 'max-w-[1400px]' : 'max-w-3xl')}>
         {intro}
         {messages.length === 0 && empty}

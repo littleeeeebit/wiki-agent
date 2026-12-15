@@ -7,7 +7,7 @@ import { AppWindow, FolderGit2, Plus, Settings as Gear } from 'lucide-react'
 import { Btn, Modal } from '@/components/Modal'
 import { Picker } from '@/components/Toolbar'
 import type { Item } from '@/components/Toolbar'
-import type { Intake, Options, Pr } from '@/lib/api'
+import type { Intake, LoopRow, Options, Pr } from '@/lib/api'
 import { Entrances, MainStatus, RAIL_GROUPS, railGroup } from '@/components/Maintenance'
 import type { Elsewhere, Group, Phase, Task } from '@/lib/tasks'
 import { cn } from '@/lib/utils'
@@ -31,6 +31,7 @@ type Props = {
   others: Elsewhere[]
   selected: string
   prs: Pr[]
+  loops: LoopRow[]
   onProject: (repo: string) => void
   onView: (view: View) => void
   onSelect: (key: string, review?: boolean) => void
@@ -77,7 +78,14 @@ export function TaskRail(props: Props) {
   const { repo, options, view, tasks, selected, prs } = props
   const [fault, setFault] = useState('')
   const [looping, setLooping] = useState(false)
-  const reviews = tasks.filter(t => t.round > 0 || t.phase === 'review')
+  const reviews = tasks.flatMap(t => {
+    const spec = t.spec
+    if (!spec?.pr) return []
+    const loop = props.loops.find(l => l.repo === repo && l.id === spec.id && l.born === spec.born && l.pr === t.pr)
+    if (!loop && !spec.rounds?.length && t.phase !== 'review') return []
+    return [{ ...t, round: Math.max(loop?.round ?? 0, t.round),
+      waiting: t.waiting || loop?.waiting, state: loop?.state ?? spec.state }]
+  })
   const [environment, setEnvironment] = useState<'local' | 'claude-cloud' | 'external'>('local')
   // A choice belongs to the project it was made in. When the window follows
   // another project the modal is gone with it: the same numbers there are
@@ -168,7 +176,7 @@ export function TaskRail(props: Props) {
             {reviews.map(t => <button key={t.key} title={t.name} onClick={() => props.onSelect(t.key, true)}>
               <span>{t.pr ? `#${t.pr}` : t.name}</span>
               <span>R{t.round}</span>
-              <span className={t.waiting ? 'text-wait' : 'text-st-review'}>{t.waiting ? '응답 대기' : t.spec?.state ?? t.line}</span>
+              <span className={t.waiting ? 'text-wait' : 'text-st-review'}>{t.waiting ? '응답 대기' : t.state}</span>
             </button>)}
           </div>
         </section>}
@@ -212,7 +220,7 @@ export function TaskRail(props: Props) {
       {!props.maintenance && <>
         <div className="rail-actions rail-expanded">
           <button type="button" aria-label={loopLabel} disabled={pickable.length === 0 || looping} onClick={openLoop}
-            className="h-7 rounded-md border border-sidebar-border px-2 text-[12.5px] hover:bg-sidebar-accent disabled:opacity-40"
+            className="rounded-md border border-sidebar-border px-2 disabled:text-muted-foreground"
             title="명세 없는 PR 과 멈춘 루프를 리뷰 루프에 넣는다">
             {loopLabel}
           </button>

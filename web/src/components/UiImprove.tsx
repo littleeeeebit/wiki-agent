@@ -135,6 +135,7 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
       <Title text="고칠 화면 고르기" line="프로젝트 파일을 바꾸지 않고 화면 목록과 지금 모습을 먼저 찍는다." />
       <StepBar at={0} notes={['고르기', '깊이·목적', '2개 비교', '우클릭·요청', '작업·PR']} />
       <div className="diagnosis-card">
+        <div className="diagnosis-art" aria-hidden />
         <div className="w-full">
           <p className="mt-1 text-muted-foreground">앱 실행 명령과 화면 경로를 읽고 미리보기를 찍는다.</p></div>
         <span className="text-muted-foreground">모델</span>

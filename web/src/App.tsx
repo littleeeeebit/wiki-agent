@@ -701,6 +701,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         view={showDestination ? view : null}
         tasks={list}
         others={others}
+        loops={loopRows}
         selected={selected}
         prs={prs.project === repo ? prs.rows : []}
         onProject={project}

@@ -1,3 +1,4 @@
+import { ArrowUp, Paperclip } from 'lucide-react'
 import { request } from '@/lib/mobile'
 import { dropped, picked, upload, type Attachment } from '@/lib/attachments'
 import { scoped } from '@/lib/api'
@@ -90,16 +91,25 @@ export function Composer({ controls, cid, workPath, queueNotice, answerRef, busy
       {controls}
       <div className="composer flex flex-col">
         <div className="send-row mx-auto flex w-full max-w-3xl items-end gap-2 px-5 py-3">
-          {cid && ['파일', '폴더'].map((label, i) => (
-            <label key={label} className="cursor-pointer rounded border px-2 py-2 text-xs whitespace-nowrap focus-within:ring-2">
-              {label}
-              <input type="file" className="sr-only" aria-label={label + ' 첨부'} multiple disabled={busy || disabled || loading}
-                {...(i ? { webkitdirectory: '' } : {})} onChange={e => {
-                  if (e.target.files?.length) void add(Promise.resolve(picked(e.target.files)))
-                  e.target.value = ''
-                }} />
-            </label>
-          ))}
+          {cid && <details className="attachment-menu" onKeyDown={e => {
+            if (e.key === 'Escape') e.currentTarget.open = false
+          }} onBlur={e => {
+            if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false
+          }}>
+            <summary aria-label="첨부"><Paperclip size={21} /></summary>
+            <div>{['파일', '폴더'].map((label, i) => (
+                <label key={label} className="cursor-pointer rounded border px-2 py-2 text-xs whitespace-nowrap focus-within:ring-2">
+                  {label}
+                  <input type="file" className="sr-only" aria-label={label + ' 첨부'} multiple disabled={busy || disabled || loading}
+                    {...(i ? { webkitdirectory: '' } : {})} onChange={e => {
+                      const menu = e.currentTarget.closest('details')
+                      if (menu) menu.open = false
+                      if (e.target.files?.length) void add(Promise.resolve(picked(e.target.files)))
+                      e.target.value = ''
+                    }} />
+                </label>
+            ))}</div>
+          </details>}
           <Textarea
             ref={box}
             rows={1}
@@ -120,7 +130,7 @@ export function Composer({ controls, cid, workPath, queueNotice, answerRef, busy
             className="min-h-9 resize-none bg-background text-[13.5px]"
           />
           <Button onClick={() => send()} disabled={busy || disabled || loading || (!text.trim() && !batches.length)} className="h-9 text-[12.5px] font-normal">
-            보내
+            보내 {cid && <ArrowUp size={18} />}
           </Button>
         </div>
         {cid && <div className="attachment-status order-first mx-auto w-full max-w-3xl px-5">

@@ -69,8 +69,8 @@ export function ArchitectureDiagram({ svg, path, childPaths, navigate }: {
     const child = target instanceof Element ? target.closest<SVGGElement>('[data-target]')?.dataset.target : ''
     if (child) navigate(child)
   }
-  return <div className="space-y-2">
-    <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+  return <div className="diagram-view">
+    <div className="diagram-tools">
       <button type="button" onClick={() => setView(fitted)} className="min-h-9 rounded-md border border-border px-2">원래 크기로 보기</button>
       <button type="button" aria-label="구조 확대" onClick={() => zoom(1.25)} disabled={view.scale === 8}
         className="min-h-9 min-w-9 rounded-md border border-border disabled:opacity-50">+</button>
@@ -78,7 +78,7 @@ export function ArchitectureDiagram({ svg, path, childPaths, navigate }: {
         className="min-h-9 min-w-9 rounded-md border border-border disabled:opacity-50">−</button>
       <span className="text-muted-foreground">{Math.round(view.scale * 100)}% · 휠로 확대 · 우클릭 드래그로 이동</span>
     </div>
-    <div ref={canvas} className="architecture-diagram relative h-[min(55vh,420px)] min-h-64 overflow-hidden rounded-md border border-border bg-card select-none"
+    <div ref={canvas} className="architecture-diagram relative overflow-hidden rounded-md border border-border bg-background select-none"
       tabIndex={0} role="group" aria-label={`${path} 구조 도표`} data-scale={view.scale} data-x={view.x} data-y={view.y}
       onContextMenu={(event) => event.preventDefault()}
       onClick={(event) => open(event.target)}
