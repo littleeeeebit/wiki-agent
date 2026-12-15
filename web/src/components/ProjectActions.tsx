@@ -34,10 +34,10 @@ export function ProjectActions({ working, act, start }: Props) {
             <input aria-label="연결할 저장소 폴더 경로" placeholder="저장소 폴더 경로" value={typed}
               onChange={(e) => setTyped(e.target.value)}
               className="h-7 w-64 rounded-md border border-input bg-background px-2 font-mono text-[12px] text-foreground" />
-            <Btn type="submit" disabled={!!working || !typed.trim()}>{working === 'folder' ? '연결하는 중…' : '연결'}</Btn>
+            <Btn tone="primary" type="submit" disabled={!!working || !typed.trim()}>{working === 'folder' ? '연결하는 중…' : '연결'}</Btn>
           </form>
         ) : (
-          <Btn className="font-sans" disabled={!!working} onClick={() => void find()}
+          <Btn tone="primary" className="font-sans" disabled={!!working} onClick={() => void find()}
             title="이 컴퓨터의 폴더 창에서 연결할 Git 저장소를 고른다">
             {working === 'folder' ? '폴더 고르는 중…' : '폴더 찾기'}
           </Btn>

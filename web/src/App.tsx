@@ -120,7 +120,8 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
     return () => { window.removeEventListener('storage', sync); window.removeEventListener('preferences-saved', local) }
   }, [])
   const [tab, setTab] = useState<Tab>('agent')
-  const [mobilePane, setMobilePane] = useState<'tasks' | 'chat' | 'task'>('chat')
+  const [chosenPane, setMobilePane] = useState<'tasks' | 'chat' | 'task'>()
+  const mobilePane = chosenPane ?? (maintenance ? 'tasks' : 'chat')
   const [desktopView, setDesktopView] = useState<'workspace' | 'chat' | 'task' | null>(null)
   const [landscapeView, setLandscapeView] = useState<'workspace' | 'chat' | 'task'>('workspace')
   const [landscapeRail, setLandscapeRail] = useState(true)
@@ -475,6 +476,7 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
     turnsElsewhere.some((t) => t.path === p && t.spec?.repo === s.repo && t.spec?.id === s.id)
   const list = taskList(specs, rows, asks, busy, turning)
   const task = list.find((t) => t.key === selected)
+  const taskTitle = task?.name ?? (other ? `${other.repo}/${other.name}` : '작업 선택')
   // A task picked by its spec before the worktree list arrived is keyed by
   // the worktree once it does; the selection follows instead of going blank.
   const moved = !task && selected.startsWith('spec:')
@@ -650,11 +652,9 @@ export default function App({ theme, onTheme }: { theme: 'dark' | 'light'; onThe
       </header>}
       <header className="mobile-header hidden shrink-0 items-center gap-2 border-b border-border bg-card px-3">
         {!maintenance && <div className="project-switch"><Folder size={20} />{projects}</div>}
-        <h1 className="min-w-0 flex-1 truncate text-[16px] font-semibold" title={mobilePane === 'task' ? task?.name ?? other?.name : repo}>
-          <span className="portrait-title">{mobilePane === 'tasks' ? '작업 목록' : mobilePane === 'task' ? task?.name ?? other?.name ?? '작업 선택' : repo || 'wiki-agent'}</span>
-          <span className="landscape-only hidden" title={`${repo} · ${task?.name ?? other?.name ?? '작업 선택'}`}>
-            {repo || 'wiki-agent'} · {task?.name ?? other?.name ?? '작업 선택'}
-          </span>
+        <h1 className="min-w-0 flex-1 truncate text-[16px] font-semibold" title={mobilePane === 'task' ? taskTitle : repo}>
+          <span className="portrait-title">{mobilePane === 'tasks' ? '작업 목록' : mobilePane === 'task' ? taskTitle : repo || 'wiki-agent'}</span>
+          <span className="landscape-only hidden" title={`${repo} · ${taskTitle}`}>{repo || 'wiki-agent'} · {taskTitle}</span>
         </h1>
         <div className="landscape-only hidden shrink-0 items-center gap-2">
           <Btn tone="ghost" aria-label={landscapeRail ? '작업 목록 접기' : '작업 목록 펼치기'}

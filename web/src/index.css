@@ -265,6 +265,8 @@ html[data-mobile-client="remote"][data-mobile-layout="landscape"] {
 
 /* Portrait owns exclusive pane navigation. Never inherit it in landscape. */
 html[data-mobile-layout="portrait"] {
+    /* In portrait, navigation opens the reference pane independently of the desktop drawer. */
+    .app-shell[data-mobile-pane="chat"] > .conversation-pane { display: flex; }
     .app-shell[data-mobile-pane="tasks"] > .conversation-pane,
     .app-shell[data-mobile-pane="tasks"] > .task-pane,
     .app-shell[data-mobile-pane="chat"] > aside,

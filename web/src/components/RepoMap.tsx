@@ -237,12 +237,12 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
       </div>
 
       <div className="relative min-h-0 flex-1">
-        <div className="node-list">
-          {drawn?.list.filter(({dot}) => dot.label.toLowerCase().includes(query.toLowerCase())).map(({dot}) =>
+        {drawn && <div className="node-list">
+          {drawn.list.filter(({dot}) => dot.label.toLowerCase().includes(query.toLowerCase())).map(({dot}) =>
             <button key={dot.id} aria-label={dot.label} onClick={() => setPicked(dot.id)}>
               {dot.label}<small>{dot.id}</small>
             </button>)}
-        </div>
+        </div>}
         {fault && <p role="alert" className="p-5 text-[12.5px] text-destructive">지도를 못 읽었다 — {fault}</p>}
         {!drawn && !fault && <p className="p-5 text-[13.5px] text-faint">지도를 그리는 중…</p>}
         <svg ref={board} className={cn('map-board size-full', !drawn && 'hidden')} role="img"

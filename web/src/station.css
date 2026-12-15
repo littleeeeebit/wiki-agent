@@ -37,7 +37,8 @@ html:is(.light,.dark) {
 [data-ui-shell] {font-family:var(--ui-font-sans);font-variant-numeric:tabular-nums;letter-spacing:-.014em}
 [data-ui-shell] :focus-visible {outline:2px solid var(--ui-accent);outline-offset:2px}
 [data-ui-shell] :is(button,summary):not(:disabled) {cursor:pointer}
-[data-ui-shell] :is(button,summary):hover:not(:disabled,:where(.bg-primary)) {background-color:var(--ui-hover)}
+[data-ui-shell] :is(button,summary):hover:not(:disabled,:where(.bg-primary,.bg-wait)) {background-color:var(--ui-hover)}
+[data-ui-shell] button:is(.bg-primary,.bg-wait):enabled:hover {opacity:1}
 [data-ui-shell] :is(input:not([type=checkbox],[type=radio]),textarea,select,[role=combobox]) {border-color:var(--ui-control);border-radius:7px;min-width:0}
 [data-ui-shell] .text-faint {color:var(--ui-muted)}
 [data-ui-shell] :is(h1,h2,h3) {font-family:var(--ui-font-heading);letter-spacing:-.035em}
@@ -124,7 +125,13 @@ html[data-mobile-layout=portrait] [data-ui-shell=workspace] {
   .mobile-header {background:var(--ui-bg)}
   .mobile-header .new-window {width:44px;height:44px;flex:none}
   .project-switch {background:url('./assets/station/i-mark.svg') no-repeat left center/29px;padding-left:36px}
-  .project-switch > svg,.mobile-header h1,.rail-new-task,.rail-title {display:none}
+  .project-switch > svg,.rail-new-task,.rail-title {display:none}
+  &:not([data-mobile-pane=task]) .mobile-header h1 {display:none}
+  &[data-mobile-pane=task] {
+    grid-template-rows:auto minmax(0,1fr) auto;
+    .mobile-header {flex-wrap:wrap;row-gap:0}
+    .mobile-header h1 {order:1;flex:0 0 100%;padding-bottom:6px}
+  }
   .mobile-navigation {gap:2px;padding:5px 4px calc(5px + env(safe-area-inset-bottom));background:var(--ui-bg)}
   .mobile-navigation button {display:flex;flex:1;min-width:0;flex-direction:column;justify-content:center;align-items:center;gap:4px;min-height:56px;border-radius:8px;font-size:12px;color:var(--ui-muted)}
   .mobile-navigation [aria-pressed=true] {box-shadow:none;color:var(--ui-ink)}
@@ -188,7 +195,6 @@ html[data-mobile-layout=landscape] .project-switch {display:none}
 .project-actions > div:before {content:"";width:min(96%,360px);aspect-ratio:36/19;background:url('./assets/station/folder.svg') center/contain no-repeat}
 .project-actions > div+div:before {background-image:url('./assets/station/plane.svg')}
 .project-actions button {justify-content:center;border:1px solid var(--ui-control);width:min(225px,90%);height:50px;font-size:17px}
-.project-actions > div:first-child button {background:var(--ui-accent);color:var(--ui-on-accent)}
 .project-actions form {max-width:95%;flex-wrap:wrap}
 .project-actions input {max-width:100%}
 .projects-list {overflow:visible;flex:none}
