@@ -115,8 +115,14 @@ def test_intent_block_is_checked_and_the_name_becomes_a_task_name():
             oneshot.intent_of(broken, ["webapp"])
 
 
+@pytest.mark.parametrize("family", ["none", "anthropic", "openai", "gemini", "deepseek", "qwen", "other"])
+def test_app_llm_is_accepted_in_proposals_and_on_the_card(family):
+    block = {"llm": {"value": family, "why": "AI 요약 설정"}}
+    assert oneshot.proposal(block) == block
+    assert oneshot.problems({**PROFILE, "llm": family}) == ([], [])
+
+
 def test_profile_block_refuses_fields_options_and_choices_outside_the_schema():
-    assert oneshot.proposal({"llm": {"value": "anthropic", "why": "AI 요약이 있다"}})["llm"]["value"] == "anthropic"
     refused = [{"colour": {"value": "red", "why": "-"}},
                {"llm": {"value": "mistral", "why": "-"}},
                {"backend": {"value": "node", "why": "-"}},          # the stack is S2's, not the card's
@@ -561,7 +567,8 @@ def test_a_pc_app_card_names_its_window_and_keeps_it_in_its_own_profile(world):
     shown = oneshot.view(oneshot.load(rid))
     assert shown["schema"]["window"]["options"] == list(oneshot_profile.WINDOWS)
     assert "responsive" not in shown["schema"] and "device" not in shown["schema"] and "toolchain" not in shown
-    assert shown["profile"]["window"] == "1280x800"   # the default, before any saved answer
+    assert shown["profile"]["window"] == "1920x1080"
+    assert oneshot.prefilled(["android", "desktop"])[0]["window"] == "1920x1080"
     # Built on this Windows PC, alone or among kinds: no other build host, even where another kind's card allows one.
     assert shown["schema"]["os_now"]["options"] == oneshot_profile.schema(["webapp", "desktop"])["os_now"]["options"] == ["windows"]
     assert "`os_now` 에 없는 선택지다: macos" in oneshot.profile(rid, oneshot.Profile(values={"os_now": "macos"}))["errors"]
@@ -577,6 +584,7 @@ def test_a_pc_app_card_names_its_window_and_keeps_it_in_its_own_profile(world):
     assert finished(world, rid)["committed"]
     saved = json.loads((oneshot.PROFILES / "desktop.json").read_text("utf-8"))
     assert saved["window"] == "1440x900" and "responsive" not in saved and "device" not in saved
+    assert oneshot.prefilled(["android", "desktop"])[0]["window"] == "1440x900"
 
 
 def test_an_intake_started_before_the_owner_picked_kinds_stops(world):

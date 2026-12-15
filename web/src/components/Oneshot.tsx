@@ -75,6 +75,9 @@ const LABEL: Record<string, string> = {
   ui_language: '화면 언어', docs_language: '문서 언어', responsive: '화면 크기', device: '기준 기기', window: 'PC 앱 창 크기', llm: 'LLM 사용',
   github_owner: 'GitHub 소유자',
 }
+const LLM_LABEL: Record<string, string> = {
+  none: '사용 안 함', anthropic: 'Claude', openai: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', qwen: 'Qwen', other: '기타',
+}
 const STEP: Record<string, string> = {
   recheck: '이름 다시 확인', folder: '폴더', files: '기본 파일', commit: '첫 커밋', register: '앱에 연결',
   remote: 'GitHub 저장소', origin: 'origin 연결', publish: 'main push', spec: '명세 작업 공간',
@@ -347,7 +350,7 @@ function Card({ run, busy, act, fault }: { run: OneshotRun; busy: boolean; act: 
                     <option key={o} value={o} disabled={!!field.enabled && !field.enabled.includes(o)}>
                       {key === 'device' && run.devices?.[o]
                         ? `${run.devices[o].label} — ${run.devices[o].width}×${run.devices[o].height}, ${run.devices[o].dpi} dpi`
-                        : o}{field.enabled && !field.enabled.includes(o) ? ' (아직 없음)' : ''}
+                        : key === 'llm' ? LLM_LABEL[o] ?? o : o}{field.enabled && !field.enabled.includes(o) ? ' (아직 없음)' : ''}
                     </option>
                   ))}
                 </select>
