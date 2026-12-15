@@ -55,19 +55,13 @@ def owned(rel: str, scope: list[str]) -> bool:
     return any(rel.startswith(p) if p.endswith("/") else rel == p for p in scope)
 
 
-def debt_of(root: Path, scope: list[str]) -> int:
-    """Lines over the caps, duplicated lines and block length over `BLOCK_MAX`,
-    summed over the code under `scope`. Splitting a giant file lowers it; moving
-    code around without shortening anything does not."""
+def score(row):
+    return row["structural"] + row["dup"] + max(0, row["block"] - BLOCK_MAX)
 
-    file = root / debt.RATCHET
-    ratchet = debt.load(file) if file.exists() else {**debt.CAPS, "exclude": []}
-    caps = {**ratchet, "files": {}}
-    total = 0
-    for rel, m in debt.measure(root, ratchet["exclude"]).items():
-        if owned(rel, scope):
-            total += max(0, m["lines"] - debt.limit(rel, caps)[0]) + m["dup"] + max(0, m["block"] - BLOCK_MAX)
-    return total
+
+def debt_of(root: Path, scope: list[str]) -> int:
+    """Reward structural improvements and targeted deduplication within scope."""
+    return sum(score(row) for row in debt.measured(root) if owned(row["path"], scope))
 
 
 # -- Freezing a step -------------------------------------------------------------
@@ -203,6 +197,7 @@ def prepare(repo: Path, scope: str, name: str, step: dict, role: dict, limits: d
         "commands": {"propose": host, "critic": host,
                      "evaluate": [sys.executable, str(HERE / "improvement_evaluate.py"), "--tasks", str(manifest)]},
         "controller_files": [str(spec), str(manifest), str(HERE / "refactor_profile.py"), str(HERE / "debt.py"),
+                             str(HERE / "debt_ast.py"),
                              *(str(repo / t) for t in step["tests"])],
     }
     path = folder / "experiment.json"

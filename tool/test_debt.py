@@ -1,6 +1,5 @@
 """The debt metrics and the ratchet the final gate runs."""
 
-import json
 import subprocess
 from pathlib import Path
 
@@ -67,57 +66,185 @@ def test_longest_block_is_a_body_not_its_container():
     assert debt.longest_block(["function f() {", "  a();", "  b();", "}"]) == 3
 
 
-def test_check_holds_entries_caps_and_new_reasons(tmp_path):
-    root = _repo(tmp_path, {"big.py": _lines(900, "x"), "small.py": "y = 2\n"})
-    assert debt.check(root) == ([], ""), "a repository without the ratchet passes"
-    ratchet = debt.init(root)
-    assert set(ratchet["files"]) == {"big.py"}
-    _commit_as_base(root)
-    assert debt.check(root, "main") == ([], "")
-
-    _write(root, {"big.py": _lines(901, "x"), "new.py": _lines(801, "z"), "test_new.py": _lines(1000, "t")})
-    problems, _ = debt.check(root, "main")
-    assert problems == ["big.py: 901줄 — 기준 900줄을 넘었다", "new.py: 801줄 — 기준 800줄을 넘었다"]
-
-    _write(root, {"new.py": "z = 3\n", "small.py": f"def s():\n{BODY}\n", "other.py": f"def o():\n{BODY}\n"})
-    problems, _ = debt.check(root, "main")
-    assert "small.py: 중복 8줄 — 기준 0줄을 넘었다" in problems, "a new copy fails both of its files"
-
-    _write(root, {"small.py": "y = 2\n", "other.py": "w = 4\n"})
-    file = root / debt.RATCHET
-    data = json.loads(file.read_text(encoding="utf-8"))
-    data["files"]["big.py"]["lines"] = 901
-    debt.write(file, data)
-    assert debt.check(root, "main")[0] == ["big.py: 기준을 올렸는데 새 reason 이 없다"]
-    data["files"]["big.py"]["reason"] = "the parser table is generated in place"
-    data["new_file_max_lines"] = 900
-    debt.write(file, data)
-    assert debt.check(root, "main")[0] == [f"{debt.RATCHET}: 상한이나 exclude 를 넓혔는데 새 최상위 reason 이 없다"]
-    data["reason"] = "agreed cap for this repository"
-    debt.write(file, data)
-    assert debt.check(root, "main") == ([], "")
-    assert debt.check(root, "gone")[1], "an unreadable base is said, not passed silently"
-
-    file.write_text('{"version": 1}', encoding="utf-8")
-    try:
-        debt.check(root)
-        raise AssertionError("a malformed ratchet must not pass")
-    except ValueError:
-        pass
+def branches(n):
+    return "def f(x):\n    if x: pass\n" + "    elif x: pass\n" * (n - 1)
 
 
-def test_tighten_only_lowers_and_drops_what_the_caps_cover(tmp_path):
-    root = _repo(tmp_path, {"big.py": _lines(1200, "x"), "mid.py": _lines(1000, "y"), "gone.py": _lines(900, "z")})
+def nested(n):
+    return "def g(x):\n" + "".join("    " * i + "if x:\n" for i in range(1, n + 1)) + "    " * (n + 1) + "pass\n"
+
+
+def test_size_and_duplicates_only_affect_scan(tmp_path):
+    root = _repo(tmp_path, {"a.py": "pass"})
+    assert debt.check(root) == ([], "")
     debt.init(root)
-    _write(root, {"big.py": _lines(1000, "x"), "mid.py": _lines(700, "y")})
-    (root / "gone.py").unlink()
-    assert debt.tighten(root) == [debt.RATCHET]
-    files = json.loads((root / debt.RATCHET).read_text(encoding="utf-8"))["files"]
-    assert {k: v["lines"] for k, v in files.items()} == {"big.py": 1000}
-    assert debt.tighten(root) == [debt.RATCHET], "a retried preparation still owns the lowered file"
     _commit_as_base(root)
-    _write(root, {"big.py": _lines(1100, "x")})
-    assert debt.tighten(root) == [], "growth never raises an entry"
+    _write(root, {"a.py": _lines(901, "x"), "test_b.py": _lines(1600, "y") + branches(40),
+                  "c.py": f"def c():\n{BODY}\n", "d.py": f"def d():\n{BODY}\n"})
+    assert debt.check(root, "main") == ([], "")
+    rows = {r["path"]: r for r in debt.scan(root)}
+    assert rows["c.py"]["dup"] == rows["d.py"]["dup"] == 8
+    assert rows["test_b.py"]["max_cc"] == 0
+
+
+def test_functions_and_elif_are_independent(tmp_path):
+    root = _repo(tmp_path, {"a.py": branches(19) + nested(5)})
+    assert not debt.init(root)["complexity"]
+    _commit_as_base(root)
+    _write(root, {"a.py": branches(20) + nested(6)})
+    assert debt.check(root)[0] == ["a.py::f: cc 21 > 20", "a.py::g: nesting 6 > 5"]
+    source = "class C:\n    async def outer(self):\n        if self:\n            def inner():\n"
+    metrics = debt.debt_ast.analyze({"a.py": source + "                if x and y or z: pass\n" * 7})
+    assert metrics["complexity"] == {"a.py::C.outer": {"cc": 2, "nesting": 1},
+                                     "a.py::C.outer.inner": {"cc": 22, "nesting": 1}}
+
+
+def test_tighten_only_lowers_frozen_functions(tmp_path):
+    root = _repo(tmp_path, {"a.py": branches(23) + nested(6), "gone.py": branches(22)})
+    debt.init(root)
+    _commit_as_base(root)
+    assert not debt.check(root)[0]
+    _write(root, {"a.py": branches(24) + nested(7)})
+    assert debt.tighten(root) == []
+    assert debt.check(root)[0] == ["a.py::f: cc 25 > 24", "a.py::g: nesting 7 > 6"]
+    _write(root, {"a.py": branches(20) + nested(5)})
+    (root / "gone.py").unlink()
+    assert debt.tighten(root) == debt.tighten(root) == [debt.RATCHET]
+    assert debt.load(root / debt.RATCHET)["complexity"] == {"a.py::f": {"cc": 21}}
+    assert not debt.check(root)[0]
+
+
+def function(cc, depth):
+    return nested(depth) + "    if x: pass\n" * (cc - depth - 1)
+
+
+@pytest.mark.parametrize("initial, frozen, allowed, failures", [
+    ((25, 2), {"cc": 25}, (22, 5), [(22, 6, "nesting 6 > 5"), (26, 5, "cc 26 > 25")]),
+    ((7, 6), {"nesting": 6}, (20, 6), [(21, 6, "cc 21 > 20"), (20, 7, "nesting 7 > 6")]),
+])
+def test_only_the_exceeded_axis_is_frozen(tmp_path, initial, frozen, allowed, failures):
+    root = _repo(tmp_path, {"a.py": function(*initial)})
+    assert debt.init(root)["complexity"] == {"a.py::g": frozen}
+    _commit_as_base(root)
+    _write(root, {"a.py": function(*allowed)})
+    assert not debt.check(root, "main")[0]
+    for cc, depth, error in failures:
+        _write(root, {"a.py": function(cc, depth)})
+        assert debt.check(root, "main")[0] == [f"a.py::g: {error}"]
+
+
+def test_tighten_drops_each_resolved_axis_without_adding_another(tmp_path):
+    root = _repo(tmp_path, {"a.py": function(25, 7), "b.py": function(25, 7)})
+    debt.init(root)
+    _commit_as_base(root)
+    _write(root, {"a.py": function(22, 5), "b.py": function(20, 6)})
+    debt.tighten(root)
+    assert debt.load(root / debt.RATCHET)["complexity"] == {"a.py::g": {"cc": 22}, "b.py::g": {"nesting": 6}}
+    _write(root, {"a.py": function(20, 6), "b.py": function(20, 5)})
+    debt.tighten(root)
+    assert debt.load(root / debt.RATCHET)["complexity"] == {}
+    assert debt.check(root)[0] == ["a.py::g: nesting 6 > 5"]
+
+
+def test_script_directory_does_not_shadow_installed_package():
+    metrics = debt.debt_ast.analyze({
+        "laya/train.py": "def train():\n    from laya.train import TrainConfig\n    import laya.train",
+        "laya/a.py": "import b",
+        "laya/b.py": "from a import f",
+        "tool/main/__init__.py": "",
+        "tool/main/a.py": "import tool.main.b",
+        "tool/main/b.py": "from main import a",
+        "tool/guard.py": "if __name__ == '__main__':\n    import guard",
+    })
+    assert metrics["deferred_imports"] == {}
+    assert metrics["cycles"] == {"laya/a.py": ["laya/b.py"], "laya/b.py": ["laya/a.py"],
+                                 "tool/main/a.py": ["tool/main/b.py"], "tool/main/b.py": ["tool/main/a.py"],
+                                 "tool/guard.py": ["tool/guard.py"]}
+
+
+@pytest.mark.parametrize("length", [2, 3])
+def test_cycles_and_scc_growth(tmp_path, length):
+    root = _repo(tmp_path, {"pkg/__init__.py": "", "pkg/a.py": "from . import b", "pkg/b.py": "pass"})
+    debt.init(root)
+    _commit_as_base(root)
+    _write(root, {"pkg/b.py": "import pkg.a" if length == 2 else "from pkg.c import f",
+                  "pkg/c.py": "def f():\n    from .a import x"})
+    assert sum("순환" in p for p in debt.check(root)[0]) == length
+
+
+def test_frozen_edges_and_local_imports(tmp_path):
+    root = _repo(tmp_path, {"tool/main/a.py": "from . import b", "tool/main/b.py": "def f():\n    from . import a"})
+    baseline = debt.init(root)
+    _commit_as_base(root)
+    assert not debt.check(root)[0]
+    _write(root, {"tool/main/b.py": "def f():\n    from . import a\n    import main.a\n    from main import c",
+                  "tool/main/c.py": "import main.a"})
+    problems = debt.check(root)[0]
+    assert sum("순환" in p for p in problems) == 2
+    assert sum("지연" in p for p in problems) == 2
+    assert debt.tighten(root) == []
+    assert debt.load(root / debt.RATCHET) == baseline
+    _write(root, {"tool/main/b.py": "import os"})
+    debt.tighten(root)
+    data = debt.load(root / debt.RATCHET)
+    assert not data["cycles"] and not data["deferred_imports"]
+
+
+def test_no_structural_reason_bypass(tmp_path):
+    root = _repo(tmp_path, {"a.py": branches(21)})
+    data = debt.init(root)
+    _commit_as_base(root)
+    data["reason"] = "new reason"
+    data["limits"] = {"max_cc": 21, "max_nesting": 6}
+    data["complexity"]["a.py::f"].update(cc=23, nesting=2)
+    data["complexity"]["x"] = {"cc": 22}
+    data["cycles"]["a.py"] = ["b.py"]
+    data["deferred_imports"]["x"] = 1
+    data["exclude"] = ["*.py"]
+    debt.write(root / debt.RATCHET, data)
+    errors = "\n".join(debt.check(root, "main")[0])
+    for term in ("max_cc", "max_nesting", "cc 23", "nesting 2", "x:", "순환", "지연", "exclude"):
+        assert term in errors
+    (root / debt.RATCHET).unlink()
+    assert debt.check(root, "main")[0]
+    debt.write(root / debt.RATCHET, {"version": 1, **debt.CAPS, "files": {}})
+    assert debt.check(root, "main")[0]
+
+
+def test_v1_remains_artifact_only_until_migration(tmp_path):
+    root = _repo(tmp_path, {"a.py": branches(24), "tests/a.snap": "abc"})
+    debt.write(root / debt.RATCHET, {"version": 1, **debt.CAPS, "files": {"a.py": {"lines": 1, "dup": 0}},
+                                     "test_artifacts": {"tests/a.snap": {"bytes": 3, "lines": 1}}})
+    _commit_as_base(root)
+    assert not debt.check(root)[0] and "migrate" in debt.check(root)[1]
+    _write(root, {"tests/a.snap": "abcd"})
+    assert debt.tighten(root) == []
+    assert "bytes" in debt.check(root)[0][0]
+    assert debt.init(root, migrate=True)["complexity"]["a.py::f"]["cc"] == 25
+    assert "bytes" in debt.check(root)[0][0]
+    with pytest.raises(ValueError):
+        debt.init(root, migrate=True)
+
+
+def test_migration_cannot_freeze_a_violation_added_in_the_same_change(tmp_path):
+    root = _repo(tmp_path, {"a.py": branches(21)})
+    debt.write(root / debt.RATCHET, {"version": 1, **debt.CAPS, "files": {}})
+    _commit_as_base(root)
+    _write(root, {"a.py": branches(22), "b.py": branches(23)})
+    debt.init(root, migrate=True)
+    errors, _ = debt.check(root, "main")
+    assert len(errors) == 2
+    assert "a.py::f: cc 23 > 22" in errors and "b.py::f" in errors[1]
+
+
+def test_scan_prioritizes_structural_debt_and_handles_invalid_python(tmp_path):
+    root = _repo(tmp_path, {"flat.py": _lines(2000, "x"), "a.py": branches(20)})
+    debt.init(root)
+    worst = debt.scan(root)[0]
+    assert worst["path"] == "a.py" and worst["high_cc_count"] == 1
+    _write(root, {"a.py": "def broken("})
+    with pytest.raises(ValueError, match="a.py"):
+        debt.check(root)
 
 
 def test_final_gate_runs_the_ratchet_and_keeps_shell_out_of_the_base(tmp_path, monkeypatch):
@@ -128,8 +255,9 @@ def test_final_gate_runs_the_ratchet_and_keeps_shell_out_of_the_base(tmp_path, m
     root = _repo(tmp_path, {"a.py": "a = 1\n"})
     assert subprocess.run(cmd, shell=True, cwd=root, capture_output=True).returncode == 0
     debt.init(root)
-    _write(root, {"a.py": _lines(801, "a")})
-    done = subprocess.run(debt.command(), shell=True, cwd=root, capture_output=True, text=True, encoding="utf-8")
+    _write(root, {"a.py": branches(20)})
+    done = subprocess.run(debt.command(), shell=True, cwd=root, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
     assert done.returncode == 1 and "래칫 실패" in done.stdout
 
 

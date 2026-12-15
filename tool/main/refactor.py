@@ -105,14 +105,11 @@ def hotspots(repo: Path, top: int | None = None) -> list[dict]:
     """Scanned files with debt by `refactor_profile`'s measure, worst first.
     Test files are left out: they are what freezes behaviour."""
 
-    file = repo / debt.RATCHET
-    caps = {**(debt.load(file) if file.exists() else debt.CAPS), "files": {}}
     rows = []
     for r in debt.scan(repo):
-        cap = debt.limit(r["path"], caps)[0]
-        owed = max(0, r["lines"] - cap) + r["dup"] + max(0, r["block"] - refactor_profile.BLOCK_MAX)
+        owed = refactor_profile.score(r)
         if owed and not debt.TEST.search(r["path"]):
-            rows.append({**r, "cap": cap, "debt": owed})
+            rows.append({**r, "debt": owed})
     return rows[:top] if top else rows
 
 

@@ -4,7 +4,7 @@ The first mode end to end: scan, pick L0–L1 steps, run the profile, open PRs.
 
 ## Work
 
-- `tool/main/refactor.py` (main layer, under the 800-line cap; routes in
+- `tool/main/refactor.py` (main layer, routes in
   `refactor_api.py`): `POST
   /api/refactors` with mode, scope (`project` or `hub`) and limits;
   `GET /api/refactors/{id}`; cancel and resume like `/api/plans`.
@@ -51,7 +51,6 @@ PRs; restart does not republish.
   Unknown usage stops the run. A server restart stops a running run with
   `restart`, and 재개 continues from the recorded phase without reopening a
   PR that exists.
-- The ratchet holds a raised `web/src/App.tsx` entry for the tab's two lines.
   Splitting that file is work for a refactor run, not for this feature.
 
 Tests: `tool/test_refactor.py` drives a full cleanup with a fake host, fake
