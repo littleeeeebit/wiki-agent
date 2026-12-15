@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, Response
 
-from common import worktree_home
+from common import worktree_home as worktree_home
 from . import refactor, ui_actions, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine
 from .query import current_repo
 

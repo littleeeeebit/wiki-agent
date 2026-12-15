@@ -546,7 +546,7 @@ def test_a_conversation_focus_searches_the_web_on_both_hosts(tree, cid, tmp_path
     def focus(model):
         with patch.object(query, "current_repo", return_value=tree), patch.dict(query._sessions, clear=True), \
              patch.object(query, "config", return_value={"model": model, "effort": ""}), \
-             patch.object(query.chat_attachments, "RAW", tmp_path), patch.object(query, "recall", return_value=[]):
+             patch.object(query.chat_attachments.app_paths, "RAW", tmp_path / "raw"), patch.object(query, "recall", return_value=[]):
             return query.session(cid)
 
     claude = focus("")

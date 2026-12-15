@@ -880,7 +880,7 @@ def test_a_grant_that_cannot_be_cleared_never_keeps_the_tree_and_opens_nothing_o
         oneshot_build.admitted(Path(tree), turn)   # never refused to itself
         begin.call_args[0][3]()   # the turn ends, and clearing its grant fails: the tree still goes
         assert tree not in work._busy and live()   # until its end clears its mark, no other turn starts there
-        order = MagicMock()
+        order = work.Order(path=tree, text="Next turn")
         with patch.dict(work._runs, {tree: turn}):   # as `work.begin` registers it
             with pytest.raises(HTTPException) as refused:   # still ending: known in memory, nothing read
                 work.begin(Path(tree), MagicMock(), "다른 일", lambda: None, work.Run(MagicMock()))

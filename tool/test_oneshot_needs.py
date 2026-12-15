@@ -550,7 +550,7 @@ def test_a_build_session_carries_each_given_secret_and_starts_again_when_it_chan
 
         def __init__(self, path, env=None, bypass=False, **k):
             made.append(env)
-            self.bypass, self.closed = bypass, False
+            self.bypass, self.closed, self.read_roots = bypass, False, k["read_roots"]
 
         def reconfigure(self, model, effort):
             pass

@@ -347,7 +347,7 @@ def test_an_instruction_queued_while_the_review_held_the_tree_goes_once_after_it
         with patch.object(oneshot, "ask", ask), patch.object(oneshot_build, "send", build), \
              patch.object(oneshot_spec, "handoff", lambda *a: handed.append(a)), \
              patch.object(work, "session", lambda *a: SimpleNamespace(id="c", parent_id=None)), \
-             patch.object(work, "begin", lambda path, chat, text, release, run: (begun.append(text), release())):
+             patch.object(work, "begin", lambda path, chat, text, release, run, *, uploads=None: (begun.append(text), release())):
             oneshot_review.review("budget")
         if kind == "approve":   # the split holds the tree next and sends the instruction when it lets go
             assert handed == [("budget", "split")] and not begun and work._queued[str(tree)].text == "다음 지시"
@@ -369,7 +369,7 @@ def test_a_review_that_fails_still_lets_the_tree_go_and_sends_the_queued_instruc
     try:
         with patch.object(oneshot_review, "verdict", fails), \
              patch.object(work, "session", lambda *a: SimpleNamespace(id="c", parent_id=None)), \
-             patch.object(work, "begin", lambda path, chat, text, release, run: (begun.append(text), release())), \
+             patch.object(work, "begin", lambda path, chat, text, release, run, *, uploads=None: (begun.append(text), release())), \
              pytest.raises(subprocess.TimeoutExpired):
             oneshot_review.review("budget")
         assert begun == ["다음 지시"] and str(tree) not in work._busy

@@ -1,6 +1,6 @@
-## Asking the person (Codex in wiki-agent)
+## Asking the person (wiki-agent)
 
-`request_user_input` is turned off in this session. You ask the person with a
+Native question tools are unavailable in this session. You ask the person with a
 `choices` block, and the screen draws it as option buttons. A question in
 prose has no buttons, so never ask in prose.
 
