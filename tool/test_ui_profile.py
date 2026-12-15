@@ -226,6 +226,26 @@ def test_live_setup_runs_once_before_framing(monkeypatch, tmp_path, failure):
     assert entry["state"] == ("failed" if failure else "ready")
 
 
+def test_cancelled_live_setup_skips_browser_start(monkeypatch):
+    stop = threading.Event()
+    stop.set()
+    run = Mock()
+    monkeypatch.setattr(ui_live.ui_browser, "run", run)
+    ui_live._setup("origin", "init()", stop)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, OSError])
+def test_offline_effort_lookup_keeps_saved_role(monkeypatch, failure):
+    monkeypatch.setattr(ui_sessions.channels, "efforts_of", Mock(side_effect=failure("offline")))
+    assert ui_sessions.refine_effort({"model": "codex:custom", "effort": "high"}) == "high"
+
+
+def test_unsupported_medium_keeps_supported_base_for_multiple_screens(monkeypatch):
+    monkeypatch.setattr(ui_sessions.channels, "efforts_of", lambda model: {"", "minimal", "high"})
+    assert ui_sessions.refine_effort({"model": "codex:custom", "effort": "high"}, multi_screen=True) == "high"
+
+
 def test_effort_falls_back_to_supported_model_level(monkeypatch):
     monkeypatch.setattr(ui_sessions.channels, "efforts_of", lambda model: {"medium", "high"})
     assert ui_sessions.refine_effort({"model": "codex:custom", "effort": "high"}) == "medium"

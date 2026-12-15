@@ -34,11 +34,17 @@ def refine_effort(role: dict, *, deep: bool = False, multi_screen: bool = False,
         target = "medium" if take or multi_screen else "low"
     else:
         target = "low" if not base and not take and not multi_screen else base
-    supported = channels.efforts_of(model)
+    try:
+        supported = channels.efforts_of(model)
+    except Exception:  # The saved role was validated before the model catalogue went offline.
+        return base
     if target in supported:
         return target
-    return next((e for e in ("minimal", "low", "medium", "high", "xhigh", "max") if e in supported),
-                base if base in supported else "")
+    if target == "medium":
+        choices = (base, "low", "high", "minimal", "xhigh", "max")
+    else:
+        choices = ("minimal", "low", "medium", "high", "xhigh", "max", base)
+    return next((effort for effort in choices if effort in supported), "")
 
 
 def _expire():

@@ -226,6 +226,9 @@ def answering(url: str) -> bool:
 
 
 def _setup(origin, script, stop):
+    if stop.is_set():
+        return
+
     from playwright.sync_api import Error
 
     def initialize(browser):
