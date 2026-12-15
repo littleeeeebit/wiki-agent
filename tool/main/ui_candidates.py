@@ -97,7 +97,11 @@ def views(item: dict, screens: list[dict]) -> dict:
 
 
 def seen(screens: list[dict]) -> tuple[Path, ...]:
-    return tuple(Path(s["shots"][str(width)]) for s in screens for width in ui_improve.SEEN)
+    images = tuple(Path(s["shots"][str(width)]) for s in screens
+                   for width in (ui_improve.SEEN[:1] if s.get("size") else ui_improve.SEEN))
+    if len(images) > ui_improve.MAX_IMAGES:
+        return tuple(Path(s["shots"][str(ui_improve.SEEN[0])]) for s in screens)
+    return images
 
 
 def numbered(screens: list[dict]) -> str:
@@ -119,6 +123,10 @@ def where(screens: list[dict], *, selected: bool = False) -> str:
     names = ", ".join(f"`{s['name']}` at `{s['path']}`" for s in screens)
     if selected:
         return f"the screen {names}" if len(screens) == 1 else f"the screens {names}, changed together"
+    if any(s.get("size") for s in screens) or len(screens) * len(ui_improve.SEEN) > ui_improve.MAX_IMAGES:
+        single = sum(1 if s.get("size") else len(ui_improve.SEEN) for s in screens) > ui_improve.MAX_IMAGES
+        return f"the screens {names}, attached in order " + (
+            "at desktop or fixed window size" if single else "at desktop and phone widths or once per fixed window")
     return ((f"the screen {names}, attached as it is now at " if len(screens) == 1 else
              f"the screens {names}, changed together, each attached as it is now at ")
             + " and ".join(f"{w}px" for w in ui_improve.SEEN))
@@ -275,7 +283,7 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
                      + f" at {p['width']}px, {round(p['x'] * 100)}% across and "
                      f"{round(p['y'] * 100)}% down: {p['note'] or '(no note; see the request)'}"
                      for n, p in enumerate(request["pins"], 1))
-    text = (f"Revise candidate {item['id']} of {where(screens)}. This worktree holds it as it stands; the before "
+    text = (f"Revise candidate {item['id']} of {where(screens, selected=True)}. This worktree holds it as it stands; the before "
             "picture is the screen before any candidate.\n\n"
             f"What it keeps: {c['identity']}\n\n{aim(item)}\n\nIts last summary: {item.get('summary', '')}\n\n"
             "The person's request:\n\n" + (request["text"] or ("(only the part below)" if request.get("take")
@@ -503,9 +511,10 @@ def legacy_built(w: ui_improve.Worker, run: dict) -> dict:
                 task = revise_text(run, screens, item, at)
                 if item["request"]["pins"] and not item["request"].get("drawn"):
                     run, item = put(w, run, item, request={**item["request"], "drawn": drawn(w, screens, item, folder)})
-                images = tuple(map(Path, [*(item["request"].get("drawn") or (
-                    v["shots"][str(s)] for v in views(item, screens).values() for s in ui_improve.SEEN)),
-                    *(item["request"].get("take") or {}).get("shots", [])]))   # the other candidate's, last
+                by_name = views(item, screens)
+                current = [{**by_name[s["name"]], "size": s.get("size")} for s in screens if s["name"] in by_name]
+                images, manifest = ui_refine.revision_images(item["request"], seen(current))
+                task = manifest + task
             else:
                 task, images = build_text(run, screens, item, at, earlier := before(run, item)), shown(
                     screens, item, earlier)

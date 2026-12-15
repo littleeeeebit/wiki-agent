@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from common import errorlog
 
-from . import oneshot_look, refactor, ui_mocks
+from . import oneshot_look, refactor, ui_mocks, ui_page_audit
 
 DRAWN = {"image": "그림", "stylesheet": "스타일", "script": "스크립트", "font": "글꼴"}   # what a page needs to look right
 
@@ -267,6 +267,10 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
         raise failed(str(outcome))
 
 
+class CaptureRecord(dict):
+    """Transient evidence stays outside the serialized kept keys."""
+
+
 @contextlib.contextmanager
 def captured(browser, url: str, route: dict, width: int, picture: Path | None, reach=None, *, halt=None):
     """One page at one width as launched, after its `ready` script: its picture, its kept record, its uncaught
@@ -281,7 +285,9 @@ def captured(browser, url: str, route: dict, width: int, picture: Path | None, r
     width, height = viewport(route, width)
     page = browser.new_page(viewport={"width": width, "height": height})
     try:
-        pending, failures = _watch(page, url, errors, ui_mocks.install(page, url, route.get("mocks", ())))
+        trace = []
+        api = ui_mocks.install(page, url, route.get("mocks", ()), trace=trace)
+        pending, failures = _watch(page, url, errors, api)
 
         def load() -> None:
             start = len(errors)
@@ -299,7 +305,10 @@ def captured(browser, url: str, route: dict, width: int, picture: Path | None, r
         load()
         if picture is not None:
             page.screenshot(path=str(picture), full_page=not route.get("size"))   # a host's window does not scroll
-        kept = page.evaluate(KEPT)
+        kept = CaptureRecord(page.evaluate(KEPT))
+        if picture is not None:
+            kept.audit = ui_page_audit.audit_page(page, route, width)
+            kept.empty_mocks = trace.copy()
         wide = page.evaluate("document.documentElement.scrollWidth") > width
         yield kept, errors, wide
         if seen and picture is not None:
