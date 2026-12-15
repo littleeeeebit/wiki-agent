@@ -587,11 +587,29 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .plan-body {flex:1;display:grid;grid-template-columns:1.55fr 1fr;overflow:auto}
 .plan-body :is(h2,h3) {display:flex;align-items:center;gap:12px}
 .plan-body svg {color:var(--primary)}
-.plan-body > * {padding:clamp(20px,3cqw,52px);min-width:0}
+.plan-writing {display:flex;flex-direction:column;gap:24px;padding:32px clamp(24px,3vw,48px);min-width:0}
+.plan-heading {display:flex;align-items:center;justify-content:space-between;min-height:70px;padding-bottom:24px;border-bottom:1px solid var(--ui-border)}
+.plan-heading h2 {font-size:32px;font-weight:700;letter-spacing:-.048em}
+.plan-heading h2 svg {width:33px;height:33px}
+.plan-heading button {display:none}
+.plan-body aside {padding:32px clamp(22px,2.4vw,40px);min-width:0}
+.plan-body h3 {min-height:70px;padding-bottom:24px;font-size:22px;font-weight:650}
 .plan-body aside,.plan-page footer,.refactor-models,.diagnosis-card {background:var(--ui-bg)}
-.plan-body summary,.plan-body h3 {font-size:18px;font-weight:600;padding-block:14px;border-bottom:1px solid var(--ui-border);margin-bottom:18px}
+.plan-body details {border-top:1px solid var(--ui-border);padding:10px 0 15px}
+.plan-body summary {display:grid;grid-template-columns:24px minmax(0,1fr) 22px;align-items:center;gap:11px;padding:14px 0;cursor:pointer;font-size:18px}
+.plan-body summary::-webkit-details-marker {display:none}
+.plan-body summary svg:last-of-type {width:19px;color:var(--ui-muted)}
+.plan-body details[open] summary svg:last-of-type {transform:rotate(180deg)}
+.plan-body details[open] .plan-preview {display:none}
+.plan-preview {display:grid;grid-column:2/-1;font-size:16px;color:var(--ui-muted);gap:14px;padding-top:8px}
+.plan-preview b {color:var(--ui-ink);font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plan-roles > span {display:grid;grid-template-columns:65px minmax(0,1fr) auto;gap:10px}
+.plan-limits {grid-template-columns:1fr 1fr 1.35fr;font-size:14px}
+.plan-limits > span {min-width:0}
+.plan-limits b {display:block;font-size:23px}
+.plan-stages input {width:62px;text-align:center;appearance:textfield}
 .plan-body label {min-width:0}
-.plan-body .font-heading {font-size:14px;color:var(--ui-ink)}
+.plan-body .font-heading,.plan-stages {font-size:16px;color:var(--ui-ink)}
 .plan-body :is(input,textarea),.plan-page button,.diagnosis button,.refactor-setup button {min-height:44px;font-size:15px;padding:10px}
 .plan-body textarea {min-height:116px}
 .plan-body label:nth-child(3) textarea {min-height:28vh}
@@ -634,13 +652,24 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .diagnosis-art {width:100%;aspect-ratio:800/248;background:url('./assets/station/lake.svg') center/cover;border-radius:12px}
 @container (max-width:900px) {
   .plan-body,.refactor-setup,.diagnosis {display:block}
-  .plan-body > * {padding:16px}
-  .plan-body > div > label textarea {min-height:80px}
-  .plan-body > div > label:nth-child(3) textarea {min-height:100px}
-  .plan-body aside h3 {font-size:15px;padding:8px 0;margin-bottom:8px}
-  .plan-body summary {font-size:15px;padding-block:10px}
+  .plan-writing {padding:18px 16px;gap:16px}
+  .plan-heading {min-height:44px;padding-bottom:12px}
+  .plan-heading h2 {font-size:26px}
+  .plan-heading button {display:grid;place-items:center}
+  .plan-body > div > label textarea {min-height:80px;height:80px}
+  .plan-body > div > label:nth-child(3) textarea {min-height:100px;height:100px}
+  .plan-body .font-heading,.plan-stages {font-size:14px}
+  .plan-body aside {padding:0 16px 12px}
+  .plan-body aside h3,.plan-page footer > :not(:last-child) {display:none}
+  .plan-body details {padding:0}
+  .plan-body summary {font-size:16px;padding-block:12px;row-gap:2px}
+  .plan-preview {grid-column:2/3;gap:8px;font-size:13px;padding:0}
+  .plan-roles > span {grid-template-columns:1fr auto}
+  .plan-roles > span > span:first-child,.plan-roles > span:not(:first-child) {display:none}
+  .plan-limits b {font-size:15px}
   .plan-body details > div > div {flex-wrap:wrap}
-  .plan-page footer {gap:6px;padding:10px}
+  .plan-page footer {padding:12px 16px}
+  .plan-page footer button:last-child {width:100%}
   .project-actions p {display:none}
   .refactor-models {margin-top:16px}
   .diagnosis ol {display:flex;justify-content:space-between;margin:16px 0}

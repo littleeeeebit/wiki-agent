@@ -112,6 +112,10 @@ def fixture(path, method):
 
 def prepare_plan(page, form):
     """A filled plan becomes submittable only after all three roles have models."""
+    for label in ("역할별 모델", "사용 한도"):
+        closed = form.locator(f'details:not([open]) > summary[aria-label="{label}"]')
+        if closed.count():
+            closed.click()
     for field in form.get_by_role("spinbutton").all():
         field.fill("3")
     start = form.get_by_role("button", name="계획 시작 ▸")
