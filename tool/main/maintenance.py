@@ -7,17 +7,13 @@ import json
 import threading
 from pathlib import Path
 
-import corpus
 import debt
 from common import errorlog
 from common import indexes as receipts
-import lint
-import repo_graph
-import repo_lint
 
 from agent import deepseek
 
-from . import architecture, prerequisite_review, query, runtime, specs, work
+from . import architecture, prerequisite_review, query, repo_tools, runtime, specs, work
 
 
 def git(path: Path, *args: str) -> str:
@@ -110,7 +106,7 @@ def repaired(path: Path, spec: dict) -> str:
 
 def outputs(path: Path, repo: Path | None = None) -> dict:
     names = changes(path)
-    if (repo or path).resolve() != query.ROOT.resolve():
+    if not repo_tools.is_hub(repo or path):
         names |= {name for name in (".wiki/corpus.json", ".wiki/graph.json") if (path / name).exists()}
     return {"files": {name: outputs_hash(path / name) for name in sorted(names)},
             "working": hashlib.sha256(git(path, "diff", "HEAD", "--binary").encode("utf-8")).hexdigest(),
@@ -118,7 +114,7 @@ def outputs(path: Path, repo: Path | None = None) -> dict:
 
 
 def comparable(saved: dict | None, repo: Path) -> dict | None:
-    if saved and repo.resolve() == query.ROOT.resolve():
+    if saved and repo_tools.is_hub(repo):
         saved = {**saved, "files": {name: value for name, value in saved["files"].items()
                                      if name not in (".wiki/corpus.json", ".wiki/graph.json")}}
     return saved
@@ -155,26 +151,26 @@ def set_aside(path: Path, spec: dict) -> bool:
 
 
 def findings(repo: Path, path: Path) -> list[tuple[str, str]]:
-    if repo.resolve() == query.ROOT.resolve():
+    if repo_tools.is_hub(repo):
         # Machine wiring belongs to the original checkout, not a linked PR tree.
-        return [f for f in lint.check(path, adapters=repo / "adapters")[2] if f[0] != "모순(슬롯)"]
-    return repo_lint.check(path, wiring=False)
+        return [f for f in repo_tools.hub_lint(repo, path, wiring=False) if f[0] != "모순(슬롯)"]
+    return repo_tools.repo_lint(path, wiring=False)
 
 
 def indexes(path: Path, repo: Path | None = None) -> list[str]:
     """The wiki indexes preparation publishes from `path`, a checkout of `repo`, rebuilt. A target
     repository commits them (forced: its `.wiki/` ignores them); the hub keeps them out of version
     control (`test_distribution`), so its merge preparation leaves them alone."""
-    if (repo or path).resolve() == query.ROOT.resolve():
+    if repo_tools.is_hub(repo or path):
         return []
-    published =set(git(path, "ls-files", "--cached", "-z").split("\0")) | changes(path)
-    docs = [doc for doc in corpus.collect(path, corpus.DEFAULT_ROOTS) if doc["path"] in published]
+    published = set(git(path, "ls-files", "--cached", "-z").split("\0")) | changes(path)
+    docs = [doc for doc in repo_tools.collect(path) if doc["path"] in published]
     if not docs and not (path / ".wiki/corpus.json").exists():
         return []
     target = path / ".wiki/corpus.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     architecture.write_changed(target, json.dumps({"docs": docs}, ensure_ascii=False))
-    repo_graph.write(path)
+    repo_tools.write_graph(path)
     return [".wiki/corpus.json", ".wiki/graph.json"]
 
 
@@ -226,14 +222,7 @@ def repair(path: Path, spec: dict, problems: list[tuple[str, str]]) -> None:
             work.feed.put({"kind": "work-record", "path": str(path)})
 
 
-def prepare(repo: Path, path: Path, spec: dict, head: str, base: str) -> str:
-    """Return the prepared head; persist a receipt before pushing for safe retry.
-
-    The caller reserves this checkout. Only documents and known generated files
-    can enter the maintenance commit; pre-existing edits are never included.
-    """
-    receipt = spec.get("maintenance") or {}
-    identity = {"rev": spec["rev"], "base": base, "pr": spec["pr"]["number"]}
+def preparation_state(repo: Path, path: Path, spec: dict, head: str, receipt: dict, identity: dict):
     local = git(path, "rev-parse", "HEAD")
     resumable = all(receipt.get(k) == v for k, v in identity.items()) and head in (
         receipt.get("source_head"), receipt.get("head"))
@@ -247,6 +236,69 @@ def prepare(repo: Path, path: Path, spec: dict, head: str, base: str) -> str:
     branch = git(path, "branch", "--show-current")
     if branch and branch != specs.branch_of(spec):
         raise ValueError("작업 폴더가 PR 브랜치에 있지 않다")
+    return local, resumable, flagged
+
+
+def refresh_documents(repo: Path, path: Path, spec: dict, base: str) -> list[str]:
+    specs.merge_progress(spec["repo"], spec["id"], "위키 색인·부채 기준선 새로 고치는 중")
+    ratcheted = repo_tools.debt_tighten(repo, path)   # only lowers: what this PR shrank stays shrunk
+    generated = indexes(path, repo) + ratcheted
+    specs.merge_progress(spec["repo"], spec["id"], "위키 lint 확인 중")
+    problems = findings(repo, path)
+    if problems:
+        specs.merge_progress(spec["repo"], spec["id"], "위키 lint 수정 중")
+        repair(path, spec, problems)
+        specs.merge_progress(spec["repo"], spec["id"], "수정한 위키 lint·색인 다시 확인 중")
+        generated = indexes(path, repo) + ratcheted
+        remaining = findings(repo, path)
+        if remaining:
+            raise ValueError("위키 lint 수정이 끝나지 않았다 — " + json.dumps(remaining, ensure_ascii=False))
+    chosen = architecture.settings()
+    if (path / ".omm").is_dir() and not chosen["omm_model"]:
+        specs.merge_progress(spec["repo"], spec["id"], "구조 문서 새로 고침 모델을 고르지 않아 건너뛴다 — 설정에서 고른다")
+    elif (path / ".omm").is_dir():
+        specs.merge_progress(spec["repo"], spec["id"], "구조 문서 새로 고침 — PR 이 바꾼 부분 분석 중")
+        try:
+            if not architecture.changed(path, git(path, "merge-base", "HEAD", f"origin/{base}"),
+                                        model=chosen["omm_model"], effort=chosen["omm_effort"], halt=runtime.stopping):
+                specs.merge_progress(spec["repo"], spec["id"], "구조 문서 새로 고침 — 바뀔 것이 없다")
+        except architecture.Invalid as exc:
+            # A model that cannot honour the contract leaves the reviewed
+            # documents as they are; it never holds the merge hostage.
+            errorlog.record("architecture-refresh", exc, repo=spec["repo"], spec=spec["id"])
+            specs.merge_progress(spec["repo"], spec["id"], f".omm 구조 문서는 그대로 둔다 — {exc}"[:300])
+    return generated
+
+
+def commit_documents(path: Path, spec: dict, head: str, generated: list[str]):
+    if runtime.stopping.is_set():
+        raise ValueError("서버 종료로 머지 준비가 중단됐다")
+    if git(path, "rev-parse", "HEAD") != head:
+        raise ValueError("위키 수정 중 커밋이 바뀌었다 — 새 리뷰가 필요하다")
+    changed = changes(path)
+    unexpected = [name for name in changed if name not in generated and not maintained(name)]
+    if unexpected:
+        raise ValueError("위키 수정이 코드까지 변경했다 — 머지 중단: " + ", ".join(sorted(unexpected)))
+    if changed:
+        git(path, "--literal-pathspecs", "add", "--", *sorted(changed))
+    if generated:
+        git(path, "--literal-pathspecs", "add", "-f", "--", *generated)
+    if git(path, "diff", "--cached", "--name-only"):
+        specs.merge_progress(spec["repo"], spec["id"], "위키·색인·구조 문서 커밋 중")
+        git(path, "commit", "-m", "Refresh wiki and architecture before merge")
+    prepared = git(path, "rev-parse", "HEAD")
+    return prepared, changed
+
+
+def prepare(repo: Path, path: Path, spec: dict, head: str, base: str) -> str:
+    """Return the prepared head; persist a receipt before pushing for safe retry.
+
+    The caller reserves this checkout. Only documents and known generated files
+    can enter the maintenance commit; pre-existing edits are never included.
+    """
+    receipt = spec.get("maintenance") or {}
+    identity = {"rev": spec["rev"], "base": base, "pr": spec["pr"]["number"]}
+    local, resumable, flagged = preparation_state(repo, path, spec, head, receipt, identity)
     if resumable and receipt.get("state") in ("committed", "complete") and receipt.get("head") == local:
         if receipt["state"] == "committed":
             specs.merge_progress(spec["repo"], spec["id"], "같은 PR에 준비 커밋 다시 올리는 중")
@@ -262,49 +314,8 @@ def prepare(repo: Path, path: Path, spec: dict, head: str, base: str) -> str:
             # Inside the receipt's `try`, so a failure from here on saves outputs as they now look.
             for flag in ("--no-skip-worktree", "--no-assume-unchanged"):   # together, only the last applies
                 git(path, "--literal-pathspecs", "update-index", flag, "--", *flagged)
-        specs.merge_progress(spec["repo"], spec["id"], "위키 색인·부채 기준선 새로 고치는 중")
-        ratcheted = debt.tighten(path)   # only lowers: what this PR shrank stays shrunk
-        generated = indexes(path, repo) + ratcheted
-        specs.merge_progress(spec["repo"], spec["id"], "위키 lint 확인 중")
-        problems = findings(repo, path)
-        if problems:
-            specs.merge_progress(spec["repo"], spec["id"], "위키 lint 수정 중")
-            repair(path, spec, problems)
-            specs.merge_progress(spec["repo"], spec["id"], "수정한 위키 lint·색인 다시 확인 중")
-            generated = indexes(path, repo) + ratcheted
-            remaining = findings(repo, path)
-            if remaining:
-                raise ValueError("위키 lint 수정이 끝나지 않았다 — " + json.dumps(remaining, ensure_ascii=False))
-        chosen = architecture.settings()
-        if (path / ".omm").is_dir() and not chosen["omm_model"]:
-            specs.merge_progress(spec["repo"], spec["id"], "구조 문서 새로 고침 모델을 고르지 않아 건너뛴다 — 설정에서 고른다")
-        elif (path / ".omm").is_dir():
-            specs.merge_progress(spec["repo"], spec["id"], "구조 문서 새로 고침 — PR 이 바꾼 부분 분석 중")
-            try:
-                if not architecture.changed(path, git(path, "merge-base", "HEAD", f"origin/{base}"),
-                                            model=chosen["omm_model"], effort=chosen["omm_effort"], halt=runtime.stopping):
-                    specs.merge_progress(spec["repo"], spec["id"], "구조 문서 새로 고침 — 바뀔 것이 없다")
-            except architecture.Invalid as exc:
-                # A model that cannot honour the contract leaves the reviewed
-                # documents as they are; it never holds the merge hostage.
-                errorlog.record("architecture-refresh", exc, repo=spec["repo"], spec=spec["id"])
-                specs.merge_progress(spec["repo"], spec["id"], f".omm 구조 문서는 그대로 둔다 — {exc}"[:300])
-        if runtime.stopping.is_set():
-            raise ValueError("서버 종료로 머지 준비가 중단됐다")
-        if git(path, "rev-parse", "HEAD") != head:
-            raise ValueError("위키 수정 중 커밋이 바뀌었다 — 새 리뷰가 필요하다")
-        changed = changes(path)
-        unexpected = [name for name in changed if name not in generated and not maintained(name)]
-        if unexpected:
-            raise ValueError("위키 수정이 코드까지 변경했다 — 머지 중단: " + ", ".join(sorted(unexpected)))
-        if changed:
-            git(path, "--literal-pathspecs", "add", "--", *sorted(changed))
-        if generated:
-            git(path, "--literal-pathspecs", "add", "-f", "--", *generated)
-        if git(path, "diff", "--cached", "--name-only"):
-            specs.merge_progress(spec["repo"], spec["id"], "위키·색인·구조 문서 커밋 중")
-            git(path, "commit", "-m", "Refresh wiki and architecture before merge")
-        prepared = git(path, "rev-parse", "HEAD")
+        generated = refresh_documents(repo, path, spec, base)
+        prepared, changed = commit_documents(path, spec, head, generated)
         receipt = {**receipt, "head": prepared, "state": "committed", "files": sorted(changed | set(generated))}
         specs.update(spec["repo"], spec["id"], maintenance=receipt)
     except Exception:

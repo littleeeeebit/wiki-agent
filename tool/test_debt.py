@@ -285,6 +285,13 @@ def test_scan_prioritizes_structural_debt_and_handles_invalid_python(tmp_path):
         debt.check(root)
 
 
+@pytest.mark.parametrize("text", ["[]", "{}", '{"version": true}', '{"version": 0}', '{"version": "99"}'])
+def test_malformed_versions_are_not_upgrade_requests(tmp_path, text):
+    with pytest.raises(ValueError, match="version 오류") as caught:
+        debt.load(tmp_path / debt.RATCHET, text)
+    assert not isinstance(caught.value, debt.UnsupportedRatchetVersion)
+
+
 def test_final_gate_runs_the_ratchet_and_keeps_shell_out_of_the_base(tmp_path, monkeypatch):
     monkeypatch.setattr(specs, "gate_of", lambda repo, path=None: "git --version")
     cmd = specs.required(tmp_path, {"base": "main", "done": ["x"]})

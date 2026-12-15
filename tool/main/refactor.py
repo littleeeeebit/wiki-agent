@@ -31,7 +31,7 @@ from common import errorlog, is_junction
 from common.paths import RAW
 from common.budget import Budget, Cancelled
 
-from . import refactor_survey, runtime, specs, work
+from . import refactor_survey, repo_tools, runtime, specs, work
 from .query import _lock
 
 RUNS = RAW / "refactor" / "runs"
@@ -106,7 +106,7 @@ def hotspots(repo: Path, top: int | None = None) -> list[dict]:
     Test files are left out: they are what freezes behaviour."""
 
     rows = []
-    for r in debt.scan(repo):
+    for r in repo_tools.debt_scan(repo):
         owed = refactor_profile.score(r)
         if owed and not debt.TEST.search(r["path"]):
             rows.append({**r, "debt": owed})

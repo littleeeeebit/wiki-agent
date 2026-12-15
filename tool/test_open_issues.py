@@ -50,7 +50,7 @@ def test_hub_output_fingerprint_ignores_indexes_rebuilt_by_the_stop_hook(tmp_pat
     corpus, graph = wiki / "corpus.json", wiki / "graph.json"
     corpus.write_text('{"docs": []}\n', encoding="utf-8")
     graph.write_text('{"nodes": []}\n', encoding="utf-8")
-    with patch.object(maintenance.query, "ROOT", path):
+    with patch.object(maintenance.repo_tools, "WIKI", path):
         before = maintenance.outputs(path, path)
         legacy = {**before, "files": {**before["files"], ".wiki/corpus.json": "old", ".wiki/graph.json": "old"}}
         assert maintenance.comparable(legacy, path) == before
@@ -60,7 +60,7 @@ def test_hub_output_fingerprint_ignores_indexes_rebuilt_by_the_stop_hook(tmp_pat
         spec = {"repo": "hub", "id": branch, "rev": 1, "pr": {"number": 1, "branch": branch},
                 "maintenance": receipt}
         with patch.object(maintenance.specs, "update"), patch.object(maintenance.specs, "merge_progress"), \
-             patch.object(maintenance.debt, "tighten", side_effect=RuntimeError("retry reached")), \
+             patch.object(maintenance.repo_tools, "debt_tighten", side_effect=RuntimeError("retry reached")), \
              pytest.raises(RuntimeError, match="retry reached"):
             maintenance.prepare(path, path, spec, head, "main")
         graph.write_text('{"nodes": ["rebuilt"]}\n', encoding="utf-8")
