@@ -175,7 +175,7 @@ def overlay_document(
 ) -> str:
     """Build a DSH `--patch` YAML overlay that keeps `dsh-purge` config intact while scoping this session."""
     rows: list[str] = [
-        f"- id: acp\n  config:\n    provider: {_yaml_str(DSH_PROVIDER)}\n    model: {_yaml_str(model)}",
+        f"- id: acp\n  inject: [acpAppStartup, wikiDshGuard]\n  config:\n    provider: {_yaml_str(DSH_PROVIDER)}\n    model: {_yaml_str(model)}",
         "- id: dsh-purge-redteam-ui\n  disabled: true",
         (
             "- id: system-prompt\n  config:\n"

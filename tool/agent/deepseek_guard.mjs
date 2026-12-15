@@ -1,4 +1,4 @@
-// DSH loads this last. Restrict the inherited registry after all bundles register.
+// ACP waits for this listener before accepting session/new or session/resume.
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -32,4 +32,5 @@ export function apply(ctx) {
     if (visible.some(tool => !allow.includes(tool))) throw new Error('Unexpected DSH tool')
     writeFileSync(join(root, 'ready'), agent.session.id)
   })
+  ctx.provide('wikiDshGuard', { ready: true })
 }

@@ -23,7 +23,7 @@ import pytest
 
 from agent import chat_busy, chat_deepseek, chat_session, deepseek, deepseek_dsh, deepseek_relay
 from agent.chat_session import ChatSession
-from main import channels, query
+from main import channels, planning, query
 from http_fixture import serving
 
 FAKE = '''import json, os, pathlib, sys
@@ -179,7 +179,8 @@ def test_deepseek_routes_through_dsh_acp_with_relay_token_and_purge_overlay(tree
     assert ("WIKI_DSH_PRIVATE" in run["patch"]) is isolated
     assert not patch_file.exists()   # removed on close
     assert run["env"]["DEEPSEEK_BASE_URL"] == deepseek._relay.url
-    assert run["env"]["DEEPSEEK_API_KEY"] == deepseek._relay.token != "sk-fixture"
+    assert run["env"]["DEEPSEEK_API_KEY"] not in (deepseek._relay.token, "sk-fixture", "")
+    assert "inject: [acpAppStartup, wikiDshGuard]" in run["patch"]
     assert not (set(run["env"]) & {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"})
     assert run["env"]["DSH_PERMISSION_MODE"] == "read-only"
     assert run["env"]["DSH_TELEMETRY_DISABLED"] == "1"
@@ -232,6 +233,21 @@ def upstream():
         def do_POST(self):
             got.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                         "body": self.rfile.read(int(self.headers["Content-Length"]))})
+            if self.path.startswith("/v1/messages?usage="):
+                stream = self.path.endswith("stream")
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream" if stream else "application/json")
+                self.end_headers()
+                if stream:
+                    self.wfile.write(
+                        b'data: {"type":"message_start","message":{"usage":{"input_tokens":10,'
+                        b'"output_tokens":1,"cache_read_input_tokens":4}}}\n\n'
+                        b'data: {"type":"message_delta","usage":{"output_tokens":3}}\n\n'
+                        b'data: {"type":"message_delta","usage":{"output_tokens":7}}\n\n')
+                else:
+                    self.wfile.write(b'{"text":"sk-fixture","usage":{"input_tokens":5,"output_tokens":2,'
+                                     b'"cache_creation_input_tokens":3}}')
+                return
             if self.path.startswith("/v1/echo"):   # an error that repeats the key it was sent, as a proxy might
                 self.send_response(401)
                 self.send_header("x-echo", self.headers["x-api-key"])
@@ -1081,3 +1097,91 @@ def test_dsh_approval_wait_extends_prompt_deadline():
     finally:
         lines.put(b"")
         client.abort()
+
+
+def mock_dsh(tree, answer):
+    session = ChatSession(tree, model="deepseek-flash")
+
+    def ensure():
+        session._proc = Mock()
+        session._proc.poll.return_value = None
+        session._dsh_client = Mock()
+        session._dsh_client.failed.is_set.return_value = False
+        session._dsh_client.prompt.side_effect = answer
+
+    session.ensure = ensure
+    session._dsh_pre_hooks = lambda text: ([], text)
+    return session
+
+
+@pytest.mark.parametrize("boundary", ["max_tokens", "capacity", "followup_capacity", "failure", "cancel"])
+def test_dsh_accepted_steering_survives_retry_or_reports_undelivered(tree, boundary):
+    seen = []
+
+    def answer(text, images, **kw):
+        seen.append(text)
+        if len(seen) == 1:
+            assert session.steer("must do this")
+            if boundary in ("capacity", "cancel"):
+                raise RuntimeError("at capacity")
+            if boundary == "failure":
+                raise RuntimeError("pipe closed")
+        if boundary == "followup_capacity" and len(seen) == 2:
+            raise RuntimeError("at capacity")
+        kw["on_update"]({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}})
+        return {"stopReason": "max_tokens" if len(seen) == 1 else "end_turn"}
+
+    session = mock_dsh(tree, answer)
+    halt = threading.Event()
+    events = []
+    with patch.object(chat_busy, "WAITS", (0,)):
+        for event in session.say("initial", halt):
+            events.append(event)
+            if boundary == "cancel" and event.meta.get("tool") == "busy":
+                halt.set()
+    session.close()
+    if boundary in ("failure", "cancel"):
+        assert events[-1].kind == "error" and events[-1].meta["undelivered"] == ["must do this"]
+    else:
+        assert seen[-1] == "must do this"
+        assert sum(event.kind == "done" for event in events) == 1
+    assert not session._dsh_followups and not session.steer("late")
+
+
+def test_dsh_relay_measures_each_call_once_and_planner_continues(tree, upstream):
+    relay = deepseek.Relay(upstream[0], tree.parent / ".env")
+
+    def answer(text, images, **kw):
+        headers = {"x-api-key": session._dsh_token}
+        for kind in ("stream", "json"):
+            status, _, body = sent(relay.url, headers, "/v1/messages?usage=" + kind)
+            assert status == 200 and b"sk-fixture" not in body
+        kw["on_update"]({"sessionUpdate": "usage_update", "used": 2000, "size": 4000})
+        kw["on_update"]({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}})
+        return {"stopReason": "end_turn"}
+
+    session = mock_dsh(tree, answer)
+    worker = planning.Worker("repo", "sid", {"spent": dict(seconds=0, calls=0, tokens=0), "input": {},
+                                             "limits": dict(seconds=60, calls=3, tokens=100)})
+    worker.chat = session
+    run = Mock(chat=session, halt=threading.Event(), deadline_error=None, events=[], wake=threading.Lock())
+    try:
+        with patch.object(deepseek, "_relay", relay), patch.object(planning, "opened", return_value=run), \
+             patch.object(planning, "planned"), patch.object(planning.work, "remember"), relay.measure("other") as other:
+            assert sent(relay.url, {"Authorization": "Bearer other"}, "/v1/messages?usage=json")[0] == 200
+            for i in (1, 2):
+                assert worker.turn({}, tree, "next") == "ok"
+                assert worker.budget.used["tokens"] == i * 24 and not worker.unknown
+                assert run.put.call_args.args[0]["meta"]["tokens"] == {
+                    "in": 15, "out": 9, "cache_read": 4, "cache_write": 3}
+                assert session.usage["input_tokens"] == 15 and session.usage["output_tokens"] == 9
+            assert deepseek_relay.turn_tokens(other)["in"] == 5
+            assert sent(relay.url, {"x-api-key": session._dsh_token})[0] == 401
+    finally:
+        session.close()
+        relay.close()
+
+
+def test_dsh_missing_or_partial_response_usage_remains_unknown():
+    assert not deepseek_relay.turn_tokens([])
+    assert not deepseek_relay.turn_tokens([{"in": 5, "out": 2}, {"in": 1}])

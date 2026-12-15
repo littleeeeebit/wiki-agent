@@ -258,6 +258,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._dsh_client = None
         self._dsh_private = None
         self._dsh_followups: list[str] = []
+        self._dsh_token = uuid.uuid4().hex
         self._dsh_started = False
         self._dsh_stop: threading.Event | None = None
         self._dsh_approvals: dict[str, tuple] = {}
@@ -754,6 +755,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if not self._open:
                 return False
             if self.is_deepseek:
+                if text in self._dsh_followups:
+                    return False
                 self._dsh_followups.append(text)
                 return True
             if self.app:
@@ -1027,11 +1030,27 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             return event
         ended = self._ended = threading.Event()   # this say's own: the next one cannot clear it
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
-        yield from chat_busy.patiently(
-            lambda again: self._say(text, halt, again and not self.isolated, images, audio), over, mark)
+        pending = []
+        options = {"followups": pending} if self.is_deepseek else {}
 
+        def attempt(again):
+            try:
+                yield from self._say(text, halt, again and not self.isolated, images, audio, **options)
+            except Exception as exc:
+                if not pending:
+                    raise
+                yield Event("error", f"추가 지시를 이어서 보낼 수 없습니다 ({type(exc).__name__}).")
 
-    def _say(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), audio: tuple = ()):
+        for event in chat_busy.patiently(attempt, over, mark):
+            if pending and event.kind in ("error", "done"):
+                event.kind = "error"
+                event.meta["undelivered"] = list(pending)
+                event.text += "\n전달하지 못한 추가 지시가 있습니다. 다시 보내 주세요."
+                pending.clear()
+            yield event
+
+    def _say(self, text: str, halt: threading.Event | None = None, again: bool = False,
+             images: tuple = (), audio: tuple = (), *, followups=None):
         if audio and (self.local_reads or self.read_roots) and not (self.app or self.is_agy):
             text += "\nDirect audio is unavailable. Refer to the attached metadata."
             audio = ()
@@ -1058,7 +1077,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if self.is_agy:
                 yield from self._say_agy(text, halt, again, images, timeout=TURN_TIMEOUT, **({"audio": audio} if audio else {}))
             elif self.is_deepseek:
-                yield from self._say_dsh(text, halt, again, images, timeout=TURN_TIMEOUT)
+                yield from self._say_dsh(text, halt, again, images, timeout=TURN_TIMEOUT, followups=followups)
             else:
                 yield from self._say_cli(text, again, images, audio)
         finally:

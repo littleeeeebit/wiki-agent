@@ -12,7 +12,7 @@ import time
 import uuid
 
 from common.process import SUSPENDED, contained, resumed
-from . import chat_busy, deepseek, deepseek_dsh
+from . import chat_busy, deepseek, deepseek_dsh, deepseek_relay
 from .chat_events import Event
 
 JOB_PREFIX = "wiki-agent-dsh-"
@@ -98,7 +98,8 @@ class DeepSeekSession:
         dsh_cmd = cli_cmd("dsh")
         self.job_uuid = uuid.uuid4().hex
         named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid}
-        run_env = deepseek_dsh.dsh_environment(named, held.url, held.token, self._dsh_permission_mode())
+        self._dsh_token = uuid.uuid4().hex
+        run_env = deepseek_dsh.dsh_environment(named, held.url, self._dsh_token, self._dsh_permission_mode())
         deepseek_dsh.ensure_purge_profile(dsh_cmd, run_env)
 
         private = tempfile.TemporaryDirectory(prefix="wiki-dsh-")
@@ -158,8 +159,9 @@ class DeepSeekSession:
                 self._lost = resume_id
                 self._resume = None
                 client.open(workspace, self.model, want_effort, resume=None)
-            if (Path(private.name) / "ready").read_text(encoding="utf-8") != client.id:
-                raise RuntimeError("DSH 세션 권한 검증 실패")
+            marker = Path(private.name) / "ready"
+            if not marker.is_file() or marker.read_text(encoding="utf-8") != client.id:
+                raise RuntimeError(f"DSH 가드 세션 확인 실패 ({client.id}): {client._stderr_tail()}")
             self.session_id = client.id
             self.model_name = client.model or self.model
             self.connection_ms = round((time.monotonic() - self._boot_at) * 1000)
@@ -230,7 +232,7 @@ class DeepSeekSession:
             prefixes.append(ctx.strip())
         return hook_events, "\n\n".join([*prefixes, text]) if prefixes else text
 
-    def _dsh_finish_events(self, result: dict, current: str, started: float, halt) -> tuple[bool, list[Event]]:
+    def _dsh_finish_events(self, result: dict, current: str, started: float, halt, tokens=None) -> tuple[bool, list[Event]]:
         stop_reason = str(result.get("stopReason") or "end_turn")
         if stop_reason == "cancelled" or (halt is not None and halt.is_set()):
             return False, [Event("error", "멈췄다.")]
@@ -246,6 +248,7 @@ class DeepSeekSession:
             "session_id": self.session_id,
             "model": self.model_name or self.model,
             "cost_usd": None,
+            **({"tokens": tokens} if tokens else {}),
             "error": not completed,
             "refused": refused,
             **({"cut": True} if stop_reason == "max_tokens" else {}),
@@ -253,7 +256,7 @@ class DeepSeekSession:
         return completed, out
 
     def _say_dsh(self, text: str, halt: threading.Event | None = None, again: bool = False,
-                 images: tuple = (), *, timeout: float):
+                 images: tuple = (), *, timeout: float, followups=None):
         completed = False
         try:
             if again and self._lost:
@@ -275,32 +278,43 @@ class DeepSeekSession:
             started = time.monotonic()
             self.usage = {}
             with self._steering:
+                self._dsh_followups = followups if followups is not None else []
                 self._open = True
-            result, current = yield from self._dsh_stream(client, prompt_text, images, halt, timeout)
+            with deepseek.relay().measure(self._dsh_token) as requests:
+                result, current = yield from self._dsh_stream(client, prompt_text, images, halt, timeout, requests)
+            tokens = deepseek_relay.turn_tokens(requests)
+            if tokens:
+                self.usage = {field: tokens[name] for field, name in deepseek_relay.TOKEN_FIELDS.items()}
+                self.usage.update(scope="turn", cost_usd=None)
             if result is not None:
-                completed, out = self._dsh_finish_events(result, current, started, halt)
+                completed, out = self._dsh_finish_events(result, current, started, halt, tokens)
                 yield from out
         finally:
             with self._steering:
                 self._open = False
-                self._dsh_followups.clear()
             if not completed or self.isolated:
                 self.close()
 
-    def _dsh_stream(self, client, text, images, halt, timeout):
+    def _dsh_stream(self, client, text, images, halt, timeout, requests):
+        # A capacity retry keeps the same list. Acknowledge a batch only after ACP accepts its prompt.
+        sent = 0
         while True:
-            result, current = yield from self._dsh_prompt(client, text, images, halt, timeout)
+            result, current = yield from self._dsh_prompt(client, text, images, halt, timeout, requests)
             with self._steering:
-                if not self._dsh_followups or not result or result.get("stopReason") != "end_turn":
+                if not result or result.get("stopReason") not in ("end_turn", "max_tokens"):
                     self._open = False
                     return result, current
+                del self._dsh_followups[:sent]
+                if not self._dsh_followups:
+                    self._open = False
+                    return result, current
+                sent = len(self._dsh_followups)
                 text = "\n\n".join(self._dsh_followups)
-                self._dsh_followups.clear()
             images = ()
             if current:
                 yield Event("progress", current)
 
-    def _dsh_prompt(self, client, text, images, halt, timeout):
+    def _dsh_prompt(self, client, text, images, halt, timeout, requests):
         events = queue.Queue()
         calls = {}
 
@@ -331,7 +345,10 @@ class DeepSeekSession:
                 current, out = _dsh_update_events(value, current, self.results)
                 yield from out
             elif kind == "error":
-                yield Event("error", value)
+                with self._steering:
+                    self._open = False
+                tokens = deepseek_relay.turn_tokens(requests)
+                yield Event("error", value, {"tokens": tokens} if tokens else {})
                 return None, ""
             else:
                 return value, current
