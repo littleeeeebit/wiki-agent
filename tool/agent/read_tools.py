@@ -27,9 +27,9 @@ for name, description, properties, required in (
     ("repo_read", "Read a UTF-8 text file in the repo or granted read-only reference folders, with numbered lines (not binary/image files). No shell or private files.",
      {"path": {"type": "string"}, "offset": {"type": "integer", "minimum": 1},
       "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, ["path"]),
-    ("repo_glob", "List tracked source paths matching a glob; * matches across directories.",
+    ("repo_glob", "List readable file paths matching a glob. Use folder/* or an absolute reference folder/*; * matches across directories.",
      {"pattern": {"type": "string"}}, ["pattern"]),
-    ("repo_grep", "Search tracked UTF-8 source for literal text, returning path:line matches.",
+    ("repo_grep", "Search readable UTF-8 files for literal text, returning path:line matches.",
      {"text": {"type": "string"}, "pattern": {"type": "string"}}, ["text"]),
     ("pr_diff", "Read the whole PR diff of this round, with numbered lines; the instruction names the lines "
      "of every file it shortened. A line starting with ~ continues the line before it.",
@@ -160,27 +160,32 @@ def _decode_utf8_lines(data: bytes) -> list[str]:
         raise BinaryFileError("바이너리 파일은 repo_read로 읽을 수 없다 — 이미지는 repo_read_image를 사용하라") from exc
 
 
-def _inventory(root: Path, evidence: dict[str, str], workspace: bool, artifacts: Path | None = None, local_reads=False) -> dict[str, Path]:
-    storage = app_paths.RAW.resolve() if local_reads else None
+def _local_files(directory, pattern="*", storage=None):
+    if storage and directory.is_relative_to(storage):
+        return
+    # Follow the literal prefix one directory at a time so links never become walk roots.
+    prefix = re.split(r"[*?\[]", pattern, maxsplit=1)[0].split("/")[:-1]
+    for base, folders, names in os.walk(directory):
+        here = Path(base)
+        depth = len(here.relative_to(directory).parts)
+        if depth < len(prefix):
+            folders[:] = [d for d in folders if Path(d) == Path(prefix[depth])]
+        folders[:] = sorted(d for d in folders if here / d != storage and not private(Path(d))
+                            and not (here / d).is_symlink() and not is_junction(here / d))
+        if depth < len(prefix):
+            continue
+        for name in sorted(names):
+            file = here / name
+            try:
+                if not private(Path(name)) and not file.is_symlink() and file.stat().st_nlink == 1:
+                    yield file
+            except OSError:
+                continue
 
-    def local_files(directory):
-        if storage and directory.is_relative_to(storage):
-            return
-        for base, folders, names in os.walk(directory):
-            here = Path(base)
-            folders[:] = [d for d in folders if (not local_reads or d.lower() not in NOISE)
-                          and here / d != storage and not private(Path(d))
-                          and not (here / d).is_symlink() and not is_junction(here / d)]
-            for name in names:
-                file = here / name
-                try:
-                    if not file.is_symlink() and not private(file.relative_to(directory)) and file.stat().st_nlink == 1:
-                        yield file
-                except OSError:
-                    continue
 
-    if local_reads or workspace and not (root / ".git").exists():
-        inventory = [p.relative_to(root).as_posix() for p in local_files(root)]
+def _inventory(root: Path, evidence: dict[str, str], workspace: bool, artifacts: Path | None = None) -> dict[str, Path]:
+    if workspace and not (root / ".git").exists():
+        inventory = [p.relative_to(root).as_posix() for p in _local_files(root)]
     else:
         include = ["--cached", "--others", "--exclude-standard"] if workspace else []
         inventory = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
@@ -191,7 +196,7 @@ def _inventory(root: Path, evidence: dict[str, str], workspace: bool, artifacts:
              if name and not private(Path(name)) and (root / name).absolute() not in declared}
     if artifacts:
         artifacts = artifacts.resolve(strict=True)
-        for file in local_files(artifacts):
+        for file in _local_files(artifacts):
             if file.absolute() not in declared and not (file.is_relative_to(root) and private(file.relative_to(root))):
                 paths[file.relative_to(root).as_posix() if file.is_relative_to(root) else file.as_posix()] = file
     return paths
@@ -315,10 +320,27 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
         except (OSError, subprocess.SubprocessError) as error:
             raise ValueError("이번 회차의 PR diff 가 없다") from error
         return numbered(content, args)
-    paths = _inventory(root, evidence or {}, workspace, artifacts, local_reads)
+    pattern = Path(args.get("pattern", "*"))
+    absolute = pattern.is_absolute()
+    reference = next((Path(p).absolute() for p in read_roots
+                      if absolute and pattern.is_relative_to(Path(p).absolute())), None)
+    if reference:
+        if reference.resolve() != reference or reference.is_symlink() or is_junction(reference):
+            raise OutsideScopeError()
+        root = reference
+    if reference or local_reads:
+        if absolute and not pattern.is_relative_to(root):
+            return "(결과 없음)"
+        relative = (pattern.relative_to(root) if absolute else pattern).as_posix()
+        storage = None if reference else app_paths.RAW.resolve()
+        paths = ((p.relative_to(root).as_posix(), p) for p in _local_files(root, relative, storage))
+    else:
+        paths = sorted(_inventory(root, evidence or {}, workspace, artifacts).items())
     out = []
-    for name, path in sorted(paths.items()):
-        if not fnmatch.fnmatchcase(name, args.get("pattern", "*")):
+    for name, path in paths:
+        if absolute:
+            name = path.as_posix()
+        if not fnmatch.fnmatch(name, pattern.as_posix()):
             continue
         if tool == "repo_glob":
             out.append(name)

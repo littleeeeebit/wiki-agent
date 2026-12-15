@@ -393,6 +393,49 @@ def test_local_storage_and_inventory_stat_error(tmp_path, monkeypatch):
     assert read_tools.call(tmp_path, "repo_grep", {"text": "unique"}, local_reads=True) == "raw/data.csv:1: unique"
 
 
+def test_maintenance_gemini_reads_ignored_original_files(tmp_path, monkeypatch):
+    clone = tmp_path / "maintenance" / "wiki-agent"
+    clone.mkdir(parents=True)
+    main = tmp_path / "wiki-agent"
+    (clone / "maintenance.json").write_text(json.dumps({"main": str(main)}), encoding="utf-8")
+    monkeypatch.setattr(query.channels, "WIKI", clone)
+    monkeypatch.setattr(query.channels, "MAINTENANCE", True)
+    folder = main / "dist/random folder"
+    folder.mkdir(parents=True)
+    (folder / "page.html").write_bytes(b"approved")
+    (folder / "shot.png").write_bytes(picture())
+    (folder / ".env").write_bytes(b"private")
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    (main / ".gitignore").write_bytes(b"dist/\n*.local\n")
+    subprocess.run(["git", "-C", str(main), "check-ignore", "-q", "dist/random folder/page.html"], check=True)
+    (tmp_path / "secret").write_bytes(b"private")
+    monkeypatch.setattr(query, "current_repo", lambda: clone)
+    monkeypatch.setattr(query, "config", lambda _: {"model": "agy:fixture", "effort": ""})
+    monkeypatch.setattr(paths, "RAW", clone / "raw")
+    chat = query.session("next")
+    assert main in chat.read_roots and str(main) in chat._agy_boundary()
+    assert not files.original_roots(main, main)
+    policy = dict(repo=str(chat.repo), tools=chat.tools.split(","), verification=None,
+                  write=False, evidence={}, local_reads=chat.local_reads, read_roots=list(map(str, chat.read_roots)))
+
+    def call(name, **args):
+        return antigravity.read_response({"method": "tools/call", "id": 1,
+                                          "params": {"name": name, "arguments": args}}, policy)
+
+    pattern = str(folder / "*")
+    listing = call("repo_glob", pattern=pattern)["result"]["content"][0]["text"].splitlines()
+    assert listing == [(folder / name).as_posix() for name in ("page.html", "shot.png")]
+    assert "approved" in call("repo_grep", pattern=pattern, text="approved")["result"]["content"][0]["text"]
+    assert "approved" in call("repo_read", path=listing[0])["result"]["content"][0]["text"]
+    assert call("repo_read_image", path=listing[1])["result"]["content"][1]["mimeType"] == "image/png"
+    assert "*.local" in call("repo_read", path=str(main / ".gitignore"))["result"]["content"][0]["text"]
+    (clone / "dist").mkdir()
+    (clone / "dist/local.txt").write_bytes(b"local")
+    assert call("repo_glob", pattern="dist/*")["result"]["content"][0]["text"] == "dist/local.txt"
+    for denied in (tmp_path / "secret", folder / ".env", main / ".git/config"):
+        assert "error" in call("repo_read", path=str(denied))
+
+
 def test_hub_note_and_canonical_scope(tmp_path):
     repo, hub = tmp_path / "project", tmp_path / "hub"
     repo.mkdir()
