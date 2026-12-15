@@ -169,7 +169,6 @@ def test_plan_return(screen, via, response):
         expect(planning).to_have_attribute("aria-selected", "false")
         planning.click()
     else:
-        page.get_by_role("button", name="메뉴", exact=True).click()
         page.get_by_role("tablist", name="창").get_by_role("tab", name="원샷").click()
         expect(form).to_be_hidden()
         page.get_by_role("tab", name="유지보수", exact=True).click()

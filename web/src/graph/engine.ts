@@ -186,7 +186,57 @@ export function mountGraph(svg: SVGSVGElement, dots: Dot[], lines: Line[],
 
   /* --- Drag, zoom, pan ----------------------------------------------------- */
   let tx = 0, ty = 0, k = 1
-  const applyView = () => view.setAttribute('transform', `translate(${tx} ${ty}) scale(${k})`)
+  // The controls stay in viewport coordinates while the graph moves beneath them.
+  const overlay = document.createElementNS(NS, 'foreignObject')
+  const controls = document.createElement('div')
+  controls.className = 'map-zoom'
+  controls.setAttribute('role', 'group')
+  controls.setAttribute('aria-label', '지도 확대와 축소')
+  controls.onpointerdown = (e) => e.stopPropagation()
+  const percent = document.createElement('output')
+  const applyView = () => {
+    view.setAttribute('transform', `translate(${tx} ${ty}) scale(${k})`)
+    percent.value = Math.round(k * 100) + '%'
+    less.disabled = k <= .3
+    more.disabled = k >= 3.2
+  }
+  function zoom(next: number, px: number, py: number) {
+    next = Math.max(.3, Math.min(3.2, next))
+    tx += px * (k - next); ty += py * (k - next)
+    k = next; applyView()
+  }
+  function control(label: string, symbol: string, action: () => void) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.title = label
+    button.setAttribute('aria-label', label)
+    button.textContent = symbol
+    button.onclick = action
+    return button
+  }
+  const adjust = (by: number) => zoom(k + by, (W / 2 - tx) / k, (H / 2 - ty) / k)
+  const less = control('축소', '−', () => adjust(-.25))
+  const more = control('확대', '+', () => adjust(.25))
+  controls.append(less, percent, more, control('선택한 노드로 이동', '⌖', () => {
+    const point = selected && byId.get(selected)
+    tx = W / 2 - (point ? point.x : W / 2) * k
+    ty = H / 2 - (point ? point.y : H / 2) * k
+    applyView()
+  }))
+  overlay.append(controls)
+  overlay.setAttribute('width', '202')
+  overlay.setAttribute('height', '52')
+  svg.append(overlay)
+  const resize = new ResizeObserver(() => {
+    const matrix = svg.getScreenCTM()
+    if (!matrix?.a) return
+    const bounds = svg.getBoundingClientRect()
+    const x = (bounds.right - matrix.e - 214) / matrix.a
+    const y = (bounds.bottom - matrix.f - 64) / matrix.d
+    overlay.setAttribute('transform', `translate(${x} ${y}) scale(${1 / matrix.a})`)
+  })
+  resize.observe(svg)
+  applyView()
   function pointer(e: PointerEvent | WheelEvent) {
     const r = svg.getBoundingClientRect()
     return [((e.clientX - r.left) / r.width * W - tx) / k, ((e.clientY - r.top) / r.height * H - ty) / k]
@@ -232,14 +282,12 @@ export function mountGraph(svg: SVGSVGElement, dots: Dot[], lines: Line[],
   svg.onwheel = (e) => {
     e.preventDefault()
     const [px, py] = pointer(e)
-    const next = Math.max(0.3, Math.min(3.2, k * (e.deltaY < 0 ? 1.12 : 1 / 1.12)))
-    tx += px * (k - next); ty += py * (k - next)
-    k = next; applyView()
+    zoom(k * (e.deltaY < 0 ? 1.12 : 1 / 1.12), px, py)
   }
 
   place(); paint(); kick(1)
   return {
-    stop: () => { stopped = true },
+    stop: () => { stopped = true; resize.disconnect() },
     select: (id) => { selected = id; paint() },
     find: (text) => { query = text.trim().toLowerCase(); paint() },
     reset: () => {

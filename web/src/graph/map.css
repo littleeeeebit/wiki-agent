@@ -12,3 +12,10 @@
 .map-board .node.sel text { fill: var(--foreground); }
 .map-board .dim { opacity: .18; }
 .map-board .off { display: none; }
+.map-zoom {
+  display:flex;align-items:center;justify-content:space-between;gap:2px;padding:3px;
+  background:var(--ui-surface);border:1px solid var(--ui-control);border-radius:10px;cursor:default;
+}
+.map-zoom button {width:40px;height:40px;border-radius:7px;font-size:20px}
+.map-zoom button:disabled {opacity:.45}
+.map-zoom output {font-size:14px;font-weight:600}

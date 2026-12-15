@@ -29,6 +29,7 @@ export function ProjectActions({ working, act, start }: Props) {
     <div className="project-actions">
       <div>
         <h3>Git 저장소 연결</h3>
+        <p>이 컴퓨터에 있는 폴더를 고른다.</p>
         {typing ? (
           <form className="flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void addTyped() }}>
             <input aria-label="연결할 저장소 폴더 경로" placeholder="저장소 폴더 경로" value={typed}
@@ -45,6 +46,7 @@ export function ProjectActions({ working, act, start }: Props) {
       </div>
       <div>
         <h3>원샷으로 시작</h3>
+        <p>빈 폴더에서 새 프로젝트를 만든다.</p>
         <Btn className="font-sans" disabled={!!working} onClick={() => go('oneshot', 'new')}
           title="원샷 창에서 빈 폴더와 만들고 싶은 것 한두 문장으로 새 저장소를 시작한다">새 프로젝트</Btn>
       </div>

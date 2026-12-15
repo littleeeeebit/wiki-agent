@@ -24,9 +24,9 @@ export function DeepSearchRows({ models, field, effortPicker, row, onEdited, onF
     onEdited(edited && deep ? () => async () => { const s = await setDeepSettings(deep); setDeep(s); setSaved(s) } : null)
   }, [edited, deep, onEdited])
   if (!deep) return null
-  return <>{ROLES.map(([key, label, note, none]) => {
+  return <section className="deep-settings"><h3>원샷 딥서칭</h3>{ROLES.map(([key, label, note, none]) => {
     const model = deep[`${key}_model`]
-    return <span key={key}>{row(label, note, (
+    return <div key={key}>{row(label.replace('원샷 딥서칭 ', ''), note, (
       <span className="flex gap-1.5">
         <select value={model} aria-label={label} className={`${field} w-32 font-sans`}
           onChange={(e) => setDeep({ ...deep, [`${key}_model`]: e.target.value, [`${key}_effort`]: '' })}>
@@ -35,6 +35,6 @@ export function DeepSearchRows({ models, field, effortPicker, row, onEdited, onF
           {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
         </select>
         {model && effortPicker(model, deep[`${key}_effort`], (v) => setDeep({ ...deep, [`${key}_effort`]: v }))}
-      </span>))}</span>
-  })}</>
+      </span>))}</div>
+  })}</section>
 }

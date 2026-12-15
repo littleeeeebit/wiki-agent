@@ -129,20 +129,20 @@ export function RefactorSurvey({ repo, mode, generation, options, korean, busy, 
     finally { setWorking(false); setRevision((n) => n + 1) }
   }
   return <div className="refactor-page mb-5 space-y-3">
-    <h2>리팩터링.</h2>
+    <h2>리팩터링<span className="text-primary">.</span></h2>
     <div className="refactor-setup">
-    <div role="radiogroup" aria-label="리팩터링 모드" className="grid gap-2 md:grid-cols-3">
+    <div role="radiogroup" aria-label="리팩터링 모드" className="grid">
       {/* The purpose on the card; what a mode changes and leaves alone in its tooltip. */}
       {MODES.map((m) => <button key={m.id} type="button" role="radio" aria-checked={m.id === mode}
         disabled={busy || working || m.id === mode} onClick={() => onMode(m.id)}
         title={`바꾸는 것: ${m.changes.join(' · ')}\n하지 않는 것: ${m.not.join(' · ')}`}
-        className={cn('min-w-0 rounded-md border p-3 text-left text-[12.5px] disabled:cursor-default',
-          m.id === mode ? 'border-primary bg-primary/5' : 'border-border bg-card hover:bg-secondary')}>
+        className={cn('min-w-0 border text-left text-sm disabled:cursor-default',
+          m.id === mode ? 'border-primary' : 'border-border bg-card hover:bg-secondary')}>
         <span className="block font-heading text-[13.5px] font-semibold">{REFACTOR_MODE[m.id]}</span>
         <span className="mt-1 block">{m.purpose}</span>
       </button>)}
     </div>
-    <div className={box}>
+    <div className="refactor-models">
       <div aria-label="리팩터링 모델" className="mb-3 space-y-2">
         {ROLES.map((r) => <div key={r.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <div className="w-16 shrink-0 font-heading text-[11px] font-semibold" title={r.note}>{r.label} 모델</div>

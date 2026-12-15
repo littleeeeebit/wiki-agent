@@ -630,11 +630,13 @@ def main():
                 assert measurements[-1]["diffContrast"] >= 4.5 and measurements[-1]["limitContrast"] >= 4.5, measurements
             page.evaluate("document.documentElement.classList.remove('light'); document.documentElement.classList.add('dark')")
             page.set_viewport_size({"width": 1200, "height": 800})
+            page.get_by_role("button", name="작업 목록 접기", exact=True).click()
             if not limits.locator("details").evaluate("e => e.open"):
                 page.get_by_text("한도", exact=True).click()
             limits.get_by_text("Claude", exact=True).wait_for()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.get_by_text("한도", exact=True).click()
+            page.get_by_role("button", name="작업 목록 펼치기", exact=True).click()
             assert page.get_by_label("선택한 작업 모델", exact=True).is_visible()
             assert page.get_by_label("선택한 작업 모델", exact=True).inner_text() == "opus"
             page.set_viewport_size({"width": 1440, "height": 900})

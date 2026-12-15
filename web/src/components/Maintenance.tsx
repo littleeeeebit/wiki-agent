@@ -46,12 +46,12 @@ function next(spec: Spec, stage: number): string {
 export function TaskStages({ spec }: { spec: Spec }) {
   const stage = stageOf(spec)
   const stopped = spec.state === '멈춤'
-  return <div className="shrink-0 border-b border-border px-5 py-3">
-    <ol aria-label="단계" className="flex items-center gap-1.5 text-[12.5px]">
+  return <div className="shrink-0 max-h-[40dvh] overflow-auto border-b border-border bg-card px-4 py-3">
+    <ol aria-label="단계" className="flex flex-wrap items-center gap-1.5 text-[14px]">
       {STAGES.map((label, i) => {
         const optional = i === 3 && !problem(spec)
         return <li key={label} className="flex items-center gap-1.5">
-          {i > 0 && <span aria-hidden className={cn('h-px w-5', i <= stage ? 'bg-foreground/40' : 'bg-border')} />}
+          {i > 0 && <span aria-hidden className={cn('h-px w-2 sm:w-5', i <= stage ? 'bg-foreground/40' : 'bg-border')} />}
           <span aria-current={i === stage ? 'step' : undefined} className={cn('flex items-center gap-1',
             i < stage ? 'text-muted-foreground' : i === stage ? 'font-semibold text-foreground' : 'text-faint')}>
             <span aria-hidden className={cn('size-2 rounded-full border',
@@ -88,9 +88,9 @@ export function Entrances({ onIntake, folded = false }: { onIntake: (kind: Intak
   if (folded) return <>{doors.map(({ kind, label, Icon, note }) =>
     <button key={kind} type="button" aria-label={label} title={`${label} — ${note}`} onClick={() => onIntake(kind)}
       className="grid size-8 place-items-center rounded-md hover:bg-sidebar-accent"><Icon className="size-4" /></button>)}</>
-  return <div className="grid grid-cols-2 gap-1.5">{doors.map(({ kind, label, Icon, note }) =>
+  return <div className="mb-4 grid grid-cols-2 gap-1.5">{doors.map(({ kind, label, Icon, note }) =>
     <button key={kind} type="button" title={note} onClick={() => onIntake(kind)}
-      className={cn('flex h-9 items-center justify-center gap-1.5 rounded-md text-[12.5px] font-semibold',
+      className={cn('flex h-11 items-center justify-center gap-1.5 rounded-md text-[12.5px] font-semibold',
         kind === 'problem' ? 'bg-primary text-primary-foreground hover:opacity-90' : 'border border-sidebar-border hover:bg-sidebar-accent')}>
       <Icon className="size-3.5" />{label}</button>)}</div>
 }
@@ -101,7 +101,7 @@ export function MainStatus() {
   if (!main) return null
   const line = main.verifying ? `검증 중 · ${main.verifying.task}` : main.request ? `확인 요청 대기 · ${main.request.task}`
     : `${main.branch || '분리된 HEAD'} · ${main.head}`
-  return <div className="shrink-0 border-t border-sidebar-border px-3 py-2 text-[12.5px]">
+  return <div className="my-2 shrink-0 rounded-lg border border-border bg-card px-3 py-3 text-sm">
     <p className="font-heading text-[11px] font-semibold text-muted-foreground">메인 앱</p>
     <p className={cn('mt-0.5 truncate font-mono text-[12px]', (main.verifying || main.request) && 'text-wait')} title={line}>{line}</p>
   </div>

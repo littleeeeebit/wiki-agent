@@ -52,15 +52,15 @@ colors:
     map-decision: "#3a4049"
     map-ladder: ["#a9b8e8", "#7fa9c9", "#6b8ea3", "#5d7275", "#6b665b"]
 typography:
-  sans: '"IBM Plex Sans KR", system-ui, sans-serif'
-  heading: '"IBM Plex Sans Condensed", "IBM Plex Sans KR", system-ui, sans-serif'
-  mono: '"IBM Plex Mono", ui-monospace, monospace'
+  sans: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
+  heading: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
+  mono: '"IBM Plex Mono","JetBrains Mono","Cascadia Mono",ui-monospace,monospace'
   scale:
-    title: "heading 15px / 600"
+    title: "heading 22px / 720"
     pane: "heading 14px / 600"
     label: "heading 11px / 600"
-    body: "sans 13.5px / 400"
-    control: "sans 12.5px / 400"
+    body: "sans 15px / 400"
+    control: "sans 15px / 550"
     code: "mono 12px / 400"
     meta: "mono 10.5px / 400"
     question-title: "sans 16px / 600"
@@ -68,25 +68,25 @@ typography:
 spacing:
   unit: "0.25rem"
   steps: [2, 4, 6, 8, 12, 16, 20, 24, 32]
-  rail: "15rem"
-  rail-folded: "3.25rem"
-  header: "44px"
-  tabs: "36px"
-  control: "28px"
-  three-columns-from: "1280px"
+  rail: "268px"
+  rail-folded: "76px"
+  header: "72px"
+  tabs: "38px"
+  control: "40px"
+  single-pane-through: "1100px"
 rounded:
-  radius: "0.375rem"
-  sm: "0.225rem"
-  lg: "0.525rem"
+  radius: "12px"
+  sm: "7px"
+  lg: "22px"
 components:
-  - 레일 — 앱 이름 · 톱니바퀴 · 프로젝트 고르기 · 모든 프로젝트 · 리뷰 루프 (N) · 작업 행 (할 것 → 도는 것 → 정리됨; 머지된 작업은 보이지 않음)
-  - 가운데 — 대화 (다음 작업 · 위키 · 회고) · 지도 · 프로젝트 목록
-  - 오른쪽 — 작업 머리글 · 코드 변경 현황 (접힘) · 에이전트 · 리뷰 · 터미널 탭
+  - Rail — project destinations, tasks, review summary, loop picker, mode and theme
+  - Workspace — project picker and conversation, together and task tabs
+  - Task — changes, agent, review history and desktop terminal
   - 답 — 진행 (검색 → 그래프 확장 → 답변 → 게시) · 멈춤 · 근거와 판단 보기 (펼침)
   - 지도 — 층 토글 · 찾기 · 되돌리기 · 지표 한 줄 · 옆 패널 · 이번 질문 경로 층과 경로 목록
   - 모달 — 설정 (일반 · 연결 · 질문 (Jev) · 리뷰) · 리뷰 루프 PR 고르기 · 연결 확인
   - 빈 상태 (면마다 하나)
-  - 창 전환 — 두 레일 맨 위의 [유지보수 · 원샷]; 결정을 기다리는 원샷 실행이 있으면 `wait` 점
+  - 창 전환 — [유지보수 · 원샷]; 결정을 기다리는 원샷 실행이 있으면 `wait` 점
   - 원샷 창 — 실행 목록 (진행 중 · 끝남) · 단계 (시작 · 요구 · 백엔드 · 화면 · 마무리) · 지금 단계의 일
 ---
 
@@ -122,17 +122,20 @@ These are the same values as the tokens in `web/src/index.css`. If the two diver
 성공:   레일만 보고 사람이 할 일을 알고, 한 번 눌러 그 자리로 간다
 ```
 
-It is a 3-column layout centered on tasks (loop stage 6, 2026-09-26). There is no dashboard or detail page.
+The main workspace puts the current project and the conversation, together and
+task tabs in one header. The task pane has its own agent, review and desktop
+terminal tabs. Selecting Together gives the conversation and task panes a
+1.1 to 1 width ratio. Switching panes retains drafts and running sessions.
 
-| Area | Position | Why there |
-| --- | --- | --- |
-| Rail | Left `15rem` | Task (specification) rows are lined up in the order of To-Do → In Progress → Done. You know what to do just by looking at the rail |
-| Center | `1.1fr` | [Conversation · Map]. The focus of the conversation is the next task · wiki · retrospective. "All Projects" swaps into this position |
-| Right | `1fr` | Selected task. A collapsed code-change disclosure sits above [Agent · Review · Terminal], outside transcript scrolling. If waiting for approval, a `wait` dot appears on the agent tab |
+The desktop rail starts expanded. Plan, map, app architecture, Suite and
+project connections precede the task list. A selected destination uses the
+accent mixed into the surface at 15%. Hover uses 8%. The task groups show
+actions first, then running and idle work. Each row shows available PR,
+round and waiting information. The review summary opens a task's accumulated
+rounds. The review loop button opens the PR picker. The window switch and
+theme are available directly in the footer.
 
-Local windows use the 3-column layout at 1280px or wider. From 1101px through
-1279px, the rail collapses to `3.25rem` of icons and task dots. At 1100px or
-narrower, a local window shows one full-width pane and bottom navigation.
+Local windows at 1100px or narrower show one pane and bottom navigation.
 
 Paired phones use focused portrait views and a compact PC-style landscape workspace.
 In APK 0.1.3, the native overflow menu explicitly selects Portrait or Landscape.
@@ -141,7 +144,7 @@ Neither sensors, the system auto-rotate setting nor viewport shape choose the
 mode; both menu choices remain enabled. The former web three-pane preference
 is ignored. A shared 48px header names the project or task and keeps Settings
 and the native menu reachable. Conversation offers Map there.
-Portrait uses 48px bottom navigation. Landscape shows a 180px task rail,
+Portrait uses a bottom navigation row with safe-area padding. Landscape shows a 180px task rail,
 conversation (`1.1fr`) and selected task (`1fr`) simultaneously below the shared
 header. List (`목록`) folds the rail; Together, Conversation and Task
 (`함께`, `대화`, `작업`) choose both content panes or one focused pane without
@@ -153,14 +156,13 @@ mounted. The browser companion has no native screen-rotation control.
 Task model controls sit behind Task options. Token usage stays beside the task
 model label. Specification details, editing, start/reopen controls and planning
 questions live in Next Task, with the Korean overlay over generated requirements.
-CLI quota windows live at the bottom of the task rail. Project/review
-tools are collapsed in the task list. Live diff counts remain visible, but
-the diff itself starts collapsed on phones. Stop and session permission
-revocation remain visible while applicable.
+CLI quota windows live at the bottom of the task rail. The diff starts
+collapsed on phones. Stop and session permission revocation stay reachable
+while applicable. The settings gear opens the desktop preferences window.
 
-The center is slightly wider than the right to give the conversation more reading space. Desktop conversation and agent toolbars wrap their controls to the available pane width and grow from a `44px` minimum height. Focus tabs, document scope, model choices, planning and clear context remain reachable on 16:10 screens and scaled desktop windows. Clear context is an icon on both sides, with its name in `aria-label` and `title`.
-
-The title headers of the three sides have the same height (`44px`, `h-11`). They only state what is being viewed. The tab line is `36px` (`h-9`). The gear opens a separate desktop Settings window with category navigation; preferences do not occupy the task rail.
+The empty conversation centers a composer up to 920px wide. Its focus picker
+opens the available conversations. Document scope and clear context sit above
+the draft. Attachments, model options and send sit below it.
 
 ## Maintenance window
 
@@ -175,7 +177,7 @@ layout: two columns of task-first work, with the conversation demoted to a drawe
 
 | Area | Position | Why there |
 | --- | --- | --- |
-| Rail | Left `15rem` | `[문제 고치기]` (primary) and `[기능 추가]` on top. Tasks grouped by stage: 멈춤, 머지 가능, 메인 확인 대기, 리뷰 중, 구현 중, 명세 대기. The main app's branch and commit (or the fix it is trying) at the bottom, then the update offer, which goes only as far as the `main` commit the main app last started on, then CLI limits |
+| Rail | Left `268px` | `[문제 고치기]` (primary) and `[기능 추가]` on top. Tasks grouped by stage: 멈춤, 머지 가능, 메인 확인 대기, 리뷰 중, 구현 중, 명세 대기. The main app's branch and commit (or the fix it is trying) at the bottom, then the update offer, which goes only as far as the `main` commit the main app last started on, then CLI limits |
 | Task | `1fr` (`1.2fr` with the drawer open) | The stage stepper 명세─구현─리뷰─메인 확인─머지 and one `다음` line with that stage's button; from 리뷰 on it holds `[메인에서 확인]` and the verdict history. Then [Agent · Review] |
 | 참고 drawer | Right `1fr`, closed by default | `[참고 ▸]` in the task header opens it: 명세 작성 and 위키 focuses, map, structure, suite. An entrance opens it on 명세 작성 with its text filled in |
 
@@ -199,7 +201,7 @@ Maintenance (the three columns above) is for keeping and extending existing
 repositories; a oneshot run, from its sentence to its pull request, has its
 own window. The two windows sit in one app window and both stay mounted, so a
 stream or a draft in one survives a look at the other. The switch
-`[유지보수 · 원샷]` is at the same place at the top of both rails, and carries a
+`[유지보수 · 원샷]` switches windows from the workspace footer or the run window, and carries a
 `wait` count of the runs that need the owner: a decision, or `[재개]` after a
 stop. The folded maintenance rail has a rocket icon with a `wait` dot. The URL
 fragment holds the window and the run (`#oneshot/spec:<repo>`,
@@ -308,18 +310,17 @@ The map follows the app tokens (`web/src/graph/map.css`). Repository documents a
 
 ## Typography
 
-The compact chrome uses seven stages. Question cards add two reading stages
-for longer decisions. When measured on 2026-09-24, there were 19 types. When
-rebuilt and measured at loop stage 6, mono 11·11.5·12.5, sans 12·13, and 10px
-were included, so those were moved to the seven chrome stages below.
+The brand uses the heading family with tracking of −0.055em. The orbit mark
+is 33px square. Navigation labels use 16px text and the default body line
+height is 1.55. Numeric columns use tabular figures.
 
 | Stage | Value | Use |
 | --- | --- | --- |
-| title | heading 15 / 600 | App name |
+| title | heading 22 / 720 | App name |
 | pane | heading 14 / 600 | What the pane is currently — focus, task name, document title in map panel |
 | label | heading 11 / 600 | Section name — To-Do · In Progress · Done on the rail, specification, General · Connection · Review in settings, table headers |
-| body | sans 13.5 / 400 | Reading — questions, answers, instructions, empty states. Only emphasis within answers is 700 |
-| control | sans 12.5 / 400 | Clickable or selectable items, single-line descriptions, status sentences |
+| body | sans 15 / 400 | Reading — questions, answers, instructions, empty states. Only emphasis within answers is 700 |
+| control | sans 15 / 550 | Clickable or selectable items, single-line descriptions, status sentences |
 | code | mono 12 / 400 | Paths, task · repository names, tool lines, approval content, code within answers |
 | meta | mono 10.5 / 400 | Numbers, time, cost, branches, node names and metrics on the map. The status phrase of a task and PR · round are also this stage |
 | question-title | sans 16 / 600 | Questions and option titles |
@@ -362,7 +363,7 @@ The user chose the outlined blue FAST ON state on 2026-10-04. Browser-measured
 label contrast is 6.27 in dark and 4.50 in light; the filled alternative is
 7.26 and 5.66. The palette and semantic roles remain the same.
 
-Only multiples of 2px are used. Chrome controls are `28px` (`h-7`). Question
+The default control target is 40px. Navigation rows are 46px tall. Question
 actions are at least `44px`, and option cards grow with their descriptions.
 
 The mobile companion reuses the established palette and type families. Reading

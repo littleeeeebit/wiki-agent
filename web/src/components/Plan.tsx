@@ -1,3 +1,4 @@
+import { ChevronDown, Gauge, ListChecks, Minus, Plus, SlidersHorizontal, Users, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Toolbar } from '@/components/Toolbar'
@@ -11,7 +12,7 @@ const ROLES: { key: 'planner' | 'reviser' | 'reviewer'; label: string; note: str
   { key: 'reviewer', label: '리뷰어', note: '따로 연 읽기 전용 세션. 계획자와 같은 세션은 되지 않는다' },
 ]
 
-const field = 'w-full rounded-md border border-border bg-background px-2 py-1.5 text-[12.5px]'
+const field = 'w-full rounded-md border border-input bg-background'
 
 /** `[계획]`: a goal, three roles and the limits, all submitted before anything
  *  starts. The server makes the plan's worktree and spec and runs the planner;
@@ -86,11 +87,22 @@ function PlanForm({ repo, active, options, onClose, onStarted, onPending }: Plan
   }
 
   if (!active) return null
+  const assignments = ROLES.map(({ key, label }) => {
+    const role = roles[key]
+    const model = options?.models.find((item) => item.id === role.model)
+    const effort = (model?.efforts ?? options?.efforts)?.find((item) => item.id === role.effort)
+    return { label, model: model?.label || role.model || '미선택', effort: effort?.label || role.effort || '기본' }
+  })
+  const allowances = [['시간 (분)', minutes, setMinutes], ['호출 (턴)', calls, setCalls], ['토큰', tokens, setTokens]] as const
+  const step = (by: number) => setStages(String(Math.min(10, Math.max(1, Math.floor(Number(stages) || 0) + by))))
   return (
     <section ref={form} className="plan-page" aria-label="계획 세우기">
       <div className="plan-body">
-        <div className="space-y-5">
-          <h2>계획 세우기</h2>
+        <div className="plan-writing">
+          <div className="plan-heading">
+            <h2><ListChecks />계획 세우기</h2>
+            <button type="button" aria-label="취소" disabled={working} onClick={onClose}><X /></button>
+          </div>
           <label className="block space-y-1">
             <span className="font-heading text-[11px] font-semibold text-faint">목표</span>
             <textarea className={field} rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
@@ -105,16 +117,28 @@ function PlanForm({ repo, active, options, onClose, onStarted, onPending }: Plan
               <input className={`${field} font-mono`} placeholder="비우면 자동" value={slug}
                 onChange={(e) => setSlug(e.target.value)} />
             </label>
-            <label className="block w-28 space-y-1">
-              <span className="font-heading text-[11px] font-semibold text-faint">단계 수</span>
-              <input className={field} type="number" min={1} max={10} placeholder="계획자가" value={stages}
-                onChange={(e) => setStages(e.target.value)} />
-            </label>
+            <div className="plan-stages space-y-1">
+              <span>단계 수</span>
+              <div className="step-control">
+                <button type="button" aria-label="단계 수 줄이기" onClick={() => step(-1)}><Minus /></button>
+                <input type="number" min={1} max={10} aria-label="단계 수" placeholder="자동" value={stages}
+                  onChange={(e) => setStages(e.target.value)} />
+                <button type="button" aria-label="단계 수 늘리기" onClick={() => step(1)}><Plus /></button>
+              </div>
+            </div>
           </div>
         </div>
-        <aside className="space-y-6">
-          <h3>계획 설정</h3>
-          <details open><summary>역할별 모델</summary>
+        <aside>
+          <h3><SlidersHorizontal />계획 설정</h3>
+          <details>
+            <summary aria-label="역할별 모델">
+              <Users /><strong>역할별 모델</strong><ChevronDown />
+              <span className="plan-preview plan-roles">
+                {assignments.map(({ label, model, effort }) => <span key={label}>
+                  <span>{label}</span><b>{model}</b><span>{effort}</span>
+                </span>)}
+              </span>
+            </summary>
           <div className="space-y-2">
             {ROLES.map((r) => (
               <div key={r.key} className="flex items-center gap-3">
@@ -125,9 +149,17 @@ function PlanForm({ repo, active, options, onClose, onStarted, onPending }: Plan
             ))}
           </div>
           </details>
-          <h3>사용 한도</h3>
+          <details>
+            <summary aria-label="사용 한도">
+              <Gauge /><strong>사용 한도</strong><ChevronDown />
+              <span className="plan-preview plan-limits">
+                {allowances.map(([label, value]) => <span key={label}>{label}
+                  <b>{value ? Number(value).toLocaleString() : '—'}</b>
+                </span>)}
+              </span>
+            </summary>
           <div className="flex gap-3">
-            {([['시간 (분)', minutes, setMinutes], ['호출 (턴)', calls, setCalls], ['토큰', tokens, setTokens]] as const)
+            {allowances
               .map(([label, value, set]) => (
                 <label key={label} className="block flex-1 space-y-1">
                   <span className="font-heading text-[11px] font-semibold text-faint">{label}</span>
@@ -136,6 +168,7 @@ function PlanForm({ repo, active, options, onClose, onStarted, onPending }: Plan
                 </label>
               ))}
           </div>
+          </details>
           {fault && <p role="alert" className="whitespace-pre-wrap text-destructive">{fault}</p>}
         </aside>
       </div>

@@ -1,5 +1,6 @@
-import { CalendarDays, History, Map as MapIcon, Network, PanelLeftClose, PanelLeftOpen, Sun, Moon, Menu } from 'lucide-react'
+import { Inbox, CalendarDays, History, Map as MapIcon, Network, PanelLeftClose, PanelLeftOpen, Sun, Moon, ShieldCheck } from 'lucide-react'
 import { desktopHost } from '@/lib/host'
+import { useMobileLayout } from '@/lib/mobile'
 import { useEffect, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -7,7 +8,7 @@ import { AppWindow, FolderGit2, Plus, Settings as Gear } from 'lucide-react'
 import { Btn, Modal } from '@/components/Modal'
 import { Picker } from '@/components/Toolbar'
 import type { Item } from '@/components/Toolbar'
-import type { Intake, Options, Pr } from '@/lib/api'
+import type { Intake, LoopRow, Options, Pr } from '@/lib/api'
 import { Entrances, MainStatus, RAIL_GROUPS, railGroup } from '@/components/Maintenance'
 import type { Elsewhere, Group, Phase, Task } from '@/lib/tasks'
 import { cn } from '@/lib/utils'
@@ -31,9 +32,10 @@ type Props = {
   others: Elsewhere[]
   selected: string
   prs: Pr[]
+  loops: LoopRow[]
   onProject: (repo: string) => void
   onView: (view: View) => void
-  onSelect: (key: string) => void
+  onSelect: (key: string, review?: boolean) => void
   onLoop: (prs: number[], environment: 'local' | 'claude-cloud' | 'external', repo: string) => Promise<void>
   onSettings: () => void
   onNew: () => void
@@ -54,9 +56,8 @@ const GROUPS: { id: Group; label: string }[] = [
   { id: 'act', label: '할 것' }, { id: 'run', label: '도는 것' }, { id: 'idle', label: '시작 대기' },
 ]
 
-// Below 1280px the rail folds to its icons and dots (`max-[1280px]:`).
-const WIDE = 'rail-expanded max-[1280px]:hidden'
-const NARROW = 'rail-folded min-[1280px]:hidden'
+const WIDE = 'rail-expanded'
+const NARROW = 'rail-folded'
 
 // Another window on the same server, in the desktop app only (a browser opens another tab
 // instead; each keeps its own project either way). Offered wide and folded (review R2-1).
@@ -75,10 +76,19 @@ export function NewWindowButton() {
  *  tasks in the order a person reads them: what they have to do, what runs,
  *  what waits to be started. Finished work is not shown at all. */
 export function TaskRail(props: Props) {
+  const desktop = useMobileLayout() === 'desktop'
+  const folded = desktop && !props.maintenance && !props.expanded
   const { repo, options, view, tasks, selected, prs } = props
   const [fault, setFault] = useState('')
   const [looping, setLooping] = useState(false)
-  const [toolsOpen, setToolsOpen] = useState(false)
+  const reviews = tasks.flatMap(t => {
+    const spec = t.spec
+    if (!spec?.pr) return []
+    const loop = props.loops.find(l => l.repo === repo && l.id === spec.id && l.born === spec.born && l.pr === t.pr)
+    if (!loop && !spec.rounds?.length && t.phase !== 'review') return []
+    return [{ ...t, round: Math.max(loop?.round ?? 0, t.round),
+      waiting: t.waiting || loop?.waiting, state: loop?.state ?? spec.state }]
+  })
   const [environment, setEnvironment] = useState<'local' | 'claude-cloud' | 'external'>('local')
   // A choice belongs to the project it was made in. When the window follows
   // another project the modal is gone with it: the same numbers there are
@@ -135,67 +145,45 @@ export function TaskRail(props: Props) {
   const loopLabel = looping ? '루프를 여는 중…' : `리뷰 루프 (${pickable.length})`
 
   return (
-    <aside data-ui-shell="rail" className="flex h-full min-h-0 flex-col border-r border-sidebar-border bg-sidebar">
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-sidebar-border px-3 max-[1280px]:justify-center max-[1280px]:px-0">
-        <span className={cn('font-heading text-[15px] font-semibold', WIDE)}>
-          wiki-agent{props.maintenance && <span className="ml-1.5 text-wait">유지보수</span>}</span>
-        <span className="flex items-center">
-          <NewWindowButton />
-          {!props.maintenance && <button className="rail-collapse" aria-label={props.expanded ? '작업 목록 접기' : '작업 목록 펼치기'}
-            onClick={props.onToggle}>{props.expanded ? <PanelLeftClose /> : <PanelLeftOpen />}</button>}
-          <button type="button" onClick={props.onSettings} aria-label="설정" title="설정"
-            className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
-            <Gear className="size-4" />
-          </button>
-        </span>
+    <aside data-ui-shell="rail" className="task-rail">
+      <div className="rail-brand">
+        <span className="brand-mark" aria-hidden />
+        <strong className={WIDE}>wiki-agent</strong>
+        {props.maintenance && <span className="maintenance-badge">유지보수</span>}
+        {!props.maintenance && <button className="rail-collapse" aria-label={props.expanded ? '작업 목록 접기' : '작업 목록 펼치기'}
+          aria-expanded={props.expanded} onClick={props.onToggle}>{props.expanded ? <PanelLeftClose /> : <PanelLeftOpen />}</button>}
       </div>
-
-      {props.maintenance ? <>
-        <div className={cn('shrink-0 border-b border-sidebar-border p-3', WIDE)}><Entrances onIntake={props.onIntake!} /></div>
-        <div className={cn('flex shrink-0 flex-col items-center gap-1 border-b border-sidebar-border py-2', NARROW)}>
-          <Entrances folded onIntake={props.onIntake!} /></div>
-      </> : <>
-      <div className={cn('shrink-0 space-y-2 border-b border-sidebar-border p-3', WIDE)}>
-        <div className="rail-primary space-y-2">
+      {props.maintenance ? <div className="maintenance-doors"><Entrances onIntake={props.onIntake!} /></div> : <>
         <div className="destinations" role="tablist" aria-label="가운데">
           {([['plan', '계획', CalendarDays], ['map', '지도', MapIcon], ['architecture', '앱 구조', Network],
             ['suite', '스위트', History], ['projects', '프로젝트 · 연결', FolderGit2]] as const).map(([id, label, Icon]) =>
             <button key={id} role={id === 'projects' ? 'button' : 'tab'} aria-label={label}
               aria-current={view === id ? 'page' : undefined} aria-selected={id === 'projects' ? undefined : view === id}
               onClick={() => props.onView(view === id ? 'chat' : id)}>
-              <Icon size={19} /><span>{label}{id === 'projects' && unwired && ' · ' + unwired}</span>
+              <Icon size={20} /><span className={WIDE}>{label}{id === 'projects' && unwired && ' · ' + unwired}</span>
             </button>)}
         </div>
-        <strong className="rail-title">작업 목록</strong>
-        <button type="button" onClick={props.onNew}
-          aria-label="새 작업" className="rail-new-task flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-sidebar-border text-[12.5px] hover:bg-sidebar-accent"
-          title="다음 작업 대화에 한 줄 명세 틀을 넣는다. 명세의 [시작] 이 작업트리를 만든다">
-          <Plus className="size-3.5" /> <span className="rail-new-task-label">새 작업</span>
-        </button>
-        </div>
-        <button type="button" className="mobile-only hidden w-full items-center justify-between rounded-md px-2 text-[14px] text-muted-foreground"
-          aria-expanded={toolsOpen} aria-controls="rail-tools" onClick={() => setToolsOpen((open) => !open)}>
-          프로젝트 · 리뷰 <span aria-hidden>{toolsOpen ? '−' : '+'}</span>
-        </button>
         <div className="landscape-only hidden"><ProjectPicker {...props} /></div>
-        <div id="rail-tools" data-open={toolsOpen} className="grid grid-cols-2 gap-1.5">
-          <ModeSwitch mode="main" />
-          <button type="button" aria-label={loopLabel} disabled={pickable.length === 0 || looping} onClick={openLoop}
-            className="h-7 rounded-md border border-sidebar-border px-2 text-[12.5px] hover:bg-sidebar-accent disabled:opacity-40"
-            title="명세 없는 PR 과 멈춘 루프를 리뷰 루프에 넣는다">
-            {loopLabel}
+        <div className="rail-primary">
+          <h2 className={WIDE}>작업 목록</h2>
+          <button type="button" onClick={props.onNew} aria-label="새 작업"
+          title="다음 작업 대화에 한 줄 명세 틀을 넣는다. 명세의 [시작] 이 작업트리를 만든다">
+            <Plus size={16} /> <span className={WIDE}>새 작업</span>
           </button>
         </div>
-        {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}
-      </div>
-
-      <div className="collapsed-mode"><OneshotIcon /></div>
       </>}
-
-      <nav aria-label="작업" className="min-h-0 flex-1 overflow-y-auto px-2 py-2 max-[1280px]:px-1">
-        {tasks.length === 0 && (
-          <p className={cn('px-2 py-1 text-[12.5px] text-faint', WIDE)}>아직 작업이 없다.</p>
-        )}
+      <nav aria-label="작업" className="task-list">
+        {reviews.length > 0 && <section className="review-summary rail-expanded" aria-label="리뷰 현황">
+          <h3><ShieldCheck size={16} />리뷰 현황 · {reviews.length}</h3>
+          <div>
+            {reviews.map(t => <button key={t.key} title={t.name} onClick={() => props.onSelect(t.key, true)}>
+              <span>{t.pr ? `#${t.pr}` : t.name}</span>
+              <span>R{t.round}</span>
+              <span className={t.waiting ? 'text-wait' : 'text-st-review'}>{t.waiting ? '응답 대기' : t.state}</span>
+            </button>)}
+          </div>
+        </section>}
+        {tasks.length === 0 && <p className="rail-empty rail-expanded"><Inbox size={20} />아직 작업이 없다.</p>}
         {props.maintenance && [...RAIL_GROUPS, '명세 없음' as const].map((label) => {
           const list = tasks.filter((t) => (t.spec ? railGroup(t.spec) : '명세 없음') === label)
           return list.length > 0 && (
@@ -230,13 +218,29 @@ export function TaskRail(props: Props) {
       </nav>
 
       {props.maintenance && <MainStatus />}
-      <UpdateCard />
-      <ProviderUsage />
-      {!props.maintenance && <div className="rail-footer">
-        <button aria-expanded={toolsOpen} onClick={() => setToolsOpen(!toolsOpen)}><Menu size={18} /> 메뉴</button>
+      <UpdateCard folded={folded} />
+      <ProviderUsage folded={folded} desktop={desktop} />
+      {!props.maintenance && <>
+        <div className="rail-actions rail-expanded">
+          <button type="button" aria-label={loopLabel} disabled={pickable.length === 0 || looping} onClick={openLoop}
+            className="rounded-md border border-sidebar-border px-2 disabled:text-muted-foreground"
+            title="명세 없는 PR 과 멈춘 루프를 리뷰 루프에 넣는다">
+            {loopLabel}
+          </button>
+
+          {fault && <p role="alert" className="text-sm text-destructive">{fault}</p>}
+        </div>
+        <div className={NARROW}><OneshotIcon /></div>
+      </>}
+      <div className="rail-footer">
+        {!props.maintenance && <div className={WIDE}><ModeSwitch mode="main" /></div>}
+        {desktop && <>
+          <NewWindowButton />
+          <button onClick={props.onSettings} aria-label="설정" title="설정"><Gear size={18} /></button>
+        </>}
         <button onClick={props.onTheme} aria-label={props.theme === 'dark' ? '밝은 테마' : '어두운 테마'}>
           {props.theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}</button>
-      </div>}
+      </div>
 
       {menu && (
         <div role="menu" style={{ left: menu.x, top: menu.y }}
@@ -301,7 +305,7 @@ export function TaskRail(props: Props) {
                     onChange={(e) => setPicking((now) => (e.target.checked
                       ? [...(now ?? []), p.number] : (now ?? []).filter((n) => n !== p.number)))} />
                   <span className="min-w-0">
-                    <span className="font-mono text-[10.5px] text-muted-foreground">#{p.number}</span> {p.title}
+                    <span className="font-mono text-[12px] text-muted-foreground">#{p.number}</span> {p.title}
                     {p.why && <span className="block text-[12.5px] text-faint">{p.why}</span>}
                   </span>
                 </label>
@@ -359,21 +363,20 @@ function Row({ task: t, selected, onSelect, onMenu, title }: {
   return (
     <button type="button" onClick={() => onSelect(t.key)} onContextMenu={onMenu} aria-current={selected}
       title={title ?? tip}
-      className={cn('mb-0.5 w-full rounded-md px-2.5 py-1.5 text-left hover:bg-sidebar-accent max-[1280px]:grid max-[1280px]:h-8 max-[1280px]:place-items-center max-[1280px]:px-0',
-        selected && 'bg-sidebar-accent')}>
+      className="task-row">
       <span className="flex items-center gap-2">
         <span aria-hidden className={cn('size-2 shrink-0 rounded-full', t.waiting ? 'bg-wait' : DOT[t.phase],
           t.busy && 'animate-pulse')} />
-        <span className={cn('task-name min-w-0 break-all font-mono text-[12px]', WIDE)}>{t.name}</span>
+        <span className={cn('task-name min-w-0 break-all text-[14px] font-semibold', WIDE)}>{t.name}</span>
         {(t.pr || t.round > 0) && (
-          <span className={cn('ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground', WIDE)}>
+          <span className={cn('ml-auto shrink-0 font-mono text-[12px] text-muted-foreground', WIDE)}>
             {t.pr ? `#${t.pr}` : ''}{t.round > 0 ? ` R${t.round}` : ''}
           </span>
         )}
       </span>
       {/* Wrapped, never cut: a gate's time left and a stop's reason are the point of the line. */}
-      {gate && <span role="status" className={cn('task-state mt-0.5 block pl-4 font-mono text-[10.5px] text-primary', WIDE)}>{gate}</span>}
-      {t.line && <span className={cn('task-state mt-0.5 block break-words pl-4 font-mono text-[10.5px]', t.waiting ? 'text-wait' : 'text-muted-foreground', WIDE)}>
+      {gate && <span role="status" className={cn('task-state mt-0.5 block pl-4 font-mono text-[12px] text-primary', WIDE)}>{gate}</span>}
+      {t.line && <span className={cn('task-state mt-0.5 block break-words pl-4 text-[12px]', t.waiting ? 'text-wait' : 'text-muted-foreground', WIDE)}>
         {t.line}
       </span>}
       <span className={cn('sr-only', NARROW)}>{tip}</span>

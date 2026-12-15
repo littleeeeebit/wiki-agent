@@ -41,9 +41,7 @@ def terminal_theme(page):
           document.querySelector('.xterm .xterm-scrollable-element').style.backgroundColor]""")
 
     before = seen()
-    page.get_by_role("button", name="설정").first.click()
-    page.get_by_text("어두운 화면", exact=True).locator(
-        "xpath=ancestor::*[.//input[@role='switch']][1]//input[@role='switch']").click()
+    page.get_by_role("button", name="밝은 테마").click()
     page.wait_for_timeout(300)
     after = seen()
     assert before[:2] == after[:2] == [1, 0], f"a theme change reopened the shell: {before} -> {after}"

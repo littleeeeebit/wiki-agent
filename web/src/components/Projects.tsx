@@ -72,9 +72,9 @@ export function Projects({ current, options }: { current: string; options: api.O
   const count = (s: Project['state']) => rows.filter((r) => r.state === s).length
 
   return (
-    <section aria-label="모든 프로젝트" className="flex h-full min-h-0 flex-col">
+    <section aria-label="모든 프로젝트" className="projects-page flex h-full min-h-0 flex-col">
       <h2>프로젝트 · 연결</h2>
-      <div className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-card px-5 font-mono text-[10.5px] text-faint">
+      <div className="flex shrink-0 items-center gap-3 text-sm text-muted-foreground">
         <span>연결 완료 {count('연결 완료')}</span>
         <span>일부 {count('일부')}</span>
       </div>
@@ -94,7 +94,7 @@ export function Projects({ current, options }: { current: string; options: api.O
       <div className="flex items-center justify-between"><h3>모든 프로젝트</h3>
         <Rewire working={working} disabled={!!working || rows.length === 0} act={act} />
       </div>
-      <ul className="projects-list min-h-0 flex-1 divide-y divide-border overflow-y-auto">
+      <ul className="projects-list divide-y divide-border">
         {rows.map((r) => (
           <li key={r.id} className={cn('px-5 py-3 text-[12.5px]', r.id === current && 'bg-secondary/40')}>
             <div className="flex items-center gap-2">

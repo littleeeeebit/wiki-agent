@@ -217,7 +217,7 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
   )
 
   return (
-    <div data-ui-shell="oneshot" data-collapsed={collapsed} className="oneshot-shell relative grid h-dvh overflow-hidden bg-background text-foreground grid-cols-[17rem_minmax(0,1fr)]
+    <div data-ui-shell="oneshot" data-collapsed={collapsed} className="oneshot-shell relative grid h-dvh overflow-hidden bg-background text-foreground grid-cols-[var(--ui-nav-width)_minmax(0,1fr)]
       max-[1100px]:grid-cols-1 max-[1100px]:grid-rows-[auto_minmax(0,1fr)]">
       <div inert={drawer} className="flex items-center justify-between gap-2.5 border-b border-sidebar-border bg-sidebar px-4 py-2 min-[1100px]:hidden">
         <ModeSwitch mode="oneshot" count={need.length} className="flex-[0_1_14rem]" />
@@ -230,11 +230,14 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
         'max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:left-0 max-[1100px]:z-30 max-[1100px]:w-[min(20rem,88%)] max-[1100px]:shadow-[8px_0_32px_rgb(0_0_0/0.25)]',
         !drawer && 'max-[1100px]:hidden')}>
         <div className="flex shrink-0 flex-col gap-2.5 border-b border-sidebar-border p-3.5">
-          <button className="run-collapse" aria-expanded={!collapsed} onClick={() => drawer ? setDrawer(false) : setCollapsed(!collapsed)}>실행 목록</button>
+          <button className="run-collapse" aria-label={drawer ? '실행 목록 닫기' : collapsed ? '실행 목록 펼치기' : '실행 목록 접기'} aria-expanded={!collapsed} onClick={() => drawer ? setDrawer(false) : setCollapsed(!collapsed)}>
+            <span className="brand-mark" aria-hidden />
+            {(!collapsed || drawer) && <strong>wiki-agent</strong>}
+          </button>
 
           <button type="button" onClick={() => pick('new')} aria-current={picked === 'new' ? 'page' : undefined}
-            className={cn('flex min-h-9 items-center gap-1.5 rounded-lg border border-dashed border-sidebar-border px-3 text-[13px] text-muted-foreground hover:bg-sidebar-accent',
-              picked === 'new' && 'border-solid bg-card text-foreground')}>
+            className={cn('flex min-h-11 items-center gap-2 rounded-lg px-3 text-[15px] text-muted-foreground hover:bg-sidebar-accent',
+              picked === 'new' && 'bg-sidebar-accent text-foreground')}>
             <Plus className="size-3.5" /> 새 실행
           </button>
         </div>
@@ -364,7 +367,7 @@ function Start({ onStarted }: { onStarted: () => void }) {
     if (shown.current) follow(`run:${run.id}`)
   })
   return (
-    <div className="launch-page flex w-full max-w-[44rem] flex-col gap-5 px-6 py-10 max-[560px]:px-4">
+    <div className="launch-page flex w-full flex-col gap-5">
       <div className="flex flex-col gap-1">
         <h1 tabIndex={-1} className="font-heading text-[22px] font-semibold outline-none">새 실행</h1>
         <p className="text-pretty text-muted-foreground">만들고 싶은 것을 한두 문장으로 적으면, 18단계를 차례로 지나 풀 리퀘스트까지 간다.

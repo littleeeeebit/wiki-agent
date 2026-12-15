@@ -1,6 +1,6 @@
 import type { Attachment } from '@/lib/attachments'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Eraser } from 'lucide-react'
+import { BookOpen, ChevronDown, Eraser, Layers, ListPlus, PanelsTopLeft, SlidersHorizontal } from 'lucide-react'
 import { Blocks } from '@/components/Blocks'
 import type { BlockProps } from '@/components/Blocks'
 import { Composer } from '@/components/Composer'
@@ -406,9 +406,34 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
 
   const survey = active === 'ui' || active === 'refactor'
   const welcome = !messages.length && (active === 'wiki' || (active === 'next' && !selectedSpec))
+  const FocusIcon = active === 'wiki' ? BookOpen : active === 'ui' ? PanelsTopLeft : active === 'refactor' ? Layers : ListPlus
+  const focusNav = <nav aria-label="초점" className="flex min-w-0 gap-1">
+    {shown.map((c) => (
+      <button
+        key={c.id}
+        type="button"
+        aria-pressed={c.id === active}
+        onClick={(event) => {
+          const menu = event.currentTarget.closest('details')
+          if (menu) menu.open = false
+          setActive(c.id)
+        }}
+        title={c.blurb}
+        className={cn(
+          'flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 font-heading text-[14px] font-semibold',
+          c.id === active ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-secondary/60',
+        )}
+      >
+        <span className={cn('size-1.5 rounded-full', c.live ? 'bg-primary' : 'bg-border')} />
+        {maintenance ? MAINTENANCE_FOCUS[c.id] : c.label}
+      </button>
+    ))}
+  </nav>
   const controls = <div className="composer-controls">
-    <Btn className="query-options-toggle hidden" aria-expanded={mobileOptions} aria-controls="query-options"
-      onClick={() => setMobileOptions((shown) => !shown)}>옵션</Btn>
+    <Btn className="query-options-toggle" aria-label="옵션" aria-expanded={mobileOptions} aria-controls="query-options"
+      onClick={() => setMobileOptions((shown) => !shown)}>
+      <SlidersHorizontal size={16} /><span>{here?.model_name || '옵션'}</span><ChevronDown size={14} />
+    </Btn>
     <div id="query-options" data-open={mobileOptions} className="query-options flex shrink-0 items-center gap-1.5">
       {!maintenance && <Picker label="문서 범위" hideLabel width="w-32" items={SCOPES} value={scope} disabled={busy}
         onPick={(v) => setScope(v ?? 'all')} />}
@@ -416,31 +441,21 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
         <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>}
       <Btn tone="ghost" className="px-1.5" onClick={wipe} disabled={busy} aria-label="문맥 비우기"
         title="문맥 비우기 — 이 초점의 대화를 새로 시작한다. 지금 대화는 메모리로 남기거나 지운다">
-        <Eraser className="size-4" />
+        <Eraser className="size-4" /><span>문맥 비우기</span>
       </Btn>
     </div>
   </div>
   return (
     <section data-focus={active} data-welcome={welcome} data-survey={survey && !askingSurvey} aria-label="대화" className="flex h-full min-w-0 flex-col">
-      <header className="query-toolbar flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-5">
-        <nav aria-label="초점" className="flex min-w-0 gap-1">
-          {shown.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              aria-pressed={c.id === active}
-              onClick={() => setActive(c.id)}
-              title={c.blurb}
-              className={cn(
-                'flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 font-heading text-[14px] font-semibold',
-                c.id === active ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-secondary/60',
-              )}
-            >
-              <span className={cn('size-1.5 rounded-full', c.live ? 'bg-primary' : 'bg-border')} />
-              {maintenance ? MAINTENANCE_FOCUS[c.id] : c.label}
-            </button>
-          ))}
-        </nav>
+      <header className="query-toolbar flex shrink-0 items-center justify-between">
+        {(welcome || survey) && !maintenance ? <details className="focus-picker" onKeyDown={e => {
+          if (e.key === 'Escape') e.currentTarget.open = false
+        }} onBlur={e => {
+          if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false
+        }}>
+          <summary><FocusIcon />{here?.label}<ChevronDown /></summary>
+          {focusNav}
+        </details> : focusNav}
         {survey && <Btn onClick={() => setAskingSurvey(!askingSurvey)}>{askingSurvey ? '질문 닫기' : '질문하기'}</Btn>}
         {maintenance && <Btn onClick={onPlan}>계획</Btn>}
       </header>
@@ -460,8 +475,8 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
         </details>
       )}
 
-      <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
+      <div className="query-content flex min-h-0 flex-1">
+        <div className="query-column flex min-w-0 flex-1 flex-col">
           <Stream scope={active} wide={survey}
             intro={active === 'refactor' && here && <RefactorSurvey key={here.repo} repo={here.repo}
               mode={here.refactor_mode ?? 'preserve'} generation={here.refactor_generation ?? 0}
@@ -496,11 +511,12 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
                 refactorGeneration={here?.refactor_generation} options={options}
                 onSay={(text) => void send(text)} onSpecs={onSpecs} onStart={start} startChoice={startChoice} />
             ) : undefined}
-            empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업.' : '위키에 물어라.'}</h2>
+            empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업' : '위키에 물어라'}<span className="text-primary">.</span></h2>
               {active === 'next' && propose}</div> : active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
-          <Composer controls={controls} key={slot(active)} cid={active} busy={busy} disabled={!here?.model}
-            placeholder={here?.model ? undefined : '대화 모델을 먼저 선택하세요'} onSend={(text, batches) => send(text, false, batches)} seed={typed} />
+          {(!survey || askingSurvey) && <Composer controls={controls} key={slot(active)} cid={active} busy={busy} disabled={!here?.model}
+            placeholder={here?.model ? undefined : '대화 모델을 먼저 선택하세요'} onSend={(text, batches) => send(text, false, batches)} seed={typed} />}
+          {welcome && <p className="shortcuts"><kbd>Enter</kbd> 보내기 <i /> <kbd>Shift + Enter</kbd> 줄바꿈</p>}
         </div>
         {peek && <Peek data={peek.data} error={peek.error} note={peek.note} where={peek.where} onClose={() => setPeek(null)} />}
       </div>

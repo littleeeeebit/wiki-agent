@@ -77,7 +77,7 @@ export function MainVerifyCard() {
   const trying = data.verifying
   // Over every screen of the main window (the oneshot window too), top centre, so it is never scrolled away.
   return <div role="region" aria-label="메인 확인"
-    className="fixed top-3 left-1/2 z-40 w-[min(34rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-wait/50 bg-card p-3 text-[12.5px] leading-relaxed shadow-lg">
+    className="fixed top-3 left-1/2 z-40 w-[min(34rem,calc(100vw-2rem))] -translate-x-1/2 max-h-[85dvh] overflow-auto rounded-[var(--ui-radius-md)] border border-wait/50 bg-card p-4 text-sm leading-relaxed shadow-lg">
     {trying ? <>
       <p className="font-heading text-[11px] font-semibold text-wait">검증 중 · {trying.task} <span className="font-mono">{short(trying.commit)}</span></p>
       <p className="mt-1 text-muted-foreground">유지보수 앱의 수정으로 돌고 있습니다. 문제가 풀렸는지 보고 판정하세요. 어느 쪽이든 main 으로 돌아갑니다.</p>
@@ -121,7 +121,7 @@ export function TaskVerify({ task, approved = null }: { task: string; approved?:
     }
   }
   const all = data.verdicts ?? []
-  return <div className="mt-2 text-[12.5px]">
+  return <div className="mt-2 text-sm">
     {data.verifying ? <p className="text-wait">메인 앱이 {short(data.verifying.commit)} 로 돌고 있습니다. 메인 창 위쪽 카드에서 판정하세요.</p>
       : data.request ? <p className="text-wait">메인 창 위쪽에 확인 요청({short(data.request.commit)})이 떠 있습니다. [확인 시작] 을 누르세요.</p>
       : <Btn tone="wait" disabled={busy} onClick={() => void ask()}>메인에서 확인</Btn>}

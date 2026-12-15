@@ -44,12 +44,12 @@ export function Modal({ title, onClose, children, foot, wide, locked }: {
       // a list that opens on the press over its trigger made a press inside read as the backdrop.
       onPointerDown={(e) => { pressed.current = outside(e) }}
       onClick={(e) => pressed.current && outside(e) && !locked && onClose()}
-      className={cn('m-auto max-h-[85dvh] max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-card p-0 text-foreground',
+      className={cn('m-auto max-h-[85dvh] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-md)] border border-border bg-card p-0 text-foreground',
         'backdrop:bg-black/50', wide ? 'w-[40rem]' : 'w-[28rem]')}
     >
       <div className="flex max-h-[85dvh] flex-col">
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
-          <h2 className="font-heading text-[14px] font-semibold">{title}</h2>
+          <h2 className="font-heading text-[18px] font-semibold">{title}</h2>
           <button type="button" onClick={onClose} aria-label="닫기" disabled={locked}
             className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-secondary disabled:opacity-40">
             <X className="size-4" />
@@ -137,8 +137,8 @@ export function Btn({ tone = 'plain', className, ...props }:
       {...props}
       className={cn('inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12.5px] disabled:opacity-40',
         tone === 'plain' && 'border border-border bg-background hover:bg-secondary',
-        tone === 'primary' && 'bg-primary text-primary-foreground hover:opacity-90',
-        tone === 'wait' && 'bg-wait text-wait-foreground hover:opacity-90',
+        tone === 'primary' && 'bg-primary text-primary-foreground hover:brightness-105',
+        tone === 'wait' && 'bg-wait text-wait-foreground hover:brightness-105',
         tone === 'danger' && 'border border-destructive/40 text-destructive hover:bg-destructive/10',
         tone === 'ghost' && 'text-muted-foreground hover:bg-secondary hover:text-foreground',
         className)}

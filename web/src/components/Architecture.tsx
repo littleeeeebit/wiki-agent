@@ -79,8 +79,8 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
         if (ticket !== renderGeneration.current) return
         const dark = theme === 'dark'
         mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', htmlLabels: false,
-          flowchart: { htmlLabels: false, useMaxWidth: false },
-          themeVariables: { fontFamily: 'IBM Plex Sans KR, system-ui, sans-serif', fontSize: '12px',
+          flowchart: { htmlLabels: false, useMaxWidth: false, padding: 28, wrappingWidth: 260 },
+          themeVariables: { fontFamily: 'IBM Plex Sans KR, system-ui, sans-serif', fontSize: '16px',
             primaryColor: dark ? '#232830' : '#ecebe6', primaryTextColor: dark ? '#eceae5' : '#16181d',
             primaryBorderColor: dark ? '#a8aeb6' : '#4a5058', lineColor: dark ? '#a8aeb6' : '#4a5058',
             edgeLabelBackground: dark ? '#1c1f25' : '#ffffff' } })
@@ -94,18 +94,18 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
     return () => { renderGeneration.current = ticket + 1 }
   }, [node?.diagram, diagram, theme, id, pictureKey])
   return <section aria-label="앱 구조" className="flex h-full min-h-0 flex-col">
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-3">
-      <label className="min-w-0 flex-1 text-[12.5px]">{repo} · 구조 보기
+    <div className="structure-heading">
+      <label className="min-w-0 flex-1"><span className="sr-only">{repo} · 구조 보기</span>
         <select aria-label="구조 보기" value={node?.path ?? selected} onChange={(event) => setSelected(event.target.value)}
           disabled={!data?.nodes.length}
-          className="mt-1 block w-full rounded-md border border-border bg-card px-2 py-1 text-[12.5px]">
+          className="block w-full rounded-md bg-card py-1 font-semibold">
           {data?.nodes.map((item) => <option key={item.path} value={item.path}>{shown.get(pathTitle(item.path)) ?? pathTitle(item.path)}</option>)}
         </select>
       </label>
       {data?.installed && <span className="font-mono text-[10.5px] text-muted-foreground">.omm · PR 머지 후 갱신</span>}
     </div>
-    <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
-      {node && <nav aria-label="구조 경로" className="flex flex-wrap gap-2 text-[12.5px]">
+    <div className="architecture-content min-h-0 flex-1 overflow-auto">
+      {node && node.path !== 'overall-architecture' && <nav aria-label="구조 경로" className="flex flex-wrap gap-2 text-[12.5px]">
         <button type="button" className="min-h-9 rounded-md border border-border px-2" onClick={() => setSelected('overall-architecture')}>전체 구조</button>
         {node.path.split('/').slice(0, -1).map((_, index, parts) => {
           const parent = parts.slice(0, index + 1).join('/')

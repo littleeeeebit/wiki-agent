@@ -299,7 +299,9 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
         </ul>
       )}
 
-      <table className="mt-4 w-full border-collapse text-left">
+      <div className="review-history">
+      <table className="w-full border-collapse text-left">
+        <caption>리뷰 기록 · {rounds.length}라운드</caption>
         <thead className="font-heading text-[11px] font-semibold text-faint">
           <tr><th className="py-1">라운드</th><th>판정</th><th>P0·P1·P2</th><th>기준 · 리뷰어</th><th>게이트</th><th /></tr>
         </thead>
@@ -339,6 +341,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
           ))}
         </tbody>
       </table>
+      </div>
       {fault && <p role="alert" className="mt-2 text-destructive">{fault}</p>}
       {file && (
         <div className="mt-3">
