@@ -36,7 +36,8 @@ function ResearchPicker({ options, value, inherit, busy, onChange }: {
 }
 
 function modelName(value: Choice) {
-  return [value.model.replace(/^(?:codex|agy):/, '') || '기본 모델', value.effort].filter(Boolean).join(' · ')
+  const name = value.model === 'claude:default' ? 'Claude 기본' : value.model.replace(/^(?:codex|agy):/, '')
+  return [name || '기본 모델', value.effort].filter(Boolean).join(' · ')
 }
 
 function alternative(options: Options | null, current: string) {

@@ -386,7 +386,7 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
         source = active["researcher_source"]
     else:
         chosen, source = handoff.configured(spec), "project_settings"
-    if not chosen:
+    if not (chosen.get("model") or "").strip():
         halt(lp, {key: s}, "host", "기본 재조사 모델을 찾지 못했습니다. 재조사 모델을 선택한 뒤 계속하세요.")
         return False
     original = text = asked(spec, key, s)

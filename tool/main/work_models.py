@@ -50,6 +50,15 @@ class MissingWorker(HTTPException):
     """An existing task cannot continue until a worker has been chosen."""
 
 
+def pinned_cell(spec: dict | None) -> dict | None:
+    """An empty legacy cell has no worker to pin. Its first explicit selection fixes it."""
+    if spec and ((spec.get("refactor") or {}).get("roles") or (spec.get("oneshot") or {}).get("models")):
+        cell = spec.get("cell") or {}
+        if (cell.get("model") or "").strip():
+            return cell
+    return None
+
+
 def for_spec(spec: dict) -> dict:
     cell = spec.get("cell") or {}
     if (cell.get("model") or "").strip():

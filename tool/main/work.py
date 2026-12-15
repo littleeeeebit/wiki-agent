@@ -39,7 +39,7 @@ from workspace import checkout, remove, worktrees
 # changes the project under it, so a hold can never land in between.
 from . import chat_attachments, memory, runtime
 from .query import _lock, current_repo, hold, keep, project, resumable, sse, streaming
-from .work_models import NO_MODEL, for_spec, instruction, remember_model
+from .work_models import NO_MODEL, instruction, pinned_cell, remember_model
 from .work_models import MissingWorker as MissingWorker, checked_cell as checked_cell
 from .work_models import spec_session as spec_session, work_model as work_model
 
@@ -556,8 +556,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     spec = specs.owner(path)
     if not (model := (model or "").strip()):
         raise ValueError(NO_MODEL)
-    if any(((spec or {}).get(k) or {}).get(f) for k, f in (("refactor", "roles"), ("oneshot", "models"))):
-        cell = for_spec(spec)
+    if cell := pinned_cell(spec):
         model, effort, fast = cell["model"].strip(), cell.get("effort", ""), cell.get("fast", False)
     if spec:
         repo = Path(spec["repo"])

@@ -43,6 +43,7 @@ const TONE: Record<string, string> = {
 }
 
 const NO_CHOICE: Choice = { model: '', effort: '' }
+const valid = (cell?: Choice | null) => cell?.model?.trim() ? cell : undefined
 const choiceOf = (s: api.TaskIdentity) => `spec:${s.repo}/${s.id}/${s.born}`
 
 function stored<T extends string>(key: string, fallback: T): T {
@@ -223,7 +224,7 @@ export default function App() {
 
   // A turn may publish a PR or change the saved worker. Refresh both together.
   const readSpecs = useCallback(() => api.getSpecs().then(({ project, specs, worker }) => {
-    if (project === expected.current) setSpecs({ specs, worker: worker?.model ? worker : undefined })
+    if (project === expected.current) setSpecs({ specs, worker: valid(worker) })
   }).catch(() => {}), [])
 
   // The pull requests the loop button counts, and every project's loops for
@@ -503,14 +504,13 @@ export default function App() {
   const owning = task?.spec ?? other?.spec
   // A task's own, in either project's rail: its spec, or else its checkout (a standalone turn).
   const sender = owning ? `${owning.repo}/${owning.id}` : `path:${path}`
-  // A pane with no worktree — nothing selected, a selection whose task is gone, a spec not started
-  // or a PR not checked out — is the one empty agent pane: its pick is what [시작] sends, whichever card is pressed.
+  // Every pane without a checkout shares the worker selected for new starts.
   const blank = `new:${repo}`
-  const startChoice = choices[blank] ?? savedWorker ?? NO_CHOICE
+  const startChoice = valid(choices[blank]) ?? savedWorker ?? NO_CHOICE
   const empty = !other && !task?.row
   const choiceKey = empty ? blank : owning ? choiceOf(owning) : selected
-  const pinned = task?.spec?.refactor?.roles || task?.spec?.oneshot?.models ? task.spec.cell : undefined   // fixed at its survey's (a oneshot's run's) start, held by the server
-  const choice = pinned ?? choices[choiceKey] ?? (empty ? startChoice : task?.spec?.cell ?? other?.cell) ?? savedWorker ?? NO_CHOICE
+  const pinned = task?.spec?.refactor?.roles || task?.spec?.oneshot?.models ? valid(task.spec.cell) : undefined
+  const choice = pinned ?? valid(choices[choiceKey]) ?? (empty ? startChoice : valid(task?.spec?.cell) ?? valid(other?.cell)) ?? savedWorker ?? NO_CHOICE
   const setChoice = (c: Choice) => setChoices((all) => ({ ...all, [choiceKey]: c }))
 
   const order = useCallback(async (text: string, batches?: import('./lib/attachments').Attachment[]) => {
@@ -855,7 +855,7 @@ export default function App() {
                 row={row}
                 turns={(path && work.turns[path]) || []}
                 options={options}
-                choice={other?.busy && other.cell ? other.cell : choice}   // what runs now; the next instruction keeps `choice`
+                choice={other?.busy ? valid(other.cell) ?? choice : choice}
                 pinned={!!pinned}
                 foreign={foreign}
                 optionsOpen={taskOptionsOpen}
@@ -881,7 +881,7 @@ export default function App() {
             )}
             {tab === 'review' && (
               <Review key={spec ? choiceOf(spec) : ''} spec={spec} repo={owning?.repo ?? ''} on={on} progressOn={full} options={options}
-                choice={spec?.cell?.model ? choices[choiceOf(spec)] : choice}
+                choice={valid(spec?.cell?.model ? choices[choiceOf(spec)] : choice)}
                 settings={loopSettings} modelSave={modelSaves[owning?.repo ?? '']} onSettings={saveModels}
                 onPeek={showPeek} onChanged={() => {
                 readSpecs()

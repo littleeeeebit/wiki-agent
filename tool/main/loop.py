@@ -2759,8 +2759,8 @@ def proceed(repo: Path, spec: dict, note: str, limits: dict | None = None, cell:
             return specs.view(repo, specs.load(repo.name, sid))
     # An individual resume can switch workers. A batch start only fills missing models in `named`.
     changes = {"continued": time.time()}   # `finalized` runs a cut-short final gate once more after it
-    pinned = (spec.get("refactor") or {}).get("roles") or (spec.get("oneshot") or {}).get("models")
-    if cell and "model" in cell.model_fields_set and not pinned:
+    local = spec.get("implementation_environment", "local") == "local"
+    if local and cell and "model" in cell.model_fields_set and not work.pinned_cell(spec):
         changes["cell"] = work.checked_cell(cell.model_dump())
     resumed(repo, spec, **changes)
     kick(repo.name, sid, of=spec)

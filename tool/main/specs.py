@@ -1150,8 +1150,7 @@ def start(sid: str, body: Start) -> dict:
                 raise HTTPException(409, f"이미 시작했다 — {spec['state']}")
             if spec.get("refactor") and not refactor_run.surveyed(spec):
                 raise HTTPException(409, "이전 정리·재구성·전면 리팩터링 명세는 읽기만 한다 — 새 모드로 조사해라")
-            fixed = (spec.get("refactor") or {}).get("roles") or (spec.get("oneshot") or {}).get("models")
-            cell = work.checked_cell(spec.get("cell") if fixed else body.model_dump())
+            cell = work.checked_cell(work.pinned_cell(spec) or body.model_dump())
             try:
                 path, before, previous, extra = refactor_run.forked(repo, spec) if refactor_run.surveyed(spec) \
                     else started(repo, sid)

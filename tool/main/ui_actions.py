@@ -140,7 +140,8 @@ def adopted_contract_text(screens: list[dict], marks: dict[str, str]) -> str:
     for screen in screens:
         for action in of(screen):
             keys = [key for key in action["keys"] if not re.match(r"id:(?:base-ui-|radix-|:r|_r_)", key)]
-            lines.append(f"[{screen['name']}] {action['do']} — {marks[str(action['id'])]} — " + ", ".join(keys))
+            suffix = f" — {', '.join(keys)}" if keys else ""
+            lines.append(f"[{screen['name']}] {action['do']} — {marks[str(action['id'])]}{suffix}")
     return "\n".join(lines)
 
 

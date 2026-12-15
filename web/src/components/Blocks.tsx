@@ -316,7 +316,7 @@ export function SpecForm({ spec, specs = [], busy, onSpecs, onStart, startChoice
           className="basis-full text-[12.5px] text-muted-foreground">{rolesText(roles)}</span>}
         {!roles && startChoice && spec.state === '정리됨' && <span aria-label="시작 모델" title="[시작] 이 이 모델로 첫 턴을 보낸다 — 아무 작업도 고르지 않은 빈 에이전트 칸에서 바꾼다"
           className={`basis-full text-[12.5px] ${startChoice.model ? 'text-muted-foreground' : 'text-wait'}`}>구현 {startChoice.model
-            ? `${startChoice.model}${startChoice.effort ? ` · ${startChoice.effort}` : ''}` : '모델 미선택 — 작업 창에서 고른다'}</span>}
+            ? [startChoice.model === 'claude:default' ? 'Claude 기본' : startChoice.model, startChoice.effort].filter(Boolean).join(' · ') : '모델 미선택 — 작업 창에서 고른다'}</span>}
         {roles && spec.state === '정리됨' && <RolesEditor spec={spec} roles={roles} options={options ?? null}
           busy={busy || !!working} onSaved={onSpecs} />}
         {spec.state === '정리됨' && <Btn tone="primary" disabled={edited || busy || !!working || !!locked.length || (!roles && !!startChoice && !startChoice.model)}

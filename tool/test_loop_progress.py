@@ -270,6 +270,13 @@ def test_resume_preserves_fixed_models_and_unselected_work_models(tmp_path):
         with pytest.raises(loop.HTTPException) as refused:
             loop.proceed(tmp_path, spec, "", cell=specs.Start(model=""))
         assert refused.value.status_code == 400
+        for environment in ("external", "claude-cloud"):
+            for selection in (specs.Start(model=""), choice):
+                loop.proceed(tmp_path, {**spec, "implementation_environment": environment}, "", cell=selection)
+                assert "cell" not in save.call_args.kwargs
+        legacy = {**spec, "oneshot": {"models": {"build": stored}}, "cell": {"model": ""}}
+        loop.proceed(tmp_path, legacy, "", cell=choice)
+        assert save.call_args.kwargs["cell"]["model"] == choice.model
         loop.proceed(tmp_path, spec, "", cell=specs.Start(model="claude:default"))
         assert save.call_args.kwargs["cell"] == {"model": "claude:default", "effort": "", "fast": False}
 

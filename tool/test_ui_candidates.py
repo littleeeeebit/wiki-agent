@@ -592,11 +592,13 @@ def test_adoption_keeps_durable_action_keys_only(mockup_run):
     from main import ui_adopt
 
     repo, run, _ = mockup_run
-    run["candidates"]["marks"] = {"1": "hide"}
+    run["candidates"]["marks"] = {"1": "hide", "2": "keep"}
     ui_candidates.screens_of(run)[0]["composition"] = {"actions": [
+        {"id": 2, "do": "Open", "keys": ["id:base-ui-_r_2"]},
         {"id": 1, "do": "Save", "keys": ["id:base-ui-_r_1", "id:radix-9", "id::r5:", "testid:save", "href:/save"]}]}
     fields = ui_adopt.landing_mockup(repo, run, run["candidates"]["items"][0], ["approved.html"])("gate")
     contract = str(fields["decisions"])
+    assert "Open — keep" in contract and "Open — keep —" not in contract
     assert all(key in contract for key in ("Save", "hide", "testid:save", "href:/save"))
     assert not any(key in contract for key in ("id:base-ui-", "id:radix-", "id::r", "ui-candidate", "folded"))
 

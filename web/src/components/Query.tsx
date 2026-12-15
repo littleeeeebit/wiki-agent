@@ -312,7 +312,7 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
   const busy = busyOn.includes(slot(active)) || configuring
   // Result rows (a pull request opened or merged) land here too, so the button stays after the focus fills.
   const propose = (
-    <Btn tone="primary" disabled={busy} onClick={() => void send('', true)}
+    <Btn tone="primary" disabled={busy || !here?.model} onClick={() => void send('', true)}
       title="계획의 남은 행, 열린 PR, 최근 결정, 경고를 모아 다음 작업 후보를 낸다">후보 내기</Btn>
   )
   const latestSpec = new Map(messages.flatMap((m) => (m.blocks ?? [])
@@ -496,7 +496,8 @@ export function Query({ channels, options, on, seed, onChannels, onBusy, specs, 
             ) : undefined}
             empty={active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
-          <Composer key={slot(active)} cid={active} busy={busy} onSend={(text, batches) => send(text, false, batches)} seed={typed} />
+          <Composer key={slot(active)} cid={active} busy={busy} disabled={!here?.model}
+            placeholder={here?.model ? undefined : '대화 모델을 먼저 선택하세요'} onSend={(text, batches) => send(text, false, batches)} seed={typed} />
         </div>
         {peek && <Peek data={peek.data} error={peek.error} note={peek.note} where={peek.where} onClose={() => setPeek(null)} />}
       </div>
