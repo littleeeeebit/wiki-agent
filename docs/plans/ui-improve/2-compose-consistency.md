@@ -25,9 +25,22 @@ The PC source is the patch target. The shared system still controls styling.
    of that candidate does. Stage 4 sync takes the current screen as anchor.
 3. The existing captures record computed styles and navigation at 1920 and
    375 pixels. Fixed windows participate only in palette, font and token checks.
-   Local revisions reuse untouched views. Composition and sync retry only
-   critical screens once, then publish the final report on the candidate and
-   round. Warnings remain visible and adoption stays available.
+   Local revisions reuse untouched views. Composition and sync retry screens
+   with critical issues or different navigation items once. Remaining warnings
+   stay visible on the candidate and round, and adoption stays available.
+
+For each width, the original capture can identify a separate navigation
+mode. At least two screens must share a menu at the anchor's navigation
+selector with no destinations in common with the anchor. These screens
+still share the shell layout. Compare their destinations to the rendered
+peer closest to their original menu. Missing or truncated capture data
+keeps the usual comparison with the anchor.
+
+On resume, a completed composition response from the same screen and round
+can be reused when its original request still matches. Revalidate its HTML,
+patches and metadata against the current source before using it. Identical
+target and replacement strings do nothing. Each actual edit must still
+match exactly once.
 
 ## No fallback and acceptance
 
@@ -62,6 +75,19 @@ at 1920 and 400 pixels. A PC pin on Wiki workspace retained its screen,
 selector, coordinates and note after switching to phone and then New task.
 The feedback endpoint returned HTTP 200 with task creation intercepted.
 The local Git integration test covers creating a follow-up after merge.
+
+### Replaying the interrupted sync on 2026-12-16
+
+In `ai-generation/596ca89f`, candidate 4 stopped on screen 17. The first
+reply targeted CSS absent from the source. Its repair contained eight
+edits and one identical target/replacement pair that also named absent
+CSS. Replaying the logged repair applied the eight edits without a model
+call. Chromium captured 47 views across 24 screens in 363 seconds using
+the repaired screen and the other saved layouts. The original captures
+showed 21 main menus and two developer menus at each width. Comparing
+within modes reduced four warnings to one real difference on the desktop
+pose benchmark, an extra menu opener. A controlled builder test verifies
+that this warning alone triggers a repair and a second measurement.
 
 ## Adoption review
 
