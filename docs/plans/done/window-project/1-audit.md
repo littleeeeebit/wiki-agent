@@ -24,6 +24,10 @@ handler, where the request's `X-Project` answers them in stage 2. The other
 `configure` route, on the request's thread. The route's `X-Project` answers
 them, as it answers the route itself.
 
+Map's orphan-link preview and approval routes both call `specs.orphan_repo`
+on the request thread. It requires an explicit `X-Project` before resolving
+the repository. Neither route passes a selection lookup to background work.
+
 Threads that write without a request already name their repository:
 
 - `specs.told`, called from `loop.poll` and work turns, passes `repo` to `query.remember`.

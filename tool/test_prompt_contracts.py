@@ -33,9 +33,15 @@ def _check_design_tokens(design_text: str, css_text: str) -> None:
     aliases = block(":root") | block("@theme inline")
 
     def resolve(name: str, palette: dict[str, str]) -> str:
-        value = aliases[name]
-        ref = re.fullmatch(r"var\((--[\w-]+)\)", value)
-        return palette[ref[1]] if ref else value
+        def expand(value, path=()):
+            def replace(match):
+                key = match[1]
+                assert key not in path, f"cyclic CSS reference {key}"
+                return expand(palette[key], (*path, key))
+
+            return re.sub(r"var\((--[\w-]+)\)", replace, value)
+
+        return expand(aliases[name])
 
     mapping = {
         "ground": "--background",
@@ -74,7 +80,7 @@ def _check_design_tokens(design_text: str, css_text: str) -> None:
         assert meta["rounded"]["lg"] == palette["--ui-radius-lg"]
         for font_key in ("sans", "heading", "mono"):
             stack = resolve(f"--font-{font_key}", palette)
-            assert meta["typography"][font_key] == stack.replace("'", '"')
+            assert meta["typography"][font_key] == stack.replace("'", '"'), f"{mode} {font_key} diverged"
 
 
 def test_design_md_tokens_match_web_css():
@@ -88,6 +94,8 @@ def test_design_md_tokens_match_web_css():
     (":root", "--wait", "light wait"),
     (":root, .dark", "--ui-wait", "dark wait"),
     ("html.light", "--ui-bg", "light ground"),
+    (":root, .dark", "--ui-font-heading", "light heading"),
+    (":root, .dark", "--ui-font-mono", "light mono"),
 ])
 def test_design_token_check_catches_drift(selector, name, mismatch):
     design = (ROOT / "DESIGN.md").read_text(encoding="utf-8")

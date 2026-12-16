@@ -16,13 +16,13 @@ import pytest
 from fastapi import HTTPException
 
 import translate
-from main import channels, oneshot, oneshot_measure as measure, oneshot_spec, oneshot_switch, oneshot_watch as eye
+from main import channels, oneshot, oneshot_measure as measure, oneshot_needs, oneshot_spec, oneshot_switch, oneshot_watch as eye
 from main.oneshot_kept import MAX_CONTEXT, MAX_REFERENCE, MAX_VIDEO, kept_from, watch_of
 from main.oneshot_measure_plan import watched_plan
 from main.oneshot_review import measured_text
 from test_main import no_machine_settings  # noqa: F401 — keep machine settings out of every test
-from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
-from test_oneshot_measure import EPISODES, SCRIPT, at_measure, given  # noqa: F401
+from test_oneshot_build import APP, GATE, TESTS, built_world, check, git, o, report, spec, to_build, write  # noqa: F401
+from test_oneshot_measure import ENV, EPISODES, SCRIPT, given, prepare_plan
 from test_oneshot_spec import fenced, world  # noqa: F401
 
 PLAN = {"what": "제품 광고 영상", "output": "watch/ad.mp4", "reference": "watch/source.jpg",
@@ -558,28 +558,52 @@ def test_real_ffmpeg_audio_longer_than_video_never_adds_an_empty_tail_or_seeks_p
 
 
 @pytest.fixture
-def watching(at_measure, request):  # noqa: F811
-    tree, sent = at_measure
-    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+def clip_plan(built_world):  # noqa: F811
+    tree, _ = built_world
+    plan = prepare_plan(json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8")))
+    with patch.object(measure.oneshot_publish, "published", side_effect=AssertionError("unexpected publication")):
+        yield tree, plan
+    oneshot_needs.stored("budget", ENV, None)
+
+
+def commit_clip(tree, plan, script, *, sent=None):
+    # Exercise the build handoff once. The other cases start at the same committed measurement boundary.
+    if sent is not None:
+        to_build(tree, sent)
+    else:
+        write(tree, "test_budget.py", TESTS)
+    write(tree, "app.py", APP)
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, "measure.py", script)
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "video measurement")
+    head = git(tree, "rev-parse", "HEAD")
+    if sent is not None:
+        assert check(tree, report()) is not None
+        assert o()["stage"] == "measure" and o()["built_head"] == head
+    else:
+        oneshot_spec.saved("budget", oneshot={"stage": "measure", "built_head": head, "tests_head": head,
+                                             "contract": ["test_budget.py"], "gate": GATE})
+    oneshot_spec.saved("budget", oneshot={"working": None, "pr1": {"head": head}})
+    given()
+
+
+@pytest.fixture
+def watching(clip_plan, built_world, request):  # noqa: F811
+    tree, plan = clip_plan
+    case = getattr(request, "param", None)
     plan["watch"] = PLAN
-    script = SCRIPT_WATCH
-    if getattr(request, "param", None) == "episodes":
+    script = SCRIPT if case == "missing" else SCRIPT_WATCH
+    if case == "episodes":
         plan["watch"] = {**PLAN, "episodes": ["first", "second"]}
         plan["episodes"] = [{"id": "first", "what": "첫째", "metrics": ["total_ok"], "minutes": 1},
                             {"id": "second", "what": "둘째", "metrics": ["second_ok"], "minutes": 1}]
         plan["metrics"].append({"id": "second_ok", "what": "두 번째", "requirements": ["R1"],
                                 "pass": {"op": "==", "value": True}})
         script = EPISODES + VIDEO_OUTPUT
-    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
-    write(tree, "measure.py", script)
-    git(tree, "add", "-A")
-    git(tree, "commit", "-m", "video measurement")
-    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
-    assert check(tree, report()) is not None
-    oneshot_spec.saved("budget", oneshot={"working": None, "pr1": {"head": o()["built_head"]}})
-    given()
+    commit_clip(tree, plan, script, sent=built_world[1] if case == "build" else None)
     with patch.object(eye, "prepare_video", prepared), patch.object(translate, "setting", return_value="unit-key"):
-        yield tree, sent
+        yield
 
 
 @pytest.mark.parametrize("watching", ["episodes"], indirect=True)
@@ -603,6 +627,7 @@ def test_video_verdict_gates_each_episode_and_selects_the_repair_checkpoint(watc
         assert run["status"] == "passed"
 
 
+@pytest.mark.parametrize("watching", ["build"], indirect=True)
 def test_evidence_major_fails_auto_measurement_and_leads_repair_and_review(watching):
     with patch.object(eye, "ask", return_value=response(FINDING)):
         measure.measure("budget", "auto")
@@ -634,8 +659,8 @@ def test_missing_watch_output_never_hides_script_crashes_or_prior_episode_failur
 
 
 @pytest.mark.parametrize("site", ["plain", "iterdir"])
-def test_video_declaration_io_failure_cannot_skip_raw_cleanup_or_secret_masking(at_measure, site):  # noqa: F811
-    given()
+def test_video_declaration_io_failure_cannot_skip_raw_cleanup_or_secret_masking(clip_plan, site):
+    commit_clip(*clip_plan, SCRIPT)
     failures = []
     original_plain, original_iterdir = eye.plain, Path.iterdir
 
@@ -680,32 +705,18 @@ def test_infrastructure_failure_stops_without_incrementing_measure_fails(watchin
     assert o()["cut_measures"][-1]["why"]
 
 
+@pytest.mark.parametrize("watching", ["missing"], indirect=True)
 def test_missing_declared_output_is_a_product_failure(watching):
-    tree, _ = watching
-    write(tree, "measure.py", SCRIPT)
-    git(tree, "add", "-A")
-    git(tree, "commit", "-m", "missing video")
-    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
-    check(tree, report())
-    oneshot_spec.saved("budget", oneshot={"working": None, "pr1": {"head": o()["built_head"]}})
     measure.measure("budget", "auto")
     assert "눈이 볼 영상 출력이 없다" in o()["measures"][-1]["error"]
 
 
 @pytest.mark.parametrize("watch", [None, {"no_video": "잘못 선언한 무영상"}])
-def test_video_clips_without_active_watch_fail_but_audio_only_and_partial_runs_do_not(at_measure, watch):  # noqa: F811
-    tree, _ = at_measure
-    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+def test_video_clips_without_active_watch_fail_but_audio_only_and_partial_runs_do_not(clip_plan, watch):
+    tree, plan = clip_plan
     if watch:
         plan["watch"] = watch
-    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
-    write(tree, "measure.py", SCRIPT + '(out / "clips/sample.mp4").write_bytes(b"video")\n')
-    git(tree, "add", "-A")
-    git(tree, "commit", "-m", "video clip")
-    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
-    check(tree, report())
-    oneshot_spec.saved("budget", oneshot={"working": None, "pr1": {"head": o()["built_head"]}})
-    given()
+    commit_clip(tree, plan, SCRIPT + '(out / "clips/sample.mp4").write_bytes(b"video")\n')
     measure.measure("budget", "auto")
     assert "활성 `watch`" in o()["measures"][-1]["error"]
     folder = oneshot_spec.store("budget").folder / "measure" / o()["measures"][-1]["folder"]

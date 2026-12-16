@@ -139,6 +139,9 @@ def test_map_approval_is_scoped_atomic_and_replayable(repo, tmp_path):
     pairs = web.get("/api/graph/orphan-links").json()["pairs"]
     assert len(pairs) == 3
     ids = [p["id"] for p in pairs[:2]]
+    unclaimed = {"X-Project": ""}
+    assert web.get("/api/graph/orphan-links", headers=unclaimed).status_code == 400
+    assert web.post(route, headers=unclaimed, json={"ids": ids}).status_code == 400
 
     def submit(selection):
         return client().post(route, json={"ids": selection})
