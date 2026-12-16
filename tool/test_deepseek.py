@@ -398,6 +398,27 @@ def sent(url, headers, path="/v1/messages?beta=true"):
         return exc.code, set(), exc.read()
 
 
+def test_maintenance_relay_reads_main_until_local_override(tree, upstream, monkeypatch):
+    monkeypatch.delenv("WIKI_DATA_HOME", raising=False)
+    hub = tree.parent
+    (hub / "maintenance.json").write_text('{"main":"main"}', encoding="utf-8")
+    (hub / "main").mkdir()
+    (hub / ".env").rename(hub / "main/.env")
+    relay = deepseek.Relay(upstream[0], hub / ".env")
+    monkeypatch.setattr(deepseek, "_relay", relay)
+    try:
+        for key in ("sk-fixture", "sk-local"):
+            assert sent(deepseek.relay().url, {"x-api-key": relay.token})[0] == 200
+            assert upstream[1][-1]["headers"]["x-api-key"] == key
+            (hub / ".env").write_text("DEEPSEEK_API_KEY=sk-local\n", encoding="utf-8")
+        (hub / ".env").write_text("DEEPSEEK_API_KEY=\n", encoding="utf-8")
+        assert sent(relay.url, {"x-api-key": relay.token})[0] == 503
+        with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
+            deepseek.relay()
+    finally:
+        relay.close()
+
+
 def test_the_relay_alone_holds_the_key_and_passes_on_only_what_deepseek_needs(tmp_path, upstream):
     (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=sk-fixture\n", encoding="utf-8")
     url, got, _ = upstream

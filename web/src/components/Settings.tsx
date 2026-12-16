@@ -295,7 +295,7 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
         </div>
         {fault && <p role="alert" className="whitespace-pre-wrap text-destructive">{fault}</p>}
       </div></div>
-      <footer className="preferences-footer"><span role="status">{edited ? '저장하지 않은 변경 사항이 있다' : '설정이 저장되어 있다 · 계정 작업은 즉시 적용된다'}</span>
+      <footer className="preferences-footer"><span role="status">{edited ? '저장하지 않은 변경 사항이 있다' : section === 'accounts' ? '서비스 키는 ‘서비스 키 저장’으로 적용하세요' : '설정이 저장되어 있다'}</span>
         <Btn tone="primary" disabled={!edited || !!working} onClick={save}>{working === 'save' ? '저장하는 중…' : '변경 사항 저장'}</Btn></footer>
     </main>
   )

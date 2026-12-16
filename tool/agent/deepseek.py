@@ -75,6 +75,8 @@ def relay() -> Relay:
     `close()`, and process exit as the last resort."""
 
     global _relay
+    if not settings.deepseek_key(settings.HUB / ".env"):
+        raise RuntimeError(settings.MISSING_DEEPSEEK_KEY)
     with _relay_lock:
         if _relay is None:
             _relay = Relay(URL, settings.HUB / ".env")
@@ -106,8 +108,6 @@ def flags(model: str | None, given: dict) -> dict:
 
     if model != MODEL:
         return given
-    if not settings.entries(settings.HUB / ".env").get("DEEPSEEK_API_KEY"):
-        raise RuntimeError("DeepSeek 키가 없다: 허브의 .env 에 DEEPSEEK_API_KEY 를 넣어라")
     held = relay()
     return built(given, held.url, held.folder / ".env")
 
