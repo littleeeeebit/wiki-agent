@@ -51,13 +51,12 @@ export function Review(props: Props) {
   return <section aria-label="리뷰 세션" className="h-full min-h-0"><ReviewBody {...props} /></section>
 }
 
-export function SetupCard({ spec, settings, onSettings, options, modelSaving, onChanged }:
+export function SetupCard({ spec, settings, onSettings, options, modelSaving, saveError, onChanged }:
   Pick<Props, 'settings' | 'options' | 'modelSaving' | 'onChanged'> & {
-    spec: Spec; onSettings: (s: LoopSettings) => Promise<void>
+    spec: Spec; saveError: string; onSettings: (s: LoopSettings) => Promise<void>
   }) {
   const [data, setData] = useState<api.ReviewSetup>()
   const [error, setError] = useState('')
-  const [saveError, setSaveError] = useState('')
   const [pending, setPending] = useState(false)
   const generation = useRef(0)
   const action = useRef(0)
@@ -102,11 +101,8 @@ export function SetupCard({ spec, settings, onSettings, options, modelSaving, on
   function save(key: 'reviewer' | 'research', choice: Choice) {
     if (!settings || !data || waiting) return
     setError('')
-    setSaveError('')
-    const request = ++action.current
     void onSettings({ ...settings, repo, ...(key === 'research' ? { research_model: choice }
       : { review_model: choice.model, review_effort: data.reviewer.effort_locked ? data.reviewer.effort : choice.effort }) })
-      .catch(e => { if (request === action.current) setSaveError(e instanceof Error ? e.message : String(e)) })
   }
   return <section className="review-setup" aria-label="리뷰 설정">
     <strong>PR #{pr?.number} · 리뷰 설정</strong>
@@ -122,7 +118,6 @@ export function SetupCard({ spec, settings, onSettings, options, modelSaving, on
     })}
     {(saveError || error) && <p role="alert">{saveError || error}</p>}
     {modelSaving ? '저장 중…' : <Btn disabled={pending} onClick={() => {
-      setSaveError('')
       setError('')
       onChanged()
       void load()

@@ -107,7 +107,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const [loopRows, setLoopRows] = useState<LoopRow[]>([])
   const [turnsElsewhere, setTurnsElsewhere] = useState<api.TurnRow[]>([])
   const [loopSettings, setLoopSettings] = useState<LoopSettings | null>(null)
-  const [modelSaves, setModelSaves] = useState<ReadonlySet<string>>(new Set())
+  const [modelSaves, setModelSaves] = useState<Record<string, { card: string; error: string } | null | undefined>>({})
   const settingsRead = useRef(0)
   const saving = useRef(new Set<string>())
   const readSettings = useCallback(() => {
@@ -116,20 +116,21 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
       if (request === settingsRead.current) setLoopSettings(value)
     }).catch(() => {})
   }, [])
-  async function saveModels(settings: LoopSettings) {
+  async function saveModels(settings: LoopSettings, card: string) {
     const repo = settings.repo!
     if (saving.current.has(repo)) return
     saving.current.add(repo)
-    setModelSaves(new Set(saving.current))
+    setModelSaves(prev => ({ ...prev, [repo]: null }))
     const request = ++settingsRead.current
     try {
       const saved = await api.setLoopSettings(settings)
       if (request === settingsRead.current && saving.current.size === 1) setLoopSettings(saved)
       else readSettings()
-    } finally {
-      saving.current.delete(repo)
-      setModelSaves(new Set(saving.current))
-    }
+      setModelSaves(prev => ({ ...prev, [repo]: undefined }))
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e)
+      setModelSaves(prev => ({ ...prev, [repo]: { card, error } }))
+    } finally { saving.current.delete(repo) }
   }
   useEffect(() => {
     const sync = (event?: StorageEvent) => {
@@ -643,6 +644,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
     ? { path: other.path, name: other.name, branch: '', dirty: false, merged: false, live: true, busy: false }
     : undefined)
   const remoteKey = other?.spec && choiceOf(other.spec)
+  const remoteRepo = other?.spec?.repo
   const [remoteRefresh, setRemoteRefresh] = useState(0)
   function reviewChanged() {
     readSpecs()
@@ -652,15 +654,16 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
     if (remoteKey) setRemoteRefresh(n => n + 1)
   }
   useEffect(() => {
-    const target = other?.spec
-    if (!target) return
+    if (!remoteRepo) return
     let current = true
-    api.getSpecs(target.repo).then(result => {
+    api.getSpecs(remoteRepo).then(result => {
       if (current) setExternal(result.specs.find(s => choiceOf(s) === remoteKey))
     }).catch(e => { if (current) { setExternal(undefined); setFault(String(e)) } })
     return () => { current = false }
-  }, [remoteKey, other?.round, other?.pr, other?.line, remoteRefresh])
+  }, [remoteKey, remoteRepo, other?.round, other?.pr, other?.line, remoteRefresh])
   const spec = task?.spec ?? (external && choiceOf(external) === remoteKey ? external : null)
+  const setupKey = spec?.pr ? JSON.stringify([choiceOf(spec), spec.pr.number, spec.pr.head]) : ''
+  const modelSave = spec && modelSaves[spec.repo]
   const eligibleTurn = lastTurn?.turn && !foreign && !turnsElsewhere.some(t => t.path === path &&
     (t.turn !== lastTurn.turn || (owning && (!t.spec || choiceOf(t.spec) !== choiceOf(owning)))))
   const waiting = (task?.waiting || other?.waiting) ?? false
@@ -916,9 +919,13 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
                 foreign={foreign}
                 reading={reading}
                 draftKey={'agent:' + conversation}
-                setup={spec?.pr && <SetupCard key={choiceOf(spec) + spec.pr.number + spec.pr.head}
-                  spec={spec} options={options} settings={loopSettings} onSettings={saveModels} modelSaving={modelSaves.has(spec.repo)}
-                  onChanged={reviewChanged} />}
+                setup={spec?.pr && <SetupCard key={setupKey} spec={spec} options={options} settings={loopSettings}
+                  onSettings={s => saveModels(s, setupKey)} modelSaving={modelSave === null}
+                  saveError={modelSave?.card === setupKey ? modelSave.error : ''}
+                  onChanged={() => {
+                    if (modelSave?.card === setupKey) setModelSaves(prev => ({ ...prev, [spec.repo]: undefined }))
+                    reviewChanged()
+                  }} />}
                 on={on}
                 progressOn={full}
                 onChoice={setChoice}
@@ -941,7 +948,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
             {tab === 'review' && (
               <Review key={spec ? choiceOf(spec) : ''} spec={spec} repo={owning?.repo ?? ''} on={on} progressOn={full} options={options}
                 choice={valid(spec?.cell?.model ? choices[choiceOf(spec)] : choice)}
-                settings={loopSettings} modelSaving={modelSaves.has(owning?.repo ?? '')}
+                settings={loopSettings} modelSaving={modelSaves[owning?.repo ?? ''] === null}
                 onPeek={showPeek} onChanged={() => {
                 reviewChanged()
                 refresh()
