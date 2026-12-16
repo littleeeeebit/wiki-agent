@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +26,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
-from . import oneshot_look, refactor, ui_browser, ui_candidates, ui_capture, ui_improve, ui_scan
+from . import oneshot_look, refactor, specs, ui_browser, ui_candidates, ui_capture, ui_improve, ui_scan
 from .query import current_repo
 
 IDLE = 30 * 60
@@ -35,12 +36,12 @@ _now: dict | None = None   # the one live dev server: {"rid", "cid", "state", "u
 SHOWN = ("rid", "cid", "state", "url", "detail")
 
 
-def status() -> dict:
+def status(repo: Path | None = None) -> dict:
     with _lock:
-        if _now is None:
+        if _now is None or (repo is not None and _now["repo"] != repo):
             return {"state": "off"}
         _now["seen"] = time.monotonic()   # a card asking is a card on the screen
-        return {k: _now[k] for k in SHOWN}
+        return {k: _now[k] for k in (*SHOWN, "head") if k in _now}
 
 
 def held(rid: str, cid: int) -> bool:
@@ -156,6 +157,11 @@ def piped(a: socket.socket, b: socket.socket) -> None:
 
 class Relayed(socketserver.BaseRequestHandler):
     def handle(self) -> None:
+        # Changing screens closes the old frame's open event streams.
+        with contextlib.suppress(ConnectionError):
+            self.relay()
+
+    def relay(self) -> None:
         got = received(self.request)
         head, _, rest = got.partition(b"\r\n\r\n")
         if not head:
@@ -163,8 +169,9 @@ class Relayed(socketserver.BaseRequestHandler):
         lines = head.decode("latin-1").split("\r\n")
         target = (lines[0].split(" ") + ["", ""])[1]
         if target.split("?")[0] == "/__ui_pick.js":
+            script = self.server.picker
             self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nCache-Control: no-store\r\n"
-                                 b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(PICK) + PICK)
+                                 b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(script) + script)
             return
         fields = [line for line in lines[1:] if line]
         try:
@@ -201,6 +208,7 @@ class Relayed(socketserver.BaseRequestHandler):
 
 class Relay(socketserver.ThreadingTCPServer):
     daemon_threads = True
+    picker = PICK
 
     def __init__(self, origin: str):
         parts = urlsplit(origin)
@@ -253,13 +261,29 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
     gone unless a round is building in it."""
 
     path = ui_candidates.place(repo, run["id"], item)
+    head = entry.get("head")
+    if head:
+        path = path.with_name(f"ui-result-{uuid.uuid4().hex}")
     try:
-        ui_candidates.checkout(SimpleNamespace(repo=repo, rid=run["id"]), run, item)
-        if shown := (item.get("variants") or {}).get("shown"):   # the variant on show when it last ran
+        if head:
+            entry["detail"] = "구현 커밋을 별도 작업 폴더에 준비하는 중"
+            refactor.ensure_worktree(repo, path, head, label="구현 결과")
+            if entry["stop"].is_set():
+                return
+            entry["detail"] = "실행에 필요한 패키지를 복사하는 중"
+            ui_improve.installed(repo, path)
+            if entry["stop"].is_set():
+                return
+            entry["detail"] = "구현한 앱을 빌드하고 실행하는 중"
+        else:
+            ui_candidates.checkout(SimpleNamespace(repo=repo, rid=run["id"]), run, item)
+        if not head and (shown := (item.get("variants") or {}).get("shown")):
             refactor.git(path, "checkout", "-q", "--detach", item["variants"]["items"][shown - 1]["commit"])
         with tempfile.TemporaryDirectory() as data, \
                 ui_scan.application(path, run["profile"]["command"], Path(data), entry["stop"].is_set, run["profile"]) as origin, \
                 contextlib.closing(Relay(origin)) as relay:
+            if head:
+                relay.picker = result_picker(run)
             if run["profile"].get("seed"):   # the data the shots were taken with; a `ready` script is the person's
                 oneshot_look.seeded(path, origin, run["profile"]["seed"])
             if run["profile"].get("setup"):
@@ -268,7 +292,7 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
                 return
             # The first picked screen; the card opens another one's path on the same origin.
             url = relay.origin + ui_candidates.screens_of(run)[0]["path"]
-            entry.update(url=url, state="ready" if framed(url, entry["parent"]) else "refused")
+            entry.update(url=url, state="ready" if framed(url, entry["parent"]) else "refused", detail="")
             missed = 0   # two misses in a row, ten seconds: a dev server reloading still answers in between
             while not entry["stop"].wait(5) and time.monotonic() - entry["seen"] < IDLE:
                 missed = 0 if answering(origin) else missed + 1
@@ -284,11 +308,37 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
                 _now = None
         # Under the records' lock, which a revision takes to start its round: it starts after this removal and
         # makes the worktree again, or before this read and keeps it.
-        with ui_improve._files:
-            now = ui_improve.load(repo.name, run["id"]) or {}
-            mine = next((i for i in (now.get("candidates") or {"items": []})["items"] if i["id"] == item["id"]), {})
-            if mine.get("state") in ("done", "dropped"):
-                ui_improve.dropped(repo, path)
+        if head:
+            ui_improve.dropped(repo, path)
+        else:
+            with ui_improve._files:
+                now = ui_improve.load(repo.name, run["id"]) or {}
+                mine = next((i for i in (now.get("candidates") or {"items": []})["items"] if i["id"] == item["id"]), {})
+                if mine.get("state") in ("done", "dropped"):
+                    ui_improve.dropped(repo, path)
+
+
+def result_picker(run):
+    # Several views share a URL. Prepare only the selected view, once per frame.
+    routes = {r["name"]: r for r in run["profile"]["routes"]}
+    cases = []
+    for index, screen in enumerate(ui_candidates.screens_of(run)):
+        if script := routes.get(screen["name"], screen).get("ready"):
+            cases.append(f"case 'ui-result-{index}': return (async () => {{\n{script}\n}})();")
+    if not cases:
+        return PICK
+    prepare = """
+addEventListener('DOMContentLoaded', async () => {
+  const view = window.name
+  if (!view.startsWith('ui-result-')) return
+  window.name = ''
+  try {
+    %s
+    await (async () => { switch (view) { %s } })()
+  } catch { parent.postMessage({type:'ui-ready-failed'}, '*') }
+}, {once:true})
+""" % (ui_capture.HELPERS, "\n".join(cases))
+    return PICK + prepare.encode("utf-8")
 
 
 # -- The routes ----------------------------------------------------------------
@@ -297,29 +347,53 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
 def start(rid: str, cid: int, request: Request) -> dict:
     """The candidate's dev server, started in the background: `status` follows it from `starting` to `ready`."""
 
-    global _now
     repo = current_repo()
     run, item = ui_candidates.finished(repo, rid, cid)
-    if (run.get("candidates") or {}).get("adopted"):
-        raise HTTPException(409, "채택한 진단의 후보는 띄우지 않는다")
+    return launch(repo, run, item, request)
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/result/{head}")
+def result(rid: str, head: str, request: Request) -> dict:
+    repo = current_repo()
+    run = ui_improve.mine(repo, rid)
+    adopted = (run.get("candidates") or {}).get("adopted") or {}
+    spec = specs.load(repo.name, adopted["task"]) if adopted.get("task") else None
+    if not spec or ui_improve.implementation(run, spec) != head:
+        raise HTTPException(409, "구현이 끝난 최신 작업만 띄울 수 있습니다")
+    return launch(repo, run, {"id": adopted["id"]}, request, head)
+
+
+def launch(repo, run, item, request, head=None):
+    global _now
+    rid, cid = run["id"], item["id"]
     entry = {"rid": rid, "cid": cid, "state": "starting", "url": "", "detail": "", "seen": time.monotonic(),
-             "stop": threading.Event(), "parent": request.headers.get("origin") or ""}
+             "stop": threading.Event(), "parent": request.headers.get("origin") or "", "repo": repo}
+    if head:
+        entry["head"] = head
     entry["thread"] = threading.Thread(target=served, args=(entry, repo, run, item), daemon=True,
                                        name=f"ui-live-{rid}-{cid}")
     with _turn:
+        if head and _now and _now["state"] in ("starting", "ready"):
+            if _now["repo"] != repo:
+                raise HTTPException(409, "다른 실시간 화면을 끈 뒤 다시 시도하세요")
+            if _now["rid"] == rid and _now.get("head") == head:
+                return status()
         stopping()
         with _lock:
             _now = entry
         entry["thread"].start()
-    return status()
+    return status(repo)
 
 
 @ui_improve.router.get("/api/ui/live")
 def read() -> dict:
-    return status()
+    return status(current_repo())
 
 
 @ui_improve.router.post("/api/ui/live/stop")
 def stopped() -> dict:
-    stop()
-    return status()
+    repo = current_repo()
+    with _turn:
+        if _now and _now["repo"] == repo:
+            stopping()
+    return status(repo)

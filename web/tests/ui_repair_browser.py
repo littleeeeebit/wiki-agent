@@ -112,6 +112,10 @@ def mockup_preview(page, run, candidates, load, requests, pictures):
     with page.expect_response("**/candidates/1/adopt"):
         apply.click()
     assert requests[-1] == ("adopt", {"model": "codex:gpt-6.3-astra", "effort": "medium", "fast": True})
+    aside.get_by_role("checkbox", name="이 시안에 필요한 백엔드·API 변경 허용").check()
+    with page.expect_response("**/candidates/1/adopt"):
+        apply.click()
+    assert requests[-1] == ("adopt", {**requests[-2][1], "backend": True})
     print("PASS: live mockup PC/phone ratios, sandbox, interaction, single variant progress, switch/accept and scrolled single-screen pin geometry")
 
 
@@ -230,11 +234,20 @@ def main():
                     "models": [{"id": "codex:gpt-6.3-astra", "label": "Astra", "supports_fast": True}],
                     "efforts": [{"id": "", "label": "기본"}, {"id": "medium", "label": "medium"}]}
         if path.endswith(("/candidates/1/adopt", "/revert")):
-            saved_worker.update(await request.json())
-            requests.append((path.rsplit("/", 1)[1], dict(saved_worker)))
+            body = await request.json()
+            saved_worker.update({k: v for k, v in body.items() if k != "backend"})
+            requests.append((path.rsplit("/", 1)[1], body))
             return run
         if path == "ui/pick.js":
             return Response((ROOT / "tool/main/ui_pick.js").read_bytes(), media_type="text/javascript")
+        if path == "ui/implementation":
+            return HTMLResponse('<script src="/api/ui/pick.js"></script><button id="live">Implemented</button>')
+        if path.endswith("/feedback"):
+            requests.append(("feedback", await request.json()))
+            return {"task": "fixture"}
+        if "/result/" in path:
+            live.update(state="ready", rid=run["id"], cid=1, head=path.split("/")[-1], url=str(request.base_url))
+            return live
         if path == "image":
             return Response(pictures[request.query_params["path"]], media_type="image/png")
         if path.endswith("/mockup"):
@@ -437,6 +450,31 @@ def main():
             no_overflow(concept)
         mockup_preview(page, run, candidates, load, requests, pictures)
         candidates["adopted"] = {"id": 1, "task": "fixture"}
+        run["task"] = "작업 중"
+        screen["path"] = "/api/ui/implementation"
+        load()
+        expect(page.get_by_text("적용 전 · 채택 시안", exact=True)).to_be_visible()
+        expect(page.locator("iframe")).to_have_count(0)
+        run.update(task="PR #12", implementation="b" * 40)
+        result = page.get_by_role("region", name="구현 결과", exact=True)
+        iframe = result.locator("iframe")
+        expect(iframe).to_be_visible(timeout=15000)
+        assert iframe.evaluate("e => [e.offsetWidth,e.offsetHeight]") == [1920, 1080]
+        result.get_by_role("tab", name="휴대폰").click()
+        expect(iframe).to_have_attribute("title", "실시간 화면 · 375px")
+        result.frame_locator("iframe").get_by_role("button", name="Implemented").click(button="right")
+        page.get_by_role("menuitem", name="여기에 핀 찍기", exact=True).click()
+        result.get_by_label("핀 1 메모").fill("Fix wrapping")
+        with page.expect_response("**/feedback"):
+            result.get_by_role("button", name="구현 수정 요청").click()
+        kind, data = requests.pop()
+        pin = data["pins"][0]
+        assert kind == "feedback" and pin["note"] == "Fix wrapping" and pin["screen"] == "Library"
+        assert pin["width"] == 375 and pin["selector"] == "button#live" and 0 < pin["x"] < 1 and 0 < pin["y"] < 1
+        print("PASS: implementation starts at publication and sends a right-click phone pin")
+        live.update(state="off")
+        screen["path"] = "/"
+        del run["implementation"]
         run["task"] = "머지됨"
         load()
         worker = page.get_by_role("group", name="구현 워커 모델")
@@ -444,7 +482,7 @@ def main():
         expect(worker.get_by_role("switch")).to_be_checked()
         with page.expect_response("**/revert"):
             page.get_by_role("button", name="머지 되돌리기").click()
-        assert requests[-1] == ("revert", requests[-2][1])
+        assert requests[-1] == ("revert", requests[-3][1])
         del candidates["adopted"], run["task"]
         first = candidates["items"][0]
         first["problems"] = ["Current issue"]
@@ -486,7 +524,7 @@ def main():
         submit = page.get_by_role("button", name="선택 조합으로 합치고 일관성 맞추기 →", exact=True)
         with page.expect_response("**/candidates/compose"):
             submit.click()
-        assert requests[-1] == ("compose", {"screens": {"Library": 1, "Settings": 2}, "system": 1})
+        assert requests[-1] == ("compose", {"screens": {"Library": 1, "Settings": 2}, "phones": {"Settings": 1}, "system": 1})
         candidates.update(focus=1)
         run["screens"][1]["size"] = [400, 300]
         load()
@@ -514,7 +552,13 @@ def main():
         page.get_by_role("tablist", name="레이아웃·구성 기준").get_by_role("tab", name="후보 B").click()
         with page.expect_response("**/candidates/compose"):
             submit.click()
-        assert requests[-1] == ("compose", {"screens": {"Library": 2}, "system": 1, "notes": {}})
+        assert requests[-1] == ("compose", {"screens": {"Library": 2}, "phones": {"Library": 1}, "system": 1, "notes": {}})
+        ratios = page.get_by_role("tablist", name="화면비", exact=True)
+        ratios.get_by_role("tab", name="휴대폰").click()
+        expect(page.get_by_role("button", name="B 선택", exact=True)).to_be_visible()
+        page.get_by_role("button", name="B 선택", exact=True).click()
+        page.get_by_role("button", name="A + B 맞춤 조합", exact=True).click()
+        expect(submit).to_have_count(0)
         candidates.update(screens=["Library", "Settings"], items=[
             {**first, "commit": "legacy", "views": {}}, {**first, "id": 2}, {**first, "id": 3}])
         run.update(screens=[screen, {**screen, "name": "Settings"}])

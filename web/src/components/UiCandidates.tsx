@@ -7,6 +7,7 @@ import { ProblemNote, Progress, Seg, ShotButton, Spinner, card, heading, type Sh
 import { type Variants } from '@/components/UiLive'
 import { PC } from '@/components/UiRatio'
 import { Refine } from '@/components/UiRefine'
+import { Result } from '@/components/UiResult'
 import { type Pin } from '@/components/UiRevise'
 import { useChanged, useImage, type Target } from '@/lib/uiDiff'
 import type { Live } from '@/lib/uiLive'
@@ -27,7 +28,7 @@ export const asked = (r: Request, t?: (s: string) => string, showScreen = true) 
 // `fates` (`tool/main/ui_refine.py`): the actions it dropped and folded, and the lines of text it left out.
 export type Fates = { dropped: string[]; folded: string[]; lines: number }
 type View = { shots: Record<string, string>; findings: Finding[]; fates?: Fates; mockup?: string }
-export type Composition = { system: number; screens: Record<string, number>; notes?: Record<string, string> }
+export type Composition = { system: number; screens: Record<string, number>; phones?: Record<string, number>; notes?: Record<string, string> }
 type Design = { composition?: Composition; consistency?: { anchor: string; repaired?: boolean
   issues: { severity: 'warning' | 'critical'; screen: string; width: number; kind: string; detail: string }[] } }
 export type Round = Design & { n: number; commit?: string; mockups?: Record<string, string>; summary: string; label?: string; answers: number[]; request: Request | null
@@ -100,7 +101,11 @@ export function Stages({ worker, run, screens, working, onAct, t, live, onLive, 
     onBack={() => void onAct(`${path}/back`, { to: 'depth' })} />
   const done = run.state === 'done'
   const shown = c.items.find((i) => i.state !== 'dropped' && i.id === (c.adopted?.id ?? c.focus))
-  if (c.adopted && shown) return <Apply worker={worker} run={run} item={shown} screens={screens} working={working} onAct={onAct} t={t} onOpen={onOpen} />
+  if (c.adopted && shown) return <>
+    {run.implementation && <Result key={run.implementation} run={run} head={run.implementation} screens={screens}
+      working={working} live={live} onLive={onLive} onAct={onAct} t={t} />}
+    <Apply worker={worker} run={run} item={shown} screens={screens} working={working} onAct={onAct} t={t} onOpen={onOpen} />
+  </>
   // The base moved under the candidates' files: adopting and revising wait for the candidates to move onto it.
   const stale = done && run.stale && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-wait/50 bg-wait/10 p-3 text-[12.5px]">
     <span className="min-w-0 flex-1">기준 브랜치에서 후보가 고친 파일이 바뀌었다 — {run.stale.files.join(', ')}</span>
@@ -339,7 +344,7 @@ function Apply({ worker, run, item, screens, working, onAct, t, onOpen }: {
   const image = useImage()
   const [share] = useChanged([[image(screen.shots[String(PC)]), image(view?.shots?.[String(PC)])]])
   const group: Shot[] = [{ title: `적용 전 · ${t(screen.name)}`, shots: screen.shots },
-    { title: `적용 후 · ${last ? `${last.n}회차` : ''}`, shots: view?.shots ?? {} }]
+    { title: `채택 시안 · ${last ? `${last.n}회차` : ''}`, shots: view?.shots ?? {} }]
   return <div className="grid gap-4 @3xl:grid-cols-2">
     <div className={card}>
       <div className={heading}>작업 진행</div>
@@ -355,9 +360,9 @@ function Apply({ worker, run, item, screens, working, onAct, t, onOpen }: {
       </div>
     </div>
     <div className={card}>
-      <div className={heading}>적용 전 · 후</div>
+      <div className={heading}>적용 전 · 채택 시안</div>
       <div className="mt-2 grid grid-cols-2 gap-3">{group.map((_, i) => <div key={i} className="min-w-0">
-        <div className="mb-1 text-muted-foreground">{i ? `후${last ? ` · ${last.n}회차` : ''}` : '전'}</div>
+        <div className="mb-1 text-muted-foreground">{i ? `시안${last ? ` · ${last.n}회차` : ''}` : '전'}</div>
         <ShotButton group={group} index={i} width={PC} size={screen.size} /></div>)}</div>
       <p className="mt-3 text-muted-foreground"><span title={diffTitle(share)}>바뀐 정도 {measured(share)}</span>{view?.fates && ` · 뺌 ${view.fates.dropped.length} · 접음 ${view.fates.folded.length}`}</p>
     </div>

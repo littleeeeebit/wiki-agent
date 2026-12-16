@@ -642,6 +642,19 @@ def mine(repo: Path, rid: str) -> dict:
     return run
 
 
+def implementation(run: dict, spec: dict) -> str | None:
+    adopted = (run.get("candidates") or {}).get("adopted") or {}
+    source = spec.get("source") or {}
+    if (adopted.get("revert") or source.get("focus") != "ui" or source.get("run") != run["id"]
+            or source.get("candidate") != adopted.get("id") or spec.get("id") != adopted.get("task")):
+        return None
+    state = spec.get("state", "")
+    if not state.startswith(("PR #", "리뷰", "고치는 중", "머지")):
+        return None
+    head = (spec.get("merge") or {}).get("commit") or (spec.get("pr") or {}).get("head")
+    return head if isinstance(head, str) and re.fullmatch("[0-9a-f]{40}", head) else None
+
+
 def live(repo: Path, run: dict) -> dict:
     """The run as listed: its worker's live phase, and the state of the task its adopted candidate became."""
 
@@ -652,7 +665,7 @@ def live(repo: Path, run: dict) -> dict:
         # merge is being reverted, the revert task's state too.
         run = {**run, "task": spec.get("state", "지워짐"), "worktree": spec.get("worktree", ""),
                "history": [{"ts": h["ts"], "state": h["state"]} for h in spec.get("history", []) if "state" in h],
-               "pr": (spec.get("pr") or {}).get("number"),
+               "pr": (spec.get("pr") or {}).get("number"), "implementation": implementation(run, spec),
                **({"reverting": (specs.load(repo.name, adopted["revert"]) or {}).get("state", "지워짐")}
                   if adopted.get("revert") else {})}
     with _lock:

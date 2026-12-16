@@ -6,6 +6,13 @@ keeps a layout candidate per screen, one shared system candidate, and optional
 per-screen notes. A uniform choice opens refinement directly. A single screen
 can combine a different system and layout or request a specific change.
 
+Each responsive screen has independent PC and phone layout choices. The
+composition request keeps PC candidates in `screens` and records only different
+phone candidates in `phones`. Without an override the screen uses the same
+candidate at both widths. Fixed windows have one layout. A split choice sends
+both full sources and their captures to the builder for one responsive page.
+The PC source is the patch target. The shared system still controls styling.
+
 ## Three checks
 
 1. The builder separates shared tokens and shell styles from page layout.
@@ -33,6 +40,28 @@ composition focuses a new candidate. Sync appends a round. Adoption exports
 Run `tool/test_ui_compose.py` for lossless copying, full input, fixed windows,
 critical repair, failure, sync and adoption. Run `web/tests/ui_repair_browser.py`
 after the web build to verify independent picks and single-screen submission.
+
+### Chromium replay on 2026-12-16
+
+The 24-screen run `ai-generation/596ca89f` had three completed candidates.
+Before the fix, selecting C on the phone changed the PC selection from A
+to C and submitted only candidate 3 for Freefield workflows. The same clicks
+now submit candidate 1 in `screens` and candidate 3 in `phones`. Exporting
+candidate C in a temporary directory produced 73 files. Both backend settings
+preserved the 292 decision entries. Only the enabled setting requested
+backend implementation and verification against the running API.
+
+The recorded task behind `wiki-agent/209adb25` excluded backend changes.
+Its old completion card showed a candidate picture and no iframe. Replaying
+the transition from working to merged with the real merge commit of PR #593
+(`32d752fb7d`) started the app automatically. The last run took 185.5 seconds
+to serve, including about 136 seconds copying dependencies on this busy PC.
+An earlier run exceeded the 240-second observation window. The frame measured
+1920×1080 and 375×812. The result panel had equal client and scroll widths
+at 1920 and 400 pixels. A PC pin on Wiki workspace retained its screen,
+selector, coordinates and note after switching to phone and then New task.
+The feedback endpoint returned HTTP 200 with task creation intercepted.
+The local Git integration test covers creating a follow-up after merge.
 
 ## Adoption review
 
