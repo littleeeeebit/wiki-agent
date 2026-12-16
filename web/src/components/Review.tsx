@@ -57,20 +57,23 @@ export function SetupCard({ spec, settings, onSettings, options, modelSave, onCh
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const generation = useRef(0)
+  const starting = useRef(0)
+  useEffect(() => () => { starting.current++ }, [])
   const { id, repo, born, pr } = spec
+  const number = pr?.number, head = pr?.head
   const load = useCallback(async () => {
     const request = ++generation.current
     setData(undefined)
     try {
       const result = await api.reviewSetup(id, repo)
       if (request !== generation.current) return
-      if (result.repo !== repo || result.born !== born || result.pr !== pr?.number || (result.head ?? null) !== (pr.head ?? null))
+      if (result.repo !== repo || result.born !== born || result.pr !== number || (result.head ?? null) !== (head ?? null))
         throw Error('작업 또는 PR이 변경되었습니다. 목록을 새로고침하세요.')
       setData(result)
     } catch (e) {
       if (request === generation.current) setError(String(e))
     }
-  }, [id, repo, born, pr?.number, pr?.head])
+  }, [id, repo, born, number, head])
   useEffect(() => {
     if (modelSave !== null) void load()
     return () => { generation.current++ }
@@ -79,19 +82,19 @@ export function SetupCard({ spec, settings, onSettings, options, modelSave, onCh
   const eligible = spec.state.startsWith('PR #') || spec.state === '머지 가능'
   async function start() {
     if (!data?.identity || waiting || modelSave || data.reviewer.error || data.research.error) return
-    const request = ++generation.current
+    const request = ++starting.current
     setPending(true)
     setError('')
     try {
       await api.reviewSpec(id, repo, data.identity)
-      if (request === generation.current) { setData(undefined); onChanged() }
+      if (request === starting.current) { setData(undefined); onChanged() }
     } catch (e) {
-      if (request === generation.current) {
+      if (request === starting.current) {
         setError(String(e))
         onChanged()
         void load()
       }
-    } finally { setPending(false) }
+    } finally { if (request === starting.current) setPending(false) }
   }
   function save(key: 'reviewer' | 'research', choice: Choice) {
     if (!settings || !data || waiting) return

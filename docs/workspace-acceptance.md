@@ -12,28 +12,41 @@ The owner needs to find the next decision across repositories, act on it and ret
 
 ## Original annotations
 
-Inspected the 21 Desktop PNGs in numerical order. Each box awaits verification on the running revision.
+Inspected the 21 Desktop PNGs in numerical order. Checks below record implementation evidence. Owner approval remains separate.
 
-1. [ ] Remove the desktop fold control. Keep narrow navigation.
-2. [ ] Group tasks by repository and state, selected repository first. Keep New task, progress, history and Review Loop accessible.
-3. [ ] Put destinations in ordered Features groups and remove redundant ordinary focus tabs.
-4. [ ] Make the project dropdown bounded, readable and keyboard accessible.
-5. [ ] Move window and settings actions to the brand row and theme beside the project.
-6. [ ] Move update offers above the active composer. Check dismissal, manual reopening and short viewports.
-7. [ ] Separate messages and decisions from expandable technical output in both panes.
-8. [ ] Show the effective model beside Send.
-9. [ ] Anchor model and effort controls above that trigger.
-10. [ ] Share the composer with Agent, omit scope and test Auto-scroll while streaming.
-11. [ ] Put model, actual tokens and Stop at the end of the Agent tabs.
-12. [ ] Remove permanent Review model settings while retaining progress and recovery.
-13. [ ] Derive one setup card in Agent from the associated PR and require explicit review.
-14. [ ] Hide pane choices on Map and return to the prior layout.
-15. [ ] Prevent graph label collisions and preview approved orphan links before creating a draft.
-16. [ ] Give Suite the entire list area until detail opens.
-17. [ ] Align conversation and composer widths and exercise all three pane layouts.
-18. [ ] Lead Oneshot with the active stage and next action. Disclose logs and measurements on demand.
-19. [ ] Share the sidebar mode switch and attention indication.
-20. [ ] Keep pending intervention and failure visible above compact expandable applied history.
-21. [ ] Switch Tasks and Features in place without losing selection or sessions.
+1. [x] Remove the desktop fold control. Keep narrow navigation.
+2. [x] Group tasks by repository and state, selected repository first. Keep New task, progress, history and Review Loop accessible.
+3. [x] Put destinations in ordered Features groups and remove redundant ordinary focus tabs.
+4. [x] Make the project dropdown bounded, readable and keyboard accessible.
+5. [x] Move window and settings actions to the brand row and theme beside the project.
+6. [x] Move update offers above the active composer. Check dismissal, manual reopening and short viewports.
+7. [x] Separate messages and decisions from expandable technical output in both panes.
+8. [x] Show the effective model beside Send.
+9. [x] Anchor model and effort controls above that trigger.
+10. [x] Share the composer with Agent, omit scope and test Auto-scroll while streaming.
+11. [x] Put model, actual tokens and Stop at the end of the Agent tabs.
+12. [x] Remove permanent Review model settings while retaining progress and recovery.
+13. [x] Derive one setup card in Agent from the associated PR and require explicit review.
+14. [x] Hide pane choices on Map and return to the prior layout.
+15. [x] Prevent graph label collisions and preview approved orphan links before creating a draft.
+16. [x] Give Suite the entire list area until detail opens.
+17. [x] Align conversation and composer widths and exercise all three pane layouts.
+18. [x] Lead Oneshot with the active stage and next action. Disclose logs and measurements on demand.
+19. [x] Share the sidebar mode switch and attention indication.
+20. [x] Keep pending intervention and failure visible above compact expandable applied history.
+21. [x] Switch Tasks and Features in place without losing selection or sessions.
 
-Also verify dedicated Maintenance intake, stage actions and main verification separately. Check long identifiers, quota panels, scrolling and technical detail in both populated windows.
+## Rendered comparison
+
+The original rail mixed destinations, tasks and a tall usage panel. The revised rail separates destinations, shows repository and status counts, and folds quota details. During inspection the window controls wrapped under the brand. Tightening the brand row kept the actions together. Dedicated Maintenance keeps both intake actions and the five-stage task header, with reference material in its drawer.
+
+Long output previously competed with the draft and the model controls. The shared composer keeps editable host paths in the draft. The model opens above its trigger, technical output expands in place and the update offer tracks the composer. A short landscape viewport needed extra room for reading, so the compact controls share a row. Suite reclaims the detail column on close. Map prioritizes visible labels and shows approved directions before creating an unstarted specification.
+
+Oneshot previously repeated entire instructions. It now shows three recent summaries with full records on demand. A re-review plan without changed items was mislabeled as an input request. A missing worktree also looked like a failed log read. Both states have distinct presentation now.
+
+## Reproduction and limits
+
+- Build with `npm --prefix web run build`. Run `python web/tests/workspace_browser.py` for streaming, stale review, two approved links, history and populated Maintenance. Add `--preview` for two loopback URLs. The built frontend uses a temporary Map repository and synthetic work and PR data. Review returns a conflict. Other consequential operations are disabled.
+- The task, desktop, mobile, window project and Oneshot browser scripts cover both themes, pane retention, two windows, provider controls and stage interactions. The rail checks exercise widths from 360 to 2560 CSS pixels. Portrait and graph layout run separately.
+- The isolated Windows debug build opened Settings, a second window and the update offer. After close timed out the harness terminated its own process. No installation was changed. The disposable Android emulator exercised native portrait and landscape selection. Browser fixtures cover the paired layout and reduced viewport. No live phone tunnel or real review was used.
+- The isolated specifications and loop tests exercise approval replay, changed documents, repository ownership, setup invalidation, simultaneous starts and queue recovery. The application owns the publication gate and final verification.

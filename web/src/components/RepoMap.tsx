@@ -4,7 +4,7 @@
 // The old landing page's title and number cards are gone; one line of
 // measures stays.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, List, Network, RotateCcw } from 'lucide-react'
 import { Answer } from '@/components/Answer'
 import { Btn, Modal } from '@/components/Modal'
@@ -489,7 +489,7 @@ function LinkApproval({ repo, close, onDraft }: { repo: string; close: () => voi
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const generation = useRef(0)
-  function refresh() {
+  const refresh = useCallback(() => {
     const request = ++generation.current
     setPairs(undefined)
     select([])
@@ -500,11 +500,11 @@ function LinkApproval({ repo, close, onDraft }: { repo: string; close: () => voi
       if (result.repo !== repo) throw Error('프로젝트가 변경되었습니다.')
       setPairs(result.pairs)
     }).catch(e => { if (request === generation.current) setError(String(e)) })
-  }
+  }, [repo])
   useEffect(() => {
     refresh()
     return () => { generation.current++ }
-  }, [])
+  }, [refresh])
   async function approve() {
     if (!preview || saving || !selected.length) return
     setSaving(true)

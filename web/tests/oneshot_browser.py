@@ -518,6 +518,7 @@ def main():
         reply.fill("아직 보내지 않은 답")
         page.get_by_role("tab", name="유지보수").click()
         expect(page.locator(".oneshot-shell")).to_be_hidden()
+        page.locator(".rail-switch").get_by_text("기능").click()
         page.get_by_role("button", name="프로젝트 · 연결", exact=True).click()
         page.get_by_role("tab", name="원샷").click()
         expect(page.get_by_role("region", name="요구 대화")).to_be_visible()

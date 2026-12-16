@@ -185,6 +185,7 @@ def main():
         assert onboarding and all(not named for _, named in onboarding), onboarding
         assert project_requests and all(named == "fixture-a" for _, named in project_requests), project_requests
 
+        a.locator(".repo-group > summary").filter(has_text="fixture-b").click()
         other = a.get_by_role("button", name="fixture-b/fixture-b")
         other.wait_for()
         assert "repos" not in a.get_by_role("navigation").first.inner_text()
@@ -289,6 +290,7 @@ def main():
         # yet the work log still names the running turn: the parked pane stays read-only on that alone.
         faults["quiet"] = True
         a.reload()
+        a.locator(".repo-group > summary").filter(has_text="fixture-b").click()
         a.get_by_role("button", name="fixture-b/parked-task").click()
         expect(a.get_by_text("fixture stream down")).to_be_visible()   # the stream's own turn no longer pends
         expect(a.get_by_text("다른 작업의 턴이 돌고 있다")).to_be_visible()

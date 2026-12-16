@@ -1,6 +1,6 @@
 import { Popover } from '@base-ui/react/popover'
 import { ArrowUp, ChevronDown, Paperclip, X } from 'lucide-react'
-import { useImperativeHandle, useEffect, useRef, useState } from 'react'
+import { useCallback, useImperativeHandle, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 
@@ -30,13 +30,13 @@ export function Composer({ draftKey, model, selector, controls, answerRef, busy,
   const [path, setPath] = useState('')
   const [adding, setAdding] = useState(false)
   const lines = text.split('\n')
-  function setText(value: string) {
+  const setText = useCallback((value: string) => {
     if (draftKey) {
       if (value) drafts.set(draftKey, value)
       else drafts.delete(draftKey)
     }
     update(value)
-  }
+  }, [draftKey])
   function insert() {
     if (!path.trim()) return
     setText([text, prefix + path.trim()].filter(Boolean).join('\n'))
@@ -52,7 +52,7 @@ export function Composer({ draftKey, model, selector, controls, answerRef, busy,
       setText(seed.text)
       box.current?.focus()
     }
-  }, [seed])
+  }, [seed, setText])
 
   // Pasting several lines in is common. It grows with the content, up to a
   // limit — past that the composer would push the conversation off screen.

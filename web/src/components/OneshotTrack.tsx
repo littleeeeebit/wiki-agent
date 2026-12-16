@@ -143,7 +143,7 @@ export function Tell({ view, post, apply }: {
       {!!history.length && <section className="applied-history" aria-label="반영 기록">
         <strong>반영 기록 · {history.length}</strong>
         {history.slice(0, older ? history.length : 3).map((r,i) => {
-          const result = r.review_key ? (r.changed.length ? '설계 재검토' : '추가 입력 요청')
+          const result = r.review_key ? (r.changed.length || r.plan ? '설계 재검토' : '추가 입력 요청')
             : r.changed.length ? '설계 변경' : '설계 유지 · 빌드 전달'
           const words = r.words.join(' / ')
           return <details key={r.ts + ':' + i}>
@@ -336,12 +336,12 @@ function Log({ path, asking, onSend }: {
   return (
     <section aria-label="작업 기록" className="flex flex-col gap-3">
       <Title><span>작업 기록</span>{turns.length > 0 && <span className="font-mono">턴 {turns.length}개</span>}</Title>
-      {failed === path && !turns.length && (
+      {path && failed === path && !turns.length && (
         <p role="alert" className="flex flex-wrap items-center gap-3 text-destructive">
           작업 기록을 읽지 못했다.<Btn tone="ghost" onClick={read}>다시 읽기</Btn>
         </p>
       )}
-      {failed !== path && !turns.length && (
+      {(!path || failed !== path) && !turns.length && (
         <p className="text-muted-foreground">
           아직 이 실행의 작업 턴이 없다. 설계와 리뷰처럼 답이 한 번에 오는 단계의 결과는 기록에 남는다.
         </p>

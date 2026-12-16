@@ -174,7 +174,7 @@ export function TaskRail(props: Props) {
             {focus('retro', RotateCcw)}
           </details>
         </nav>}
-        {!features &&         <div className="rail-primary">
+        {!features && <div className="rail-primary">
           <h2 className={WIDE}>작업 목록</h2>
           <button type="button" onClick={props.onNew} aria-label="새 작업"
           title="다음 작업 대화에 한 줄 명세 틀을 넣는다. 명세의 [시작] 이 작업트리를 만든다">
@@ -354,6 +354,7 @@ function Row({ task: t, selected, onSelect, onMenu, title }: {
   const tip = `${t.name}${t.pr ? ` #${t.pr}` : ''}${t.round ? ` R${t.round}` : ''} — ${line}`
   return (
     <button type="button" onClick={() => onSelect(t.key)} onContextMenu={onMenu} aria-current={selected}
+      aria-label={'repo' in t ? t.repo + '/' + tip : undefined}
       title={title ?? tip}
       className="task-row">
       <span className="flex items-center gap-2">

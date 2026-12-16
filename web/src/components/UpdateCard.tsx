@@ -1,6 +1,6 @@
 import { RefreshCw } from 'lucide-react'
 import { desktopHost } from '@/lib/host'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { get, json, post } from '@/lib/api'
@@ -34,6 +34,7 @@ function Offer({ identity, manual, children, close }: {
     localStorage.setItem('dismissed-update', identity)
     close()
   }
+  const dismissOnEscape = useEffectEvent(dismiss)
   useEffect(() => {
     const el = panel.current
     if (!visible || !el) return
@@ -58,7 +59,8 @@ function Offer({ identity, manual, children, close }: {
     const changes = new MutationObserver(observe)
     changes.observe(shell, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden','data-pane','data-view','data-mobile-pane'] })
     const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open],.compose-pop,[role=listbox]')) dismiss()
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open],.compose-pop,[role=listbox]'))
+        dismissOnEscape()
     }
     viewport?.addEventListener('resize', position)
     viewport?.addEventListener('scroll', position)

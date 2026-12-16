@@ -1002,7 +1002,12 @@ html[data-mobile-layout=landscape] [data-ui-shell=workspace] {
 
 .brand-tools,.work-usage,.agent-controls,.path-chip,.task-entry {display:flex;align-items:center;gap:4px;min-width:0}
 .rail-brand {gap:5px;flex-wrap:wrap;height:auto;min-height:var(--ui-header-height);margin-bottom:10px;padding:5px 0}
-.brand-tools {margin-left:auto}
+.rail-brand:has(.brand-tools) .brand-mark {width:24px;height:24px}
+.rail-brand:has(.brand-tools) strong {font-size:18px}
+.rail-brand:has(.maintenance-badge) .brand-mark {display:none}
+.rail-brand:has(.maintenance-badge) strong {font-size:16px}
+.brand-tools {margin-left:auto;gap:0}
+.brand-tools .new-window {width:30px;padding:0}
 .brand-tools > button,.check-updates,.task-entry > button:last-child:not(.task-row) {display:grid;place-items:center;min-width:30px;min-height:36px;border-radius:8px;color:var(--muted-foreground)}
 .brand-tools svg {flex:none}
 .task-rail > [role=tablist],#oneshot-runs [role=tablist],.rail-switch {display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--secondary);border:none;flex:none}

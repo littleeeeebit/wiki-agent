@@ -103,28 +103,41 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const [turnsElsewhere, setTurnsElsewhere] = useState<api.TurnRow[]>([])
   const [loopSettings, setLoopSettings] = useState<LoopSettings | null>(null)
   const [modelSaves, setModelSaves] = useState<Record<string, string | null>>({})
+  const settingsRead = useRef(0)
+  const saving = useRef(new Set<string>())
+  const readSettings = useCallback(() => {
+    const request = ++settingsRead.current
+    void api.getLoopSettings().then(value => {
+      if (request === settingsRead.current) setLoopSettings(value)
+    }).catch(() => {})
+  }, [])
   async function saveModels(settings: LoopSettings) {
     const repo = settings.repo!
+    if (saving.current.has(repo)) return
+    saving.current.add(repo)
     setModelSaves((prev) => ({ ...prev, [repo]: null }))
+    const request = ++settingsRead.current
     try {
-      setLoopSettings(await api.setLoopSettings(settings))
+      const saved = await api.setLoopSettings(settings)
+      if (request === settingsRead.current && saving.current.size === 1) setLoopSettings(saved)
+      else readSettings()
       setModelSaves((prev) => ({ ...prev, [repo]: '' }))
     } catch (err) {
       setModelSaves((prev) => ({ ...prev, [repo]: String(err instanceof Error ? err.message : err) }))
-    }
+    } finally { saving.current.delete(repo) }
   }
   useEffect(() => {
     const sync = (event?: StorageEvent) => {
       if (!event || event.key === 'settings-changed') {
         void api.getSwitch().then(setSw).catch(() => {})
-        void api.getLoopSettings().then(setLoopSettings).catch(() => {})
+        readSettings()
       }
     }
     const local = () => sync()
     window.addEventListener('storage', sync)
     window.addEventListener('preferences-saved', local)
     return () => { window.removeEventListener('storage', sync); window.removeEventListener('preferences-saved', local) }
-  }, [])
+  }, [readSettings])
   const [tab, setTab] = useState<Tab>('agent')
   const [chosenPane, setMobilePane] = useState<'tasks' | 'chat' | 'task'>()
   const mobilePane = chosenPane ?? (maintenance ? 'tasks' : 'chat')
@@ -211,9 +224,13 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   }, [follow])
 
   // A turn may publish a PR or change the saved worker. Refresh both together.
-  const readSpecs = useCallback(() => api.getSpecs().then(({ project, specs, worker }) => {
-    if (project === expected.current) setSpecs({ specs, worker: valid(worker) })
-  }).catch(() => {}), [])
+  const specsRead = useRef(0)
+  const readSpecs = useCallback(() => {
+    const request = ++specsRead.current
+    return api.getSpecs().then(({ project, specs, worker }) => {
+      if (request === specsRead.current && project === expected.current) setSpecs({ specs, worker: valid(worker) })
+    }).catch(() => {})
+  }, [])
 
   // The pull requests the loop button counts, and every project's loops for
   // the rail's other-projects group.
@@ -279,10 +296,10 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
       readLoops()
     }
     both()
-    api.getLoopSettings().then(setLoopSettings).catch(() => {})
+    readSettings()
     window.addEventListener('focus', both)
     return () => window.removeEventListener('focus', both)
-  }, [repo, refresh, readSpecs, readPrs, readLoops])
+  }, [repo, refresh, readSpecs, readPrs, readLoops, readSettings])
 
   // What the server changes by itself — a loop moving a spec, a turn it
   // started — arrives on one stream. The lists are read again shortly after
@@ -498,8 +515,9 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const startChoice = valid(choices[blank]) ?? savedWorker ?? NO_CHOICE
   const empty = !other && !task?.row
   const choiceKey = empty ? blank : owning ? choiceOf(owning) : selected
+  const conversation = owning ? choiceOf(owning) : choiceKey
   const pinned = task?.spec?.refactor?.roles || task?.spec?.oneshot?.models ? valid(task.spec.cell) : undefined
-  const choice = pinned ?? valid(choices[choiceKey]) ?? (empty ? startChoice : valid(task?.spec?.cell) ?? valid(other?.cell)) ?? savedWorker ?? NO_CHOICE
+  const choice = (other?.busy ? valid(other.cell) : undefined) ?? pinned ?? valid(choices[choiceKey]) ?? (empty ? startChoice : valid(task?.spec?.cell) ?? valid(other?.cell)) ?? savedWorker ?? NO_CHOICE
   const setChoice = (c: Choice) => setChoices((all) => ({ ...all, [choiceKey]: c }))
 
   const order = useCallback(async (text: string) => {
@@ -866,15 +884,15 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
           <div className="min-w-0 flex-1">
             {tab === 'agent' && (
               <Agent
-                key={choiceKey + path}
+                key={conversation + path}
                 row={row}
                 turns={(path && work.turns[path]) || []}
                 options={options}
-                choice={other?.busy ? valid(other.cell) ?? choice : choice}
+                choice={choice}
                 pinned={!!pinned}
                 foreign={foreign}
                 reading={reading}
-                draftKey={'agent:' + choiceKey}
+                draftKey={'agent:' + conversation}
                 setup={spec?.pr && <SetupCard key={choiceOf(spec) + spec.pr.number + spec.pr.head}
                   spec={spec} options={options} settings={loopSettings} onSettings={saveModels} modelSave={modelSaves[spec.repo]}
                   onChanged={() => { readSpecs(); readLoops(); readPrs() }} />}

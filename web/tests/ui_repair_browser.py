@@ -291,7 +291,7 @@ def main():
         def load():
             page.goto(f"http://127.0.0.1:{port}")
             if page.viewport_size["width"] <= 1100:
-                page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="대화", exact=True).click()
+                page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="작업 목록", exact=True).click()
             page.locator(".rail-switch").get_by_text("기능").click()
             page.get_by_role("navigation", name="기능", exact=True).get_by_role("button", name="화면 개선", exact=True).click()
             expect(page.get_by_role("region", name="화면 개선", exact=True)).to_be_visible()

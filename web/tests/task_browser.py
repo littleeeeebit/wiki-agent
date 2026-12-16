@@ -548,7 +548,9 @@ def main():
                 assert add_omm.bounding_box()["height"] >= 44
             page.set_viewport_size({"width": 1440, "height": 900})
             page.route("**/assets/mermaid.core-*.js", lambda route: route.fulfill(status=404, body="Missing old build chunk"))
-            add_omm.click()
+            with page.expect_response(lambda r: r.url.endswith("/api/architecture") and r.request.method == "POST") as added:
+                add_omm.click()
+            assert added.value.ok
             add_omm.wait_for(state="detached")
             assert architecture_adds == ["fixture"]
             reload_screen = page.get_by_role("button", name="화면 새로고침", exact=True)
