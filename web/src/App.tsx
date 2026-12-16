@@ -498,9 +498,9 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const choice = pinned ?? valid(choices[choiceKey]) ?? (empty ? startChoice : valid(task?.spec?.cell) ?? valid(other?.cell)) ?? savedWorker ?? NO_CHOICE
   const setChoice = (c: Choice) => setChoices((all) => ({ ...all, [choiceKey]: c }))
 
-  const order = useCallback(async (text: string, batches?: import('./lib/attachments').Attachment[]) => {
+  const order = useCallback(async (text: string) => {
     if (!choice.model) return setFault('작업 모델을 먼저 선택하세요')
-    await work.send(path, text, choice, batches)
+    await work.send(path, text, choice)
     readSpecs()
     refresh()
     api.getSwitch().then(setSw).catch(() => {})
@@ -854,7 +854,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
                 onStop={(turn) => work.stop(path, turn).catch((err) => setFault(String(err)))}
                 onSteer={(turn, text) => void work.steer(path, turn, text)}
                 queued={work.queued[path]}
-                onQueue={(turn, text, batches) => void work.queue(path, turn, text, choice, sender, batches)}
+                onQueue={(turn, text) => void work.queue(path, turn, text, choice, sender)}
                 // A shared checkout's refusals are each its sender's, by spec in either project's rail; `at` keeps
                 // the place in the path's list.
                 refused={(work.refused[path] ?? []).map((r, at) => ({ ...r, at })).filter((r) => !r.from || r.from === sender)}

@@ -655,7 +655,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             params["config"] = {f"mcp_servers.{name}.enabled": False
                                 for name in config.get("mcp_servers", {})}
             if self.source_only and self.tools:
-                params["developerInstructions"] = self.system + read_tools.hub_note(self.hub_root) + read_tools.reference_note(self.read_roots) + (
+                hub = read_tools.hub_note(self.hub_root, self.local_reads)
+                params["developerInstructions"] = self.system + hub + read_tools.reference_note(self.read_roots) + (
                     "\nUse repo_read, repo_glob and repo_grep for source inspection, and pr_diff for the whole "
                     "PR diff when the instruction shortened a file's. Shell, connectors and "
                     "permission requests are unavailable. The server supplies the diff and executes checks; "

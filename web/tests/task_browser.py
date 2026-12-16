@@ -18,7 +18,6 @@ import uvicorn
 from browser_fixture import start
 from task_models import check_task_models
 from task_suite import check_review_preview
-import task_attachments
 
 from mobile_browser import ROOT, app, fixture, mobile
 from main import architecture, loop, work
@@ -63,12 +62,13 @@ def main():
                    "error": "Synthetic review failure" if kind == "review" else "",
                    "steps": [{"kind": "tool", "text": "Synthetic suite check"}]}
                   for kind, status in (("work", "running"), ("review", "failed"), ("planning", "completed"), ("query", "completed"))]
-    spec = {"id": "fixture-task", "repo": "fixture", "rev": 1, "goal": "Synthetic task requirements",
+    spec = {"attachments": [{"id": "docs", "skipped": 0,
+                              "items": [{"path": "docs/a.md", "kind": "document", "images": [], "size": 42}]}],
+            "id": "fixture-task", "repo": "fixture", "rev": 1, "goal": "Synthetic task requirements",
             "out": ["Do not change stored data"], "done": ["git --version", "Synthetic check passes"], "state": "작업 중",
             "worktree": "fixture-task", "workspace_mode": "branch", "branch": "fixture",
             "grounds": {"pages": [], "files": [], "rules": []}, "decisions": [], "history": [],
             "source": {"plan": None}, "missing": []}
-    spec["attachments"] = [task_attachments.sample("docs/a.md")]
     spec["report"] = [{"item": "git --version", "pass": True}]
     review_header = "Round 1 · PR #7 · abcdef0"
     suite_rows[1]["text"] = (review_header + "\n\n[P1] ui/Answer.svelte:29 — Synthetic finding"
@@ -108,10 +108,6 @@ def main():
             return {"texts": [mapping.get(text, text) for text in data["texts"]], "statuses": ["translated"] * len(data["texts"])}
         if path.startswith("log/") and path.split("/")[1] in conversation_records:
             return [] if request.query_params.get("legacy") == "true" else conversation_records[path.split("/")[1]]
-        if path.startswith(("attachments/", "work/attachments")):
-            if request.method == "DELETE":
-                return {"ok": request.headers.get("x-project") == "fixture"}
-            return task_attachments.sample((await request.form())["paths"])
         if path == "log/next":
             return [{"role": "assistant", "text": "Synthetic specification", "blocks": [{"name": "spec", "id": spec["id"]}]}]
         if request.method == "POST" and path.startswith("say/"):
@@ -119,7 +115,7 @@ def main():
             say_requests.append(focus)
             frames = [{"kind": "tool", "text": f"Synthetic interactive tool {focus}", "seq": 0},
                       {"kind": "done", "text": f"Synthetic interactive answer {focus}", "seq": 1}]
-            conversation_records[focus] = [await task_attachments.user_row(request),
+            conversation_records[focus] = [{"role": "user", "text": (await request.json())["text"]},
                                            {"role": "assistant", "text": frames[-1]["text"]}]
             async def interactive():
                 for frame in frames:
@@ -194,18 +190,18 @@ def main():
                                      headers={"X-Feed-Cursor": "-1", "X-Feed-Generation": "fixture-old"})
         if path == "work/events":
             async def compact_events():
+                yield 'data: {"kind":"done","text":"Finished","meta":{},"seq":0,"turn":"compact-turn","session_id":"fixture"}\n\n'
                 for phase in ("started", "completed"):
                     if phase == "completed":
                         while not compact_done.is_set():
                             await asyncio.sleep(0.05)
                     yield "data: " + json.dumps({"kind": "compaction", "text": "Context compaction " + phase,
                         "meta": {"phase": phase, "pre_tokens": 120000 if phase == "completed" else None},
-                        "seq": 0 if phase == "started" else 2, "turn": "compact-turn", "session_id": "fixture", "parent_id": None}) + "\n\n"
+                        "seq": 1 if phase == "started" else 3, "turn": "compact-turn", "session_id": "fixture", "parent_id": None}) + "\n\n"
                     if phase == "started":
-                        yield 'data: {"kind":"tool","text":"Background bg-fixture · running · 40 percent","meta":{"tool":"background","task_id":"bg-fixture","status":"running"},"seq":1,"turn":"compact-turn","session_id":"fixture","parent_id":null}\n\n'
-                yield 'data: {"kind":"tool","text":"Background bg-fixture · completed · 10/10","meta":{"tool":"background","task_id":"bg-fixture","status":"completed"},"seq":3,"turn":"compact-turn","session_id":"fixture","parent_id":null}\n\n'
-                yield 'data: {"kind":"tool","text":"RAW_BACKGROUND_OUTPUT","meta":{"tool":"tool_result"},"seq":4,"turn":"compact-turn","session_id":"fixture","parent_id":null}\n\n'
-                yield 'data: {"kind":"done","text":"Finished","meta":{},"seq":5,"turn":"compact-turn","session_id":"fixture","parent_id":null}\n\n'
+                        yield 'data: {"kind":"tool","text":"Background bg-fixture · running · 40 percent","meta":{"tool":"background","task_id":"bg-fixture","status":"running"},"seq":2,"turn":"compact-turn","session_id":"fixture","parent_id":null}\n\n'
+                yield 'data: {"kind":"tool","text":"Background bg-fixture · completed · 10/10","meta":{"tool":"background","task_id":"bg-fixture","status":"completed"},"seq":4,"turn":"compact-turn","session_id":"fixture","parent_id":null}\n\n'
+                yield 'data: {"kind":"tool","text":"RAW_BACKGROUND_OUTPUT","meta":{"tool":"tool_result"},"seq":5,"turn":"compact-turn","session_id":"fixture","parent_id":null}\n\n'
             return StreamingResponse(compact_events(), media_type="text/event-stream")
         if path == "specs/fixture-task" and request.method == "PUT":
             change = await request.json()
@@ -358,10 +354,14 @@ def main():
                         expect(focus_button).to_have_attribute("aria-pressed", "true")
                         probe.wait_for_timeout(100)
                         composer = probe.get_by_label("대화", exact=True).get_by_role("textbox", name="질문 또는 지시")
-                        task_attachments.send(probe, composer, focus)
+                        assert not probe.locator('input[type="file"]').count()
+                        with probe.expect_request(lambda r: r.url.endswith(f"/api/say/{focus}")) as sent:
+                            composer.fill("Synthetic interactive question")
+                            composer.press("Enter")
+                        assert "attachments" not in sent.value.post_data_json
+                        probe.get_by_text(f"Synthetic interactive answer {focus}", exact=True).wait_for()
                         assert focus in say_requests, (focus, say_requests,
                             probe.get_by_label("대화", exact=True).inner_text()[:2000])
-                        probe.get_by_text(f"Synthetic interactive answer {focus}", exact=True).wait_for()
                         probe.wait_for_timeout(200)
                         assert f"Synthetic interactive answer {focus}" in translations, translations
                         assert f"Synthetic interactive tool {focus}" in translations, translations
@@ -447,13 +447,13 @@ def main():
             print(json.dumps({"fast_palette": palette}))
             page.screenshot(path=str(ROOT / "artifacts" / "task-features-fixture.png"))
             composer = page.get_by_label("에이전트 세션", exact=True).get_by_role("textbox", name="질문 또는 지시")
-            task_attachments.stage_work(page)
+            assert not page.locator('input[type="file"]').count()
             composer.fill("Synthetic FAST enabled instruction")
             composer.press("Enter")
             fast.wait_for(state="visible")
             page.wait_for_function("!document.querySelector('[aria-label=\"FAST 모드\"]').disabled")
             assert fast_requests[-1]["fast"] is True
-            task_attachments.check_work(page, fast_requests[-1])
+            assert "attachments" not in fast_requests[-1]
             # Switching to an unsupported identity clears an enabled preference.
             model_picker.click()
             page.get_by_role("option", name="sonnet", exact=True).click()
@@ -689,6 +689,7 @@ def main():
             assert "Do not change stored data" in translations
             assert "git --version" not in translations, "Executable gate was sent for prose translation"
             page.get_by_text("폴더 docs", exact=False).first.wait_for()
+            assert not page.locator('input[type="file"]').count()
             page.get_by_text("· git --version", exact=True).wait_for()
             page.get_by_role("button", name="명세 수정", exact=True).click()
             assert page.get_by_role("textbox", name="목표", exact=True).input_value() == "Synthetic task requirements"
@@ -726,8 +727,8 @@ def main():
             desktop.get_by_text("40 percent", exact=False).wait_for()
             # A running turn keeps its repository; the server does not wait for it, nor does the picker.
             assert desktop.get_by_role("combobox", name="프로젝트", exact=True).is_enabled()
-            task_attachments.stage_work(desktop)
             agent = desktop.get_by_label("에이전트 세션", exact=True)
+            agent.get_by_role("textbox", name="질문 또는 지시").fill("Queue this instruction")
             agent.get_by_role("textbox", name="질문 또는 지시").press("Enter")
             agent.get_by_text("대기 실패", exact=False).wait_for()
             compact_done.set()
@@ -753,11 +754,8 @@ def main():
             assert desktop.evaluate("window.openedUrls") == ["https://example.com/pull/7"]
             assert desktop.url == base + "/"
             compacting = False
-            task_attachments.stage_work(desktop)
-            expect(agent.get_by_text("worker.txt", exact=False)).to_have_count(2)
             agent.get_by_label("문맥 비우기", exact=True).click()
             desktop.get_by_role("button", name="지우기", exact=True).click()
-            expect(agent.get_by_text("worker.txt", exact=False)).to_have_count(0)
             expect(agent.get_by_text("대기 실패", exact=False)).to_have_count(0)
             desktop.close()
             restarted_feed = None

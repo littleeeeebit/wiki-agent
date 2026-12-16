@@ -270,13 +270,13 @@ def session(cid: str) -> ChatSession:
             tools, system = focus_prompt(cid, repo)
             # The web too: "search deeply" about a model, a library or a paper had nothing to search with.
             sent = chat_attachments.directory(chat_attachments.home(repo, cid), "sent")
-            sent.mkdir(parents=True, exist_ok=True)
             hub = channels.WIKI.resolve() if repo.resolve() != channels.WIKI.resolve() else None
-            roots = (sent,)
+            roots = (sent,) if sent.is_dir() else ()
             if deepseek.provider(cfg["model"]) == "agy":
                 roots += chat_attachments.original_roots(repo, repo, channels.MAINTENANCE, channels.WIKI)
             chat = ChatSession(repo, tools=tools, local_reads=True,
-                               hub_root=hub, read_roots=roots, system=system, model=cfg["model"],
+                               hub_root=hub, read_roots=roots, model=cfg["model"],
+                               system=system + channels.local_read_note(repo),
                                effort=cfg["effort"], choices=cid in ("next", "refactor"))
             # Restarting the server is not clearing the conversation either.
             # Only the same CLI, after an explicit reset, is resumed.
@@ -485,14 +485,14 @@ def line(cid: str, ev) -> dict | None:
     return None
 
 
-def drafting(cid: str, lead: str, spent: dict, halt: threading.Event | None = None, **media):
+def drafting(cid: str, lead: str, spent: dict, halt: threading.Event | None = None):
     """Stream grounded tool events and accumulate cost while withholding the draft."""
     said = [lead]
 
     def generate(message: str):
         if said:
             message = f"{said.pop()}\n\n{message}"
-        for ev in session(cid).say(message, halt, **media):
+        for ev in session(cid).say(message, halt):
             if (shown := line(cid, ev)) is not None:
                 yield shown
             elif ev.kind == "tool":
@@ -514,7 +514,6 @@ def drafting(cid: str, lead: str, spent: dict, halt: threading.Event | None = No
 
 
 class Say(BaseModel):
-    attachments: list[str] = Field(default_factory=list, max_length=20)
     text: str = ""
     propose: bool = False    # `[후보 내기]`: the server gathers the materials
     # The documentation scope retrieval is narrowed to (reliability PR 3). None: every audience, as before.
@@ -875,7 +874,7 @@ def say(cid: str, body: Say) -> StreamingResponse:
     from .work import tail  # `work` imports this module
 
     known(cid)
-    text = body.text.strip() or ("첨부 자료를 검토해 주세요." if body.attachments else "")
+    text = body.text.strip()
     if body.propose and cid != "next":
         raise HTTPException(400, "후보는 다음 작업 초점에서만 낸다")
     if not text and not body.propose:
@@ -888,8 +887,6 @@ def say(cid: str, body: Say) -> StreamingResponse:
         release = hold(_busy, _lock, session_key(cid), "이 초점의 답변을 생성하고 있습니다")
     try:
         repo = current_repo()
-        if body.attachments:
-            cfg["uploads"] = chat_attachments.submit(repo, cid, body.attachments)
         # What Jev leaves uncertain goes to the model this conversation answers with.
         run = Run(repo, cid, text or "(후보 요청)", dataclasses.replace(decision.config(repo), host=cfg["model"] or ""))
         # The thread reads the project this request was checked against.
@@ -944,11 +941,7 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
             sent = "Since your last turn:\n" + "\n".join(f"- {r['text']}" for r in results) + "\n\n" + sent
             flags.setdefault("said", text)
         # The run's repository, not a read of the selection: this thread writes its record whatever happens after.
-        if uploads := cfg.get("uploads"):
-            flags["attachments"] = uploads
         keep(cid, "user", sent, repo=run.repo, run_id=run.id, **flags)
-        note, media = chat_attachments.delivery(run.repo, cid, uploads)
-        sent += note
         jev = run.cfg
         dossier = None
         if jev.mode != "off":
@@ -968,7 +961,7 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
             put({"kind": "hits", "text": "", "pages": hits})
         if dossier is None:
             run.step("answer", "baseline")
-        events = iter(()) if dossier is not None else session(cid).say(sent, run.cancel, **media)
+        events = iter(()) if dossier is not None else session(cid).say(sent, run.cancel)
         started, searches = time.monotonic(), 0
         if dossier is not None:
             # Retrieval informs the host's synthesis. Provenance is recorded
@@ -980,7 +973,7 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
                                  and (r.get("verification") or {}).get("verified")
                                  and not r["verification"].get("degraded"))
             flow = grounded(text or sent, run.repo, context, dossier,
-                            drafting(cid, sent, spent, run.cancel, **media), jev, said=verified, run=run)
+                            drafting(cid, sent, spent, run.cancel), jev, said=verified, run=run)
             try:
                 while True:
                     try:

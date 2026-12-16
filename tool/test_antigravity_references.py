@@ -334,13 +334,13 @@ def test_work_and_review_sessions_replace_cached_reference_roots(reference, tmp_
     first = work.session(repo, "agy:fixture", "")
     review = loop.cell(spec, repo)
     sent = chat_attachments.work_sent_dir(Path(spec["repo"]), repo)
-    assert first.read_roots == (*review.read_roots, sent) == (reference.resolve(), sent)
+    assert first.read_roots == review.read_roots == (reference.resolve(),)
     assert work.session(repo, "agy:fixture", "") is first
     assert loop.cell(spec, repo) is review
     snapshot = tmp_path / "attachments"
     snapshot.mkdir()
     monkeypatch.setattr(specs, "attachment_dir", lambda _: snapshot)
-    (sent / ("a" * 32)).mkdir()
+    (sent / ("a" * 32)).mkdir(parents=True)
     assert work.session(repo, "agy:fixture", "").read_roots == (reference.resolve(), snapshot, sent)
     reviewer = loop.cell(spec, repo)
     assert reviewer.read_roots == (reference.resolve(), snapshot, sent)
