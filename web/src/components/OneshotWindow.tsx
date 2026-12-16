@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Moon, Plus, Rocket, Sun } from 'lucide-react'
+import { Moon, Plus, Sun } from 'lucide-react'
 import { Btn } from '@/components/Modal'
 import { Body, Intake, api, useAct, type OneshotRun } from '@/components/Oneshot'
 import { ModelsList } from '@/components/OneshotModels'
@@ -100,26 +100,12 @@ export function ModeSwitch({ mode, className, count }: { mode: Route['mode']; cl
   )
 }
 
-/** The switch on the folded maintenance rail: one icon to the oneshot window, dotted when a run needs the owner. */
-export function OneshotIcon() {
-  const waiting = useSpecs().some(needs)
-  const label = waiting ? '원샷 창 — 결정을 기다리는 실행이 있다' : '원샷 창'
-  return (
-    <button type="button" aria-label={label} title={label} onClick={() => go('oneshot')}
-      className="relative grid size-8 place-items-center rounded-md hover:bg-sidebar-accent">
-      <Rocket className="size-4" />
-      {waiting && <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-wait" />}
-    </button>
-  )
-}
-
 export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onTheme: () => void }) {
   const { mode, run: key } = useRoute()
   const { specs, removed } = useSpecList()
   const [runs, setRuns] = useState<OneshotRun[]>([])
   const [told, setTold] = useState<{ key: string; now: Now } | null>(null)   // what the open pane last read
   const [held, setHeld] = useState('')   // the run shown when the window was last on screen
-  const [collapsed, setCollapsed] = useState(false)
   const [drawer, setDrawer] = useState(false)   // the list under 1100px, where it slides over the run
   const readRuns = useCallback(() => {
     // A failed read keeps the list it had, so the rows stay and the 3s re-read below keeps going.
@@ -217,7 +203,7 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
   )
 
   return (
-    <div data-ui-shell="oneshot" data-collapsed={collapsed} className="oneshot-shell relative grid h-dvh overflow-hidden bg-background text-foreground grid-cols-[var(--ui-nav-width)_minmax(0,1fr)]
+    <div data-ui-shell="oneshot" className="oneshot-shell relative grid h-dvh overflow-hidden bg-background text-foreground grid-cols-[var(--ui-nav-width)_minmax(0,1fr)]
       max-[1100px]:grid-cols-1 max-[1100px]:grid-rows-[auto_minmax(0,1fr)]">
       <div inert={drawer} className="flex items-center justify-between gap-2.5 border-b border-sidebar-border bg-sidebar px-4 py-2 min-[1100px]:hidden">
         <ModeSwitch mode="oneshot" count={need.length} className="flex-[0_1_14rem]" />
@@ -230,11 +216,10 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
         'max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:left-0 max-[1100px]:z-30 max-[1100px]:w-[min(20rem,88%)] max-[1100px]:shadow-[8px_0_32px_rgb(0_0_0/0.25)]',
         !drawer && 'max-[1100px]:hidden')}>
         <div className="flex shrink-0 flex-col gap-2.5 border-b border-sidebar-border p-3.5">
-          <button className="run-collapse" aria-label={drawer ? '실행 목록 닫기' : collapsed ? '실행 목록 펼치기' : '실행 목록 접기'} aria-expanded={!collapsed} onClick={() => drawer ? setDrawer(false) : setCollapsed(!collapsed)}>
-            <span className="brand-mark" aria-hidden />
-            {(!collapsed || drawer) && <strong>wiki-agent</strong>}
-          </button>
-
+          <div className="run-collapse"><span className="brand-mark" aria-hidden /><strong>wiki-agent</strong>
+            {drawer && <Btn onClick={() => setDrawer(false)}>닫기</Btn>}
+          </div>
+          <ModeSwitch mode="oneshot" count={need.length} />
           <button type="button" onClick={() => pick('new')} aria-current={picked === 'new' ? 'page' : undefined}
             className={cn('flex min-h-11 items-center gap-2 rounded-lg px-3 text-[15px] text-muted-foreground hover:bg-sidebar-accent',
               picked === 'new' && 'bg-sidebar-accent text-foreground')}>
@@ -261,7 +246,7 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
       </aside>
 
       <main inert={drawer} className="flex min-h-0 min-w-0 flex-col">
-        <div className="run-header"><ModeSwitch mode="oneshot" count={need.length} /></div>
+
         {picked !== 'new' && (
           <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-6 gap-y-0.5 border-b border-border bg-card px-8 pt-4 pb-3.5
             max-[1500px]:px-7 max-[560px]:px-4">

@@ -1,6 +1,6 @@
 import type { Attachment } from '@/lib/attachments'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { BookOpen, ChevronDown, Eraser, Layers, ListPlus, PanelsTopLeft, SlidersHorizontal } from 'lucide-react'
+import { BookOpen, ChevronDown, Eraser, Layers, ListPlus, PanelsTopLeft } from 'lucide-react'
 import { Blocks } from '@/components/Blocks'
 import type { BlockProps } from '@/components/Blocks'
 import { Composer } from '@/components/Composer'
@@ -92,6 +92,8 @@ type Props = {
   channels: Channel[]
   options: Options | null
   on: boolean
+  active: string
+  setActive: (id: string) => void
   seed: Seed | null
   onChannels: (list: Channel[]) => void
   onBusy: (busy: boolean) => void
@@ -139,11 +141,9 @@ const SCOPES = [
 
 /** The middle pane's conversation: ask the wiki under one focus, read the
  *  grounds, and settle the next task into a spec. */
-export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, worker, onPlanned,
+export function Query({ active, setActive, onPlan, channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, worker, onPlanned,
   onMapRun, maintenance = false }: Props) {
-  const [active, setActive] = useState('wiki')
   const [askingSurvey, setAskingSurvey] = useState(false)
-  const [mobileOptions, setMobileOptions] = useState(false)
   const [scope, setScope] = useState('all')
   const [typed, setTyped] = useState<{ text: string } | null>(null)
   // The entrance the spec conversation was opened through: every spec it writes carries it.
@@ -430,15 +430,9 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
     ))}
   </nav>
   const controls = <div className="composer-controls">
-    <Btn className="query-options-toggle" aria-label="옵션" aria-expanded={mobileOptions} aria-controls="query-options"
-      onClick={() => setMobileOptions((shown) => !shown)}>
-      <SlidersHorizontal size={16} /><span>{here?.model_name || '옵션'}</span><ChevronDown size={14} />
-    </Btn>
-    <div id="query-options" data-open={mobileOptions} className="query-options flex shrink-0 items-center gap-1.5">
+    <div className="query-options flex shrink-0 items-center gap-1.5">
       {!maintenance && <Picker label="문서 범위" hideLabel width="w-32" items={SCOPES} value={scope} disabled={busy}
         onPick={(v) => setScope(v ?? 'all')} />}
-      {here && <span className="contents" title={here.refactor_pinned ? '이 모드의 조사를 시작할 때 고른 조사 모델 — 모드를 바꾸면 풀린다' : undefined}>
-        <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>}
       <Btn tone="ghost" className="px-1.5" onClick={wipe} disabled={busy} aria-label="문맥 비우기"
         title="문맥 비우기 — 이 초점의 대화를 새로 시작한다. 지금 대화는 메모리로 남기거나 지운다">
         <Eraser className="size-4" /><span>문맥 비우기</span>
@@ -448,7 +442,7 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
   return (
     <section data-focus={active} data-welcome={welcome} data-survey={survey && !askingSurvey} aria-label="대화" className="flex h-full min-w-0 flex-col">
       <header className="query-toolbar flex shrink-0 items-center justify-between">
-        {(welcome || survey) && !maintenance ? <details className="focus-picker" onKeyDown={e => {
+        {!maintenance ? <details className="focus-picker" onKeyDown={e => {
           if (e.key === 'Escape') e.currentTarget.open = false
         }} onBlur={e => {
           if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false
@@ -514,7 +508,9 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
             empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업' : '위키에 물어라'}<span className="text-primary">.</span></h2>
               {active === 'next' && propose}</div> : active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
-          {(!survey || askingSurvey) && <Composer controls={controls} key={slot(active)} busy={busy} disabled={!here?.model}
+          {(!survey || askingSurvey) && <Composer controls={controls} draftKey={slot(active)} model={here?.model_name || here?.model}
+            selector={here && <span className="contents" title={here.refactor_pinned ? '이 모드의 조사를 시작할 때 고른 조사 모델 — 모드를 바꾸면 풀린다' : undefined}>
+        <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>} key={slot(active)} busy={busy} disabled={!here?.model}
             placeholder={here?.model ? undefined : '대화 모델을 먼저 선택하세요'} onSend={(text) => send(text)} seed={typed} />}
           {welcome && <p className="shortcuts"><kbd>Enter</kbd> 보내기 <i /> <kbd>Shift + Enter</kbd> 줄바꿈</p>}
         </div>

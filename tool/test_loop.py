@@ -1138,6 +1138,21 @@ def test_guarded_setup_rechecks_settings_and_binds_one_round(world, monkeypatch)
         assert response.is_success, response.text
 
     first = setup()
+    replacement = {**spec, "history": [{"ts": time.time() + 10}]}
+    specs.aside_task("proj", spec)
+    specs.save(replacement)
+    assert start(first).status_code == 409 and specs.load("proj", "guarded") == replacement
+    spec = replacement
+    original = loop.kick
+
+    def competing_write(*args, **kwargs):
+        save(review_model="sonnet")
+        original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "kick", competing_write)
+        assert start(first).status_code == 409 and specs.load("proj", "guarded") == spec
+    save(review_model="opus")
     assert first["research"]["source"] == "spec_author" and not Reviewer.made
     for change in (dict(review_model="sonnet"), dict(review_model="sonnet", review_effort="low"),
                    dict(research_model={"model": "sonnet", "effort": "high"})):
@@ -1164,7 +1179,13 @@ def test_guarded_setup_rechecks_settings_and_binds_one_round(world, monkeypatch)
     save(review_model="opus")
     queued = specs.load("proj", "guarded")
     assert queued["state"] == "리뷰 대기" and not queued.get("research_model")
-    assert loop.cell(queued, Path(queued["worktree"])).model == "sonnet"
+    loop._loops.pop(("proj", "guarded"))
+    recovered = []
+    monkeypatch.setattr(loop, "drive", lambda lp: recovered.append(
+        loop.cell(specs.load(lp.repo, lp.sid), Path(queued["worktree"])).model))
+    loop.kick("proj", "guarded", automatic=True)
+    loop._loops["proj", "guarded"].thread.join(5)
+    assert recovered == ["sonnet"]
     assert loop.cell({**queued, "review_again": False}, Path(queued["worktree"])).model == "opus"
 
 

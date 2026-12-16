@@ -69,7 +69,6 @@ spacing:
   unit: "0.25rem"
   steps: [2, 4, 6, 8, 12, 16, 20, 24, 32]
   rail: "268px"
-  rail-folded: "76px"
   header: "72px"
   tabs: "38px"
   control: "40px"
@@ -127,13 +126,24 @@ task tabs in one header. The task pane has its own agent, review and desktop
 terminal tabs. Selecting Together gives the conversation and task panes a
 1.1 to 1 width ratio. Switching panes retains drafts and running sessions.
 
-The desktop rail starts expanded. Plan, map, app architecture, Suite and
-project connections precede the task list. A selected destination uses the
-accent mixed into the surface at 15%. Hover uses 8%. The task groups show
-actions first, then running and idle work. Each row shows available PR,
-round and waiting information. The review summary opens a task's accumulated
-rounds. The review loop button opens the PR picker. The window switch and
-theme are available directly in the footer.
+The desktop rail stays open. New window, Check for updates and Settings sit
+beside the brand. Theme sits beside the project picker. The shared Maintenance /
+Oneshot switch heads navigation, followed by Tasks / Features. Tasks shows New
+task, the selected repository first and expanded, independent repository and
+status disclosures with counts, direct PR history and the Review Loop picker.
+Rows show the PR, round and waiting state when known. Features lists Project
+connections, Next task, Screen improvement, Refactoring and Plan. More starts
+closed and contains Wiki, Map, App architecture, Suite and Retrospective.
+Selection uses 15% accent and hover uses 8%.
+
+Conversation centers the transcript and composer within 920px. Together lets
+both columns shrink independently. Task uses the entire remaining workspace.
+Map replaces the pane tabs with a return action that restores the prior split.
+Prioritize selected and matching labels as space changes. Connect orphan
+documents previews directed links for the current project. Approval rechecks
+the selected document revisions and saves one unstarted specification for
+that selection. Start stays separate. Suite reserves a detail column only
+while a run is open, with inline detail on small screens.
 
 Local windows at 1100px or narrower show one pane and bottom navigation.
 
@@ -153,16 +163,30 @@ disclosure and composer. Only remote clients enter this landscape layout; local 
 retain their existing columns, breakpoints and controls, even when wide and
 short. Pane headers and the rail's duplicate app title disappear; panes stay
 mounted. The browser companion has no native screen-rotation control.
-Task model controls sit behind Task options. Token usage stays beside the task
+The model name opens its controls above Send. Token usage stays beside the task
 model label. Specification details, editing, start/reopen controls and planning
 questions live in Next Task, with the Korean overlay over generated requirements.
 CLI quota windows live at the bottom of the task rail. The diff starts
 collapsed on phones. Stop and session permission revocation stay reachable
 while applicable. The settings gear opens the desktop preferences window.
 
-The empty conversation centers a composer up to 920px wide. Its focus picker
-opens the available conversations. Document scope and clear context sit above
-the draft. Attachments, model options and send sit below it.
+Conversation and Agent share a draft, model and effort picker design. Each
+keeps its own text. Only Conversation has document scope. The paperclip in
+corrections 7 and 10 adds an editable, removable path to the message. A phone
+also refers to files accessible on the host PC. Send, steer and queue carry
+only text and retain existing read permissions. Historical attachments keep
+their previews. Update offers sit above the visible composer, including its
+path controls, and follow viewport and keyboard changes. Escape or × dismisses
+that offer until a manual check or a distinct offer.
+
+Auto-scroll starts on in Agent. Turning it off preserves the reading position
+for that task across streaming and tab changes. Turning it on follows the
+latest output immediately. Work model, tokens and Stop end the task tabs.
+After PR association one Agent card shows reviewer and research assignments.
+Fixed assignments stay locked. Editable choices save to the task repository.
+Start review requires an explicit click and a fresh server identity. A stale
+selection refreshes the card and requires another click. Only the requested
+round keeps its validated reviewer. Review holds progress and recovery.
 
 ## Maintenance window
 
@@ -201,9 +225,12 @@ Maintenance (the three columns above) is for keeping and extending existing
 repositories; a oneshot run, from its sentence to its pull request, has its
 own window. The two windows sit in one app window and both stay mounted, so a
 stream or a draft in one survives a look at the other. The switch
-`[유지보수 · 원샷]` switches windows from the workspace footer or the run window, and carries a
+`[유지보수 · 원샷]` sits at the top of both sidebars and carries a
 `wait` count of the runs that need the owner: a decision, or `[재개]` after a
-stop. The folded maintenance rail has a rocket icon with a `wait` dot. The URL
+stop. Show the current stage and next action first. Applied history shows
+three newest excerpts with outcome and affected count. Expand for original
+instructions and identifiers or reveal older records. Keep pending requests
+and errors visible. The URL
 fragment holds the window and the run (`#oneshot/spec:<repo>`,
 `#oneshot/run:<id>`, `#oneshot/new`), so the browser's back works and going
 back to the oneshot window reopens the run last shown. Maintenance's
@@ -339,9 +366,9 @@ sketches. The existing user-selected palette remains the reference.
 The task pane shows actual Git changes with additions and deletions, refreshed
 every second while running. Its disclosure starts collapsed and stays above the
 tabs across transcript scrolling and tab changes. The expanded preview scrolls
-within its own bounded area. The rail footer shows each CLI's reported quota
+within its own bounded area. A compact rail disclosure shows each CLI's reported quota
 windows separately, including five-hour and seven-day limits, with an absolute
-reset date and time. The task model row shows input and output tokens. Connection
+reset date and time. The task tabs show input and output tokens. Connection
 setup duration and connection labels are omitted; unavailable quota values remain
 explicitly unavailable. Compaction starts and finishes appear in the transcript;
 an ongoing agent compaction also has a visible status above the reading area.

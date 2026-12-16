@@ -4,7 +4,6 @@ import { Answer } from '@/components/Answer'
 import { Choices } from '@/components/Blocks'
 import { Questions } from '@/components/Questions'
 import type { Asked } from '@/components/Questions'
-import { TokenUsage } from '@/components/ProviderUsage'
 import { AttachmentTray } from './AttachmentTray'
 import { Composer } from '@/components/Composer'
 import { DiffLines } from '@/components/LiveChanges'
@@ -28,14 +27,15 @@ type Props = {
   pinned?: boolean
   /** The checkout's running turn is another task's (a shared checkout): shown, never stopped, answered or steered. */
   foreign?: boolean
-  optionsOpen: boolean
+  draftKey: string
+  setup?: React.ReactNode
+  reading: Map<string, number>
   on: boolean
   progressOn?: boolean
   onChoice: (c: Choice) => void
   onSend: (text: string) => void
   onAnswer: (turn: Turn, id: string, allow: boolean, scope?: 'once' | 'session', answers?: string[],
     picks?: (number[] | null)[]) => void
-  onStop: (turn: Turn) => void
   onSteer: (turn: Turn, text: string) => void
   /** The next instruction, waiting for this run to end. */
   queued?: Pick<Turn, 'text'>
@@ -54,7 +54,7 @@ type Props = {
  *  ran and what it asks to write stay as they are, because a person approves
  *  those and a reworded command is not the command. */
 export function Agent({
-  row, turns, options, choice, pinned = false, foreign = false, optionsOpen, on, progressOn = on, onChoice, onSend, onAnswer, onStop, onSteer, queued, onQueue, onUnqueue, refused,
+  row, turns, options, choice, pinned = false, foreign = false, draftKey, reading, setup, on, progressOn = on, onChoice, onSend, onAnswer, onSteer, queued, onQueue, onUnqueue, refused,
   onDismiss, rules, onClearRules, onReset, onPeek,
 }: Props) {
   const end = useRef<HTMLDivElement>(null)
@@ -68,45 +68,34 @@ export function Agent({
   const last = turns.findLast((t) => t.pending) ?? turns.at(-1)
   const busy = last?.pending ?? false
   const compaction = last?.steps.findLast((s) => s.kind === 'compaction')
-  const grown = turns.length + (last?.text.length ?? 0) + (last?.steps.length ?? 0)
+  const [follow, setFollow] = useState(() => !reading.has(draftKey))
   useEffect(() => {
-    const question = [...(end.current?.parentElement?.querySelectorAll('[data-question-pending="true"]') ?? [])].at(-1)
-    if (question) question.scrollIntoView({ block: 'start' })
-    else end.current?.scrollIntoView({ block: 'end' })
-    // `busy`: a finished turn mounts its `choices` cards without growing.
-  }, [grown, busy])
+    const content = end.current?.parentElement
+    const viewport = content?.parentElement
+    if (!content || !viewport) return
+    if (!follow) {
+      viewport.scrollTop = reading.get(draftKey) ?? viewport.scrollTop
+      const remember = () => { if (viewport.clientHeight) reading.set(draftKey, viewport.scrollTop) }
+      viewport.addEventListener('scroll', remember)
+      return () => viewport.removeEventListener('scroll', remember)
+    }
+    const latest = () => {
+      if (!viewport.clientHeight) return
+      const question = Array.from(content.querySelectorAll('[data-question-pending="true"]')).at(-1)
+      viewport.scrollTop = question ? viewport.scrollTop + question.getBoundingClientRect().top
+        - viewport.getBoundingClientRect().top : viewport.scrollHeight
+    }
+    const observer = new ResizeObserver(latest)
+    observer.observe(content)
+    observer.observe(viewport)
+    latest()
+    return () => observer.disconnect()
+  }, [follow, reading, draftKey, busy, turns.length])
 
   return (
     <PictureRoot.Provider value={row?.path ?? ''}>
     <section aria-label="에이전트 세션" className="flex h-full min-h-0 flex-col">
       <header className="agent-header shrink-0 border-b border-border bg-card px-5">
-        {/* The model and effort stand here before there is a worktree too:
-            a spec's [시작] runs its first turn on them. */}
-        <div className="agent-toolbar flex h-11 items-center justify-end gap-1.5">
-          <span className="agent-model-label shrink-0 font-heading text-[11px] font-semibold text-faint">작업 모델</span>
-          <span className="min-w-0 truncate text-[12.5px] leading-4" aria-label="선택한 작업 모델">
-            {choice.model === 'claude:default' ? 'Claude 기본' : choice.model ? options?.models.find((model) => model.id === choice.model)?.label || choice.model
-              : '모델 미선택'}
-          </span>
-          <TokenUsage model={choice.model} path={choice.model ? row?.path : undefined} />
-          {row && busy && last?.turn && !foreign && (
-            <Btn tone="danger" onClick={() => onStop(last)} title="도는 턴을 멈춘다. 대화는 남아 다음 지시가 이어진다">
-              멈춤
-            </Btn>
-          )}
-          <div id="agent-model-options" className="agent-options flex items-center gap-1.5" data-open={optionsOpen}>
-            <span className="contents" title={pinned ? '리팩터링을 시작할 때 고정한 구현 모델' : undefined}>
-              <Toolbar value={choice} options={options} busy={busy || pinned} onChange={onChoice} showFast />
-            </span>
-            {row && (
-              <Btn tone="ghost" className="px-1.5" onClick={() => setAsking(true)}
-                disabled={busy} aria-label="문맥 비우기"
-                title="문맥 비우기 — 이 작업트리의 대화를 새로 시작한다. 지금 대화는 메모리로 남기거나 지운다">
-                <Eraser className="size-4" />
-              </Btn>
-            )}
-          </div>
-        </div>
         {row && rules.length > 0 && !foreign && (
           <div className="-mt-1 flex items-center gap-2 pb-2 text-[12.5px] text-muted-foreground">
             <span className="min-w-0 break-words">
@@ -137,7 +126,7 @@ export function Agent({
       {/* Sized by the column, never by its content: without `contain: size`
           every keystroke in the box below laid the whole conversation out
           again — 60,000 nodes, a quarter second a key. */}
-      <div className="min-h-0 flex-1 overflow-y-auto [contain:size]">
+      <div className="agent-stream min-h-0 flex-1 overflow-y-auto [contain:size]">
         <div className="space-y-5 px-4 py-4">
           {!row && <p className="text-[13.5px] text-faint">명세에서 [시작]을 누르면 여기서 작업한다.</p>}
           {note && turns.length === 0 && <p className="text-[12.5px] text-muted-foreground">{note}</p>}
@@ -165,6 +154,7 @@ export function Agent({
               </span>
             </div>
           )}
+          {setup}
           <div ref={end} />
         </div>
       </div>
@@ -189,6 +179,19 @@ export function Agent({
       {/* One waits at a time: a second would only be refused, so it stays in the box. */}
       <Composer
         key={resetCount}
+        draftKey={draftKey}
+        model={options?.models.find(m => m.id === choice.model)?.label || choice.model}
+        selector={<Toolbar value={choice} options={options} busy={busy || pinned || foreign} onChange={onChoice} showFast />}
+        controls={<div className="agent-controls">
+          <label title="자동 스크롤"><input aria-label="자동 스크롤" type="checkbox" checked={follow} onChange={() => {
+            if (follow) reading.set(draftKey, end.current?.parentElement?.parentElement?.scrollTop ?? 0)
+            else reading.delete(draftKey)
+            setFollow(!follow)
+          }} /> <span>자동 스크롤</span></label>
+          {row && <Btn tone="ghost" onClick={() => setAsking(true)} disabled={busy || foreign} aria-label="문맥 비우기">
+            <Eraser size={16} /> <span>문맥 비우기</span>
+          </Btn>}
+        </div>}
         answerRef={answerRef}
         busy={busy && (!last?.turn || !!queued)}
         disabled={!row || foreign || !choice.model}
@@ -312,11 +315,14 @@ function Tool({ text, diff, on }: { text: string; diff?: string; on: boolean }) 
   // Claude supplies a description before the command. Only that prose is mirrored.
   const at = text.indexOf(' · $ ')
   const [shown] = useOverlay([at < 0 ? text : text.slice(0, at)], on)
-  return <>
+  if (!diff && at < 0 && shown.length <= 90 && !shown.includes('\n'))
+    return <p className="text-sm text-muted-foreground break-words">{shown}</p>
+  return <details className="tool-output">
+    <summary>{shown.split('\n')[0].slice(0, 90) || '실행 결과'}</summary>
     <p className="whitespace-pre-wrap break-words font-mono text-[12px] leading-snug text-faint">· {shown}{at < 0 ? '' : text.slice(at)}</p>
     {diff && <DiffLines lines={diff.split('\n')} label={`${text} 변경`}
       className="mt-1 max-h-72 rounded-md border border-border bg-card px-2 py-1.5 leading-snug" />}
-  </>
+  </details>
 }
 
 /** A hook that spoke — the wiki's injection, its auto-update. What it put into

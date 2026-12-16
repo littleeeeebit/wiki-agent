@@ -18,7 +18,7 @@ from browser_fixture import start
 
 
 def check_destinations(page, rail):
-    for label in ("계획", "지도", "앱 구조", "프로젝트 · 연결", "스위트"):
+    for label in ("계획", "앱 구조", "프로젝트 · 연결", "스위트"):
         link = rail.locator(".destinations").get_by_label(label, exact=True)
         link.click()
         for tab in ("작업", "에이전트", "리뷰"):
@@ -87,8 +87,10 @@ def main():
             assert page.locator("html").evaluate("e => e.classList.contains('dark')")
             draft = page.locator(".conversation-pane textarea").first
             draft.fill("Unsent workspace question")
+            rail.locator(".rail-switch").get_by_text("기능").click()
+            rail.locator(".destinations summary").click()
             for label in ("계획", "지도"):
-                rail.get_by_role("tab", name=label, exact=True).click()
+                rail.get_by_role("button", name=label, exact=True).click()
                 assert rail.bounding_box()["width"] == 268
                 if label == "계획":
                     plan = page.get_by_role("region", name="계획 세우기")
@@ -96,16 +98,15 @@ def main():
                     assert plan.get_by_role("button", name="계획 시작 ▸").is_disabled()
                     plan.get_by_role("button", name="취소").click()
                 else:
-                    page.get_by_role("tab", name="대화", exact=True).click()
+                    assert not page.get_by_role("tab", name="대화", exact=True).count()
+                    page.get_by_role("button", name="작업 공간으로").click()
                 assert draft.input_value() == "Unsent workspace question"
             check_destinations(page, rail)
-            rail.get_by_role("button", name="작업 목록 접기").click()
-            assert rail.bounding_box()["width"] < 268
-            rail.get_by_role("button", name="작업 목록 펼치기").click()
-            rail.get_by_role("button", name="밝은 테마").click()
+            assert rail.bounding_box()["width"] == 268
+            page.get_by_role("button", name="밝은 테마").click()
             page.wait_for_function("localStorage.theme === 'light'")
             page.reload()
-            rail.get_by_role("button", name="어두운 테마").click()
+            page.get_by_role("button", name="어두운 테마").click()
             page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
             page.get_by_text("Synthetic task reply.", exact=True).wait_for()
             for width, height in ((1280, 800), (1440, 900), (1680, 1050), (1920, 1200), (2560, 1600),

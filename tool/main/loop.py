@@ -421,7 +421,8 @@ def reviewer_choice(spec, config, *, strict=False):
     if named.get("model"):
         model, effort = review_model(named["model"]), named.get("effort") or ""
     else:
-        model = review_model(own["model"]) if own else review_model()
+        model = review_model(own["model"]) if own else (
+            review_model(config["review_model"]) if strict else review_model())
         effort = named.get("effort") or (own["effort"] if own else "" if model.startswith("agy:") else config["review_effort"])
         try:   # a plan's effort-only reviewer too: checked against the repository's model it runs on
             offered = channels.efforts_of(model) if own else None
@@ -621,7 +622,7 @@ def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None
     whose review is its own. A loop that was stopped is waited for first, so two never drive one spec.
     `of` is the task the caller read: one made again under its ID since gets no loop from it (410)."""
 
-    if oneshot_profile.in_run(specs.load(repo, sid)):
+    if not setup and oneshot_profile.in_run(specs.load(repo, sid)):
         return
     key = (repo, sid)
     with _lock:
@@ -634,6 +635,8 @@ def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None
         if spec is not None and old.born and born(spec) != old.born:
             old.halt.set()   # that loop ran the task deleted before this one was made under the ID
         elif spec is not None and LOOPING.fullmatch(spec["state"]):
+            if setup:
+                raise HTTPException(409, "리뷰가 이미 돌고 있다")
             return
     if old is not None and old.thread is not None:
         if old.thread is threading.current_thread():

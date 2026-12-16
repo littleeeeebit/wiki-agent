@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from playwright.sync_api import expect, sync_playwright
 import uvicorn
 from browser_fixture import start
-from task_models import check_task_models
+from task_models import check_task_models, feature
 from task_suite import check_review_preview
 
 from mobile_browser import ROOT, app, fixture, mobile
@@ -25,6 +25,24 @@ from main import architecture, loop, work
 
 # A 2×1 PNG: the before an agent's answer shows must decode in the chat pane, not only be linked.
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==")
+
+
+def reference(page, composer, question):
+    path = r"C:\내 문서\첫 파일.md"
+    composer.fill(question)
+    frame = composer.locator("xpath=ancestor::div[contains(@class,'composer-frame')][1]")
+    for attempt in range(2):
+        frame.get_by_role("button", name="PC 경로 첨부").click()
+        page.get_by_label("파일 경로", exact=True).fill(path)
+        page.get_by_role("button", name="경로 추가").click()
+        expect(composer).to_have_value(question + "\n참고 경로 · " + path)
+        if not attempt:
+            frame.get_by_role("button", name="경로 제거").click()
+            expect(composer).to_have_value(question)
+    draft = composer.input_value()
+    page.get_by_role("tab", name="함께", exact=True).click()
+    expect(composer).to_have_value(draft)
+    return draft
 
 
 def main():
@@ -306,16 +324,18 @@ def main():
                 page.goto(base)
                 if width == 400:
                     page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="선택한 작업").click()
-                    page.get_by_role("button", name="작업 옵션 열기", exact=True).click()
                 else:
                     page.get_by_role("tab", name="함께", exact=True).click()
                 agent = page.get_by_label("에이전트 세션", exact=True)
-                picker = agent.get_by_role("combobox").first
+                agent.locator(".model-trigger").click()
+                picker = page.locator(".compose-pop").get_by_role("combobox").first
                 picker.wait_for()
                 expect(picker).to_be_enabled()
                 picker.click()
                 page.get_by_role("option", name="codex:fixture-fast", exact=True).click()
-                assert agent.get_by_label("선택한 작업 모델", exact=True).inner_text() == "codex:fixture-fast"
+                page.keyboard.press("Escape")
+                expect(agent.locator(".model-trigger")).to_be_focused()
+                assert page.get_by_label("선택한 작업 모델", exact=True).inner_text() == "codex:fixture-fast"
                 assert agent.get_by_role("textbox").is_disabled()
             check_task_models(page, base, spec)
             page.unroute("**/api/specs")
@@ -346,18 +366,14 @@ def main():
                 assert (f"Synthetic translation tool {mode}" in translations) == (mode == "full"), (mode, translations)
                 if mode == "partial":
                     for focus, label in (("wiki", "위키"), ("retro", "회고"), ("next", "다음 작업")):
-                        focus_button = probe.get_by_role("navigation", name="초점", exact=True).get_by_role("button", name=label, exact=True)
-                        if focus_button.get_attribute("aria-pressed") != "true":
-                            with probe.expect_response(lambda response: response.url.split("?")[0].endswith(f"/api/log/{focus}")):
-                                focus_button.focus()
-                                focus_button.press("Enter")
-                        expect(focus_button).to_have_attribute("aria-pressed", "true")
+                        feature(probe, label)
                         probe.wait_for_timeout(100)
                         composer = probe.get_by_label("대화", exact=True).get_by_role("textbox", name="질문 또는 지시")
                         assert not probe.locator('input[type="file"]').count()
                         with probe.expect_request(lambda r: r.url.endswith(f"/api/say/{focus}")) as sent:
-                            composer.fill("Synthetic interactive question")
+                            draft = reference(probe, composer, "Synthetic interactive question")
                             composer.press("Enter")
+                        assert sent.value.post_data_json["text"] == draft
                         assert "attachments" not in sent.value.post_data_json
                         probe.get_by_text(f"Synthetic interactive answer {focus}", exact=True).wait_for()
                         assert focus in say_requests, (focus, say_requests,
@@ -408,10 +424,12 @@ def main():
             page.get_by_role("tab", name="리뷰", exact=True).click()
             assert diff.is_visible()
             page.get_by_role("tab", name="에이전트", exact=True).click()
+            trigger = page.get_by_label("에이전트 세션", exact=True).locator(".model-trigger")
+            trigger.click()
             fast = page.get_by_role("switch", name="FAST 모드")
             assert fast.get_attribute("aria-checked") == "false"
             assert fast.is_disabled()  # The unresolved CLI default is not a capability signal.
-            model_picker = page.get_by_label("에이전트 세션", exact=True).get_by_role("combobox").first
+            model_picker = page.locator(".compose-pop").get_by_role("combobox").first
             for model, supported in fast_models:
                 model_picker.click()
                 page.get_by_role("option", name=model, exact=True).click()
@@ -445,14 +463,22 @@ def main():
                 assert min(palette[-1]["outlined"], palette[-1]["filled"]) >= 4.5, palette
             page.evaluate("document.documentElement.classList.remove('light'); document.documentElement.classList.add('dark')")
             print(json.dumps({"fast_palette": palette}))
+            assert page.evaluate("""() => {
+                const popup = document.querySelector('.compose-pop').getBoundingClientRect()
+                const trigger = document.querySelector('.task-pane .model-trigger').getBoundingClientRect()
+                return !scrollY && popup.top >= 0 && popup.bottom <= trigger.top && trigger.bottom <= innerHeight
+            }""")
             page.screenshot(path=str(ROOT / "artifacts" / "task-features-fixture.png"))
             composer = page.get_by_label("에이전트 세션", exact=True).get_by_role("textbox", name="질문 또는 지시")
             assert not page.locator('input[type="file"]').count()
-            composer.fill("Synthetic FAST enabled instruction")
+            page.keyboard.press("Escape")
+            draft = reference(page, composer, "Synthetic FAST enabled instruction")
             composer.press("Enter")
+            trigger.click()
             fast.wait_for(state="visible")
             page.wait_for_function("!document.querySelector('[aria-label=\"FAST 모드\"]').disabled")
             assert fast_requests[-1]["fast"] is True
+            assert fast_requests[-1]["text"] == draft
             assert "attachments" not in fast_requests[-1]
             # Switching to an unsupported identity clears an enabled preference.
             model_picker.click()
@@ -464,11 +490,14 @@ def main():
             fast.click()
             fast.click()
             assert fast.get_attribute("aria-checked") == "false"
+            page.keyboard.press("Escape")
             composer.fill("Synthetic FAST disabled instruction")
             composer.press("Enter")
+            trigger.click()
             page.wait_for_function("!document.querySelector('[aria-label=\"FAST 모드\"]').disabled")
             assert fast_requests[-1]["fast"] is False
-            page.get_by_role("tab", name="스위트", exact=True).click()
+            page.keyboard.press("Escape")
+            feature(page, "스위트")
             suite = page.get_by_role("region", name="스위트 · 셀 실행 목록", exact=True)
             suite.locator("summary").filter(has_text="작업 · fixture-task").wait_for()
             assert suite.locator("li > details > summary").count() == 4
@@ -488,6 +517,7 @@ def main():
             check_review_preview(page, suite, review_header)
             suite.get_by_role("button", name="리뷰에서 열기", exact=True).click()
             assert page.get_by_role("tab", name="리뷰", exact=True).get_attribute("aria-selected") == "true"
+            feature(page, "스위트")
             suite.get_by_label("실행 상태").select_option("all")
             for width in (1440, 400):
                 page.set_viewport_size({"width": width, "height": 900})
@@ -506,7 +536,7 @@ def main():
             suite.locator("summary").filter(has_text="작업 · fixture-task").click()
             suite.get_by_role("button", name="에이전트에서 열기", exact=True).click()
             assert page.get_by_role("tab", name="에이전트", exact=True).get_attribute("aria-selected") == "true"
-            page.get_by_role("tab", name="앱 구조", exact=True).click()
+            feature(page, "앱 구조")
             add_omm = page.get_by_role("button", name=".omm 추가", exact=True)
             add_omm.wait_for()
             assert not architecture_adds
@@ -529,9 +559,11 @@ def main():
             page.wait_for_load_state()
             page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(
                 has_text="fixture-task").click()
+            trigger.click()
             model_picker.click()
             page.get_by_role("option", name="opus", exact=True).click()
-            page.get_by_role("tab", name="앱 구조", exact=True).click()
+            page.keyboard.press("Escape")
+            feature(page, "앱 구조")
             diagram = page.get_by_role("group", name="overall-architecture 구조 도표")
             diagram.locator("svg").wait_for()
             assert "HTTP" in diagram.inner_text()
@@ -606,6 +638,7 @@ def main():
             page.get_by_role("tab", name="함께", exact=True).click()
             page.get_by_label("사용 토큰", exact=True).filter(has_text="1,234 → 56 토큰").wait_for()
             limits = page.get_by_label("CLI 사용 한도", exact=True)
+            limits.locator("summary").click()
             limits.get_by_text("Claude", exact=True).wait_for()
             assert "5시간" in limits.inner_text() and "7일" in limits.inner_text() and "Codex" in limits.inner_text()
             assert "후 초기화" not in limits.inner_text() and limits.locator("time").count() == 3
@@ -630,13 +663,9 @@ def main():
                 assert measurements[-1]["diffContrast"] >= 4.5 and measurements[-1]["limitContrast"] >= 4.5, measurements
             page.evaluate("document.documentElement.classList.remove('light'); document.documentElement.classList.add('dark')")
             page.set_viewport_size({"width": 1200, "height": 800})
-            page.get_by_role("button", name="작업 목록 접기", exact=True).click()
-            if not limits.locator("details").evaluate("e => e.open"):
-                page.get_by_text("한도", exact=True).click()
-            limits.get_by_text("Claude", exact=True).wait_for()
+            assert not page.get_by_role("button", name="작업 목록 접기", exact=True).count()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            page.get_by_text("한도", exact=True).click()
-            page.get_by_role("button", name="작업 목록 펼치기", exact=True).click()
+            limits.locator("summary").click()
             assert page.get_by_label("선택한 작업 모델", exact=True).is_visible()
             assert page.get_by_label("선택한 작업 모델", exact=True).inner_text() == "opus"
             page.set_viewport_size({"width": 1440, "height": 900})
@@ -681,7 +710,7 @@ def main():
             popup.value.wait_for_load_state()
             assert popup.value.url == "https://example.com/pull/7"
             popup.value.close()
-            page.get_by_role("navigation", name="초점", exact=True).get_by_role("button", name="다음 작업", exact=True).click()
+            feature(page, "다음 작업")
             page.get_by_text("합성 작업 요구사항", exact=True).wait_for()
             page.get_by_text("범위 · 완료 조건 보기", exact=True).click()
             page.get_by_text("저장된 데이터를 바꾸지 않는다", exact=False).wait_for()

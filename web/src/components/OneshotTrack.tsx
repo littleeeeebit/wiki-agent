@@ -95,6 +95,8 @@ export function Tell({ view, post, apply }: {
     : (post ?? ((t: string, _a?: Answered[], _n?: string, d?: boolean) =>
       api.tell(view.repo, t, undefined, undefined, d).then(() => true)))(text.trim(), undefined, undefined, defect),
   () => setText(''))
+  const [older, setOlder] = useState(false)
+  const history = [...(o.retold ?? [])].sort((a,b) => b.ts - a.ts)
   const waiting = o.tell_pending?.length ?? 0
   const faults = o.defects_pending?.length ?? 0
   // A parked run (`oneshot_tell.parked`) takes waiting words in only when the owner says so, and only words a
@@ -138,16 +140,21 @@ export function Tell({ view, post, apply }: {
         {fault && <span role="alert" className="text-destructive">{fault}</span>}
       </div>
       {o.research && <ResearchView repo={view.repo} r={o.research} busy={busy} run={run} />}
-      {(o.retold?.length ?? 0) > 0 && (
-        <ul className="flex flex-col gap-1 text-[12.5px] text-muted-foreground">
-          {o.retold!.map((r) => (
-            <li key={r.ts}>
-              {r.review_key ? (r.plan || (r.changed.length ? `설계 재검토 · 변경 항목 ${r.changed.join(', ')}` : '설계 재검토 · 추가 입력 요청'))
-                : `반영됨 — ${r.changed.length ? `바뀐 항목 ${r.changed.join(', ')}` : '설계는 그대로, 빌드에 전달'}: ${r.words.join(' / ')}`}
-            </li>
-          ))}
-        </ul>
-      )}
+      {!!history.length && <section className="applied-history" aria-label="반영 기록">
+        <strong>반영 기록 · {history.length}</strong>
+        {history.slice(0, older ? history.length : 3).map((r,i) => {
+          const result = r.review_key ? (r.changed.length ? '설계 재검토' : '추가 입력 요청')
+            : r.changed.length ? '설계 변경' : '설계 유지 · 빌드 전달'
+          const words = r.words.join(' / ')
+          return <details key={r.ts + ':' + i}>
+            <summary>{result} · {r.changed.length}개 <span>{words || r.plan}</span></summary>
+            <p>{words}</p>
+            {r.plan && <p>{r.plan}</p>}
+            <code>{[r.review_key, ...r.changed].filter(Boolean).join(' · ')}</code>
+          </details>
+        })}
+        {history.length > 3 && <Btn aria-expanded={older} onClick={() => setOlder(!older)}>{older ? '접기' : '이전 기록 더 보기'}</Btn>}
+      </section>}
     </section>
   )
 }

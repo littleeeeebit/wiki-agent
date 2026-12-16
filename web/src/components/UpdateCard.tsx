@@ -1,3 +1,4 @@
+import { RefreshCw } from 'lucide-react'
 import { desktopHost } from '@/lib/host'
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -22,9 +23,65 @@ const putLater = (remote: string) => post('/api/update/later', { remote }).then(
 const WINDOW = desktopHost
 const RESTART = navigator.userAgent.includes('Windows') ? 'tool\\app.cmd' : 'tool/app.command'
 
-/** Orca's update card: quiet until there is something, never a dialog, and
- *  "나중에" hides only the version it was pressed for. */
-export function UpdateCard({ folded }: { folded: boolean }) {
+function Offer({ identity, manual, children, close }: {
+  identity: string; manual: boolean; children: React.ReactNode; close: () => void
+}) {
+  const panel = useRef<HTMLDivElement>(null)
+  const [dismissed, setDismissed] = useState(() => localStorage.getItem('dismissed-update'))
+  const visible = manual || identity !== dismissed
+  const dismiss = () => {
+    setDismissed(identity)
+    localStorage.setItem('dismissed-update', identity)
+    close()
+  }
+  useEffect(() => {
+    const el = panel.current
+    if (!visible || !el) return
+    const shell = el.closest('.app-shell')!
+    const viewport = window.visualViewport
+    const position = () => {
+      const top = viewport?.offsetTop ?? 0
+      const bottom = top + (viewport?.height ?? innerHeight)
+      const frames = Array.from(shell.querySelectorAll('.composer-frame, .mobile-navigation'))
+        .map(node => node.getBoundingClientRect()).filter(r => r.width && r.bottom > top && r.top < bottom)
+      const limit = Math.min(bottom, ...frames.map(r => r.top))
+      el.style.bottom = Math.max(0, innerHeight - limit) + 'px'
+      el.style.maxHeight = Math.max(0, limit - top - 24) + 'px'
+      el.style.visibility = limit - top < 62 ? 'hidden' : 'visible'
+    }
+    const sizes = new ResizeObserver(position)
+    const observe = () => {
+      shell.querySelectorAll('.composer-frame,.mobile-navigation,.conversation-pane,.task-pane').forEach(node => sizes.observe(node))
+      position()
+    }
+    observe()
+    const changes = new MutationObserver(observe)
+    changes.observe(shell, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden','data-pane','data-view','data-mobile-pane'] })
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open],.compose-pop,[role=listbox]')) dismiss()
+    }
+    viewport?.addEventListener('resize', position)
+    viewport?.addEventListener('scroll', position)
+    window.addEventListener('scroll', position, true)
+    window.addEventListener('keydown', escape)
+    return () => {
+      sizes.disconnect()
+      changes.disconnect()
+      viewport?.removeEventListener('resize', position)
+      viewport?.removeEventListener('scroll', position)
+      window.removeEventListener('scroll', position, true)
+      window.removeEventListener('keydown', escape)
+    }
+  }, [identity, visible, manual])
+  return visible && <div className="update-offer" ref={panel}>
+    <button className="offer-close" aria-label="업데이트 닫기" onClick={dismiss}>×</button>
+    {children}
+  </div>
+}
+
+export function UpdateCard() {
+  const [manual, setManual] = useState(false)
+  const [check, setCheck] = useState(0)
   const [data, setData] = useState<UpdateState | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -44,13 +101,21 @@ export function UpdateCard({ folded }: { folded: boolean }) {
       }
     }
     const focus = () => { void load('?local_only=true') }
-    void load()
+    void load(check ? '?force=true' : '')
     window.addEventListener('focus', focus)
     const timer = setInterval(() => void load(), 600_000)
     return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', focus) }
-  }, [busy])
-  if (data?.packaged) return WINDOW ? <InstalledUpdateCard /> : null
-  if (!data) return null
+  }, [busy, check])
+  const button = <button disabled={busy} className="check-updates" aria-label="업데이트 확인" title="업데이트 확인" onClick={() => {
+    if (data?.packaged && WINDOW) void openPreferences('updates').catch(e => setError(String(e)))
+    else { setManual(true); setCheck(n => n + 1) }
+  }}><RefreshCw size={16} /></button>
+  if (data?.packaged) return WINDOW ? <>{button}<InstalledUpdateCard />{error && <p role="alert">{error}</p>}</> : null
+  if (!data) return button
+  const offer = (body: React.ReactNode) => <>{button}<Offer manual={manual} close={() => setManual(false)}
+    identity={[data.running, data.target ?? data.remote, data.state, data.backend_changed, data.stale].join('/')}>
+    {body}
+  </Offer></>
   const warning = data.backend_changed && <p role="status" className="font-semibold text-wait">백엔드 코드 변경됨 · 재시작 필요</p>
   // The shell runs the launcher once the server is down (`restart` in main.rs).
   const restart = async () => {
@@ -71,7 +136,7 @@ export function UpdateCard({ folded }: { folded: boolean }) {
     {restartAction}
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </>
-  if (data.stale) return <section aria-label="업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">
+  if (data.stale) return offer(<section aria-label="업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">
     {restartNotice}
     <p role="status">업데이트 확인 실패{data.behind != null && ` · 마지막 확인 기준 ${data.behind}개 커밋`}</p>
     <Btn disabled={busy} onClick={async () => {
@@ -79,11 +144,12 @@ export function UpdateCard({ folded }: { folded: boolean }) {
       try { setData(await getUpdate('?force=true')) } catch { /* Keep the retry available. */ }
       finally { setBusy(false) }
     }}>다시 확인</Btn>
-  </section>
-  if (data.state !== 'available' && data.state !== 'ready') return restartNotice
-    ? <section aria-label="업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">{restartNotice}</section>
-    : null
-  if (data.state === 'available' && !data.backend_changed && data.later === data.remote) return null
+  </section>)
+  if (data.state !== 'available' && data.state !== 'ready') return restartNotice || manual
+    ? offer(<section className="rail-update p-3">{restartNotice || data.blocked || data.error ||
+      (data.state === 'current' ? '최신 버전입니다' : data.state === 'verifying' ? '메인 확인 중' : '확인할 수 없습니다')}</section>)
+    : button
+  if (!manual && data.state === 'available' && !data.backend_changed && data.later === data.remote) return button
   const ready = data.state === 'ready'
   const count = data.behind == null ? '업데이트' : `${data.behind}개 커밋`
   const summary = `${count} ${ready ? '준비됨 · 다시 시작' : data.on_disk ? '적용 준비 필요' : '업데이트 가능'}`
@@ -99,14 +165,14 @@ export function UpdateCard({ folded }: { folded: boolean }) {
       setBusy(false)
     }
   }
-  return <div aria-label="업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px] leading-relaxed">
+  return offer(<div aria-label="업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px] leading-relaxed">
     {warning}
-    <details key={String(folded)} name={folded ? 'rail-popover' : undefined} open={!folded && data.backend_changed}>
+    <details open={manual || data.backend_changed}>
       <summary className="cursor-pointer font-heading text-[11px] font-semibold text-st-ready">
-        {folded ? '업데이트' : summary}
+        {summary}
       </summary>
       <div className="mt-2 space-y-2">
-        {folded && <p>{summary}</p>}
+
         <p className="text-muted-foreground">실행 중 <code>{data.running}</code> → 적용 목표 <code>{data.target ?? data.remote}</code>
           {' '}({data.follows_main ? '메인 앱이 실행한 main' : data.target && data.target !== data.remote ? '현재 체크아웃' : 'origin/main'})</p>
         {!!data.waiting_for_main && <p>이후 {data.waiting_for_main}개 커밋은 메인 앱이 해당 버전으로 시작하면 받을 수 있습니다.</p>}
@@ -124,7 +190,7 @@ export function UpdateCard({ folded }: { folded: boolean }) {
         {(error || data.error) && <p role="alert" className="text-destructive">{error || data.error}</p>}
       </div>
     </details>
-  </div>
+  </div>)
 }
 
 type PackageUpdate = { packaged: boolean; current?: string; available: boolean; version?: string; notes?: string
@@ -223,11 +289,12 @@ function InstalledUpdateCard({ windowed = false }: { windowed?: boolean }) {
     }
     finally { if (mine === generation.current) { await readPrepared(mine); setBusy(false) } }
   }
-  if (!windowed) return <section aria-label="설치 업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">
+  if (!windowed && !update?.available && !recovery && !error) return null
+  if (!windowed) return <Offer identity={'package/' + update?.version} manual={false} close={() => {}}><section aria-label="설치 업데이트" className="rail-update shrink-0 border-t border-sidebar-border p-3 text-[12.5px]">
     <Btn onClick={() => void openPreferences('updates').catch((e) => setError(String(e)))}>{update?.available ? `새 버전 ${update.version}` : '업데이트 확인'}</Btn>
     {recovery && <p role="status" className="text-destructive">{recovery}</p>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
-  </section>
+  </section></Offer>
   const history = Array.isArray(update?.releases) ? update.releases.filter((r) => r && typeof r.version === 'string' && typeof r.notes === 'string').slice(0, 100) : []
   const releases = history.length ? history : update?.version ? [{ version: update.version, notes: update.notes || '이 버전의 변경 기록이 제공되지 않았다.' }] : []
   return <main className="preferences-window" aria-label="앱 업데이트">

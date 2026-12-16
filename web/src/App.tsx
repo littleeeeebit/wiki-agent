@@ -1,7 +1,9 @@
-import { ClipboardList, Folder, History, List, ListOrdered, Map as MapIcon, Menu, MessagesSquare, Network, Plus, ShieldCheck } from 'lucide-react'
+import { UpdateCard } from '@/components/UpdateCard'
+import { TokenUsage } from "@/components/ProviderUsage"
+import { Sun, Moon, ClipboardList, Folder, History, List, ListOrdered, Map as MapIcon, Menu, MessagesSquare, Network, Plus, ShieldCheck } from 'lucide-react'
 import { PlanStart } from '@/components/Plan'
 import { desktopHost } from '@/lib/host'
-import { useMobileLayout } from '@/lib/mobile'
+import { remote, useMobileLayout } from '@/lib/mobile'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Agent } from '@/components/Agent'
@@ -11,7 +13,7 @@ import { Peek } from '@/components/Peek'
 import { Query, type Seed } from '@/components/Query'
 import { Projects } from '@/components/Projects'
 import { RepoMap } from '@/components/RepoMap'
-import { Review } from '@/components/Review'
+import { Review, SetupCard } from '@/components/Review'
 import { openPreferences } from '@/lib/desktop'
 import { LiveChanges } from '@/components/LiveChanges'
 import { Architecture } from '@/components/Architecture'
@@ -129,7 +131,9 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const [desktopView, setDesktopView] = useState<'workspace' | 'chat' | 'task' | null>(null)
   const [landscapeView, setLandscapeView] = useState<'workspace' | 'chat' | 'task'>('workspace')
   const [landscapeRail, setLandscapeRail] = useState(true)
-  const [taskOptionsOpen, setTaskOptionsOpen] = useState(false)
+  const [focus, setFocus] = useState('wiki')
+  const [reading] = useState(() => new Map<string, number>())
+  const [external, setExternal] = useState<Spec>()
   const work = useWork()
   const repo = channels[0]?.repo ?? ''
 
@@ -615,20 +619,32 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const row = task?.row ?? (other
     ? { path: other.path, name: other.name, branch: '', dirty: false, merged: false, live: true, busy: false }
     : undefined)
-  const spec = task?.spec ?? null
+  const remoteKey = other?.spec && choiceOf(other.spec)
+  useEffect(() => {
+    const target = other?.spec
+    if (!target) return
+    let current = true
+    api.getSpecs(target.repo).then(result => {
+      if (current) setExternal(result.specs.find(s => choiceOf(s) === remoteKey))
+    }).catch(e => { if (current) { setExternal(undefined); setFault(String(e)) } })
+    return () => { current = false }
+  }, [remoteKey, other?.round, other?.pr, other?.line])
+  const spec = task?.spec ?? (external && choiceOf(external) === remoteKey ? external : null)
+  const eligibleTurn = lastTurn?.turn && !foreign && !turnsElsewhere.some(t => t.path === path &&
+    (t.turn !== lastTurn.turn || (owning && (!t.spec || choiceOf(t.spec) !== choiceOf(owning)))))
   const waiting = (task?.waiting || other?.waiting) ?? false
   const mode = api.modeOf(sw)
   const on = mode !== 'off'
   const full = mode === 'full'
   const tidy = row && task?.row && row.merged && !row.dirty && !task.busy
-  const pane = desktopView ?? (selected && view === 'chat' ? 'workspace' : 'chat')
+  const pane = !maintenance && view !== 'chat' ? 'chat' : desktopView ?? (selected && view === 'chat' ? 'workspace' : 'chat')
   const visiblePane = peek && pane === 'chat' ? 'workspace' : pane
   const layout = useMobileLayout()
   const showDestination = layout === 'portrait' ? mobilePane === 'chat'
     : layout === 'landscape' ? landscapeView !== 'task' && (!maintenance || drawer)
     : maintenance ? drawer : visiblePane !== 'task'
   const navigate = (v: View) => {
-    setDesktopView(null)
+    if (v !== 'map' && view !== 'map') setDesktopView(null)
     if (v === 'map') setMapped(true)
     setView(v)
     setMobilePane('chat')
@@ -638,19 +654,21 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
     navigate('chat')
     setSeed({ focus: 'next', text: NEW_TASK })
   }
+  const themeControl = <button aria-label={theme === 'dark' ? '밝은 테마' : '어두운 테마'} onClick={onTheme}>
+    {theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button>
   const projects = <ProjectPicker repo={repo} options={options} projectBusy={queryBusy} onProject={project} />
   return (
     <div data-ui-shell={maintenance ? 'maintenance' : 'workspace'} data-view={view} data-pane={visiblePane}
       data-mobile-pane={mobilePane} data-landscape-view={landscapeView} data-landscape-rail={landscapeRail}
       data-drawer={drawer} className="app-shell grid h-dvh overflow-hidden">
       {!maintenance && layout === 'desktop' && <header className="workspace-heading" data-ui-shell="topbar">
-        <div className="project-switch"><Folder size={20} />{projects}</div>
-        <div role="tablist" aria-label="작업 공간">
+        <div className="project-switch">{themeControl}<Folder size={20} />{projects}</div>
+        {view === 'map' ? <Btn onClick={() => navigate('chat')}>작업 공간으로</Btn> : <div role="tablist" aria-label="작업 공간">
           {([['chat', '대화', MessagesSquare], ['workspace', '함께', Network], ['task', '작업', ClipboardList]] as const).map(([id, label, Icon]) =>
             <button key={id} role="tab" aria-selected={pane === id && (view === 'chat' || id === 'task')}
-              onClick={() => { setDesktopView(id); if (id !== 'task') setView('chat') }}>
+              onClick={() => { setDesktopView(id); setView('chat') }}>
               <Icon size={17} />{label}</button>)}
-        </div>
+        </div>}
       </header>}
       <header className="mobile-header hidden shrink-0 items-center gap-2 border-b border-border bg-card px-3">
         {!maintenance && <div className="project-switch"><Folder size={20} />{projects}</div>}
@@ -682,7 +700,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
             if (landscapeView === 'task') setLandscapeView('workspace')
           }}><ListOrdered className="size-4" /></Btn>
         </div>
-        <NewWindowButton />
+        {themeControl}{layout !== 'desktop' && !remote && <UpdateCard />}<NewWindowButton />
         {!maintenance && <button className="portrait-header-action" aria-label="새 작업" onClick={newTask}><Plus /></button>}
         {mobilePane === 'task' && tidy && <Btn tone="ghost" className="portrait-header-action" onClick={() => void remove(row!.path)}>정리</Btn>}
         <button type="button" aria-label="설정" onClick={() => void openPreferences('settings').catch((e) => setFault(String(e)))} className="grid size-11 shrink-0 place-items-center rounded-md text-muted-foreground">
@@ -690,10 +708,10 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         </button>
       </header>
       <TaskRail
-        expanded={landscapeRail}
-        onToggle={() => setLandscapeRail(open => !open)}
-        onTheme={onTheme}
-        theme={theme}
+        themeControl={themeControl}
+        channels={channels}
+        focus={focus}
+        onFocus={id => { setView('chat'); setMobilePane('chat'); setLandscapeView('workspace'); setDesktopView(v => v === 'task' ? 'workspace' : v); setFocus(id) }}
         repo={repo}
         options={options}
         // Running tasks keep their own repository. The server can still refuse a switch.
@@ -707,9 +725,10 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         onProject={project}
         onView={navigate}
         onSelect={(key, review) => {
-          if (review) pick('review')
+          pick(review ? 'review' : 'agent')
+          setView('chat')
+          if (key.startsWith('spec:')) setFocus('next')
           setSelected(key)
-          setTaskOptionsOpen(false)
           setMobilePane('task')
           setDesktopView('workspace')
           setLandscapeView('workspace')
@@ -746,7 +765,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         {/* The conversation and the map stay mounted: an answer streaming in
             one focus is not cut by a look at the map, nor the map redrawn. */}
         <div className={cn('min-h-0 flex-1', view !== 'chat' && 'hidden')}>
-          <Query
+          <Query active={focus} setActive={setFocus}
             onPlan={() => navigate('plan')}
             channels={channels}
             options={options}
@@ -755,7 +774,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
             onChannels={accept}
             onBusy={setQueryBusy}
             specs={specs}
-            selectedSpec={spec}
+            selectedSpec={task?.spec ?? null}
             onSpecs={readSpecs}
             onStart={start} startChoice={startChoice}
             worker={{ savedWorker, startChoice: choice }}
@@ -772,7 +791,14 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
           onStarted={spec => { if (expected.current === repo) { navigate('chat'); planned(spec) } }} />
         {mapped && (
           <div className={cn('min-h-0 flex-1', view !== 'map' && 'hidden')}>
-            <RepoMap repo={repo} on={full} run={mapRun?.repo === repo ? mapRun.run : null}
+            <RepoMap repo={repo} active={windowActive && showDestination && view === 'map'} onDraft={id => {
+                if (expected.current !== repo) return
+                readSpecs()
+                setSelected('spec:' + id)
+                setFocus('next')
+                navigate('chat')
+                setDesktopView('workspace')
+              }} on={full} run={mapRun?.repo === repo ? mapRun.run : null}
               onRunClose={() => setMapRun(null)} onAsk={(text) => {
               setSeed({ focus: 'wiki', text })
               setView('chat')
@@ -784,9 +810,9 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
           onPeek={showPeek} onOpen={(cell) => {
             const target = list.find((t) => cell.task ? t.spec?.id === cell.task : t.path === cell.path)
             if (!target) { setFault('이 실행의 작업은 현재 목록에 없다. 스위트에서 기록을 확인해라.'); return }
+            setView('chat')
             setSelected(target.key)
             setTab(cell.kind === 'review' ? 'review' : 'agent')
-            setTaskOptionsOpen(false)
             setMobilePane('task')
             setDesktopView('workspace')
             setLandscapeView('workspace')
@@ -830,28 +856,33 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
               {t.id === 'agent' && waiting && <span className="size-1.5 rounded-full bg-wait" title="승인을 기다린다" />}
             </button>
           ))}
-          {(tab === 'agent' || task || other) && <Btn tone="ghost" className="mobile-only hidden ml-auto" aria-expanded={taskOptionsOpen}
-            aria-controls={tab === 'agent' ? 'agent-model-options' : undefined}
-            onClick={() => setTaskOptionsOpen((open) => !open)}>작업 옵션 {taskOptionsOpen ? '닫기' : '열기'}</Btn>}
+          {tab === 'agent' && <div className="work-usage">
+            <span aria-label="선택한 작업 모델">{choice.model === 'claude:default' ? 'Claude 기본' : options?.models.find(m => m.id === choice.model)?.label || choice.model}</span>
+            <TokenUsage model={choice.model} path={choice.model ? row?.path : undefined} />
+            {row && eligibleTurn && lastTurn && <Btn tone="danger" onClick={() => work.stop(path,lastTurn).catch(e => setFault(String(e)))}>멈춤</Btn>}
+          </div>}
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="min-w-0 flex-1">
             {tab === 'agent' && (
               <Agent
-                key={`${path}:${row?.branch ?? ''}`}
+                key={choiceKey + path}
                 row={row}
                 turns={(path && work.turns[path]) || []}
                 options={options}
                 choice={other?.busy ? valid(other.cell) ?? choice : choice}
                 pinned={!!pinned}
                 foreign={foreign}
-                optionsOpen={taskOptionsOpen}
+                reading={reading}
+                draftKey={'agent:' + choiceKey}
+                setup={spec?.pr && <SetupCard key={choiceOf(spec) + spec.pr.number + spec.pr.head}
+                  spec={spec} options={options} settings={loopSettings} onSettings={saveModels} modelSave={modelSaves[spec.repo]}
+                  onChanged={() => { readSpecs(); readLoops(); readPrs() }} />}
                 on={on}
                 progressOn={full}
                 onChoice={setChoice}
                 onSend={order}
                 onAnswer={(turn, id, allow, scope, answers, picks) => work.answer(path, turn, id, allow, scope, answers, picks)}
-                onStop={(turn) => work.stop(path, turn).catch((err) => setFault(String(err)))}
                 onSteer={(turn, text) => void work.steer(path, turn, text)}
                 queued={work.queued[path]}
                 onQueue={(turn, text) => void work.queue(path, turn, text, choice, sender)}

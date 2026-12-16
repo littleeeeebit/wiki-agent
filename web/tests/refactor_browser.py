@@ -128,8 +128,9 @@ def main():
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base)
-            nav = page.get_by_role("navigation", name="초점", exact=True)
-            expect(nav.get_by_role("button")).to_have_text(["다음 작업", "리팩터링", "위키", "회고"])
+            page.locator(".rail-switch").get_by_text("기능").click()
+            nav = page.get_by_role("navigation", name="기능", exact=True)
+            expect(nav.locator("button[aria-pressed]")).to_have_text(["다음 작업", "리팩터링", "위키", "회고"])
             nav.get_by_role("button", name="리팩터링", exact=True).click()
             modes = page.get_by_role("radiogroup", name="리팩터링 모드", exact=True)
             expect(modes.get_by_role("radio")).to_have_count(3)
@@ -156,8 +157,9 @@ def main():
             assert [(s["mode"], s["roles"]) for s in surveys] == [("simplify", ROLES)], surveys
             # The conversation that refines its cards keeps the survey model: its toolbar locks at once.
             page.get_by_role("button", name="질문하기", exact=True).click()
-            page.get_by_role("button", name="옵션", exact=True).click()
-            expect(page.locator("#query-options").get_by_role("combobox").nth(1)).to_be_disabled()
+            page.locator(".conversation-pane .model-trigger").click()
+            expect(page.locator(".compose-pop").get_by_role("combobox").first).to_be_disabled()
+            page.keyboard.press("Escape")
             expect(page.get_by_role("button", name="리팩터링 시작", exact=True)).to_be_disabled()
             page.get_by_role("button", name="질문 닫기", exact=True).click()
             run = runs[0]

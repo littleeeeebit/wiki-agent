@@ -79,7 +79,7 @@ def inspect_phone(page, width, height):
     page.get_by_role("tab", name="에이전트", exact=True).click()
     nav.get_by_role("button", name="대화", exact=True).click()
     page.get_by_text("Synthetic conversation visible on the phone.", exact=True).first.wait_for()
-    page.get_by_role("button", name="옵션", exact=True).click()
+    page.locator(".conversation-pane .model-trigger").click()
     measured = page.evaluate("""() => ({
       viewport: innerWidth, document: document.documentElement.scrollWidth,
       oversized: [...document.querySelectorAll('header, main, nav, textarea, button, [role="combobox"]')]
@@ -91,7 +91,7 @@ def inspect_phone(page, width, height):
     assert measured["document"] <= width and not measured["oversized"], measured
     assert measured["input"] == "16px" and min(measured["targets"]) >= 44, measured
     assert settings_width >= 44, settings_width
-    page.get_by_role("button", name="옵션", exact=True).click()
+    page.keyboard.press("Escape")
     nav.get_by_role("button", name="지도", exact=True).click()
     page.get_by_role("button", name="되돌리기", exact=True).wait_for()
     assert page.locator('.map-toolbar').evaluate("e => e.scrollWidth <= e.clientWidth"), "map controls overflow"
@@ -116,21 +116,23 @@ def inspect_modes(page):
     nav = page.get_by_role("navigation", name="화면", exact=True)
     nav.get_by_role("button", name="작업 목록").click()
     page.get_by_text("fixture-task", exact=True).wait_for()
+    page.locator(".rail-switch").get_by_text("기능", exact=True).click()
     page.get_by_role("button", name="프로젝트 · 연결", exact=True).wait_for()
+    page.locator(".rail-switch").get_by_text("작업", exact=True).click()
     rail = page.locator(".app-shell > aside")
     expect(rail.get_by_role("tablist", name="창").get_by_role("tab", name="원샷")).to_be_visible()
     expect(rail.get_by_role("button", name="리뷰 루프")).to_be_visible()
     page.get_by_role("navigation", name="작업", exact=True).get_by_role("button").filter(has_text="fixture-task").click()
     page.get_by_text("Synthetic task reply.", exact=True).wait_for()
     assert not page.locator(".task-pane").get_by_role("combobox").count()
-    toggle = page.get_by_role("button", name="작업 옵션 열기", exact=True)
+    toggle = page.locator(".task-pane .model-trigger")
     toggle.click()
     task = page.locator(".task-pane")
-    task.get_by_role("combobox", name="모델").click()
+    page.locator(".compose-pop").get_by_role("combobox", name="모델").click()
     page.get_by_role("option", name="Claude 기본", exact=True).click()
     expect(task.get_by_role("textbox", name="질문 또는 지시", exact=True)).to_be_enabled()
     page.get_by_label("사용 토큰", exact=True).wait_for(state="attached")
-    page.get_by_role("button", name="작업 옵션 닫기", exact=True).click()
+    page.keyboard.press("Escape")
     assert not page.locator(".task-pane").get_by_role("combobox").count()
     assert not page.get_by_label("연결 및 사용량", exact=True).count()
     # Measure content, not merely the absence of a horizontal scrollbar.
@@ -144,7 +146,7 @@ def inspect_modes(page):
           const session = document.querySelector('[aria-label="에이전트 세션"]');
           const reading = session.querySelector('.overflow-y-auto').getBoundingClientRect();
           const header = document.querySelector('.mobile-header').getBoundingClientRect();
-          const composer = session.querySelector('.composer').getBoundingClientRect();
+          const composer = session.querySelector('.composer-frame').getBoundingClientRect();
           const changes = document.querySelector('.task-changes').getBoundingClientRect();
           return { mode: document.documentElement.dataset.mobileLayout,
             document: document.documentElement.scrollWidth,
@@ -269,7 +271,7 @@ def inspect_landscape_workspace(page):
         page.set_viewport_size({'width': width, 'height': height})
         assert task.is_visible() and chat.is_visible() and page.locator('.app-shell > aside').is_visible()
         expect(page.get_by_role("button", name="설정", exact=True)).to_have_count(1)
-        assert page.locator(".rail-footer").evaluate("""footer => {
+        assert page.locator(".rail-actions").evaluate("""footer => {
           const rail = footer.closest('aside')
           return rail.scrollWidth <= rail.clientWidth && footer.scrollWidth <= footer.clientWidth &&
             [...footer.querySelectorAll('button')].every(b => b.scrollWidth <= b.clientWidth)
@@ -285,7 +287,7 @@ def inspect_landscape_workspace(page):
             .map(e => [e.getBoundingClientRect().width, e.getBoundingClientRect().height]),
           reading: [...document.querySelectorAll('.task-pane .prose-answer p, .conversation-pane .prose-answer p')]
             .map(e => [getComputedStyle(e).fontSize, getComputedStyle(e).lineHeight]),
-          composers: [...document.querySelectorAll('.composer')].map(e => e.getBoundingClientRect().bottom),
+          composers: [...document.querySelectorAll('.composer-frame')].map(e => e.getBoundingClientRect().bottom),
           inputs: [...document.querySelectorAll('textarea')].map(e => getComputedStyle(e).fontSize)
         })""")
         assert measured['document'] <= width and len(measured['columns'].split()) == 3, measured
@@ -295,9 +297,9 @@ def inspect_landscape_workspace(page):
         assert min(min(target) for target in measured['targets']) >= 44, measured
         assert all(size == '16px' and float(height[:-2]) >= 24 for size, height in measured['reading']), measured
         print(json.dumps({'landscape_workspace': measured}))
-        task.get_by_role('button', name='작업 옵션 열기', exact=True).click()
-        task.get_by_role('combobox').first.wait_for()
-        task.get_by_role('button', name='작업 옵션 닫기', exact=True).click()
+        task.locator('.model-trigger').click()
+        page.locator('.compose-pop').get_by_role('combobox').first.wait_for()
+        page.keyboard.press("Escape")
         task.get_by_role('tab', name='리뷰', exact=True).click()
         task.get_by_role('tab', name='에이전트', exact=True).click()
         if width == 844:

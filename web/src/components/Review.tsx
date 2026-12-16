@@ -48,43 +48,73 @@ function alternative(options: Options | null, current: string) {
 }
 
 export function Review(props: Props) {
-  const { spec, options, settings, onSettings, repo, modelSave: fault } = props
-  const saving = fault === null
-  const defaultModel = options?.models.find((m) => m.id.startsWith('codex:') && m.is_default)
-  const reviewOptions = options ? { ...options, models: [
-    { id: '', label: 'Codex 기본', note: '', efforts: defaultModel?.efforts ?? [] },
-    ...options.models.filter((m) => m.id),
-  ] } : null
-  const named = spec?.reviewer
-  // The task's repository keeps its own reviewer: a pick here never changes another repository's.
-  const own = repo ? settings?.review_models?.[repo] : undefined
-  const model = named?.model ?? own?.model ?? settings?.review_model ?? ''
-  const effort = named?.effort ?? own?.effort ?? settings?.review_effort ?? ''
-  const missing = ((model.startsWith('codex:') && options && !options.codex_error && !options.codex_pending)
-    || (model.startsWith('agy:') && options && !options.agy_error && !options.agy_pending)) &&
-    !options.models.some((m) => m.id === model)
-  // The round refuses a saved effort its model no longer takes (`cell`); said here before it does.
-  const offered = reviewOptions?.models.find((m) => m.id === model)?.efforts
-  const stale = !missing && !named && !!offered?.length && !offered.some((e) => e.id === effort)
-  async function save(changes: Partial<LoopSettings>) {
-    if (!settings || !repo) return
-    await onSettings({ ...settings, ...changes, repo })
+  return <section aria-label="리뷰 세션" className="h-full min-h-0"><ReviewBody {...props} /></section>
+}
+
+export function SetupCard({ spec, settings, onSettings, options, modelSave, onChanged }:
+  Pick<Props, 'settings' | 'onSettings' | 'options' | 'modelSave' | 'onChanged'> & { spec: Spec }) {
+  const [data, setData] = useState<api.ReviewSetup>()
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const generation = useRef(0)
+  const { id, repo, born, pr } = spec
+  const load = useCallback(async () => {
+    const request = ++generation.current
+    setData(undefined)
+    try {
+      const result = await api.reviewSetup(id, repo)
+      if (request !== generation.current) return
+      if (result.repo !== repo || result.born !== born || result.pr !== pr?.number || (result.head ?? null) !== (pr.head ?? null))
+        throw Error('작업 또는 PR이 변경되었습니다. 목록을 새로고침하세요.')
+      setData(result)
+    } catch (e) {
+      if (request === generation.current) setError(String(e))
+    }
+  }, [id, repo, born, pr?.number, pr?.head])
+  useEffect(() => {
+    if (modelSave !== null) void load()
+    return () => { generation.current++ }
+  }, [load, modelSave, settings])
+  const waiting = pending || modelSave === null || !settings || !options
+  const eligible = spec.state.startsWith('PR #') || spec.state === '머지 가능'
+  async function start() {
+    if (!data?.identity || waiting || modelSave || data.reviewer.error || data.research.error) return
+    const request = ++generation.current
+    setPending(true)
+    setError('')
+    try {
+      await api.reviewSpec(id, repo, data.identity)
+      if (request === generation.current) { setData(undefined); onChanged() }
+    } catch (e) {
+      if (request === generation.current) {
+        setError(String(e))
+        onChanged()
+        void load()
+      }
+    } finally { setPending(false) }
   }
-  return <section aria-label="리뷰 세션" className="flex h-full min-h-0 flex-col">
-    <header className="flex min-h-11 flex-wrap items-center justify-end gap-1.5 border-b border-border px-5 py-1">
-      <span className="mr-auto font-heading text-[11px] font-semibold text-faint">리뷰 모델{named && (spec?.refactor?.roles ? ' · 리팩터링에서 지정' : spec?.oneshot?.models ? ' · 원샷에서 지정' : ' · 계획에서 지정')}</span>
-      <Toolbar options={reviewOptions} value={{ model, effort }} busy={saving || !settings || !!named || !repo}
-        onChange={(choice) => save({ review_model: choice.model, review_effort: choice.effort })} />
-      {missing && <p role="alert" className="w-full text-[12.5px] text-destructive">저장된 모델을 사용할 수 없다. 사용 가능한 리뷰 모델을 다시 골라라.</p>}
-      {stale && <p role="alert" className="w-full text-[12.5px] text-destructive">저장된 추론 강도를 이 모델이 더 이상 받지 않는다. 다시 골라라.</p>}
-      {repo && <div role="group" aria-label="프로젝트 재조사 모델" className="flex w-full flex-wrap items-center justify-end gap-1.5">
-        <span className="mr-auto font-heading text-[11px] font-semibold text-faint">재조사 모델 · 프로젝트</span>
-        <ResearchPicker options={options} value={settings?.research_models?.[repo]} inherit="명세 작성 모델 따르기"
-          busy={saving || !settings} onChange={(research_model) => save({ research_model })} />
-      </div>}
-      {fault && <p role="alert" className="w-full text-[12.5px] text-destructive">{fault}</p>}
-    </header>
-    <div className="min-h-0 flex-1"><ReviewBody {...props} /></div>
+  function save(key: 'reviewer' | 'research', choice: Choice) {
+    if (!settings || !data || waiting) return
+    setError('')
+    void onSettings({ ...settings, repo, ...(key === 'research' ? { research_model: choice }
+      : { review_model: choice.model, review_effort: data.reviewer.effort_locked ? data.reviewer.effort : choice.effort }) })
+  }
+  return <section className="review-setup" aria-label="리뷰 설정">
+    <strong>PR #{pr?.number} · 리뷰 설정</strong>
+    {data && (['reviewer', 'research'] as const).map(key => {
+      const selected = data[key]
+      return <div key={key} role="group" aria-label={key === 'research' ? '프로젝트 재조사 모델' : '프로젝트 리뷰 모델'}>
+        <span>{key === 'reviewer' ? '리뷰 모델' : '재조사 모델'}{selected.locked ? ' · 지정됨' : selected.effort_locked ? ' · 강도 고정' : ' · ' + repo}</span>
+        {selected.locked ? <strong>{modelName(selected)}</strong> : key === 'research'
+          ? <ResearchPicker options={options} value={selected} busy={waiting} inherit="명세 작성 모델 따르기" onChange={c => save(key,c)} />
+          : <Toolbar options={options} value={selected} busy={waiting} effortLocked={selected.effort_locked} onChange={c => save(key,c)} />}
+        {selected.error && <p role="alert">{selected.error}</p>}
+      </div>
+    })}
+    {(modelSave || error) && <p role="alert">{modelSave || error}</p>}
+    {modelSave === null ? '저장 중…' : <Btn disabled={pending} onClick={() => { setError(''); void load() }}>새로고침</Btn>}
+    {eligible && <Btn disabled={waiting || !!modelSave || !data?.identity || !!data.reviewer.error || !!data.research.error}
+      onClick={start}>{pending ? '시작 중…' : '리뷰 시작'}</Btn>}
   </section>
 }
 
