@@ -414,8 +414,8 @@ export type Audience = 'product' | 'hooks' | 'jev'
 export type Intake = 'problem' | 'feature'
 
 export async function say(id: string, text: string, onEvent: (ev: Ev) => void, propose = false,
-  audiences: Audience[] | null = null, kind: Intake | null = null, attachments: string[] = []): Promise<void> {
-  await events(await post(`/api/say/${id}`, { text, propose, audiences, attachments, ...(kind ? { kind } : {}) }), onEvent,
+  audiences: Audience[] | null = null, kind: Intake | null = null): Promise<void> {
+  await events(await post(`/api/say/${id}`, { text, propose, audiences, ...(kind ? { kind } : {}) }), onEvent,
     (t): Ev => ({ kind: 'error', text: t }))
 }
 
@@ -1078,7 +1078,7 @@ export const getSuite = (repo: string) => get('/api/suite', repo).then((r) =>
 export const workLog = (path: string) =>
   get(`/api/work/log?${new URLSearchParams({ path })}`).then((r) =>
     json<{ rows: WorkTurn[]; session_id: string; busy: boolean; running: Running | null; rules: Rule[];
-      queued: string | null; queued_attachments?: Attachment[] }>(r, '작업 기록'),
+      queued: string | null }>(r, '작업 기록'),
   )
 export const workReset = (path: string, keep: Keep) =>
   post('/api/work/reset', { path, keep }).then((r) => json<Kept>(r, '작업 문맥 비우기'))
@@ -1090,7 +1090,7 @@ export const workStop = (path: string, turn: string) =>
   post('/api/work/stop', { path, turn }).then((r) => json(r, '멈춤'))
 export const workSteer = (path: string, turn: string, text: string) =>
   post('/api/work/steer', { path, turn, text }).then((r) => json(r, '끼어들기'))
-export const workQueue = (body: { attachments?: string[]; path: string; turn: string; text: string; model: string; effort: string; fast?: boolean }) =>
+export const workQueue = (body: { path: string; turn: string; text: string; model: string; effort: string; fast?: boolean }) =>
   post('/api/work/queue', body).then((r) => json(r, '대기'))
 export const workUnqueue = (path: string) => post('/api/work/unqueue', { path }).then((r) => json(r, '대기 취소'))
 export type WorkSettings = { bypass: boolean }
@@ -1103,7 +1103,7 @@ export const clearRules = (path: string, session_id: string) =>
 const workError = (t: string): WorkEv => ({ kind: 'error', text: t, meta: {}, session_id: '', parent_id: null })
 
 export async function workSay(
-  body: { attachments?: string[]; path: string; text: string; model: string; effort: string; fast?: boolean },
+  body: { path: string; text: string; model: string; effort: string; fast?: boolean },
   onEvent: (ev: WorkEv) => void,
 ): Promise<void> {
   await events(await post('/api/work/say', body), onEvent, workError)

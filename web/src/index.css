@@ -542,16 +542,11 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 [data-focus] {position:relative}
 [data-focus] .query-toolbar {background:none;border:0;padding:24px max(18px,8cqw);gap:10px}
 .query-toolbar nav button {font-size:14px;min-height:38px}
-.focus-picker,.attachment-menu {position:relative;z-index:2}
-.focus-picker summary,.attachment-menu summary {display:flex;align-items:center;justify-content:center;gap:10px;height:44px;list-style:none}
-.focus-picker summary {padding:0 14px;border:1px solid var(--input);background:var(--secondary);border-radius:11px;font-size:17px;font-weight:650}
+.focus-picker {position:relative;z-index:2}
+.focus-picker summary {display:flex;align-items:center;justify-content:center;gap:10px;height:44px;list-style:none;padding:0 14px;border:1px solid var(--input);background:var(--secondary);border-radius:11px;font-size:17px;font-weight:650}
 .focus-picker summary svg {width:19px;color:var(--primary)}
 .focus-picker summary svg:last-child {width:16px;color:var(--muted-foreground)}
-.focus-picker nav,.attachment-menu > div {position:absolute;left:0;z-index:3;min-width:150px;display:flex;flex-direction:column;gap:4px;border-radius:12px;padding:6px;border:1px solid var(--border);background:var(--popover);box-shadow:var(--ui-shadow)}
-.focus-picker nav {top:calc(100% + 6px)}
-.attachment-menu > div {bottom:100%}
-.attachment-menu summary {width:42px;color:var(--muted-foreground)}
-.attachment-menu summary:hover,.attachment-menu label:hover {background:var(--secondary)}
+.focus-picker nav {position:absolute;left:0;z-index:3;min-width:150px;display:flex;flex-direction:column;gap:4px;border-radius:12px;padding:6px;border:1px solid var(--border);background:var(--popover);box-shadow:var(--ui-shadow);top:calc(100% + 6px)}
 .composer-controls .query-options {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:0;gap:6px}
 .composer-controls .query-options > label {padding:0;max-width:100%}
 .composer-controls :is([role=combobox],button) {min-height:44px;font-size:15px;border-radius:11px}
@@ -1055,8 +1050,6 @@ html[data-mobile-layout=landscape] [data-ui-shell=workspace] {
     }
   }
 }
-
-.composer > .attachment-status:has(> [role=status]:only-child:empty) {padding:0}
 
 /* Keep the draft and send target above a landscape software keyboard. */
 @media(max-height:260px) {

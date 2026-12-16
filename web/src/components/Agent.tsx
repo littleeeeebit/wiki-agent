@@ -5,7 +5,6 @@ import { Choices } from '@/components/Blocks'
 import { Questions } from '@/components/Questions'
 import type { Asked } from '@/components/Questions'
 import { TokenUsage } from '@/components/ProviderUsage'
-import type { Attachment } from '@/lib/attachments'
 import { AttachmentTray } from './AttachmentTray'
 import { Composer } from '@/components/Composer'
 import { DiffLines } from '@/components/LiveChanges'
@@ -33,16 +32,16 @@ type Props = {
   on: boolean
   progressOn?: boolean
   onChoice: (c: Choice) => void
-  onSend: (text: string, batches?: Attachment[]) => void
+  onSend: (text: string) => void
   onAnswer: (turn: Turn, id: string, allow: boolean, scope?: 'once' | 'session', answers?: string[],
     picks?: (number[] | null)[]) => void
   onStop: (turn: Turn) => void
   onSteer: (turn: Turn, text: string) => void
   /** The next instruction, waiting for this run to end. */
-  queued?: Pick<Turn, 'text' | 'attachments'>
-  onQueue: (turn: Turn, text: string, batches?: Attachment[]) => void
+  queued?: Pick<Turn, 'text'>
+  onQueue: (turn: Turn, text: string) => void
   /** Instructions the server would not keep waiting, each with why. */
-  refused?: { text: string; reason: string; at?: number; attachments?: Attachment[] }[]
+  refused?: { text: string; reason: string; at?: number }[]
   onDismiss: (at: number) => void
   onUnqueue: () => void
   rules: Rule[]
@@ -64,7 +63,7 @@ export function Agent({
   const [note, setNote] = useState('')
   // Put back in the box only when the person asks: what they type meanwhile is theirs.
   const answerRef = useRef<((answer: string) => void) | null>(null)
-  const [seed, setSeed] = useState<{ text: string; batches?: Attachment[] } | null>(null)
+  const [seed, setSeed] = useState<{ text: string } | null>(null)
   // The running turn drives the controls even when a later row (a refused send) stands after it.
   const last = turns.findLast((t) => t.pending) ?? turns.at(-1)
   const busy = last?.pending ?? false
@@ -159,7 +158,6 @@ export function Agent({
             <div className="flex flex-col items-end gap-1">
               <div className="max-w-[90%] rounded-lg rounded-br-sm border border-dashed border-border px-3 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
                 {queued.text}
-                <AttachmentTray scope="work" batches={queued.attachments} />
               </div>
               <span className="text-[11.5px] text-faint">
                 대기 · 이 턴이 끝나면 보낸다{' '}
@@ -179,10 +177,9 @@ export function Agent({
         <div key={i} role="alert" className="mx-4 mb-1 rounded-md border border-destructive/40 px-3 py-2 text-[12.5px]">
           <p className="text-destructive">대기 실패 · {r.reason}</p>
           <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{r.text}</p>
-          <AttachmentTray scope="work" batches={r.attachments} />
           <div className="mt-1 flex gap-1">
             <Btn tone="ghost" onClick={() => {
-              setSeed({ text: r.text, batches: r.attachments })
+              setSeed({ text: r.text })
               onDismiss(r.at ?? i)
             }}>입력칸에 넣기</Btn>
             <Btn tone="ghost" onClick={() => onDismiss(r.at ?? i)}>버리기</Btn>
@@ -192,15 +189,14 @@ export function Agent({
       {/* One waits at a time: a second would only be refused, so it stays in the box. */}
       <Composer
         key={resetCount}
-        cid={row && !foreign ? 'work' : undefined}
-        workPath={row?.path} queueNotice={busy} answerRef={answerRef}
+        answerRef={answerRef}
         busy={busy && (!last?.turn || !!queued)}
         disabled={!row || foreign || !choice.model}
         max={320}
         seed={seed}
         placeholder={!busy ? '지시' : last?.answered != null ? queued ? '대기 중인 지시가 있다' : '마무리 뒤에 보낸다' : '도는 턴에 끼어들기'}
-        onSend={(text, batches) => (!busy || !last ? onSend(text, batches)
-          : last.answered != null || batches?.length ? onQueue(last, text, batches) : onSteer(last, text))}
+        onSend={(text) => (!busy || !last ? onSend(text)
+          : last.answered != null ? onQueue(last, text) : onSteer(last, text))}
       />
       {asking && <ClearAsk onClear={async (keep) => {
         const kept = await onReset(keep)

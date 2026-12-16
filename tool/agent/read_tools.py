@@ -24,10 +24,10 @@ IMAGE_SPEC = {"name": "repo_read_image", "description": "Inspect an image inside
 AUDIO_SPEC = {**IMAGE_SPEC, "name": "repo_read_audio", "description": "Listen to bounded audio inside the granted read scope."}
 SPECS = []
 for name, description, properties, required in (
-    ("repo_read", "Read a UTF-8 text file in the repo or granted read-only reference folders, with numbered lines (not binary/image files). No shell or private files.",
+    ("repo_read", "Read a UTF-8 text file in the repo, granted reference folders or an absolute local path when enabled, with numbered lines (not binary/image files). No shell or private files.",
      {"path": {"type": "string"}, "offset": {"type": "integer", "minimum": 1},
       "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, ["path"]),
-    ("repo_glob", "List readable file paths matching a glob. Use folder/* or an absolute reference folder/*; * matches across directories.",
+    ("repo_glob", "List readable file paths matching a glob. Use folder/* or absolute folder/* for local reads; * matches across directories.",
      {"pattern": {"type": "string"}}, ["pattern"]),
     ("repo_grep", "Search readable UTF-8 files for literal text, returning path:line matches.",
      {"text": {"type": "string"}, "pattern": {"type": "string"}}, ["text"]),
@@ -127,7 +127,7 @@ def scoped_bytes(path: Path, scopes: tuple[Path, ...], limit: int) -> bytes:
 
 
 class ReadError(ValueError):
-    message = "읽기 범위 밖이다. 외부 파일은 첨부 버튼으로 추가해 달라고 요청하라."
+    message = "읽기 범위 밖이다. 로컬 파일은 절대 경로를 확인하라."
 
 
     def __init__(self, message: str | None = None):
@@ -336,7 +336,10 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
         if absolute and not pattern.is_relative_to(root):
             return "(결과 없음)"
         relative = (pattern.relative_to(root) if absolute else pattern).as_posix()
-        storage = None if reference else app_paths.RAW.resolve()
+        storage = app_paths.RAW.resolve()
+        # A broad search across repositories should not descend into the app's own records.
+        if reference and pattern.is_relative_to(storage):
+            storage = None
         paths = ((p.relative_to(root).as_posix(), p) for p in _local_files(root, relative, storage))
     else:
         paths = sorted(_inventory(root, evidence or {}, workspace, artifacts).items())
@@ -346,10 +349,13 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
 def _search_results(paths, root, pattern, tool, args, artifacts):
     absolute = pattern.is_absolute()
     out = []
+    # fnmatch already crosses directories, but **/ must also match zero levels.
+    glob = pattern.as_posix()
+    direct = re.sub(r"(?<![^/])\*\*/", "", glob)
     for name, path in paths:
         if absolute:
             name = path.as_posix()
-        if not fnmatch.fnmatch(name, pattern.as_posix()):
+        if not fnmatch.fnmatch(name, glob) and not (direct != glob and fnmatch.fnmatch(name, direct)):
             continue
         if tool == "repo_glob":
             out.append(name)
@@ -368,9 +374,11 @@ def _search_results(paths, root, pattern, tool, args, artifacts):
     return result or "(결과 없음)"
 
 
-def hub_note(hub):
+def hub_note(hub, local_reads=False):
     if not hub:
         return ""
+    if local_reads:
+        return f"\nShared wiki hub at {Path(hub).resolve()}."
     allowed = sorted(HUB_FILES) + [d + "/" for d in sorted(HUB_DIRS)]
     return (f"\nShared wiki hub at {Path(hub).resolve()}. Use repo_read with absolute paths for tracked "
             "documents only under " + ", ".join(allowed) + ".")
@@ -388,13 +396,26 @@ def dynamic_specs(session):
     return specs
 
 
+def local_anchor(args):
+    """Only the read executor gets the local anchor. Never grant it to edits or commands."""
+    if not isinstance(args, dict):
+        raise OutsideScopeError()
+    value = args.get("path") or args.get("pattern")
+    if not isinstance(value, str) or not (target := Path(value)).is_absolute():
+        return ()
+    if os.name == "nt" and not re.fullmatch(r"[A-Za-z]:", target.drive):
+        raise OutsideScopeError()
+    return (Path(target.anchor),)
+
+
 def dynamic(session, tool, args):
     try:
         opts = {}
         if session.read_roots:
             opts["read_roots"] = session.read_roots
         if session.local_reads:
-            opts.update(local_reads=True, hub_root=session.hub_root)
+            opts.update(local_reads=True, hub_root=session.hub_root,
+                        read_roots=session.read_roots + local_anchor(args))
         if tool in ("repo_read_image", "repo_read_audio") and (session.read_roots or session.local_reads):
             reader = image if tool == "repo_read_image" else audio
             mime, data = reader(session.repo, args, session.evidence, **opts)

@@ -91,9 +91,7 @@ class AntigravitySession:
             tool_note += ("\nRead-only reference folders: " + ", ".join(str(p) for p in self.read_roots)
                           + ". Use repo_glob with the absolute folder path followed by /* to list files. "
                           "Use repo_read for text and repo_read_image for screenshots and repo_read_audio for audio in these folders.")
-        if self.local_reads and self.hub_root:
-            return (tool_note + f"\nShared wiki hub at {Path(self.hub_root).resolve()}.").strip()
-        return (tool_note + read_tools.hub_note(self.hub_root)).strip()
+        return (tool_note + read_tools.hub_note(self.hub_root, self.local_reads)).strip()
 
     def _agy_instructions(self, server: str = "") -> str:
         return "\n\n".join(p for p in (self._agy_boundary(server), self.system, self.asking) if p).strip()

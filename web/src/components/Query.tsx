@@ -180,7 +180,7 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
   /** Put one run's events onto a new answer at the end of `cid`'s list.
    *  `attach`: the question is already on screen (a reattach), so no user row. */
   const follow = useCallback(
-    async (cid: string, stream: (onEvent: (ev: Ev) => void) => Promise<void>, attach = false, said = '', attachments?: Attachment[]) => {
+    async (cid: string, stream: (onEvent: (ev: Ev) => void) => Promise<void>, attach = false, said = '') => {
       const key = slot(cid)
       if (inFlight.current.has(key)) return
       const placeholder: Msg = { role: 'assistant', text: '', tools: [], pending: true }
@@ -188,7 +188,7 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
       setBusyOn((prev) => [...prev, key])
       setFault('')
       setMessages((prev) => attach ? [...prev, placeholder]
-        : [...prev, { role: 'user', attachments, text: said, tools: [] }, placeholder])
+        : [...prev, { role: 'user', text: said, tools: [] }, placeholder])
 
       // Switching focus or project mid-stream leaves the list on screen
       // belonging to another conversation, and appending a chunk onto it
@@ -295,11 +295,11 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
   }, [active, selectedRepo, slot, follow, revision])
 
   const send = useCallback(
-    (text: string, propose = false, batches: Attachment[] = []) => {
+    (text: string, propose = false) => {
       const cid = active
       const audiences = scope === 'all' ? null : [scope as api.Audience]
-      return follow(cid, (onEvent) => api.say(cid, text, onEvent, propose, audiences, cid === 'next' ? kind : null, batches.map(b => b.id)),
-        false, propose ? '(후보 요청)' : text, batches)
+      return follow(cid, (onEvent) => api.say(cid, text, onEvent, propose, audiences, cid === 'next' ? kind : null),
+        false, propose ? '(후보 요청)' : text)
     },
     [active, follow, scope, kind],
   )
@@ -514,8 +514,8 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
             empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업' : '위키에 물어라'}<span className="text-primary">.</span></h2>
               {active === 'next' && propose}</div> : active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
-          {(!survey || askingSurvey) && <Composer controls={controls} key={slot(active)} cid={active} busy={busy} disabled={!here?.model}
-            placeholder={here?.model ? undefined : '대화 모델을 먼저 선택하세요'} onSend={(text, batches) => send(text, false, batches)} seed={typed} />}
+          {(!survey || askingSurvey) && <Composer controls={controls} key={slot(active)} busy={busy} disabled={!here?.model}
+            placeholder={here?.model ? undefined : '대화 모델을 먼저 선택하세요'} onSend={(text) => send(text)} seed={typed} />}
           {welcome && <p className="shortcuts"><kbd>Enter</kbd> 보내기 <i /> <kbd>Shift + Enter</kbd> 줄바꿈</p>}
         </div>
         {peek && <Peek data={peek.data} error={peek.error} note={peek.note} where={peek.where} onClose={() => setPeek(null)} />}

@@ -276,15 +276,15 @@ export function useWork() {
   // An instruction written after the answer, while the gate still holds the
   // worktree: there is no turn left to steer, so the server keeps it and
   // sends it once the worktree is let go. This is only what the record says.
-  const [queued, setQueued] = useState<Record<string, Pick<Turn, 'text' | 'attachments'>>>({})
-  const showQueued = useCallback((path: string, text: string | null, attachments?: Turn['attachments']) => {
-    setQueued(({ [path]: _gone, ...rest }) => (text ? { ...rest, [path]: { text, attachments } } : rest))
+  const [queued, setQueued] = useState<Record<string, Pick<Turn, 'text'>>>({})
+  const showQueued = useCallback((path: string, text: string | null) => {
+    setQueued(({ [path]: _gone, ...rest }) => (text ? { ...rest, [path]: { text } } : rest))
   }, [])
   // An instruction the server would not keep waiting, until the person puts
   // it back or lets it go. Here, not in the pane or the box: it outlives a
   // reattach, a switch to another pane, and whatever is typed meanwhile.
   // Every one of them: each was cleared from the box when it was sent.
-  const [refused, setRefused] = useState<Record<string, { text: string; reason: string; from?: string; attachments?: Turn['attachments'] }[]>>({})
+  const [refused, setRefused] = useState<Record<string, { text: string; reason: string; from?: string }[]>>({})
   // The server's running turn of each path, as its last log read named it: kept through a dropped stream,
   // so another task's pane on a shared checkout stays read-only until a read says the turn ended.
   const [live, setLive] = useState<Record<string, string>>({})
@@ -425,11 +425,11 @@ export function useWork() {
     const latest = asked(path)
     const before = pendingNow(path)
     api.workLog(path)
-      .then(({ session_id, rules: list, queued: waiting, queued_attachments: batches, running, rows }) => {
+      .then(({ session_id, rules: list, queued: waiting, running, rows }) => {
         if ((lives.current.get(path) ?? 0) !== life || !latest()) return
         runs.current.set(path, running ?? null)
         setRules((all) => ({ ...all, [path]: { session: session_id, list } }))
-        showQueued(path, waiting, batches)
+        showQueued(path, waiting)
         named(path, running)
         expire(path, latest.n, before, running, rows)
         // This read let go of the last local send: a notice deferred for it is read now, unless a stream has
@@ -520,7 +520,7 @@ export function useWork() {
       .finally(() => {
         if (inflight.current.get(path) === latest.n) inflight.current.delete(path)
       })
-      .then(({ rows, running, rules: list, session_id, queued: waiting, queued_attachments: batches }) => {
+      .then(({ rows, running, rules: list, session_id, queued: waiting }) => {
         if ((lives.current.get(path) ?? 0) !== life) return true
         // Read after a deferral, and free to attach (no local send holds the path): this record accounts for its
         // notice. Under a live send the notice stays owed to that send's end.
@@ -548,7 +548,7 @@ export function useWork() {
         if (held && !held.size) sending.current.delete(path)
         if ((missed.current.get(path) ?? Infinity) < latest.n && !sendingNow(path)) missed.current.delete(path)
         const past: Turn[] = saved.map(fromRow)
-        if (fresh) showQueued(path, waiting, batches)
+        if (fresh) showQueued(path, waiting)
         if (fresh) named(path, running)
         // The turn still running: its reply is not on record yet. Its events
         // are, in the server's buffer, from the first.
@@ -612,16 +612,16 @@ export function useWork() {
   }, [follow, forget, showQueued, named, asked])
 
   const send = useCallback(
-    async (path: string, text: string, choice: { model: string; effort: string }, attachments?: Turn['attachments']) => {
+    async (path: string, text: string, choice: { model: string; effort: string }) => {
       const mine: Turn = { key: ++seq, role: 'assistant', text: '', steps: [], pending: true, since: Date.now() }
       setTurns((all) => ({
         ...all,
-        [path]: [...(all[path] ?? []), { key: ++seq, role: 'user', text, attachments, steps: [] }, mine],
+        [path]: [...(all[path] ?? []), { key: ++seq, role: 'user', text, steps: [] }, mine],
       }))
       sending.current.set(path, new Set([...(sending.current.get(path) ?? []), mine.key]))
       let gone = false
       try {
-        gone = await follow(path, mine.key, (on) => api.workSay({ path, text, ...choice, attachments: attachments?.map(a => a.id) }, on))
+        gone = await follow(path, mine.key, (on) => api.workSay({ path, text, ...choice }, on))
       } catch (err) {
         patch(path, mine.key, (t) => ({ ...t, error: String(err), pending: false }))
       }
@@ -662,15 +662,15 @@ export function useWork() {
    *  sent it. What the server holds is read again, and the text is kept as
    *  refused for the person to act on. */
   const queue = useCallback(async (path: string, turn: Turn, text: string,
-    choice: { model: string; effort: string }, from?: string, attachments?: Turn['attachments']) => {
+    choice: { model: string; effort: string }, from?: string) => {
     try {
-      await api.workQueue({ path, turn: turn.turn ?? '', text, ...choice, attachments: attachments?.map(a => a.id) })
-      showQueued(path, text, attachments)
+      await api.workQueue({ path, turn: turn.turn ?? '', text, ...choice })
+      showQueued(path, text)
     } catch (err) {
       readRules(path)
       // `from`: the task that sent it, on a checkout several share; only its pane shows the card.
       setRefused((all) => ({ ...all, [path]: [...(all[path] ?? []),
-        { text, attachments, reason: err instanceof Error ? err.message : String(err), from }] }))
+        { text, reason: err instanceof Error ? err.message : String(err), from }] }))
     }
   }, [readRules, showQueued])
 

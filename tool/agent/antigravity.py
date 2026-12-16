@@ -654,19 +654,6 @@ def loaded(env: dict) -> dict:
     return data
 
 
-def _read_roots(data, params):
-    roots = tuple(Path(p) for p in data.get("read_roots", ()))
-    if data.get("local_reads"):
-        args = params.get("arguments") or {}
-        target = Path(args.get("path") or args.get("pattern") or ".")
-        if target.is_absolute():
-            if os.name == "nt" and not re.fullmatch(r"[A-Za-z]:", target.drive):
-                raise read_tools.OutsideScopeError()
-            # Only the read executor gets the local anchor. Never grant it to edits or commands.
-            roots += (Path(target.anchor),)
-    return roots
-
-
 def read_response(request: dict, data: dict) -> dict:
     try:
         granted = {name for name, tool in READ_GRANTS.items() if tool in data["tools"]}
@@ -682,7 +669,9 @@ def read_response(request: dict, data: dict) -> dict:
                 result["tools"].extend([read_tools.IMAGE_SPEC, read_tools.AUDIO_SPEC])
         elif method == "tools/call" and params.get("name") in granted:
             root = Path(data["repo"])
-            roots = _read_roots(data, params)
+            roots = tuple(Path(p) for p in data.get("read_roots", ()))
+            if data.get("local_reads"):
+                roots += read_tools.local_anchor(params.get("arguments"))
             artifacts = Path(data["verification"]) if data["verification"] else None
             if params["name"] in ("repo_read_image", "repo_read_audio"):
                 kind = params["name"].split("_")[-1]

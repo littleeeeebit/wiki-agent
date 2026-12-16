@@ -1,4 +1,4 @@
-import { AttachmentTray, SpecUpload } from './AttachmentTray'
+import { AttachmentTray } from './AttachmentTray'
 import { useState } from 'react'
 import { Questions } from '@/components/Questions'
 import { PlanStatus } from '@/components/Plan'
@@ -249,7 +249,6 @@ export function SpecForm({ spec, specs = [], busy, onSpecs, onStart, startChoice
       {!editing && <SpecDetails spec={spec} korean={korean} />}
       {surveyed && <SurveyDetail spec={spec} korean={korean} />}
       {own && !surveyed && <Btn className="mt-2" onClick={() => setEditing((open) => !open)}>{editing ? '편집 닫기' : '명세 수정'}</Btn>}
-      {spec.state !== '머지됨' && <SpecUpload id={spec.id} working={working} act={act} />}
       {editing && <div className="mt-2 space-y-2 text-[12.5px]">
         <label className="block">
           <span className="text-faint">이름</span>

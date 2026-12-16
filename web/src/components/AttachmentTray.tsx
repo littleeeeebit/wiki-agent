@@ -1,19 +1,6 @@
 import { useEffect, useState } from 'react'
 import { get } from '@/lib/api'
-import { picked, upload, type Attachment } from '@/lib/attachments'
-
-export function SpecUpload({ id, working, act }: {
-  id: string; working: string; act: (label: string, upload: () => Promise<unknown>) => Promise<void>
-}) {
-  return <label className="mt-2 inline-block cursor-pointer rounded border px-2 py-1 text-xs focus-within:ring-2">
-    {working === 'attachment' ? '첨부 처리 중…' : '명세에 파일 추가'}
-    <input type="file" multiple className="sr-only" disabled={!!working} onChange={e => {
-      const files = e.currentTarget.files ? picked(e.currentTarget.files) : []
-      e.currentTarget.value = ''
-      if (files.length) void act('attachment', () => upload(`spec-${id}`, files))
-    }} />
-  </label>
-}
+import type { Attachment } from '@/lib/attachments'
 
 function Preview({ url }: { url: string }) {
   const [src, setSrc] = useState('')
@@ -29,8 +16,8 @@ function Preview({ url }: { url: string }) {
 
 const labels: Record<string, string> = { document: '문서', pdf: 'PDF', audio: '오디오', image: '이미지', video: '동영상' }
 
-export function AttachmentTray({ batches, scope, remove }: {
-  batches?: Attachment[]; scope: string; remove?: (id: string) => void
+export function AttachmentTray({ batches, scope }: {
+  batches?: Attachment[]; scope: string
 }) {
   if (!batches?.length) return null
   return <div aria-label="첨부 자료" className="mx-auto flex max-h-44 max-w-3xl flex-wrap gap-2 overflow-auto py-2 text-xs">
@@ -55,7 +42,6 @@ export function AttachmentTray({ batches, scope, remove }: {
           })}
           {!!skipped && <p>비공개 또는 제외 파일 {skipped}개 건너뜀</p>}
         </div>
-        {remove && <button type="button" aria-label="첨부 묶음 제거" onClick={() => remove(id)}>×</button>}
       </div>
     })}
   </div>
