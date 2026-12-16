@@ -30,7 +30,7 @@ from common.budget import Budget, Cancelled, Exhausted
 from common.paths import RAW
 from workspace import adopt, base_branch, checkout, folder_for, holder, merged, remove, worktrees
 
-from . import (channels, connect, decisions, knowledge, maintenance, oneshot_profile, pr_text, prerequisite_review, query,
+from . import (channels, connect, decisions, handoff, knowledge, maintenance, oneshot_profile, pr_text, prerequisite_review, query,
                refactor_run, release_setup, review_contract, runtime, specs, sweep, update, verification, verify_main, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .chat_attachments import adoption_verifier
@@ -617,6 +617,31 @@ _seats = threading.Condition()
 _seated = 0
 
 
+def _ready_for_kick(repo, sid, old, setup) -> bool:
+    if setup and old.thread and old.thread.is_alive():
+        raise HTTPException(409, "앞 리뷰가 끝난 뒤 다시 시도하세요")
+    if (not old.halt.is_set()
+            and (old.thread is None or old.thread.ident is None or old.thread.is_alive())):
+        spec = specs.load(repo, sid)
+        if spec is not None and old.born and born(spec) != old.born:
+            old.halt.set()   # that loop ran the task deleted before this one was made under the ID
+        elif spec is not None and LOOPING.fullmatch(spec["state"]):
+            if setup:
+                raise HTTPException(409, "리뷰가 이미 돌고 있다")
+            return False
+    if old.thread is not None:
+        if old.thread is threading.current_thread():
+            with specs._files:
+                spec = specs.load(repo, sid)
+                if spec:
+                    specs.save(specs.moved(spec, "리뷰 대기", stopped=None, fault=None))
+            return False
+        old.thread.join(30)
+        if old.thread.is_alive():
+            raise HTTPException(409, "앞 루프가 아직 멈추는 중이다. 잠시 뒤에 다시")
+    return True
+
+
 def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None, setup=None) -> None:
     """Put the spec in `리뷰 대기` and start its loop, unless one runs or it is an unfinished oneshot run's,
     whose review is its own. A loop that was stopped is waited for first, so two never drive one spec.
@@ -627,27 +652,8 @@ def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None
     key = (repo, sid)
     with _lock:
         old = _loops.get(key)
-    if setup and old and old.thread and old.thread.is_alive():
-        raise HTTPException(409, "앞 리뷰가 끝난 뒤 다시 시도하세요")
-    if (old is not None and not old.halt.is_set()
-            and (old.thread is None or old.thread.ident is None or old.thread.is_alive())):
-        spec = specs.load(repo, sid)
-        if spec is not None and old.born and born(spec) != old.born:
-            old.halt.set()   # that loop ran the task deleted before this one was made under the ID
-        elif spec is not None and LOOPING.fullmatch(spec["state"]):
-            if setup:
-                raise HTTPException(409, "리뷰가 이미 돌고 있다")
-            return
-    if old is not None and old.thread is not None:
-        if old.thread is threading.current_thread():
-            with specs._files:
-                spec = specs.load(repo, sid)
-                if spec:
-                    specs.save(specs.moved(spec, "리뷰 대기", stopped=None, fault=None))
-            return
-        old.thread.join(30)
-        if old.thread.is_alive():
-            raise HTTPException(409, "앞 루프가 아직 멈추는 중이다. 잠시 뒤에 다시")
+    if old is not None and not _ready_for_kick(repo, sid, old, setup):
+        return
     with (_lock if setup else nullcontext()), specs._files:
         spec = specs.load(repo, sid)
         if spec is None:
@@ -1503,7 +1509,6 @@ def handed(loop: Loop, spec: dict, path: Path, owed: dict) -> bool:
     stands. It stays owed until a passing done-report covering this revision is saved since the answer: by a
     turn it sends (asked once more, then the loop stops), or by the person's own turn while the loop stood."""
 
-    from . import handoff
 
     def complete(s: dict, turns: list | None = None) -> bool:
         at, items = s.get("report_at") or {}, s.get("report") or []
@@ -2966,11 +2971,31 @@ def eligible_review(spec):
         raise HTTPException(409, "계획 행 커밋이 아직이다")
 
 
+def research_choice(spec, active, settings, *, locked=False):
+    if chosen := spec.get("research_model"):
+        source = "task"
+    elif chosen := settings["research_models"].get(spec["repo"]):
+        source = "project"
+    elif chosen := handoff.author_of(spec):
+        source = "spec_author"
+    elif chosen := ((spec.get("planning") or {}).get("roles") or {}).get("planner"):
+        source = "planner"
+    elif active.get("researcher_source") not in ("task", "project") and (chosen := active.get("researcher")):
+        source = active.get("researcher_source", "active")
+    else:
+        if locked:
+            focus = (spec.get("source") or {}).get("focus")
+            key = (spec["repo"], focus if focus in channels.BY_ID else "next")
+            if key not in query._config:
+                raise HTTPException(409, "모델 설정이 바뀌었습니다. 새로고침하세요")
+        chosen, source = handoff.configured(spec), "project_settings"
+    return chosen, source
+
+
 def research_basis(spec, config, locked=False):
-    from . import recovery
     active = next((s["active"] for s in (spec.get("recovery") or {}).values()
                    if s.get("active") and s.get("phase") in ("required", "researching")), {})
-    return recovery.research_choice(spec, active, config, locked=locked)
+    return research_choice(spec, active, config, locked=locked)
 
 
 def setup_inputs(spec, config, research):

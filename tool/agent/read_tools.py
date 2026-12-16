@@ -304,6 +304,15 @@ def _validate_call(tool, args):
             raise ValueError("줄 범위가 잘못됐다")
 
 
+def _numbered_diff(root: Path, args: dict) -> str:
+    try:
+        # Bytes, so a carriage return inside a line does not move the line numbers given.
+        content = diff_file(root).read_bytes().decode("utf-8").removesuffix("\n").split("\n")
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("이번 회차의 PR diff 가 없다") from error
+    return numbered(content, args)
+
+
 def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = None, *,
          workspace=False, artifacts: Path | None = None, read_roots=(), local_reads=False, hub_root=None) -> str:
     """Only fixed git inventory and bounded file reads; no model command is executed.
@@ -318,12 +327,7 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
     if tool == "pr_diff":
         if local_reads:
             raise OutsideScopeError()
-        try:
-            # Bytes, so a carriage return inside a line does not move the line numbers given.
-            content = diff_file(root).read_bytes().decode("utf-8").removesuffix("\n").split("\n")
-        except (OSError, subprocess.SubprocessError) as error:
-            raise ValueError("이번 회차의 PR diff 가 없다") from error
-        return numbered(content, args)
+        return _numbered_diff(root, args)
     pattern = Path(args.get("pattern", "*"))
     absolute = pattern.is_absolute()
     reference = next((Path(p).absolute() for p in read_roots

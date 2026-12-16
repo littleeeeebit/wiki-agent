@@ -827,9 +827,15 @@ def noticed(repo: Path, spec: dict) -> dict | None:
     return load(repo.name, spec["id"])
 
 
+def orphan_repo() -> Path:
+    if not query.claimed.get():
+        raise HTTPException(400, "지도를 다시 열어 프로젝트를 선택하세요")
+    return query.current_repo().resolve()
+
+
 @router.post("/api/specs/orphan-links")
 def connect_orphans(body: orphan_links.Approval):
-    repo = orphan_links.owner()
+    repo = orphan_repo()
     gate = gate_of(repo)
     if not gate:
         raise HTTPException(409, "프로젝트 연결에서 저장소 검사 명령(gate_cmd)을 먼저 설정하세요")

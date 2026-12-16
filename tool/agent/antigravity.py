@@ -654,6 +654,26 @@ def loaded(env: dict) -> dict:
     return data
 
 
+def _read_result(params: dict, data: dict) -> dict:
+    root = Path(data["repo"])
+    roots = tuple(Path(p) for p in data.get("read_roots", ()))
+    if data.get("local_reads"):
+        roots += read_tools.local_anchor(params.get("arguments"))
+    artifacts = Path(data["verification"]) if data["verification"] else None
+    options = dict(workspace=data["write"] or not (root / ".git").exists(), artifacts=artifacts,
+                   read_roots=roots, local_reads=data.get("local_reads", False), hub_root=data.get("hub_root"))
+    if params["name"] in ("repo_read_image", "repo_read_audio"):
+        kind = params["name"].split("_")[-1]
+        reader = read_tools.image if kind == "image" else read_tools.audio
+        mime, content = reader(root, params.get("arguments"), data["evidence"], **options)
+        name = Path(params["arguments"]["path"]).name
+        return {"content": [{"type": "text", "text": f"{kind.title()}: {name} ({mime}, {len(content)} bytes)"},
+                            {"type": kind, "data": base64.b64encode(content).decode("ascii"), "mimeType": mime}],
+                "isError": False}
+    text = read_tools.call(root, params["name"], params.get("arguments"), data["evidence"], **options)
+    return {"content": [{"type": "text", "text": text}], "isError": False}
+
+
 def read_response(request: dict, data: dict) -> dict:
     try:
         granted = {name for name, tool in READ_GRANTS.items() if tool in data["tools"]}
@@ -668,26 +688,7 @@ def read_response(request: dict, data: dict) -> dict:
             if "repo_read_image" in granted:
                 result["tools"].extend([read_tools.IMAGE_SPEC, read_tools.AUDIO_SPEC])
         elif method == "tools/call" and params.get("name") in granted:
-            root = Path(data["repo"])
-            roots = tuple(Path(p) for p in data.get("read_roots", ()))
-            if data.get("local_reads"):
-                roots += read_tools.local_anchor(params.get("arguments"))
-            artifacts = Path(data["verification"]) if data["verification"] else None
-            if params["name"] in ("repo_read_image", "repo_read_audio"):
-                kind = params["name"].split("_")[-1]
-                reader = read_tools.image if kind == "image" else read_tools.audio
-                mime, image = reader(root, params.get("arguments"), data["evidence"],
-                                               workspace=data["write"] or not (root / ".git").exists(),
-                                               artifacts=artifacts, read_roots=roots, local_reads=data.get("local_reads", False), hub_root=data.get("hub_root"))
-                name = Path(params["arguments"]["path"]).name
-                result = {"content": [{"type": "text", "text": f"{kind.title()}: {name} ({mime}, {len(image)} bytes)"},
-                                      {"type": kind, "data": base64.b64encode(image).decode("ascii"), "mimeType": mime}],
-                          "isError": False}
-            else:
-                text = read_tools.call(root, params["name"], params.get("arguments"), data["evidence"],
-                                       workspace=data["write"] or not (root / ".git").exists(),
-                                       artifacts=artifacts, read_roots=roots, local_reads=data.get("local_reads", False), hub_root=data.get("hub_root"))
-                result = {"content": [{"type": "text", "text": text}], "isError": False}
+            result = _read_result(params, data)
         else:
             return {"jsonrpc": "2.0", "id": request["id"],
                     "error": {"code": -32601, "message": "Unsupported executor method"}}

@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from . import query, repo_tools
+from . import repo_tools
 
 LIMIT = 32
 WORDS = re.compile(r"[^\W_]{3,}", re.UNICODE)
@@ -22,12 +22,6 @@ class Approval(BaseModel, extra="forbid"):
 
 def identity(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-
-
-def owner():
-    if not query.claimed.get():
-        raise HTTPException(400, "지도를 다시 열어 프로젝트를 선택하세요")
-    return query.current_repo().resolve()
 
 
 def check_roots(repo):
