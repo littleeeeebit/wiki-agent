@@ -12,6 +12,7 @@ import json
 import sqlite3
 import threading
 import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -363,17 +364,37 @@ def test_a_split_is_a_call_only_when_its_request_went_out(monkeypatch, tmp_path)
     monkeypatch.setattr(translate, "ENV", tmp_path / "absent.env")
     monkeypatch.setattr(translate, "CACHE", tmp_path / "cache.sqlite3")
     monkeypatch.delenv("TRANSLATE_MONTHLY_USD", raising=False)
-    monkeypatch.setattr(translate.urllib.request, "urlopen", lambda req, timeout: Reply(req))
+    # A cold SQLite store on a busy runner can consume the entire split deadline.
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = 0.0
+    monkeypatch.setattr(translate, "time", clock)
+    send = Mock(side_effect=lambda req, timeout: Reply(req))
+    monkeypatch.setattr(translate.urllib.request, "urlopen", send)
 
     def split_calls():
+        send.reset_mock()
         out = run_flow(World(answering(), [found([chunk("a")])]), query=BOTH, available=["documents"],
-                       divide=lambda question, seconds: translate.parts(question, time.monotonic() + seconds))
-        return [(c["provider"], c["outcome"]) for c in out["calls"] if c["purpose"] == ["decompose"]]
+                       divide=lambda question, seconds: translate.parts(question, clock.monotonic() + seconds))
+        assert "skipped" not in out["split"]
+        calls = [(c["provider"], c["outcome"]) for c in out["calls"] if c["purpose"] == ["decompose"]]
+        assert len(calls) == send.call_count
+        return calls
 
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert split_calls() == [], "no key: nothing was sent"
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-used")
     assert split_calls() == [("translator", "ok")]
-    monkeypatch.delenv("GEMINI_API_KEY")
-    assert split_calls() == [], "no key: nothing was sent"
+
+    charge = translate.charge
+
+    def slow_hold(usd, at):
+        if usd > 0:
+            clock.monotonic.return_value += knowledge.NORMALIZE_SECONDS
+        return charge(usd, at)
+
+    monkeypatch.setattr(translate, "charge", slow_hold)
+    assert split_calls() == [], "deadline spent writing the hold: nothing was sent"
+    assert clock.monotonic.return_value == knowledge.NORMALIZE_SECONDS
 
 
 def test_totals_keep_known_cost_apart_from_unknown_and_read_old_records_as_unknown():
