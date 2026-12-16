@@ -127,6 +127,56 @@ def repo(tmp_path):
         yield repo
 
 
+def test_map_approval_is_scoped_atomic_and_replayable(repo, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    docs = [repo / name for name in ("README.md", "routing.md", "sessions.md", "metrics.md")]
+    for path, text in zip(docs, ("routing sessions metrics", "Route tables", "Session owner", "Measurement")):
+        path.write_text(text, encoding="utf8")
+    before = [p.read_bytes() for p in docs]
+    web = client()
+    route = "/api/specs/orphan-links"
+    pairs = web.get("/api/graph/orphan-links").json()["pairs"]
+    assert len(pairs) == 3
+    ids = [p["id"] for p in pairs[:2]]
+
+    def submit(selection):
+        return client().post(route, json={"ids": selection})
+
+    for selection in ([], ids * 2, ["../outside.md"], [*ids, "invalid"]):
+        assert submit(selection).status_code in (409, 422)
+    other = tmp_path / "other"
+    other.mkdir()
+    _adapter(other, PASS)
+    for doc in docs:
+        (other / doc.name).write_bytes(doc.read_bytes())
+    with patch.object(chat_channels, "repo_for", side_effect=lambda n: other if n == "other" else repo):
+        assert web.post(route, headers={"X-Project": "other"}, json={"ids": ids}).status_code == 409
+    _adapter(repo, None)
+    assert submit(ids).status_code == 409
+    _adapter(repo, PASS)
+    assert not list(specs.SPECS.glob("*/*.json"))
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(submit, (ids, ids[::-1])))
+    assert all(r.is_success for r in results), [r.text for r in results]
+    sid = results[0].json()["id"]
+    assert results[1].json()["id"] == sid
+    draft = specs.load(repo.name, sid)
+    assert draft["rev"] == 1 and draft["worktree"] is None and draft["state"] == "정리됨"
+    assert draft["source"]["focus"] == "map" and not draft.get("attachments") and not draft.get("original")
+    assert "session" not in draft["source"] and not KICKED
+    assert {p["id"] for p in draft["source"]["pairs"]} == set(ids)
+    assert {p["ref"] for p in draft["precedence"]} == {"README.md", *(p["target"] for p in pairs[:2])}
+    assert [p.read_bytes() for p in docs] == before
+    assert submit(ids).json()["id"] == sid and specs.load(repo.name, sid) == draft
+    extra = pairs[2]
+    (repo / extra["target"]).write_text("changed", encoding="utf8")
+    assert submit([extra["id"]]).status_code == 409
+    docs[0].write_text("routing sessions metrics [linked](" + extra["target"] + ")", encoding="utf8")
+    assert submit([extra["id"]]).status_code == 409
+    assert len(list(specs.SPECS.glob("*/*.json"))) == 1
+
+
 def spec_block(**extra) -> dict:
     return {"slug": "Fix Login!", "goal": "로그인 뒤 원래 페이지로 돌아간다", "out": ["세션 만료"],
             "done": ["돌아오는 테스트가 있다"], "grounds": {"pages": ["craft/x"], "files": ["a.txt:1", "nope.py"]},

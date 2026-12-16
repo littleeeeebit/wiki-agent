@@ -530,6 +530,13 @@ def mobile_install() -> FileResponse:
     return FileResponse(DIST / "mobile-install.html", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/graph/orphan-links")
+def orphan_candidates():
+    from . import orphan_links
+    repo = orphan_links.owner()
+    return {"repo": repo.name, "pairs": orphan_links.suggestions(repo)}
+
+
 @app.get("/api/graph")
 def wiki_graph(repo: str = "") -> dict:
     """The map of one repository, in two layers the screen toggles.

@@ -1,11 +1,11 @@
-# Workspace acceptance, revision 2
+# Workspace acceptance, revision 3
 
 The owner needs to find the next decision across repositories, act on it and return to active work with drafts and sessions intact.
 
 ## Ownership before wiring
 
 - Capture the window project for Map and the empty Agent slot. Send its X-Project ticket on preview and approval. A draft uses that slot for the first turn. A started task owns its work model independently.
-- Key task controls and reading preferences by owning repository, task ID and birth. A cross-project task retains its owner. Stop also requires the eligible live turn identity. Review setup adds the canonical PR number and head. Refresh replaces the same card. Only an explicit action may request Review Loop.
+- Key task controls and reading preferences by owning repository, task ID and birth. A cross-project task retains its owner. Stop also requires the eligible live turn identity. Review setup adds the canonical PR number and head. Refresh replaces the same card. Only an explicit action may request Review Loop. Compare the displayed setup identity under the task and settings locks before queuing. Persist the validated reviewer only for the requested round. A conflict requires a fresh setup and another click. Research keeps its existing recovery precedence.
 - Invalidate the request generation on replacement, navigation, refresh or unmount. Check owner and generation before applying success, failure or cleanup. Disable duplicate submissions in flight. Show errors and require confirmed saved values before review.
 - Keep preview, selection and reasons in memory. Approval rechecks the entire selection and stores only the approved pairs and approval identity in the ordinary draft source. Serialize lookup and creation under the specification file lock. Starting remains separate. Never write documents from Map.
 - Save editable reviewer and research choices only for the task repository. Fixed assignments win. Keep drafts, reading position and pane state in the mounted workspace. Preserve native phone orientation and existing update installation authority.
