@@ -75,6 +75,7 @@ async def lifespan(application: FastAPI):
             errorlog.record("antigravity-acl-recovery", RuntimeError(failure))
         onboarding.desktop_migrate.resume_import(onboarding.DATA)
         runtime.stopping.clear()
+        work.feed.done = False
         # Only the checkout's owner rebuilds its screen: a second launch, refused
         # above, must not write into the running server's `web/dist`.
         if getattr(application.state, "rebuild_screen", False):
@@ -123,6 +124,10 @@ def going_down() -> None:
 
     with oneshot._lock:
         runtime.stopping.set()
+    # Idle workspace subscriptions can otherwise outwait the desktop host's shutdown deadline.
+    with work.feed.wake:
+        work.feed.done = True
+        work.feed.wake.notify_all()
 
 
 def close_turns() -> None:

@@ -109,12 +109,86 @@ def workspace(repo, starts, maintenance=False):
     return site
 
 
+def check_review_refresh(page, url, case):
+    """Only the displayed task's current, confirmed setup can authorize a start."""
+    tasks = [dict(repo="remote", id=name, born=n, worktree=name, state="머지 가능",
+                  pr=dict(number=n, head="a"*40), rounds=[], goal=name, history=[])
+             for n, name in enumerate(("editable", "locked"), 1)]
+    loops = [dict(t, pr=t["pr"]["number"], round=1, waiting=False) for t in tasks]
+    starts, saves = [], []
+    page.route("**/api/loops", lambda r: r.fulfill(json=dict(loops=loops, turns=[])))
+    page.route("**/api/specs", lambda r: r.fulfill(json=dict(project="remote", specs=tasks))
+               if r.request.headers.get("x-project") == "remote" else r.continue_())
+
+    def settings(route):
+        if route.request.method == "GET":
+            return route.continue_()
+        saves.append(route.request.post_data_json["repo"])
+        route.fulfill(status=503, json={"detail": "Selection unavailable"})
+
+    def setup(route):
+        assert route.request.headers["x-project"] == "remote"
+        task = next(t for t in tasks if t["id"] == route.request.url.split("/")[-3])
+        pr = task["pr"]
+        choice = dict(model="claude:default", effort="", locked=task["id"] == "locked")
+        route.fulfill(json=dict(repo="remote", born=task["born"], pr=pr["number"], head=pr["head"],
+                                identity=task["id"] + pr["head"], reviewer=choice, research=choice))
+
+    def start(route):
+        starts.append((route.request.headers["x-project"], route.request.post_data_json))
+        route.fulfill(status=409, json={"detail": "Changed selection"})
+
+    page.route("**/api/loop/settings", settings)
+    page.route("**/api/specs/*/review/setup", setup)
+    page.route("**/api/specs/*/review", start)
+    page.goto(url, wait_until="domcontentloaded", timeout=20000)
+    page.locator('summary[title="remote"]').click()
+    page.locator(".task-row").filter(has_text="editable").click()
+    card = page.locator(".review-setup")
+    button = card.get_by_text("리뷰 시작", exact=True)
+    expect(button).to_be_enabled()
+    current = tasks[0]
+    if case in ("failed-save", "locked-sibling"):
+        card.get_by_role("combobox").first.click()
+        page.get_by_role("option", name="Opus", exact=True).click()
+        expect(card).to_contain_text("Selection unavailable")
+        expect(button).to_be_disabled()
+        assert saves == ["remote"]
+    else:
+        current["pr"]["head"] = "b"*40  # The summary for the sidebar stays identical.
+    if case == "locked-sibling":
+        current = tasks[1]
+        page.locator(".task-row").filter(has_text="locked").click()
+        expect(card).to_contain_text("지정됨")
+        expect(card.get_by_role("combobox")).to_have_count(0)
+    elif case == "conflict":
+        with page.expect_response("**/api/specs/editable/review/setup"):
+            button.click()
+    else:
+        with page.expect_response("**/api/specs/editable/review/setup"):
+            card.get_by_text("새로고침", exact=True).click()
+    expect(button).to_be_enabled()
+    expect(card).not_to_contain_text("Selection unavailable")
+    assert len(starts) == int(case == "conflict")
+    with page.expect_response("**/api/specs/*/review"):
+        button.click()
+    assert len(starts) == 1 + int(case == "conflict")
+    assert starts[-1] == ("remote", {"expected_setup": current["id"] + current["pr"]["head"]})
+
+
 def check(url, maintenance, starts):
     errors = []
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
+        print("Chromium", browser.version, url, maintenance)
         page = page_of(browser, errors, viewport={"width": 1440, "height": 900})
         page.set_default_timeout(6000)
+        for case in ("failed-save", "locked-sibling", "head-refresh", "conflict"):
+            other = page_of(browser, errors, viewport={"width": 1440, "height": 900})
+            other.set_default_timeout(6000)
+            check_review_refresh(other, url, case)
+            other.close()
+            print("Passed check_review_refresh", case)
         page.goto(url)
         try:
             page.locator(".task-row").first.click()
@@ -171,7 +245,8 @@ def check(url, maintenance, starts):
             expect(transcript).to_contain_text("fixture-task")
             expect(transcript.get_by_text("명세 수정", exact=True)).to_have_css("font-size", "14px")
             feature(page, "지도")
-            page.get_by_text("고아 문서 연결", exact=True).click()
+            with page.expect_response("**/api/graph/orphan-links") as preview:
+                page.get_by_text("고아 문서 연결", exact=True).click()
             all_links = page.get_by_label("전체 선택")
             expect(all_links).to_be_visible()
             for width in (390, 1440):
@@ -186,7 +261,11 @@ def check(url, maintenance, starts):
             page.get_by_role("dialog").get_by_role("checkbox").last.uncheck()
             page.get_by_text("선택 미리보기 · 2").click()
             page.screenshot(path="artifacts/map-preview.png")
-            page.get_by_text("승인하고 명세 만들기 · 2").click()
+            with page.expect_response("**/api/specs/orphan-links") as approval:
+                page.get_by_text("승인하고 명세 만들기 · 2").click()
+            for response in (preview.value, approval.value):
+                print(response.request.method, response.url, response.status)
+                assert response.status == 200
             expect(page.locator(".task-row")).to_have_count(2, timeout=15000)
             drafts = specs.listing("fixture")
             assert len(drafts) == 1 and not drafts[0].get("worktree")

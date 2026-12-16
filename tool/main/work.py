@@ -769,7 +769,7 @@ class Run:
 class Feed:
     """What the server changes on its own — a spec's state, a turn it
     started — as one buffer every screen tails. Shaped like a `Run`, so
-    `tail` serves it; it never finishes.
+    `tail` serves it until server shutdown.
 
     ponytail: every event is kept for the server's life, a few hundred a day.
     Drop the oldest and let a screen that asks from before them reread the

@@ -107,7 +107,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const [loopRows, setLoopRows] = useState<LoopRow[]>([])
   const [turnsElsewhere, setTurnsElsewhere] = useState<api.TurnRow[]>([])
   const [loopSettings, setLoopSettings] = useState<LoopSettings | null>(null)
-  const [modelSaves, setModelSaves] = useState<Record<string, string | null>>({})
+  const [modelSaves, setModelSaves] = useState<ReadonlySet<string>>(new Set())
   const settingsRead = useRef(0)
   const saving = useRef(new Set<string>())
   const readSettings = useCallback(() => {
@@ -120,16 +120,16 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
     const repo = settings.repo!
     if (saving.current.has(repo)) return
     saving.current.add(repo)
-    setModelSaves((prev) => ({ ...prev, [repo]: null }))
+    setModelSaves(new Set(saving.current))
     const request = ++settingsRead.current
     try {
       const saved = await api.setLoopSettings(settings)
       if (request === settingsRead.current && saving.current.size === 1) setLoopSettings(saved)
       else readSettings()
-      setModelSaves((prev) => ({ ...prev, [repo]: '' }))
-    } catch (err) {
-      setModelSaves((prev) => ({ ...prev, [repo]: String(err instanceof Error ? err.message : err) }))
-    } finally { saving.current.delete(repo) }
+    } finally {
+      saving.current.delete(repo)
+      setModelSaves(new Set(saving.current))
+    }
   }
   useEffect(() => {
     const sync = (event?: StorageEvent) => {
@@ -643,6 +643,14 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
     ? { path: other.path, name: other.name, branch: '', dirty: false, merged: false, live: true, busy: false }
     : undefined)
   const remoteKey = other?.spec && choiceOf(other.spec)
+  const [remoteRefresh, setRemoteRefresh] = useState(0)
+  function reviewChanged() {
+    readSpecs()
+    readLoops()
+    readPrs()
+    // A new PR head need not change any of the fields in the other project's rail row.
+    if (remoteKey) setRemoteRefresh(n => n + 1)
+  }
   useEffect(() => {
     const target = other?.spec
     if (!target) return
@@ -651,7 +659,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
       if (current) setExternal(result.specs.find(s => choiceOf(s) === remoteKey))
     }).catch(e => { if (current) { setExternal(undefined); setFault(String(e)) } })
     return () => { current = false }
-  }, [remoteKey, other?.round, other?.pr, other?.line])
+  }, [remoteKey, other?.round, other?.pr, other?.line, remoteRefresh])
   const spec = task?.spec ?? (external && choiceOf(external) === remoteKey ? external : null)
   const eligibleTurn = lastTurn?.turn && !foreign && !turnsElsewhere.some(t => t.path === path &&
     (t.turn !== lastTurn.turn || (owning && (!t.spec || choiceOf(t.spec) !== choiceOf(owning)))))
@@ -909,8 +917,8 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
                 reading={reading}
                 draftKey={'agent:' + conversation}
                 setup={spec?.pr && <SetupCard key={choiceOf(spec) + spec.pr.number + spec.pr.head}
-                  spec={spec} options={options} settings={loopSettings} onSettings={saveModels} modelSave={modelSaves[spec.repo]}
-                  onChanged={() => { readSpecs(); readLoops(); readPrs() }} />}
+                  spec={spec} options={options} settings={loopSettings} onSettings={saveModels} modelSaving={modelSaves.has(spec.repo)}
+                  onChanged={reviewChanged} />}
                 on={on}
                 progressOn={full}
                 onChoice={setChoice}
@@ -933,11 +941,9 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
             {tab === 'review' && (
               <Review key={spec ? choiceOf(spec) : ''} spec={spec} repo={owning?.repo ?? ''} on={on} progressOn={full} options={options}
                 choice={valid(spec?.cell?.model ? choices[choiceOf(spec)] : choice)}
-                settings={loopSettings} modelSave={modelSaves[owning?.repo ?? '']} onSettings={saveModels}
+                settings={loopSettings} modelSaving={modelSaves.has(owning?.repo ?? '')}
                 onPeek={showPeek} onChanged={() => {
-                readSpecs()
-                readPrs()
-                readLoops()
+                reviewChanged()
                 refresh()
               }} />
             )}

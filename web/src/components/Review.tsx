@@ -17,7 +17,7 @@ import { GateOr } from '@/components/TaskRail'
  *  stopped, and the buttons that act on it. Which spec and PR it is, the
  *  pane's header says. */
 type Props = { spec: Spec | null; onChanged: () => void; on: boolean; progressOn?: boolean; options: Options | null;
-  settings: LoopSettings | null; modelSave?: string | null; onSettings: (s: LoopSettings) => Promise<void>; onPeek: api.OpenCitation
+  settings: LoopSettings | null; modelSaving: boolean; onPeek: api.OpenCitation
   /** The work model the agent pane has chosen for a worker resume. */
   choice?: Choice
   /** The selected task's repository, another project's included: the reviewer is picked for it alone. */
@@ -51,14 +51,17 @@ export function Review(props: Props) {
   return <section aria-label="리뷰 세션" className="h-full min-h-0"><ReviewBody {...props} /></section>
 }
 
-export function SetupCard({ spec, settings, onSettings, options, modelSave, onChanged }:
-  Pick<Props, 'settings' | 'onSettings' | 'options' | 'modelSave' | 'onChanged'> & { spec: Spec }) {
+export function SetupCard({ spec, settings, onSettings, options, modelSaving, onChanged }:
+  Pick<Props, 'settings' | 'options' | 'modelSaving' | 'onChanged'> & {
+    spec: Spec; onSettings: (s: LoopSettings) => Promise<void>
+  }) {
   const [data, setData] = useState<api.ReviewSetup>()
   const [error, setError] = useState('')
+  const [saveError, setSaveError] = useState('')
   const [pending, setPending] = useState(false)
   const generation = useRef(0)
-  const starting = useRef(0)
-  useEffect(() => () => { starting.current++ }, [])
+  const action = useRef(0)
+  useEffect(() => () => { action.current++ }, [])
   const { id, repo, born, pr } = spec
   const number = pr?.number, head = pr?.head
   const load = useCallback(async () => {
@@ -75,32 +78,35 @@ export function SetupCard({ spec, settings, onSettings, options, modelSave, onCh
     }
   }, [id, repo, born, number, head])
   useEffect(() => {
-    if (modelSave !== null) void load()
+    if (!modelSaving) void load()
     return () => { generation.current++ }
-  }, [load, modelSave, settings])
-  const waiting = pending || modelSave === null || !settings || !options
+  }, [load, modelSaving, settings])
+  const waiting = pending || modelSaving || !settings || !options
   const eligible = spec.state.startsWith('PR #') || spec.state === '머지 가능'
   async function start() {
-    if (!data?.identity || waiting || modelSave || data.reviewer.error || data.research.error) return
-    const request = ++starting.current
+    if (!data?.identity || waiting || saveError || data.reviewer.error || data.research.error) return
+    const request = ++action.current
     setPending(true)
     setError('')
     try {
       await api.reviewSpec(id, repo, data.identity)
-      if (request === starting.current) { setData(undefined); onChanged() }
+      if (request === action.current) { setData(undefined); onChanged() }
     } catch (e) {
-      if (request === starting.current) {
+      if (request === action.current) {
         setError(String(e))
         onChanged()
         void load()
       }
-    } finally { if (request === starting.current) setPending(false) }
+    } finally { if (request === action.current) setPending(false) }
   }
   function save(key: 'reviewer' | 'research', choice: Choice) {
     if (!settings || !data || waiting) return
     setError('')
+    setSaveError('')
+    const request = ++action.current
     void onSettings({ ...settings, repo, ...(key === 'research' ? { research_model: choice }
       : { review_model: choice.model, review_effort: data.reviewer.effort_locked ? data.reviewer.effort : choice.effort }) })
+      .catch(e => { if (request === action.current) setSaveError(e instanceof Error ? e.message : String(e)) })
   }
   return <section className="review-setup" aria-label="리뷰 설정">
     <strong>PR #{pr?.number} · 리뷰 설정</strong>
@@ -114,14 +120,19 @@ export function SetupCard({ spec, settings, onSettings, options, modelSave, onCh
         {selected.error && <p role="alert">{selected.error}</p>}
       </div>
     })}
-    {(modelSave || error) && <p role="alert">{modelSave || error}</p>}
-    {modelSave === null ? '저장 중…' : <Btn disabled={pending} onClick={() => { setError(''); void load() }}>새로고침</Btn>}
-    {eligible && <Btn disabled={waiting || !!modelSave || !data?.identity || !!data.reviewer.error || !!data.research.error}
+    {(saveError || error) && <p role="alert">{saveError || error}</p>}
+    {modelSaving ? '저장 중…' : <Btn disabled={pending} onClick={() => {
+      setSaveError('')
+      setError('')
+      onChanged()
+      void load()
+    }}>새로고침</Btn>}
+    {eligible && <Btn disabled={waiting || !!saveError || !data?.identity || !!data.reviewer.error || !!data.research.error}
       onClick={start}>{pending ? '시작 중…' : '리뷰 시작'}</Btn>}
   </section>
 }
 
-function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, modelSave }: Props) {
+function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, modelSaving }: Props) {
   const [research, setResearch] = useState<Choice>()
   const [working, setWorking] = useState('')
   const [fault, setFault] = useState('')
@@ -173,7 +184,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
   const needsRuling = recovering?.phase === 'exhausted'
   const canSwitch = recovering && !needsRuling && recovering.active?.status !== 'researched'
   const project = settings?.research_models?.[spec.repo]
-  const waitingForProject = modelSave === null && canSwitch && !(research ?? spec.research_model)?.model
+  const waitingForProject = modelSaving && canSwitch && !(research ?? spec.research_model)?.model
   const suggested = recovering?.active?.researcher && ['quota', 'host', 'web_unavailable'].includes(recovering.phase)
     ? alternative(options, recovering.active.researcher.model) : undefined
   const cloud = spec.implementation_environment === 'claude-cloud'
