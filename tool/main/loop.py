@@ -12,6 +12,8 @@ import tempfile
 import contextlib
 import threading
 import time
+from contextlib import nullcontext
+from hashlib import sha256
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -410,6 +412,32 @@ def folder(repo: str, pr: int) -> Path:
     return REVIEW / repo / str(pr)
 
 
+def reviewer_choice(spec, config, *, strict=False):
+    named = spec.get("reviewer") or {}
+    own = config["review_models"].get(spec["repo"])
+    own = own if isinstance(own, dict) and isinstance(own.get("model"), str) and isinstance(own.get("effort"), str) else {}
+    # Model and effort from one place: the spec's pinned reviewer, else the repository's, else the default; a saved
+    # default effort (``) stands. Outside the lock: listing Codex's models starts Codex.
+    if named.get("model"):
+        model, effort = review_model(named["model"]), named.get("effort") or ""
+    else:
+        model = review_model(own["model"]) if own else review_model()
+        effort = named.get("effort") or (own["effort"] if own else "" if model.startswith("agy:") else config["review_effort"])
+        try:   # a plan's effort-only reviewer too: checked against the repository's model it runs on
+            offered = channels.efforts_of(model) if own else None
+        except Exception:   # an unanswered list never stops a round: the pair checked when saved runs, a plan's effort not
+            if strict:
+                raise
+            offered, effort = None, own["effort"]
+        if offered == set():   # a listed catalogue without it: the model is gone, and no review runs on it
+            raise RuntimeError(f"저장소 리뷰 모델 {model} 이 모델 목록에 없다 — 리뷰 탭에서 다시 골라라")
+        if offered is not None and effort not in offered:
+            if strict:
+                return model, effort
+            effort = ""   # the model does not take that effort: its default runs, and the review tab says so
+    return model, effort
+
+
 def cell(spec: dict, path: Path) -> ChatSession:
     """Reuse the PR's independent review session across rounds and restarts.
 
@@ -423,24 +451,11 @@ def cell(spec: dict, path: Path) -> ChatSession:
     key = (spec["repo"], spec["pr"]["number"])
     verify_dir = folder(*key) / "verification" / spec["pr"]["head"] if verification.cloud(spec) else None
     tools_profile = CLOUD_PROFILE if verify_dir is not None else READ_PROFILE
-    named = spec.get("reviewer") or {}
-    own = settings()["review_models"].get(spec["repo"])
-    own = own if isinstance(own, dict) and isinstance(own.get("model"), str) and isinstance(own.get("effort"), str) else {}
-    # Model and effort from one place: the spec's pinned reviewer, else the repository's, else the default; a saved
-    # default effort (``) stands. Outside the lock: listing Codex's models starts Codex.
-    if named.get("model"):
-        model, effort = review_model(named["model"]), named.get("effort") or ""
+    request = spec.get("requested_reviewer")
+    if request and spec.get("review_again") and request["born"] == born(spec) and request["pr"] == key[1]:
+        model, effort = request["model"], request["effort"]
     else:
-        model = review_model(own["model"]) if own else review_model()
-        effort = named.get("effort") or (own["effort"] if own else "" if model.startswith("agy:") else settings()["review_effort"])
-        try:   # a plan's effort-only reviewer too: checked against the repository's model it runs on
-            offered = channels.efforts_of(model) if own else None
-        except Exception:   # an unanswered list never stops a round: the pair checked when saved runs, a plan's effort not
-            offered, effort = None, own["effort"]
-        if offered == set():   # a listed catalogue without it: the model is gone, and no review runs on it
-            raise RuntimeError(f"저장소 리뷰 모델 {model} 이 모델 목록에 없다 — 리뷰 탭에서 다시 골라라")
-        if offered is not None and effort not in offered:
-            effort = ""   # the model does not take that effort: its default runs, and the review tab says so
+        model, effort = reviewer_choice(spec, settings())
     repo = channels.repo_for(spec["repo"]) if verify_dir is not None else None
     local = verification.local(repo) if repo is not None else {}
     env = {"WIKI_VERIFICATION_HEAD": spec["pr"]["head"],
@@ -601,7 +616,7 @@ _seats = threading.Condition()
 _seated = 0
 
 
-def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None) -> None:
+def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None, setup=None) -> None:
     """Put the spec in `리뷰 대기` and start its loop, unless one runs or it is an unfinished oneshot run's,
     whose review is its own. A loop that was stopped is waited for first, so two never drive one spec.
     `of` is the task the caller read: one made again under its ID since gets no loop from it (410)."""
@@ -611,6 +626,8 @@ def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None
     key = (repo, sid)
     with _lock:
         old = _loops.get(key)
+    if setup and old and old.thread and old.thread.is_alive():
+        raise HTTPException(409, "앞 리뷰가 끝난 뒤 다시 시도하세요")
     if (old is not None and not old.halt.is_set()
             and (old.thread is None or old.thread.ident is None or old.thread.is_alive())):
         spec = specs.load(repo, sid)
@@ -628,7 +645,7 @@ def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None
         old.thread.join(30)
         if old.thread.is_alive():
             raise HTTPException(409, "앞 루프가 아직 멈추는 중이다. 잠시 뒤에 다시")
-    with specs._files:
+    with (_lock if setup else nullcontext()), specs._files:
         spec = specs.load(repo, sid)
         if spec is None:
             raise HTTPException(404, "그런 명세가 없다")
@@ -649,7 +666,10 @@ def kick(repo: str, sid: str, *, automatic: bool = False, of: dict | None = None
                 spec["state"] == "멈춤" and ((spec.get("stopped") or {}).get("reason") == Why.RESTART.value
                     or ci_due(spec)))):
             return  # A user stop or blocker may have won since recovery/poll read it.
-        if spec["state"] != "리뷰 대기" or spec.get("stopped"):
+        if setup:
+            with settings_file._saving:
+                authorize_setup(spec, setup)
+        elif spec["state"] != "리뷰 대기" or spec.get("stopped"):
             if not automatic:
                 spec.pop("ci_retries", None)
             # A fault is the work stage's; in the loop it only misleads.
@@ -1885,7 +1905,7 @@ def stepped(loop: Loop) -> bool:
         from . import recovery
 
         outcomes = recovery.observed(spec, record)   # a researched fix's result is the next counted round
-        spec = change(loop, rounds=[*kept_rounds(spec), record], deferred=deferred, review_again=False,
+        spec = change(loop, rounds=[*kept_rounds(spec), record], deferred=deferred, review_again=False, requested_reviewer=None,
                       **({"recovery": outcomes} if outcomes else {}))
     if spec is None:
         return False
@@ -2932,11 +2952,7 @@ def resume(sid: str, body: Resume) -> dict:
     return proceed(repo, spec, body.note.strip(), body.limits, body.cell, body.research_model)
 
 
-@router.post("/api/specs/{sid}/review")
-def review_again(sid: str) -> dict:
-    """Explicitly request another independent round, including a remote PR head."""
-
-    repo, spec = mine(sid)
+def eligible_review(spec):
     if LOOPING.fullmatch(spec["state"]):
         raise HTTPException(409, "리뷰가 이미 돌고 있다")
     if not spec.get("pr") or spec["state"] != "머지 가능" and not spec["state"].startswith("PR #"):
@@ -2945,7 +2961,91 @@ def review_again(sid: str) -> dict:
         raise HTTPException(409, why)
     if spec.get("plan_commit") == "asked":
         raise HTTPException(409, "계획 행 커밋이 아직이다")
-    rereview(repo.name, spec)
+
+
+def research_basis(spec, config, locked=False):
+    from . import recovery
+    active = next((s["active"] for s in (spec.get("recovery") or {}).values()
+                   if s.get("active") and s.get("phase") in ("required", "researching")), {})
+    return recovery.research_choice(spec, active, config, locked=locked)
+
+
+def setup_inputs(spec, config, research):
+    own = config["review_models"].get(spec["repo"])
+    defaults = [config["review_model"], config["review_effort"]]
+    named = spec.get("reviewer") or {}
+    return [spec["repo"], spec["id"], born(spec), spec["pr"]["number"], spec["pr"].get("head"),
+            named, None if named.get("model") else own or defaults, research]
+
+
+def selection(model, effort, source, locked, error=""):
+    try:
+        if not error:
+            query.requested(model, effort)
+    except HTTPException as exc:
+        error = str(exc.detail)
+    return dict(model=model, effort=effort, source=source, locked=locked, error=error)
+
+
+def resolved_setup(spec):
+    if not spec.get("pr"):
+        raise HTTPException(409, "PR 연결을 확인하세요")
+    config = settings()
+    named = spec.get("reviewer") or {}
+    own = config["review_models"].get(spec["repo"]) or {}
+    source = "task" if named.get("model") else "project" if own else "default"
+    error = ""
+    try:
+        model, effort = reviewer_choice(spec, config, strict=True)
+    except Exception as exc:
+        model = named.get("model") or own.get("model") or config["review_model"]
+        effort = named.get("effort") or own.get("effort", config["review_effort"])
+        error = str(exc) or "모델 목록 확인 실패"
+    reviewer = selection(model, effort, source, bool(named.get("model")), error)
+    reviewer["effort_locked"] = bool(named.get("model") or named.get("effort"))
+    chosen, origin = research_basis(spec, config)
+    research = selection(chosen.get("model") or "", chosen.get("effort") or "", origin, origin == "task")
+    basis = setup_inputs(spec, config, (chosen, origin))
+    identity = sha256(json.dumps([basis, reviewer, research], sort_keys=True).encode()).hexdigest()
+    return dict(identity=identity, reviewer=reviewer, research=research, repo=spec["repo"], born=born(spec),
+                pr=spec["pr"]["number"], head=spec["pr"].get("head")), basis
+
+
+@router.get("/api/specs/{sid}/review/setup")
+def review_setup(sid: str):
+    return resolved_setup(mine(sid)[1])[0]
+
+
+def authorize_setup(spec, setup):
+    # Compare only local inputs under the locks. Catalogue validation precedes the transition.
+    shown, basis = setup
+    eligible_review(spec)
+    config = settings()
+    if setup_inputs(spec, config, research_basis(spec, config, locked=True)) != basis:
+        raise HTTPException(409, "리뷰 설정이 바뀌었습니다. 새로고침하세요")
+    extra = spec.get("extra", 0) + (MORE if len(counted(spec)) >= cap(spec) else 0)
+    spec.pop("ci_retries", None)
+    binding = {**shown["reviewer"], "born": born(spec), "pr": shown["pr"]}
+    specs.save(specs.moved(spec, "리뷰 대기", stopped=None, fault=None, review_again=True,
+                           extra=extra, requested_reviewer=binding))
+
+
+class ReviewRequest(BaseModel, extra="forbid"):
+    expected_setup: str
+
+
+@router.post("/api/specs/{sid}/review")
+def review_again(sid: str, body: ReviewRequest | None = None) -> dict:
+    repo, spec = mine(sid)
+    eligible_review(spec)
+    if body is None:
+        rereview(repo.name, spec)
+    else:
+        setup = resolved_setup(spec)
+        shown = setup[0]
+        if shown["identity"] != body.expected_setup or shown["reviewer"]["error"] or shown["research"]["error"]:
+            raise HTTPException(409, "리뷰 모델과 설정을 다시 확인하세요")
+        kick(repo.name, sid, of=spec, setup=setup)
     return specs.view(repo, specs.load(repo.name, sid))
 
 

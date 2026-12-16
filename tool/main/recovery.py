@@ -363,6 +363,28 @@ def charge(lp, key: str, s: dict, **spent) -> None:
     _save(lp.repo, lp.sid, {key: s})
 
 
+def research_choice(spec, active, settings, *, locked=False):
+    if chosen := spec.get("research_model"):
+        source = "task"
+    elif chosen := settings["research_models"].get(spec["repo"]):
+        source = "project"
+    elif chosen := handoff.author_of(spec):
+        source = "spec_author"
+    elif chosen := ((spec.get("planning") or {}).get("roles") or {}).get("planner"):
+        source = "planner"
+    elif active.get("researcher_source") not in ("task", "project") and (chosen := active.get("researcher")):
+        source = active.get("researcher_source", "active")
+    else:
+        if locked:
+            from . import channels, query
+            focus = (spec.get("source") or {}).get("focus")
+            key = (spec["repo"], focus if focus in channels.BY_ID else "next")
+            if key not in query._config:
+                raise HTTPException(409, "모델 설정이 바뀌었습니다. 새로고침하세요")
+        chosen, source = handoff.configured(spec), "project_settings"
+    return chosen, source
+
+
 def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
     """The bounded research turn of the active cycle, then its page written
     and committed. `False` after stopping with the reason."""
@@ -374,18 +396,7 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
                     calls=max(0, limits["calls"] - spent["calls"]), candidates=0,
                     tokens=max(0, limits["tokens"] - spent["tokens"]), cancel=lp.halt)
     active = s["active"]
-    if chosen := spec.get("research_model"):
-        source = "task"
-    elif chosen := loop.settings()["research_models"].get(spec["repo"]):
-        source = "project"
-    elif chosen := handoff.author_of(spec):
-        source = "spec_author"
-    elif chosen := ((spec.get("planning") or {}).get("roles") or {}).get("planner"):
-        source = "planner"
-    elif active.get("researcher_source") not in ("task", "project") and (chosen := active.get("researcher")):
-        source = active["researcher_source"]
-    else:
-        chosen, source = handoff.configured(spec), "project_settings"
+    chosen, source = research_choice(spec, active, loop.settings())
     if not (chosen.get("model") or "").strip():
         halt(lp, {key: s}, "host", "기본 재조사 모델을 찾지 못했습니다. 재조사 모델을 선택한 뒤 계속하세요.")
         return False

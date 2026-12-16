@@ -1114,6 +1114,60 @@ def test_a_round_from_before_profiles_still_reads_and_carries_no_identity(world)
     assert spec["rounds"][1]["profile"] == "code"
 
 
+def test_guarded_setup_rechecks_settings_and_binds_one_round(world, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(loop, "review_model", lambda chosen=None: chosen or "opus")
+    monkeypatch.setattr(chat_channels, "codex_models", lambda: [])
+    started = []
+    monkeypatch.setattr(loop, "drive", lambda lp: started.append(lp.sid))
+    spec = pr_spec(world, "guarded", 7, author={"model": "opus", "effort": "medium"})
+    url = "/api/specs/guarded/review"
+    web = client()
+
+    def setup():
+        answer = web.get(url + "/setup")
+        assert answer.is_success, answer.text
+        return answer.json()
+
+    def start(shown):
+        return client().post(url, json={"expected_setup": shown["identity"]})
+
+    def save(**fields):
+        response = client().post("/api/loop/settings", json={"rounds": 4, "concurrent": 1, "repo": "proj", **fields})
+        assert response.is_success, response.text
+
+    first = setup()
+    assert first["research"]["source"] == "spec_author" and not Reviewer.made
+    for change in (dict(review_model="sonnet"), dict(review_model="sonnet", review_effort="low"),
+                   dict(research_model={"model": "sonnet", "effort": "high"})):
+        old = setup()
+        save(**change)
+        assert start(old).status_code == 409 and specs.load("proj", "guarded") == spec
+    for change in (dict(pr={**spec["pr"], "head": "other"}), dict(pr={**spec["pr"], "number": 8}),
+                   dict(reviewer={"model": "codex:missing", "effort": ""})):
+        old = setup()
+        specs.update("proj", "guarded", **change)
+        assert start(old).status_code == 409
+    missing = setup()
+    assert missing["reviewer"]["locked"] and missing["reviewer"]["error"] and start(missing).status_code == 409
+    specs.update("proj", "guarded", reviewer={"effort": "high"})
+    shown = setup()
+    assert shown["reviewer"]["effort_locked"] and shown["reviewer"]["effort"] == "high"
+    save(repo="elsewhere", review_model="opus")
+    assert not started
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(start, [shown, shown]))
+    assert sorted(r.status_code for r in responses) == [200, 409], [r.text for r in responses]
+    loop._loops["proj", "guarded"].thread.join(5)
+    assert started == ["guarded"]
+    save(review_model="opus")
+    queued = specs.load("proj", "guarded")
+    assert queued["state"] == "리뷰 대기" and not queued.get("research_model")
+    assert loop.cell(queued, Path(queued["worktree"])).model == "sonnet"
+    assert loop.cell({**queued, "review_again": False}, Path(queued["worktree"])).model == "opus"
+
+
 def test_the_reviewer_is_its_own_read_only_session_and_a_setting_applies_next_round(world):
     pr_spec(world, "fix-w", 7)
     finding, current = "[P1] a.txt:1 — 틀렸다", ["codex:first"]
