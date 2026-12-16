@@ -78,6 +78,7 @@
   "overall-architecture/workflows/review/merge",
   "overall-architecture/workflows/review/recovery",
   "overall-architecture/workflows/review/round",
+  "overall-architecture/workflows/review/ui-adoption",
   "overall-architecture/workflows/specification",
   "overall-architecture/workflows/verification",
   "request-lifecycle",

@@ -35,13 +35,13 @@
       "cc": 23
     },
     "tool/agent/antigravity.py::Policy.execute": {
-      "cc": 51
+      "cc": 38
     },
     "tool/agent/antigravity.py::Policy.listen.Handler.do_POST": {
       "cc": 23
     },
     "tool/agent/antigravity.py::read_response": {
-      "cc": 22
+      "cc": 21
     },
     "tool/agent/antigravity_acp.py::Session.prompt": {
       "cc": 34
@@ -77,11 +77,8 @@
       "cc": 37,
       "nesting": 6
     },
-    "tool/agent/chat_antigravity.py::AntigravitySession._agy_boundary": {
-      "cc": 21
-    },
     "tool/agent/chat_antigravity.py::AntigravitySession._say_agy": {
-      "cc": 27
+      "cc": 23
     },
     "tool/agent/chat_antigravity.py::AntigravitySession._say_agy.drain_agy": {
       "cc": 41
@@ -112,9 +109,6 @@
     },
     "tool/agent/read_tools.py::_read": {
       "cc": 42
-    },
-    "tool/agent/read_tools.py::call": {
-      "cc": 32
     },
     "tool/apply.py::configure": {
       "cc": 25
@@ -528,7 +522,7 @@
       "nesting": 6
     },
     "tool/main/loop.py::instruction": {
-      "cc": 32
+      "cc": 31
     },
     "tool/main/loop.py::kick": {
       "cc": 39
@@ -996,7 +990,7 @@
       "cc": 45
     },
     "tool/main/review_contract.py::select": {
-      "cc": 99
+      "cc": 98
     },
     "tool/main/review_contract.py::shadow": {
       "cc": 31
@@ -1054,9 +1048,6 @@
     },
     "tool/main/ui_compose.py::_render": {
       "cc": 34
-    },
-    "tool/main/ui_concepts.py::concept_shape": {
-      "cc": 32
     },
     "tool/main/ui_consistency.py::audit": {
       "cc": 46
@@ -1121,9 +1112,6 @@
     },
     "tool/main/work.py::run_turn": {
       "cc": 42
-    },
-    "tool/main/work.py::session": {
-      "cc": 26
     },
     "tool/main/work.py::steps": {
       "cc": 21
@@ -2807,7 +2795,6 @@
     "tool/main/work.py::_clear -> tool/main/specs.py": 1,
     "tool/main/work.py::all_provider_usage -> tool/main/loop.py": 1,
     "tool/main/work.py::all_provider_usage -> tool/main/onboarding.py": 1,
-    "tool/main/work.py::all_provider_usage -> tool/main/query.py": 1,
     "tool/main/work.py::begin -> tool/main/specs.py": 1,
     "tool/main/work.py::changes -> tool/main/specs.py": 1,
     "tool/main/work.py::clear -> tool/main/loop.py": 1,
