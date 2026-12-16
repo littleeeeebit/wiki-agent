@@ -105,13 +105,13 @@ def test_map_status_in_viewport(screen, explicit_list):
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
-@pytest.mark.parametrize("action", ["폴더 찾기", "재개"])
+@pytest.mark.parametrize("action", ["프로젝트 추가", "재개"])
 def test_filled_action_hover(screen, theme, action):
     page, url = screen
     page.set_viewport_size({"width": 1920, "height": 1080})
     page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
     page.goto(url + ("#oneshot/spec:sample" if action == "재개" else ""))
-    if action == "폴더 찾기":
+    if action == "프로젝트 추가":
         page.locator(".rail-switch").get_by_text("기능").click()
         page.get_by_role("button", name="프로젝트 · 연결", exact=True).click()
     button = page.get_by_role("button", name=action, exact=True)
@@ -225,6 +225,8 @@ def test_task_project_refusal(screen, width):
     if width == 375:
         page.locator(".mobile-navigation").get_by_text("작업", exact=True).click()
     else:
+        page.locator(".rail-switch").get_by_text("기능").click()
+        page.locator(".destinations").get_by_text("다음 작업").click()
         page.get_by_role("tab", name="작업", exact=True).click()
     picker = page.get_by_role("combobox", name="프로젝트", exact=True)
     expect(picker).to_contain_text("fixture")

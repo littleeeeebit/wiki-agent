@@ -156,12 +156,12 @@ def main():
             expect(report.get_by_role("status")).to_have_text("진행 중 · 기준 커밋 게이트")
             assert [(s["mode"], s["roles"]) for s in surveys] == [("simplify", ROLES)], surveys
             # The conversation that refines its cards keeps the survey model: its toolbar locks at once.
-            page.get_by_role("button", name="질문하기", exact=True).click()
+            page.get_by_role("button", name="리팩터링에 질문하기", exact=True).click()
             page.locator(".conversation-pane .model-trigger").click()
             expect(page.locator(".compose-pop").get_by_role("combobox").first).to_be_disabled()
             page.keyboard.press("Escape")
             expect(page.get_by_role("button", name="리팩터링 시작", exact=True)).to_be_disabled()
-            page.get_by_role("button", name="질문 닫기", exact=True).click()
+            page.get_by_role("button", name="질문 입력창 접기", exact=True).click()
             run = runs[0]
             run.update(phase="pipelines", base="a" * 40, baseline=BASELINE, map=MAP, pipelines={"orders": PIPELINE},
                        models=[{"phase": "map", "requested": "opus", "reported": "claude-opus-5-5"}])

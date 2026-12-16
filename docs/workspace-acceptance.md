@@ -44,6 +44,30 @@ Long output previously competed with the draft and the model controls. The share
 
 Oneshot previously repeated entire instructions. It now shows three recent summaries with full records on demand. A re-review plan without changed items was mislabeled as an input request. A missing worktree also looked like a failed log read. Both states have distinct presentation now.
 
+## Owner inspection follow-up
+
+The owner asked for a wider reading area, modestly larger text and fewer
+competing controls. The follow-up used the four December 16 desktop captures.
+
+| Capture | Before | Check |
+| --- | --- | --- |
+| 163001 | Next Task appeared in the rail and a second picker | Only the rail selects desktop focus. At 1910px, both single-pane composers grow from 920px to 1440px and replies from 13.5px to 16px. |
+| 163331 | Settings headings touched the previous row | General groups share one spacing rule. Labels and controls align at 1040 × 760. |
+| 164320 | Workspace tabs appeared over project connections | From Task, open each secondary destination and check that only its content appears. Wiki and Retrospective keep separate drafts. |
+| 164434 | Two illustrated launch panels pushed repositories down | Add a project from the heading. Start a new run from Oneshot, where each app kind has a labeled icon. |
+
+The earlier preview supplied empty objects for architecture and screen diagnosis.
+The revised preview supplies a navigable ledger diagram and a new diagnosis.
+Invalid replies show a read error and retry. The diagnosis starts with the
+project, steps and model controls. Expand the named question input to ask for
+help and collapse it to return to the diagnosis.
+
+Replaying a Map approval exposed a stale card when two specifications
+occupied the same position in Next Task. The card now follows the block's
+specification ID. Opening the returned draft shows Start. Switching back
+to the task with a PR restores its own card. Leaving a source preview for
+Wiki also closes it and discards late results.
+
 ## Reproduction and limits
 
 - Build with `npm --prefix web run build`. Run `python web/tests/workspace_browser.py` for streaming, stale review, two approved links, history and populated Maintenance. Add `--preview` for two loopback URLs. The built frontend uses a temporary Map repository and synthetic work and PR data. Review returns a conflict. Other consequential operations are disabled.

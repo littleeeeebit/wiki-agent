@@ -66,7 +66,7 @@ def main():
         page.wait_for_function("document.querySelector('input[aria-label=\"Claude Code 사용\"]').checked")
         assert state["agents"] == ["codex", "claude"]
         assert page.get_by_label("Codex 사용").is_checked()
-        assert not page.get_by_role("button", name="폴더 찾기").count()
+        assert not page.get_by_role("button", name="프로젝트 추가").count()
         assert not page.locator('select').count()
         page.get_by_role("button", name="설치", exact=True).first.click()
         page.get_by_role("button", name="취소", exact=True).click()

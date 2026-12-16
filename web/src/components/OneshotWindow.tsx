@@ -355,8 +355,7 @@ function Start({ onStarted }: { onStarted: () => void }) {
     <div className="launch-page flex w-full flex-col gap-5">
       <div className="flex flex-col gap-1">
         <h1 tabIndex={-1} className="font-heading text-[22px] font-semibold outline-none">새 실행</h1>
-        <p className="text-pretty text-muted-foreground">만들고 싶은 것을 한두 문장으로 적으면, 18단계를 차례로 지나 풀 리퀘스트까지 간다.
-          처음의 확인과 환경 카드, 요구 대화, 세 번의 검토, 기능 보드에서만 결정을 기다린다.</p>
+        <p className="text-pretty text-muted-foreground">만들고 싶은 앱과 사용할 모델을 고르세요. 시작하면 요구사항을 함께 정합니다.</p>
       </div>
       <Fault text={fault} />
       <div className="rounded-xl border border-border bg-card p-6 max-[560px]:p-4"><Intake busy={busy} act={act} /></div>

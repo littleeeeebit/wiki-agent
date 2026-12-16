@@ -96,7 +96,9 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
     const read = () => api.get('/api/ui/runs', repo)
       .then((r) => api.json<{ repo: string; runs: Run[] }>(r, '화면 진단'))
       .then((next) => {
-        if (stale || next.repo !== repo) return   // an answer for the project this panel no longer shows
+        if (stale) return
+        if (next?.repo !== repo || !Array.isArray(next.runs))
+          throw new Error(`${repo}의 진단 기록을 확인하지 못했습니다.`)
         setRuns(next.runs); setFault('')
         const top = next.runs[0]
         if (top?.state === 'running' || MOVING.test(top?.reverting ?? top?.task ?? ''))
@@ -129,16 +131,16 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
   const open = latest && (latest.state === 'running' || latest.state === 'waiting')
   const starting = !latest || (fresh && !open)
   return <PictureRoot.Provider value={repo}><div className="mb-5 space-y-4">
-    {fault && <p role="alert" className="whitespace-pre-wrap break-words rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12.5px] text-destructive">{fault}</p>}
+    {fault && <div role="alert" className="flex flex-wrap items-center gap-3">
+      <span className="whitespace-pre-wrap break-words text-destructive">{fault}</span>
+      <Btn disabled={working} onClick={() => setRevision(n => n + 1)}>기록 다시 읽기</Btn>
+    </div>}
     {!runs && !fault && <p role="status" className="text-faint">진단 기록을 읽는 중…</p>}
     {runs && starting && <div className="diagnosis">
-      <Title text="고칠 화면 고르기" line="프로젝트 파일을 바꾸지 않고 화면 목록과 지금 모습을 먼저 찍는다." />
-      <StepBar at={0} notes={['고르기', '깊이·목적', '2개 비교', '우클릭·요청', '작업·PR']} />
+      <Title text="화면 개선" line={`${repo}의 화면을 캡처한 뒤 개선할 화면을 고릅니다. 이 단계에서는 프로젝트 파일을 변경하지 않습니다.`} />
+      <StepBar at={0} notes={['화면 선택', '개선 목표', '시안 비교', '수정 요청', '작업과 PR']} />
       <div className="diagnosis-card">
-        <div className="diagnosis-art" aria-hidden />
-        <div className="w-full">
-          <p className="mt-1 text-muted-foreground">앱 실행 명령과 화면 경로를 읽고 미리보기를 찍는다.</p></div>
-        <span className="text-muted-foreground">모델</span>
+        <h3 className="w-full font-semibold">진단 모델</h3>
         <Toolbar value={role} options={options} busy={busy || working}
           onChange={(next) => setRole({ model: next.model, effort: next.effort })} />
         {latest && <label className="flex items-center gap-2">

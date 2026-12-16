@@ -136,8 +136,19 @@ connections, Next task, Screen improvement, Refactoring and Plan. More starts
 closed and contains Wiki, Map, App architecture, Suite and Retrospective.
 Selection uses 15% accent and hover uses 8%.
 
-Conversation centers the transcript and composer within 920px. Together lets
-both columns shrink independently. Task uses the entire remaining workspace.
+Conversation and Task use the same flexible column for messages and input,
+with 16px side insets and a 90rem maximum. Paragraphs wrap within 78em.
+Body and draft text use 1rem at normal spacing. Together lets both columns
+shrink independently. The desktop sidebar handles focus selection. Narrow
+windows and the dedicated Maintenance drawer keep their own focus controls.
+
+Wiki and Retrospective open alone even from Task. Project connections, Map,
+App architecture and Suite also omit the workspace tabs. Selecting a task
+restores the workspace. Project connections places one folder action beside
+the heading. The repository list follows directly below the connection counts.
+Screen improvement shows the target, steps and diagnosis model first. Its
+question button names the screen and expands or collapses the input area.
+Settings separates groups by 20px and aligns General controls in a single column.
 Map replaces the pane tabs with a return action that restores the prior split.
 Prioritize selected and matching labels as space changes. Connect orphan
 documents previews directed links for the current project. Approval rechecks
@@ -233,8 +244,9 @@ instructions and identifiers or reveal older records. Keep pending requests
 and errors visible. The URL
 fragment holds the window and the run (`#oneshot/spec:<repo>`,
 `#oneshot/run:<id>`, `#oneshot/new`), so the browser's back works and going
-back to the oneshot window reopens the run last shown. Maintenance's
-`[새 프로젝트]` opens the start form there.
+back to the oneshot window reopens the run last shown. New run opens the
+start form in Oneshot. Browser, phone and monitor icons accompany the three
+app choices. A compact Start action follows the required selections.
 
 The window is laid out for 1920 × 1080 first. Two columns: the run list
 (`17rem`) and the run.

@@ -1,6 +1,7 @@
 import type { Attachment } from '@/lib/attachments'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { BookOpen, ChevronDown, Eraser, Layers, ListPlus, PanelsTopLeft } from 'lucide-react'
+import { BookOpen, ChevronDown, Eraser, Layers, ListPlus, MessageSquare, PanelsTopLeft } from 'lucide-react'
+import { useMobileLayout } from '@/lib/mobile'
 import { Blocks } from '@/components/Blocks'
 import type { BlockProps } from '@/components/Blocks'
 import { Composer } from '@/components/Composer'
@@ -143,7 +144,9 @@ const SCOPES = [
  *  grounds, and settle the next task into a spec. */
 export function Query({ active, setActive, onPlan, channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, worker, onPlanned,
   onMapRun, maintenance = false }: Props) {
-  const [askingSurvey, setAskingSurvey] = useState(false)
+  const [surveyQuestion, setSurveyQuestion] = useState('')
+  const askingSurvey = surveyQuestion === active
+  const mobile = useMobileLayout() !== 'desktop'
   const [scope, setScope] = useState('all')
   const [typed, setTyped] = useState<{ text: string } | null>(null)
   // The entrance the spec conversation was opened through: every spec it writes carries it.
@@ -441,18 +444,21 @@ export function Query({ active, setActive, onPlan, channels, options, on, seed, 
   </div>
   return (
     <section data-focus={active} data-welcome={welcome} data-survey={survey && !askingSurvey} aria-label="대화" className="flex h-full min-w-0 flex-col">
-      <header className="query-toolbar flex shrink-0 items-center justify-between">
-        {!maintenance ? <details className="focus-picker" onKeyDown={e => {
+      {(maintenance || mobile || survey) && <header className="query-toolbar flex shrink-0 items-center justify-between">
+        {maintenance ? focusNav : mobile && <details className="focus-picker" onKeyDown={e => {
           if (e.key === 'Escape') e.currentTarget.open = false
         }} onBlur={e => {
           if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false
         }}>
           <summary><FocusIcon />{here?.label}<ChevronDown /></summary>
           {focusNav}
-        </details> : focusNav}
-        {survey && <Btn onClick={() => setAskingSurvey(!askingSurvey)}>{askingSurvey ? '질문 닫기' : '질문하기'}</Btn>}
+        </details>}
+        {survey && <Btn aria-expanded={askingSurvey} className="ml-auto h-10 px-3 text-sm"
+          onClick={() => setSurveyQuestion(askingSurvey ? '' : active)}>
+          <MessageSquare size={16} aria-hidden />{askingSurvey ? '질문 입력창 접기' : `${here?.label ?? '조사'}에 질문하기`}
+        </Btn>}
         {maintenance && <Btn onClick={onPlan}>계획</Btn>}
-      </header>
+      </header>}
 
       {fault && (
         <div role="alert" className="border-b border-destructive/30 bg-destructive/10 px-5 py-2 text-[12.5px] text-destructive">

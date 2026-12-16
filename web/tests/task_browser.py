@@ -40,7 +40,11 @@ def reference(page, composer, question):
             frame.get_by_role("button", name="경로 제거").click()
             expect(composer).to_have_value(question)
     draft = composer.input_value()
-    page.get_by_role("tab", name="함께", exact=True).click()
+    if page.locator(".workspace-heading [role=tablist]").count():
+        page.get_by_role("tab", name="함께", exact=True).click()
+    else:
+        feature(page, "지도")
+        page.get_by_role("button", name="작업 공간으로").click()
     expect(composer).to_have_value(draft)
     return draft
 
@@ -325,6 +329,7 @@ def main():
                 if width == 400:
                     page.get_by_role("navigation", name="화면", exact=True).get_by_role("button", name="선택한 작업").click()
                 else:
+                    feature(page, "다음 작업")
                     page.get_by_role("tab", name="함께", exact=True).click()
                 agent = page.get_by_label("에이전트 세션", exact=True)
                 agent.locator(".model-trigger").click()
@@ -636,6 +641,8 @@ def main():
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.screenshot(path=str(ROOT / "artifacts" / f"architecture-{width}-fixture.png"))
             page.set_viewport_size({"width": 1440, "height": 900})
+            assert not page.locator(".workspace-heading [role=tablist]").count()
+            feature(page, "다음 작업")
             page.get_by_role("tab", name="대화", exact=True).click()
             page.get_by_role("tab", name="함께", exact=True).click()
             page.get_by_label("사용 토큰", exact=True).filter(has_text="1,234 → 56 토큰").wait_for()
@@ -678,7 +685,13 @@ def main():
                 page.get_by_role("button", name=label, exact=True).click()
                 page.locator(".file-peek").filter(has_text="Synthetic cited source line").wait_for()
                 assert citations[-1]["path"] == [path] and citations[-1]["line"] == [line], citations
-                page.locator(".file-peek").get_by_role("button", name="닫기", exact=True).click()
+                if label == "Relative source":
+                    feature(page, "위키")
+                    expect(page.locator(".task-pane")).to_be_hidden()
+                    feature(page, "다음 작업")
+                    expect(page.locator(".file-peek")).to_have_count(0)
+                else:
+                    page.locator(".file-peek").get_by_role("button", name="닫기", exact=True).click()
             for name in ("Synthetic before", "Synthetic after", "Synthetic linked result"):
                 shot = page.get_by_role("img", name=name, exact=True)
                 shot.scroll_into_view_if_needed()

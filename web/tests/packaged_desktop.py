@@ -144,7 +144,7 @@ print('PASS: bundled review evidence policy')
             check_update_refusals(page, updates)
             updates.evaluate("window.__TAURI_INTERNALS__.invoke('plugin:window|destroy')")
             observed["update_failure_retry"] = True
-            assert not page.get_by_role("button", name="폴더 찾기").count()
+            assert not page.get_by_role("button", name="프로젝트 추가").count()
             page.get_by_label("Claude Code 사용").check()
             page.wait_for_function("fetch('/api/onboarding').then(r=>r.json()).then(s=>s.agents.includes('claude'))")
             assert json.loads((data / "onboarding.json").read_text(encoding="utf-8"))["agents"] == ["codex", "claude"]

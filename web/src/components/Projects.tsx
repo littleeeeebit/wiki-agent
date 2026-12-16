@@ -73,12 +73,13 @@ export function Projects({ current, options }: { current: string; options: api.O
 
   return (
     <section aria-label="모든 프로젝트" className="projects-page flex h-full min-h-0 flex-col">
-      <h2>프로젝트 · 연결</h2>
-      <div className="flex shrink-0 items-center gap-3 text-sm text-muted-foreground">
-        <span>연결 완료 {count('연결 완료')}</span>
-        <span>일부 {count('일부')}</span>
-      </div>
-      <ProjectActions working={working} act={act} start={start} />
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2>프로젝트 · 연결</h2>
+          <p className="mt-1 text-muted-foreground">연결 완료 {count('연결 완료')} · 일부 {count('일부')}</p>
+        </div>
+        <ProjectActions working={working} act={act} start={start} />
+      </header>
       <PowerShell status={powershell} read={read} disabled={!!working} />
       {hub && hub.branch !== 'main' && (
         <div role="status" className="border-b border-wait/30 bg-wait/10 px-5 py-2 text-[12.5px]">
@@ -96,13 +97,13 @@ export function Projects({ current, options }: { current: string; options: api.O
       </div>
       <ul className="projects-list divide-y divide-border">
         {rows.map((r) => (
-          <li key={r.id} className={cn('px-5 py-3 text-[12.5px]', r.id === current && 'bg-secondary/40')}>
-            <div className="flex items-center gap-2">
+          <li key={r.id} className={cn('py-3 px-3 text-sm', r.id === current && 'bg-secondary/40')}>
+            <div className="flex flex-wrap items-center gap-2">
               <span className={cn('size-2 shrink-0 rounded-full', DOT[r.state])} />
-              <span className="min-w-0 truncate font-mono text-[12px]">{r.id}</span>
+              <span className="min-w-0 wrap-anywhere text-base font-medium">{r.id}</span>
               <span className="shrink-0 text-muted-foreground">{r.state}</span>
               {r.probing && <span className="shrink-0 animate-pulse text-faint">시험 중…</span>}
-              <span className="ml-auto flex shrink-0 gap-1.5">
+              <span className="ml-auto flex flex-wrap gap-1.5">
                 <Btn disabled={!!working || r.probing}
                   onClick={() => void act(`probe:${r.id}`, () => api.reprobe(r.id).then(() => {}))}
                   title="이 프로젝트에 연결한 CLI 중 설치된 도구의 실제 세션을 한 턴씩 돌린다. 도구마다 모델 한 턴의 비용이 든다">

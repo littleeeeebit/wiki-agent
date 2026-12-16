@@ -553,8 +553,11 @@ def main():
         expect(reply).to_have_value("아직 보내지 않은 답")
         page.get_by_role("tab", name="유지보수").click()
 
-        # Maintenance's [새 프로젝트] opens the start form in the oneshot window.
-        page.get_by_role("button", name="새 프로젝트", exact=True).click()
+        expect(page.locator(".projects-page")).to_be_visible()
+        expect(page.get_by_role("button", name="새 프로젝트", exact=True)).to_have_count(0)
+        page.locator(".app-shell").get_by_role("tab", name="원샷").click()
+        page.get_by_role("button", name="새 실행", exact=True).click()
+        expect(page.locator(".launch-form > fieldset label svg")).to_have_count(3)
         form = page.locator(".oneshot-shell main")
         expect(form.get_by_role("heading", name="새 실행")).to_be_visible()
         group = {role: form.get_by_role("group", name=f"{role} 모델") for role in ("명세", "구현", "리뷰", "루프 평가")}
@@ -586,7 +589,7 @@ def main():
         expect(form.get_by_role("textbox").first).to_have_value("가계부를 만들고 싶다")
         page.set_viewport_size({"width": 1280, "height": 960})
         # Nothing is preselected: the start waits for the owner's kind, and PC 앱 is shut on this (non-Windows) host.
-        expect(form.get_by_role("button", name="시작", exact=True)).to_be_disabled()
+        expect(form.get_by_role("button", name="원샷 시작", exact=True)).to_be_disabled()
         expect(form.get_by_role("checkbox", name="PC 앱")).to_be_disabled()
         expect(form.get_by_text("PC 앱은 Windows 에서만 만든다")).to_be_visible()
         form.get_by_role("checkbox", name="Android 앱").check()
@@ -595,7 +598,7 @@ def main():
         form.get_by_role("checkbox", name="Android 앱").uncheck()
         # A start answer that lands after another run was picked only joins the list; the picked run stays.
         slow["start"] = 1.5
-        form.get_by_role("button", name="시작", exact=True).click()
+        form.get_by_role("button", name="원샷 시작", exact=True).click()
         rail = page.get_by_role("navigation", name="원샷 실행")
         rail.get_by_role("button").filter(has_text="talk-demo").click()
         new_row = rail.get_by_role("region", name="도는 중").get_by_role("button").filter(has_text="새 실행")
@@ -686,7 +689,7 @@ def main():
           "after and each finding's shot by its line; a kind held at the board shows it without submission; the board moves by drag and by "
           "keys; a stopped run resumes, and a stopped or running stage shows its record and its worktree's turns as they "
           "come; S2 shows its choices and keeps a refused answer; the list follows a saved spec; "
-          "the switch keeps the run shown and its draft; [새 프로젝트] opens the start form, which fixes the run models "
+          "the switch keeps the run shown and its draft; [새 실행] opens the start form, which fixes the run models "
           "picked apart; a late start answer leaves the picked run; an S1 run's row and the count follow it through "
           "a failed read; a broken list item drops alone; the run opened by default stays when the list reorders; "
           "a deleted run is neither kept nor reopened, while a late or listless answer deletes nothing; the drawer holds the keyboard")
@@ -1011,7 +1014,7 @@ def host_kinds():
         for role in ("명세", "구현"):
             form.get_by_role("group", name=f"{role} 모델").get_by_role("combobox", name="모델").click()
             page.get_by_role("option", name="Claude 기본").click()
-        form.get_by_role("button", name="시작", exact=True).click()
+        form.get_by_role("button", name="원샷 시작", exact=True).click()
         page.wait_for_timeout(500)
         assert posted == [["webapp"]], posted
         for mode in ("fail", "old"):
@@ -1027,7 +1030,7 @@ def host_kinds():
         for role in ("명세", "구현"):
             form.get_by_role("group", name=f"{role} 모델").get_by_role("combobox", name="모델").click()
             page.get_by_role("option", name="Claude 기본").click()
-        form.get_by_role("button", name="시작", exact=True).click()
+        form.get_by_role("button", name="원샷 시작", exact=True).click()
         page.wait_for_timeout(500)
         assert posted[-1] == ["desktop"], posted
     print("PASS: the start form's PC app stays shut until the host is known, and when the answer fails or does not "

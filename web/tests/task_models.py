@@ -54,6 +54,7 @@ def check_task_models(page, base, spec):
         "session_id": "fixture", "busy": False, "running": None, "rules": [], "queued": None}))
     page.set_viewport_size({"width": 1440, "height": 900})
     page.goto(base)
+    feature(page, "다음 작업")
     page.get_by_role("tab", name="함께", exact=True).click()
     agent = page.get_by_label("에이전트 세션", exact=True)
     expect(agent).to_be_visible()
@@ -82,7 +83,6 @@ def check_task_models(page, base, spec):
 
     # Nothing picked yet: the empty pane shows what [시작] would send, not a past turn's
     # model on the stale primary checkout, nor a selected PR's own model.
-    feature(page, "다음 작업")
     expect(first).to_be_disabled()
     pick("Claude 기본")
     expect(page.get_by_label("시작 모델", exact=True).first).to_have_text("구현 Claude 기본")

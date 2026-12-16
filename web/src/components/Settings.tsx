@@ -171,7 +171,7 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
         {!remote && <button onClick={() => void openPreferences('updates').catch((e) => setFault(String(e)))}><RefreshCw size={18} />앱 업데이트 ↗</button>}
       </nav><div className="preferences-content">
         {!remote && <div hidden={section !== 'accounts'}><SetupPanel /></div>}
-        <div hidden={section !== 'general'}>
+        <div hidden={section !== 'general'} className="general-settings">
         <Part title="일반">
           <Row label="한국어 번역" note={usage ? `이번 달 ${usage.usd == null ? '?' : `$${usage.usd.toFixed(2)}`} / ${usage.limit == null ? '한도 설정 오류 — 새 번역 중지' : usage.limit ? `$${usage.limit}` : '한도 없음'}` : undefined}>
             <select aria-label="한국어 번역 모드" className={`${field} font-sans`}
@@ -187,6 +187,29 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
               onChange={(e) => onTheme(e.target.checked ? 'dark' : 'light')} />
           </Row>
         </Part>
+        <Part title="알림">
+          <Row label="질문 · 완료 · 실패" note="연결된 앱의 시스템 알림으로 받는다">
+            <Btn onClick={() => act('notifications', async () => {
+              const granted = await requestNotifications()
+              setNotification(granted ? '알림 허용됨' : '시스템 설정에서 알림을 허용해라')
+              if (granted) await notify('wiki-agent 알림 확인', '질문, 완료와 실패 알림을 받을 수 있다.')
+            })}>알림 확인</Btn>
+          </Row>
+          {notification && <p role="status">{notification}</p>}
+        </Part>
+        {net && <Part title="네트워크">
+          <Row label="내려받기 속도 상한 (Mbps)" note="wiki-agent와 에이전트의 합산 속도입니다. 0을 입력하면 제한이 없습니다.">
+            <input type="number" min={0} max={100000} step={1} aria-label="내려받기 속도 상한" className={`${field} w-20`}
+              value={Number.isNaN(net.download_mbps) ? '' : net.download_mbps}
+              onChange={(e) => setNet({ download_mbps: e.target.value === '' ? NaN : Number(e.target.value) })} />
+          </Row>
+        </Part>}
+        {sound && <Part title="실측">
+          <Row label="실측 프로그램 소리 끄기" note="자동 실측 중에도 프로그램 창은 열립니다. 직접 실측할 때는 소리가 납니다.">
+            <input type="checkbox" role="switch" aria-label="실측 프로그램 소리 끄기" className="size-4 accent-primary"
+              checked={sound.muted} onChange={(e) => setSound({ muted: e.target.checked })} />
+          </Row>
+        </Part>}
         </div>
         <div hidden={section !== 'mobile'}><MobileSettings /></div>
         <div hidden={section !== 'connection'}>
@@ -222,31 +245,6 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
             </>
           )}
         </Part>
-        </div>
-        <div hidden={section !== 'general'} className="mt-5">
-        <Part title="알림">
-          <Row label="질문 · 완료 · 실패" note="연결된 앱의 시스템 알림으로 받는다">
-            <Btn onClick={() => act('notifications', async () => {
-              const granted = await requestNotifications()
-              setNotification(granted ? '알림 허용됨' : '시스템 설정에서 알림을 허용해라')
-              if (granted) await notify('wiki-agent 알림 확인', '질문, 완료와 실패 알림을 받을 수 있다.')
-            })}>알림 확인</Btn>
-          </Row>
-          {notification && <p role="status">{notification}</p>}
-        </Part>
-        {net && <Part title="네트워크">
-          <Row label="내려받기 속도 상한 (Mbps)" note="wiki-agent 와 에이전트가 받는 것 전부를 합친 상한 · 0 은 제한 없음">
-            <input type="number" min={0} max={100000} step={1} aria-label="내려받기 속도 상한" className={`${field} w-20`}
-              value={Number.isNaN(net.download_mbps) ? '' : net.download_mbps}
-              onChange={(e) => setNet({ download_mbps: e.target.value === '' ? NaN : Number(e.target.value) })} />
-          </Row>
-        </Part>}
-        {sound && <Part title="실측">
-          <Row label="실측 프로그램 소리 끄기" note="서버가 혼자 재는 실측에서 띄우는 프로그램 · 창은 늘 이 화면에 뜬다 · 주인 실측은 늘 소리가 난다">
-            <input type="checkbox" role="switch" aria-label="실측 프로그램 소리 끄기" className="size-4 accent-primary"
-              checked={sound.muted} onChange={(e) => setSound({ muted: e.target.checked })} />
-          </Row>
-        </Part>}
         </div>
         <div hidden={section !== 'jev'}><JevPart onEdited={setJevSave} /></div>
         <div hidden={section !== 'review'}>

@@ -128,12 +128,12 @@ export function Agent({
           again — 60,000 nodes, a quarter second a key. */}
       <div className="agent-stream min-h-0 flex-1 overflow-y-auto [contain:size]">
         <div className="space-y-5 px-4 py-4">
-          {!row && <p className="text-[13.5px] text-faint">명세에서 [시작]을 누르면 여기서 작업한다.</p>}
+          {!row && <p className="text-base text-faint">명세에서 [시작]을 누르면 여기서 작업한다.</p>}
           {note && turns.length === 0 && <p className="text-[12.5px] text-muted-foreground">{note}</p>}
           {turns.map((t) =>
             t.role === 'user' ? (
               <div key={t.key} className="flex justify-end">
-                <div className="max-w-[90%] rounded-lg rounded-br-sm bg-secondary px-3 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap">
+                <div className="max-w-[90%] rounded-lg rounded-br-sm bg-secondary px-3 py-2 text-base leading-relaxed whitespace-pre-wrap">
                   {t.text}
                   <AttachmentTray scope="work" batches={t.attachments} />
                 </div>
@@ -145,7 +145,7 @@ export function Agent({
           )}
           {queued && !foreign && (
             <div className="flex flex-col items-end gap-1">
-              <div className="max-w-[90%] rounded-lg rounded-br-sm border border-dashed border-border px-3 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
+              <div className="max-w-[90%] rounded-lg rounded-br-sm border border-dashed border-border px-3 py-2 text-base leading-relaxed whitespace-pre-wrap text-muted-foreground">
                 {queued.text}
               </div>
               <span className="text-[11.5px] text-faint">
@@ -319,7 +319,7 @@ function Tool({ text, diff, on }: { text: string; diff?: string; on: boolean }) 
     return <p className="text-sm text-muted-foreground break-words">{shown}</p>
   return <details className="tool-output">
     <summary>{shown.split('\n')[0].slice(0, 90) || '실행 결과'}</summary>
-    <p className="whitespace-pre-wrap break-words font-mono text-[12px] leading-snug text-faint">· {shown}{at < 0 ? '' : text.slice(at)}</p>
+    <p className="whitespace-pre-wrap break-words font-mono text-sm leading-normal text-muted-foreground">· {shown}{at < 0 ? '' : text.slice(at)}</p>
     {diff && <DiffLines lines={diff.split('\n')} label={`${text} 변경`}
       className="mt-1 max-h-72 rounded-md border border-border bg-card px-2 py-1.5 leading-snug" />}
   </details>
@@ -329,7 +329,7 @@ function Tool({ text, diff, on }: { text: string; diff?: string; on: boolean }) 
  *  the agent's context folds under it, as it went in. */
 function Hook({ text, context }: { text: string; context?: string }) {
   return (
-    <div className="font-mono text-[12px] leading-snug text-faint">
+    <div className="font-mono text-sm leading-normal text-muted-foreground">
       <p className="whitespace-pre-wrap">↳ {text}</p>
       {context && (
         <details className="pl-3">

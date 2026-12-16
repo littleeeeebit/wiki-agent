@@ -95,6 +95,11 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   // task, or in another repository, never becomes another task's selection.
   const [choices, setChoices] = useState<Record<string, Choice>>({})
   const [peek, setPeek] = useState<{ data: PeekData | null; error?: string } | null>(null)
+  const peekRequest = useRef(0)
+  const closePeek = useCallback(() => {
+    peekRequest.current++
+    setPeek(null)
+  }, [setPeek])
   // Dark unless the person chose light. Remembered per machine, not per server.
   // The list carries the project it was read for, and is shown only under
   // that project: right after a switch the old one still stands here.
@@ -179,12 +184,13 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
     expected.current = now
     api.claim(now)
     listing.current++
+    closePeek()
     setRows([])
     setSpecs({ specs: [] })
     setSelected('')
     setChannels((list) => list.map((c) => ({ ...c, repo: now })))
     return api.getChannels().then(accept)
-  }, [accept])
+  }, [accept, closePeek])
 
   // The server refused this screen's project because its repository left the
   // disk. Whatever asked, the screen follows to the hub it named.
@@ -568,7 +574,6 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
     setLandscapeView('workspace')
   }, [readSpecs, refresh, work])
 
-  const peekRequest = useRef(0)
   const showPeek = useCallback(async (file: string, line: number, review?: api.ReviewSource) => {
     if (!review && !path) return
     const ticket = ++peekRequest.current
@@ -655,20 +660,22 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const on = mode !== 'off'
   const full = mode === 'full'
   const tidy = row && task?.row && row.merged && !row.dirty && !task.busy
-  const pane = !maintenance && view !== 'chat' ? 'chat' : desktopView ?? (selected && view === 'chat' ? 'workspace' : 'chat')
+  const reference = !maintenance && (focus === 'wiki' || focus === 'retro')
+  const pane = reference || (!maintenance && view !== 'chat') ? 'chat' : desktopView ?? (selected ? 'workspace' : 'chat')
   const visiblePane = peek && pane === 'chat' ? 'workspace' : pane
   const layout = useMobileLayout()
   const showDestination = layout === 'portrait' ? mobilePane === 'chat'
     : layout === 'landscape' ? landscapeView !== 'task' && (!maintenance || drawer)
     : maintenance ? drawer : visiblePane !== 'task'
   const navigate = (v: View) => {
-    if (v !== 'map' && view !== 'map') setDesktopView(null)
+    closePeek()
     if (v === 'map') setMapped(true)
     setView(v)
     setMobilePane('chat')
     if (landscapeView === 'task') setLandscapeView('workspace')
   }
   const newTask = () => {
+    setDesktopView(null)
     navigate('chat')
     setSeed({ focus: 'next', text: NEW_TASK })
   }
@@ -681,9 +688,10 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
       data-drawer={drawer} className="app-shell grid h-dvh overflow-hidden">
       {!maintenance && layout === 'desktop' && <header className="workspace-heading" data-ui-shell="topbar">
         <div className="project-switch">{themeControl}<Folder size={20} />{projects}</div>
-        {view === 'map' ? <Btn onClick={() => navigate('chat')}>작업 공간으로</Btn> : <div role="tablist" aria-label="작업 공간">
+        {view === 'map' && <Btn onClick={() => navigate('chat')}>작업 공간으로</Btn>}
+        {view === 'chat' && !reference && <div role="tablist" aria-label="작업 공간">
           {([['chat', '대화', MessagesSquare], ['workspace', '함께', Network], ['task', '작업', ClipboardList]] as const).map(([id, label, Icon]) =>
-            <button key={id} role="tab" aria-selected={pane === id && (view === 'chat' || id === 'task')}
+            <button key={id} role="tab" aria-selected={pane === id}
               onClick={() => { setDesktopView(id); setView('chat') }}>
               <Icon size={17} />{label}</button>)}
         </div>}
@@ -729,7 +737,11 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         themeControl={themeControl}
         channels={channels}
         focus={focus}
-        onFocus={id => { setView('chat'); setMobilePane('chat'); setLandscapeView('workspace'); setDesktopView(v => v === 'task' ? 'workspace' : v); setFocus(id) }}
+        onFocus={id => {
+          navigate('chat')
+          if (desktopView === 'task') setDesktopView('workspace')
+          setFocus(id)
+        }}
         repo={repo}
         options={options}
         // Running tasks keep their own repository. The server can still refuse a switch.
@@ -743,9 +755,10 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         onProject={project}
         onView={navigate}
         onSelect={(key, review) => {
+          closePeek()
           pick(review ? 'review' : 'agent')
           setView('chat')
-          if (key.startsWith('spec:')) setFocus('next')
+          if ((reference && layout === 'desktop') || key.startsWith('spec:')) setFocus('next')
           setSelected(key)
           setMobilePane('task')
           setDesktopView('workspace')
@@ -806,7 +819,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
           />
         </div>
         <PlanStart repo={repo} open={view === 'plan'} active={windowActive && showDestination} options={options} onClose={() => navigate('chat')}
-          onStarted={spec => { if (expected.current === repo) { navigate('chat'); planned(spec) } }} />
+          onStarted={spec => { if (expected.current === repo) { navigate('chat'); setFocus('next'); planned(spec) } }} />
         {mapped && (
           <div className={cn('min-h-0 flex-1', view !== 'map' && 'hidden')}>
             <RepoMap repo={repo} active={windowActive && showDestination && view === 'map'} onDraft={id => {
@@ -828,7 +841,9 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
           onPeek={showPeek} onOpen={(cell) => {
             const target = list.find((t) => cell.task ? t.spec?.id === cell.task : t.path === cell.path)
             if (!target) { setFault('이 실행의 작업은 현재 목록에 없다. 스위트에서 기록을 확인해라.'); return }
+            closePeek()
             setView('chat')
+            if (reference && layout === 'desktop') setFocus('next')
             setSelected(target.key)
             setTab(cell.kind === 'review' ? 'review' : 'agent')
             setMobilePane('task')
@@ -932,7 +947,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
             </div>
           </div>
           {peek && <Peek data={peek.data} error={peek.error} note={peek.data?.revision && `리뷰 커밋 ${peek.data.revision.slice(0, 7)}`}
-            onClose={() => { peekRequest.current++; setPeek(null) }} />}
+            onClose={closePeek} />}
         </div>
       </section>
 

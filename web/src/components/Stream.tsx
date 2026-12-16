@@ -37,9 +37,12 @@ export function Stream({ scope = '', messages, korean, remote, onPeek, onDecide,
   // The answer grows in pieces, so this follows every change in length
   // rather than every new message.
   const grown = messages.length + (messages.at(-1)?.text.length ?? 0) + (messages.at(-1)?.simpleText?.length ?? 0)
+  // Switching the selected task can replace the last card without changing text length.
+  const lastBlock = messages.at(-1)?.blocks?.at(-1)
+  const specId = lastBlock?.name === 'spec' && 'id' in lastBlock ? lastBlock.id : null
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' })
-  }, [grown])
+  }, [grown, specId])
 
   return (
     // `contain: size`: the composer below changes size and text as one types,
@@ -49,7 +52,7 @@ export function Stream({ scope = '', messages, korean, remote, onPeek, onDecide,
         {intro}
         {messages.length === 0 && empty}
         {messages.length === 0 && !empty && (
-          <p className="text-[13.5px] text-faint">위키에 물어라.</p>
+          <p className="text-base text-faint">위키에 물어라.</p>
         )}
 
         <div className="space-y-6">
@@ -58,7 +61,7 @@ export function Stream({ scope = '', messages, korean, remote, onPeek, onDecide,
               <div key={i} className="border-l-2 border-primary pl-2.5 text-[12.5px] text-primary">{m.text}</div>
             ) : m.role === 'user' ? (
               <div key={i} className="flex justify-end">
-                <div className="max-w-[85%] rounded-lg rounded-br-sm bg-secondary px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap">
+                <div className="max-w-[85%] rounded-lg rounded-br-sm bg-secondary px-3.5 py-2 text-base leading-relaxed whitespace-pre-wrap">
                   <AttachmentTray scope={scope} batches={m.attachments} />
                   {m.text}
                 </div>

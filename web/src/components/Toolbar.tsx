@@ -94,7 +94,7 @@ export function Toolbar({ value, options, busy, onChange, effortLocked, showFast
         width="w-24"
         items={efforts}
         value={inn(value.effort)}
-        disabled={busy || effortLocked || !options}
+        disabled={busy || effortLocked || !efforts.length}
         onPick={(v) => pick({ effort: out(v) })}
       />
       {options?.codex_error && <p role="status" className="w-full text-xs text-destructive">{options.codex_error}</p>}
@@ -151,7 +151,8 @@ export function Picker({
         <SelectTrigger size="sm" className={`${width} bg-card text-[12.5px]`}>
           <SelectValue>
             <span className={mono ? 'font-mono text-[12px]' : undefined}>
-              {here?.label ?? (label === '모델' && !value ? '모델 선택' : '…')}
+              {here?.label ?? (label === '추론 강도' ? (value === NONE ? '기본 강도' : value)
+                : label === '모델' && !value ? '모델 선택' : '…')}
             </span>
           </SelectValue>
         </SelectTrigger>
