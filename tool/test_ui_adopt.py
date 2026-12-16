@@ -101,6 +101,27 @@ def adopting(tmp_path, monkeypatch):
     return repo, base, make, begun
 
 
+def test_mockup_manifest_keeps_confirmed_routes_and_action_baseline(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(ui_improve, "RUNS", tmp_path / "runs")
+    route = {"name": "Orders", "path": "/orders", "ready": "await document.fonts.ready"}
+    profile = {"command": "python serve.py", "routes": [route, {"name": "Admin", "path": "/admin"}]}
+    run = dict(id="approved", base="a" * 40, screens=[route], profile=profile,
+               candidates={"screens": ["Orders"], "identity": "Store"})
+    folder = ui_improve.folder_of(repo.name, run["id"])
+    baseline = {"Orders": {"1280": {"buttons": [["open", True]]}}}
+    ui_improve.improvement.atomic(folder / "kept.json", baseline)
+    fields = ui_adopt.landing_mockup(repo, run, dict(id=1, preset="layout"), ["orders.html"])("gate")
+    manifest = json.loads((folder / "adopted/manifest.json").read_bytes())
+    assert manifest["profile"] == profile and manifest["targets"][0]["route"] == route
+    assert manifest["kept"] == baseline and manifest["artifacts"] == ["orders.html"]
+    assert fields["review_profile"] == "ui_adoption"
+    assert fields["review"] == {"criteria": [], "evidence": ["browser"], "flows": []}
+    assert fields["done"][0] == "gate"
+    assert all(word in " ".join(fields["done"]) for word in ("1920×1080", "375×812", "Click", "sibling"))
+    assert "Changes to other screens or modes" not in " ".join(fields["out"])
+
+
 def test_an_adopted_candidate_is_a_task_once_per_screen_and_its_merge_reverts_as_another(adopting, monkeypatch):
     repo, base, make, begun = adopting
     web, first = client(), make("run-0001", "<h1 style='font-size:2em'>Orders</h1>\n")

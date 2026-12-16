@@ -289,11 +289,7 @@ def _image(path, data):
     return mime, data
 
 
-def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = None, *,
-         workspace=False, artifacts: Path | None = None, read_roots=(), local_reads=False, hub_root=None) -> str:
-    """Only fixed git inventory and bounded file reads; no model command is executed.
-    `evidence` maps the untracked local files a prerequisite review declared to their
-    pinned SHA-256: `repo_read` opens exactly those too, while their bytes match."""
+def _validate_call(tool, args):
     spec = next((s for s in SPECS if s["name"] == tool), None)
     if spec is None or not isinstance(args, dict):
         raise ValueError("지원하지 않는 읽기 도구다")
@@ -306,6 +302,14 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
                 raise ValueError("검색어와 경로는 비어 있지 않은 문자열이어야 한다")
         elif type(value) is not int or not 1 <= value <= (500 if key == "limit" else 10_000_000):
             raise ValueError("줄 범위가 잘못됐다")
+
+
+def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = None, *,
+         workspace=False, artifacts: Path | None = None, read_roots=(), local_reads=False, hub_root=None) -> str:
+    """Only fixed git inventory and bounded file reads; no model command is executed.
+    `evidence` maps the untracked local files a prerequisite review declared to their
+    pinned SHA-256: `repo_read` opens exactly those too, while their bytes match."""
+    _validate_call(tool, args)
     if tool == "repo_read":
         data = _read(repo, args, evidence, 2_000_000, workspace=workspace, artifacts=artifacts,
                      read_roots=read_roots, local_reads=local_reads, hub_root=hub_root)
@@ -336,6 +340,11 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
         paths = ((p.relative_to(root).as_posix(), p) for p in _local_files(root, relative, storage))
     else:
         paths = sorted(_inventory(root, evidence or {}, workspace, artifacts).items())
+    return _search_results(paths, root, pattern, tool, args, artifacts)
+
+
+def _search_results(paths, root, pattern, tool, args, artifacts):
+    absolute = pattern.is_absolute()
     out = []
     for name, path in paths:
         if absolute:

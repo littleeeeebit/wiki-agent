@@ -1371,8 +1371,8 @@ def test_mcp_command_activity_tracks_start_output_and_completion(tmp_path, monke
         assert any(e.meta.get("tool") == "commandExecution" for e in events) == reporting
 
 
-@pytest.mark.parametrize("early_close", [False, True])
-def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path, monkeypatch, early_close):
+@pytest.mark.parametrize("early_close,local_reads", [(False, True), (True, False)])
+def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path, monkeypatch, early_close, local_reads):
     from agent.antigravity_acp import PreviousSessionUnavailable
 
     wired(tmp_path)
@@ -1437,7 +1437,13 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         on_close(tmp_path)
 
     monkeypatch.setattr(ChatSession, "_antigravity_worker", fake_worker)
-    chat = ChatSession(tmp_path, tools="Read", model="agy:gemini-4-neon-high", resume="missing-session")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    roots = () if local_reads else (tmp_path / "approved", tmp_path / "live")
+    for root in roots:
+        root.mkdir()
+    chat = ChatSession(repo, tools="Read", model="agy:gemini-4-neon-high", resume="missing-session",
+                       read_roots=roots, local_reads=local_reads)
     try:
         events = list(chat.say("hello"))
         kinds = [e.kind for e in events]
@@ -1446,7 +1452,6 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         assert done.text == "Final answer" and done.meta["session_id"] == "fresh-sess-1"
         assert done.meta["model"] == "gemini-4-neon-high" and done.meta["tokens"]["in"] == 40
         assert chat.session_id == "fresh-sess-1" and chat.usage["input_tokens"] == 40
-        chat.local_reads = True
         events = list(chat.say("inspect pixels"))
         assert all("IMAGE_PENDING" not in event.text for event in events)
         assert events[-1].text == reply and events[-1].meta["tokens"]["in"] == 53

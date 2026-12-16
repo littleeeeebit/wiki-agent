@@ -11,5 +11,6 @@ children:
   - merge
   - recovery
   - round
+  - ui-adoption
 parentPath:
   - workflows

@@ -157,9 +157,52 @@ def legacy_boxes(picture: Path) -> dict:
     return {**inferred, **explicit}
 
 
-def action_boxes(screen: dict, records: dict, widths: tuple, folder: Path) -> dict:
-    from .ui_refine import size_of
+def _picture(raw_path, folder):
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    try:
+        picture = Path(raw_path).resolve()
+        if not picture.is_relative_to(folder) or picture.suffix.lower() != ".png" or not picture.is_file():
+            return None
+        with picture.open("rb") as image:
+            header = image.read(24)
+        if len(header) == 24 and header.startswith(b"\x89PNG\r\n\x1a\n"):
+            w, h = int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")
+            if w and h:
+                return picture, w, h
+    except (OSError, ValueError, RuntimeError):
+        return None
 
+
+def _matched_boxes(keys, matches, elements, boxes, legacy):
+    if boxes is not None:
+        raw = [boxes[i] for i in matches if i < len(boxes)]
+    elif matches:
+        raw = []
+        for i in matches:
+            own = keys.intersection(elements[i][0], legacy)
+            if own:
+                raw.append(legacy[min(own, key=lambda k: (k.startswith("text:"), k))])
+    else:
+        raw = [legacy[k] for k in sorted(keys) if k in legacy]
+    return raw
+
+
+def _rectangles(raw, w, h):
+    rects = []
+    for box in raw:
+        if not valid_box(box):
+            continue
+        x, y, bw, bh = box
+        left, top = max(0, x), max(0, y)
+        right, bottom = min(w, x + bw), min(h, y + bh)
+        rect = [left / w, top / h, (right - left) / w, (bottom - top) / h]
+        if right > left and bottom > top and rect not in rects:
+            rects.append(rect)
+    return rects
+
+
+def action_boxes(screen: dict, records: dict, widths: tuple, folder: Path) -> dict:
     actions = {str(a["id"]): set(a["keys"]) for a in of(screen)}
     visible = {key: [] for key in actions}
     shots, result = screen.get("shots", {}), {}
@@ -170,47 +213,18 @@ def action_boxes(screen: dict, records: dict, widths: tuple, folder: Path) -> di
         record = records.get(source, {})
         elements = record.get("elements", [])
         boxes = record.get("element_boxes")
-        raw_path = shots.get(source)
-        if not isinstance(raw_path, str) or not raw_path.strip():
+        picture_info = _picture(shots.get(source), folder)
+        if not picture_info:
             continue
-        try:
-            picture = Path(raw_path).resolve()
-            if not picture.is_relative_to(folder) or picture.suffix.lower() != ".png" or not picture.is_file():
-                continue
-            with picture.open("rb") as image:
-                if image.read(8) != b"\x89PNG\r\n\x1a\n":
-                    continue
-            w, h = size_of(picture)
-        except (OSError, ValueError, RuntimeError):
-            continue
-        if not w or not h:
-            continue
+        picture, w, h = picture_info
         legacy = legacy_boxes(picture) if boxes is None else {}
         positions = {}
         for aid, keys in actions.items():
             matches = [i for i, (own, shown) in enumerate(elements) if shown is True and keys.intersection(own)]
             if "elements" in record and not matches:
                 continue
-            if boxes is not None:
-                raw = [boxes[i] for i in matches if i < len(boxes)]
-            elif matches:
-                raw = []
-                for i in matches:
-                    own = keys.intersection(elements[i][0], legacy)
-                    if own:
-                        raw.append(legacy[min(own, key=lambda k: (k.startswith("text:"), k))])
-            else:
-                raw = [legacy[k] for k in sorted(keys) if k in legacy]
-            rects = []
-            for box in raw:
-                if not valid_box(box):
-                    continue
-                x, y, bw, bh = box
-                left, top = max(0, x), max(0, y)
-                right, bottom = min(w, x + bw), min(h, y + bh)
-                rect = [left / w, top / h, (right - left) / w, (bottom - top) / h]
-                if right > left and bottom > top and rect not in rects:
-                    rects.append(rect)
+            raw = _matched_boxes(keys, matches, elements, boxes, legacy)
+            rects = _rectangles(raw, w, h)
             if matches or rects:
                 visible[aid].append(label)
                 if rects:

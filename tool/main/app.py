@@ -43,7 +43,7 @@ from . import architecture, channels, connect, improvements, loop, mobile, onesh
 from .runtime import server_owner
 from . import onboarding
 from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, repo_tools, ui_improve, verify_main
-from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_steps, ui_variants  # noqa: F401 — register routes
+from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_refine, ui_steps, ui_variants  # noqa: F401 — register routes
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
 # `text/plain`. The browser then refuses `<script type="module">` silently:

@@ -333,6 +333,28 @@ class Policy:
             raise ValueError("The executor grant is not live for this connection")
         return loaded(self.env)
 
+    def _record_read(self, tool_name, params, response):
+        blocks = (response["result"] or {}).get("content") or []
+        # agy offloads MCP images to disk. Keep the validated bytes for native ACP input.
+        if tool_name == "repo_read_image" and self.pending_images is not None:
+            image = blocks.pop()
+            if len(self.pending_images) >= 8:
+                response["result"]["isError"] = True
+                blocks[0]["text"] = "Image batch full. Finish this step before requesting more."
+            else:
+                self.pending_images.append((params["arguments"]["path"], image))
+                blocks[0]["text"] += (" Queued for native image input. End this step now with IMAGE_PENDING. "
+                                      "The host will resume automatically with the pixels.")
+        text = "\n".join(str(b.get("text") or "") for b in blocks
+                         if isinstance(b, dict) and b.get("type") == "text")
+        if self._results is not None:
+            self._results.append(text)
+        if self._report:
+            args = params.get("arguments") or {}
+            detail = args.get("path") or args.get("pattern") or args.get("text") or ""
+            brief = f"{READ_GRANTS[tool_name]} · {str(detail)[:90]}" if detail else READ_GRANTS[tool_name]
+            self._report(Event("tool", brief, {"tool": READ_GRANTS[tool_name]}))
+
     def execute(self, request: dict, peer: tuple[str, int], port: int) -> dict | None:
         with self._lock:
             data = self._grant(peer, port)
@@ -371,26 +393,7 @@ class Policy:
                         response["result"]["tools"].extend((antigravity_commands.SPEC, antigravity_commands.POLL_SPEC))
                     self.listed.set()
                 elif tool_name in READ_GRANTS and "result" in response:
-                    blocks = (response["result"] or {}).get("content") or []
-                    # agy offloads MCP images to disk. Keep the validated bytes for native ACP input.
-                    if tool_name == "repo_read_image" and self.pending_images is not None:
-                        image = blocks.pop()
-                        if len(self.pending_images) >= 8:
-                            response["result"]["isError"] = True
-                            blocks[0]["text"] = "Image batch full. Finish this step before requesting more."
-                        else:
-                            self.pending_images.append((params["arguments"]["path"], image))
-                            blocks[0]["text"] += (" Queued for native image input. End this step now with IMAGE_PENDING. "
-                                                  "The host will resume automatically with the pixels.")
-                    text = "\n".join(str(b.get("text") or "") for b in blocks
-                                     if isinstance(b, dict) and b.get("type") == "text")
-                    if self._results is not None:
-                        self._results.append(text)
-                    if self._report:
-                        args = params.get("arguments") or {}
-                        detail = args.get("path") or args.get("pattern") or args.get("text") or ""
-                        brief = f"{READ_GRANTS[tool_name]} · {str(detail)[:90]}" if detail else READ_GRANTS[tool_name]
-                        self._report(Event("tool", brief, {"tool": READ_GRANTS[tool_name]}))
+                    self._record_read(tool_name, params, response)
         if deferred is not None:
             kind = deferred[0]
             if kind == "edit":
@@ -651,6 +654,19 @@ def loaded(env: dict) -> dict:
     return data
 
 
+def _read_roots(data, params):
+    roots = tuple(Path(p) for p in data.get("read_roots", ()))
+    if data.get("local_reads"):
+        args = params.get("arguments") or {}
+        target = Path(args.get("path") or args.get("pattern") or ".")
+        if target.is_absolute():
+            if os.name == "nt" and not re.fullmatch(r"[A-Za-z]:", target.drive):
+                raise read_tools.OutsideScopeError()
+            # Only the read executor gets the local anchor. Never grant it to edits or commands.
+            roots += (Path(target.anchor),)
+    return roots
+
+
 def read_response(request: dict, data: dict) -> dict:
     try:
         granted = {name for name, tool in READ_GRANTS.items() if tool in data["tools"]}
@@ -666,15 +682,7 @@ def read_response(request: dict, data: dict) -> dict:
                 result["tools"].extend([read_tools.IMAGE_SPEC, read_tools.AUDIO_SPEC])
         elif method == "tools/call" and params.get("name") in granted:
             root = Path(data["repo"])
-            roots = tuple(Path(p) for p in data.get("read_roots", ()))
-            if data.get("local_reads"):
-                args = params.get("arguments") or {}
-                target = Path(args.get("path") or args.get("pattern") or ".")
-                if target.is_absolute():
-                    if os.name == "nt" and not re.fullmatch(r"[A-Za-z]:", target.drive):
-                        raise read_tools.OutsideScopeError()
-                    # Only the read executor gets the local anchor. Never grant it to edits or commands.
-                    roots += (Path(target.anchor),)
+            roots = _read_roots(data, params)
             artifacts = Path(data["verification"]) if data["verification"] else None
             if params["name"] in ("repo_read_image", "repo_read_audio"):
                 kind = params["name"].split("_")[-1]

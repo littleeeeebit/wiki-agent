@@ -41,6 +41,20 @@ def selected(world, spec):
     return contract.select(world.repo, path, spec, loop.effective(spec, paths), paths, head, base)
 
 
+def test_ui_profile_keeps_code_and_browser_floors_when_obligations_are_revised(tmp_path, monkeypatch):
+    spec = specs.profiled(tmp_path, {"review_profile": "ui_adoption", "review": {"criteria": ["async"]}})
+    profile = loop.effective(spec, ["app.tsx"])
+    def select():
+        return contract.select(tmp_path, tmp_path, spec, profile, ["app.tsx"], "a" * 40, "b" * 40)
+    result = select()
+    assert result["criteria"] == ["async", "code", "ui_adoption"]
+    assert result["evidence"] == ["api", "browser", "offline"]
+    assert not result["flows"] and not result["problems"]
+    assert "1920x1080" in contract.RUBRIC[profile] and "375x812" in contract.RUBRIC[profile]
+    monkeypatch.setitem(contract.RUBRIC, profile, "changed rubric")
+    assert select()["digest"] != result["digest"]
+
+
 def test_closed_declarations_and_executable_markdown_keep_code_floor(world):
     for bad in ({"command": "run-anything"}, {"criteria": ["unknown"]}, {"evidence": "api"}, {"flows": [1]}):
         with pytest.raises(ValueError):

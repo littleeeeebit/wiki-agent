@@ -1,0 +1,10 @@
+created: 2026-12-16T00:22:07.941Z
+updated: 2026-12-16T00:22:07.942Z
+update_count: 1
+last_field: description
+kind: nested-class
+title: ui-adoption
+children: []
+parentPath:
+  - workflows
+  - review
