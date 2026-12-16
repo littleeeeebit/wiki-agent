@@ -17,6 +17,8 @@ import re
 import sys
 from pathlib import Path
 
+from common.answer_blocks import question_block
+
 # A promise to do it right now, in this response.
 #
 # Not a list of verbs. The first version knew six of them (`하겠습니다`,
@@ -173,7 +175,7 @@ def verdict(payload: dict, *, codex: bool = False) -> dict | None:
     # Ending on a question is a turn waiting for the person, not one that
     # stopped short.
     tail = text.rstrip()
-    if tail.endswith("?") or tail.endswith("？"):
+    if tail.endswith(("?", "？")) or question_block(tail, at_end=True):
         return None
     for sentence in reversed(re.split(r"(?<=[.!?])\s+|\n+", tail)):
         stripped = sentence.strip()
