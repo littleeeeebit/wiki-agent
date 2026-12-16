@@ -38,6 +38,18 @@ def test_patch_whitespace_and_ambiguity():
         ui_mockups.apply_patch("<div> \ntext \n</div>\n<div> \ntext \n</div>", patch, "Home")
 
 
+def test_stale_noop_between_real_patches():
+    patches = [{"target": "old", "replacement": "new"},
+               {"target": ".absent{}", "replacement": ".absent{}"},
+               {"target": "new", "replacement": "final"}]
+    assert ui_mockups.apply_patch("old", patches, "Home") == "final"
+    patches[1]["replacement"] = ""
+    with pytest.raises(ValueError, match="patch 2, found 0"):
+        ui_mockups.apply_patch("old", patches, "Home")
+    with pytest.raises(ValueError, match="patch 1, found 2"):
+        ui_mockups.apply_patch("old old", patches, "Home")
+
+
 def test_effort_and_delta_prompt():
     assert ui_sessions.refine_effort({"model": "opus", "effort": "high"}) == "low"
     assert ui_sessions.refine_effort({"model": "opus", "effort": "high"}, deep=True) == "high"

@@ -110,11 +110,23 @@ def _build(w, run, item, system, anchor, sources, targets, notes):
         raise refactor.Stop("compose", getattr(exc, "detail", None) or str(exc)) from exc
 
 
+def _navigation(screen, modes):
+    if screen.get("size"):
+        return "Fixed window: never add an app shell. Align only tokens, colors, typography and surfaces.\n"
+    if not modes:
+        return "Use the shared shell and navigation, preserving this page's active state.\n"
+    menus = {width: sorted(labels) for width, labels in modes.items()}
+    return ("Use the shared shell layout and styling. This mode has separate navigation. "
+            "Keep its own destinations and active state. Do not import the anchor's destinations. "
+            f"Original menus by width: {json.dumps(menus, ensure_ascii=False)}\n")
+
+
 def _render(w, run, item, system, anchor, sources, targets, notes):
     ordered = c.screens_of(run)
     screens = {s["name"]: s for s in ordered}
     candidates = run["candidates"]
     root = ui_improve.folder_of(w.repo.name, w.rid)
+    modes = ui_consistency.navigation_modes(ordered, anchor, root)
     folder = root / "candidates" / str(item["id"]) / str(len(item.get("rounds", [])))
     folder.mkdir(parents=True, exist_ok=True)
     baseline = json.loads((root / "kept.json").read_text(encoding="utf-8")) if "marks" not in candidates else {}
@@ -147,8 +159,7 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
         phase = "compose:consistency-repair" if issues else "compose"
         task = (f"{phase}: preserve the selected layout and content of {name}. Match the shared design system "
                 f"from {anchor} at PC and phone widths. Identity: {candidates['identity']}. Depth: {candidates['depth']}.\n"
-                + ("Fixed window: never add an app shell. Align only tokens, colors, typography and surfaces.\n"
-                   if screen.get("size") else "Use the shared shell and navigation, preserving this page's active state.\n")
+                + _navigation(screen, modes.get(name))
                 + c.held_each(kept, run, [screen]) + "\n" + c.numbered(list(screens.values()))
                 + "\nSystem contract: " + json.dumps(contract, ensure_ascii=False)
                 + "\nIssues to fix: " + json.dumps(issues, ensure_ascii=False)
@@ -165,8 +176,8 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
         finally:
             w.collect(child)
 
+    issues = []
     for attempt in range(2):
-        issues = item["consistency"]["issues"] if attempt else []
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = {pool.submit(turn, n, [i for i in issues if i["screen"] == n]): n for n in targets}
             try:
@@ -188,7 +199,8 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
         item.update(done)
         if attempt:
             item["consistency"]["repaired"] = True
-        targets = sorted({i["screen"] for i in done["consistency"]["issues"] if i["severity"] == "critical"})
+        issues = done["consistency"]["issues"]
+        targets = sorted({i["screen"] for i in issues if i["severity"] == "critical" or i["kind"] == "nav_items"})
         if not targets:
             break
     item.pop("sync_anchor")

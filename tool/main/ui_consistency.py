@@ -1,7 +1,10 @@
 """Compare rendered mockups and carry the approved shared styles into adoption."""
 
+import json
 import re
+from collections import Counter
 from html.parser import HTMLParser
+from pathlib import Path
 
 FINGERPRINT_JS = r"""() => {
   const root = getComputedStyle(document.documentElement), b = getComputedStyle(document.body)
@@ -96,8 +99,62 @@ def _different(a, b):
         abs(x - y) > (4 if i < 3 else .02) for i, (x, y) in enumerate(zip(*colors)))
 
 
+def _original_nav(screen, width, folder):
+    shot = screen.get("shots", {}).get(str(width))
+    if not shot:
+        return None
+    try:
+        boxes = Path(shot).with_suffix(".boxes.json").resolve()
+        if not boxes.is_relative_to(folder):
+            return None
+        rows = json.loads(boxes.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, list) and len(row) >= 7 and row[5] == "nav":
+            text = row[6]
+            if isinstance(row[4], str) and isinstance(text, str) and len(text) < 120:
+                return row[4], frozenset(text.lower().splitlines())
+            break
+    return None
+
+
+def navigation_modes(screens, anchor, folder):
+    """Only separate repeated, disjoint menus measured at the same original landmark."""
+    regular = [s for s in screens if not s.get("size")]
+    if not folder or len(regular) < 3:
+        return {}
+    modes = {}
+    folder = folder.resolve()
+    for width in (1920, 375):
+        menus = {s["name"]: _original_nav(s, width, folder) for s in regular}
+        if not menus.get(anchor):
+            continue
+        selector, labels = menus[anchor]
+        counts = Counter(menus.values())
+        for name, menu in menus.items():
+            if menu and counts[menu] > 1 and menu[0] == selector and labels and menu[1] and labels.isdisjoint(menu[1]):
+                modes.setdefault(name, {})[width] = menu[1]
+    return modes
+
+
+def _mode_menus(modes, at):
+    # Prefer the rendered peer closest to the original destinations at this width.
+    best = {}
+    for name, widths in modes.items():
+        for width, labels in widths.items():
+            shell = at(name, width).get("shell")
+            if shell:
+                key = width, labels
+                delta = len(labels ^ set(shell.get("nav_items", [])))
+                if key not in best or delta < best[key][0]:
+                    best[key] = delta, shell
+    return {(name, width): best[width, labels][1] for name, widths in modes.items()
+            for width, labels in widths.items() if (width, labels) in best}
+
+
 def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None = None,
-          reference_view: dict | None = None) -> dict:
+          reference_view: dict | None = None, *, folder: Path | None = None) -> dict:
     regular = [s["name"] for s in screens if not s.get("size")]
     fixed = [s["name"] for s in screens if s.get("size")]
     anchor = anchor_screen or next(iter(regular + fixed), "")
@@ -115,6 +172,7 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
     def issue(kind, left, right, severity="critical"):
         issues.append(dict(screen=name, width=width, severity=severity, kind=kind, detail=f"{left} → {right}"))
 
+    menus = _mode_menus(navigation_modes(screens, shell_anchor, folder), at)
     for name in regular + fixed:
         width = 1920
         a, b = reference(anchor, width), at(name, width)
@@ -149,6 +207,7 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
                     key = "has_bottom_nav"
                 if left.get(key) != right.get(key):
                     issue("shell", f"{key} {right.get(key)}", left.get(key))
+                left = menus.get((name, width), left)
                 expected, actual = (sorted(set(s.get("nav_items", []))) for s in (left, right))
                 if expected != actual:
                     issue("nav_items", actual, expected, "warning")

@@ -138,6 +138,76 @@ def test_sync_and_legacy(tmp_path, monkeypatch):
     assert restored["candidates"]["items"][1]["consistency"] == previous
 
 
+def test_sync_repairs_navigation_within_original_mode(tmp_path, monkeypatch):
+    w, run = setup_run(tmp_path, monkeypatch, ("Home", "Tools", "Logs"))
+    root = ui_improve.folder_of(w.repo.name, w.rid)
+    for screen in run["screens"]:
+        for width in ui_improve.SEEN:
+            shot = root / f"{screen['name']}-{width}.png"
+            screen["shots"][str(width)] = str(shot)
+            menu = "Home" if screen["name"] == "Home" else "Tools\nLogs"
+            shot.with_suffix(".boxes.json").write_text(json.dumps(
+                [[0, 0, 200, 40, "header > nav", "nav", menu]]), encoding="utf-8")
+    ui_improve.update(w.repo.name, w.rid, screens=run["screens"])
+    compose.sync_system(w.rid, 1, compose.SyncSystemRequest(anchor_screen="Home"))
+    dev = A.replace("Home", "Tools</button><button>Logs")
+    extra = dev.replace("</nav>", '<button class="more">Extra</button></nav>'
+                                '<style>@media(max-width:600px){.more{display:none}}</style>')
+    def reply(child, run, task, *args, **kwargs):
+        name = "Tools" if "content of Tools." in task else "Logs"
+        assert "separate navigation" in task
+        if "consistency-repair" in task:
+            assert name == "Tools" and '"width": 1920' in task and '"width": 375' not in task
+            assert "extra" in task and "→ ['logs', 'tools']" in task
+            return mockup_reply([name], dev)
+        return mockup_reply([name], extra if name == "Tools" else dev)
+    with patch.object(refactor, "turn", side_effect=reply) as turns:
+        refactor.drive(w)
+    saved = ui_improve.load(w.repo.name, w.rid)
+    assert saved["state"] == "done", saved.get("stopped")
+    report = saved["candidates"]["items"][0]["consistency"]
+    assert turns.call_count == 3 and report["repaired"] and report["ok"]
+
+
+def test_mode_needs_repeated_disjoint_original_menus(tmp_path):
+    screens = []
+    for name, text in (("Home", "Home\nOrders"), ("One", "Tools"), ("Two", "Tools"),
+                       ("Three", "Orders\nSettings"), ("Four", "Orders\nSettings")):
+        shot = tmp_path / (name + ".png")
+        shot.with_suffix(".boxes.json").write_text(json.dumps(
+            [[0, 0, 200, 40, "header > nav", "nav", text]]), encoding="utf-8")
+        screens.append({"name": name, "shots": {"1920": str(shot)}})
+    assert ui_consistency.navigation_modes(screens, "Home", tmp_path) == {
+        "One": {1920: {"tools"}}, "Two": {1920: {"tools"}}}
+    (tmp_path / "One.boxes.json").write_text("[", encoding="utf-8")
+    assert not ui_consistency.navigation_modes(screens, "Home", tmp_path)
+
+
+def test_resume_revalidates_only_matching_turns(tmp_path, monkeypatch):
+    from main import work
+
+    w, run = setup_run(tmp_path, monkeypatch)
+    monkeypatch.setattr(work, "LOGS", tmp_path / "work")
+    screen = run["screens"][0]
+    item = run["candidates"]["items"][0]
+    def generate(task):
+        return ui_mockups.generated(w, run, item, [screen], task, tmp_path, phase="compose")
+    valid = mockup_reply(["Home"], A)
+    work.remember(tmp_path, "user", "source\n\nYour previous output was invalid: missing target")
+    work.remember(tmp_path, "assistant", valid)
+    with patch.object(refactor, "turn", return_value=valid) as turn:
+        assert generate("source")["html"]["Home"] == A
+        turn.assert_not_called()
+        generate("different")
+        work.remember(tmp_path, "user", "source")
+        work.remember(tmp_path, "assistant", "invalid")
+        generate("source")
+        work.remember(tmp_path, "user", "source")
+        work.remember(tmp_path, "assistant", valid, error="interrupted")
+        generate("source")
+        assert turn.call_count == 3
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_single_reference_repair_and_resume(tmp_path, monkeypatch, fail):
     w, _ = setup_run(tmp_path, monkeypatch, ["Home"])

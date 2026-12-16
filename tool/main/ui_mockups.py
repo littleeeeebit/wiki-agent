@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, Response
 
 from common import worktree_home as worktree_home
-from . import refactor, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine
+from . import refactor, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine, work
 from .query import current_repo
 
 LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree. Use read and edit tools without "
@@ -51,11 +51,13 @@ def mockup_blocks(said: str, target_names: list[str], previous: dict[str, str] |
 
 
 def apply_patch(html: str, patches: list, name: str) -> str:
-    for patch in patches:
+    for index, patch in enumerate(patches, 1):
         if not isinstance(patch, dict) or not isinstance(patch.get("target"), str) or not patch["target"] \
                 or not isinstance(patch.get("replacement"), str):
             raise ValueError("Each patch needs a non-empty target and a string replacement")
         target, replacement = patch["target"], patch["replacement"]
+        if target == replacement:
+            continue
         count = html.count(target)
         if count == 1:
             html = html.replace(target, replacement, 1)
@@ -73,7 +75,9 @@ def apply_patch(html: str, patches: list, name: str) -> str:
                     end -= 2 if ending.endswith("\r\n") else 1
                 html = html[:start] + replacement + html[end:]
                 continue
-        raise ValueError(f"Patch target must occur exactly once in {name}")
+        raise ValueError(f"Patch target must occur exactly once in {name} "
+                         f"(patch {index}, found {count}, starts with {target[:80]!r}). "
+                         "Use a shorter unique excerpt copied from the source or return a complete ui-mockup.")
     return html
 
 
@@ -160,6 +164,9 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
 
     # asked normally shapes one JSON fence; HTML and metadata must be validated together on the repair turn too.
     try:
+        if phase == "compose" and (reply := _prior_composition(path, task)):
+            with contextlib.suppress(refactor.Stop, ValueError):
+                return shape(reply)
         opts = {"git_check": False, "isolated": ui_sessions.isolated_for(run["role"])} if phase else {}
         if item.get("mockups") and not phase:
             request = (item.get("variants") if item.get("state") == "variants" else item.get("request")) or {}
@@ -171,6 +178,18 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
     finally:
         if parent := getattr(w, "_parent", None):
             parent.absorb(w)
+
+
+def _prior_composition(path: Path, task: str) -> str:
+    """Only reuse a completed turn for the same screen, round and source on resume."""
+    rows = work.recall(path, limit=2)
+    if len(rows) == 2:
+        request, reply = rows
+        prompt = request.get("text", "")
+        if (request.get("role") == "user" and reply.get("role") == "assistant" and not reply.get("error")
+                and (prompt == task or prompt.startswith(task + "\n\nYour previous output was invalid: "))):
+            return reply["text"]
+    return ""
 
 
 OFFLINE_FONT_ORIGIN = "http://ui-fonts.local"
@@ -313,7 +332,8 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
         return each[screens[0]["name"]]
     top = each[all_screens[0]["name"]]
     anchor = item.get("sync_anchor") or (item.get("consistency") or {}).get("anchor")
-    return {"consistency": ui_consistency.audit(all_screens, each, anchor, reference_view),
+    return {"consistency": ui_consistency.audit(all_screens, each, anchor, reference_view,
+                                                folder=ui_improve.folder_of(w.repo.name, w.rid)),
             "mockups": item["mockups"], "views": each, "shots": top["shots"], "findings": top["findings"],
             "kept": top["kept"], "files": [], "structural": []}
 
@@ -441,7 +461,7 @@ def picker() -> Response:
 @ui_improve.router.get("/api/ui/runs/{rid}/candidates/{cid}/mockup")
 def mockup(rid: str, cid: int, repo: str | None = None, screen: str = "", round: int | None = None,
            variant: int | None = None, pick: bool = False) -> HTMLResponse:
-    from . import channels, ui_candidates as c, work
+    from . import channels, ui_candidates as c
 
     base = (work.known(repo) if Path(repo).is_absolute() else channels.repo_for(repo)) if repo else current_repo()
     if base is None:
