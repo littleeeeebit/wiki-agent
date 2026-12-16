@@ -103,6 +103,46 @@ def test_one_candidate_runs_live_at_a_time_and_its_worktree_goes_when_it_stops(r
         page(url)
 
 
+def test_result_uses_implementation_not_candidate_and_routes_pins(run, monkeypatch):
+    repo, trees = run
+    rid = "run-0001"
+    web = client()
+    record = ui_improve.load(repo.name, rid)
+    candidates = record["candidates"]
+    candidates["adopted"] = {"id": 1, "task": "ui-orders"}
+    ui_improve.update(repo.name, rid, candidates=candidates)
+    (repo / "orders.html").write_text("<h1 id='title'>Implementation</h1>", encoding="utf-8")
+    git(repo, "add", "orders.html")
+    git(repo, "commit", "-qm", "implementation")
+    head = git(repo, "rev-parse", "HEAD")
+    spec = dict(id="ui-orders", state="작업 중", worktree=str(repo), cell={"model": "opus"},
+                source=dict(focus="ui", run=rid, candidate=1, screens=["/orders.html"]),
+                pr=dict(number=12, head=head))
+    monkeypatch.setattr(ui_adopt.specs, "load", lambda *args: spec)
+    monkeypatch.setattr(ui_adopt.specs, "owner", lambda path: spec)
+    monkeypatch.setattr(ui_adopt.work, "ours", lambda path, repo: repo)
+    orders = []
+    monkeypatch.setattr(ui_adopt.work, "say", orders.append)
+    url = f"/api/ui/runs/{rid}/result/{head}"
+    assert web.post(url).status_code == 409
+    spec["state"] = "PR #12"
+    assert ui_improve.live(repo, record)["implementation"] == head
+    assert web.post(url).json()["head"] == head
+    ready = waited("ready")
+    assert web.post(url).json()["url"] == ready["url"]
+    assert "Implementation" in page(ready["url"]) and "__ui_pick.js" in page(ready["url"])
+    assert not (trees / "cand-1").exists()
+    data = dict(screen="Orders", pins=[dict(screen="Orders", width=375, side="after", x=.25, y=.5,
+                                           selector="h1#title", note="Fix wrapping")])
+    assert web.post(url + "/feedback", json=data).status_code == 200
+    assert len(orders) == 1 and orders[0].path == str(repo)
+    assert all(part in orders[0].text for part in (head, "Orders", "375x812", "25.00%", "h1#title", "Fix wrapping"))
+    spec.update(state="머지됨", merge={"commit": record["base"]})
+    assert web.post(url + "/feedback", json=data).status_code == 409 and len(orders) == 1
+    ui_live.stop()
+    assert not list(trees.glob("ui-result-*")) and (repo / "orders.html").exists()
+
+
 def test_a_revision_accepted_while_the_live_server_stops_keeps_its_worktree(run, monkeypatch):
     """The stop reads the candidate as finished and waits; meanwhile a revision starts and its builder edits."""
 

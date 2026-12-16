@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Said, asked, letter, named, viewOf, type Item } from '@/components/UiCandidates'
 import { Making, Menu, TargetRows, broken, diffTitle, entry, measured, reach } from '@/components/UiCompare'
@@ -10,7 +10,7 @@ import { PinBoard, RevisionForm, type Pin } from '@/components/UiRevise'
 import * as api from '@/lib/api'
 import { PictureRoot } from '@/lib/picture'
 import { targetOf, useChanged, useImage, type Found, type Target } from '@/lib/uiDiff'
-import type { Live } from '@/lib/uiLive'
+import { useFrameMenu, type Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
 
 type Side = 'before' | 'after' | 'overlay' | 'mockup'
@@ -23,27 +23,29 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
   live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => Promise<boolean>
 }) {
   const [width, setWidth] = useState(PC)
+  const [backend, setBackend] = useState(false)
   const [side, setSide] = useState<Side>(item.mockups || Object.values(item.views ?? {}).some((v) => v.mockup) ? 'mockup' : 'after')
-  const frame = useRef<HTMLIFrameElement>(null)
   const [variantElement, setVariantElement] = useState<VariantElement | null>(null)
   const [pins, setPins] = useState<Pin[]>([])
   const [targets, setTargets] = useState<Target[]>([])
-  const [menu, setMenu] = useState<{ at: { x: number; y: number }; found?: Found | null; pin: Pin } | null>(null)
   const [hold, toast] = useGrace()
   const image = useImage()
   const repo = useContext(PictureRoot)
   const rounds = item.rounds ?? []
   const [picked, setPicked] = useState<number | null>(null)   // a round's number; none is the latest
   const [at, setAt] = useState(0)   // which picked screen the pictures, pins and live frame are on
+  const screen = screens[Math.min(at, screens.length - 1)]
+  const done = item.state === 'done'
+  const pinning = open && picked === null && done
+  const { frame, menu, setMenu } = useFrameMenu(pinning, screen.name, width)
   const scope = `${item.id}-${picked}-${rounds.length}`
   const [draftScope, setDraftScope] = useState(scope)
   const [tabScope, setTabScope] = useState(at)
   if (draftScope !== scope) {
-    setDraftScope(scope); setTabScope(at); setPins([]); setTargets([]); setMenu(null); setVariantElement(null)
+    setDraftScope(scope); setTabScope(at); setPins([]); setTargets([]); setMenu(null); setVariantElement(null); setBackend(false)
   } else if (tabScope !== at) {
     setTabScope(at); setMenu(null); setVariantElement(null)
   }
-  const screen = screens[Math.min(at, screens.length - 1)]
   const many = screens.length > 1
   const countFor = (name: string) => pins.filter((p) => p.screen === name).length + targets.filter((x) => x.screen === name).length
   const screenPins = pins.filter((p) => p.screen === screen.name).length
@@ -67,25 +69,6 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
   const variantBusy = !!item.variants || item.state === 'variants'
   const current = round ?? rounds[rounds.length - 1]
   const next = rounds.length
-  const done = item.state === 'done'
-  const pinning = open && round === null && done
-  // A frame belongs to this repository/run/candidate/screen/round; messages from retired frames are ignored.
-  useEffect(() => {
-    const heard = (e: MessageEvent) => {
-      const iframe = frame.current
-      if (!pinning || !iframe || e.source !== iframe.contentWindow || e.data?.type !== 'ui-menu') return
-      const { tag, selector, text, html, run: list, x, y, px, py } = e.data
-      if (typeof selector !== 'string' || typeof tag !== 'string' || !Number.isFinite(x) || !Number.isFinite(y)) return
-      const box = iframe.getBoundingClientRect(), scale = box.width / fw
-      setMenu({ at: { x: box.left + x * scale, y: box.top + y * scale },
-        found: { tag, selector, text: typeof text === 'string' ? text : '', html: typeof html === 'string' ? html : '',
-          run: typeof list?.selector === 'string' && Number.isInteger(list.count) && list.count >= 3 ? list : null },
-        pin: { side: 'after', width, x: Math.min(1, Math.max(0, Number.isFinite(px) ? px : 0.5)), y: Math.min(1, Math.max(0, Number.isFinite(py) ? py : 0.5)),
-          note: '', screen: screen.name } })
-    }
-    window.addEventListener('message', heard)
-    return () => window.removeEventListener('message', heard)
-  }, [pinning, fw, width, screen.name, picked, item.id])
   const before = screen.shots[String(width)], after = view?.shots?.[String(width)]
   const [share] = useChanged([[image(before), image(after)]])
   const r = reach(run, screens, (name) => viewOf(shown, name, screens[0].name)?.fates)
@@ -123,7 +106,10 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
     : <ShotButton group={group} index={side === 'before' ? 0 : 1} width={width} size={screen.size} />
   return <>
     {item.composition && <div className="text-sm font-medium">조합 · {letter(item.composition.system)} 기준
-      {Object.entries(item.composition.screens).map(([name, id]) => <span key={name}> · {t(name)}({letter(id)})</span>)}</div>}
+      {Object.entries(item.composition.screens).map(([name, id]) => {
+        const phone = item.composition?.phones?.[name]
+        return <span key={name}> · {t(name)}({phone ? `PC ${letter(id)} · 휴대폰 ${letter(phone)}` : letter(id)})</span>
+      })}</div>}
     {!!shown.consistency?.issues.length && <section role="alert" className="space-y-2 rounded-lg border border-wait/50 bg-wait/10 p-3">
       <strong>화면 일관성 · {(round ?? item).consistency?.repaired ? '자동 교정 1회 후 남은 차이' : '화면별 차이'}</strong>
       <ul>{(round ?? item).consistency?.issues.map((x, i) => <li key={i} className="break-words">
@@ -230,7 +216,13 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
               return ok
             }} />}
           {worker.picker}
-          <Btn className="w-full justify-center" disabled={working || variantBusy || !worker.value.model} onClick={() => act('adopt', worker.value)}>이대로 적용 →</Btn>
+          {hasMockup && <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-0.5" checked={backend} disabled={working}
+              onChange={(e) => setBackend(e.target.checked)} />
+            이 시안에 필요한 백엔드·API 변경 허용
+          </label>}
+          <Btn className="w-full justify-center" disabled={working || variantBusy || !worker.value.model}
+            onClick={() => act('adopt', hasMockup && backend ? { ...worker.value, backend } : worker.value)}>이대로 적용 →</Btn>
           <Btn tone="danger" className="w-full justify-center" disabled={working}
             onClick={() => hold(`후보 ${letter(item.id)} 버림`, () => act('drop'))}>이 후보 버리기</Btn>
         </div>}

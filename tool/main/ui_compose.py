@@ -13,6 +13,7 @@ from .query import current_repo
 
 class ComposeRequest(BaseModel):
     screens: dict[str, StrictInt]
+    phones: dict[str, StrictInt] = {}
     system: StrictInt
     notes: dict[str, str] = {}
 
@@ -36,7 +37,11 @@ def compose(rid: str, body: ComposeRequest) -> dict:
             raise HTTPException(400, "선택한 모든 화면에 후보를 지정해 주세요")
         candidates = run["candidates"]
         items = {i["id"]: i for i in candidates["items"]}
-        ids = {body.system, *body.screens.values()}
+        responsive = {s["name"] for s in c.screens_of(run) if not s.get("size")}
+        if not responsive.issuperset(body.phones):
+            raise HTTPException(400, "휴대폰 조합은 선택한 가변 크기 화면에만 지정할 수 있습니다")
+        phones = {n: cid for n, cid in body.phones.items() if cid != body.screens[n]}
+        ids = {body.system, *body.screens.values(), *phones.values()}
         for cid in ids:
             _require(items.get(cid), names)
         notes = {n: v.strip() for n, v in body.notes.items() if v.strip()}
@@ -45,9 +50,10 @@ def compose(rid: str, body: ComposeRequest) -> dict:
         if len(ids) == 1 and not notes:
             raise HTTPException(400, "단일 후보는 조합 대신 바로 선택해 다듬는다")
         brief = f"System from candidate {body.system}. Layouts: " + ", ".join(
-            f"{name} ({cid})" for name, cid in body.screens.items())
+            f"{name} (PC {cid}, phone {phones[name]})" if name in phones else f"{name} ({cid})"
+            for name, cid in body.screens.items())
         item = dict(id=len(items) + 1, preset="compose", state="queued", repairs=0, auto_focus=True,
-                    composition=dict(screens=body.screens, system=body.system, notes=notes), brief=brief, aim=brief)
+                    composition=dict(screens=body.screens, phones=phones, system=body.system, notes=notes), brief=brief, aim=brief)
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**candidates, "focus": None, "items": [*items.values(), item]})
     ui_improve.launch(repo, run)
@@ -84,7 +90,8 @@ def build_compose(w, run: dict, item: dict):
     sources = {name: items[cid] for name, cid in comp["screens"].items()}
     regular = [s["name"] for s in c.screens_of(run) if not s.get("size")]
     anchor = next((n for n in regular if sources[n] is system), (regular or ui_improve.picked(run))[0])
-    targets = [n for n, source in sources.items() if source is not system or n in comp["notes"]]
+    targets = [n for n, source in sources.items()
+               if source is not system or n in comp["notes"] or n in comp.get("phones", {})]
     _build(w, run, item, system, anchor, sources, targets, comp["notes"])
 
 
@@ -126,6 +133,16 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
     def turn(name, issues):
         screen = screens[name]
         source = item if issues else sources[name]
+        refs = [(system, anchor), (source, name)]
+        layout = ""
+        if item["state"] != "sync_system" and (cid := item.get("composition", {}).get("phones", {}).get(name)):
+            phone = next(i for i in candidates["items"] if i["id"] == cid)
+            refs.extend([(sources[name], name), (phone, name)])
+            layout = (f"Combine the PC layout of candidate {sources[name]['id']} at 1920×1080 and the phone "
+                      f"layout of candidate {cid} at 375×812 in one responsive page. Preserve both through repairs. "
+                      "Use the shared system for styling, not to replace either selected layout. "
+                      "Only patch the Source HTML below. Phone layout reference HTML:\n"
+                      + Path(ui_mockups.mockup_paths(phone)[name]).read_text(encoding="utf-8") + "\n")
         kept = {name: baseline[name][str(ui_improve.KEPT_AT)]} if baseline else {}
         phase = "compose:consistency-repair" if issues else "compose"
         task = (f"{phase}: preserve the selected layout and content of {name}. Match the shared design system "
@@ -135,9 +152,9 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
                 + c.held_each(kept, run, [screen]) + "\n" + c.numbered(list(screens.values()))
                 + "\nSystem contract: " + json.dumps(contract, ensure_ascii=False)
                 + "\nIssues to fix: " + json.dumps(issues, ensure_ascii=False)
-                + f"\nPrioritize the person's note: {notes.get(name, '')}\nSource HTML:\n{html[name]}\n"
+                + f"\nPrioritize the person's note: {notes.get(name, '')}\n{layout}Source HTML:\n{html[name]}\n"
                 + f"Return ui-mockup:{name} or ui-patch:{name}. " + ui_mockups.PATCH + c.BLOCK)
-        shots = (c.views(i, ordered)[n]["shots"] for i, n in ((system, anchor), (source, name)))
+        shots = (c.views(i, ordered)[n]["shots"] for i, n in refs)
         images = tuple(dict.fromkeys(Path(pair[str(width)]) for pair in shots for width in ui_improve.SEEN))[:ui_improve.MAX_IMAGES]
         path = folder / f"turn-{list(screens).index(name) + 1}"
         path.mkdir(exist_ok=True)

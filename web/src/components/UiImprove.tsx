@@ -33,6 +33,7 @@ export type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done
   diagnosis?: Record<string, Record<string, Capture>>
   live?: { phase: string; since?: number; last?: string }; candidates?: Candidates; at?: Record<string, number>
   stale?: { tip: string; files: string[] }; task?: string; worktree?: string; pr?: number | null; reverting?: string
+  implementation?: string | null
   history?: { ts: number; state: string }[]; role?: Choice; stopped?: { reason: string; detail: string } | null }
 const EMPTY: Choice = { model: '', effort: '', fast: false }
 export type WorkerChoices = { savedWorker?: Choice; startChoice: Choice }
@@ -114,7 +115,7 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
     } catch (err) { setFault(String(err instanceof Error ? err.message : err)); return false }
     finally {
       setWorking(false); setRevision((n) => n + 1)
-      if (/\/(adopt|revert)$/.test(path)) onSpecs?.()
+      if (/\/(adopt|revert|feedback)$/.test(path)) onSpecs?.()
     }
   }
   const control = {
@@ -221,7 +222,7 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen }: {
     : run.state === 'waiting' ? (fault ? '멈춤 · 앱이 뜨지 않음' : `확인 대기 · ${PHASE[run.phase] ?? run.phase}`)
     : run.state === 'stopped' ? `멈춤 · ${PHASE[run.phase] ?? run.phase}`
     : live1?.state === 'starting' ? '실시간 화면 띄우는 중'
-    : live1?.state === 'ready' ? `실행 중 · 후보 ${letter(focused!.id)} ${round(focused)}`
+    : live1?.state === 'ready' ? live1.head ? `구현 결과 · ${live1.head.slice(0, 10)}` : `실행 중 · 후보 ${letter(focused!.id)} ${round(focused)}`
     : run.reverting ? (run.reverting === '머지됨' ? '되돌림 머지 완료' : `머지 되돌리는 중 · ${run.reverting}`)
     : c?.adopted ? (run.task === '머지됨' ? `머지 완료${run.pr ? ` · PR #${run.pr}` : ''}` : `작업 · ${run.task ?? ''}`)
     : focused ? `완료 · 후보 ${letter(focused.id)} ${round(focused)}`

@@ -176,6 +176,28 @@ def test_an_adopted_candidate_is_a_task_once_per_screen_and_its_merge_reverts_as
     assert ui_improve.load(repo.name, "run-0002")["stale"] == {"tip": merged, "files": ["index.html"]}
 
 
+def test_feedback_after_merge_creates_one_followup_at_latest_base(adopting):
+    repo, _, make, begun = adopting
+    web = client()
+    make("run-0001", "<h1>New orders</h1>")
+    root = "/api/ui/runs/run-0001"
+    adopted = web.post(root + "/candidates/1/adopt", json=CELL).json()["candidates"]["adopted"]
+    sid = adopted["task"]
+    git(repo, "merge", "--ff-only", sid)
+    merged = git(repo, "rev-parse", "HEAD")
+    specs.update(repo.name, sid, state="머지됨", merge={"commit": merged}, pr={"number": 7})
+    tip = committed(repo, "notes.txt", "next", "another change")
+    git(repo, "push", "-q", "origin", "main")
+    url = f"{root}/result/{merged}/feedback"
+    body = {"text": "Fix the title", "screen": "Orders"}
+    result = web.post(url, json=body)
+    assert result.status_code == 200, result.text
+    task = specs.load(repo.name, result.json()["task"])
+    assert task["start_head"] == tip and task["source"]["previous"] == sid and "Fix the title" in task["goal"]
+    assert ui_improve.load(repo.name, "run-0001")["candidates"]["adopted"]["task"] == task["id"]
+    assert web.post(url, json=body).status_code == 409 and len(begun) == 2
+
+
 def test_two_adoptions_of_one_screen_at_once_start_one_task(adopting, monkeypatch):
     """Each request waits after its in-flight check, where the other used to pass the same check."""
 

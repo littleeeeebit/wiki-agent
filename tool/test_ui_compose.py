@@ -53,6 +53,25 @@ def test_compose_and_adopt(tmp_path, monkeypatch):
     assert "data-ui-shell" in str(fields["decisions"])
 
 
+def test_one_screen_two_layouts(tmp_path, monkeypatch):
+    w, run = setup_run(tmp_path, monkeypatch, ["Home"])
+    for phones in ({"Other": 2}, {"Home": 3}, {"Home": 1}):
+        with pytest.raises(HTTPException):
+            compose.compose(w.rid, compose.ComposeRequest(system=1, screens={"Home": 1}, phones=phones))
+    compose.compose(w.rid, compose.ComposeRequest(system=1, screens={"Home": 1}, phones={"Home": 2}))
+    responsive = A.replace("</body>", "<style>@media(max-width:600px){button{width:250px}}</style></body>")
+    saved, item, turns = drive(w, mockup_reply(["Home"], responsive))
+    assert saved["state"] == "done" and item["composition"]["phones"] == {"Home": 2}
+    task = turns.call_args.args[2]
+    assert A in task and B in task and "PC layout of candidate 1" in task and "phone layout of candidate 2" in task
+    assert Path("2-Home-375.png") in turns.call_args.args[5]
+    assert set(item["views"]["Home"]["shots"]) == {"1920", "375"}
+    run["screens"][0]["size"] = [400, 300]
+    ui_improve.update(w.repo.name, w.rid, screens=run["screens"])
+    with pytest.raises(HTTPException, match="휴대폰"):
+        compose.compose(w.rid, compose.ComposeRequest(system=1, screens={"Home": 1}, phones={"Home": 2}))
+
+
 @pytest.mark.parametrize("layout,note", [(1, "  header  "), (2, "")])
 def test_single(tmp_path, monkeypatch, layout, note):
     w, run = setup_run(tmp_path, monkeypatch, ["Home"])

@@ -80,24 +80,30 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
   const hasMockups = (i?: Item) => !!i && screens.every(({ name }) => i.mockups?.[name] || i.views?.[name]?.mockup)
   const mockups = built.filter(hasMockups)
   const [choices, setChoices] = useState<Record<string, number>>({})
+  const [mobile, setMobile] = useState<Record<string, number>>({})
   const [anchor, setAnchor] = useState<number>()
   const [custom, setCustom] = useState(false)
   const [notes, setNotes] = useState<Record<string, string>>({})
   const defaultId = mockups[0]?.id ?? built[0]?.id
-  const picks = Object.fromEntries(screens.map(({ name }) => [name, built.find((i) => i.id === choices[name])?.id ?? defaultId]))
+  const choice = (id: number) => built.find((i) => i.id === id)?.id ?? defaultId
+  const desktop = Object.fromEntries(screens.map(({ name }) => [name, choice(choices[name])]))
+  const handset = Object.fromEntries(screens.map(({ name, size }) => [name, size ? desktop[name] : choice(mobile[name])]))
+  const phones = Object.fromEntries(Object.entries(handset).filter(([name, id]) => id !== desktop[name]))
+  const picks = width === PC ? desktop : handset
   const picked = built.find((i) => i.id === picks[screen.name])
   const canCustomize = mockups.length > 1 && hasMockups(picked)
   if (custom && !canCustomize) setCustom(false)
-  const ids = Object.values(picks)
+  const ids = [...Object.values(desktop), ...screens.filter((s) => !s.size).map((s) => handset[s.name])]
   const mixed = new Set(ids).size > 1
   const count = (id: number) => ids.filter((v) => v === id).length
   const majority = mockups.reduce((a, b) => count(b.id) > count(a.id) ? b : a, mockups[0])
   const system = mockups.find((i) => i.id === anchor)?.id ?? majority?.id
   const options: [number, string][] = mockups.map((i) => [i.id, `후보 ${letter(i.id)}`])
   const all = (id: number) => Object.fromEntries(screens.map((s) => [s.name, id]))
-  const select = (id: number) => {
+  const select = (id: number, every = false) => {
     const legacy = !hasMockups(built.find((i) => i.id === id)) || !hasMockups(picked)
-    setChoices(legacy ? all(id) : { ...picks, [screen.name]: id })
+    if (legacy || width === PC || screen.size) setChoices(legacy || every ? all(id) : { ...desktop, [screen.name]: id })
+    if (legacy || (width !== PC && !screen.size)) setMobile(legacy || every ? all(id) : { ...handset, [screen.name]: id })
     if (legacy) setCustom(false)
   }
   const memo = Object.fromEntries(Object.entries(notes).filter(([, v]) => v.trim()))
@@ -125,10 +131,13 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
   return <>
     <div className="flex flex-wrap items-center gap-2">
       {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
+      {!screen.size && canCustomize && open && <span className="text-muted-foreground">
+        PC {letter(desktop[screen.name])} · 휴대폰 {letter(handset[screen.name])}
+      </span>}
       {many && <Seg label="고른 화면" value={at} onChange={setAt} options={screens.map((s, i) =>
         [i, picks[s.name] ? `${t(s.name)} · ${letter(picks[s.name])}` : t(s.name)])} />}
       {many && open && mockups.length > 1 && mockups.map((i) => <Btn key={i.id} disabled={working} onClick={() => {
-        setChoices(all(i.id)); setAnchor(undefined); setCustom(false); setNotes({})
+        select(i.id, true); setAnchor(undefined); setCustom(false); setNotes({})
       }}>전체 {letter(i.id)}</Btn>)}
     </div>
     <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @6xl:grid-cols-3">
@@ -205,7 +214,9 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
       }}>{mockups.map((i) => letter(i.id)).join(' + ')} 맞춤 조합</Btn>}
       <span className="grow" />
       {picked && (mixed || custom) ? <>
-        <div className="w-full">{screens.map((s) => `${t(s.name)}(${letter(picks[s.name])})`).join(' · ')}</div>
+        <div className="w-full">{screens.map(({ name }) => phones[name]
+          ? `${t(name)}(PC ${letter(desktop[name])} · 휴대폰 ${letter(phones[name])})`
+          : `${t(name)}(${letter(desktop[name])})`).join(' · ')}</div>
         {custom ? <>
           {many && Object.keys(memo).length > 0 && <div className="w-full text-muted-foreground">
             작성된 메모 · {Object.keys(memo).map(t).join(', ')}</div>}
@@ -219,7 +230,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
         </> : <>화면 간 일관성 기준(색·글꼴·내비 셸)
           <Seg label="화면 간 일관성 기준" value={system} options={options} onChange={setAnchor} /></>}
         <Btn tone="primary" disabled={working || invalid || !system || ids.some((id) => !mockups.some((i) => i.id === id))}
-          onClick={() => compose({ screens: picks, system, ...(custom ? { notes: memo } : {}) })}>
+          onClick={() => compose({ screens: desktop, ...(Object.keys(phones).length ? { phones } : {}), system, ...(custom ? { notes: memo } : {}) })}>
           선택 조합으로 합치고 일관성 맞추기 →</Btn>
       </> : picked && <Btn tone="primary" disabled={working} onClick={() => go(picked.id)}>
         후보 {letter(picked.id)} ({t(named(picked))}) 다듬기 →</Btn>}

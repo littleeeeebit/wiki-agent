@@ -89,6 +89,22 @@ Before and after deleting replaced components and obsolete styles, exercise
 both layouts and check affected sibling modes. Retain shared components those
 modes still need. Mockup files and sample data stay outside the implementation.
 
+Backend work is opt-in at adoption. The task records the choice separately
+from the worker model. When enabled, the task may extend the API and data
+model only where the approved interactions require it. Its verification
+includes existing clients, permissions, migrations and the running backend.
+
+The open apply card follows the adopted task. Once a PR head is published
+it starts the confirmed app profile in a detached checkout of that commit,
+using temporary app data. A new head replaces the preview. A recorded merge
+commit takes precedence after merge. The candidate pictures remain labelled
+as design references. The live relay prepares the selected route and reuses
+the right-click picker. Feedback belongs to the selected project, run, task
+and commit. It includes screen, viewport, selector, normalized coordinates
+and notes. Before merge it goes to the existing worker when the task is free.
+After merge a new task starts on the latest base and links to its predecessor.
+The server refuses feedback for a superseded result or a reverted adoption.
+
 ### Stage 5 review
 
 The adopted task requests the `ui_adoption` profile and browser evidence.

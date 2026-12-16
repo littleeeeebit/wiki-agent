@@ -619,7 +619,8 @@ def test_adoption_keeps_durable_action_keys_only(mockup_run):
     assert not any(key in contract for key in ("id:base-ui-", "id:radix-", "id::r", "ui-candidate", "folded"))
 
 
-def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mockup_run, monkeypatch):
+@pytest.mark.parametrize("backend", [False, True])
+def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mockup_run, monkeypatch, backend):
     from main import ui_adopt, ui_mockups, release_repair
 
     repo, run, worker = mockup_run
@@ -637,10 +638,14 @@ def test_mockup_adoption_copies_approved_artifacts_and_ports_on_latest_main(mock
         captured.update(at=at, fields=fields("gate"), source=source, branch=branch, start_head=start_head)
         return "mockup-task"
     monkeypatch.setattr(release_repair, "pinned", pinned)
-    adopted = ui_adopt.adopt(run["id"], 1, ui_adopt.specs.Start(model="codex:gpt-6.3-astra", effort="medium"))
+    adopted = ui_adopt.adopt(run["id"], 1, ui_adopt.Adoption(model="codex:gpt-6.3-astra", effort="medium", backend=backend))
     assert adopted["candidates"]["adopted"]["task"] == "mockup-task"
     assert captured["at"] == captured["start_head"] == tip and captured["branch"] == "main"
     goal = captured["fields"]["goal"]
+    assert captured["source"]["backend"] is backend
+    assert ("minimal backend" in goal) is backend
+    assert ("without mocks" in str(captured["fields"]["done"])) is backend
+    assert ("Backend changes" in str(captured["fields"]["out"])) is not backend
     assert "Port the approved" in goal and "1920×1080" in goal and "375×812" in goal
     assert goal.index("Step 1") < goal.index("Step 2") < goal.index("Step 3") < goal.index("rerun")
     assert "display: none" in goal and "delete replaced markup" in goal

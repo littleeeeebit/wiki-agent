@@ -70,7 +70,8 @@ export function LiveView({ live, width, size, before, variants, making, working,
   </div>
 }
 
-export function Frame({ url, width, height, frame, sandbox = 'allow-scripts allow-same-origin allow-forms' }: {
+export function Frame({ url, width, height, frame, name, sandbox = 'allow-scripts allow-same-origin allow-forms' }: {
+  name?: string
   url: string; width: number; height: number; frame: RefObject<HTMLIFrameElement | null>; sandbox?: string
 }) {
   const box = useRef<HTMLDivElement>(null)
@@ -86,7 +87,7 @@ export function Frame({ url, width, height, frame, sandbox = 'allow-scripts allo
     <div ref={box} className="relative overflow-hidden rounded-md border border-border bg-background"
       style={{ aspectRatio: `${width} / ${height}` }}>
       {/* Another origin, so its scripts never reach this page; the sandbox also keeps it from navigating it. */}
-      <iframe ref={frame} src={url} title={`실시간 화면 · ${width}px`} sandbox={sandbox}
+      <iframe ref={frame} name={name} src={url} title={`실시간 화면 · ${width}px`} sandbox={sandbox}
         className="absolute left-0 top-0 border-0"
         style={{ width, height, transform: `scale(${scale})`, transformOrigin: '0 0' }} />
     </div>

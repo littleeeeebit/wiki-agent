@@ -1,0 +1,70 @@
+import { useEffect, useState } from 'react'
+import { Btn } from '@/components/Modal'
+import { Menu, entry } from '@/components/UiCompare'
+import type { Run, Screen } from '@/components/UiImprove'
+import { ProblemNote, RatioSeg, Seg, Spinner, card, heading } from '@/components/UiKit'
+import { Frame } from '@/components/UiLive'
+import { PC, frameSize } from '@/components/UiRatio'
+import { RevisionForm, type Pin } from '@/components/UiRevise'
+import { useFrameMenu, type Live } from '@/lib/uiLive'
+
+export function Result({ run, head, screens, working, live, onLive, onAct, t }: {
+  run: Run; head: string; screens: Screen[]; working: boolean; live: Live
+  onLive: (path: string) => void; onAct: (path: string, body: unknown) => Promise<boolean>; t: (s: string) => string
+}) {
+  const path = `/api/ui/runs/${run.id}/result/${head}`
+  useEffect(() => { onLive(path) }, [path, onLive])
+  const [width, setWidth] = useState(PC)
+  const [at, setAt] = useState(0)
+  const [pins, setPins] = useState<Pin[]>([])
+  const [sent, setSent] = useState(false)
+  const screen = screens[at]
+  const result = live.rid === run.id && live.head === head ? live : undefined
+  const merged = run.task === '머지됨'
+  const editable = merged || run.task === '머지 가능' || run.task?.startsWith('PR #')
+  return <section aria-label="구현 결과" className={`${card} min-w-0 space-y-3`}>
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 className={heading}>구현 결과</h3>
+      {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
+      {screens.length > 1 && <Seg label="구현 화면" value={at} onChange={setAt}
+        options={screens.map((s, i) => [i, t(s.name)])} />}
+    </div>
+    {result?.state === 'ready' && result.url ? <div className="grid min-w-0 gap-4 @4xl:grid-cols-[minmax(0,1fr)_320px]">
+      <ResultFrame key={`${result.url}-${at}-${width}`} screen={screen} index={at} width={screen.size ? PC : width}
+        url={result.url} add={(pin) => { setSent(false); setPins((prev) => [...prev, pin]) }} />
+      <aside className="min-w-0 space-y-3">
+        <p className="text-muted-foreground">문제가 있는 곳을 우클릭해 핀을 찍으세요.</p>
+        {!editable && <p>리뷰와 수정이 끝나면 요청을 보낼 수 있습니다.</p>}
+        {merged && <p>이미 머지되어 새 수정 작업을 시작합니다.</p>}
+        <RevisionForm pins={pins} setPins={setPins} working={working} canSend={!!editable} t={t} many
+          onScreen={(name, w) => { setAt(screens.findIndex((s) => s.name === name)); setWidth(w) }}
+          onSend={async (text) => {
+            const ok = await onAct(`${path}/feedback`, { text, pins, screen: screen.name })
+            if (ok) { setPins([]); setSent(true) }
+            return ok
+          }} />
+        {sent && <p role="status">구현 작업에 수정 요청을 보냈습니다.</p>}
+      </aside>
+    </div> : result?.state === 'starting' ? <div role="status"><Spinner /> {result.detail || '구현 화면을 띄우는 중'}</div> : <>
+      {result?.state === 'refused' && <p role="alert">앱에서 화면 삽입을 차단했습니다.</p>}
+      {live.state === 'failed' && live.detail && <ProblemNote problems={[live.detail]} />}
+      <Btn onClick={() => onLive(path)}>구현 화면 다시 열기</Btn>
+    </>}
+  </section>
+}
+
+function ResultFrame({ screen, index, width, url, add }: {
+  screen: Screen; index: number; width: number; url: string; add: (pin: Pin) => void
+}) {
+  const [fw, fh] = frameSize(width, screen.size)
+  const origin = new URL(url).origin
+  const { frame, menu, setMenu, failed } = useFrameMenu(true, screen.name, width, origin)
+  const target = new URL(screen.path, url)
+  if (target.origin !== origin) return <p role="alert">앱 내부 화면만 열 수 있습니다.</p>
+  return <div className="min-w-0" style={{ maxWidth: fw }}>
+    {failed && <p role="alert">화면 준비에 실패했습니다. 열린 앱에서 직접 이동해 주세요.</p>}
+    <Frame frame={frame} name={`ui-result-${index}`} url={target.href} width={fw} height={fh} />
+    {menu && <Menu at={menu.at} found={menu.found} close={() => setMenu(null)}
+      items={[entry('여기에 핀 찍기', '', () => add(menu.pin))]} />}
+  </div>
+}
