@@ -218,10 +218,10 @@ export function RepoMap({ active, onDraft, repo, on, run, onRunClose, onAsk }: {
 
   return (
     <section data-list={listView ?? 'auto'} aria-label="지도" className="flex h-full min-h-0 flex-col">
+      {active && linking && <LinkApproval key={repo} repo={repo} close={() => setLinking(false)} onDraft={onDraft} />}
       <div className="map-toolbar">
         <h2>저장소 지도</h2>
         <Btn onClick={() => setLinking(true)}>고아 문서 연결</Btn>
-        {active && linking && <LinkApproval key={repo} repo={repo} close={() => setLinking(false)} onDraft={onDraft} />}
         <div role="radiogroup" aria-label="층" className="flex shrink-0 rounded-md border border-border p-0.5">
           {[...LAYERS, ...(path ? [{ id: 'run' as Layer, label: '이번 질문 경로' }] : [])].map((l) => (
             <button key={l.id} type="button" role="radio" aria-checked={layer === l.id} onClick={() => setLayer(l.id)}
@@ -524,7 +524,7 @@ function LinkApproval({ repo, close, onDraft }: { repo: string; close: () => voi
     <p>{repo} · 승인하면 선택한 연결만 명세로 저장합니다. 실제 변경은 작업을 시작한 뒤에 진행합니다.</p>
     {error ? <p role="alert">{error} <Btn onClick={refresh}>새로고침</Btn></p>
       : !pairs ? <p role="status">문서 확인 중…</p> : !pairs.length ? <p>현재 문서에서 추천할 연결을 찾지 못했습니다.</p>
-      : !preview && <label><input type="checkbox" checked={selected.length === pairs.length}
+      : !preview && <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={selected.length === pairs.length}
         onChange={e => select(e.target.checked ? pairs.map(p => p.id) : [])}/> 전체 선택</label>}
     {pairs?.filter(p => !preview || selected.includes(p.id)).map(p => <label className="link-pair" key={p.id}>
       {!preview && <input type="checkbox" checked={selected.includes(p.id)}

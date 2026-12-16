@@ -137,7 +137,17 @@ def check(url, maintenance, starts):
             assert starts == [{"expected_setup": "setup-0"}]
             feature(page, "지도")
             page.get_by_text("고아 문서 연결", exact=True).click()
-            page.get_by_label("전체 선택").check()
+            all_links = page.get_by_label("전체 선택")
+            expect(all_links).to_be_visible()
+            for width in (390, 1440):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert all_links.evaluate("el => el.offsetWidth < el.parentElement.clientWidth / 2")
+                assert page.locator(".link-pair").first.evaluate("""row => {
+                    const [box, text] = row.children
+                    return box.getBoundingClientRect().right <= text.getBoundingClientRect().left
+                        && row.scrollWidth <= row.clientWidth
+                }""")
+            all_links.check()
             page.get_by_role("dialog").get_by_role("checkbox").last.uncheck()
             page.get_by_text("선택 미리보기 · 2").click()
             page.screenshot(path="artifacts/map-preview.png")
