@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ArrowRight, Monitor, PanelsTopLeft, Smartphone } from 'lucide-react'
 import { Btn } from '@/components/Modal'
 import { ModelPicker, SwitchModels } from '@/components/OneshotModels'
 import { Fault, GO, Halt, Split, Title, Top } from '@/components/OneshotSpec'
@@ -146,22 +147,24 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
     <>
       <form className="launch-form flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); void act(() => api.startOneshot(sentence, path, models, picked)) }}>
         <label className="flex flex-col gap-1.5">
-          <span className="font-semibold">무엇을 만들고 싶은가</span>
+          <span className="font-semibold">만들고 싶은 앱</span>
           <textarea value={sentence} onChange={(e) => setSentence(e.target.value)} rows={4} maxLength={2000}
-            placeholder="한두 문장이면 된다. 예: 동네 독서 모임의 책 투표와 모임 일정을 한곳에서 관리하고 싶다"
+            placeholder="예) 독서 모임에서 읽을 책을 투표로 고르고 일정을 공유하고 싶어요."
             className={`${field} py-2 text-[15px]`} />
         </label>
         <fieldset className="flex flex-col gap-1.5">
-          <legend className="font-semibold">어떤 형태로 만드나 — 여러 개를 골라도 된다</legend>
+          <legend className="mb-2 font-semibold">앱 종류 <span className="text-sm font-normal text-muted-foreground">여러 개 선택 가능</span></legend>
           <div className="flex flex-wrap gap-x-5 gap-y-2">
             {KINDS.map((k) => {
               const shut = shutOf(k)
+              const Icon = k.id === 'android' ? Smartphone : k.id === 'desktop' ? Monitor : PanelsTopLeft
               return (
                 <label key={k.id} className={cn('flex items-center gap-2', shut && 'text-muted-foreground')}>
                   <input type="checkbox" checked={picked.includes(k.id)} disabled={busy || !!shut}
                     onChange={(e) => setKinds((ks) => e.target.checked ? [...ks, k.id] : ks.filter((x) => x !== k.id))} />
-                  <span className="font-medium">{k.label}</span>
-                  <span className="text-[12px] text-muted-foreground">{shut ?? k.note}</span>
+                  <Icon aria-hidden size={23} strokeWidth={1.7} />
+                  <span className="font-semibold">{k.label}</span>
+                  <span className="text-sm text-muted-foreground">{shut ?? k.note}</span>
                 </label>
               )
             })}
@@ -179,7 +182,7 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
           ) : (
             <div className="flex items-center gap-2">
               <Btn onClick={() => void find()} disabled={busy}>빈 폴더 고르기</Btn>
-              <span className="truncate font-mono text-[12px] text-muted-foreground">{path || '고르지 않으면 작업 공간에 새 폴더를 만든다'}</span>
+              <span className="min-w-0 wrap-anywhere text-sm text-muted-foreground">{path || '선택하지 않으면 작업 공간에 새 폴더를 만듭니다.'}</span>
               {path && <Btn tone="ghost" onClick={() => setPath('')}>지우기</Btn>}
             </div>
           )}
@@ -190,7 +193,9 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
         <div className="flex justify-end">
           <Btn className="mr-auto min-[1100px]:hidden" aria-controls="launch-models" aria-expanded={showModels}
             onClick={() => setShowModels(!showModels)}>모델 설정</Btn>
-          <Btn type="submit" tone="primary" disabled={busy || !sentence.trim() || !picked.length || !models.spec.model || !models.build.model}>{busy ? '시작하는 중…' : '시작'}</Btn>
+          <Btn type="submit" tone="primary" disabled={busy || !sentence.trim() || !picked.length || !models.spec.model || !models.build.model}>
+            {busy ? '시작하는 중…' : '원샷 시작'}<ArrowRight aria-hidden size={18} />
+          </Btn>
         </div>
       </form>
     </>

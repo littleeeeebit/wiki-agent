@@ -4,10 +4,10 @@
 // The old landing page's title and number cards are gone; one line of
 // measures stays.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, List, Network, RotateCcw } from 'lucide-react'
 import { Answer } from '@/components/Answer'
-import { Btn } from '@/components/Modal'
+import { Btn, Modal } from '@/components/Modal'
 import { mountGraph } from '@/graph/engine'
 import type { Dot, Handle, Line } from '@/graph/engine'
 import '@/graph/map.css'
@@ -145,8 +145,8 @@ const named = (text: string) => /`([^`]+)`/.exec(text)?.[1] ?? ''
 
 /** `on` is the app's translation switch: the panel's preview is overlaid
  *  only while it is on. `onAsk` puts its text in the wiki focus's box. */
-export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
-  repo: string; on: boolean; run: RunSummary | null; onRunClose: () => void; onAsk: (path: string) => void
+export function RepoMap({ active, onDraft, repo, on, run, onRunClose, onAsk }: {
+  active: boolean; onDraft: (id: string) => void; repo: string; on: boolean; run: RunSummary | null; onRunClose: () => void; onAsk: (path: string) => void
 }) {
   const [data, setData] = useState<MapData | null>(null)
   const [fault, setFault] = useState('')
@@ -154,6 +154,7 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
   const [picked, setPicked] = useState<string | null>(null)
   const [listView, setListView] = useState<boolean | null>(null)
   const [query, setQuery] = useState('')
+  const [linking, setLinking] = useState(false)
   const [listed, setListed] = useState<'orphans' | 'findings' | null>(null)
   const board = useRef<SVGSVGElement>(null)
   const handle = useRef<Handle | null>(null)
@@ -217,8 +218,10 @@ export function RepoMap({ repo, on, run, onRunClose, onAsk }: {
 
   return (
     <section data-list={listView ?? 'auto'} aria-label="지도" className="flex h-full min-h-0 flex-col">
+      {active && linking && <LinkApproval key={repo} repo={repo} close={() => setLinking(false)} onDraft={onDraft} />}
       <div className="map-toolbar">
         <h2>저장소 지도</h2>
+        <Btn onClick={() => setLinking(true)}>고아 문서 연결</Btn>
         <div role="radiogroup" aria-label="층" className="flex shrink-0 rounded-md border border-border p-0.5">
           {[...LAYERS, ...(path ? [{ id: 'run' as Layer, label: '이번 질문 경로' }] : [])].map((l) => (
             <button key={l.id} type="button" role="radio" aria-checked={layer === l.id} onClick={() => setLayer(l.id)}
@@ -477,4 +480,56 @@ function RunPanel({ run, label, onPick, onClose }: {
       </div>
     </aside>
   )
+}
+
+function LinkApproval({ repo, close, onDraft }: { repo: string; close: () => void; onDraft: (id: string) => void }) {
+  const [pairs, setPairs] = useState<api.LinkPair[]>()
+  const [selected, select] = useState<string[]>([])
+  const [preview, setPreview] = useState(false)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const generation = useRef(0)
+  const refresh = useCallback(() => {
+    const request = ++generation.current
+    setPairs(undefined)
+    select([])
+    setPreview(false)
+    setError('')
+    api.orphanLinks(repo).then(result => {
+      if (request !== generation.current) return
+      if (result.repo !== repo) throw Error('프로젝트가 변경되었습니다.')
+      setPairs(result.pairs)
+    }).catch(e => { if (request === generation.current) setError(String(e)) })
+  }, [repo])
+  useEffect(() => {
+    refresh()
+    return () => { generation.current++ }
+  }, [refresh])
+  async function approve() {
+    if (!preview || saving || !selected.length) return
+    setSaving(true)
+    const request = ++generation.current
+    try {
+      const result = await api.approveLinks(repo, selected)
+      if (request === generation.current) { close(); onDraft(result.id) }
+    } catch (e) {
+      if (request === generation.current) { setError(String(e)); setSaving(false) }
+    }
+  }
+  return <Modal title={preview ? '연결 미리보기' : '고아 문서 연결'} onClose={close} locked={saving} foot={<>
+    {preview && <Btn disabled={saving} onClick={() => setPreview(false)}>선택 수정</Btn>}
+    <Btn disabled={!selected.length || saving || !!error} onClick={() => preview ? approve() : setPreview(true)}>
+      {saving ? '저장 중…' : preview ? '승인하고 명세 만들기' : '선택 미리보기'} · {selected.length}
+    </Btn></>}>
+    <p>{repo} · 승인하면 선택한 연결만 명세로 저장합니다. 실제 변경은 작업을 시작한 뒤에 진행합니다.</p>
+    {error ? <p role="alert">{error} <Btn onClick={refresh}>새로고침</Btn></p>
+      : !pairs ? <p role="status">문서 확인 중…</p> : !pairs.length ? <p>현재 문서에서 추천할 연결을 찾지 못했습니다.</p>
+      : !preview && <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={selected.length === pairs.length}
+        onChange={e => select(e.target.checked ? pairs.map(p => p.id) : [])}/> 전체 선택</label>}
+    {pairs?.filter(p => !preview || selected.includes(p.id)).map(p => <label className="link-pair" key={p.id}>
+      {!preview && <input type="checkbox" checked={selected.includes(p.id)}
+        onChange={e => select(e.target.checked ? [...selected, p.id] : selected.filter(id => id !== p.id))}/>}
+      <span>{p.source} → {p.target}<small>{p.reason}</small></span>
+    </label>)}
+  </Modal>
 }

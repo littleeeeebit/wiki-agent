@@ -35,17 +35,17 @@ export function Blocks({ blocks, ...props }: BlockProps & { blocks: Block[] }) {
         if (b.error !== undefined) return <Broken key={i} name={b.name} error={b.error} {...props} />
         if (b.name === 'candidates' && 'value' in b) return <Candidates key={i} list={b.value} {...props} />
         if (b.name === 'choices' && 'value' in b) return <Choices key={i} value={b.value} {...props} />
-        if (b.name === 'spec' && 'id' in b) return <SpecCard key={i} id={b.id} {...props} />
+        if (b.name === 'spec' && 'id' in b) return <SpecCard key={`${i}:${b.id}`} id={b.id} {...props} />
         return null
       })}
     </div>
   )
 }
-const box = 'not-prose rounded-md border border-border bg-card p-3'
+const box = 'not-prose rounded-md border border-border bg-card p-3 [&>button]:text-sm [&>button]:min-h-9'
 
 function Broken({ name, error, busy, onSay }: { name: string; error: string } & BlockProps) {
   return (
-    <div role="alert" className="flex flex-wrap items-center gap-2 text-[12.5px] text-destructive">
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
       <span>`{name}` 블록이 깨졌다 — {error}</span>
       <Btn disabled={busy} onClick={() => onSay(`The \`${name}\` block failed: ${error}. Emit it again.`)}>
         다시 요청
@@ -68,7 +68,7 @@ function Candidates({ list, korean, busy, onSay }: { list: { title: string; why?
   const send = (at: number[]) => onSay(picked([...at].sort((a, b) => a - b).map((i) => list[i].title)))
   return (
     <div className={box}>
-      <div className="mb-2 font-heading text-[11px] text-faint">후보 · 하나, 여럿, 전부 고를 수 있다</div>
+      <div className="mb-2 font-heading text-sm text-muted-foreground">후보 · 하나, 여럿, 전부 고를 수 있다</div>
       <div className="space-y-1.5">
         {list.map((c, i) => (
           <label key={i} className={`flex w-full cursor-pointer items-start gap-2 rounded-md border px-2.5 py-1.5 text-left hover:bg-secondary ${
@@ -76,9 +76,9 @@ function Candidates({ list, korean, busy, onSay }: { list: { title: string; why?
             <input type="checkbox" disabled={busy} checked={chosen.includes(i)} className="mt-1 size-4 shrink-0 accent-primary"
               onChange={() => setChosen((now) => now.includes(i) ? now.filter((n) => n !== i) : [...now, i])} />
             <div className="min-w-0">
-              <div className="text-[13.5px] leading-snug">{shown[i * 2]}</div>
+              <div className="text-base leading-snug">{shown[i * 2]}</div>
               {(c.why || c.source) && (
-                <div className="mt-0.5 text-[12.5px] text-muted-foreground">
+                <div className="mt-0.5 text-sm text-muted-foreground">
                   {shown[i * 2 + 1]}
                   {c.source && <span className="ml-1.5 font-mono text-[10.5px] text-faint">{c.source}</span>}
                 </div>
@@ -115,7 +115,7 @@ function SpecCard({ id, specs, ...props }: { id: string } & BlockProps) {
   // A rename gives the card a new id; it keeps following its own.
   const [current, setCurrent] = useState(id)
   const spec = specs.find((s) => s.id === current)
-  if (!spec) return <p className="text-[12.5px] text-faint">명세 `{current}` 는 이제 없다 — 버렸거나 이름을 바꿨다.</p>
+  if (!spec) return <p className="text-sm text-faint">명세 `{current}` 는 이제 없다 — 버렸거나 이름을 바꿨다.</p>
   if (spec.refactor && !spec.refactor.survey) return <Legacy spec={spec} {...props} />
   if (spec.state !== '정리됨') return <Started spec={spec} {...props} />
   // A new version of the spec starts what is typed over.
@@ -128,23 +128,23 @@ function Legacy({ spec, korean, onSpecs }: { spec: Spec } & Pick<BlockProps, 'ko
   return <div className={box}>
     <Head spec={spec} />
     <SpecDetails spec={spec} korean={korean} />
-    <p className="mt-2 text-[12.5px] text-muted-foreground">이전 방식의 리팩터링 명세다. 시작할 수 없다 — 목적 모드를 골라 다시 조사한다.</p>
+    <p className="mt-2 text-sm text-muted-foreground">이전 방식의 리팩터링 명세다. 시작할 수 없다 — 목적 모드를 골라 다시 조사한다.</p>
     {spec.state === '정리됨' && <Btn tone="ghost" className="mt-2" onClick={() => api.dropSpec(spec.id)
       .then(onSpecs, (err) => setFault(String(err instanceof Error ? err.message : err)))}>버리기</Btn>}
-    {fault && <p role="alert" className="mt-1.5 text-[12.5px] text-destructive">{fault}</p>}
+    {fault && <p role="alert" className="mt-1.5 text-sm text-destructive">{fault}</p>}
   </div>
 }
 
 function Head({ spec }: { spec: Spec }) {
   return (
-    <div className="mb-2 flex items-center gap-2 font-heading text-[11px] text-faint">
+    <div className="mb-2 flex flex-wrap items-center gap-2 font-heading text-sm text-muted-foreground">
       <span>명세</span>
       {spec.refactor?.mode && <span>{REFACTOR_MODE[spec.refactor.mode] ?? spec.refactor.mode}</span>}
       {spec.refactor?.jev_mode && <span title="조사 모드는 그대로다. 분류 모델은 이 명세가 다른 모드에 속한다고 봤다">
         분류 모델: {REFACTOR_MODE[spec.refactor.jev_mode]}</span>}
       <span className="font-mono">{spec.id}</span>
       {spec.rev > 1 && <span>판 {spec.rev}</span>}
-      <span className="ml-auto font-mono text-[10.5px] font-normal text-muted-foreground">{spec.state}</span>
+      <span className="ml-auto font-normal text-muted-foreground">{spec.state}</span>
     </div>
   )
 }
@@ -166,18 +166,18 @@ function Started({ spec, korean, busy, onSpecs, onStart }: { spec: Spec } & Pick
         try { await onStart(spec.id) } catch (err) { setFault(String(err)) }
       }}>브랜치 열기</Btn>}
       {fault && <p role="alert" className="text-destructive">{fault}</p>}
-      <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10.5px] text-muted-foreground">
+      <div className="mt-1 flex flex-wrap gap-x-3 text-sm text-muted-foreground">
         {spec.worktree && <span>{spec.workspace_mode === 'branch'
           ? `브랜치 ${spec.branch ?? spec.id}` : `작업트리 ${spec.worktree.split(/[\\/]/).pop()}`}</span>}
         {spec.pr && <a href={spec.pr.url} target="_blank" rel="noreferrer" className="text-primary">PR #{spec.pr.number}</a>}
       </div>
       {spec.gate && !spec.gate.ok && (
-        <div className="mt-2 text-[12.5px] text-destructive">
+        <div className="mt-2 text-sm text-destructive">
           판정 실패 — {spec.gate.reason}
           {spec.gate.tail && <pre className="mt-1 max-h-40 overflow-auto rounded bg-secondary p-2 font-mono text-[12px] text-foreground">{spec.gate.tail}</pre>}
         </div>
       )}
-      {spec.fault && <p className="mt-1 text-[12.5px] text-destructive">{spec.fault}</p>}
+      {spec.fault && <p className="mt-1 text-sm text-destructive">{spec.fault}</p>}
       {/* Both the refusal naming the button and the one saved before it existed. */}
       {spec.refactor?.survey && spec.fault?.includes('파일 단위로 선언한다') && <Removals spec={spec} onDone={onSpecs} />}
       {spec.refactor?.survey && spec.fault?.includes('의 기존 테스트 변경') && <Amendments spec={spec} onDone={onSpecs} />}
@@ -194,13 +194,13 @@ function SpecDetails({ spec, korean }: { spec: Spec; korean: boolean }) {
   const overlay = new Map(originals.map((text, i) => [text, translated[i]]))
   const shown = (text: string) => overlay.get(text) ?? text
   const list = (title: string, items: string[]) => items.length > 0 && <div className="mt-2">
-    <div className="font-heading text-[11px] text-faint">{title}</div>
-    <ul className="mt-1 space-y-1 text-[13.5px] leading-relaxed">{items.map((text, i) => <li key={i}>· {text}</li>)}</ul>
+    <div className="font-heading text-sm text-muted-foreground">{title}</div>
+    <ul className="mt-1 space-y-1 text-base leading-relaxed">{items.map((text, i) => <li key={i}>· {text}</li>)}</ul>
   </div>
   return <div className="break-words">
     <AttachmentTray scope={`spec-${spec.id}`} batches={spec.attachments} />
-    <p className="text-[13.5px] leading-relaxed">{shown(spec.goal)}</p>
-    <details className="mt-2 text-[12.5px]">
+    <p className="text-base leading-relaxed">{shown(spec.goal)}</p>
+    <details className="mt-2 text-sm">
       <summary className="cursor-pointer text-primary">범위 · 완료 조건 보기</summary>
       {list('빼는 것', spec.out.map(shown))}
       {list('완료 조건', spec.done.map(shown))}
@@ -241,7 +241,7 @@ export function SpecForm({ spec, specs = [], busy, onSpecs, onStart, startChoice
     }
   }
 
-  const field = 'w-full rounded-md border border-border bg-background px-2 py-1 text-[12.5px]'
+  const field = 'w-full rounded-md border border-border bg-background px-2 py-1 text-sm'
   const own = spec.state === '정리됨'   // else a started card's [명세 수정] opened it: no second head, toggle or copy
   return (
     <div className={box}>
@@ -249,7 +249,7 @@ export function SpecForm({ spec, specs = [], busy, onSpecs, onStart, startChoice
       {!editing && <SpecDetails spec={spec} korean={korean} />}
       {surveyed && <SurveyDetail spec={spec} korean={korean} />}
       {own && !surveyed && <Btn className="mt-2" onClick={() => setEditing((open) => !open)}>{editing ? '편집 닫기' : '명세 수정'}</Btn>}
-      {editing && <div className="mt-2 space-y-2 text-[12.5px]">
+      {editing && <div className="mt-2 space-y-2 text-sm">
         <label className="block">
           <span className="text-faint">이름</span>
           <input value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase())} spellCheck={false}
@@ -312,9 +312,9 @@ export function SpecForm({ spec, specs = [], busy, onSpecs, onStart, startChoice
           {working === 'save' ? '…' : '저장'}
         </Btn>}
         {roles && <span aria-label="고정 모델" title="리팩터링을 시작할 때 고른 모델 — 이 명세의 모든 세션이 쓴다"
-          className="basis-full text-[12.5px] text-muted-foreground">{rolesText(roles)}</span>}
+          className="basis-full text-sm text-muted-foreground">{rolesText(roles)}</span>}
         {!roles && startChoice && spec.state === '정리됨' && <span aria-label="시작 모델" title="[시작] 이 이 모델로 첫 턴을 보낸다 — 아무 작업도 고르지 않은 빈 에이전트 칸에서 바꾼다"
-          className={`basis-full text-[12.5px] ${startChoice.model ? 'text-muted-foreground' : 'text-wait'}`}>구현 {startChoice.model
+          className={`basis-full text-sm ${startChoice.model ? 'text-muted-foreground' : 'text-wait'}`}>구현 {startChoice.model
             ? [startChoice.model === 'claude:default' ? 'Claude 기본' : startChoice.model, startChoice.effort].filter(Boolean).join(' · ') : '모델 미선택 — 작업 창에서 고른다'}</span>}
         {roles && spec.state === '정리됨' && <RolesEditor spec={spec} roles={roles} options={options ?? null}
           busy={busy || !!working} onSaved={onSpecs} />}
@@ -335,9 +335,9 @@ export function SpecForm({ spec, specs = [], busy, onSpecs, onStart, startChoice
           버리기
         </Btn>}
       </div>
-      {!!locked.length && <ul role="status" aria-label="시작할 수 없는 이유" className="mt-2 text-[12.5px] text-wait">
+      {!!locked.length && <ul role="status" aria-label="시작할 수 없는 이유" className="mt-2 text-sm text-wait">
         {locked.map((why) => <li key={why}>· {why}</li>)}</ul>}
-      {fault && <p role="alert" className="mt-1.5 text-[12.5px] text-destructive">{fault}</p>}
+      {fault && <p role="alert" className="mt-1.5 text-sm text-destructive">{fault}</p>}
     </div>
   )
 }

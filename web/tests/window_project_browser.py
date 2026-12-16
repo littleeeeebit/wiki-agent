@@ -51,7 +51,9 @@ def check_plan_ownership(page, picker):
     # response to navigate, or mint a second key for the same submission.
     requests = []
     page.route("**/api/plans", lambda route: requests.append(route))
-    tab = page.get_by_role("tab", name="계획", exact=True)
+    page.locator(".rail-switch").get_by_text("기능").click()
+    page.locator(".destinations summary").click()
+    tab = page.get_by_role("button", name="계획", exact=True)
     form = page.get_by_role("region", name="계획 세우기")
     goal = form.get_by_label("목표")
     loaded = []
@@ -73,14 +75,14 @@ def check_plan_ownership(page, picker):
     goal.fill("Plan the first project")
     start = prepare_plan(page, form)
     key = submit()
-    page.get_by_role("tab", name="지도", exact=True).click()
+    page.get_by_role("button", name="지도", exact=True).click()
     tab.click()
     expect(goal).to_have_value("Plan the first project")
     expect(form.get_by_text("시작하는 중…")).to_be_disabled()
     release()
     expect(start).to_be_enabled()
     assert submit() == key
-    page.get_by_role("tab", name="지도", exact=True).click()
+    page.get_by_role("button", name="지도", exact=True).click()
     tab.click()
     release()
     expect(start).to_be_enabled()
@@ -183,6 +185,7 @@ def main():
         assert onboarding and all(not named for _, named in onboarding), onboarding
         assert project_requests and all(named == "fixture-a" for _, named in project_requests), project_requests
 
+        a.locator(".repo-group > summary").filter(has_text="fixture-b").click()
         other = a.get_by_role("button", name="fixture-b/fixture-b")
         other.wait_for()
         assert "repos" not in a.get_by_role("navigation").first.inner_text()
@@ -217,17 +220,12 @@ def main():
         shell = page_of(context, errors)
         shell.add_init_script(SHELL)
         shell.goto(base)
-        # The desktop minimum uses the portrait header. Folding the rail must also keep one launcher.
-        for n, (width, folded) in enumerate(((1440, False), (1440, True), (1200, False), (960, False)), 1):
+        for n, width in enumerate((1440, 1200, 960), 1):
             shell.set_viewport_size({"width": width, "height": 900})
             shell.wait_for_function("mode => document.documentElement.dataset.mobileLayout === mode",
                                     arg="portrait" if width <= 1100 else "desktop")
-            if folded:
-                shell.get_by_role("button", name="작업 목록 접기", exact=True).click()
             shell.get_by_role("button", name="새 창", exact=True).click()
             shell.wait_for_function("n => window.__shell.calls.filter(c => c === 'new_window').length === n", arg=n)
-            if folded:
-                shell.get_by_role("button", name="작업 목록 펼치기", exact=True).click()
         shell.set_viewport_size({"width": 1440, "height": 900})
         shell.wait_for_function("'tauri://close-requested' in window.__shell.listeners")
         close = "window.__shell.listeners['tauri://close-requested']({ event: 'tauri://close-requested', id: 1 })"
@@ -292,6 +290,7 @@ def main():
         # yet the work log still names the running turn: the parked pane stays read-only on that alone.
         faults["quiet"] = True
         a.reload()
+        a.locator(".repo-group > summary").filter(has_text="fixture-b").click()
         a.get_by_role("button", name="fixture-b/parked-task").click()
         expect(a.get_by_text("fixture stream down")).to_be_visible()   # the stream's own turn no longer pends
         expect(a.get_by_text("다른 작업의 턴이 돌고 있다")).to_be_visible()

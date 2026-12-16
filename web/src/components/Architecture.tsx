@@ -13,6 +13,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
   const [data, setData] = useState<api.ArchitectureData | null>(null)
   const [selected, setSelected] = useState('overall-architecture')
   const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
   const [adding, setAdding] = useState(false)
   const [picture, setPicture] = useState({ key: '', svg: '', error: '' })
   const generation = useRef(0)
@@ -44,10 +45,11 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
     const poll = async () => {
       try {
         const next = await api.getArchitecture(repo)
-        if (ticket === generation.current && next.repo === repo) {
-          setData((old) => old?.revision === next.revision ? old : next)
-          setError('')
-        }
+        if (ticket !== generation.current) return
+        if (next?.repo !== repo || !Array.isArray(next.nodes) || typeof next.installed !== 'boolean')
+          throw new Error(`${repo}의 구조 문서를 확인하지 못했습니다. 다시 불러오세요.`)
+        setData((old) => old && old.revision === next.revision ? old : next)
+        setError('')
       } catch (err) {
         if (ticket === generation.current) setError(err instanceof Error ? err.message : String(err))
       } finally {
@@ -56,7 +58,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
     }
     void poll()
     return () => { generation.current = ticket + 1; clearTimeout(timer) }
-  }, [repo])
+  }, [repo, retry])
   const add = async () => {
     const ticket = generation.current
     setAdding(true)
@@ -80,7 +82,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
         const dark = theme === 'dark'
         mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', htmlLabels: false,
           flowchart: { htmlLabels: false, useMaxWidth: false, padding: 28, wrappingWidth: 260 },
-          themeVariables: { fontFamily: 'IBM Plex Sans KR, system-ui, sans-serif', fontSize: '16px',
+          themeVariables: { fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--ui-font-sans'), fontSize: '16px',
             primaryColor: dark ? '#232830' : '#ecebe6', primaryTextColor: dark ? '#eceae5' : '#16181d',
             primaryBorderColor: dark ? '#a8aeb6' : '#4a5058', lineColor: dark ? '#a8aeb6' : '#4a5058',
             edgeLabelBackground: dark ? '#1c1f25' : '#ffffff' } })
@@ -114,7 +116,11 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
         })}
         <span className="self-center text-muted-foreground">{shown.get(pathTitle(node.path)) ?? pathTitle(node.path)}</span>
       </nav>}
-      {error && <p role="status" className="text-[12.5px] text-destructive">{error}{data && ' · 마지막으로 읽은 구조를 표시한다'}</p>}
+      {error && <div role="status" className="flex flex-wrap items-center gap-3">
+        <span className="text-destructive">{error}{data && ' · 마지막으로 읽은 구조를 표시한다'}</span>
+        <button type="button" className="min-h-10 rounded-md border border-border px-3" disabled={adding}
+          onClick={() => setRetry(n => n + 1)}>다시 불러오기</button>
+      </div>}
       {!data && !error && <p className="text-[12.5px] text-muted-foreground">구조 읽는 중…</p>}
       {data && !data.installed && <div className="space-y-3">
         <p className="text-[12.5px] text-muted-foreground">{repo}에 .omm 구조 문서가 없다. 추가하면 모델이 실행 흐름을 분석한다. 이후 PR 머지 후 갱신한다.</p>
@@ -132,7 +138,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
       {svg && node && <ArchitectureDiagram key={`${repo}:${node.path}:${pictureKey}`} svg={svg} path={node.path}
         childPaths={data?.nodes.filter((item) => item.path.startsWith(`${node.path}/`) && item.path.split('/').length === node.path.split('/').length + 1).map((item) => item.path) ?? []}
         navigate={setSelected} />}
-      <aside className="structure-notes"><h3>구조 설명</h3>
+      {node && <aside className="structure-notes"><h3>구조 설명</h3>
       <p className="max-w-prose whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-muted-foreground">{showProse(node?.description ?? '')}</p>
       {([['context', '맥락'], ['constraint', '제약'], ['concern', '유의점'], ['todo', '할 일'], ['note', '메모']] as const)
         .map(([field, label]) => node?.[field] && <details key={field}>
@@ -141,7 +147,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
         </details>)}
       {node?.diagram && <details><summary className="cursor-pointer text-[12.5px]">Mermaid 원본</summary>
         <pre className="mt-2 overflow-auto font-mono text-[12px]">{node.diagram}</pre>
-      </details>}</aside>
+      </details>}</aside>}
     </div>
   </section>
 }

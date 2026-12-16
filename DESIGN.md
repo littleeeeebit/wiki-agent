@@ -52,9 +52,9 @@ colors:
     map-decision: "#3a4049"
     map-ladder: ["#a9b8e8", "#7fa9c9", "#6b8ea3", "#5d7275", "#6b665b"]
 typography:
-  sans: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
-  heading: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
-  mono: '"IBM Plex Mono","JetBrains Mono","Cascadia Mono",ui-monospace,monospace'
+  sans: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
+  heading: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
+  mono: '"IBM Plex Mono","JetBrains Mono","Cascadia Mono",Consolas,Menlo,"Liberation Mono","DejaVu Sans Mono","Courier New","IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
   scale:
     title: "heading 22px / 720"
     pane: "heading 14px / 600"
@@ -62,6 +62,7 @@ typography:
     body: "sans 15px / 400"
     control: "sans 15px / 550"
     code: "mono 12px / 400"
+    status: "sans 13px / 400"
     meta: "mono 10.5px / 400"
     question-title: "sans 16px / 600"
     question-detail: "sans 14px / 400"
@@ -69,7 +70,6 @@ spacing:
   unit: "0.25rem"
   steps: [2, 4, 6, 8, 12, 16, 20, 24, 32]
   rail: "268px"
-  rail-folded: "76px"
   header: "72px"
   tabs: "38px"
   control: "40px"
@@ -127,13 +127,41 @@ task tabs in one header. The task pane has its own agent, review and desktop
 terminal tabs. Selecting Together gives the conversation and task panes a
 1.1 to 1 width ratio. Switching panes retains drafts and running sessions.
 
-The desktop rail starts expanded. Plan, map, app architecture, Suite and
-project connections precede the task list. A selected destination uses the
-accent mixed into the surface at 15%. Hover uses 8%. The task groups show
-actions first, then running and idle work. Each row shows available PR,
-round and waiting information. The review summary opens a task's accumulated
-rounds. The review loop button opens the PR picker. The window switch and
-theme are available directly in the footer.
+The desktop rail stays open. New window, Check for updates and Settings sit
+beside the brand. Theme sits beside the project picker. The shared Maintenance /
+Oneshot switch heads navigation, followed by Tasks / Features. Tasks shows New
+task, the selected repository first and expanded, independent repository and
+status disclosures with counts, direct PR history and the Review Loop picker.
+Rows show the PR, round and waiting state when known. Features lists Project
+connections, Next task, Screen improvement, Refactoring and Plan. More starts
+closed and contains Wiki, Map, App architecture, Suite and Retrospective.
+Selection uses 15% accent and hover uses 8%.
+
+Conversation and Task use the same flexible column for messages and input,
+with 16px side insets and a 90rem maximum. Paragraphs wrap within 78em.
+Body and draft text use 1rem at normal spacing. Together lets both columns
+shrink independently. The desktop sidebar handles focus selection. Narrow
+windows and the dedicated Maintenance drawer keep their own focus controls.
+
+Wiki and Retrospective open alone even from Task. Project connections, Map,
+App architecture and Suite also omit the workspace tabs. Selecting a task
+restores the workspace. Project connections places one folder action beside
+the heading. The repository list follows directly below the connection counts.
+Screen improvement opens with the project, steps and diagnosis model.
+Refactoring opens with the project, mode and survey, work and review models.
+Each mode pairs its own illustration with a named radio and a short description.
+The choices align with the model panel and stack above it in a narrow pane.
+Both use the same heading and model controls. The conversation composer
+stays below the form and keeps a separate draft for each focus. An empty
+history opens at the top of the form. A failed history read offers a retry.
+A successful refresh cannot clear an error from a separate action.
+Settings separates groups by 20px and aligns General controls in a single column.
+Map replaces the pane tabs with a return action that restores the prior split.
+Prioritize selected and matching labels as space changes. Connect orphan
+documents previews directed links for the current project. Approval rechecks
+the selected document revisions and saves one unstarted specification for
+that selection. Start stays separate. Suite reserves a detail column only
+while a run is open, with inline detail on small screens.
 
 Local windows at 1100px or narrower show one pane and bottom navigation.
 
@@ -153,16 +181,34 @@ disclosure and composer. Only remote clients enter this landscape layout; local 
 retain their existing columns, breakpoints and controls, even when wide and
 short. Pane headers and the rail's duplicate app title disappear; panes stay
 mounted. The browser companion has no native screen-rotation control.
-Task model controls sit behind Task options. Token usage stays beside the task
+The model name opens its controls above Send. Token usage stays beside the task
 model label. Specification details, editing, start/reopen controls and planning
 questions live in Next Task, with the Korean overlay over generated requirements.
 CLI quota windows live at the bottom of the task rail. The diff starts
 collapsed on phones. Stop and session permission revocation stay reachable
 while applicable. The settings gear opens the desktop preferences window.
 
-The empty conversation centers a composer up to 920px wide. Its focus picker
-opens the available conversations. Document scope and clear context sit above
-the draft. Attachments, model options and send sit below it.
+Conversation and Agent share a draft, model and effort picker design. Each
+keeps its own text. Only Conversation has document scope. The paperclip in
+corrections 7 and 10 adds an editable, removable path to the message. A phone
+also refers to files accessible on the host PC. Send, steer and queue carry
+only text and retain existing read permissions. Historical attachments keep
+their previews. Update offers sit above the visible composer, including its
+path controls, and follow viewport and keyboard changes. Escape or × dismisses
+that offer until a manual check or a distinct offer.
+
+In Together, both composers start at the height of the Conversation composer.
+They share a 44px control row and grow independently as drafts and references
+change. Each has an Auto-scroll control that starts on. Turning it off preserves
+the reading position through streaming and pane switches. Conversation remembers
+the repository and focus, Agent the task. Turning it on follows the latest output
+immediately. A new conversation starts with following enabled.
+Work model, tokens and Stop end the task tabs.
+After PR association one Agent card shows reviewer and research assignments.
+Fixed assignments stay locked. Editable choices save to the task repository.
+Start review requires an explicit click and a fresh server identity. A stale
+selection refreshes the card and requires another click. Only the requested
+round keeps its validated reviewer. Review holds progress and recovery.
 
 ## Maintenance window
 
@@ -201,13 +247,17 @@ Maintenance (the three columns above) is for keeping and extending existing
 repositories; a oneshot run, from its sentence to its pull request, has its
 own window. The two windows sit in one app window and both stay mounted, so a
 stream or a draft in one survives a look at the other. The switch
-`[유지보수 · 원샷]` switches windows from the workspace footer or the run window, and carries a
+`[유지보수 · 원샷]` sits at the top of both sidebars and carries a
 `wait` count of the runs that need the owner: a decision, or `[재개]` after a
-stop. The folded maintenance rail has a rocket icon with a `wait` dot. The URL
+stop. Show the current stage and next action first. Applied history shows
+three newest excerpts with outcome and affected count. Expand for original
+instructions and identifiers or reveal older records. Keep pending requests
+and errors visible. The URL
 fragment holds the window and the run (`#oneshot/spec:<repo>`,
 `#oneshot/run:<id>`, `#oneshot/new`), so the browser's back works and going
-back to the oneshot window reopens the run last shown. Maintenance's
-`[새 프로젝트]` opens the start form there.
+back to the oneshot window reopens the run last shown. New run opens the
+start form in Oneshot. Browser, phone and monitor icons accompany the three
+app choices. A compact Start action follows the required selections.
 
 The window is laid out for 1920 × 1080 first. Two columns: the run list
 (`17rem`) and the run.
@@ -312,17 +362,22 @@ The map follows the app tokens (`web/src/graph/map.css`). Repository documents a
 
 The brand uses the heading family with tracking of −0.055em. The orbit mark
 is 33px square. Navigation labels use 16px text and the default body line
-height is 1.55. Numeric columns use tabular figures.
+height is 1.55. Numeric columns use tabular figures. Headings, form controls
+and prose share the Korean sans family. In code and terminal output the
+monospaced faces fall back to that family for Hangul. Check rendered glyphs
+with external fonts blocked, since the computed CSS stack alone cannot
+identify which face drew the text.
 
 | Stage | Value | Use |
 | --- | --- | --- |
 | title | heading 22 / 720 | App name |
 | pane | heading 14 / 600 | What the pane is currently — focus, task name, document title in map panel |
 | label | heading 11 / 600 | Section name — To-Do · In Progress · Done on the rail, specification, General · Connection · Review in settings, table headers |
-| body | sans 15 / 400 | Reading — questions, answers, instructions, empty states. Only emphasis within answers is 700 |
+| body | sans 15 / 400 | Instructions and empty states. Conversation, task text and drafts use 1rem. |
 | control | sans 15 / 550 | Clickable or selectable items, single-line descriptions, status sentences |
 | code | mono 12 / 400 | Paths, task · repository names, tool lines, approval content, code within answers |
-| meta | mono 10.5 / 400 | Numbers, time, cost, branches, node names and metrics on the map. The status phrase of a task and PR · round are also this stage |
+| status | sans 13 / 400 | Task state, progress, conversation cost, PR and round |
+| meta | mono 10.5 / 400 | Compact figures, branches and map metrics |
 | question-title | sans 16 / 600 | Questions and option titles |
 | question-detail | sans 14 / 400 | Descriptions, chapter navigation and question actions |
 
@@ -339,9 +394,9 @@ sketches. The existing user-selected palette remains the reference.
 The task pane shows actual Git changes with additions and deletions, refreshed
 every second while running. Its disclosure starts collapsed and stays above the
 tabs across transcript scrolling and tab changes. The expanded preview scrolls
-within its own bounded area. The rail footer shows each CLI's reported quota
+within its own bounded area. A compact rail disclosure shows each CLI's reported quota
 windows separately, including five-hour and seven-day limits, with an absolute
-reset date and time. The task model row shows input and output tokens. Connection
+reset date and time. The task tabs show input and output tokens. Connection
 setup duration and connection labels are omitted; unavailable quota values remain
 explicitly unavailable. Compaction starts and finishes appear in the transcript;
 an ongoing agent compaction also has a visible status above the reading area.

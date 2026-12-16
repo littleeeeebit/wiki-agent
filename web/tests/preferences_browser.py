@@ -121,6 +121,14 @@ def main():
         assert page.get_by_label("라운드 상한").input_value() == "15"
         page.get_by_role("button", name="일반 및 알림", exact=True).click()
         sound = page.get_by_label("실측 프로그램 소리 끄기")
+        assert page.locator(".general-settings").evaluate("""panel => {
+            const parts = [...panel.querySelectorAll('.settings-part')].map(el => el.getBoundingClientRect())
+            const controls = [...panel.querySelectorAll('select,button,input[type=number]')]
+            const left = controls.map(el => el.getBoundingClientRect().left)
+            return parts.length === 4 && parts.every((r,i) => !i || r.top - parts[i-1].bottom >= 16)
+                && Math.max(...left) - Math.min(...left) <= 1
+                && controls.every(el => el.offsetHeight >= 40)
+        }""")
         assert not sound.is_checked()   # the owner hears the measured program until they turn it off
         sound.check()
         page.get_by_role("button", name="변경 사항 저장").click()
@@ -165,7 +173,7 @@ def main():
         except Exception:
             print(json.dumps({"errors": errors, "body": page.locator('body').inner_text()}, ensure_ascii=True))
             raise
-        page.get_by_role("button", name="폴더 찾기", exact=True).wait_for()
+        page.get_by_role("button", name="프로젝트 추가", exact=True).wait_for()
         blank = False
         page.set_viewport_size({"width": 1040, "height": 760})
         context.add_init_script("""window.__fixtureAvailable = false;

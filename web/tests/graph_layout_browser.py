@@ -25,6 +25,9 @@ def test_layout_follows_edges(screen, width, height):
         "revision": "warehouse", "installed": True, "files": len(nodes), "repo": "fixture", "nodes": nodes,
     }))
     page.goto(url)
+    if width > 1100:
+        page.locator(".rail-switch").get_by_text("기능", exact=True).click()
+        page.locator(".destinations summary").click()
     nav = page.locator(".mobile-navigation" if width == 375 else ".destinations")
     nav.get_by_label("앱 구조", exact=True).click()
     for name, (_, ranks) in graphs.items():

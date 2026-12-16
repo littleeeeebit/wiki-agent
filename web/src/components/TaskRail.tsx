@@ -1,4 +1,4 @@
-import { Inbox, CalendarDays, History, Map as MapIcon, Network, PanelLeftClose, PanelLeftOpen, Sun, Moon, ShieldCheck } from 'lucide-react'
+import { Inbox, CalendarDays, History, Map as MapIcon, Network, BookOpen, PanelsTopLeft, Layers, ListPlus, RotateCcw } from 'lucide-react'
 import { desktopHost } from '@/lib/host'
 import { useMobileLayout } from '@/lib/mobile'
 import { useEffect, useState } from 'react'
@@ -8,11 +8,11 @@ import { AppWindow, FolderGit2, Plus, Settings as Gear } from 'lucide-react'
 import { Btn, Modal } from '@/components/Modal'
 import { Picker } from '@/components/Toolbar'
 import type { Item } from '@/components/Toolbar'
-import type { Intake, LoopRow, Options, Pr } from '@/lib/api'
+import type { Channel, Intake, LoopRow, Options, Pr } from '@/lib/api'
 import { Entrances, MainStatus, RAIL_GROUPS, railGroup } from '@/components/Maintenance'
-import type { Elsewhere, Group, Phase, Task } from '@/lib/tasks'
+import type { Elsewhere, Phase, Task } from '@/lib/tasks'
 import { cn } from '@/lib/utils'
-import { ModeSwitch, OneshotIcon } from '@/components/OneshotWindow'
+import { ModeSwitch } from '@/components/OneshotWindow'
 import { ProviderUsage } from '@/components/ProviderUsage'
 import { UpdateCard } from '@/components/UpdateCard'
 
@@ -20,10 +20,10 @@ import { UpdateCard } from '@/components/UpdateCard'
 export type View = 'chat' | 'map' | 'architecture' | 'suite' | 'projects' | 'plan'
 
 type Props = {
-  expanded: boolean
-  theme: string
-  onToggle: () => void
-  onTheme: () => void
+  channels: Channel[]
+  focus: string
+  onFocus: (id: string) => void
+  themeControl: ReactNode
   repo: string
   options: Options | null
   projectBusy: boolean
@@ -52,15 +52,7 @@ const DOT: Record<Phase, string> = {
   draft: 'bg-st-draft', work: 'bg-st-work', review: 'bg-st-review', ready: 'bg-st-ready',
   queued: 'bg-st-queued', stop: 'bg-st-stop', done: 'bg-border', none: 'bg-border',
 }
-const GROUPS: { id: Group; label: string }[] = [
-  { id: 'act', label: '할 것' }, { id: 'run', label: '도는 것' }, { id: 'idle', label: '시작 대기' },
-]
-
 const WIDE = 'rail-expanded'
-const NARROW = 'rail-folded'
-
-// Another window on the same server, in the desktop app only (a browser opens another tab
-// instead; each keeps its own project either way). Offered wide and folded (review R2-1).
 const newWindow = () => void invoke('new_window').catch((err) => window.alert(String(err)))
 
 export function NewWindowButton() {
@@ -77,18 +69,22 @@ export function NewWindowButton() {
  *  what waits to be started. Finished work is not shown at all. */
 export function TaskRail(props: Props) {
   const desktop = useMobileLayout() === 'desktop'
-  const folded = desktop && !props.maintenance && !props.expanded
   const { repo, options, view, tasks, selected, prs } = props
   const [fault, setFault] = useState('')
   const [looping, setLooping] = useState(false)
-  const reviews = tasks.flatMap(t => {
-    const spec = t.spec
-    if (!spec?.pr) return []
-    const loop = props.loops.find(l => l.repo === repo && l.id === spec.id && l.born === spec.born && l.pr === t.pr)
-    if (!loop && !spec.rounds?.length && t.phase !== 'review') return []
-    return [{ ...t, round: Math.max(loop?.round ?? 0, t.round),
-      waiting: t.waiting || loop?.waiting, state: loop?.state ?? spec.state }]
-  })
+  const [features, setFeatures] = useState(false)
+  const names = new Set([repo, ...props.others.map(t => t.repo), ...(options?.projects.map(p => p.id) ?? [])])
+  const destination = (id: View, label: string, Icon: typeof CalendarDays) =>
+    <button aria-label={label} aria-current={view === id ? 'page' : undefined} onClick={() => props.onView(view === id ? 'chat' : id)}>
+      <Icon size={19} />{label}
+    </button>
+  const focus = (id: string, Icon: typeof CalendarDays) => {
+    const channel = props.channels.find(c => c.id === id)
+    return channel && <button aria-pressed={view === 'chat' && props.focus === id}
+      title={channel.blurb} onClick={() => props.onFocus(id)}>
+      <Icon size={19} />{channel.label}{channel.live && <span className="text-primary" aria-label="진행 중">●</span>}
+    </button>
+  }
   const [environment, setEnvironment] = useState<'local' | 'claude-cloud' | 'external'>('local')
   // A choice belongs to the project it was made in. When the window follows
   // another project the modal is gone with it: the same numbers there are
@@ -150,40 +146,44 @@ export function TaskRail(props: Props) {
         <span className="brand-mark" aria-hidden />
         <strong className={WIDE}>wiki-agent</strong>
         {props.maintenance && <span className="maintenance-badge">유지보수</span>}
-        {!props.maintenance && <button className="rail-collapse" aria-label={props.expanded ? '작업 목록 접기' : '작업 목록 펼치기'}
-          aria-expanded={props.expanded} onClick={props.onToggle}>{props.expanded ? <PanelLeftClose /> : <PanelLeftOpen />}</button>}
+        {desktop && <div className="brand-tools">
+          <NewWindowButton /><UpdateCard />
+          <button onClick={props.onSettings} aria-label="설정" title="설정"><Gear size={17} /></button>
+          {props.maintenance && props.themeControl}
+        </div>}
       </div>
+
       {props.maintenance ? <div className="maintenance-doors"><Entrances onIntake={props.onIntake!} /></div> : <>
-        <div className="destinations" role="tablist" aria-label="가운데">
-          {([['plan', '계획', CalendarDays], ['map', '지도', MapIcon], ['architecture', '앱 구조', Network],
-            ['suite', '스위트', History], ['projects', '프로젝트 · 연결', FolderGit2]] as const).map(([id, label, Icon]) =>
-            <button key={id} role={id === 'projects' ? 'button' : 'tab'} aria-label={label}
-              aria-current={view === id ? 'page' : undefined} aria-selected={id === 'projects' ? undefined : view === id}
-              onClick={() => props.onView(view === id ? 'chat' : id)}>
-              <Icon size={20} /><span className={WIDE}>{label}{id === 'projects' && unwired && ' · ' + unwired}</span>
-            </button>)}
+        <ModeSwitch mode="main" />
+        <div className="rail-switch" role="group" aria-label="탐색">
+          <button aria-pressed={!features} onClick={() => setFeatures(false)}>작업</button>
+          <button aria-pressed={features} onClick={() => setFeatures(true)}>기능</button>
         </div>
         <div className="landscape-only hidden"><ProjectPicker {...props} /></div>
-        <div className="rail-primary">
+        {features && <nav className="destinations" aria-label="기능">
+          {destination('projects', '프로젝트 · 연결' + (unwired ? ' · ' + unwired : ''), FolderGit2)}
+          {focus('next', ListPlus)}
+          {focus('ui', PanelsTopLeft)}
+          {focus('refactor', Layers)}
+          {destination('plan', '계획', CalendarDays)}
+          <details><summary>더 보기</summary>
+            {focus('wiki', BookOpen)}
+            {destination('map', '지도', MapIcon)}
+            {destination('architecture', '앱 구조', Network)}
+            {destination('suite', '스위트', History)}
+            {focus('retro', RotateCcw)}
+          </details>
+        </nav>}
+        {!features && <div className="rail-primary">
           <h2 className={WIDE}>작업 목록</h2>
           <button type="button" onClick={props.onNew} aria-label="새 작업"
           title="다음 작업 대화에 한 줄 명세 틀을 넣는다. 명세의 [시작] 이 작업트리를 만든다">
             <Plus size={16} /> <span className={WIDE}>새 작업</span>
           </button>
-        </div>
+        </div>}
       </>}
-      <nav aria-label="작업" className="task-list">
-        {reviews.length > 0 && <section className="review-summary rail-expanded" aria-label="리뷰 현황">
-          <h3><ShieldCheck size={16} />리뷰 현황 · {reviews.length}</h3>
-          <div>
-            {reviews.map(t => <button key={t.key} title={t.name} onClick={() => props.onSelect(t.key, true)}>
-              <span>{t.pr ? `#${t.pr}` : t.name}</span>
-              <span>R{t.round}</span>
-              <span className={t.waiting ? 'text-wait' : 'text-st-review'}>{t.waiting ? '응답 대기' : t.state}</span>
-            </button>)}
-          </div>
-        </section>}
-        {tasks.length === 0 && <p className="rail-empty rail-expanded"><Inbox size={20} />아직 작업이 없다.</p>}
+      <nav hidden={features} aria-label="작업" className="task-list">
+        {props.maintenance && !tasks.length && <p className="rail-empty"><Inbox size={20} />아직 작업이 없다.</p>}
         {props.maintenance && [...RAIL_GROUPS, '명세 없음' as const].map((label) => {
           const list = tasks.filter((t) => (t.spec ? railGroup(t.spec) : '명세 없음') === label)
           return list.length > 0 && (
@@ -194,33 +194,37 @@ export function TaskRail(props: Props) {
             </div>
           )
         })}
-        {!props.maintenance && GROUPS.map((g) => {
-          const list = tasks.filter((t) => t.group === g.id)
-          return list.length > 0 && (
-            <div key={g.id} className="mb-2">
-              <Label>{g.label}</Label>
-              {list.map((t) => <Row key={t.key} task={t} selected={t.key === selected} onSelect={props.onSelect}
-                onMenu={onMenu(t)} />)}
-            </div>
-          )
+        {!props.maintenance && [...names].filter(Boolean).map(name => {
+          const local = name === repo
+          const rows: RowTask[] = local ? tasks : props.others.filter(t => t.repo === name)
+          const groups = new Map<string, RowTask[]>()
+          for (const t of rows) {
+            const group = t.phase === 'stop' ? '멈춤' : t.phase === 'ready' ? '머지 가능'
+              : t.phase === 'queued' ? '머지 대기' : t.pr ? '리뷰 현황'
+              : t.waiting ? '응답 대기' : t.busy || t.phase === 'work' ? '진행 중' : '시작 대기'
+            groups.set(group, [...(groups.get(group) ?? []), t])
+          }
+          return <details className="repo-group" key={name + local} open={local || rows.some(t => t.key === selected)}>
+            <summary title={name}>{name} · {rows.length}</summary>
+            {!local && <button disabled={props.projectBusy} className="text-primary" onClick={() => props.onProject(name)}>프로젝트 열기</button>}
+            {!rows.length && <p className="rail-empty">{local ? '아직 작업이 없다.' : '진행 중인 작업 없음'}</p>}
+            {['리뷰 현황','응답 대기','머지 가능','머지 대기','진행 중','시작 대기','멈춤'].map(label => {
+              const items = groups.get(label)
+              return items && <details key={label} open className="status-group">
+                <summary>{label} · {items.length}</summary>
+                {items.map(t => <div key={t.key} className="task-entry">
+                  <Row task={t} selected={t.key === selected} onSelect={props.onSelect} onMenu={local ? onMenu(t as Task) : undefined} />
+                  {t.pr && <button title="리뷰 기록" aria-label={'리뷰 기록 #' + t.pr} onClick={() => props.onSelect(t.key, true)}><History size={16}/></button>}
+                </div>)}
+              </details>
+            })}
+          </details>
         })}
-        {props.others.length > 0 && (
-          <div className="mb-2">
-            <Label>다른 프로젝트</Label>
-            {props.others.map((o) => (
-              <Row key={o.key} selected={o.key === selected} onSelect={props.onSelect}
-                title="프로젝트를 바꾸지 않고 그 작업트리를 연다"
-                task={{ key: o.key, name: `${o.repo}/${o.name}`, pr: o.pr, round: o.round, phase: o.phase,
-                  waiting: o.waiting, busy: o.busy, line: o.line }} />
-            ))}
-          </div>
-        )}
       </nav>
 
       {props.maintenance && <MainStatus />}
-      <UpdateCard folded={folded} />
-      <ProviderUsage folded={folded} desktop={desktop} />
-      {!props.maintenance && <>
+      <ProviderUsage />
+      {!props.maintenance && !features && <>
         <div className="rail-actions rail-expanded">
           <button type="button" aria-label={loopLabel} disabled={pickable.length === 0 || looping} onClick={openLoop}
             className="rounded-md border border-sidebar-border px-2 disabled:text-muted-foreground"
@@ -230,18 +234,7 @@ export function TaskRail(props: Props) {
 
           {fault && <p role="alert" className="text-sm text-destructive">{fault}</p>}
         </div>
-        <div className={NARROW}><OneshotIcon /></div>
       </>}
-      <div className="rail-footer">
-        {!props.maintenance && <div className={WIDE}><ModeSwitch mode="main" /></div>}
-        {desktop && <>
-          <NewWindowButton />
-          <button onClick={props.onSettings} aria-label="설정" title="설정"><Gear size={18} /></button>
-        </>}
-        <button onClick={props.onTheme} aria-label={props.theme === 'dark' ? '밝은 테마' : '어두운 테마'}>
-          {props.theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}</button>
-      </div>
-
       {menu && (
         <div role="menu" style={{ left: menu.x, top: menu.y }}
           className="fixed z-50 min-w-28 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md">
@@ -352,8 +345,7 @@ export function GateOr({ gate, className, children }: { gate: Task['gate'] | und
 }
 
 /** One task: its name, PR and round; then one word of state and what a
- *  person has to do. Folded, only the dot stays, and the words move to the
- *  tooltip. */
+ *  person has to do.  */
 function Row({ task: t, selected, onSelect, onMenu, title }: {
   task: RowTask; selected: boolean; onSelect: (key: string) => void; onMenu?: (e: MouseEvent) => void; title?: string
 }) {
@@ -362,6 +354,7 @@ function Row({ task: t, selected, onSelect, onMenu, title }: {
   const tip = `${t.name}${t.pr ? ` #${t.pr}` : ''}${t.round ? ` R${t.round}` : ''} — ${line}`
   return (
     <button type="button" onClick={() => onSelect(t.key)} onContextMenu={onMenu} aria-current={selected}
+      aria-label={'repo' in t ? t.repo + '/' + tip : undefined}
       title={title ?? tip}
       className="task-row">
       <span className="flex items-center gap-2">
@@ -375,18 +368,18 @@ function Row({ task: t, selected, onSelect, onMenu, title }: {
         )}
       </span>
       {/* Wrapped, never cut: a gate's time left and a stop's reason are the point of the line. */}
-      {gate && <span role="status" className={cn('task-state mt-0.5 block pl-4 font-mono text-[12px] text-primary', WIDE)}>{gate}</span>}
-      {t.line && <span className={cn('task-state mt-0.5 block break-words pl-4 text-[12px]', t.waiting ? 'text-wait' : 'text-muted-foreground', WIDE)}>
+      {gate && <span role="status" className={cn('task-state mt-0.5 block pl-4 text-[.8125rem] text-primary', WIDE)}>{gate}</span>}
+      {t.line && <span className={cn('task-state mt-0.5 block break-words pl-4 text-[.8125rem]', t.waiting ? 'text-wait' : 'text-muted-foreground', WIDE)}>
         {t.line}
       </span>}
-      <span className={cn('sr-only', NARROW)}>{tip}</span>
+
     </button>
   )
 }
 
 export function ProjectPicker({ options, repo, projectBusy, onProject }: Pick<Props, 'options' | 'repo' | 'projectBusy' | 'onProject'>) {
   const projects: Item[] = options?.projects.map((p) => ({ value: p.id, label: p.id,
-    note: p.state === '일부' ? p.state : undefined })) ?? []
+    note: p.state })) ?? []
   return <Picker label="프로젝트" hideLabel width="w-full" items={projects} value={repo}
     disabled={projectBusy || !options} onPick={v => v && v !== repo && onProject(v)} />
 }

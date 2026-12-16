@@ -149,7 +149,26 @@ export function mountGraph(svg: SVGSVGElement, dots: Dot[], lines: Line[],
     return { g, circle, label, n }
   })
 
+  const sizes = new Map<SVGTextElement, DOMRect>()
+  function labels() {
+    const occupied: number[][] = []
+    const priority = (id: string) => id === selected ? 2 : id === hovered ? 1 : 0
+    for (const { label, n } of [...nodeEls].sort((a,b) => priority(b.n.id)-priority(a.n.id) || b.n.r-a.n.r)) {
+      const box = sizes.get(label) ?? label.getBBox()
+      if (box.width) sizes.set(label, box)
+      const width = box.width + 8
+      const height = box.height + 5
+      const x = n.x - width/2
+      const y = n.y + n.r
+      const visible = !hidden(n) && x*k + tx >= 0 && (x+width)*k + tx <= W && y*k + ty >= 0 &&
+        (y+height)*k + ty <= H && !occupied.some(([a,b,c,d]) => x<c && x+width>a && y<d && y+height>b)
+      label.style.visibility = visible ? 'visible' : 'hidden'
+      if (visible) occupied.push([x,y,x+width,y+height])
+    }
+  }
+
   function place() {
+    labels()
     for (const { circle, label, n } of nodeEls) {
       circle.setAttribute('cx', String(n.x)); circle.setAttribute('cy', String(n.y))
       label.setAttribute('x', String(n.x)); label.setAttribute('y', String(n.y + n.r + 13))
@@ -166,6 +185,7 @@ export function mountGraph(svg: SVGSVGElement, dots: Dot[], lines: Line[],
   const hidden = (n: Body) => !!query && !(n.id + ' ' + n.label).toLowerCase().includes(query)
 
   function paint() {
+    labels()
     const focus = hovered || selected
     const keep = focus ? near.get(focus) : null
     for (const { g, n } of nodeEls) {
@@ -195,6 +215,7 @@ export function mountGraph(svg: SVGSVGElement, dots: Dot[], lines: Line[],
   controls.onpointerdown = (e) => e.stopPropagation()
   const percent = document.createElement('output')
   const applyView = () => {
+    labels()
     view.setAttribute('transform', `translate(${tx} ${ty}) scale(${k})`)
     percent.value = Math.round(k * 100) + '%'
     less.disabled = k <= .3

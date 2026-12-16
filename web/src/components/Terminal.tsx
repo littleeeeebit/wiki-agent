@@ -46,7 +46,7 @@ export function Terminal({ cwd, theme, on, locked = false }: { cwd: string; them
     setFault('')
     setSelection('')
     setApproved(null)
-    const term = new XTerm({ fontFamily: '"IBM Plex Mono", ui-monospace, monospace', fontSize: 12.5,
+    const term = new XTerm({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--ui-font-mono'), fontSize: 12.5,
       cursorBlink: true, theme: colors(), scrollback: 5000, convertEol: true })
     terminal.current = term
     const fit = new FitAddon()

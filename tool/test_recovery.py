@@ -19,7 +19,7 @@ import pytest
 
 from agent.chat_events import Event
 from agent.chat_session import ChatSession
-from main import loop, recovery, specs, work
+from main import handoff, loop, recovery, specs, work
 from test_loop import (Reviewer, allow, commit, denied, fixed, git, meta, pr_spec, template,  # noqa: F401
                        waited, world)
 from test_main import client, no_machine_settings  # noqa: F401 — the fixture is autouse
@@ -280,7 +280,7 @@ def prepared(lp, spec) -> tuple[dict | None, dict]:
 @pytest.mark.parametrize("missing", [{}, {"model": " ", "effort": ""}])
 def test_missing_author_waits_then_reuses_the_configured_spec_model_on_retry(world, missing):
     lp, spec = correcting(world, "legacy-route", {})
-    with patch.object(recovery.handoff, "configured", return_value=missing):
+    with patch.object(handoff, "configured", return_value=missing):
         got, after = prepared(lp, spec)
     issue = after["recovery"]["F1"]
     assert got is None and issue["phase"] == "host" and issue["spent"]["calls"] == 0 and not Host.made
@@ -290,10 +290,10 @@ def test_missing_author_waits_then_reuses_the_configured_spec_model_on_retry(wor
 
     author = {"model": "opus", "effort": "high"}
     Host.replies = [cut_turn, researched()]
-    with patch.object(recovery.handoff, "configured", return_value=author):
+    with patch.object(handoff, "configured", return_value=author):
         got, after = prepared(lp, resumed(after))
     assert got is None and after["recovery"]["F1"]["active"]["researcher_source"] == "project_settings"
-    with patch.object(recovery.handoff, "configured", side_effect=AssertionError("already selected")):
+    with patch.object(handoff, "configured", side_effect=AssertionError("already selected")):
         got, after = prepared(lp, resumed(after))
     assert got and [chat.model for chat in Host.made] == ["opus", "opus"]
     assert got[0]["cycles_started"] == 1 and got[0]["spent"]["calls"] == 2

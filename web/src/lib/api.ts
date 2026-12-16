@@ -664,8 +664,14 @@ export type Spec = TaskIdentity & {
   refactor_frozen?: { tests: string[]; head: string }
 }
 
-export const getSpecs = () =>
-  get('/api/specs').then((r) => json<{ project: string; gate: string; specs: Spec[]; worker?: Spec['cell'] | null }>(r, '명세'))
+export type LinkPair = { id: string; source: string; target: string; reason: string }
+export const orphanLinks = (repo: string) => get('/api/graph/orphan-links', repo)
+  .then(r => json<{repo: string; pairs: LinkPair[]}>(r, '고아 문서 연결'))
+export const approveLinks = (repo: string, ids: string[]) => post('/api/specs/orphan-links', { ids }, 'POST', repo)
+  .then(r => json<{id: string}>(r, '연결 명세 만들기'))
+
+export const getSpecs = (owner?: string) =>
+  get('/api/specs', owner).then((r) => json<{ project: string; gate: string; specs: Spec[]; worker?: Spec['cell'] | null }>(r, '명세'))
 export const saveSpec = (id: string, body: { rev: number; goal: string; out: string[]; done: string[]; slug: string; reason?: string }) =>
   post(`/api/specs/${id}`, body, 'PUT').then((r) => json<Spec>(r, '명세 저장'))
 export const startSpec = (id: string, choice: { model: string; effort: string; fast?: boolean }) =>
@@ -779,7 +785,11 @@ export const resumeSpec = (spec: Spec, note = '', limits?: ResearchLimits, cell?
   post(`/api/specs/${spec.id}/resume`, { born: spec.born, note, limits, cell, research_model }, 'POST', spec.repo)
     .then((r) => json<Spec>(r, '계속'))
 export const haltSpec = (id: string, owner?: string) => post(`/api/specs/${id}/halt`, undefined, 'POST', owner).then((r) => json<Spec>(r, '멈춤'))
-export const reviewSpec = (id: string, owner: string) => post(`/api/specs/${id}/review`, undefined, 'POST', owner).then((r) => json<Spec>(r, '다음 리뷰 라운드'))
+type Selection = { model: string; effort: string; locked: boolean; effort_locked?: boolean; source: string; error: string }
+export type ReviewSetup = { identity: string; repo: string; born?: number; pr: number; head?: string; reviewer: Selection; research: Selection }
+export const reviewSetup = (id: string, owner: string) =>
+  get(`/api/specs/${id}/review/setup`, owner).then(r => json<ReviewSetup>(r, '리뷰 설정'))
+export const reviewSpec = (id: string, owner: string, expected_setup?: string) => post(`/api/specs/${id}/review`, expected_setup === undefined ? undefined : { expected_setup }, 'POST', owner).then((r) => json<Spec>(r, '다음 리뷰 라운드'))
 export const cloudInstructions = (id: string, owner: string) => get(`/api/specs/${id}/cloud-instructions`, owner).then((r) => json<{ text: string }>(r, '클라우드 인계'))
 export const reviewLog = (id: string, owner: string) => get(`/api/specs/${id}/review/log`, owner).then((r) =>
   json<{ rows: WorkTurn[]; running: Running | null }>(r, '리뷰 기록'))
@@ -794,7 +804,7 @@ export const roundFile = (id: string, n: number, what: 'order' | 'result', owner
   get(`/api/specs/${id}/rounds/${n}?what=${what}`, owner).then((r) => json<{ path: string; text: string }>(r, '라운드 파일'))
 export const getLoopSettings = () => get('/api/loop/settings').then((r) => json<LoopSettings>(r, '루프 설정'))
 export const setLoopSettings = (body: LoopSettings) =>
-  post('/api/loop/settings', body).then((r) => json<LoopSettings>(r, '루프 설정'))
+  post('/api/loop/settings', body, 'POST', body.repo).then((r) => json<LoopSettings>(r, '루프 설정'))
 
 export type LocalVerification = {
   version: number

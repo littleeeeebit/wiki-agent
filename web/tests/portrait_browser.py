@@ -70,7 +70,9 @@ def test_selected_task_heading(screen, task):
     page, url = screen
     page.goto(url)
     page.locator(".mobile-navigation").get_by_text("목록", exact=True).click()
-    page.locator("aside").get_by_text(task, exact=True).first.click()
+    if task.startswith("second/"):
+        page.locator(".repo-group > summary").filter(has_text="second").click()
+    page.locator("aside").get_by_text(task.split("/")[-1], exact=True).first.click()
     title = page.locator(".mobile-header .portrait-title")
     expect(title).to_have_text(task)
     expect(title).to_be_in_viewport(ratio=1)
@@ -103,13 +105,14 @@ def test_map_status_in_viewport(screen, explicit_list):
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
-@pytest.mark.parametrize("action", ["폴더 찾기", "재개"])
+@pytest.mark.parametrize("action", ["프로젝트 추가", "재개"])
 def test_filled_action_hover(screen, theme, action):
     page, url = screen
     page.set_viewport_size({"width": 1920, "height": 1080})
     page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
     page.goto(url + ("#oneshot/spec:sample" if action == "재개" else ""))
-    if action == "폴더 찾기":
+    if action == "프로젝트 추가":
+        page.locator(".rail-switch").get_by_text("기능").click()
         page.get_by_role("button", name="프로젝트 · 연결", exact=True).click()
     button = page.get_by_role("button", name=action, exact=True)
     expect(button).to_be_enabled()
@@ -152,9 +155,10 @@ def test_plan_return(screen, via, response):
     page.on("request", lambda request: loaded.append(request.url))
     page.goto(url)
     tasks = page.locator(".mobile-navigation").get_by_text("목록", exact=True)
-    planning = page.get_by_role("tab", name="계획", exact=True)
+    planning = page.get_by_role("button", name="계획", exact=True)
     if via == "portrait-list":
         tasks.click()
+    page.locator(".rail-switch").get_by_text("기능").click()
     planning.click()
     form = page.locator(".plan-page")
     goal = form.get_by_label("목표")
@@ -166,7 +170,7 @@ def test_plan_return(screen, via, response):
         expect(form.get_by_text("시작하는 중…")).to_be_disabled()
     if via == "portrait-list":
         tasks.click()
-        expect(planning).to_have_attribute("aria-selected", "false")
+        expect(planning).not_to_have_attribute("aria-current", "page")
         planning.click()
     else:
         page.get_by_role("tablist", name="창").get_by_role("tab", name="원샷").click()
@@ -221,6 +225,8 @@ def test_task_project_refusal(screen, width):
     if width == 375:
         page.locator(".mobile-navigation").get_by_text("작업", exact=True).click()
     else:
+        page.locator(".rail-switch").get_by_text("기능").click()
+        page.locator(".destinations").get_by_text("다음 작업").click()
         page.get_by_role("tab", name="작업", exact=True).click()
     picker = page.get_by_role("combobox", name="프로젝트", exact=True)
     expect(picker).to_contain_text("fixture")

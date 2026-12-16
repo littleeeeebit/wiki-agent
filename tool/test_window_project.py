@@ -253,6 +253,7 @@ SELECTION_READERS = {
     "query.current_repo", "query.session_key", "query.config", "query.session",
     "query.remember", "query.recall", "query.hits_for", "loop.mine", "planning.begun", "work.ours",
     "query._configure", "query.basis",   # the `configure` route's body and its comparison, on its thread
+    "specs.orphan_repo",  # Map preview and approval both require the requesting window's project
 }
 
 

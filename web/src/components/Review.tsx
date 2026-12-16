@@ -17,7 +17,7 @@ import { GateOr } from '@/components/TaskRail'
  *  stopped, and the buttons that act on it. Which spec and PR it is, the
  *  pane's header says. */
 type Props = { spec: Spec | null; onChanged: () => void; on: boolean; progressOn?: boolean; options: Options | null;
-  settings: LoopSettings | null; modelSave?: string | null; onSettings: (s: LoopSettings) => Promise<void>; onPeek: api.OpenCitation
+  settings: LoopSettings | null; modelSaving: boolean; onPeek: api.OpenCitation
   /** The work model the agent pane has chosen for a worker resume. */
   choice?: Choice
   /** The selected task's repository, another project's included: the reviewer is picked for it alone. */
@@ -48,47 +48,86 @@ function alternative(options: Options | null, current: string) {
 }
 
 export function Review(props: Props) {
-  const { spec, options, settings, onSettings, repo, modelSave: fault } = props
-  const saving = fault === null
-  const defaultModel = options?.models.find((m) => m.id.startsWith('codex:') && m.is_default)
-  const reviewOptions = options ? { ...options, models: [
-    { id: '', label: 'Codex 기본', note: '', efforts: defaultModel?.efforts ?? [] },
-    ...options.models.filter((m) => m.id),
-  ] } : null
-  const named = spec?.reviewer
-  // The task's repository keeps its own reviewer: a pick here never changes another repository's.
-  const own = repo ? settings?.review_models?.[repo] : undefined
-  const model = named?.model ?? own?.model ?? settings?.review_model ?? ''
-  const effort = named?.effort ?? own?.effort ?? settings?.review_effort ?? ''
-  const missing = ((model.startsWith('codex:') && options && !options.codex_error && !options.codex_pending)
-    || (model.startsWith('agy:') && options && !options.agy_error && !options.agy_pending)) &&
-    !options.models.some((m) => m.id === model)
-  // The round refuses a saved effort its model no longer takes (`cell`); said here before it does.
-  const offered = reviewOptions?.models.find((m) => m.id === model)?.efforts
-  const stale = !missing && !named && !!offered?.length && !offered.some((e) => e.id === effort)
-  async function save(changes: Partial<LoopSettings>) {
-    if (!settings || !repo) return
-    await onSettings({ ...settings, ...changes, repo })
+  return <section aria-label="리뷰 세션" className="h-full min-h-0"><ReviewBody {...props} /></section>
+}
+
+export function SetupCard({ spec, settings, onSettings, options, modelSaving, saveError, onChanged }:
+  Pick<Props, 'settings' | 'options' | 'modelSaving' | 'onChanged'> & {
+    spec: Spec; saveError: string; onSettings: (s: LoopSettings) => Promise<void>
+  }) {
+  const [data, setData] = useState<api.ReviewSetup>()
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const generation = useRef(0)
+  const action = useRef(0)
+  useEffect(() => () => { action.current++ }, [])
+  const { id, repo, born, pr } = spec
+  const number = pr?.number, head = pr?.head
+  const load = useCallback(async () => {
+    const request = ++generation.current
+    setData(undefined)
+    try {
+      const result = await api.reviewSetup(id, repo)
+      if (request !== generation.current) return
+      if (result.repo !== repo || result.born !== born || result.pr !== number || (result.head ?? null) !== (head ?? null))
+        throw Error('작업 또는 PR이 변경되었습니다. 목록을 새로고침하세요.')
+      setData(result)
+    } catch (e) {
+      if (request === generation.current) setError(String(e))
+    }
+  }, [id, repo, born, number, head])
+  useEffect(() => {
+    if (!modelSaving) void load()
+    return () => { generation.current++ }
+  }, [load, modelSaving, settings])
+  const waiting = pending || modelSaving || !settings || !options
+  const eligible = spec.state.startsWith('PR #') || spec.state === '머지 가능'
+  async function start() {
+    if (!data?.identity || waiting || saveError || data.reviewer.error || data.research.error) return
+    const request = ++action.current
+    setPending(true)
+    setError('')
+    try {
+      await api.reviewSpec(id, repo, data.identity)
+      if (request === action.current) { setData(undefined); onChanged() }
+    } catch (e) {
+      if (request === action.current) {
+        setError(String(e))
+        onChanged()
+        void load()
+      }
+    } finally { if (request === action.current) setPending(false) }
   }
-  return <section aria-label="리뷰 세션" className="flex h-full min-h-0 flex-col">
-    <header className="flex min-h-11 flex-wrap items-center justify-end gap-1.5 border-b border-border px-5 py-1">
-      <span className="mr-auto font-heading text-[11px] font-semibold text-faint">리뷰 모델{named && (spec?.refactor?.roles ? ' · 리팩터링에서 지정' : spec?.oneshot?.models ? ' · 원샷에서 지정' : ' · 계획에서 지정')}</span>
-      <Toolbar options={reviewOptions} value={{ model, effort }} busy={saving || !settings || !!named || !repo}
-        onChange={(choice) => save({ review_model: choice.model, review_effort: choice.effort })} />
-      {missing && <p role="alert" className="w-full text-[12.5px] text-destructive">저장된 모델을 사용할 수 없다. 사용 가능한 리뷰 모델을 다시 골라라.</p>}
-      {stale && <p role="alert" className="w-full text-[12.5px] text-destructive">저장된 추론 강도를 이 모델이 더 이상 받지 않는다. 다시 골라라.</p>}
-      {repo && <div role="group" aria-label="프로젝트 재조사 모델" className="flex w-full flex-wrap items-center justify-end gap-1.5">
-        <span className="mr-auto font-heading text-[11px] font-semibold text-faint">재조사 모델 · 프로젝트</span>
-        <ResearchPicker options={options} value={settings?.research_models?.[repo]} inherit="명세 작성 모델 따르기"
-          busy={saving || !settings} onChange={(research_model) => save({ research_model })} />
-      </div>}
-      {fault && <p role="alert" className="w-full text-[12.5px] text-destructive">{fault}</p>}
-    </header>
-    <div className="min-h-0 flex-1"><ReviewBody {...props} /></div>
+  function save(key: 'reviewer' | 'research', choice: Choice) {
+    if (!settings || !data || waiting) return
+    setError('')
+    void onSettings({ ...settings, repo, ...(key === 'research' ? { research_model: choice }
+      : { review_model: choice.model, review_effort: data.reviewer.effort_locked ? data.reviewer.effort : choice.effort }) })
+  }
+  return <section className="review-setup" aria-label="리뷰 설정">
+    <strong>PR #{pr?.number} · 리뷰 설정</strong>
+    {data && (['reviewer', 'research'] as const).map(key => {
+      const selected = data[key]
+      return <div key={key} role="group" aria-label={key === 'research' ? '프로젝트 재조사 모델' : '프로젝트 리뷰 모델'}>
+        <span>{key === 'reviewer' ? '리뷰 모델' : '재조사 모델'}{selected.locked ? ' · 지정됨' : selected.effort_locked ? ' · 강도 고정' : ' · ' + repo}</span>
+        {selected.locked ? <strong>{modelName(selected)}</strong> : key === 'research'
+          ? <ResearchPicker options={options} value={selected} busy={waiting} inherit="명세 작성 모델 따르기" onChange={c => save(key,c)} />
+          : <Toolbar options={options} value={selected} busy={waiting} effortLocked={selected.effort_locked} onChange={c => save(key,c)} />}
+        {selected.error && <p role="alert">{selected.error}</p>}
+      </div>
+    })}
+    {(saveError || error) && <p role="alert">{saveError || error}</p>}
+    {modelSaving ? '저장 중…' : <Btn disabled={pending} onClick={() => {
+      setError('')
+      onChanged()
+      void load()
+    }}>새로고침</Btn>}
+    {eligible && <Btn disabled={waiting || !!saveError || !data?.identity || !!data.reviewer.error || !!data.research.error}
+      onClick={start}>{pending ? '시작 중…' : '리뷰 시작'}</Btn>}
   </section>
 }
 
-function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, modelSave }: Props) {
+function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, settings, options, modelSaving }: Props) {
   const [research, setResearch] = useState<Choice>()
   const [working, setWorking] = useState('')
   const [fault, setFault] = useState('')
@@ -100,8 +139,8 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
   const shownFile = useParagraphOverlay(file?.text ?? '', on)
   useEffect(() => () => { generation.current++ }, [])
 
-  if (!spec) return <p className="p-5 text-[13.5px] text-faint">명세가 없는 작업이다. 리뷰 루프는 명세의 PR 에서 돈다.</p>
-  if (!spec.pr) return <p className="p-5 text-[13.5px] text-faint">아직 PR 이 없다. 작업이 끝나 PR 이 서면 여기서 라운드가 돈다.</p>
+  if (!spec) return <p className="p-5 text-base text-faint">명세가 없는 작업이다. 리뷰 루프는 명세의 PR 에서 돈다.</p>
+  if (!spec.pr) return <p className="p-5 text-base text-faint">아직 PR 이 없다. 작업이 끝나 PR 이 서면 여기서 라운드가 돈다.</p>
 
   async function act(what: string, fn: () => Promise<unknown>) {
     const ticket = generation.current
@@ -140,7 +179,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
   const needsRuling = recovering?.phase === 'exhausted'
   const canSwitch = recovering && !needsRuling && recovering.active?.status !== 'researched'
   const project = settings?.research_models?.[spec.repo]
-  const waitingForProject = modelSave === null && canSwitch && !(research ?? spec.research_model)?.model
+  const waitingForProject = modelSaving && canSwitch && !(research ?? spec.research_model)?.model
   const suggested = recovering?.active?.researcher && ['quota', 'host', 'web_unavailable'].includes(recovering.phase)
     ? alternative(options, recovering.active.researcher.model) : undefined
   const cloud = spec.implementation_environment === 'claude-cloud'
@@ -152,9 +191,9 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
   const proven = !running && spec.unproven === ''
   const merging = !!spec.merge_progress && ['running', 'waiting_review', 'queued'].includes(spec.merge_progress.state)
   return (
-    <div className="h-full overflow-y-auto px-5 py-4 text-[12.5px]">
+    <div className="h-full overflow-y-auto px-5 py-4 text-[.9375rem]">
       <div className="flex items-center gap-2">
-        <a href={spec.pr.url} target="_blank" rel="noreferrer" className="font-mono text-[10.5px] text-primary hover:underline">
+        <a href={spec.pr.url} target="_blank" rel="noreferrer" className="font-mono text-xs text-primary hover:underline">
           GitHub 에서 PR #{spec.pr.number} 열기
         </a>
         {(spec.state === '머지 가능' || /^PR #\d+$/.test(spec.state)) && spec.plan_commit !== 'asked' && (
@@ -212,7 +251,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
                   placeholder={analysis ? '원인 · 근거 · 다음 실험 — 재분석 후 재개한다'
                     : needsRuling ? '목표·제약 변경, 페이지의 다른 방안, 또는 이 발견을 미룸 — 다음 라운드 지시에 들어간다'
                     : '그 발견에 정한 것 — 다음 라운드 지시에 들어간다'}
-                  className="w-full rounded-md border border-border bg-background px-2 py-1 text-[13.5px]" />
+                  className="w-full rounded-md border border-border bg-background px-2 py-1 text-base" />
               )}
               <Btn tone="primary" disabled={!!working || waitingForProject || ((reason === '반론' || analysis || needsRuling) && !note.trim())
                   || (needsLimits && !limitsOk(limits))}
@@ -226,7 +265,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
       )}
 
       {turns.length > 0 && <section aria-label="리뷰 진행상황" className="mt-4 space-y-4 border-t border-border pt-3">
-        <div className="font-heading text-[11px] font-semibold text-faint">독립 리뷰 진행상황</div>
+        <div className="font-heading text-sm font-semibold text-muted-foreground">독립 리뷰 진행상황</div>
         {turns.map((turn) => <Reply key={turn.key} turn={turn} review={api.reviewSource(spec.repo, spec.id, turn.text)} on={on} progressOn={progressOn} onPeek={onPeek} onAnswer={() => {}} />)}
       </section>}
 
@@ -245,7 +284,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
             <div>
               라운드 확인 · {checked.selection === 'mapped' ? '변경이 닿는 것만' : checked.selection === 'deferred' ? '패치 확인 · 넓은 검사는 최종 담당 대기' : '전체'} ·{' '}
               <span className={checked.ok ? 'text-primary' : 'text-destructive'}>{checked.ok ? '통과' : '실패'}</span>
-              <span className="ml-1 font-mono text-[10.5px] text-faint">{checked.head.slice(0, 7)}</span>
+              <span className="ml-1 font-mono text-xs text-faint">{checked.head.slice(0, 7)}</span>
             </div>
           )}
           <div>
@@ -255,7 +294,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
                 : !final.ok ? <span className={final.pending ? 'text-muted-foreground' : 'text-destructive'}>{final.pending ? '준비 대기' : '실패'} — {final.reason}</span>
                   : spec.unproven ? `지난 통과는 이제 안 선다 — ${spec.unproven}`
                     : <span className="text-primary">통과</span>}
-            {final && !running && <span className="ml-1 font-mono text-[10.5px] text-faint">{final.head.slice(0, 7)}</span>}
+            {final && !running && <span className="ml-1 font-mono text-xs text-faint">{final.head.slice(0, 7)}</span>}
             {final?.verification?.url && <a className="ml-2 underline" href={final.verification.url} target="_blank" rel="noreferrer">CI 결과</a>}
           </div>
         </div>
@@ -278,7 +317,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
                 {working === 'final' ? '…' : cloud ? '로컬 검증 확인' : '최종 검증 확인'}
               </Btn>
             )}
-            <span className="font-mono text-[10.5px] text-faint">squash · {spec.approved.slice(0, 7)} 에 묶인다</span>
+            <span className="font-mono text-xs text-faint">squash · {spec.approved.slice(0, 7)} 에 묶인다</span>
           </div>
           {spec.p2_comment && (
             <>
@@ -302,7 +341,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
       <div className="review-history">
       <table className="w-full border-collapse text-left">
         <caption>리뷰 기록 · {rounds.length}라운드</caption>
-        <thead className="font-heading text-[11px] font-semibold text-faint">
+        <thead className="font-heading text-sm font-semibold text-muted-foreground">
           <tr><th className="py-1">라운드</th><th>판정</th><th>P0·P1·P2</th><th>기준 · 리뷰어</th><th>게이트</th><th /></tr>
         </thead>
         <tbody>
@@ -322,7 +361,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
               <td title={r.reviewer?.session_id ? `리뷰 세션 ${r.reviewer.session_id}` : undefined}>
                 {r.profile ? PROFILE_LABEL[r.profile] : '—'}
                 {r.reviewer?.model && (
-                  <span className="ml-1 font-mono text-[10.5px] text-faint">
+                  <span className="ml-1 font-mono text-xs text-faint">
                     {r.reviewer.model.replace(/^(?:codex|agy):/, '')}{r.reviewer.effort ? ` · ${r.reviewer.effort}` : ''}
                   </span>
                 )}
@@ -345,7 +384,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
       {fault && <p role="alert" className="mt-2 text-destructive">{fault}</p>}
       {file && (
         <div className="mt-3">
-          <div className="flex items-center gap-2 font-mono text-[10.5px] text-faint">
+          <div className="flex items-center gap-2 font-mono text-xs text-faint">
             <span className="min-w-0 break-all">{file.title}</span>
             <button type="button" className="ml-auto" onClick={() => setFile(null)}>닫기</button>
           </div>
@@ -395,7 +434,7 @@ function Refreeze({ spec, onDone }: { spec: Spec; onDone: () => void }) {
   const [change, fault, setFault, reload] = useLoaded<FrozenChange>(`${url}/frozen`, spec.repo, '고정 테스트 변경', spec.stopped?.detail)
   const [working, setWorking] = useState(false)
   if (!change) return fault ? <div className="space-y-1.5">
-    <p role="alert" className="whitespace-pre-wrap text-[12.5px] text-destructive">{fault}</p><Btn onClick={() => { setFault(''); reload() }}>다시 읽기</Btn></div> : null
+    <p role="alert" className="whitespace-pre-wrap text-[.9375rem] text-destructive">{fault}</p><Btn onClick={() => { setFault(''); reload() }}>다시 읽기</Btn></div> : null
   if (!change.files.length) return <p className="text-faint">고정한 뒤 바뀐 고정 테스트가 없다.</p>
   return <div className="space-y-1.5">
     <p className="text-muted-foreground">바뀐 고정 테스트 {change.files.length}개 · <span className="font-mono">{change.from.slice(0, 7)}</span>
@@ -409,7 +448,7 @@ function Refreeze({ spec, onDone }: { spec: Spec; onDone: () => void }) {
         onDone()
       } catch (err) { setFault(String(err instanceof Error ? err.message : err)); reload() } finally { setWorking(false) }
     }}>{working ? '바꾸기 전 코드에서 도는 중…' : '고정 테스트 변경 승인'}</Btn>
-    {fault && <p role="alert" className="whitespace-pre-wrap text-[12.5px] text-destructive">{fault}</p>}
+    {fault && <p role="alert" className="whitespace-pre-wrap text-[.9375rem] text-destructive">{fault}</p>}
   </div>
 }
 
@@ -663,7 +702,7 @@ function LimitsInput({ value, onChange, spent }: { value: LimitsDraft; onChange:
 /** Recurring findings: what triggered research, the cycle, its pages and what followed. */
 function RecoveryPanel({ recovery }: { recovery: Record<string, api.Recovery> }) {
   return <section aria-label="반복 발견 재조사" className="mt-3 space-y-2 rounded-md border border-border p-3">
-    <div className="font-heading text-[11px] font-semibold text-faint">반복 발견 재조사</div>
+    <div className="font-heading text-sm font-semibold text-muted-foreground">반복 발견 재조사</div>
     {Object.values(recovery).map((r) => {
       const pages = [...r.attempts.map((a) => ({ page: a.page, note: a.status === 'abandoned' ? ' · 수정 전에 끊김'
         : a.outcome ? ` · 다음 라운드 ${a.outcome.result === 'cleared' ? '해소' : '반복'}` : '' })),

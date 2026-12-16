@@ -4,6 +4,7 @@ update_count: 1
 last_field: description
 kind: nested-class
 title: specification
-children: []
+children:
+  - orphan-links
 parentPath:
   - workflows

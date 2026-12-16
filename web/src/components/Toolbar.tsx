@@ -15,6 +15,7 @@ type Props = {
   options: Options | null
   busy: boolean
   onChange: (next: Choice) => void
+  effortLocked?: boolean
   showFast?: boolean
 }
 
@@ -31,7 +32,7 @@ export type Item = { value: string; label: string; note?: string }
 
 /** A model and its effort — for a focus, or for a worktree's agent. The
  *  project is the rail's: it applies to both panes at once. */
-export function Toolbar({ value, options, busy, onChange, showFast = false }: Props) {
+export function Toolbar({ value, options, busy, onChange, effortLocked, showFast = false }: Props) {
   const pick = (patch: Partial<Choice>) => onChange({ ...value, ...patch })
   const supportsFast = (model: string) => model.startsWith('codex:')
     ? !!options?.models.find((item) => item.id === model)?.supports_fast
@@ -93,7 +94,7 @@ export function Toolbar({ value, options, busy, onChange, showFast = false }: Pr
         width="w-24"
         items={efforts}
         value={inn(value.effort)}
-        disabled={busy || !options}
+        disabled={busy || effortLocked || !efforts.length}
         onPick={(v) => pick({ effort: out(v) })}
       />
       {options?.codex_error && <p role="status" className="w-full text-xs text-destructive">{options.codex_error}</p>}
@@ -150,13 +151,15 @@ export function Picker({
         <SelectTrigger size="sm" className={`${width} bg-card text-[12.5px]`}>
           <SelectValue>
             <span className={mono ? 'font-mono text-[12px]' : undefined}>
-              {here?.label ?? (label === '모델' && !value ? '모델 선택' : '…')}
+              {here?.label ?? (label === '추론 강도' ? (value === NONE ? '기본 강도' : value)
+                : label === '모델' && !value ? '모델 선택' : '…')}
             </span>
           </SelectValue>
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className={label === '프로젝트' ? 'project-menu' : undefined} alignItemWithTrigger={label !== '프로젝트'}>
           {items.map((i) => (
-            <SelectItem key={i.value} value={i.value}>
+            <SelectItem key={i.value} value={i.value} aria-label={label === '프로젝트' ? i.label : undefined}
+              aria-description={label === '프로젝트' ? i.note : undefined}>
               <span className={mono ? 'font-mono text-[12px]' : undefined}>
                 {i.label}
               </span>

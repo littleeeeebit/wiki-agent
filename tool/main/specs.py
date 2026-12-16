@@ -40,7 +40,7 @@ from session_state import active_page, decisions, plans, steps_block
 from wiki import adapter_path, slots_for
 from workspace import TASK, create, folder_for
 
-from . import channels, gate_eta, handoff, pr_text, prerequisite_review, query, repo_tools, review_contract, runtime, sweep, work
+from . import channels, gate_eta, handoff, orphan_links, pr_text, prerequisite_review, query, repo_tools, review_contract, runtime, sweep, work
 from .chat_attachments import attachment_dir, refined, relocate, snapshot as attachment_snapshot, spec_note
 from .pr_text import body_of
 from .decisions import extra_check, recommend, registered
@@ -825,6 +825,33 @@ def noticed(repo: Path, spec: dict) -> dict | None:
     from . import loop
     loop.landed(repo, spec)
     return load(repo.name, spec["id"])
+
+
+def orphan_repo() -> Path:
+    if not query.claimed.get():
+        raise HTTPException(400, "지도를 다시 열어 프로젝트를 선택하세요")
+    return query.current_repo().resolve()
+
+
+@router.post("/api/specs/orphan-links")
+def connect_orphans(body: orphan_links.Approval):
+    repo = orphan_repo()
+    gate = gate_of(repo)
+    if not gate:
+        raise HTTPException(409, "프로젝트 연결에서 저장소 검사 명령(gate_cmd)을 먼저 설정하세요")
+    approval, pairs = orphan_links.approved(repo, body.ids)
+    with _files:
+        for path in (SPECS / repo.name).glob("*.json"):
+            prior = load(repo.name, path.stem)
+            if prior is None:
+                raise HTTPException(503, "기존 작업을 읽지 못했습니다. 다시 시도하세요")
+            if (prior.get("source") or {}).get("approval") == approval:
+                return {"id": prior["id"]}
+        source = dict(focus="map", approval=approval, pairs=pairs, turn=time.time())
+        try:
+            return {"id": card(repo, orphan_links.requirements(pairs), gate, source)}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/api/specs")

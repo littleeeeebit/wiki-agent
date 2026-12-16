@@ -59,7 +59,8 @@ def run_unmount(page, asked):
     # A reply still on its way when the view goes must not start the polling again.
     page.get_by_text("근거와 판단 보기").nth(1).click()
     page.wait_for_timeout(300)
-    page.get_by_role("navigation", name="초점").get_by_role("button", name="다음 작업").click()
+    page.locator(".rail-switch").get_by_text("기능").click()
+    page.get_by_role("navigation", name="기능").get_by_role("button", name="다음 작업").click()
     page.wait_for_timeout(4500)
     assert asked.count("knowledge/runs/run-y") == 1, f"an unmounted view kept polling: {asked}"
 

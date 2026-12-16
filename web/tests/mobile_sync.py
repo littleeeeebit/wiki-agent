@@ -129,7 +129,7 @@ def main():
                     page.route("https://fonts.googleapis.com/**", lambda route: route.abort())
                     page.route("https://fonts.gstatic.com/**", lambda route: route.abort())
                 pc.goto(desktop)
-                pc.locator('.query-toolbar').get_by_role("button", name="위키", exact=True).wait_for()
+                pc.locator('[data-focus="wiki"] .composer').wait_for()
                 link = pc.request.post(desktop + "/api/mobile/link", headers={"X-Project": "fixture"}).json()["link"]
                 phone.goto(link)
                 phone.wait_for_function("document.documentElement.dataset.mobileClient === 'remote'")
@@ -138,7 +138,7 @@ def main():
                     document.documentElement.dataset.nativeMode = 'landscape';
                     window.dispatchEvent(new CustomEvent('mobile-screen-mode', {detail:'landscape'}));
                 }""")
-                phone.locator('.query-toolbar').get_by_role("button", name="위키", exact=True).wait_for()
+                phone.locator('.focus-picker summary').wait_for()
                 assert "pair=" not in phone.url
                 cookie = next(c for c in context.cookies() if c['name'] == mobile.COOKIE)
                 assert cookie['secure'] and cookie['httpOnly']
@@ -169,10 +169,12 @@ def main():
                 print('PASS: PC → phone and phone → PC, including live partial answers over authenticated WSS')
 
                 # A hidden focus updates its record, not the active focus.
+                phone.locator('.focus-picker summary').click()
                 phone.locator('.query-toolbar').get_by_role('button', name='회고', exact=True).click()
                 query.remember('wiki', 'result', 'Wiki-only result', repo=repo)
                 conversation(pc).get_by_text('Wiki-only result', exact=True).wait_for()
                 assert not conversation(phone).get_by_text('Wiki-only result', exact=True).count()
+                phone.locator('.focus-picker summary').click()
                 phone.locator('.query-toolbar').get_by_role('button', name='위키', exact=True).click()
                 conversation(phone).get_by_text('Wiki-only result', exact=True).wait_for()
 

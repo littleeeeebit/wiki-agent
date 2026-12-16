@@ -105,6 +105,33 @@ def test_shutdown_keeps_server_ownership_until_its_review_driver_stops(tmp_path,
         pass
 
 
+def test_shutdown_wakes_idle_workspace_streams_before_the_host_deadline(monkeypatch):
+    feed = app.work.Feed()
+    monkeypatch.setattr(app.work, "feed", feed)
+    monkeypatch.setattr(runtime, "stopping", threading.Event())
+    waiting = threading.Event()
+    wait = feed.wake.wait
+
+    def observe(timeout):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(feed.wake, "wait", observe)
+    received = []
+    reader = threading.Thread(target=received.extend, args=(app.work.tail(feed, -1),))
+    reader.start()
+    try:
+        assert waiting.wait(3)
+        app.going_down()
+        reader.join(3)
+        assert not reader.is_alive() and not received
+    finally:
+        with feed.wake:
+            feed.done = True
+            feed.wake.notify_all()
+        reader.join(3)
+
+
 def test_a_shutdown_ends_running_turns_before_it_waits_for_their_streams(monkeypatch):
     # Ctrl+C reaches no provider, which leads its own group; an unbounded drain keeps a merge request owned.
     ended = threading.Event()

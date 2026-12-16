@@ -39,22 +39,26 @@ def shape(name: str, value) -> None:
             for question in value["questions"]:
                 if not isinstance(question, dict) or "questions" in question:
                     raise ValueError("챕터마다 하나의 질문이 있어야 한다")
-                shape("choices", question)
+                _question(question)
             return
-        if not isinstance(value.get("question"), str) or not value["question"].strip():
-            raise ValueError("`choices` 에 `question` 이 없다")
-        options = value.get("options")
-        if not isinstance(options, list) or not options or not all(
-                isinstance(o, dict) and isinstance(o.get("label"), str) and o["label"].strip() for o in options):
-            raise ValueError("`choices` 의 `options` 마다 `label` 이 있어야 한다")
-        for option in options:
-            for key in ("note", "preview"):
-                if key in option and not isinstance(option[key], str):
-                    raise ValueError(f"`choices.options.{key}` 는 문자열이어야 한다")
-        if "header" in value and not isinstance(value["header"], str):
-            raise ValueError("`choices.header` 는 문자열이어야 한다")
-        if "multi" in value and not isinstance(value["multi"], bool):
-            raise ValueError("`choices.multi` 는 참·거짓이어야 한다")
+        _question(value)
+
+
+def _question(value: dict) -> None:
+    if not isinstance(value.get("question"), str) or not value["question"].strip():
+        raise ValueError("`choices` 에 `question` 이 없다")
+    options = value.get("options")
+    if not isinstance(options, list) or not options or not all(
+            isinstance(o, dict) and isinstance(o.get("label"), str) and o["label"].strip() for o in options):
+        raise ValueError("`choices` 의 `options` 마다 `label` 이 있어야 한다")
+    for option in options:
+        for key in ("note", "preview"):
+            if key in option and not isinstance(option[key], str):
+                raise ValueError(f"`choices.options.{key}` 는 문자열이어야 한다")
+    if "header" in value and not isinstance(value["header"], str):
+        raise ValueError("`choices.header` 는 문자열이어야 한다")
+    if "multi" in value and not isinstance(value["multi"], bool):
+        raise ValueError("`choices.multi` 는 참·거짓이어야 한다")
 
 
 def question_block(text: str, *, at_end: bool = False) -> str:

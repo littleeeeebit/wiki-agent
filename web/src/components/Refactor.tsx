@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
+import { Title } from '@/components/UiKit'
 import { Toolbar } from '@/components/Toolbar'
 import * as api from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
-import { cn } from '@/lib/utils'
+import preserve from '@/assets/station/art-preserve.svg'
+import simplify from '@/assets/station/art-simplify.svg'
+import rework from '@/assets/station/art-rework.svg'
 
 export type RefactorMode = api.RefactorMode
 /** Every mode a record may carry; the last three only on runs of the earlier workflow. */
@@ -12,18 +15,19 @@ export const REFACTOR_MODE: Record<api.RefactorMode | api.LegacyMode, string> = 
   preserve: '동작 보존 구조 정리', simplify: '불필요한 복잡성·계약 정리', rework: '구조·성능 근본 개선',
   cleanup: '이전 · 빠른 정리', restructure: '이전 · 모듈 재구성', full: '이전 · 전면 리팩터링',
 }
+const icons = { preserve, simplify, rework }
 // `docs/plans/refactor/7-purpose-modes.md`, Modes: a purpose each, not a ladder.
 const MODES: { id: RefactorMode; purpose: string; changes: string[]; not: string[] }[] = [
-  { id: 'preserve', purpose: '관찰 가능한 동작은 그대로 두고 함수·클래스·모듈을 분명한 책임으로 나눈다.',
+  { id: 'preserve', purpose: '동작을 유지하면서 함수·클래스·모듈을 역할에 따라 나눕니다.',
     changes: ['보호되지 않은 핵심 동작에 동작 고정·회귀 테스트부터 추가', '큰 함수를 책임 단위로 분리',
       '분리 뒤 할 일이 없어진 코드, 안 쓰임이 확인된 코드, 잘못 놓인 클래스 정리'],
     not: ['동작 변경·알려진 버그 수정', '버그를 계약으로 고정', '길이만 줄이려는 분할', '상상한 재사용을 위한 추상화'] },
-  { id: 'simplify', purpose: '중복 검사, 낡은 테스트 계약, 불분명한 이름을 걷어낸다.',
+  { id: 'simplify', purpose: '중복 검사와 낡은 테스트 조건을 없애고 이름을 명확하게 바꿉니다.',
     changes: ['이미 보장된 곳에서 반복되는 검사 제거', '안 쓰이는 호환 분기·대체 경로·래퍼 제거',
       '낡은 테스트 계약을 현재 요구사항에 맞게 갱신', '역할·도메인 의미로 이름 바꾸기'],
     not: ['인증·권한·입력·무결성·동시성·외부 경계의 필요한 방어 제거', '현재 코드를 통과시키려는 기대값 변경',
       '실제 호환 버전(API·스키마·마이그레이션) 제거'] },
-  { id: 'rework', purpose: '다른 두 모드로 못 고치는 의존 구조와 측정된 병목을 고친다.',
+  { id: 'rework', purpose: '다른 두 모드로 해결하기 어려운 의존 관계와 측정된 병목을 개선합니다.',
     changes: ['순환 의존 끊기', '책임을 경계 너머로 옮기기', '왕복·반복 계산·조회·직렬화 제거',
       '알고리즘·자료구조·I/O·프로세스 사용 개선'],
     not: ['기본값처럼 캐시·병렬화·계층·프레임워크 추가', '같은 조건의 측정 없이 개선 주장',
@@ -40,7 +44,7 @@ const PHASE: Record<string, string> = { baseline: '기준 커밋 게이트', map
 const KIND: Record<string, string> = { duplication: '중복', coupling: '결합', mixed_responsibility: '책임 혼재',
   defensive: '과잉 방어', test_contract: '테스트 계약', performance: '성능', naming: '이름', dead_code: '안 쓰는 코드' }
 const LEVEL: Record<string, string> = { high: '높음', medium: '보통', low: '낮음' }
-const box = 'not-prose rounded-md border border-border bg-card p-3 text-[12.5px]'
+const box = 'not-prose rounded-md border border-border bg-card p-3 text-sm'
 // Chosen at `[리팩터링 시작]`, then fixed for every card of that survey.
 const ROLES: { key: keyof api.RefactorRoles; label: string; note: string }[] = [
   { key: 'survey', label: '조사', note: '지도·파이프라인·명세 정리, 명세의 [다시 확인]. 읽기 전용' },
@@ -82,6 +86,7 @@ export function RefactorSurvey({ repo, mode, generation, options, korean, busy, 
   const unpicked = ROLES.filter((r) => !roles[r.key].model).map((r) => r.label)
   const [runs, setRuns] = useState<api.Survey[] | null>(null)
   const [scope, setScope] = useState('')
+  const [readError, setReadError] = useState('')
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState(false)
   const [revision, setRevision] = useState(0)
@@ -94,8 +99,10 @@ export function RefactorSurvey({ repo, mode, generation, options, korean, busy, 
     const read = () => api.get('/api/refactors', repo)
       .then((r) => api.json<{ repo: string; scope: string; runs: api.Survey[] }>(r, '리팩터링 조사'))
       .then((next) => {
-        if (stale || next.repo !== repo) return
-        setRuns(next.runs); setScope(next.scope); setFault('')
+        if (stale) return
+        if (next?.repo !== repo || !Array.isArray(next.runs))
+          throw new Error('조사 기록을 불러올 수 없습니다. 저장소 연결을 확인하세요.')
+        setRuns(next.runs); setScope(next.scope); setReadError('')
         const last = next.runs.find((r) => r.kind === 'survey' && !r.recheck && r.roles)?.roles
         if (last && !picks.has(repo)) { picks.set(repo, last); setPicked(last) }
         const now = next.runs.some((r) => r.kind === 'survey' && r.state === 'running')
@@ -103,7 +110,7 @@ export function RefactorSurvey({ repo, mode, generation, options, korean, busy, 
         if (running.current && !now) changed.current()
         running.current = now
         if (now) timer = window.setTimeout(read, 3000)
-      }).catch((err) => { if (!stale) setFault(String(err)) })
+      }).catch((err) => { if (!stale) setReadError(err instanceof Error ? err.message : String(err)) })
     void read()
     const again = () => setRevision((n) => n + 1)
     window.addEventListener('refactor-survey', again)
@@ -129,42 +136,46 @@ export function RefactorSurvey({ repo, mode, generation, options, korean, busy, 
     finally { setWorking(false); setRevision((n) => n + 1) }
   }
   return <div className="refactor-page mb-5 space-y-3">
-    <h2>리팩터링<span className="text-primary">.</span></h2>
-    <div className="refactor-setup">
-    <div role="radiogroup" aria-label="리팩터링 모드" className="grid">
-      {/* The purpose on the card; what a mode changes and leaves alone in its tooltip. */}
-      {MODES.map((m) => <button key={m.id} type="button" role="radio" aria-checked={m.id === mode}
-        disabled={busy || working || m.id === mode} onClick={() => onMode(m.id)}
-        title={`바꾸는 것: ${m.changes.join(' · ')}\n하지 않는 것: ${m.not.join(' · ')}`}
-        className={cn('min-w-0 border text-left text-sm disabled:cursor-default',
-          m.id === mode ? 'border-primary' : 'border-border bg-card hover:bg-secondary')}>
-        <span className="block font-heading text-[13.5px] font-semibold">{REFACTOR_MODE[m.id]}</span>
-        <span className="mt-1 block">{m.purpose}</span>
-      </button>)}
-    </div>
-    <div className="refactor-models">
-      <div aria-label="리팩터링 모델" className="mb-3 space-y-2">
-        {ROLES.map((r) => <div key={r.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <div className="w-16 shrink-0 font-heading text-[11px] font-semibold" title={r.note}>{r.label} 모델</div>
-          <Toolbar value={roles[r.key]} options={options} busy={busy || working}
-            onChange={(next) => setRoles((prev) => ({ ...prev, [r.key]: { model: next.model, effort: next.effort } }))} />
-        </div>)}
+    <div className="survey-setup">
+      <Title text="리팩터링" line={`${repo}에서 정리할 부분을 찾아 명세로 만듭니다. 코드는 작업을 시작할 때 변경합니다.`} />
+      <div className="refactor-setup">
+        <div role="radiogroup" aria-label="리팩터링 모드" className="grid">
+          {MODES.map((m) => <label key={m.id}
+            title={`바꾸는 것: ${m.changes.join(' · ')}\n하지 않는 것: ${m.not.join(' · ')}`}
+            className="survey-mode">
+            <img src={icons[m.id]} alt="" />
+            <input type="radio" name="refactor-mode" checked={m.id === mode}
+              disabled={busy || working} onChange={() => onMode(m.id)} />
+            <span className="font-semibold">{REFACTOR_MODE[m.id]}</span>
+            <span className="text-muted-foreground">{m.purpose}</span>
+          </label>)}
+        </div>
+        <div className="refactor-models survey-models">
+          <div aria-label="리팩터링 모델" className="mb-3 space-y-2">
+            {ROLES.map((r) => <div key={r.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="survey-role shrink-0 font-semibold" title={r.note}>{r.label} 모델</div>
+              <Toolbar value={roles[r.key]} options={options} busy={busy || working}
+                onChange={(next) => setRoles((prev) => ({ ...prev, [r.key]: { model: next.model, effort: next.effort } }))} />
+            </div>)}
+          </div>
+          <div className="survey-actions">
+            <Btn tone="primary" disabled={busy || working || !runs || !!readError || !!live || !!unpicked.length}
+              title={live ? `조사 ${live.id} 가 끝나거나 멈춘 뒤 시작한다` : unpicked.length ? `${unpicked.join('·')} 모델을 먼저 고른다`
+                : '코드를 읽기만 한다 — 바꾸기·커밋·푸시·PR 없음. 이 모드의 예전 조사에서 나와 아직 시작하지 않은 명세는 지운다'}
+              onClick={() => void act('/api/refactors', { request_id: crypto.randomUUID(), mode, roles })}>
+              리팩터링 시작
+            </Btn>
+            {!!unpicked.length && <span>{unpicked.join('·')} 모델을 선택하세요.</span>}
+          </div>
+          {scope === 'hub' && <p className="mt-2 text-wait">허브 저장소 · 머지와 앱 재시작은 직접 한다</p>}
+          {fault && <p role="alert" className="mt-2 whitespace-pre-wrap break-words text-destructive">{fault}</p>}
+          {readError && <p role="alert" className="mt-2 whitespace-pre-wrap break-words text-destructive">{readError}{' '}
+            <Btn disabled={working} onClick={() => setRevision(n => n + 1)}>기록 다시 읽기</Btn></p>}
+          {!runs && !readError && <p role="status" className="mt-2 text-faint">조사 기록을 읽는 중…</p>}
+          {live && live.mode !== mode && <p className="mt-2 text-wait">다른 모드의 조사 `{live.id}` 가 진행 중이다 — {REFACTOR_MODE[live.mode]}</p>}
+          {runs && !latest && <p className="mt-2 text-faint">이 모드의 조사 기록이 없습니다.</p>}
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Btn tone="primary" disabled={busy || working || !runs || !!live || !!unpicked.length}
-          title={live ? `조사 ${live.id} 가 끝나거나 멈춘 뒤 시작한다` : unpicked.length ? `${unpicked.join('·')} 모델을 먼저 고른다`
-            : '코드를 읽기만 한다 — 바꾸기·커밋·푸시·PR 없음. 이 모드의 예전 조사에서 나와 아직 시작하지 않은 명세는 지운다'}
-          onClick={() => void act('/api/refactors', { request_id: crypto.randomUUID(), mode, roles })}>
-          리팩터링 시작
-        </Btn>
-        {!!unpicked.length && <span className="min-w-0 text-wait">{unpicked.join('·')} 모델을 고르지 않았다</span>}
-      </div>
-      {scope === 'hub' && <p className="mt-2 text-wait">허브 저장소 · 머지와 앱 재시작은 직접 한다</p>}
-      {fault && <p role="alert" className="mt-2 whitespace-pre-wrap break-words text-destructive">{fault}</p>}
-      {!runs && !fault && <p role="status" className="mt-2 text-faint">조사 기록을 읽는 중…</p>}
-      {live && live.mode !== mode && <p className="mt-2 text-wait">다른 모드의 조사 `{live.id}` 가 진행 중이다 — {REFACTOR_MODE[live.mode]}</p>}
-      {runs && !latest && <p className="mt-2 text-faint">이 모드로 한 조사가 아직 없다.</p>}
-    </div>
     </div>
     {latest && <Report run={latest} korean={korean} working={working} onAct={act} />}
     {rechecks.map((r) => <Report key={r.id} run={r} korean={korean} working={working} onAct={act} />)}

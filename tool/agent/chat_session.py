@@ -165,6 +165,22 @@ def _normalized_model(model: str | None) -> str | None:
     return (model or "").strip() or None
 
 
+def _agent_message(item, final, question):
+    message = str(item.get("text") or "")
+    phase = item.get("phase")
+    # Older servers omit phase. Consumers remove the final answer's duplicate.
+    progress = Event("progress", message) if phase in (None, "commentary") else None
+    if phase == "commentary":
+        return progress, final, question
+    if phase == "final_answer":
+        # A stop hook can elicit a prose follow-up to a completed question in the same turn.
+        if question and message.strip() and not BLOCK.search(message):
+            message += "\n\n" + question
+        else:
+            question = question_block(message, at_end=True)
+    return progress, message, question
+
+
 class ChatSession(AntigravitySession, DeepSeekSession):
     """One channel's live conversation. One turn runs at a time."""
 
@@ -1283,19 +1299,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                         yield Event("tool", str(item.get("command") or item.get("tool")
                                                 or item.get("query") or item["type"])[:120], {"tool": item["type"]})
                 elif method == "item/completed" and item.get("type") == "agentMessage":
-                    message = str(item.get("text") or "")
-                    # Older app-server versions omit phase. Keep each completed
-                    # message; consumers remove the final answer's duplicate.
-                    if item.get("phase") in (None, "commentary"):
-                        yield Event("progress", message)
-                    if item.get("phase") != "commentary":
-                        final = message
-                        # A stop hook can elicit a prose follow-up to a completed question in the same turn.
-                        if item.get("phase") == "final_answer":
-                            if question and message.strip() and not BLOCK.search(message):
-                                final = message + "\n\n" + question
-                            else:
-                                question = question_block(message, at_end=True)
+                    progress, final, question = _agent_message(item, final, question)
+                    if progress:
+                        yield progress
                 elif method == "thread/tokenUsage/updated":
                     last = (params.get("tokenUsage") or {}).get("last") or {}
                     for mine, theirs in (("in", "inputTokens"), ("out", "outputTokens"),

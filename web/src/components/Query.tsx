@@ -1,9 +1,11 @@
 import type { Attachment } from '@/lib/attachments'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { BookOpen, ChevronDown, Eraser, Layers, ListPlus, PanelsTopLeft, SlidersHorizontal } from 'lucide-react'
+import { BookOpen, ChevronDown, Eraser, Layers, ListPlus, PanelsTopLeft } from 'lucide-react'
+import { useMobileLayout } from '@/lib/mobile'
 import { Blocks } from '@/components/Blocks'
 import type { BlockProps } from '@/components/Blocks'
 import { Composer } from '@/components/Composer'
+import { useAutoScroll } from '@/lib/scroll'
 import { Btn, ClearAsk } from '@/components/Modal'
 import { Peek } from '@/components/Peek'
 import { RefactorSurvey } from '@/components/Refactor'
@@ -88,10 +90,13 @@ export type Seed = { focus: string; text: string; kind?: api.Intake }
 const MAINTENANCE_FOCUS: Record<string, string> = { next: '명세 작성', wiki: '위키' }
 
 type Props = {
+  reading: Map<string, number>
   onPlan: () => void
   channels: Channel[]
   options: Options | null
   on: boolean
+  active: string
+  setActive: (id: string) => void
   seed: Seed | null
   onChannels: (list: Channel[]) => void
   onBusy: (busy: boolean) => void
@@ -139,11 +144,9 @@ const SCOPES = [
 
 /** The middle pane's conversation: ask the wiki under one focus, read the
  *  grounds, and settle the next task into a spec. */
-export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, worker, onPlanned,
-  onMapRun, maintenance = false }: Props) {
-  const [active, setActive] = useState('wiki')
-  const [askingSurvey, setAskingSurvey] = useState(false)
-  const [mobileOptions, setMobileOptions] = useState(false)
+export function Query({ active, setActive, onPlan, channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, worker, onPlanned,
+  onMapRun, reading, maintenance = false }: Props) {
+  const mobile = useMobileLayout() !== 'desktop'
   const [scope, setScope] = useState('all')
   const [typed, setTyped] = useState<{ text: string } | null>(null)
   // The entrance the spec conversation was opened through: every spec it writes carries it.
@@ -166,6 +169,7 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
   const [busyOn, setBusyOn] = useState<string[]>([])
   const inFlight = useRef(new Map<string, Msg>())
   const slot = useCallback((cid: string) => `${selectedRepo}\u0000${cid}`, [selectedRepo])
+  const { viewport, follow: autoScroll, setFollow } = useAutoScroll(reading, slot(active))
   // The conversation on screen, for a late event to check against.
   const slotRef = useRef('')
   useEffect(() => {
@@ -331,6 +335,7 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
         const { kept } = await api.setConfig(active, { repo: here.repo, ...cfg })
         onChannels(await api.getChannels())
         if (!kept) {
+          setFollow(true)
           setMessages([])
           setNote('Claude/Codex 를 바꿔 새 대화를 시작했다. 지난 기록은 그대로 남아 있다.')
         } else {
@@ -343,7 +348,7 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
         setConfiguring(false)
       }
     },
-    [active, here, onChannels],
+    [active, here, onChannels, setFollow],
   )
 
   // Always asked: an empty pane is not an empty conversation — its record may
@@ -351,12 +356,13 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
   const [asking, setAsking] = useState(false)
   const clear = useCallback(async (keep: api.Keep) => {
     const kept = await api.reset(active, keep)
+    setFollow(true)
     clears.current++
     setMessages([])
     setNote('')
     api.getChannels().then(onChannels).catch(() => {})
     return kept
-  }, [active, onChannels])
+  }, [active, onChannels, setFollow])
   const wipe = useCallback(() => setAsking(true), [])
 
   // "That was wrong" — recorded in the census's format, together with the
@@ -429,36 +435,19 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
       </button>
     ))}
   </nav>
-  const controls = <div className="composer-controls">
-    <Btn className="query-options-toggle" aria-label="옵션" aria-expanded={mobileOptions} aria-controls="query-options"
-      onClick={() => setMobileOptions((shown) => !shown)}>
-      <SlidersHorizontal size={16} /><span>{here?.model_name || '옵션'}</span><ChevronDown size={14} />
-    </Btn>
-    <div id="query-options" data-open={mobileOptions} className="query-options flex shrink-0 items-center gap-1.5">
-      {!maintenance && <Picker label="문서 범위" hideLabel width="w-32" items={SCOPES} value={scope} disabled={busy}
-        onPick={(v) => setScope(v ?? 'all')} />}
-      {here && <span className="contents" title={here.refactor_pinned ? '이 모드의 조사를 시작할 때 고른 조사 모델 — 모드를 바꾸면 풀린다' : undefined}>
-        <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>}
-      <Btn tone="ghost" className="px-1.5" onClick={wipe} disabled={busy} aria-label="문맥 비우기"
-        title="문맥 비우기 — 이 초점의 대화를 새로 시작한다. 지금 대화는 메모리로 남기거나 지운다">
-        <Eraser className="size-4" /><span>문맥 비우기</span>
-      </Btn>
-    </div>
-  </div>
   return (
-    <section data-focus={active} data-welcome={welcome} data-survey={survey && !askingSurvey} aria-label="대화" className="flex h-full min-w-0 flex-col">
-      <header className="query-toolbar flex shrink-0 items-center justify-between">
-        {(welcome || survey) && !maintenance ? <details className="focus-picker" onKeyDown={e => {
+    <section data-focus={active} data-welcome={welcome} data-survey={survey} aria-label="대화" className="flex h-full min-w-0 flex-col">
+      {(maintenance || mobile) && <header className="query-toolbar flex shrink-0 items-center justify-between">
+        {maintenance ? focusNav : mobile && <details className="focus-picker" onKeyDown={e => {
           if (e.key === 'Escape') e.currentTarget.open = false
         }} onBlur={e => {
           if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false
         }}>
           <summary><FocusIcon />{here?.label}<ChevronDown /></summary>
           {focusNav}
-        </details> : focusNav}
-        {survey && <Btn onClick={() => setAskingSurvey(!askingSurvey)}>{askingSurvey ? '질문 닫기' : '질문하기'}</Btn>}
+        </details>}
         {maintenance && <Btn onClick={onPlan}>계획</Btn>}
-      </header>
+      </header>}
 
       {fault && (
         <div role="alert" className="border-b border-destructive/30 bg-destructive/10 px-5 py-2 text-[12.5px] text-destructive">
@@ -477,7 +466,7 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
 
       <div className="query-content flex min-h-0 flex-1">
         <div className="query-column flex min-w-0 flex-1 flex-col">
-          <Stream scope={active} wide={survey}
+          <Stream scope={active} wide={survey} stream={viewport} follow={autoScroll}
             intro={active === 'refactor' && here && <RefactorSurvey key={here.repo} repo={here.repo}
               mode={here.refactor_mode ?? 'preserve'} generation={here.refactor_generation ?? 0}
               options={options} korean={on} busy={busy} onSpecs={onSpecs}
@@ -514,8 +503,18 @@ export function Query({ onPlan, channels, options, on, seed, onChannels, onBusy,
             empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업' : '위키에 물어라'}<span className="text-primary">.</span></h2>
               {active === 'next' && propose}</div> : active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
-          {(!survey || askingSurvey) && <Composer controls={controls} key={slot(active)} busy={busy} disabled={!here?.model}
-            placeholder={here?.model ? undefined : '대화 모델을 먼저 선택하세요'} onSend={(text) => send(text)} seed={typed} />}
+          <Composer draftKey={slot(active)} model={here?.model_name || here?.model}
+            follow={autoScroll} setFollow={setFollow}
+            scope={!maintenance && <Picker label="문서 범위" hideLabel width="w-32" items={SCOPES} value={scope} disabled={busy}
+              onPick={(v) => setScope(v ?? 'all')} />}
+            controls={<Btn tone="ghost" className="px-1.5" onClick={wipe} disabled={busy} aria-label="문맥 비우기"
+              title="문맥 비우기 — 이 초점의 대화를 새로 시작한다. 지금 대화는 메모리로 남기거나 지운다">
+              <Eraser className="size-4" /><span>문맥 비우기</span>
+            </Btn>}
+            selector={here && <span className="contents" title={here.refactor_pinned ? '이 모드의 조사를 시작할 때 고른 조사 모델 — 모드를 바꾸면 풀린다' : undefined}>
+              <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>} key={slot(active)} busy={busy} disabled={!here?.model}
+            placeholder={!here?.model ? '대화 모델을 먼저 선택하세요' : survey ? `${here.label}에 관해 질문하세요` : undefined}
+            onSend={(text) => send(text)} seed={typed} />
           {welcome && <p className="shortcuts"><kbd>Enter</kbd> 보내기 <i /> <kbd>Shift + Enter</kbd> 줄바꿈</p>}
         </div>
         {peek && <Peek data={peek.data} error={peek.error} note={peek.note} where={peek.where} onClose={() => setPeek(null)} />}

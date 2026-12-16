@@ -42,7 +42,7 @@ from common import settings as settings_file
 from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_research, oneshot_spec, oneshot_stuck, oneshot_switch, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
 from .runtime import server_owner
 from . import onboarding
-from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, repo_tools, ui_improve, verify_main
+from . import maintenance_intake, oneshot_measure, oneshot_review, oneshot_tell, orphan_links, repo_tools, ui_improve, verify_main
 from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_refine, ui_steps, ui_variants  # noqa: F401 — register routes
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
@@ -75,6 +75,7 @@ async def lifespan(application: FastAPI):
             errorlog.record("antigravity-acl-recovery", RuntimeError(failure))
         onboarding.desktop_migrate.resume_import(onboarding.DATA)
         runtime.stopping.clear()
+        work.feed.done = False
         # Only the checkout's owner rebuilds its screen: a second launch, refused
         # above, must not write into the running server's `web/dist`.
         if getattr(application.state, "rebuild_screen", False):
@@ -123,6 +124,10 @@ def going_down() -> None:
 
     with oneshot._lock:
         runtime.stopping.set()
+    # Idle workspace subscriptions can otherwise outwait the desktop host's shutdown deadline.
+    with work.feed.wake:
+        work.feed.done = True
+        work.feed.wake.notify_all()
 
 
 def close_turns() -> None:
@@ -528,6 +533,12 @@ def mobile_install() -> FileResponse:
     if not mobile.APK.is_file() or not (DIST / "mobile-install.html").is_file():
         raise HTTPException(404, "Android 설치 파일이 준비되지 않았습니다. PC에서 다시 확인하세요.")
     return FileResponse(DIST / "mobile-install.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/graph/orphan-links")
+def orphan_candidates():
+    repo = specs.orphan_repo()
+    return {"repo": repo.name, "pairs": orphan_links.suggestions(repo)}
 
 
 @app.get("/api/graph")

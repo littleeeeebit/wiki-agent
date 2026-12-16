@@ -40,9 +40,6 @@
     "tool/agent/antigravity.py::Policy.listen.Handler.do_POST": {
       "cc": 23
     },
-    "tool/agent/antigravity.py::read_response": {
-      "cc": 21
-    },
     "tool/agent/antigravity_acp.py::Session.prompt": {
       "cc": 34
     },
@@ -84,7 +81,7 @@
       "cc": 41
     },
     "tool/agent/chat_busy.py::patiently": {
-      "cc": 31
+      "cc": 22
     },
     "tool/agent/chat_session.py::ChatSession.__init__": {
       "cc": 31
@@ -146,12 +143,6 @@
     "tool/common/__init__.py::_spans": {
       "cc": 24
     },
-    "tool/common/attachment_ingest.py::ingest": {
-      "cc": 38
-    },
-    "tool/common/attachment_ingest.py::office": {
-      "cc": 22
-    },
     "tool/common/build_cache.py::trimmed": {
       "cc": 21
     },
@@ -181,9 +172,6 @@
     },
     "tool/common/shell.py::invocations": {
       "cc": 50
-    },
-    "tool/decision/__init__.py::checked_settings": {
-      "cc": 23
     },
     "tool/decision/contract.py::decide": {
       "cc": 33
@@ -506,7 +494,7 @@
       "cc": 27
     },
     "tool/main/loop.py::cell": {
-      "cc": 43
+      "cc": 32
     },
     "tool/main/loop.py::cloud_shipped": {
       "cc": 27
@@ -525,7 +513,7 @@
       "cc": 31
     },
     "tool/main/loop.py::kick": {
-      "cc": 39
+      "cc": 29
     },
     "tool/main/loop.py::poll": {
       "cc": 35,
@@ -904,14 +892,14 @@
       "cc": 44
     },
     "tool/main/query.py::ask": {
-      "cc": 101,
+      "cc": 100,
       "nesting": 6
     },
     "tool/main/recovery.py::prepared": {
       "cc": 34
     },
     "tool/main/recovery.py::research": {
-      "cc": 36
+      "cc": 28
     },
     "tool/main/recovery.py::resumed": {
       "cc": 22
@@ -1013,9 +1001,6 @@
     "tool/main/specs.py::_check": {
       "cc": 88
     },
-    "tool/main/specs.py::_shape": {
-      "cc": 32
-    },
     "tool/main/specs.py::edit": {
       "cc": 23
     },
@@ -1111,7 +1096,7 @@
       "cc": 33
     },
     "tool/main/work.py::run_turn": {
-      "cc": 42
+      "cc": 40
     },
     "tool/main/work.py::steps": {
       "cc": 21
@@ -1954,7 +1939,6 @@
       "tool/main/work.py"
     ],
     "tool/main/recovery.py": [
-      "tool/main/handoff.py",
       "tool/main/loop.py",
       "tool/main/planning.py",
       "tool/main/query.py",
@@ -2411,16 +2395,10 @@
     "tool/main/chat_attachments.py::preview -> tool/main/work.py": 1,
     "tool/main/chat_attachments.py::promote -> tool/main/specs.py": 1,
     "tool/main/chat_attachments.py::refined -> tool/main/specs.py": 1,
-    "tool/main/chat_attachments.py::remove -> tool/main/query.py": 1,
-    "tool/main/chat_attachments.py::remove_work -> tool/main/work.py": 1,
     "tool/main/chat_attachments.py::shared -> tool/main/specs.py": 1,
     "tool/main/chat_attachments.py::shared -> tool/main/ui_adopt.py": 1,
     "tool/main/chat_attachments.py::snapshot -> tool/main/query.py": 1,
     "tool/main/chat_attachments.py::snapshot -> tool/main/specs.py": 1,
-    "tool/main/chat_attachments.py::upload -> tool/main/query.py": 1,
-    "tool/main/chat_attachments.py::upload_spec -> tool/main/query.py": 1,
-    "tool/main/chat_attachments.py::upload_spec -> tool/main/specs.py": 1,
-    "tool/main/chat_attachments.py::upload_work -> tool/main/work.py": 1,
     "tool/main/chat_attachments.py::work_key -> tool/main/specs.py": 1,
     "tool/main/connect.py::_forget_old_wiring -> tool/main/wiring.py": 1,
     "tool/main/connect.py::connect -> tool/main/survey.py": 1,
@@ -2479,7 +2457,6 @@
     "tool/main/loop.py::cell -> tool/main/chat_attachments.py": 1,
     "tool/main/loop.py::cloud_shipped -> tool/main/review_inspection.py": 1,
     "tool/main/loop.py::corrected -> tool/main/recovery.py": 1,
-    "tool/main/loop.py::handed -> tool/main/handoff.py": 1,
     "tool/main/loop.py::proceed -> tool/main/recovery.py": 1,
     "tool/main/loop.py::recover -> tool/main/recovery.py": 1,
     "tool/main/loop.py::requested_merge -> tool/main/maintenance.py": 1,

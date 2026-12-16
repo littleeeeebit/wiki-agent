@@ -1,4 +1,4 @@
-"""Rail controls follow the current pane and fold state across window sizes."""
+"""Rail controls follow the current pane and update state across window sizes."""
 
 import pytest
 from playwright.sync_api import expect
@@ -18,15 +18,15 @@ def test_window_controls_have_one_owner(screen, maintenance):
         page.get_by_role("navigation", name="화면").get_by_role("button", name="작업 목록").click()
     rail = page.locator(".task-rail")
     expect(rail).to_be_visible()
-    for width, owner in [(375, ".mobile-header"), (1200, ".rail-footer")]:
+    for width, owner in [(375, ".mobile-header"), (1200, ".rail-brand")]:
         page.set_viewport_size({"width": width, "height": 812})
         for label in ("설정", "새 창"):
             expect(page.locator(owner).get_by_role("button", name=label, exact=True)).to_be_visible()
             assert page.get_by_role("button", name=label, exact=True).count() == 1
 
 
-@pytest.mark.parametrize("width", [375, 1101, 1200, 1279, 1280, 1920])
-def test_rail_disclosures_follow_fold_state(screen, width):
+@pytest.mark.parametrize("width", [360, 390, 768, 1024, 1101, 1280, 1440, 1920, 2560])
+def test_update_clears_composer(screen, width):
     page, url = screen
     page.set_viewport_size({"width": width, "height": 812})
     page.route("**/api/update*", lambda route: route.fulfill(json={
@@ -36,29 +36,32 @@ def test_rail_disclosures_follow_fold_state(screen, width):
         "providers": [{"provider": "codex", "quota": []}],
     }))
     page.goto(url)
-    if width == 375:
+    offer = page.locator(".update-offer")
+    expect(offer).to_be_visible()
+    expect(offer.locator("summary")).to_contain_text("3개 커밋 업데이트 가능")
+    for height in [812, 430, 680]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("document.documentElement.style.fontSize='125%'")
+        page.wait_for_function("""() => {
+            const panel = document.querySelector('.update-offer').getBoundingClientRect()
+            const frame = document.querySelector('.conversation-pane .composer-frame')?.getBoundingClientRect()
+            return frame?.width && panel.bottom <= frame.top && panel.top >= 0 && panel.right <= innerWidth &&
+                frame.bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth
+        }""", timeout=3000)
+    page.keyboard.press("Escape")
+    expect(offer).to_have_count(0)
+    page.get_by_role("button", name="업데이트 확인", exact=True).click()
+    expect(offer).to_be_visible()
+    offer.get_by_role("button", name="업데이트 닫기").click()
+    page.reload()
+    if width <= 1100:
         page.get_by_role("navigation", name="화면").get_by_role("button", name="작업 목록").click()
     rail = page.locator(".task-rail")
-    for folded in ([False] if width == 375 else [False, True, False]):
-        if folded:
-            rail.get_by_role("button", name="작업 목록 접기").click()
-        for card, label, short in [(".provider-limits", "CLI 사용 한도", "한도"),
-                                   ('[aria-label="업데이트"]', "3개 커밋 업데이트 가능", "업데이트")]:
-            summary = rail.locator(card).locator("summary")
-            summary.wait_for()
-            assert summary.inner_text().strip() == (short if folded else label)
-            if not summary.evaluate("s => s.parentElement.open"):
-                summary.click()
-            content = summary.locator("+ div")
-            expect(content).to_be_visible()
-            assert content.evaluate("""(el, folded) => {
-              const rail = el.closest('aside').getBoundingClientRect(), box = el.getBoundingClientRect()
-              return folded ? box.left >= rail.right && box.width >= 200 && box.right <= innerWidth
-                            : box.left >= rail.left && box.right <= rail.right
-            }""", folded)
-            summary.click()
-        if folded:
-            rail.get_by_role("button", name="작업 목록 펼치기").click()
+    expect(rail.get_by_role("button", name="작업 목록 접기")).to_have_count(0)
+    summary = rail.locator(".provider-limits summary")
+    summary.click()
+    expect(summary.locator("+ div")).to_be_visible()
+    expect(offer).to_have_count(0)
 
 
 @pytest.mark.parametrize("status,action", [
@@ -66,17 +69,16 @@ def test_rail_disclosures_follow_fold_state(screen, width):
     ({"state": "current", "backend_changed": True}, "다시 시작"),
     ({"packaged": True}, "업데이트 확인"),
 ])
-def test_folded_update_actions_fit(screen, status, action):
+def test_update_actions_fit(screen, status, action):
     page, url = screen
     page.set_viewport_size({"width": 1440, "height": 900})
     page.add_init_script(STUB)
     page.route("**/api/update*", lambda route: route.fulfill(json=status))
     page.goto(url)
-    rail = page.locator(".task-rail")
-    rail.get_by_role("button", name="작업 목록 접기").click()
-    button = rail.get_by_role("button", name=action, exact=True)
+    owner = ".rail-brand" if status.get("packaged") else ".update-offer"
+    button = page.locator(owner).get_by_role("button", name=action, exact=True)
     expect(button).to_be_visible()
     assert button.evaluate("""b => {
-      const bounds = b.closest('aside').getBoundingClientRect(), rect = b.getBoundingClientRect()
+      const bounds = document.documentElement.getBoundingClientRect(), rect = b.getBoundingClientRect()
       return rect.left >= bounds.left && rect.right <= bounds.right && b.scrollWidth <= b.clientWidth
     }""")
