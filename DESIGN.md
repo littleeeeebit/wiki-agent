@@ -149,6 +149,8 @@ restores the workspace. Project connections places one folder action beside
 the heading. The repository list follows directly below the connection counts.
 Screen improvement opens with the project, steps and diagnosis model.
 Refactoring opens with the project, mode and survey, work and review models.
+Each mode pairs its own illustration with a named radio and a short description.
+The choices align with the model panel and stack above it in a narrow pane.
 Both use the same heading and model controls. The conversation composer
 stays below the form and keeps a separate draft for each focus. An empty
 history opens at the top of the form. A failed history read offers a retry.
@@ -195,9 +197,13 @@ their previews. Update offers sit above the visible composer, including its
 path controls, and follow viewport and keyboard changes. Escape or × dismisses
 that offer until a manual check or a distinct offer.
 
-Auto-scroll starts on in Agent. Turning it off preserves the reading position
-for that task across streaming and tab changes. Turning it on follows the
-latest output immediately. Work model, tokens and Stop end the task tabs.
+In Together, both composers start at the height of the Conversation composer.
+They share a 44px control row and grow independently as drafts and references
+change. Each has an Auto-scroll control that starts on. Turning it off preserves
+the reading position through streaming and pane switches. Conversation remembers
+the repository and focus, Agent the task. Turning it on follows the latest output
+immediately. A new conversation starts with following enabled.
+Work model, tokens and Stop end the task tabs.
 After PR association one Agent card shows reviewer and research assignments.
 Fixed assignments stay locked. Editable choices save to the task repository.
 Start review requires an explicit click and a fresh server identity. A stale

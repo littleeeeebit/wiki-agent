@@ -5,6 +5,9 @@ import { Title } from '@/components/UiKit'
 import { Toolbar } from '@/components/Toolbar'
 import * as api from '@/lib/api'
 import { useOverlay } from '@/lib/overlay'
+import preserve from '@/assets/station/art-preserve.svg'
+import simplify from '@/assets/station/art-simplify.svg'
+import rework from '@/assets/station/art-rework.svg'
 
 export type RefactorMode = api.RefactorMode
 /** Every mode a record may carry; the last three only on runs of the earlier workflow. */
@@ -12,6 +15,7 @@ export const REFACTOR_MODE: Record<api.RefactorMode | api.LegacyMode, string> = 
   preserve: '동작 보존 구조 정리', simplify: '불필요한 복잡성·계약 정리', rework: '구조·성능 근본 개선',
   cleanup: '이전 · 빠른 정리', restructure: '이전 · 모듈 재구성', full: '이전 · 전면 리팩터링',
 }
+const icons = { preserve, simplify, rework }
 // `docs/plans/refactor/7-purpose-modes.md`, Modes: a purpose each, not a ladder.
 const MODES: { id: RefactorMode; purpose: string; changes: string[]; not: string[] }[] = [
   { id: 'preserve', purpose: '동작을 유지하면서 함수·클래스·모듈을 역할에 따라 나눕니다.',
@@ -139,6 +143,7 @@ export function RefactorSurvey({ repo, mode, generation, options, korean, busy, 
           {MODES.map((m) => <label key={m.id}
             title={`바꾸는 것: ${m.changes.join(' · ')}\n하지 않는 것: ${m.not.join(' · ')}`}
             className="survey-mode">
+            <img src={icons[m.id]} alt="" />
             <input type="radio" name="refactor-mode" checked={m.id === mode}
               disabled={busy || working} onChange={() => onMode(m.id)} />
             <span className="font-semibold">{REFACTOR_MODE[m.id]}</span>

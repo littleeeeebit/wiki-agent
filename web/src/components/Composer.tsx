@@ -1,5 +1,5 @@
 import { Popover } from '@base-ui/react/popover'
-import { ArrowUp, ChevronDown, Paperclip, X } from 'lucide-react'
+import { ArrowDownToLine, ArrowUp, ChevronDown, Paperclip, Pause, X } from 'lucide-react'
 import { useCallback, useImperativeHandle, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -8,7 +8,10 @@ type Props = {
   draftKey?: string
   selector?: React.ReactNode
   model?: string
+  scope?: React.ReactNode
   controls?: React.ReactNode
+  follow: boolean
+  setFollow: (enabled: boolean) => void
   busy: boolean
   answerRef?: React.Ref<(answer: string) => void>
   onSend: (text: string) => void
@@ -25,7 +28,7 @@ const drafts = new Map<string, string>()
 const consumed = new WeakSet<object>()
 const prefix = '참고 경로 · '
 
-export function Composer({ draftKey, model, selector, controls, answerRef, busy, onSend, seed, placeholder, disabled, max = 200 }: Props) {
+export function Composer({ draftKey, model, selector, scope, controls, follow, setFollow, answerRef, busy, onSend, seed, placeholder, disabled, max = 200 }: Props) {
   const [text, update] = useState(() => draftKey && drafts.get(draftKey) || '')
   const [path, setPath] = useState('')
   const [adding, setAdding] = useState(false)
@@ -60,7 +63,7 @@ export function Composer({ draftKey, model, selector, controls, answerRef, busy,
     const el = box.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, max)}px`
+    if (text) el.style.height = `${Math.min(el.scrollHeight, max)}px`
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
   }, [text, max])
 
@@ -75,7 +78,15 @@ export function Composer({ draftKey, model, selector, controls, answerRef, busy,
 
   return (
     <div className="composer-frame shrink-0 border-t border-border bg-card">
-      {controls}
+      <div className="composer-controls">
+        {scope}
+        <label className="auto-scroll" title={follow ? '자동 스크롤 끄기' : '최신 내용으로 이동하고 자동 스크롤 켜기'}>
+          <input type="checkbox" aria-label="자동 스크롤" checked={follow} onChange={e => setFollow(e.target.checked)} />
+          {follow ? <ArrowDownToLine aria-hidden size={17} /> : <Pause aria-hidden size={17} />}
+          <span>자동 스크롤</span>
+        </label>
+        {controls}
+      </div>
       {draftKey && lines.map((line, i) => line.startsWith(prefix) && <div key={i} className="path-chip">
         <span>{line.slice(prefix.length)}</span>
         <button aria-label="경로 제거" onClick={() => setText(lines.filter((_, n) => n !== i).join('\n'))}><X size={16} /></button>

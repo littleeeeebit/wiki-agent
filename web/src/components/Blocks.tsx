@@ -41,7 +41,7 @@ export function Blocks({ blocks, ...props }: BlockProps & { blocks: Block[] }) {
     </div>
   )
 }
-const box = 'not-prose rounded-md border border-border bg-card p-3'
+const box = 'not-prose rounded-md border border-border bg-card p-3 [&>button]:text-sm [&>button]:min-h-9'
 
 function Broken({ name, error, busy, onSay }: { name: string; error: string } & BlockProps) {
   return (
@@ -137,14 +137,14 @@ function Legacy({ spec, korean, onSpecs }: { spec: Spec } & Pick<BlockProps, 'ko
 
 function Head({ spec }: { spec: Spec }) {
   return (
-    <div className="mb-2 flex items-center gap-2 font-heading text-sm text-muted-foreground">
+    <div className="mb-2 flex flex-wrap items-center gap-2 font-heading text-sm text-muted-foreground">
       <span>명세</span>
       {spec.refactor?.mode && <span>{REFACTOR_MODE[spec.refactor.mode] ?? spec.refactor.mode}</span>}
       {spec.refactor?.jev_mode && <span title="조사 모드는 그대로다. 분류 모델은 이 명세가 다른 모드에 속한다고 봤다">
         분류 모델: {REFACTOR_MODE[spec.refactor.jev_mode]}</span>}
       <span className="font-mono">{spec.id}</span>
       {spec.rev > 1 && <span>판 {spec.rev}</span>}
-      <span className="ml-auto text-[.8125rem] font-normal text-muted-foreground">{spec.state}</span>
+      <span className="ml-auto font-normal text-muted-foreground">{spec.state}</span>
     </div>
   )
 }
@@ -166,7 +166,7 @@ function Started({ spec, korean, busy, onSpecs, onStart }: { spec: Spec } & Pick
         try { await onStart(spec.id) } catch (err) { setFault(String(err)) }
       }}>브랜치 열기</Btn>}
       {fault && <p role="alert" className="text-destructive">{fault}</p>}
-      <div className="mt-1 flex flex-wrap gap-x-3 text-[.8125rem] text-muted-foreground">
+      <div className="mt-1 flex flex-wrap gap-x-3 text-sm text-muted-foreground">
         {spec.worktree && <span>{spec.workspace_mode === 'branch'
           ? `브랜치 ${spec.branch ?? spec.id}` : `작업트리 ${spec.worktree.split(/[\\/]/).pop()}`}</span>}
         {spec.pr && <a href={spec.pr.url} target="_blank" rel="noreferrer" className="text-primary">PR #{spec.pr.number}</a>}

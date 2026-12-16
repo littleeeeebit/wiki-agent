@@ -796,7 +796,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
         {/* The conversation and the map stay mounted: an answer streaming in
             one focus is not cut by a look at the map, nor the map redrawn. */}
         <div className={cn('min-h-0 flex-1', view !== 'chat' && 'hidden')}>
-          <Query active={focus} setActive={setFocus}
+          <Query active={focus} setActive={setFocus} reading={reading}
             onPlan={() => navigate('plan')}
             channels={channels}
             options={options}

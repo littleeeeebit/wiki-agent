@@ -286,7 +286,7 @@ html[data-mobile-layout="desktop"] {
     .query-toolbar {
         height: auto; min-height: 44px; flex-wrap: wrap; padding-block: 8px;
     }
-    .query-toolbar > nav, .query-options {
+    .query-toolbar > nav {
         min-width: 0; flex-wrap: wrap; flex-shrink: 1;
     }
 }
@@ -505,11 +505,20 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .focus-picker summary svg {width:19px;color:var(--primary)}
 .focus-picker summary svg:last-child {width:16px;color:var(--muted-foreground)}
 .focus-picker nav {position:absolute;left:0;z-index:3;min-width:150px;display:flex;flex-direction:column;gap:4px;border-radius:12px;padding:6px;border:1px solid var(--border);background:var(--popover);box-shadow:var(--ui-shadow);top:calc(100% + 6px)}
-.composer-controls .query-options {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:0;gap:6px}
-.composer-controls .query-options > label {padding:0;max-width:100%}
-.composer-controls :is([role=combobox],button) {min-height:44px;font-size:15px;border-radius:11px}
+.composer-controls {display:flex;align-items:center;gap:8px;min-width:0}
+.composer-controls > label {min-width:0;padding:0}
+.composer-controls :is(button,.auto-scroll) {min-height:44px;font-size:.9375rem;border-radius:11px}
 .composer-controls [role=combobox] {background:var(--card);border-color:var(--input)}
-.composer-controls [aria-label="문맥 비우기"] {min-width:40px;color:var(--muted-foreground)}
+.composer-controls [aria-label="문맥 비우기"] {margin-inline-start:auto;min-width:44px;color:var(--muted-foreground)}
+.composer-controls .auto-scroll {position:relative;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-width:44px;padding:0 12px;white-space:nowrap;color:var(--muted-foreground);border:1px solid var(--input)}
+.auto-scroll input {position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.auto-scroll:has(:checked) {background:var(--ui-selected);color:var(--primary);border-color:var(--primary)}
+.auto-scroll:has(:focus-visible) {outline:2px solid var(--primary);outline-offset:2px}
+.auto-scroll:hover {color:var(--foreground)}
+@container (max-width:26rem) {
+  .composer-controls :is(button[aria-label="문맥 비우기"],.auto-scroll) {padding-inline:0}
+  .composer-controls :is(.auto-scroll,button[aria-label="문맥 비우기"]) span {display:none}
+}
 .app-shell {--reading-width:min(90rem,calc(100% - 32px))}
 .app-shell .composer-frame {position:relative;width:var(--reading-width);margin:0 auto 30px;padding:14px 16px 15px;border-radius:20px;background:var(--background);border:1px solid var(--input);box-shadow:var(--ui-shadow)}
 .app-shell .composer-frame:focus-within {border-color:var(--primary);box-shadow:var(--ui-focus)}
@@ -579,13 +588,15 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .survey-setup {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;font-size:1rem;overflow-wrap:anywhere}
 .survey-setup h2 {font-size:1.5rem;font-weight:600;letter-spacing:normal;line-height:1.35}
 .survey-setup button {min-height:44px;height:auto;font-size:.9375rem;padding:8px 12px}
-.refactor-setup {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:20px;align-items:start}
-.refactor-setup [role=radiogroup] {gap:8px}
-.survey-mode {display:grid;grid-template-columns:auto 1fr;gap:2px 12px;align-items:start;padding:10px 14px;border-radius:10px;border:1px solid var(--border);cursor:pointer}
+.refactor-setup {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:20px}
+.refactor-setup [role=radiogroup] {gap:8px;grid-auto-rows:1fr}
+.survey-mode {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 12px;align-content:center;padding:10px 14px;border-radius:12px;border:1px solid var(--border);cursor:pointer;word-break:keep-all}
 .survey-mode:has(input:enabled):hover {background:var(--secondary)}
 .survey-mode:has(input:checked) {background:var(--ui-selected);border-color:var(--primary)}
-.survey-mode input {grid-row:span 2;margin-top:.25rem;accent-color:var(--primary);width:1rem;height:1rem}
-.survey-mode span+span {font-size:.875rem;line-height:1.5}
+.survey-mode img {grid-area:1/1/3/2;align-self:center;width:3.25rem}
+.survey-mode input {grid-area:1/3/3/4;align-self:center;accent-color:var(--primary);width:1rem;height:1rem}
+.survey-mode span+span {font-size:.9375rem;line-height:1.5}
+.survey-mode:has(input:focus-visible) {outline:2px solid var(--primary);outline-offset:2px}
 .survey-models {padding:20px;border-radius:12px;border:1px solid var(--border);min-width:0}
 .survey-models :is(label,[role=combobox],[data-slot=select-value]) {min-width:0;max-width:100%}
 .survey-models label:first-child {flex:1}
@@ -606,6 +617,10 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .diagnosis-card > div {flex:1;min-width:min(100%,17rem);gap:8px}
 .diagnosis-card > button:first-of-type {margin-inline-start:auto}
 @container (max-width:32rem) {
+  .survey-mode {gap:4px 8px;padding:12px}
+  .survey-mode img {width:2rem;grid-row:1}
+  .survey-mode input {grid-row:1}
+  .survey-mode span+span {grid-column:1/-1}
   .diagnosis ol {display:flex;flex-wrap:wrap;gap:.25rem}
   .diagnosis li {flex:auto;white-space:nowrap}
   .diagnosis li div:first-child {font-size:.875rem}
@@ -642,7 +657,7 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
   .app-shell .composer-frame {margin-bottom:12px;border-radius:16px;padding:10px 12px 12px}
   .app-shell .composer textarea {font-size:16px;min-height:52px}
   .app-shell .send-row > button {min-width:76px;padding:0 7px}
-  .composer-controls [aria-label="문맥 비우기"] span,.shortcuts {display:none}
+  .shortcuts {display:none}
   [data-welcome=true] {
     justify-content:safe center;padding:0;
     &:has(.focus-picker) .query-content {margin:auto 0 clamp(28px,10dvh,96px);padding-top:62px}
@@ -979,8 +994,7 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
    .app-shell .composer > .send-row {flex-wrap:nowrap;padding:4px}
   .app-shell .composer textarea {min-height:40px;flex:1}
   [data-focus] .send-row > :is(button,label) {min-width:0;padding:4px;font-size:13px}
-  .composer-controls {padding:0 6px}
-  .composer-controls {display:flex;justify-content:space-between;gap:4px;flex-wrap:wrap}
+  .composer-controls {gap:4px}
   .shortcuts {display:none}
   .app-shell .composer-frame {padding:4px}
   [data-focus] .query-toolbar {position:relative;top:auto;left:auto}
@@ -1015,7 +1029,7 @@ html[data-mobile-layout=landscape] [data-ui-shell=workspace] {
   [data-focus]:has(.composer > .send-row:focus-within) :is(.query-toolbar,.composer-controls) {display:none}
 }
 
-.brand-tools,.work-usage,.agent-controls,.path-chip,.task-entry {display:flex;align-items:center;gap:4px;min-width:0}
+.brand-tools,.work-usage,.path-chip,.task-entry {display:flex;align-items:center;gap:4px;min-width:0}
 .rail-brand {gap:5px;flex-wrap:wrap;height:auto;min-height:var(--ui-header-height);margin-bottom:10px;padding:5px 0}
 .rail-brand:has(.brand-tools) .brand-mark {width:24px;height:24px}
 .rail-brand:has(.brand-tools) strong {font-size:18px}
@@ -1066,11 +1080,12 @@ html[data-mobile-layout=landscape] [data-ui-shell=workspace] {
 .app-shell .composer-frame {padding:10px 14px;margin-bottom:12px;max-height:55dvh;overflow:auto;container-type:inline-size}
 .app-shell .composer > .send-row {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;padding:0}
 .app-shell .composer textarea {grid-column:1/-1;max-height:22dvh!important;overflow:auto!important;font-size:16px}
+.app-shell:where([data-pane=workspace]) .composer textarea {min-height:52px}
 .app-shell .send-row > button {min-width:0;justify-content:center;padding:0 10px}
 .app-shell .send-row .model-trigger {justify-self:end;max-width:100%;border:1px solid var(--border);gap:5px}
 .model-trigger span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .model-trigger svg {flex:none}
-.agent-controls,.path-chip {justify-content:space-between;gap:8px;flex-wrap:wrap;color:var(--muted-foreground);font-size:14px}
+.path-chip {justify-content:space-between;gap:8px;flex-wrap:wrap;color:var(--muted-foreground);font-size:14px}
 .path-chip {background:var(--secondary);padding:6px;border-radius:8px}
 .path-chip span {flex:1;min-width:0;overflow-wrap:anywhere}
 html:has(.app-shell), body:has(.app-shell) {overflow:clip}
@@ -1113,14 +1128,12 @@ html:not([data-mobile-layout=desktop]) .app-shell {
   .mobile-header > button {min-width:44px;min-height:44px}
   .task-pane .composer-frame {display:grid;width:100%;margin:0;padding:0 4px;border-radius:0;grid-template-columns:auto 1fr}
   .task-pane :is(.composer,.send-row) {display:contents}
-  .task-pane .agent-controls {grid-column:1;grid-row:-1;flex-wrap:nowrap;gap:0}
-  .agent-controls :is(label,button) {display:flex;align-items:center;justify-content:center;min-width:44px;height:44px;padding:0}
-  .agent-controls label {gap:3px;font-size:12px}
-  .agent-controls button span {display:none}
+  .task-pane .composer-controls {grid-column:1;grid-row:2;gap:2px}
+  .task-pane .composer-controls :is(label,button) {padding:0}
+  .task-pane .composer-controls span {display:none}
   .task-pane .path-chip {grid-column:1/-1}
   .task-pane .composer textarea {grid-column:1/-1;min-height:36px;line-height:1.25;padding:5px}
   .task-pane .composer-frame {grid-template-columns:auto 44px minmax(0,1fr) auto;grid-template-rows:auto auto}
-  .task-pane .agent-controls {grid-row:2}
   .task-pane .composer textarea {grid-row:1}
   .task-pane .send-row > button {grid-row:2;min-height:44px;padding-inline:4px}
   .task-pane .path-chip {grid-row:auto;order:1}

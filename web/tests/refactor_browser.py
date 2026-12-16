@@ -138,6 +138,10 @@ def main():
             nav.get_by_role("button", name="리팩터링", exact=True).click()
             modes = page.get_by_role("radiogroup", name="리팩터링 모드", exact=True)
             expect(modes.get_by_role("radio")).to_have_count(3)
+            icons = modes.locator("img")
+            expect(icons).to_have_count(3)
+            assert icons.evaluate_all("""els => new Set(els.map(img => img.src)).size === 3 &&
+                els.every(img => img.naturalWidth && img.offsetWidth)""")
             expect(modes.get_by_role("radio", name="동작 보존 구조 정리", exact=False)).to_be_checked()
             expect(page.get_by_role("alert")).to_contain_text("조사 기록을 불러올 수 없습니다")
             page.get_by_role("button", name="기록 다시 읽기").click()

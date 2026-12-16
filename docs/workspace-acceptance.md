@@ -64,16 +64,35 @@ Invalid replies show a read error and retry. The diagnosis starts with the
 project, steps and model controls. The question stays editable below the
 diagnosis. Sending it does not start a survey.
 
-With external fonts blocked, Chromium reported GulimChe in Korean progress
-and branch text. The same check on Refactoring, Screen improvement and a
-running task now reports IBM Plex Sans KR for Hangul. The browser regression
-queries the running Agent status through CSS.getPlatformFontsForNode.
+Chromium previously reported GulimChe in Korean progress and branch text.
+The original network filter did not reliably block web fonts. The repeated
+check verified an empty document font set before sampling the fallback.
+Across 23 populated views, CSS.getPlatformFontsForNode reported IBM Plex
+Sans KR for Korean text online and Noto Sans KR on this Windows host with
+web fonts blocked. Neither pass found Gulim, Dotum, Batang or Gungsuh.
+Status text and specification actions that measured 12.5–13px now use the
+shared 14px secondary size. A screenshot alone cannot identify a typeface.
 
 Replaying a Map approval exposed a stale card when two specifications
 occupied the same position in Next Task. The card now follows the block's
 specification ID. Opening the returned draft shows Start. Switching back
 to the task with a PR restores its own card. Leaving a source preview for
 Wiki also closes it and discards late results.
+
+## Reading in Together
+
+The owner follows either stream while reading earlier output in the other.
+The existing window-local reading map holds scroll positions only while
+following is off. Conversation uses its repository and focus draft key.
+Agent keeps its task key. A switch restores the corresponding position.
+Successful context resets resume following for that key. Observers belong
+to the mounted viewport and stop on owner changes. No server request or
+durable preference is involved.
+
+| Capture | Before | Check |
+| --- | --- | --- |
+| 182231 | At desktop size the left composer measured 170px and Agent measured 154px. Only Agent had a checkbox. | At 1915×891 both measured 170px and started at y=709. Conversation held 120px across streaming, a focus switch and completion. Agent stayed at 90px in the interactive sample until following resumed. |
+| 182543 | Plain mode radios gave no visual clue to the differences between modes. | Three illustrated choices respond to arrow keys. Both columns ran from y=177 to y=475 at 1915×891. At 360px with a 20px root size each description wrapped beneath its title. |
 
 ## Reproduction and limits
 

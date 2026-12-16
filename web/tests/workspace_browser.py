@@ -118,9 +118,11 @@ def check(url, maintenance, starts):
         page.goto(url)
         try:
             page.locator(".task-row").first.click()
-            toggle = page.get_by_label("자동 스크롤", exact=True)
+            toggle = page.locator(".task-pane").get_by_label("자동 스크롤", exact=True)
+            chat_toggle = page.locator(".conversation-pane").get_by_label("자동 스크롤", exact=True)
             expect(toggle).to_be_checked()
             toggle.uncheck()
+            expect(chat_toggle).to_be_checked()
             stream = page.locator(".agent-stream")
             stream.evaluate("el => el.scrollTop = 120")
             expect(stream).to_contain_text("연결 확인 · 3", timeout=10000)
@@ -128,6 +130,7 @@ def check(url, maintenance, starts):
             # Check the glyphs Chromium actually drew, including Windows fallback.
             status = ".agent-stream [role=status]"
             expect(page.locator(status).last).to_contain_text("실행 중")
+            expect(page.locator(status).last).to_have_css("font-size", "14px")
             page.evaluate("document.fonts.ready")
             session = page.context.new_cdp_session(page)
             try:
@@ -145,6 +148,16 @@ def check(url, maintenance, starts):
             toggle.check()
             page.wait_for_function("""() => {const s = document.querySelector('.agent-stream')
                 return s.scrollHeight - s.scrollTop - s.clientHeight < 3}""")
+            page.get_by_role("tab", name="함께", exact=True).click()
+            page.set_viewport_size({"width": 1024, "height": 900})
+            expect(page.locator(".composer-frame:visible")).to_have_count(1)
+            expect(page.locator(".auto-scroll:visible svg")).to_be_visible()
+            for width in (1101, 1280, 1915, 2070, 2560, 1440):
+                page.set_viewport_size({"width": width, "height": 900})
+                expect(page.locator(".composer-frame:visible")).to_have_count(2)
+                tops = page.locator(".composer-frame:visible").evaluate_all(
+                    "els => els.map(el => el.getBoundingClientRect().top)")
+                assert len(tops) == 2 and abs(tops[0] - tops[1]) < 1, (width, tops)
             setup = page.locator(".review-setup")
             expect(setup).to_have_count(1)
             page.screenshot(path="artifacts/workspace.png")
@@ -156,6 +169,7 @@ def check(url, maintenance, starts):
             feature(page, "다음 작업")
             transcript = page.locator(".conversation-stream")
             expect(transcript).to_contain_text("fixture-task")
+            expect(transcript.get_by_text("명세 수정", exact=True)).to_have_css("font-size", "14px")
             feature(page, "지도")
             page.get_by_text("고아 문서 연결", exact=True).click()
             all_links = page.get_by_label("전체 선택")
